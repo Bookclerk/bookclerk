@@ -787,6 +787,13 @@ minute. Writes that compare and swap still read the stored row.
   starting over; a file the guest starts over frees what was held of it,
   and a held file the new reply no longer lists is dropped before the
   budget is judged.
+  That holds for a retry and for a job that is claimed again after the
+  host restarted. Once the job has ended (failed for good, cancelled, or
+  finished with some titles failed), the next acquire of the title's audio
+  takes the folder over and resumes it; a PDF-only acquire or a convert
+  leaves it alone. While an acquire has less than half the quota left, the
+  folders ended jobs left behind are removed, the oldest first, until it
+  has.
   The folder goes once the title is stored or a PDF-only acquire is done,
   and any folder no attempt has touched for a day goes when the next
   acquire starts, before its scratch quota is checked, so abandoned

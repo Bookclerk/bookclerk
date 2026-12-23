@@ -603,7 +603,10 @@ async fn pulled_fields_keep_the_stores_change_times_under_every_profile() {
                 user_id: user,
                 edition_id: &after.edition_id,
                 serving_node_id: "node-1",
-                destination: "local",
+                played: crate::PlayedCopy {
+                    destination: "local",
+                    key: None,
+                },
                 files_digest: "digest",
                 client_kind: crate::PlayerKind::Web,
                 client_name: "Web",
@@ -798,6 +801,14 @@ async fn patron_titles_cover_state_and_holdings_under_every_profile() {
     }
 }
 
+/// The first copy stored on `destination`, as a player there plays it.
+fn on(destination: &str) -> crate::PlayedCopy<'_> {
+    crate::PlayedCopy {
+        destination,
+        key: None,
+    }
+}
+
 /// Records `edition`'s copy on `destination` at `key`, written with `cut`,
 /// the way an acquire does.
 async fn store_copy(
@@ -809,7 +820,7 @@ async fn store_copy(
 ) {
     write_copy_file(store, edition, destination, key, cut).await;
     store
-        .set_copy_stored(edition, destination, key)
+        .set_copy_stored(edition, destination, &crate::CopyLabel::default(), key)
         .await
         .unwrap();
 }
@@ -882,16 +893,27 @@ async fn a_recorded_cut_shapes_the_copys_timeline_under_every_profile() {
         // so recording the copy later still finds it.
         write_copy_file(store, &before.edition_id, "local", "A/a.m4b", Some(cut)).await;
         assert_eq!(
-            store.copy_cut(&before.edition_id, "local").await.unwrap(),
+            store
+                .copy_cut(&before.edition_id, "local", None)
+                .await
+                .unwrap(),
             None,
             "{name}"
         );
         store
-            .set_copy_stored(&before.edition_id, "local", "A/a.m4b")
+            .set_copy_stored(
+                &before.edition_id,
+                "local",
+                &crate::CopyLabel::default(),
+                "A/a.m4b",
+            )
             .await
             .unwrap();
         assert_eq!(
-            store.copy_cut(&before.edition_id, "local").await.unwrap(),
+            store
+                .copy_cut(&before.edition_id, "local", None)
+                .await
+                .unwrap(),
             Some(cut),
             "{name}"
         );
@@ -909,7 +931,10 @@ async fn a_recorded_cut_shapes_the_copys_timeline_under_every_profile() {
         // One that cannot say forgets the cut of the audio it replaced.
         store_copy(store, &before.edition_id, "local", "A/a.m4b", None).await;
         assert_eq!(
-            store.copy_cut(&before.edition_id, "local").await.unwrap(),
+            store
+                .copy_cut(&before.edition_id, "local", None)
+                .await
+                .unwrap(),
             None,
             "{name}"
         );
@@ -935,7 +960,7 @@ async fn a_position_follows_a_copy_whose_file_moved_under_every_profile() {
             finished: None,
         };
         store
-            .set_playback_progress_on(user, &edition, None, &edit(600_000), "d")
+            .set_playback_progress_on(user, &edition, None, &edit(600_000), on("d"))
             .await
             .unwrap();
         write_copy_file(store, &edition, "d", "B/a.m4b", Some(whole)).await;
@@ -960,7 +985,7 @@ async fn a_position_follows_a_copy_whose_file_moved_under_every_profile() {
             .await
             .unwrap();
         assert_eq!(
-            store.copy_cut(&edition, "d").await.unwrap(),
+            store.copy_cut(&edition, "d", None).await.unwrap(),
             Some(whole),
             "{name}"
         );
@@ -1007,7 +1032,10 @@ async fn positions_follow_the_cut_of_the_copy_played_under_every_profile() {
                         user_id: user,
                         edition_id: &edition,
                         serving_node_id: "node-1",
-                        destination,
+                        played: crate::PlayedCopy {
+                            destination,
+                            key: None,
+                        },
                         files_digest: "digest",
                         client_kind: crate::PlayerKind::Web,
                         client_name: "Web",
@@ -1063,7 +1091,7 @@ async fn positions_follow_the_cut_of_the_copy_played_under_every_profile() {
         assert_eq!(position().await, (700_000, Some(35_991_000)), "{name}");
         // Reading the position as that copy times it stores nothing.
         let there = store
-            .playback_progress_on(user, &edition, "a")
+            .playback_progress_on(user, &edition, on("a"))
             .await
             .unwrap()
             .unwrap();
@@ -1094,7 +1122,7 @@ async fn positions_follow_the_cut_of_the_copy_played_under_every_profile() {
             finished: None,
         };
         store
-            .set_playback_progress_on(user, &edition, None, &edit(650_000), "a")
+            .set_playback_progress_on(user, &edition, None, &edit(650_000), on("a"))
             .await
             .unwrap();
         let title = only_title(store, user, name).await;
@@ -1102,7 +1130,7 @@ async fn positions_follow_the_cut_of_the_copy_played_under_every_profile() {
         open("b").await;
         assert_eq!(position().await.0, 655_000, "{name}");
         store
-            .set_playback_progress_on(user, &edition, None, &edit(700_000), "b")
+            .set_playback_progress_on(user, &edition, None, &edit(700_000), on("b"))
             .await
             .unwrap();
         open("b").await;
@@ -1155,7 +1183,7 @@ async fn another_copys_runtime_never_finishes_the_edition_under_every_profile() 
             let (edition, work) = (edition.clone(), work.clone());
             async move {
                 let change = store
-                    .set_playback_progress_on(user, &edition, Some(&work), &edit, destination)
+                    .set_playback_progress_on(user, &edition, Some(&work), &edit, on(destination))
                     .await
                     .unwrap_or_else(|err| panic!("{name}: {err}"));
                 assert!(!change.became_finished, "{name}: {destination}");
@@ -1186,7 +1214,10 @@ async fn another_copys_runtime_never_finishes_the_edition_under_every_profile() 
                 user_id: user,
                 edition_id: &edition,
                 serving_node_id: "node-1",
-                destination: "b",
+                played: crate::PlayedCopy {
+                    destination: "b",
+                    key: None,
+                },
                 files_digest: "digest",
                 client_kind: crate::PlayerKind::Web,
                 client_name: "Web",
@@ -1274,7 +1305,10 @@ async fn moved_positions_stay_inside_the_copy_under_every_profile() {
                 user_id: user,
                 edition_id: &edition,
                 serving_node_id: "node-1",
-                destination: "z",
+                played: crate::PlayedCopy {
+                    destination: "z",
+                    key: None,
+                },
                 files_digest: "digest",
                 client_kind: crate::PlayerKind::Web,
                 client_name: "Web",

@@ -2097,11 +2097,11 @@ async fn select_candidates(
 
 /// The holdings among `titles` (acquired titles) that some destination
 /// should still be given: one whose filter takes the title and that has no
-/// stored copy of its edition, unless that copy is waiting out a retry
-/// delay or has failed for good
-/// ([`bookclerk_library::EditionCopy::wants_attempt`]). A destination with
-/// no copy row at all lacks the edition (it was deployed, or its filter
-/// changed, after the acquire) (#1155).
+/// copy of its edition at all (it was deployed, or its filter changed,
+/// after the acquire) (#1155), or where one of the output copies is due for
+/// a retry ([`bookclerk_library::EditionCopy::wants_attempt`]), whatever
+/// became of the others there. A copy that waits out its retry delay or
+/// failed for good brings no visit.
 ///
 /// Copies are read once for the whole page; placement facts only for a
 /// title some destination lacks.
@@ -2142,16 +2142,20 @@ async fn titles_lacking_copies(
             .items
             .iter()
             .filter(|dest| {
-                let copy = copies.iter().find(|copy| {
-                    copy.edition_id == title.edition_id && copy.destination == dest.id.as_str()
-                });
-                copy.is_none_or(|copy| {
-                    if lacking.honor_delay {
-                        copy.wants_attempt(lacking.now)
-                    } else {
-                        copy.state == bookclerk_library::CopyState::Pending
-                    }
-                })
+                let mut here = copies
+                    .iter()
+                    .filter(|copy| {
+                        copy.edition_id == title.edition_id && copy.destination == dest.id.as_str()
+                    })
+                    .peekable();
+                here.peek().is_none()
+                    || here.any(|copy| {
+                        if lacking.honor_delay {
+                            copy.wants_attempt(lacking.now)
+                        } else {
+                            copy.state == bookclerk_library::CopyState::Pending
+                        }
+                    })
             })
             .collect();
         if missing.is_empty() {
@@ -2168,8 +2172,10 @@ async fn titles_lacking_copies(
 /// Records a pending copy of `title`'s edition on each destination an
 /// acquire run left out as unreachable whose filter takes the title and
 /// that has no copy row yet, so the background retry writes it once the
-/// destination answers again. An existing row is left as it is: a stored
-/// copy stays stored, and a pending one keeps its own retry time.
+/// destination answers again. The row names no output copy: it stands for
+/// every copy the destination receives, and the acquire that writes them
+/// records each on its own. An existing row is left as it is: a stored copy
+/// stays stored, and a pending one keeps its own retry time.
 ///
 /// # Arguments
 ///
@@ -2205,7 +2211,13 @@ async fn record_unreachable_copies(
         let recorded = copies.iter().any(|copy| copy.destination == id.as_str());
         if takes && !recorded {
             library
-                .set_copy_pending(&title.edition_id, id.as_str(), error, now)
+                .set_copy_pending(
+                    &title.edition_id,
+                    id.as_str(),
+                    &bookclerk_library::CopyLabel::default(),
+                    error,
+                    now,
+                )
                 .await?;
         }
     }
@@ -2590,7 +2602,12 @@ mod tests {
         assert_eq!(kept.len(), 1, "no missing copy");
 
         store
-            .set_copy_stored(&book.edition_id, "local", "A/Test.m4b")
+            .set_copy_stored(
+                &book.edition_id,
+                "local",
+                &bookclerk_library::CopyLabel::default(),
+                "A/Test.m4b",
+            )
             .await
             .unwrap();
         store
@@ -2667,7 +2684,12 @@ mod tests {
 
         // Stored on the primary only: the second destination never got it.
         store
-            .set_copy_stored(&edition, "local", "A/Test.m4b")
+            .set_copy_stored(
+                &edition,
+                "local",
+                &bookclerk_library::CopyLabel::default(),
+                "A/Test.m4b",
+            )
             .await
             .unwrap();
         assert!(revisited(&store, &book, &destinations, now).await);
@@ -2685,7 +2707,13 @@ mod tests {
 
         // A failed write waits out its delay, then is due.
         store
-            .set_copy_pending(&edition, "second", "offline", now)
+            .set_copy_pending(
+                &edition,
+                "second",
+                &bookclerk_library::CopyLabel::default(),
+                "offline",
+                now,
+            )
             .await
             .unwrap();
         assert!(!revisited(&store, &book, &destinations, now).await);
@@ -2694,10 +2722,27 @@ mod tests {
 
         // Stored everywhere: nothing to do.
         store
-            .set_copy_stored(&edition, "second", "A/Test.m4b")
+            .set_copy_stored(
+                &edition,
+                "second",
+                &bookclerk_library::CopyLabel::default(),
+                "A/Test.m4b",
+            )
             .await
             .unwrap();
         assert!(!revisited(&store, &book, &destinations, later).await);
+
+        // An extra copy that failed beside the stored one is due on its own.
+        let extra = bookclerk_library::CopyLabel::new(
+            bookclerk_config::OutputCopy::parse("mp3:64k").ok(),
+            None,
+        );
+        store
+            .set_copy_pending(&edition, "second", &extra, "offline", now)
+            .await
+            .unwrap();
+        assert!(!revisited(&store, &book, &destinations, now).await);
+        assert!(revisited(&store, &book, &destinations, later).await);
     }
 
     /// Every store call of a copies-only run is refused, and it names the
@@ -2849,7 +2894,12 @@ mod tests {
             .await
             .unwrap();
         store
-            .set_copy_stored(&book.edition_id, "local", key)
+            .set_copy_stored(
+                &book.edition_id,
+                "local",
+                &bookclerk_library::CopyLabel::default(),
+                key,
+            )
             .await
             .unwrap();
         assert!(revisited(&store, &book, &destinations, chrono::Utc::now()).await);
@@ -3033,7 +3083,12 @@ mod tests {
             .await
             .unwrap();
         store
-            .set_copy_stored(&book.edition_id, "local", "A/Test.m4b")
+            .set_copy_stored(
+                &book.edition_id,
+                "local",
+                &bookclerk_library::CopyLabel::default(),
+                "A/Test.m4b",
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -3100,7 +3155,13 @@ mod tests {
         .await;
         let long_ago = chrono::Utc::now() - chrono::Duration::days(2);
         store
-            .set_copy_pending(&book.edition_id, "second", "offline", chrono::Utc::now())
+            .set_copy_pending(
+                &book.edition_id,
+                "second",
+                &bookclerk_library::CopyLabel::default(),
+                "offline",
+                chrono::Utc::now(),
+            )
             .await
             .unwrap();
         let deployed = ["local".to_owned(), "second".to_owned()];
@@ -3113,7 +3174,13 @@ mod tests {
         assert!(store.list_jobs(10).await.unwrap().is_empty());
 
         store
-            .set_copy_pending(&book.edition_id, "second", "offline", long_ago)
+            .set_copy_pending(
+                &book.edition_id,
+                "second",
+                &bookclerk_library::CopyLabel::default(),
+                "offline",
+                long_ago,
+            )
             .await
             .unwrap();
         // A destination this node no longer has is not retried here.
@@ -3179,7 +3246,12 @@ mod tests {
         )
         .await;
         store
-            .set_copy_stored(&book.edition_id, "local", "A/Test.m4b")
+            .set_copy_stored(
+                &book.edition_id,
+                "local",
+                &bookclerk_library::CopyLabel::default(),
+                "A/Test.m4b",
+            )
             .await
             .unwrap();
         let facts = placement_facts(&store, &book).await.unwrap();

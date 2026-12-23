@@ -125,10 +125,15 @@ async fn a_convert_job_adds_the_copy_and_then_matches_it() {
         .find(|file| file.copy.as_ref() == Some(&copy))
         .expect("the converted copy");
     store
-        .set_copy_stored(&edition, "local", &made.storage_key)
+        .set_copy_stored(
+            &edition,
+            "local",
+            &bookclerk_library::CopyLabel::default(),
+            &made.storage_key,
+        )
         .await
         .unwrap();
-    assert_eq!(store.copy_cut(&edition, "local").await.unwrap(), None);
+    assert_eq!(store.copy_cut(&edition, "local", None).await.unwrap(), None);
     let cut = bookclerk_library::CopyTimelineCut {
         lead_in_ms: 4_000,
         tail_ms: 0,
@@ -160,7 +165,10 @@ async fn a_convert_job_adds_the_copy_and_then_matches_it() {
         .await
         .unwrap();
     assert_eq!(remade, "converted=1 matched=0 failed=0");
-    assert_eq!(store.copy_cut(&edition, "local").await.unwrap(), Some(cut));
+    assert_eq!(
+        store.copy_cut(&edition, "local", None).await.unwrap(),
+        Some(cut)
+    );
 
     let main = OutputCopy::parse("m4b:original").unwrap();
     let err = convert_titles(&state, &destinations, ASIN, None, &main, false, None)
