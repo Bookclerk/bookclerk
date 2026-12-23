@@ -1390,6 +1390,7 @@ methods on [`ContentSource`](../../packages/plugin-sdk/src/plugin.ts) and
 | `readFeed` | `{ feedId, region, cursor, limit }` → `FeedPage`: one page of a feed in rank order. The host calls it only on a store that declares `catalog.feeds` |
 | `readPersonalState` | `{ accountId, credential, productIds, syncToken, cursor, fields }` → `{ entries, nextCursor, syncToken, refreshedCredentials? }`: the account holder's own listening position, finished flag, ratings, review, reading status and reading dates per title (see [Personal state](#personal-state)). The host calls it only on a store that declares `catalog.personalReads` |
 | `writePersonalState` | `{ accountId, credential, changes }` → `{ outcomes, refreshedCredentials? }`: save the account holder's changes on the store, one outcome per change. The host calls it only for fields the store declares in `catalog.personalWrites` |
+| `listWantedTitles` | `{ accountId, credential, cursor }` → `{ titles, nextCursor, refreshedCredentials? }`: one page of the titles the account holder wants to read, which the host keeps in step with that patron's wishlist (see [Wanted titles](#wanted-titles)). The host calls it only on a store that declares `catalog.wantedTitles` |
 | `refreshCredentials` | `{ accountId, credentials, sourceConfig, refreshWithinMs }` → `{ refreshedCredentials?, validUntilUnixMs? }`: renew the sign-in now when its access token expires within `refreshWithinMs` (`0` only an expired one; the largest value always), and say when the token now held expires. The install that keeps a single-keeper account calls it ahead of expiry (see [Refreshed credentials](#refreshed-credentials)). It must not license or download. The default in every SDK fails with `unsupported`; fail with `unauthorized` when the store refuses the sign-in |
 
 #### Browser sign-in
@@ -1962,6 +1963,54 @@ the value both sides last agreed on, so a store needs no merge logic of
 its own. It syncs after each scan of the account and shortly after the
 patron edits or listens to a book (see
 [Store sync](../server/stores.md#store-sync)).
+
+#### Wanted titles
+
+A store that keeps a want-to-read list for the account holder sets
+`catalog.wantedTitles` and answers `listWantedTitles`. After each sync of
+the whole account the host reads the list and brings the linked patron's
+wishlist in step with it: new titles the library does not hold are wished
+for, and a wish whose title left the list is cancelled (see
+[Want-to-read books on the wishlist](../server/stores.md#want-to-read-books-on-the-wishlist)).
+The patron's own wishes go the other way when the store also has
+`personalMatch = "identifiers"` and `readingStatus` in both `personalReads`
+and `personalWrites`: the host reads each title's status and writes
+`wantToRead`, or `none` to take one off the list. Report
+`readingStatusChangedAtUnixMs`, which decides when both sides changed.
+Reading the list works without any `personalReads` or `personalWrites` field, under the
+same rules: one linked patron, and the account's sync switched on.
+
+`listWantedTitles` takes `{ accountId, credential, cursor }` (an empty
+`cursor` asks for the first page) and returns `{ titles, nextCursor }`.
+Each `WantedTitle` has:
+
+- `storeRef`: the store's own id for the title, the same on every read.
+  The host remembers which wish it stands for. It must be the `storeRef`
+  that `readPersonalState` answers for the same title.
+- `title`, `authors` (names, first author first) and an optional `https`
+  `coverUrl`.
+- `identifiers`: those of the work and of its audiobook editions, best
+  first. A wish names the first ISBN and the first ASIN.
+- `otherIdentifiers`: those of its print and ebook editions, which the
+  host uses only to find the title in the library.
+
+All pages together are the whole list: a title on no page reads as no
+longer wanted. So fail the call when part of the list could not be read,
+rather than leave titles out. Only a title your store itself no longer
+describes may be missing: before the host cancels a wish it asks a store
+that answers `readingStatus` which shelf the title is on, and takes any
+other store at its list's word. The host follows at most 200 pages.
+
+The host refuses a whole page that has more than 50 titles or repeats a
+`storeRef`, or has a `storeRef` that is blank, over 256 bytes or holds a
+control character, a `title` that is blank, over 2,048 bytes or holds a
+control character, more than 16 authors or a name that is blank, over 256
+bytes or holds a control character, more than 16 identifiers in either
+list or an invalid one, a `coverUrl` that is not an `https` address within 2,048
+bytes that names its host (no IP address) and no user, a `nextCursor` over
+512 bytes or equal to the cursor it sent, or refreshed credentials over their cap. The time limit and error codes
+are those of [Personal state](#personal-state), and the SDK defaults fail
+with `unsupported`.
 
 #### Declaring media
 

@@ -179,12 +179,21 @@ async fn prepare_named(
         }
         let mut found = None;
         for dest in &destinations.items {
+            // The main output's copy names the title; one stored under no
+            // copy's name stands for it, and another copy only when neither
+            // is there.
+            let main = dest.options.copies_to_make().into_iter().next();
             let tracked = copies
                 .iter()
-                .find(|row| {
+                .filter(|row| {
                     row.edition_id == title.edition_id
                         && row.destination == dest.id.as_str()
                         && row.state == bookclerk_library::CopyState::Stored
+                })
+                .min_by_key(|row| match row.label.copy() {
+                    copy if copy == main.as_ref() => 0u8,
+                    None => 1,
+                    Some(_) => 2,
                 })
                 .and_then(|row| row.storage_key.as_deref());
             let mut key = None;

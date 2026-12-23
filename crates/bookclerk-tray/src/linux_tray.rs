@@ -1,139 +1,171 @@
-//! StatusNotifierItem tray via `ksni` (no GTK).
+//! The Linux tray: a StatusNotifierItem ([`crate::sni`]), with no GTK.
 
-use std::sync::mpsc::{self, SyncSender};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc;
 
-use ksni::blocking::TrayMethods;
-use ksni::menu::StandardItem;
-use ksni::{MenuItem, ToolTip, Tray};
-
-use crate::client::{SharedTrayConfig, TrayConfig};
+use crate::client::SharedTrayConfig;
 use crate::icon;
+use crate::menu::TrayAction;
+use crate::sni;
 
-/// StatusNotifierItem tray that opens the UI, triggers scan, and copies the operator token.
+/// StatusNotifierItem tray that opens the UI, triggers a scan, and copies a sign-in link.
 pub struct BookclerkTray {
     /// Shared daemon listen URL and operator token used by menu actions.
     client: SharedTrayConfig,
-    /// Embedded pixmap shown in the panel.
-    icon: ksni::Icon,
-    /// Oneshot sender that unblocks [`BookclerkTray::run`] when Hide tray is chosen (does not exit the daemon).
-    quit_tx: Arc<Mutex<Option<SyncSender<()>>>>,
 }
 
 impl BookclerkTray {
-    /// Builds a tray bound to `config` with the default Bookclerk pixmap.
+    /// Builds a tray bound to `config`.
     pub fn new(config: SharedTrayConfig) -> Self {
-        Self {
-            client: config,
-            icon: icon::tray_icon(),
-            quit_tx: Arc::new(Mutex::new(None)),
-        }
+        Self { client: config }
     }
 
-    /// Spawns the SNI host and blocks until Hide tray; the daemon process stays running.
+    /// Shows the tray icon and handles its clicks on this thread until Hide
+    /// tray; the daemon process stays running.
+    ///
+    /// The D-Bus side runs on a runtime of its own, so a slow action never
+    /// keeps the panel waiting. Dropping the runtime closes the connection,
+    /// which takes the icon away.
+    ///
+    /// # Errors
+    ///
+    /// When there is no session bus, or no panel that shows tray icons.
     pub fn run(self) -> anyhow::Result<()> {
-        let (tx, rx) = mpsc::sync_channel(1);
-        *self.quit_tx.lock().expect("quit lock") = Some(tx);
-        let _handle = self.spawn()?;
-        // Block until Quit tray — do not exit the daemon process.
-        let _ = rx.recv();
+        self.run_on(zbus::connection::Builder::session())
+    }
+
+    /// [`Self::run`] on the bus that `builder` connects to.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::run`].
+    fn run_on(self, builder: zbus::connection::Builder<'_>) -> anyhow::Result<()> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .thread_name("bookclerk-tray-dbus")
+            .enable_all()
+            .build()?;
+        let (actions, clicks) = mpsc::channel();
+        let name = format!("org.kde.StatusNotifierItem-{}-1", std::process::id());
+        let (conn, changes) = runtime.block_on(async {
+            let conn = sni::serve(builder, icon::tray_icon(), actions).await?;
+            conn.request_name(name.as_str()).await?;
+            let changes = sni::watcher_changes(&conn).await;
+            sni::register(&conn, &name).await?;
+            anyhow::Ok((conn, changes))
+        })?;
+        let entered = runtime.enter();
+        bookclerk_config::task::spawn_service(sni::WATCH_SERVICE, async move {
+            match changes {
+                Ok(changes) => sni::follow_watcher(&conn, &name, changes).await,
+                Err(err) => {
+                    tracing::debug!(%err, "the tray does not follow panel restarts");
+                    // Keep serving the icon the panel has.
+                    std::future::pending::<()>().await;
+                }
+            }
+        });
+        drop(entered);
+        for action in clicks {
+            if action == TrayAction::Hide {
+                break;
+            }
+            self.act(action);
+        }
         Ok(())
     }
 
-    /// Runs `f` with the current tray config; a poisoned lock logs and yields `None`.
-    fn with_client<R>(&self, f: impl FnOnce(&TrayConfig) -> R) -> Option<R> {
-        match self.client.lock() {
-            Ok(guard) => Some(f(&guard)),
+    /// Does what a click asked for, logging a failure.
+    fn act(&self, action: TrayAction) {
+        let client = match self.client.lock() {
+            Ok(client) => client,
             Err(err) => {
                 tracing::error!(%err, "tray config lock poisoned");
-                None
+                return;
             }
+        };
+        match action {
+            TrayAction::Open => {
+                if let Err(err) = client.open_ui() {
+                    tracing::warn!(%err, "open UI failed");
+                }
+            }
+            TrayAction::Scan => {
+                if let Err(err) = client.trigger_scan() {
+                    tracing::warn!(%err, "scan failed");
+                }
+            }
+            TrayAction::CopySignInLink => client.copy_sign_in_link(),
+            // The run loop ends on it.
+            TrayAction::Hide => {}
         }
     }
 }
 
-impl Tray for BookclerkTray {
-    fn id(&self) -> String {
-        "bookclerk".into()
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead as _, BufReader};
+    use std::net::TcpListener;
+    use std::os::unix::net::UnixStream;
+    use std::sync::{Arc, Mutex};
+
+    use zbus::connection::Builder;
+    use zbus::Variant;
+
+    use super::*;
+    use crate::client::TrayConfig;
+    use crate::sni::tests::{item_name, panel, proxy};
+
+    /// A tray for a daemon at `base_url` that asks for no sign-in.
+    fn tray(base_url: String) -> BookclerkTray {
+        BookclerkTray::new(Arc::new(Mutex::new(TrayConfig {
+            base_url,
+            auth_enabled: false,
+            operator_token: None,
+        })))
     }
 
-    fn title(&self) -> String {
-        "Bookclerk".into()
+    #[tokio::test(flavor = "multi_thread")]
+    async fn clicks_act_until_the_tray_is_hidden() {
+        let daemon = TcpListener::bind("127.0.0.1:0").unwrap();
+        let tray = tray(format!("http://{}", daemon.local_addr().unwrap()));
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let running = std::thread::spawn(move || tray.run_on(Builder::unix_stream(ours).p2p()));
+        let (panel, registered) = panel(theirs, true).await;
+        let menu = proxy(&panel, "/MenuBar", "com.canonical.dbusmenu").await;
+        let click = |id: i32| (id, "clicked", Variant::from(0_i32), 0_u32);
+
+        // Scan library, which the daemon hears and hangs up on.
+        menu.call::<_, _, ()>("Event", &click(2)).await.unwrap();
+        let request = tokio::task::spawn_blocking(move || {
+            let (stream, _) = daemon.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(stream).read_line(&mut line).unwrap();
+            line
+        })
+        .await
+        .unwrap();
+        assert!(request.starts_with("POST "), "{request}");
+
+        // Copy sign-in link has nothing to copy here; Hide tray ends it.
+        menu.call::<_, _, ()>("Event", &click(3)).await.unwrap();
+        menu.call::<_, _, ()>("Event", &click(5)).await.unwrap();
+        tokio::task::spawn_blocking(move || running.join().unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(*registered.lock().unwrap(), [item_name()]);
     }
 
-    fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        vec![self.icon.clone()]
-    }
-
-    fn tool_tip(&self) -> ToolTip {
-        ToolTip {
-            title: "Bookclerk".into(),
-            description: "Open the library web UI in your browser".into(),
-            ..Default::default()
-        }
-    }
-
-    fn activate(&mut self, _x: i32, _y: i32) {
-        if let Some(Err(err)) = self.with_client(TrayConfig::open_ui) {
-            tracing::warn!(%err, "open UI failed");
-        }
-    }
-
-    fn menu(&self) -> Vec<MenuItem<Self>> {
-        let open = Arc::clone(&self.client);
-        let scan = Arc::clone(&self.client);
-        let token = Arc::clone(&self.client);
-        let quit_tx = Arc::clone(&self.quit_tx);
-
-        vec![
-            StandardItem {
-                label: "Open Bookclerk".into(),
-                activate: Box::new(move |_| {
-                    if let Ok(guard) = open.lock() {
-                        if let Err(err) = guard.open_ui() {
-                            tracing::warn!(%err, "open UI failed");
-                        }
-                    }
-                }),
-                ..Default::default()
-            }
-            .into(),
-            StandardItem {
-                label: "Scan library".into(),
-                activate: Box::new(move |_| {
-                    if let Ok(guard) = scan.lock() {
-                        if let Err(err) = guard.trigger_scan() {
-                            tracing::warn!(%err, "scan failed");
-                        }
-                    }
-                }),
-                ..Default::default()
-            }
-            .into(),
-            StandardItem {
-                label: "Copy sign-in link".into(),
-                activate: Box::new(move |_| {
-                    if let Ok(guard) = token.lock() {
-                        guard.copy_sign_in_link();
-                    }
-                }),
-                ..Default::default()
-            }
-            .into(),
-            MenuItem::Separator,
-            StandardItem {
-                label: "Hide tray".into(),
-                icon_name: "window-close".into(),
-                activate: Box::new(move |_| {
-                    if let Ok(guard) = quit_tx.lock() {
-                        if let Some(tx) = guard.as_ref() {
-                            let _ = tx.try_send(());
-                        }
-                    }
-                }),
-                ..Default::default()
-            }
-            .into(),
-        ]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_desktop_that_shows_no_icons_ends_the_tray() {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let running = std::thread::spawn(move || {
+            tray("http://127.0.0.1:9".to_string()).run_on(Builder::unix_stream(ours).p2p())
+        });
+        let _panel = panel(theirs, false).await;
+        let ended = tokio::task::spawn_blocking(move || running.join().unwrap())
+            .await
+            .unwrap();
+        assert!(ended.is_err());
     }
 }

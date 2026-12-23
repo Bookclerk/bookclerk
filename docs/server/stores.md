@@ -185,6 +185,34 @@ reading dates in step with their store account. The design is in the
   and a book's sync is tried again after 2, 5 and 20 minutes. A sync of
   the whole account waits for the next scan.
 
+#### Want-to-read books on the wishlist
+
+A store that keeps a want-to-read list, such as
+[Hardcover](integrations.md#hardcover-shelves), is kept in step with the
+patron's wishlist, both ways. There is nothing to set up.
+
+- The first sync joins the two lists and removes nothing. A book on the
+  store's list that the library does not have becomes a wish, and a wish
+  goes on the store's list.
+- After that, adding or removing a book on either side does the same on the
+  other. When both changed, the later change wins. The store does not say
+  when a book was taken off its list, so that counts as done when the sync
+  finds it.
+- A wish you make or remove reaches the store about a minute later. Changes
+  on the store arrive when the whole account syncs, after its scan.
+- A book you move to another shelf on the store, such as *Read*, is no
+  longer wanted, so its wish goes. A book already on another shelf stays
+  there when you wish for it.
+- A book the library gets stays on the store's list, also when you remove
+  its wish.
+- Books coming in are matched by their identifiers (ISBN, ASIN and the
+  store's own book id), of any edition. A book no identifier places is
+  matched by title and authors, as a wish made by hand is.
+- Wishes going out are matched by identifiers only. A wish without one, or
+  one the store does not know, stays in Bookclerk alone.
+- Turning the account's sync off on **Accounts** stops it. Both lists stay
+  as they are.
+
 ### Matching to Audible's catalog
 
 After a scan, books from other stores can get an Audible ASIN from

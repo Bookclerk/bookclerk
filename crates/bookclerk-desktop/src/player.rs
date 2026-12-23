@@ -16,7 +16,7 @@
 //! - The page describes what is playing (`describe`, `state`, `position`)
 //!   so the system's media controls show it: MPRIS on Linux, the System
 //!   Media Transport Controls on Windows, Now Playing on macOS
-//!   ([`souvlaki`]). Those are driven from the main thread only.
+//!   ([`crate::controls`]). Those are driven from the main thread only.
 //!
 //! The page passes plain values: every command is parsed into
 //! [`PlayerCommand`] and checked before anything runs, and a track must be
@@ -32,13 +32,11 @@ use bookclerk_player_engine::{
 };
 use bookclerkd::embedded::{EmbeddedHost, PcmStream};
 use serde::Deserialize;
-use souvlaki::{
-    MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig,
-    SeekDirection,
-};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager as _};
 use tokio::runtime::Handle;
+
+use crate::controls::{Button, Controls, Direction, NowPlaying, Playback};
 
 /// Longest position or length the page may state, in milliseconds: sixty
 /// days, the playback core's own limit.
@@ -49,13 +47,6 @@ const MAX_TEXT_BYTES: usize = 512;
 
 /// Most bytes of a track path.
 const MAX_TRACK_BYTES: usize = 256;
-
-/// The name the system's media controls show, and the D-Bus name on Linux
-/// (`org.mpris.MediaPlayer2.bookclerk`).
-const CONTROLS_NAME: &str = "Bookclerk";
-
-/// The D-Bus name suffix on Linux.
-const DBUS_NAME: &str = "bookclerk";
 
 /// What the page may ask of the player.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -253,42 +244,36 @@ pub fn event_json(event: &PlayerEvent) -> String {
 ///
 /// # Returns
 ///
-/// The JSON text, or `None` for a control the page does not answer.
-pub fn remote_json(event: &MediaControlEvent) -> Option<String> {
-    let seconds = |duration: &Duration| duration.as_secs_f64();
-    let value = match event {
-        MediaControlEvent::Play => serde_json::json!({"type": "remote", "action": "play"}),
-        MediaControlEvent::Pause => serde_json::json!({"type": "remote", "action": "pause"}),
-        MediaControlEvent::Toggle => serde_json::json!({"type": "remote", "action": "toggle"}),
-        MediaControlEvent::Stop => serde_json::json!({"type": "remote", "action": "pause"}),
-        MediaControlEvent::Next => serde_json::json!({"type": "remote", "action": "nexttrack"}),
-        MediaControlEvent::Previous => {
-            serde_json::json!({"type": "remote", "action": "previoustrack"})
-        }
-        MediaControlEvent::Seek(direction) => serde_json::json!({
+/// The JSON text, or `None` for a button the page does not answer.
+pub fn remote_json(button: Button) -> Option<String> {
+    let action = |action: &str| serde_json::json!({"type": "remote", "action": action});
+    let value = match button {
+        Button::Play => action("play"),
+        Button::Pause | Button::Stop => action("pause"),
+        Button::Toggle => action("toggle"),
+        Button::Next => action("nexttrack"),
+        Button::Previous => action("previoustrack"),
+        Button::Seek(direction) => action(seek_action(direction)),
+        Button::SeekBy(direction, by) => serde_json::json!({
             "type": "remote",
-            "action": seek_action(*direction),
+            "action": seek_action(direction),
+            "seekOffset": by.as_secs_f64(),
         }),
-        MediaControlEvent::SeekBy(direction, by) => serde_json::json!({
-            "type": "remote",
-            "action": seek_action(*direction),
-            "seekOffset": seconds(by),
-        }),
-        MediaControlEvent::SetPosition(MediaPosition(at)) => serde_json::json!({
+        Button::SetPosition(at) => serde_json::json!({
             "type": "remote",
             "action": "seekto",
-            "seekTime": seconds(at),
+            "seekTime": at.as_secs_f64(),
         }),
-        _ => return None,
+        Button::Raise => return None,
     };
     Some(value.to_string())
 }
 
 /// The Media Session action for a seek direction.
-fn seek_action(direction: SeekDirection) -> &'static str {
+fn seek_action(direction: Direction) -> &'static str {
     match direction {
-        SeekDirection::Forward => "seekforward",
-        SeekDirection::Backward => "seekbackward",
+        Direction::Forward => "seekforward",
+        Direction::Backward => "seekbackward",
     }
 }
 
@@ -453,7 +438,7 @@ fn pull<T: Copy + Default + Send + 'static>(
 
 thread_local! {
     /// The system's media controls; made and used on the main thread only.
-    static CONTROLS: RefCell<Option<MediaControls>> = const { RefCell::new(None) };
+    static CONTROLS: RefCell<Option<Controls>> = const { RefCell::new(None) };
 }
 
 /// What the media controls show, kept so a state change can restate the
@@ -566,15 +551,11 @@ impl NativePlayer {
                 };
                 if let Some((title, artist)) = retitle {
                     self.on_main(move |controls| {
-                        let metadata = MediaMetadata {
-                            title: title.as_deref(),
-                            artist: artist.as_deref(),
+                        controls.describe(&NowPlaying {
+                            title,
+                            artist,
                             duration: Some(Duration::from_millis(duration_ms)),
-                            ..MediaMetadata::default()
-                        };
-                        if let Err(err) = controls.set_metadata(metadata) {
-                            tracing::debug!(error = ?err, "media controls refused the length");
-                        }
+                        });
                     });
                 }
                 if let Some(state) = state {
@@ -630,26 +611,22 @@ impl NativePlayer {
         let app = self.app.clone();
         let events = Arc::clone(&self.events);
         self.on_main_or_attach(app, events, move |controls| {
-            let metadata = MediaMetadata {
-                title: title.as_deref(),
-                artist: artist.as_deref(),
-                ..MediaMetadata::default()
-            };
-            let outcome = match title {
-                Some(_) => controls.set_metadata(metadata),
-                None => controls
-                    .set_metadata(MediaMetadata::default())
-                    .and_then(|()| controls.set_playback(MediaPlayback::Stopped)),
-            };
-            if let Err(err) = outcome {
-                tracing::debug!(error = ?err, "media controls refused the metadata");
+            if title.is_some() {
+                controls.describe(&NowPlaying {
+                    title,
+                    artist,
+                    duration: None,
+                });
+            } else {
+                controls.describe(&NowPlaying::default());
+                controls.set_playback(Playback::Stopped);
             }
         });
     }
 
     /// Runs `update` on the media controls, on the main thread, when they
     /// exist.
-    fn on_main(&self, update: impl FnOnce(&mut MediaControls) + Send + 'static) {
+    fn on_main(&self, update: impl FnOnce(&mut Controls) + Send + 'static) {
         let queued = self.app.run_on_main_thread(move || {
             CONTROLS.with_borrow_mut(|controls| {
                 if let Some(controls) = controls.as_mut() {
@@ -667,12 +644,13 @@ impl NativePlayer {
         &self,
         app: AppHandle,
         events: Arc<Mutex<Option<Channel<String>>>>,
-        update: impl FnOnce(&mut MediaControls) + Send + 'static,
+        update: impl FnOnce(&mut Controls) + Send + 'static,
     ) {
+        let runtime = self.runtime.clone();
         let queued = self.app.run_on_main_thread(move || {
             CONTROLS.with_borrow_mut(|controls| {
                 if controls.is_none() {
-                    *controls = attach_controls(&app, events);
+                    *controls = attach_controls(&app, &runtime, events);
                 }
                 if let Some(controls) = controls.as_mut() {
                     update(controls);
@@ -686,16 +664,13 @@ impl NativePlayer {
 }
 
 /// States play or pause, with the position, in the media controls.
-fn set_playback(controls: &mut MediaControls, state: ControlsState, position_ms: u64) {
-    let progress = Some(MediaPosition(Duration::from_millis(position_ms)));
-    let playback = match state {
-        ControlsState::None => MediaPlayback::Stopped,
-        ControlsState::Paused => MediaPlayback::Paused { progress },
-        ControlsState::Playing => MediaPlayback::Playing { progress },
-    };
-    if let Err(err) = controls.set_playback(playback) {
-        tracing::debug!(error = ?err, "media controls refused the state");
-    }
+fn set_playback(controls: &mut Controls, state: ControlsState, position_ms: u64) {
+    let at = Duration::from_millis(position_ms);
+    controls.set_playback(match state {
+        ControlsState::None => Playback::Stopped,
+        ControlsState::Paused => Playback::Paused(at),
+        ControlsState::Playing => Playback::Playing(at),
+    });
 }
 
 /// Makes the system's media controls for the main window and routes their
@@ -703,51 +678,27 @@ fn set_playback(controls: &mut MediaControls, state: ControlsState, position_ms:
 ///
 /// # Returns
 ///
-/// `None` when this system has none to offer (no session bus, for one);
-/// the player still plays.
+/// `None` when this system has none to offer; the player still plays.
 fn attach_controls(
     app: &AppHandle,
+    runtime: &Handle,
     events: Arc<Mutex<Option<Channel<String>>>>,
-) -> Option<MediaControls> {
-    #[cfg(windows)]
-    let hwnd = app
-        .get_webview_window(bookclerkd::embedded::MAIN_WINDOW_LABEL)
-        .and_then(|window| window.hwnd().ok())
-        .map(|hwnd| hwnd.0);
-    #[cfg(not(windows))]
-    let hwnd = None;
-    let config = PlatformConfig {
-        display_name: CONTROLS_NAME,
-        dbus_name: DBUS_NAME,
-        hwnd,
-    };
-    let mut controls = match MediaControls::new(config) {
-        Ok(controls) => controls,
-        Err(err) => {
-            tracing::info!(error = ?err, "no system media controls");
-            return None;
-        }
-    };
+) -> Option<Controls> {
     let raise = app.clone();
-    let attached = controls.attach(move |event| {
-        if matches!(event, MediaControlEvent::Raise) {
+    Controls::attach(app, runtime, move |button| {
+        if button == Button::Raise {
             if let Some(window) = raise.get_webview_window(bookclerkd::embedded::MAIN_WINDOW_LABEL)
             {
                 let _ = window.set_focus();
             }
             return;
         }
-        if let Some(json) = remote_json(&event) {
+        if let Some(json) = remote_json(button) {
             if let Some(channel) = lock(&events).as_ref() {
                 let _ = channel.send(json);
             }
         }
-    });
-    if let Err(err) = attached {
-        tracing::info!(error = ?err, "the system media controls could not be attached");
-        return None;
-    }
-    Some(controls)
+    })
 }
 
 #[cfg(test)]
@@ -826,20 +777,13 @@ mod tests {
         );
         assert_eq!(event_json(&PlayerEvent::Ended), r#"{"type":"ended"}"#);
         assert_eq!(
-            remote_json(&MediaControlEvent::SeekBy(
-                SeekDirection::Backward,
-                Duration::from_secs(10)
-            ))
-            .as_deref(),
+            remote_json(Button::SeekBy(Direction::Backward, Duration::from_secs(10))).as_deref(),
             Some(r#"{"action":"seekbackward","seekOffset":10.0,"type":"remote"}"#)
         );
         assert_eq!(
-            remote_json(&MediaControlEvent::SetPosition(MediaPosition(
-                Duration::from_millis(1_500)
-            )))
-            .as_deref(),
+            remote_json(Button::SetPosition(Duration::from_millis(1_500))).as_deref(),
             Some(r#"{"action":"seekto","seekTime":1.5,"type":"remote"}"#)
         );
-        assert_eq!(remote_json(&MediaControlEvent::Quit), None);
+        assert_eq!(remote_json(Button::Raise), None);
     }
 }

@@ -22,7 +22,7 @@ export function usePreferences(): PreferencesContextValue {
 }
 
 /**
- * Registers a listener invoked when Discover shelf visibility prefs change.
+ * Registers a listener invoked when a preference changes the Discover shelves.
  *
  * @param listener - Callback, or `null` to clear.
  */
@@ -32,7 +32,7 @@ export function useRegisterShelvesChangeListener(listener: ShelvesListener | nul
 
   useEffect(() => {
     if (!setOnShelvesChange) return;
-    setOnShelvesChange(() => listenerRef.current?.());
+    setOnShelvesChange((read) => listenerRef.current?.(read));
     return () => setOnShelvesChange(null);
   }, [setOnShelvesChange, listenerRef]);
 }

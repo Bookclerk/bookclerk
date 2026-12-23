@@ -2312,6 +2312,15 @@
             "name": "RatingScale"
           },
           "offset": 2
+        },
+        {
+          "name": "wantedTitles",
+          "codeOrder": 13,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 9
         }
       ]
     },
@@ -3685,6 +3694,46 @@
           "type": {
             "kind": "struct",
             "name": "EntityListingReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ContentSource.listWantedTitles$Params": {
+      "name": "ContentSource.listWantedTitles$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "params",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "ListWantedTitlesParams"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ContentSource.listWantedTitles$Results": {
+      "name": "ContentSource.listWantedTitles$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "WantedTitlesReply"
           },
           "offset": 0
         }
@@ -11130,6 +11179,44 @@
             "kind": "uint32"
           },
           "offset": 1
+        }
+      ]
+    },
+    "ListWantedTitlesParams": {
+      "name": "ListWantedTitlesParams",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 3,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "accountId",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "credential",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "AccountCredential"
+          },
+          "offset": 1
+        },
+        {
+          "name": "cursor",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 2
         }
       ]
     },
@@ -22386,6 +22473,152 @@
         }
       ]
     },
+    "WantedTitle": {
+      "name": "WantedTitle",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 6,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "storeRef",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "title",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        },
+        {
+          "name": "authors",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "text"
+            }
+          },
+          "offset": 2
+        },
+        {
+          "name": "identifiers",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "Identifier"
+            }
+          },
+          "offset": 3
+        },
+        {
+          "name": "otherIdentifiers",
+          "codeOrder": 4,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "Identifier"
+            }
+          },
+          "offset": 4
+        },
+        {
+          "name": "coverUrl",
+          "codeOrder": 5,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 5
+        }
+      ]
+    },
+    "WantedTitles": {
+      "name": "WantedTitles",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 3,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "titles",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "WantedTitle"
+            }
+          },
+          "offset": 0
+        },
+        {
+          "name": "nextCursor",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        },
+        {
+          "name": "refreshedCredentials",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "data"
+          },
+          "offset": 2
+        }
+      ]
+    },
+    "WantedTitlesReply": {
+      "name": "WantedTitlesReply",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 2,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "ok",
+          "codeOrder": 0,
+          "discriminantValue": 0,
+          "type": {
+            "kind": "struct",
+            "name": "WantedTitles"
+          },
+          "offset": 0
+        },
+        {
+          "name": "err",
+          "codeOrder": 1,
+          "discriminantValue": 1,
+          "type": {
+            "kind": "struct",
+            "name": "PluginError"
+          },
+          "offset": 0
+        }
+      ]
+    },
     "WebhookAckRequest": {
       "name": "WebhookAckRequest",
       "file": "plugin.capnp",
@@ -23999,6 +24232,12 @@
           "ordinal": 23,
           "params": "ContentSource.writePersonalState$Params",
           "results": "ContentSource.writePersonalState$Results"
+        },
+        {
+          "name": "listWantedTitles",
+          "ordinal": 24,
+          "params": "ContentSource.listWantedTitles$Params",
+          "results": "ContentSource.listWantedTitles$Results"
         }
       ]
     },
@@ -25455,6 +25694,26 @@
       "name": "maxTxnLocksPerRequest",
       "file": "plugin.capnp",
       "value": 16
+    },
+    "maxWantedTitleAuthorBytes": {
+      "name": "maxWantedTitleAuthorBytes",
+      "file": "plugin.capnp",
+      "value": 256
+    },
+    "maxWantedTitleAuthors": {
+      "name": "maxWantedTitleAuthors",
+      "file": "plugin.capnp",
+      "value": 16
+    },
+    "maxWantedTitleBytes": {
+      "name": "maxWantedTitleBytes",
+      "file": "plugin.capnp",
+      "value": 2048
+    },
+    "maxWantedTitles": {
+      "name": "maxWantedTitles",
+      "file": "plugin.capnp",
+      "value": 50
     },
     "maxWebhookBodyBytes": {
       "name": "maxWebhookBodyBytes",
