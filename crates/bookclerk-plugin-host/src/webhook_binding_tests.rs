@@ -213,10 +213,10 @@ async fn deliveries_are_pulled_and_acknowledged() {
 }
 
 #[test]
-fn an_endpoint_never_prints_its_secret() {
+fn an_endpoint_never_prints_its_key() {
     let endpoint = WebhookEndpoint {
         row: manifest(EVENTS).webhooks[0].clone(),
-        secret: Some(zeroize::Zeroizing::new(b"hunter2".to_vec())),
+        key: Some(zeroize::Zeroizing::new(b"hunter2".to_vec())),
     };
     let printed = format!("{endpoint:?}");
     assert!(!printed.contains("hunter2"));

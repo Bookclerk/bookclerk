@@ -20,6 +20,10 @@
 //!   the peer ending the stream is a clean close (1000);
 //! - heartbeat frames the guest declared at connect are answered here and
 //!   never wake the guest ([`SocketTable::inbound`]);
+//! - a heartbeat the guest sets ([`Sockets::set_heartbeat`]) is sent here on
+//!   its own timer; a beat the server never acknowledged drops the
+//!   connection, which the guest hears as a 1006 close
+//!   ([`crate::socket_heartbeat`]);
 //! - other messages queue per socket and reach the host one at a time; the
 //!   broker stops reading a socket whose queue is full, and keeps answering
 //!   heartbeats otherwise while a delivery waits for the guest to wake;
@@ -38,11 +42,11 @@ use std::time::Duration;
 use bookclerk_plugin_abi::sockets::{SocketTarget, SOCKET_CLOSE_NORMAL};
 use bookclerk_plugin_abi::{
     LimitExceeded, PluginError, Result, SocketClosed, SocketConnectRequest, SocketFrame,
-    SocketHandler, SocketInfo, SocketMessage, Sockets, MAX_SOCKETS_PER_INSTANCE,
+    SocketHandler, SocketHeartbeat, SocketInfo, SocketMessage, Sockets, MAX_SOCKETS_PER_INSTANCE,
     MAX_SOCKET_FRAME_BYTES,
 };
 use bookclerk_plugin_manifest::EgressPolicy;
-use futures::{SinkExt as _, StreamExt as _};
+use futures::{FutureExt as _, SinkExt as _, StreamExt as _};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
@@ -58,6 +62,7 @@ use tokio_tungstenite::tungstenite::protocol::{CloseFrame, WebSocketConfig};
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_tungstenite::WebSocketStream;
 
+use crate::socket_heartbeat::Beat;
 use crate::socket_table::{Inbound, SocketTable, CLOSE_TOO_BIG};
 
 /// Environment variable that starts `bookclerk-workerd` as the plugin's
@@ -77,6 +82,18 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Longest one frame write may take before the broker drops a peer that
 /// stopped reading.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// A frame write at least this long, or a beat taken this late, counts as
+/// time the broker did not read the socket, so a heartbeat's answer may be
+/// waiting unread.
+const READING_GAP: Duration = Duration::from_millis(500);
+
+/// Most waiting messages read before a due beat; a server that sends without
+/// pause can't hold the beat back for longer.
+const MAX_READS_BEFORE_BEAT: u32 = 64;
+
+/// Close reason reported when a heartbeat went unanswered.
+const HEARTBEAT_LOST: &str = "heartbeat not acknowledged";
 
 /// Messages that may wait for the guest on one socket before the broker
 /// stops reading it.
@@ -119,6 +136,8 @@ enum Command {
     Send(SocketFrame),
     /// Close with this code and reason.
     Close(u16, String),
+    /// The socket's heartbeat changed: look at its timer again.
+    HeartbeatChanged,
 }
 
 /// What one socket's reader hands its delivery task, in order.
@@ -133,6 +152,8 @@ enum Delivery {
 struct Shared {
     /// What the broker knows about each socket.
     table: RefCell<SocketTable>,
+    /// When the broker started; heartbeat times count from here.
+    started: tokio::time::Instant,
     /// Command queue of each open socket's task.
     links: RefCell<HashMap<String, mpsc::Sender<Command>>>,
     /// The plugin's effective egress policy (manifest narrowed by the
@@ -203,6 +224,7 @@ impl SocketBroker {
         Self {
             shared: Rc::new(Shared {
                 table: RefCell::new(SocketTable::new(id_prefix)),
+                started: tokio::time::Instant::now(),
                 links: RefCell::new(HashMap::new()),
                 policy,
                 tls,
@@ -354,6 +376,20 @@ impl Sockets for SocketBroker {
 
     async fn list(&self) -> Result<Vec<SocketInfo>> {
         Ok(self.shared.table.borrow().list())
+    }
+
+    async fn set_heartbeat(&self, socket: String, heartbeat: SocketHeartbeat) -> Result<()> {
+        self.shared.table.borrow_mut().set_heartbeat(
+            &socket,
+            heartbeat,
+            self.shared.started.elapsed(),
+            rand::random(),
+        )?;
+        let link = self.shared.links.borrow().get(&socket).cloned();
+        let link = link.ok_or_else(|| not_open(&socket))?;
+        link.send(Command::HeartbeatChanged)
+            .await
+            .map_err(|_| not_open(&socket))
     }
 }
 
@@ -755,6 +791,21 @@ async fn write(socket: &mut Socket, message: Message) -> bool {
     )
 }
 
+/// Sends one frame on socket `id` ([`write`]), noting a slow write so a
+/// heartbeat answer it kept from being read is not called missing.
+///
+/// # Returns
+///
+/// False when the write failed or the peer stopped reading.
+async fn write_noting(shared: &Shared, id: &str, socket: &mut Socket, frame: SocketFrame) -> bool {
+    let begun = tokio::time::Instant::now();
+    let written = write(socket, to_message(frame)).await;
+    if begun.elapsed() >= READING_GAP {
+        shared.table.borrow_mut().missed_reading(id);
+    }
+    written
+}
+
 /// Runs one open socket: guest commands out, remote frames in, until it
 /// ends; then reports the close through the delivery queue.
 ///
@@ -771,14 +822,21 @@ async fn pump(
 ) {
     // A message waiting for room in the delivery queue.
     let mut held: Option<Delivery> = None;
+    // A message read ahead of a due beat, and how many were for this beat.
+    let mut early = None;
+    let mut reads_before_beat = 0;
     let (code, reason, clean) = loop {
+        let due = shared.table.borrow().next_beat(&id);
+        let beat_at = shared.started + due.unwrap_or_default();
         tokio::select! {
             command = commands.recv() => match command {
                 Some(Command::Send(frame)) => {
-                    if !write(&mut socket, to_message(frame)).await {
+                    if !write_noting(&shared, &id, &mut socket, frame).await {
                         break (CLOSE_ABNORMAL, String::new(), false);
                     }
                 }
+                // The next turn of the loop reads the new timer.
+                Some(Command::HeartbeatChanged) => {}
                 Some(Command::Close(code, reason)) => {
                     let clean = close_socket(&mut socket, code, &reason).await;
                     break (code, reason, clean);
@@ -793,7 +851,46 @@ async fn pump(
                 (Ok(_), None) => {}
                 (Err(_), _) => break (CLOSE_GOING_AWAY, String::new(), false),
             },
-            next = socket.next(), if held.is_none() => {
+            () = tokio::time::sleep_until(beat_at), if due.is_some() && early.is_none() => {
+                // Read what already arrived before judging: it may hold the
+                // last beat's answer.
+                if held.is_none() {
+                    if reads_before_beat < MAX_READS_BEFORE_BEAT {
+                        if let Some(next) = socket.next().now_or_never() {
+                            early = Some(next);
+                            reads_before_beat += 1;
+                            continue;
+                        }
+                    } else {
+                        shared.table.borrow_mut().missed_reading(&id);
+                    }
+                }
+                reads_before_beat = 0;
+                let now = shared.started.elapsed();
+                if due.is_some_and(|due| now.saturating_sub(due) >= READING_GAP) {
+                    // The process was paused or starved: an answer may have
+                    // come meanwhile.
+                    shared.table.borrow_mut().missed_reading(&id);
+                }
+                let beat = shared.table.borrow_mut().beat(&id, now, held.is_none());
+                match beat {
+                    Beat::Wait => {}
+                    Beat::Send(frame) => {
+                        if !write_noting(&shared, &id, &mut socket, frame).await {
+                            break (CLOSE_ABNORMAL, String::new(), false);
+                        }
+                    }
+                    // The peer is gone, so no close handshake is tried: the
+                    // connection just drops.
+                    Beat::Lost => break (CLOSE_ABNORMAL, HEARTBEAT_LOST.to_string(), false),
+                }
+            }
+            next = async {
+                match early.take() {
+                    Some(next) => next,
+                    None => socket.next().await,
+                }
+            }, if held.is_none() => {
                 let frame = match next {
                     Some(Ok(Message::Text(text))) => SocketFrame::Text(text.as_str().to_string()),
                     Some(Ok(Message::Binary(bytes))) => SocketFrame::Binary(bytes.to_vec()),
@@ -816,10 +913,10 @@ async fn pump(
                     }
                     Some(Err(_)) | None => break (CLOSE_ABNORMAL, String::new(), false),
                 };
-                let decision = shared.table.borrow().inbound(&id, frame);
+                let decision = shared.table.borrow_mut().inbound(&id, frame);
                 match decision {
                     Inbound::Reply(reply) => {
-                        if !write(&mut socket, to_message(reply)).await {
+                        if !write_noting(&shared, &id, &mut socket, reply).await {
                             break (CLOSE_ABNORMAL, String::new(), false);
                         }
                     }
@@ -828,6 +925,7 @@ async fn pump(
                             Ok(()) => {}
                             Err(TrySendError::Full(item)) => {
                                 shared.queue_full.set(shared.queue_full.get() + 1);
+                                shared.table.borrow_mut().missed_reading(&id);
                                 held = Some(item);
                             }
                             Err(TrySendError::Closed(_)) => {
@@ -839,7 +937,7 @@ async fn pump(
                         let _ = close_socket(&mut socket, CLOSE_TOO_BIG, "message too big").await;
                         break (CLOSE_TOO_BIG, "message too big".to_string(), false);
                     }
-                    Inbound::Ignore => {}
+                    Inbound::Acknowledged | Inbound::Ignore => {}
                 }
             }
         }
@@ -965,8 +1063,9 @@ async fn pump_stream(
                         break (CLOSE_ABNORMAL, String::new(), false);
                     }
                 }
-                // The table refuses text on a stream before it is queued.
-                Some(Command::Send(SocketFrame::Text(_))) => {}
+                // The table refuses text and heartbeats on a stream before
+                // they are queued.
+                Some(Command::Send(SocketFrame::Text(_)) | Command::HeartbeatChanged) => {}
                 Some(Command::Close(code, reason)) => {
                     let clean = close_stream(&mut stream).await;
                     break (code, reason, clean);
@@ -987,7 +1086,7 @@ async fn pump_stream(
                     Ok(n) => SocketFrame::Binary(buffer.get(..n).unwrap_or_default().to_vec()),
                     Err(_) => break (CLOSE_ABNORMAL, String::new(), false),
                 };
-                let decision = shared.table.borrow().inbound(&id, frame);
+                let decision = shared.table.borrow_mut().inbound(&id, frame);
                 match decision {
                     // A stream declares no heartbeats, so nothing is
                     // answered here; a reply would be written as is.
@@ -996,7 +1095,9 @@ async fn pump_stream(
                             break (CLOSE_ABNORMAL, String::new(), false);
                         }
                     }
-                    Inbound::Reply(SocketFrame::Text(_)) | Inbound::Ignore => {}
+                    Inbound::Reply(SocketFrame::Text(_))
+                    | Inbound::Acknowledged
+                    | Inbound::Ignore => {}
                     Inbound::Deliver(message) => {
                         match deliveries.try_send(Delivery::Message(message)) {
                             Ok(()) => {}

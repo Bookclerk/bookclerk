@@ -45,11 +45,21 @@ use crate::taste_interests::{broad_split, interests, recency, NEW_SIGNALS};
 pub const MAX_PROFILE_SEEDS: usize = 10_000;
 
 /// Version of how a profile's works are grouped. Part of a taste's input
-/// digest, so a release that groups another way builds every profile
-/// again. 2: fine interests by k-means started from the stored ones,
+/// digest and stored with the profile ([`SemanticProfile::grouping`]), so
+/// a release that groups another way builds every profile again: the next
+/// candidate fetch does not reuse a profile of another grouping, and the
+/// radar and My Taste queue that fetch when they read one. 2: fine interests by k-means started from the stored ones,
 /// joined into broad groups, where 1 split the 400 heaviest works into at
-/// most six axes.
-const PROFILE_GROUPING: u32 = 3;
+/// most six axes. 4: a broad group lighter than one in twenty of the
+/// taste's weight joins the group it is most like. 5: names prefer a
+/// narrower genre most of an interest carries over a rung as common
+/// outside it, and catch-all genres name nothing. 6: an interest named
+/// by the top rung of a store's ladder is split in two where each half
+/// is named by something narrower. 7: so is one named by the rung just
+/// under the top, and a half may keep the old name when the other half
+/// is named apart from it. 8: a rung counts as broad by where most of
+/// the ladders naming it file it, not by the deepest one.
+const PROFILE_GROUPING: u32 = 8;
 
 /// Format of the stored profile this release writes and reads. A profile
 /// of another format does not decode and the taste is built again.
@@ -510,6 +520,10 @@ pub struct SemanticProfile {
     pub space: ProfileSpace,
     /// [`CALIBRATION_VERSION`] when written.
     pub calibration_version: u32,
+    /// The grouping version (`PROFILE_GROUPING`) when written; 0 for a
+    /// profile written before profiles carried it.
+    #[serde(default)]
+    pub grouping: u32,
     /// The background the axes were measured against
     /// ([`Reference::id`]); `None` when the scales come from the taste's
     /// own works alone, as every install's do.
@@ -550,6 +564,23 @@ pub struct ProfileGroup {
     /// The group's axes, as positions in [`SemanticProfile::axes`],
     /// heaviest first; never empty.
     pub axes: Vec<usize>,
+}
+
+/// Each weight's share of the heaviest, as the square root of the ratio,
+/// so 1 for the heaviest and 0.5 for one a quarter as heavy. With no
+/// weight at all every share is 0.
+fn shares(masses: Vec<f64>) -> Vec<f32> {
+    let heaviest = masses.iter().copied().fold(0.0_f64, f64::max);
+    masses
+        .into_iter()
+        .map(|mass| {
+            if heaviest > 0.0 {
+                narrow((mass.max(0.0) / heaviest).sqrt())
+            } else {
+                0.0
+            }
+        })
+        .collect()
 }
 
 /// The id of the broad group whose heaviest axis has the id `axis`.
@@ -1069,6 +1100,7 @@ impl SemanticProfile {
             revision: String::new(),
             space: ProfileSpace::of(space),
             calibration_version: CALIBRATION_VERSION,
+            grouping: PROFILE_GROUPING,
             reference: reference.map(|reference| reference.id.clone()),
             axes,
             groups: Vec::new(),
@@ -1099,6 +1131,45 @@ impl SemanticProfile {
             .collect()
     }
 
+    /// How much of the taste each axis carries, in the order of
+    /// [`Self::axes`], 0 to 1: the square root of its weight (the sum of
+    /// its works' weights, [`ProfileAxis::mass`]) over the heaviest
+    /// axis's, so 1 for the heaviest. Unlike [`ProfileAxis::strength`],
+    /// which is how much each of its works weighs on average, it grows
+    /// with the axis's works: nine wished books do not outweigh two
+    /// hundred on the shelves.
+    #[must_use]
+    pub fn axis_shares(&self) -> Vec<f32> {
+        shares(self.axes.iter().map(|axis| axis.mass).collect())
+    }
+
+    /// [`Self::axis_shares`] for broad groups: each group's weight is the
+    /// sum of its axes', over the heaviest group's.
+    ///
+    /// # Arguments
+    ///
+    /// * `groups` - The groups, as [`Self::broad_groups`] gives them.
+    ///
+    /// # Returns
+    ///
+    /// One share per group, in the order of `groups`.
+    #[must_use]
+    pub fn group_shares(&self, groups: &[ProfileGroup]) -> Vec<f32> {
+        shares(
+            groups
+                .iter()
+                .map(|group| {
+                    group
+                        .axes
+                        .iter()
+                        .filter_map(|at| self.axes.get(*at))
+                        .map(|axis| axis.mass)
+                        .sum()
+                })
+                .collect(),
+        )
+    }
+
     /// The profile with its axes joined into broad groups when it has
     /// more than a radar draws ([`broad_split`] on where they point),
     /// each group named by `name` from its axes' positions.
@@ -1115,10 +1186,11 @@ impl SemanticProfile {
         self.groups = Vec::new();
         if self.axes.len() > MAX_TASTE_AXES {
             let centres: Vec<Vec<f32>> = self.axes.iter().map(|a| a.centroid.clone()).collect();
-            let labels = broad_split(&centres);
-            let count = labels.iter().copied().max().map_or(0, |most| most + 1);
+            let masses: Vec<f64> = self.axes.iter().map(|a| a.mass).collect();
+            let split = broad_split(&centres, &masses);
+            let count = split.iter().copied().max().map_or(0, |most| most + 1);
             let mut members: Vec<Vec<usize>> = vec![Vec::new(); count];
-            for (at, label) in labels.iter().enumerate() {
+            for (at, label) in split.iter().enumerate() {
                 members[*label].push(at);
             }
             members.retain(|axes| !axes.is_empty());
@@ -1345,6 +1417,13 @@ impl SemanticProfile {
         self.seeds.with_vector * 2 >= self.seeds.wanted
     }
 
+    /// Whether this release groups works as the profile was grouped. One
+    /// grouped another way still serves a ranking, but is built again.
+    #[must_use]
+    pub fn is_current_grouping(&self) -> bool {
+        self.grouping == PROFILE_GROUPING
+    }
+
     /// Whether this release can measure vectors of `space` against the
     /// profile.
     #[must_use]
@@ -1452,7 +1531,7 @@ impl SemanticProfile {
         vector: &[f32],
         work_id: &str,
     ) -> std::result::Result<BookFit, FitUnavailable> {
-        self.fit_of(space, vector, Some((work_id, vector_stamp(vector))))
+        self.fit_of(space, vector, Some((work_id, vector_stamp(vector), vector)))
     }
 
     /// [`Self::fit_known`] for a caller that holds the work's vector in
@@ -1471,16 +1550,47 @@ impl SemanticProfile {
         work_id: &str,
         stamp: &str,
     ) -> std::result::Result<BookFit, FitUnavailable> {
-        self.fit_of(space, vector, Some((work_id, stamp.to_string())))
+        self.fit_of(space, vector, Some((work_id, stamp.to_string(), vector)))
     }
 
-    /// The fit of `vector`, measured without the share of the axis it is
-    /// on that `known` (a work id and the stamp of its stored vector) has.
+    /// The fit of a library work the library knows by little more than
+    /// its title, read from a store listing's text instead: `listing` is
+    /// what is measured, while the work is found in the profile by its id
+    /// and its own vector (`built`, stored with `stamp`), as
+    /// [`Self::fit_known_stamped`] finds it.
+    ///
+    /// The share a member has of its axis is that of `built`, so `built`
+    /// is what is taken out of the axis before `listing` is measured
+    /// against the rest: taking `listing` out would move the axis where
+    /// no work put it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::fit_known`]: a work on an axis whose vector was
+    /// embedded again since the build has no fit until the profile is
+    /// built again.
+    pub fn fit_known_by_listing(
+        &self,
+        space: &VectorSpace,
+        listing: &[f32],
+        work_id: &str,
+        built: &[f32],
+        stamp: &str,
+    ) -> std::result::Result<BookFit, FitUnavailable> {
+        if built.len() != listing.len() {
+            return Err(FitUnavailable::OtherLength);
+        }
+        self.fit_of(space, listing, Some((work_id, stamp.to_string(), built)))
+    }
+
+    /// The fit of `vector`, measured without the share of the axis that
+    /// `known` (a work id, the stamp of its stored vector and that vector)
+    /// has.
     fn fit_of(
         &self,
         space: &VectorSpace,
         vector: &[f32],
-        known: Option<(&str, String)>,
+        known: Option<(&str, String, &[f32])>,
     ) -> std::result::Result<BookFit, FitUnavailable> {
         if !self.serves(space) {
             return Err(FitUnavailable::OtherSpace);
@@ -1493,9 +1603,9 @@ impl SemanticProfile {
             return Err(FitUnavailable::OtherLength);
         }
         let book = unit(vector);
-        let (known, stamp) = match known {
-            Some((id, stamp)) => (Some(id), Some(stamp)),
-            None => (None, None),
+        let (known, stamp, built) = match known {
+            Some((id, stamp, built)) => (Some(id), Some(stamp), unit(built)),
+            None => (None, None, None),
         };
         let changed = known.is_some_and(|id| {
             self.axes
@@ -1521,12 +1631,12 @@ impl SemanticProfile {
                         .filter(|member| member.built_with.is_none() || member.built_with == stamp)
                         .map(|member| member.weight.max(0.0))
                 });
-                let closeness = match (weight, &book) {
-                    (Some(weight), Some(book)) if axis.mass - weight > 1e-9 => {
+                let closeness = match (weight, &book, &built) {
+                    (Some(weight), Some(book), Some(built)) if axis.mass - weight > 1e-9 => {
                         let rest: Vec<f64> = axis
                             .centroid
                             .iter()
-                            .zip(book)
+                            .zip(built)
                             .map(|(mean, x)| f64::from(*mean) * axis.mass - weight * x)
                             .collect();
                         narrow(cosine(&rest, book))
@@ -1839,13 +1949,17 @@ impl ProfileInputs {
             .collect();
         let with_vector: Vec<String> = axis_seeds.iter().map(|seed| seed.work_id.clone()).collect();
         let works = library.works_by_ids(&with_vector).await?;
-        // A wished work is named from what its wish knows of the book.
-        let wished: HashMap<String, crate::embed::WishText> = library
+        // A wished work is named from what its wish knows of the book, and
+        // a work the catalog added with a title alone from its store
+        // listing, as it was embedded.
+        let mut wished: HashMap<String, crate::embed::WishText> = library
             .list_global_request_queue()
             .await?
             .iter()
             .map(|entry| (entry.work_id.clone(), crate::embed::WishText::of(entry)))
             .collect();
+        let listed: Vec<bookclerk_library::WorkRecord> = works.values().cloned().collect();
+        crate::embed::fill_from_listings(library, &listed, &mut wished).await?;
         let books: Vec<AxisBook> = axis_seeds
             .iter()
             .map(|seed| {
@@ -2008,6 +2122,150 @@ pub(crate) fn profile_of_groups(
     )
 }
 
+/// The fewest works an interest named by a broad genre rung must have to
+/// be split in two ([`split_mixed`]).
+const MIXED_MIN_WORKS: usize = 12;
+
+/// The fewest works each half of a split interest must keep.
+const MIXED_MIN_HALF: usize = 5;
+
+/// Interests named by a broad rung of a store's genre ladder, the top one
+/// or the one just under it ("Mystery, Thriller & Suspense", "Thriller &
+/// Suspense", "Science Fiction"), split in two by meaning where the
+/// halves are named apart.
+///
+/// Such a name is what an interest falls back to when its works are of
+/// several kinds the store files under one shelf (military thrillers,
+/// detective mysteries and westerns) and none of the narrower rungs
+/// covers enough of it. An interest of at least [`MIXED_MIN_WORKS`] works
+/// is split ([`crate::taste_interests::split_in_two`]) when each half
+/// keeps [`MIXED_MIN_HALF`] works and both halves are named, among the
+/// other interests, by a genre or series other than each other's and a
+/// work's title. One half may keep the old name: a mixed "Thriller &
+/// Suspense" of spy thrillers and detective mysteries leaves the spy
+/// thrillers under it and names the rest "Mystery". One split per
+/// interest and build, and none that would take the taste past
+/// [`crate::MAX_FINE_INTERESTS`]. A half that kept the broad name may be
+/// split again on a later build, which starts from it: only while it is
+/// still large enough and its halves are named apart, so each split
+/// leaves smaller, more alike interests and the splitting stops.
+///
+/// # Arguments
+///
+/// * `groups` - The interests, positions in `seeds` and `books`.
+/// * `seeds` - The works' vectors and weights.
+/// * `books` - What naming reads of each work.
+///
+/// # Returns
+///
+/// The interests, a split one's first half in its place and its second
+/// after the others.
+fn split_mixed(
+    mut groups: Vec<Vec<usize>>,
+    seeds: &[AxisSeed],
+    books: &[AxisBook],
+) -> Vec<Vec<usize>> {
+    let names = name_axes(&groups, books);
+    let count = groups.len();
+    for at in 0..count {
+        // A split adds an interest: none past the most a taste holds.
+        if groups.len() >= crate::MAX_FINE_INTERESTS {
+            break;
+        }
+        let Some(name) = names.get(at) else {
+            continue;
+        };
+        if groups[at].len() < MIXED_MIN_WORKS || !names_broad_rung(name, &groups[at], books) {
+            continue;
+        }
+        let works = groups[at].len();
+        let vectors: Vec<&[f32]> = groups[at]
+            .iter()
+            .map(|m| seeds[*m].vector.as_slice())
+            .collect();
+        let weights: Vec<f64> = groups[at].iter().map(|m| seeds[*m].weight).collect();
+        let Some(halves) = crate::taste_interests::split_in_two(&vectors, &weights) else {
+            tracing::debug!(
+                name,
+                works,
+                "a broad interest has no two halves to split into"
+            );
+            continue;
+        };
+        let (first, second): (Vec<usize>, Vec<usize>) = {
+            let mut parts = (Vec::new(), Vec::new());
+            for (member, half) in groups[at].iter().zip(&halves) {
+                if *half == 0 {
+                    parts.0.push(*member);
+                } else {
+                    parts.1.push(*member);
+                }
+            }
+            parts
+        };
+        if first.len() < MIXED_MIN_HALF || second.len() < MIXED_MIN_HALF {
+            tracing::debug!(
+                name,
+                works,
+                first = first.len(),
+                second = second.len(),
+                "a broad interest's halves are too small to split"
+            );
+            continue;
+        }
+        let mut tried = groups.clone();
+        tried[at] = first;
+        tried.push(second);
+        let renamed = name_axes(&tried, books);
+        let (Some(one), Some(other)) = (renamed.get(at), renamed.last()) else {
+            continue;
+        };
+        let named = |half: &String| !half.starts_with("Like ");
+        if named(one) && named(other) && one != other {
+            groups = tried;
+        } else {
+            tracing::debug!(
+                name,
+                works,
+                one = one.as_str(),
+                other = other.as_str(),
+                "a broad interest's halves are not named apart"
+            );
+        }
+    }
+    // Heaviest first again, as grouping leaves them: a half pushed to the
+    // end may outweigh the interests after the one it came from. Stable,
+    // so equal weights keep their order.
+    let weight = |members: &Vec<usize>| {
+        members
+            .iter()
+            .map(|m| seeds[*m].weight.max(0.0))
+            .sum::<f64>()
+    };
+    groups.sort_by(|a, b| weight(b).total_cmp(&weight(a)));
+    groups
+}
+
+/// Whether `name` is a broad genre of the ladders `members` file it in:
+/// in at least half of the ladders that name it, at most one rung that
+/// names a genre sits above it (the top of a ladder, or the shelf just
+/// under it). One store that files it deeper does not make it narrow.
+fn names_broad_rung(name: &str, members: &[usize], books: &[AxisBook]) -> bool {
+    let key = name.to_lowercase();
+    let (mut broad, mut ladders) = (0_usize, 0_usize);
+    for book in members.iter().filter_map(|m| books.get(*m)) {
+        for depth in
+            crate::taste_axes::rung_depths(book.genres.as_deref().unwrap_or_default(), &key)
+        {
+            ladders += 1;
+            if depth <= 1 {
+                broad += 1;
+            }
+        }
+    }
+    ladders > 0 && broad * 2 >= ladders
+}
+
 /// [`profile_of_groups`] with each axis's scale ending at `floor`
 /// ([`SemanticProfile::assemble_floored`]).
 #[allow(clippy::too_many_arguments)]
@@ -2072,7 +2330,7 @@ pub(crate) fn profile_of_floored(
         } else {
             (axis_seeds, books)
         };
-    let groups = group(&axis_seeds);
+    let groups = split_mixed(group(&axis_seeds), &axis_seeds, &books);
     let grouped: std::collections::HashSet<usize> = groups.iter().flatten().copied().collect();
     unplaced.extend(
         axis_seeds
@@ -2240,6 +2498,152 @@ mod tests {
             revision: "r1".into(),
             packs: "en".into(),
         }
+    }
+
+    #[test]
+    fn an_interest_named_by_a_top_rung_is_split_in_two_narrower_ones() {
+        // One grouped interest of military thrillers and police
+        // procedurals the store shelves together, and science fiction.
+        let ladders = [
+            "Mystery, Thriller & Suspense > Thriller & Suspense > Military",
+            "Mystery, Thriller & Suspense > Mystery > Police Procedurals",
+            "Science Fiction & Fantasy > Science Fiction > Space Opera",
+        ];
+        let mut seeds: Vec<AxisSeed> = Vec::new();
+        let mut books: Vec<AxisBook> = Vec::new();
+        for (kind, ladder) in ladders.iter().enumerate() {
+            for nth in 0..8_usize {
+                let mut vector = vec![0.0_f32; 8];
+                // The two thriller kinds sit close; science fiction apart.
+                if kind < 2 {
+                    vector[0] = 1.0;
+                    vector[1 + kind] = 0.4;
+                } else {
+                    vector[3] = 1.0;
+                }
+                vector[4 + nth % 3] = 0.05;
+                seeds.push(AxisSeed {
+                    work_id: format!("k{kind}-{nth}"),
+                    weight: 1.0,
+                    vector,
+                    age: 50,
+                    first_age: 50,
+                });
+                books.push(AxisBook {
+                    title: format!("k{kind}-{nth}"),
+                    genres: Some((*ladder).to_string()),
+                    weight: 1.0,
+                    ..AxisBook::default()
+                });
+            }
+        }
+        let as_grouped =
+            |_: &[AxisSeed]| -> Vec<Vec<usize>> { vec![(0..16).collect(), (16..24).collect()] };
+        let profile = profile_of_groups(
+            &space(),
+            seeds.clone(),
+            books.clone(),
+            &|_| vec![Evidence::Held],
+            None,
+            seeds.len(),
+            as_grouped,
+        );
+        let mut names: Vec<&str> = profile.axes.iter().map(|axis| axis.name.as_str()).collect();
+        names.sort_unstable();
+        // Each half named by its own narrower rung (the military half by
+        // the rung every one of its works carries, and only they).
+        assert_eq!(
+            names,
+            [
+                "Police Procedurals",
+                "Science Fiction & Fantasy",
+                "Thriller & Suspense"
+            ]
+        );
+        // The halves take their places by weight: one of 8 is not left
+        // behind an interest of 7.
+        let split = split_mixed(vec![(0..16).collect(), (16..23).collect()], &seeds, &books);
+        assert_eq!(split.iter().map(Vec::len).collect::<Vec<_>>(), [8, 8, 7]);
+        // No split takes a taste past the most interests it may hold.
+        let mut full: Vec<Vec<usize>> = vec![(0..16).collect(), (16..23).collect()];
+        full.extend((2..crate::MAX_FINE_INTERESTS).map(|_| Vec::new()));
+        assert_eq!(
+            split_mixed(full, &seeds, &books).len(),
+            crate::MAX_FINE_INTERESTS
+        );
+        // An interest named by a narrower rung is left whole, and so is
+        // one too small to split.
+        let one_kind =
+            |_: &[AxisSeed]| -> Vec<Vec<usize>> { vec![(0..8).collect(), (16..24).collect()] };
+        let whole = profile_of_groups(
+            &space(),
+            seeds.clone(),
+            books.clone(),
+            &|_| vec![Evidence::Held],
+            None,
+            seeds.len(),
+            one_kind,
+        );
+        assert_eq!(whole.axes.len(), 2);
+        let small = |_: &[AxisSeed]| -> Vec<Vec<usize>> {
+            vec![(0..4).chain(8..12).collect(), (16..24).collect()]
+        };
+        let kept = profile_of_groups(
+            &space(),
+            seeds,
+            books,
+            &|_| vec![Evidence::Held],
+            None,
+            24,
+            small,
+        );
+        assert_eq!(kept.axes.len(), 2);
+    }
+
+    #[test]
+    fn the_top_rung_and_the_shelf_under_it_are_broad_and_narrower_ones_are_not() {
+        let book = |genres: &str| AxisBook {
+            title: "t".into(),
+            genres: Some(genres.into()),
+            weight: 1.0,
+            ..AxisBook::default()
+        };
+        let books = [
+            book("Mystery, Thriller & Suspense > Thriller & Suspense > Military"),
+            book("Mystery, Thriller & Suspense > Mystery > Traditional Detectives"),
+        ];
+        let all = [0, 1];
+        assert!(names_broad_rung(
+            "Mystery, Thriller & Suspense",
+            &all,
+            &books
+        ));
+        // The shelf just under the top: a mixed "Thriller & Suspense" of
+        // spy thrillers and detective mysteries is split too.
+        assert!(names_broad_rung("Thriller & Suspense", &all, &books));
+        assert!(names_broad_rung("Mystery", &all, &books));
+        assert!(!names_broad_rung("Military", &all, &books));
+        assert!(!names_broad_rung("Traditional Detectives", &all, &books));
+        // A name no member's ladder holds is no genre of theirs.
+        assert!(!names_broad_rung("Space Opera", &all, &books));
+        // Two rungs above it in every ladder make it narrow; one ladder
+        // filing it deeper than the others does not.
+        let deep = [book(
+            "Mystery, Thriller & Suspense > Thriller & Suspense > Military; \
+             Mystery, Thriller & Suspense > Mystery > Thriller & Suspense > Military",
+        )];
+        assert!(!names_broad_rung("Military", &[0], &deep));
+        assert!(names_broad_rung("Thriller & Suspense", &[0], &deep));
+        let deeper = [
+            book("Science Fiction & Fantasy > Science Fiction > Thriller & Suspense"),
+            book("Science Fiction & Fantasy > Science Fiction > Thriller & Suspense"),
+            book("Mystery, Thriller & Suspense > Thriller & Suspense"),
+        ];
+        assert!(!names_broad_rung(
+            "Thriller & Suspense",
+            &[0, 1, 2],
+            &deeper
+        ));
     }
 
     #[test]
@@ -2850,6 +3254,28 @@ mod tests {
             stamped.fit_known(&space(), &moved[..2], id),
             Err(FitUnavailable::OtherLength)
         );
+        // Read from a listing's text, the work is still found by its own
+        // vector: that is what is taken out of its axis, the listing is
+        // what is measured, and a changed vector still waits.
+        let listing = vectors[4].1;
+        let by_listing = stamped
+            .fit_known_by_listing(&space(), &listing, id, &vector, &vector_stamp(&vector))
+            .unwrap();
+        // The listing is the companion's own text: with the work taken
+        // out, the axis is that companion alone.
+        assert!((by_listing.axes[1].closeness - 1.0).abs() < 1e-4);
+        assert_eq!(
+            by_listing.axes[0],
+            stamped.fit(&space(), &listing).unwrap().axes[0]
+        );
+        assert_eq!(
+            stamped.fit_known_by_listing(&space(), &listing, id, &moved, &vector_stamp(&moved)),
+            Err(FitUnavailable::KnownWorkChanged)
+        );
+        assert_eq!(
+            stamped.fit_known_by_listing(&space(), &listing, id, &moved[..2], "x"),
+            Err(FitUnavailable::OtherLength)
+        );
         // The scale's upper end is where the works sit with themselves
         // counted, so a held-out work of a small axis is short of a full
         // fit; what a further book would reach is between the two.
@@ -2975,6 +3401,18 @@ mod tests {
     }
 
     #[test]
+    fn a_share_grows_with_an_axis_works_not_their_average_weight() {
+        // Nine heavy wishes weigh less in all than two hundred library
+        // books at half weight.
+        let split = shares(vec![200.0 * 0.5, 9.0 * 1.0]);
+        assert_eq!(split[0], 1.0);
+        assert!((split[1] - 0.3).abs() < 1e-6, "{split:?}");
+        assert_eq!(shares(vec![0.0, 0.0]), [0.0, 0.0]);
+        assert_eq!(shares(vec![4.0, -1.0]), [1.0, 0.0]);
+        assert!(shares(Vec::new()).is_empty());
+    }
+
+    #[test]
     fn axes_keep_stable_ids_and_strengths_follow_their_weights() {
         let vectors = vectors();
         let mut weighted = drafts(&vectors);
@@ -2991,6 +3429,21 @@ mod tests {
         );
         assert_eq!(profile.axes[0].strength, 1.0);
         assert!((profile.axes[1].strength - 0.5).abs() < 1e-6);
+        // The share counts every work's weight, so it follows the axes'
+        // whole weights, heaviest 1.
+        let shares = profile.axis_shares();
+        let expected = (profile.axes[1].mass / profile.axes[0].mass).sqrt();
+        assert_eq!(shares[0], 1.0);
+        assert!((f64::from(shares[1]) - expected).abs() < 1e-6, "{shares:?}");
+        let groups = profile.broad_groups();
+        assert_eq!(profile.group_shares(&groups), shares);
+        let together = [ProfileGroup {
+            id: "gr_all".into(),
+            name: "All".into(),
+            named_after: None,
+            axes: vec![0, 1],
+        }];
+        assert_eq!(profile.group_shares(&together), [1.0]);
         // A ranking counts the weaker axis for more than its strength
         // alone, and never for less than half.
         assert_eq!(profile.axes[0].pull(), 1.0);

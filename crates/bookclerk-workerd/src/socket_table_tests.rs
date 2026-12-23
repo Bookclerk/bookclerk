@@ -78,7 +78,7 @@ fn pending_sockets_are_hidden_and_inert() {
 
 #[test]
 fn heartbeats_are_answered_and_other_frames_delivered() {
-    let (table, id) = open_one();
+    let (mut table, id) = open_one();
     assert_eq!(
         table.inbound(&id, SocketFrame::Text("2".into())),
         Inbound::Reply(SocketFrame::Text("3".into()))
@@ -98,7 +98,7 @@ fn heartbeats_are_answered_and_other_frames_delivered() {
 
 #[test]
 fn oversized_frames_close_the_socket() {
-    let (table, id) = open_one();
+    let (mut table, id) = open_one();
     let big = vec![0_u8; MAX_SOCKET_FRAME_BYTES as usize + 1];
     assert_eq!(
         table.inbound(&id, SocketFrame::Binary(big)),
@@ -154,4 +154,111 @@ fn a_tls_stream_takes_binary_frames_only() {
         .unwrap_err();
     assert_eq!(err.code, PluginErrorCode::InvalidParams);
     assert!(table.outbound(&id, &SocketFrame::Binary(vec![1])).is_ok());
+}
+
+/// A one-second heartbeat acknowledged by `pong`, asked for by `beat?`.
+fn heartbeat(frame: &str) -> SocketHeartbeat {
+    use bookclerk_plugin_abi::SocketFrameMatch::Exact;
+    SocketHeartbeat {
+        frame: SocketFrame::Text(frame.into()),
+        interval_ms: 1_000,
+        acks: vec![Exact(SocketFrame::Text("pong".into()))],
+        requests: vec![Exact(SocketFrame::Text("beat?".into()))],
+    }
+}
+
+#[test]
+fn a_set_heartbeat_runs_until_it_is_stopped() {
+    let (mut table, id) = open_one();
+    let at = Duration::from_millis;
+    assert_eq!(table.next_beat(&id), None);
+    assert_eq!(table.beat(&id, at(5_000), true), Beat::Wait);
+    table
+        .set_heartbeat(&id, heartbeat("ping 1"), at(0), 400)
+        .unwrap();
+    assert_eq!(table.next_beat(&id), Some(at(400)));
+    assert_eq!(
+        table.beat(&id, at(400), true),
+        Beat::Send(SocketFrame::Text("ping 1".into()))
+    );
+    assert_eq!(
+        table.inbound(&id, SocketFrame::Text("pong".into())),
+        Inbound::Acknowledged
+    );
+    // A new frame at the same interval keeps the timer.
+    table
+        .set_heartbeat(&id, heartbeat("ping 2"), at(900), 0)
+        .unwrap();
+    assert_eq!(table.next_beat(&id), Some(at(1_400)));
+    assert_eq!(
+        table.inbound(&id, SocketFrame::Text("beat?".into())),
+        Inbound::Reply(SocketFrame::Text("ping 2".into()))
+    );
+    assert_eq!(
+        table.beat(&id, at(1_400), true),
+        Beat::Send(SocketFrame::Text("ping 2".into()))
+    );
+    table.missed_reading(&id);
+    assert!(matches!(table.beat(&id, at(2_400), true), Beat::Send(_)));
+    assert_eq!(table.beat(&id, at(3_400), true), Beat::Lost);
+    table
+        .set_heartbeat(&id, SocketHeartbeat::default(), at(3_400), 0)
+        .unwrap();
+    assert_eq!(table.next_beat(&id), None);
+    assert!(
+        matches!(
+            table.inbound(&id, SocketFrame::Text("pong".into())),
+            Inbound::Deliver(_)
+        ),
+        "without a heartbeat the frame is the guest's"
+    );
+}
+
+#[test]
+fn heartbeats_need_an_open_websocket() {
+    let (mut table, id) = open_one();
+    let now = Duration::ZERO;
+    assert!(table
+        .set_heartbeat("nope", heartbeat("ping"), now, 0)
+        .is_err());
+    let mut fast = heartbeat("ping");
+    fast.interval_ms = 10;
+    assert!(table.set_heartbeat(&id, fast, now, 0).is_err());
+    let (stream, _) = table
+        .reserve(&SocketConnectRequest {
+            auto_responses: Vec::new(),
+            ..request("tls://h.example:443")
+        })
+        .unwrap();
+    assert!(table
+        .set_heartbeat(&stream, heartbeat("ping"), now, 0)
+        .is_err());
+    assert!(table.establish(&stream, None).is_some());
+    let err = table
+        .set_heartbeat(&stream, heartbeat("ping"), now, 0)
+        .unwrap_err();
+    assert_eq!(
+        err.code,
+        bookclerk_plugin_abi::PluginErrorCode::InvalidParams
+    );
+}
+
+#[test]
+fn a_frame_with_an_automatic_reply_still_acknowledges_a_beat() {
+    let (mut table, id) = open_one();
+    let two = SocketFrame::Text("2".into());
+    let mut same = heartbeat("2");
+    same.acks = vec![bookclerk_plugin_abi::SocketFrameMatch::Exact(two.clone())];
+    let at = Duration::from_millis;
+    table.set_heartbeat(&id, same, at(0), 0).unwrap();
+    for beat in 0..3 {
+        assert_eq!(
+            table.beat(&id, at(beat * 1_000), true),
+            Beat::Send(two.clone())
+        );
+        assert_eq!(
+            table.inbound(&id, two.clone()),
+            Inbound::Reply(SocketFrame::Text("3".into()))
+        );
+    }
 }

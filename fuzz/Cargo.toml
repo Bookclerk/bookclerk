@@ -83,6 +83,8 @@ capnp = "0.28"
 base64 = "0.23"
 hmac = "0.13"
 sha2 = "0.11"
+# Independent Ed25519 verifier for webhook_request.
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 # Destination ids in unsubscribe_token scopes.
 uuid = "1"
 url = "2"
@@ -1008,6 +1010,13 @@ bench = false
 [[bin]]
 name = "embed_text"
 path = "fuzz_targets/embed_text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "genre_ladders"
+path = "fuzz_targets/genre_ladders.rs"
 test = false
 doc = false
 bench = false

@@ -36,7 +36,7 @@ use crate::taste_profile::SemanticProfile;
 ///
 /// A stored taste with another format does not decode, counts as missing
 /// and is loaded from the library again.
-pub const STORED_TASTE_FORMAT: u32 = 6;
+pub const STORED_TASTE_FORMAT: u32 = 7;
 
 /// Most bytes a stored taste's JSON may take once escaped as a JSON string.
 ///
@@ -129,14 +129,13 @@ impl StoredTaste {
     ///
     /// Always for the stand-in, whose vectors are not grouped. For a
     /// model's space: when the profile is of that space and was built
-    /// once most seed works had a vector. Otherwise the taste is built
-    /// again.
+    /// once most seed works had a vector, by this release's grouping.
+    /// Otherwise the taste is built again.
     pub(crate) fn serves(&self, space: &bookclerk_library::VectorSpace) -> bool {
         crate::embed::is_stand_in(space)
-            || self
-                .profile
-                .as_ref()
-                .is_some_and(|profile| profile.serves(space) && profile.is_settled())
+            || self.profile.as_ref().is_some_and(|profile| {
+                profile.serves(space) && profile.is_settled() && profile.is_current_grouping()
+            })
     }
 
     /// The stored taste of `row`: its cell with its profile joined.
@@ -248,6 +247,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
+    use sha2::Digest as _;
 
     /// A statement size that cuts a wide taste down to a few entries.
     const SMALL_STATEMENT_BYTES: u32 = 3_667;
@@ -352,7 +352,7 @@ mod tests {
             input_fence: None,
         };
         let back = StoredTaste::read(&row).unwrap();
-        assert_eq!(back.profile, Some(profile));
+        assert_eq!(back.profile, Some(profile.clone()));
         // A profile that does not read whole is none, and the taste is
         // then not served in a model's space.
         let torn = bookclerk_library::StoredDiscoverTaste {
@@ -369,9 +369,40 @@ mod tests {
         assert!(without.serves(&crate::embed::stand_in_space()));
         let other = bookclerk_library::VectorSpace {
             revision: "r2".into(),
-            ..space
+            ..space.clone()
         };
         assert!(!back.serves(&other));
+        // A profile written before profiles carried their grouping reads,
+        // but is built again by this release's grouping.
+        let json = profile.encode().unwrap();
+        // As such a profile was written: no grouping, and its revision the
+        // digest of that text.
+        let emptied = json
+            .replace(&format!(",\"grouping\":{}", profile.grouping), "")
+            .replacen(
+                &format!("\"revision\":\"{}\"", profile.revision),
+                "\"revision\":\"\"",
+                1,
+            );
+        assert!(!emptied.contains("grouping"));
+        let mut revision = hex::encode(sha2::Sha256::digest(emptied.as_bytes()));
+        revision.truncate(16);
+        let old_json = emptied.replacen(
+            "\"revision\":\"\"",
+            &format!("\"revision\":\"{revision}\""),
+            1,
+        );
+        let old = SemanticProfile::decode(&old_json).unwrap();
+        assert_eq!(old.grouping, 0);
+        assert!(!old.is_current_grouping());
+        assert!(profile.is_current_grouping());
+        let regrouped = StoredTaste::read(&bookclerk_library::StoredDiscoverTaste {
+            profile_json: Some(old_json),
+            ..row.clone()
+        })
+        .unwrap();
+        assert!(regrouped.profile.is_some());
+        assert!(!regrouped.serves(&space));
     }
 
     #[test]

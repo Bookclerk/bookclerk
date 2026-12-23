@@ -1164,6 +1164,9 @@ export function LibraryPage({
           detail={titleDetailFromWork(selectedDetail, selected.acquire_status)}
           busy={busyKey !== null}
           showAcquire={canAcquire}
+          // A book opened from the radar's nearest books plays and is
+          // acquired as the Library does, by its own record.
+          library={{ canAcquire, canListen }}
           onClose={() => {
             setSelected(null);
             setLoadedDetail(null);

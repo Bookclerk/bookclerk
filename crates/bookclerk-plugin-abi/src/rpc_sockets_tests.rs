@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use super::*;
-use crate::{PluginError, PluginErrorCode};
+use crate::{PluginError, PluginErrorCode, SocketFrameMatch};
 
 /// Host double that records what reached it.
 #[derive(Default)]
@@ -51,6 +51,17 @@ impl Sockets for RecordingSockets {
     async fn list(&self) -> Result<Vec<SocketInfo>> {
         Err(PluginError::unavailable("broker restarting"))
     }
+
+    async fn set_heartbeat(&self, socket: String, heartbeat: SocketHeartbeat) -> Result<()> {
+        self.calls.borrow_mut().push(format!(
+            "heartbeat {socket} {} {:?} {} {}",
+            heartbeat.interval_ms,
+            heartbeat.frame,
+            heartbeat.acks.len(),
+            heartbeat.requests.len()
+        ));
+        Ok(())
+    }
 }
 
 fn client_over(host: Arc<RecordingSockets>) -> SocketsClient {
@@ -82,6 +93,18 @@ async fn guest_calls_reach_the_host_binding() {
         .await
         .expect("attach");
     client
+        .set_heartbeat(
+            "s-1".into(),
+            SocketHeartbeat {
+                frame: SocketFrame::Text("ping 7".into()),
+                interval_ms: 30_000,
+                acks: vec![SocketFrameMatch::Json("{\"type\":\"pong\"}".into())],
+                requests: Vec::new(),
+            },
+        )
+        .await
+        .expect("heartbeat");
+    client
         .close("s-1".into(), 0, "done".into())
         .await
         .expect("close");
@@ -93,6 +116,7 @@ async fn guest_calls_reach_the_host_binding() {
             "connect wss://abs.example/socket.io/".to_string(),
             "send s-1 Text(\"40\")".to_string(),
             "attach s-1 3".to_string(),
+            "heartbeat s-1 30000 Text(\"ping 7\") 1 0".to_string(),
             "close s-1 1000 done".to_string(),
         ]
     );
@@ -125,6 +149,19 @@ async fn the_host_server_refuses_what_the_checks_refuse() {
     let reply = req.send().promise.await.expect("rpc");
     let err =
         read_unit(reply.get().expect("reply").get_result().expect("result")).expect_err("bad id");
+    assert_eq!(err.code, PluginErrorCode::InvalidParams);
+
+    // An interval below the floor would have the broker flood the server.
+    let mut req = raw.set_heartbeat_request();
+    req.get().set_socket("s-1");
+    {
+        let mut heartbeat = req.get().init_heartbeat();
+        heartbeat.set_interval_ms(1);
+        heartbeat.init_frame().set_text("ping");
+    }
+    let reply = req.send().promise.await.expect("rpc");
+    let err =
+        read_unit(reply.get().expect("reply").get_result().expect("result")).expect_err("too fast");
     assert_eq!(err.code, PluginErrorCode::InvalidParams);
 
     let mut req = raw.close_request();
@@ -313,6 +350,9 @@ async fn listing_returns_the_hosts_sockets() {
                 protocol: None,
                 attachment: b"a".to_vec(),
             }])
+        }
+        async fn set_heartbeat(&self, _socket: String, _heartbeat: SocketHeartbeat) -> Result<()> {
+            Err(PluginError::unsupported("set_heartbeat"))
         }
     }
     let client = SocketsClient::new(capnp_rpc::new_client(SocketsServer {

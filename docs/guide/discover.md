@@ -62,6 +62,15 @@ and a book whose store does not give its language can still appear.
 Until you have a few books or listens of your own, your household's library
 shapes your rows too.
 
+Discover also learns whether you like **dramatized** editions: full-cast
+productions sold beside the plain narration of the same book. If you
+rarely buy or play them, they rank lower and stay off the genre, store and
+**Similar to your books and wishes** rows. If you do, they rank like any other book. Either way, **Finish
+these series** never offers a dramatized edition of a series you own
+mostly as narrated books, and no row offers a dramatized edition of a
+book you already have. A dramatized edition you wish for still shows on
+your wishlist.
+
 If your household uses Audiobookshelf, Bookclerk can also learn from what
 you listen to there.
 
@@ -134,16 +143,18 @@ Open a book on Discover, the wishlist or the library and its details show
 taste. Bookclerk groups the books you finish, rate and own with the books
 you wish for by what they are about, and names each group by what its
 books share: a genre, a series, or a phrase from their descriptions. The
-filled shape reaches further along a spoke the closer the book lands to
-that group, and sits at the centre where nothing in common was found.
-
-The dashed outline shows how much each group weighs in your taste. It
-belongs to you, not to the book: a book does not have to fill it to be a
-good match, and the gap between the two shapes is not a score.
+teal shape shows how much of the book falls in each group, and the brick
+shape with the dashed edge how much of your taste does, on the same scale. Where the two
+overlap the fill is deeper, so the match stands out. Where the book
+reaches past your taste's shape it is more of that group than your taste
+is. A book unlike all of your groups draws small, and one with nothing
+in common sits at the centre. The gap between the two shapes is not a
+score.
 
 Point at a spoke, or tap it, to see how close the book is and which of
-your books and wishes it is nearest to. With a keyboard, move between
-spokes with <kbd>Tab</kbd>.
+your books and wishes it is nearest to, each with its cover. Select one
+of your books there to open its details; close them to go back. With a
+keyboard, move between spokes with <kbd>Tab</kbd>.
 
 The chart appears when your library has an
 [embedding model](../server/configuration.md#model-downloads) and your

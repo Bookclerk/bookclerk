@@ -97,6 +97,19 @@ as the **My progress** filter.
 To listen again, press **Play**: a finished book starts from the
 beginning.
 
+## Your shelves follow along
+
+You don't have to move a book between shelves yourself:
+
+- After a minute of listening, it goes on **Reading**, with the day you
+  started listening.
+- When you finish it, it goes on **Read**, with the day you finished.
+
+Playing a book you already read leaves it on **Read**, and days you typed
+in stay as they are. You can still pick another shelf in the book's
+details. If you connected a reading tracker such as Hardcover, the book
+moves there too.
+
 ## Media keys and the lock screen
 
 While a book is loaded, your device's own media controls work with it:
