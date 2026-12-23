@@ -42,6 +42,13 @@ pub struct Model {
     /// Milliseconds it leaves out at its end; `None` exactly when
     /// [`Self::lead_in_cut_ms`] is.
     pub tail_cut_ms: Option<i64>,
+    /// The furthest place the person has heard, in milliseconds on the
+    /// edition's timeline: going back, starting over or skipping ahead
+    /// does not move it. `0` until they have listened.
+    pub furthest_ms: i64,
+    /// The language [`Self::furthest_ms`] was measured in, as
+    /// [`Self::language`] is for the position.
+    pub furthest_language: String,
 }
 
 /// Declared SeaORM relations (none).

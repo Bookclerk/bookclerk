@@ -294,6 +294,7 @@ pub use store::{
     other_language_files,
     overrides::{ConflictCursor, PinOutcome, ResolutionConflict, MAX_CONFLICT_PAGE},
     pacing::{AccountPaceState, DownloadId, DownloadStarter},
+    patron_places::{EditionPlace, PatronFace, PatronPlace, PatronShare, Telling, WorkPlaces},
     personal_merge::{
         plan_title, plan_title_on, plan_work_titles, Agreed, CopyTimelineCut, LocalPersonal,
         Observed, PersonalBaseline, PersonalPull, PulledTimes, Ratings, ReadingDates,
@@ -306,7 +307,7 @@ pub use store::{
         ReviewRequest, SettledReading,
     },
     playback::{
-        reaches_end, Bookmark, NewPlaybackSession, OfflineListening, PlaybackChange,
+        reaches_end, Bookmark, FurthestHeard, NewPlaybackSession, OfflineListening, PlaybackChange,
         PlaybackEdition, PlaybackEvent, PlaybackMs, PlaybackProgress, PlaybackProgressEdit,
         PlaybackSession, PlaybackSync, PlayedCopy, PlayerKind, PositionCopy, ProgressCursor,
         MAX_BOOKMARKS_PER_EDITION, MAX_BOOKMARK_TITLE_BYTES, MAX_PLAYBACK_MS,

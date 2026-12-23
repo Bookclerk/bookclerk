@@ -1047,6 +1047,186 @@
         "x-bookclerk-access": "No auth layer. Routes that need a caller say so in `security`; the handler checks it."
       }
     },
+    "/api/sharing/library": {
+      "patch": {
+        "tags": [
+          "Settings"
+        ],
+        "summary": "Changes what the library lets its patrons see of each other: with\n`places` off, the player shows nobody where anybody else is in a book,\nwhatever each patron chose. A switch left out keeps its value.",
+        "operationId": "patch_library_sharing",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchPatronSharing"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The library's switches after the change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatronSharing"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not syntactically valid JSON.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to parse the request body as JSON: expected value at line 1 column 1"
+              }
+            }
+          },
+          "401": {
+            "description": "The caller is not signed in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "unauthorized"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not an Owner or Administrator, or an Owner has turned off setting patron limits for them. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "forbidden"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The switches kept changing underneath the write; retry.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "core.patron_sharing kept changing; retry"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than 2 MB.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to buffer the request body: length limit exceeded"
+              }
+            }
+          },
+          "415": {
+            "description": "The request did not declare a JSON body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Expected request with `Content-Type: application/json`"
+              }
+            }
+          },
+          "422": {
+            "description": "The JSON does not fit the body: a missing field, a wrong type or an unknown shape.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize the JSON body into the target type: places: invalid type: integer `1`, expected a boolean at line 1 column 11"
+              }
+            }
+          },
+          "500": {
+            "description": "The switches could not be written.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the patron's scope or controls could not be read or written"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`); ask again after `Retry-After` seconds.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "No auth layer. Routes that need a caller say so in `security`; the handler checks it."
+      }
+    },
     "/api/users/{id}/controls": {
       "get": {
         "tags": [
@@ -43572,6 +43752,579 @@
         "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
       }
     },
+    "/api/library/editions/{id}/patrons": {
+      "get": {
+        "tags": [
+          "Library"
+        ],
+        "summary": "Reads where the patrons of the library are in the book an edition\nreleases, on that edition's timeline.",
+        "description": "Nobody is listed while the library's switch is off or the caller hides\ntheir own place, and a patron who hides theirs is never listed.",
+        "operationId": "get_edition_patrons",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Edition id (an `id` in a work's `editions`).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "language",
+            "in": "query",
+            "description": "The language that plays, 2 or 3 lowercase letters, when the copy\noffers a choice; the places are then on that language's timeline.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "en"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The caller and the other patrons who have started the book.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EditionPatronsJson"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The language is not 2 or 3 lowercase letters.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "language must be 2 or 3 lowercase letters"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The session ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in again"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The session has no library user. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A library card sent over plain HTTP from another machine gets `transport_insecure`. A library card sent where the node API is not mounted gets `clerk_sign_in_unavailable`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/ErrorMessage"
+                            },
+                            {
+                              "$ref": "#/components/schemas/ErrorJson"
+                            }
+                          ]
+                        },
+                        {
+                          "$ref": "#/components/schemas/ErrorJson"
+                        }
+                      ]
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "clerk_sign_in_unavailable": {
+                    "summary": "A library card on a listener without the node API",
+                    "value": {
+                      "error": "clerk_sign_in_unavailable",
+                      "message": "This library does not accept clerks on this address.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "route": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "error": "this session has no library user to keep listening state for"
+                    }
+                  },
+                  "transport_insecure": {
+                    "summary": "A library card over plain HTTP from another machine",
+                    "value": {
+                      "error": "transport_insecure",
+                      "message": "A library card is only accepted over HTTPS, or on this machine.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such edition.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "edition 5d2c8e1a-7b3f-4a6e-9c0d-1e2f3a4b5c6d not found"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be read"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          },
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
+      }
+    },
+    "/api/sharing": {
+      "get": {
+        "tags": [
+          "Settings"
+        ],
+        "summary": "Reads what patrons see of each other: the library's switch, and the\ncaller's own choice.",
+        "operationId": "get_sharing",
+        "responses": {
+          "200": {
+            "description": "The library's switch and the caller's choice.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharingJson"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The session ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in again"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A library card sent over plain HTTP from another machine gets `transport_insecure`. A library card sent where the node API is not mounted gets `clerk_sign_in_unavailable`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "clerk_sign_in_unavailable": {
+                    "summary": "A library card on a listener without the node API",
+                    "value": {
+                      "error": "clerk_sign_in_unavailable",
+                      "message": "This library does not accept clerks on this address.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "transport_insecure": {
+                    "summary": "A library card over plain HTTP from another machine",
+                    "value": {
+                      "error": "transport_insecure",
+                      "message": "A library card is only accepted over HTTPS, or on this machine.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be read"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          },
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
+      }
+    },
+    "/api/sharing/me": {
+      "patch": {
+        "tags": [
+          "Settings"
+        ],
+        "summary": "Changes what the caller lets the other patrons see of them. Hiding is\nmutual: with `places` false the others do not see where the caller is\nin a book, and the caller does not see where they are. A choice left\nout keeps its value.",
+        "operationId": "patch_my_sharing",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchPatronSharing"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The library's switch and the caller's choice after the change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharingJson"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not syntactically valid JSON.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to parse the request body as JSON: expected value at line 1 column 1"
+              }
+            }
+          },
+          "401": {
+            "description": "The session ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in again"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The session has no library user. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A library card sent over plain HTTP from another machine gets `transport_insecure`. A library card sent where the node API is not mounted gets `clerk_sign_in_unavailable`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/ErrorMessage"
+                            },
+                            {
+                              "$ref": "#/components/schemas/ErrorJson"
+                            }
+                          ]
+                        },
+                        {
+                          "$ref": "#/components/schemas/ErrorJson"
+                        }
+                      ]
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "clerk_sign_in_unavailable": {
+                    "summary": "A library card on a listener without the node API",
+                    "value": {
+                      "error": "clerk_sign_in_unavailable",
+                      "message": "This library does not accept clerks on this address.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "route": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "error": "this session has no library user to keep listening state for"
+                    }
+                  },
+                  "transport_insecure": {
+                    "summary": "A library card over plain HTTP from another machine",
+                    "value": {
+                      "error": "transport_insecure",
+                      "message": "A library card is only accepted over HTTPS, or on this machine.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than 2 MB.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to buffer the request body: length limit exceeded"
+              }
+            }
+          },
+          "415": {
+            "description": "The request did not declare a JSON body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Expected request with `Content-Type: application/json`"
+              }
+            }
+          },
+          "422": {
+            "description": "The JSON does not fit the body: a missing field, a wrong type or an unknown shape.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize the JSON body into the target type: places: invalid type: integer `1`, expected a boolean at line 1 column 11"
+              }
+            }
+          },
+          "500": {
+            "description": "The choice could not be written.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the listening state could not be written"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          },
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
+      }
+    },
     "/api/playback/sessions": {
       "post": {
         "tags": [
@@ -72521,6 +73274,63 @@
           }
         }
       },
+      "EditionPatronsJson": {
+        "type": "object",
+        "description": "Where the patrons are in a book.",
+        "required": [
+          "enabled",
+          "sharing",
+          "patrons"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether the library lets patrons see each other's place. When false\nnobody is listed.",
+            "example": true
+          },
+          "sharing": {
+            "type": "boolean",
+            "description": "Whether the caller shows theirs. When false nobody is listed.",
+            "example": true
+          },
+          "chapters": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "How many chapters this edition has; null when it has none.",
+            "example": 34,
+            "minimum": 0
+          },
+          "you": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PlaceJson",
+                "description": "How far the caller is; null before they have started."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "safe_chapters": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "How many chapters, counted from the first, the caller and everybody\nlisted with a place have heard to the end: what is safe to talk\nabout with all of them. Null when nobody is listed with a place or\nthe edition has no chapters.",
+            "example": 3,
+            "minimum": 0
+          },
+          "patrons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PatronPlaceJson"
+            },
+            "description": "The other patrons who have started the book, furthest first; those\nwith no comparable place are last."
+          }
+        }
+      },
       "ElevateRequest": {
         "type": "object",
         "description": "JSON body for Owner password re-auth before issuing an elevated operator cookie.",
@@ -80998,6 +81808,21 @@
         },
         "additionalProperties": false
       },
+      "PatchPatronSharing": {
+        "type": "object",
+        "description": "`PATCH /api/sharing/library` and `PATCH /api/sharing/me` body.",
+        "properties": {
+          "places": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether places in a book are shown; left out or `null`, it keeps\nits value.",
+            "example": false
+          }
+        },
+        "additionalProperties": false
+      },
       "PatchPreferencesBody": {
         "type": "object",
         "description": "A partial preferences update: each field left out (or, but for\n`discover_language`, given as `null`) keeps its stored value. Keys the\nbody names besides these are ignored.",
@@ -81249,6 +82074,24 @@
           }
         }
       },
+      "PatronPlaceJson": {
+        "type": "object",
+        "description": "One other patron in the book.",
+        "required": [
+          "patron",
+          "place"
+        ],
+        "properties": {
+          "patron": {
+            "$ref": "#/components/schemas/QueueWisher",
+            "description": "Who, with what their picture is made from."
+          },
+          "place": {
+            "$ref": "#/components/schemas/PlaceJson",
+            "description": "How far they are."
+          }
+        }
+      },
       "PatronScope": {
         "type": "object",
         "description": "Which part of the library a patron sees.",
@@ -81299,6 +82142,18 @@
             "description": "Notifiers the patron can add a destination on."
           }
         }
+      },
+      "PatronSharing": {
+        "type": "object",
+        "description": "What the library lets its patrons see of each other.",
+        "properties": {
+          "places": {
+            "type": "boolean",
+            "description": "Whether the player shows where the other patrons are in a book.",
+            "example": true
+          }
+        },
+        "additionalProperties": false
       },
       "PatronTypeJson": {
         "type": "object",
@@ -81790,6 +82645,54 @@
               "$ref": "#/components/schemas/SettingSpec"
             },
             "description": "Declared settings."
+          }
+        }
+      },
+      "PlaceJson": {
+        "type": "object",
+        "description": "How far somebody is in the edition the caller plays.",
+        "required": [
+          "finished",
+          "comparable"
+        ],
+        "properties": {
+          "finished": {
+            "type": "boolean",
+            "description": "Whether they finished the book, in any edition or elsewhere.",
+            "example": false
+          },
+          "comparable": {
+            "type": "boolean",
+            "description": "Whether their place can be put on this edition's timeline; the\nfields below are null when it cannot (an abridged or dramatised\nedition, or one cut into other chapters).",
+            "example": true
+          },
+          "chapter": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "The number of the chapter they are in, from 1; null for one who\nfinished, or when the edition has no chapters.",
+            "example": 7,
+            "minimum": 0
+          },
+          "chapters_heard": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "How many chapters they have heard to the end, counted from the\nfirst; null when the edition has no chapters.",
+            "example": 6,
+            "minimum": 0
+          },
+          "position_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The furthest place they have heard, in milliseconds on this\nedition's timeline; its end for one who finished, null when that is\nnot known.",
+            "example": 8540000,
+            "minimum": 0
           }
         }
       },
@@ -89123,6 +90026,28 @@
           }
         }
       },
+      "SharedPlacesJson": {
+        "type": "object",
+        "description": "Whether places in a book are shown.",
+        "required": [
+          "library"
+        ],
+        "properties": {
+          "library": {
+            "type": "boolean",
+            "description": "Whether the library lets patrons see each other's place.",
+            "example": true
+          },
+          "me": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether the caller shows theirs; null for an operator, who has\nnone.",
+            "example": true
+          }
+        }
+      },
       "SharingBody": {
         "type": "object",
         "description": "`POST /api/config/join/sharing` body: one library and the settings to\nchange for it.",
@@ -89192,6 +90117,19 @@
           "library": {
             "$ref": "#/components/schemas/LibraryLinkView",
             "description": "The link with its settings as stored now."
+          }
+        }
+      },
+      "SharingJson": {
+        "type": "object",
+        "description": "What patrons see of each other.",
+        "required": [
+          "places"
+        ],
+        "properties": {
+          "places": {
+            "$ref": "#/components/schemas/SharedPlacesJson",
+            "description": "Each other's place in a book."
           }
         }
       },

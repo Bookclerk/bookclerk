@@ -61,6 +61,7 @@ pub mod node_transport;
 pub mod openapi;
 pub mod origin;
 pub mod patron_scopes;
+pub mod patron_sharing;
 pub mod personal_sync;
 pub mod registry;
 pub mod remote_bindings;

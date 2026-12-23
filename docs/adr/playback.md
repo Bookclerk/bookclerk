@@ -4,7 +4,8 @@
   Decisions 1 to 8 are built (8 in the [player API ADR](player-api.md));
   9 is planned. Since 2026-12-22 the desktop window's media controls on
   Linux come from `mpris-server` instead of `souvlaki`, which stays on
-  Windows and macOS
+  Windows and macOS, and since 2026-12-23 patrons may see how far the others are in a
+  book (decision 3)
 - **Date:** 2026-11-19
 - **Related:** [Library data model](library-data-model.md),
   [Patron scopes and linked sign-in](patron-scopes.md),
@@ -79,6 +80,14 @@ batches also move the work's reading status and days
 `listening_progress` is unchanged. It holds what other servers report,
 per provider; `playback_progress` holds what Bookclerk's own players
 report.
+
+Since 2026-12-23 the row also keeps the furthest place the listener has
+heard, which only rises. Patrons may see each other's, so they know what
+they can talk about without giving a story away; the current position
+would mislead after going back. The library has a switch for it and each
+patron an opt-out that works both ways, both starting on, and the server
+leaves people out. Places are compared by chapter number across editions
+that tell the same book ([Other patrons' places](../server/playback.md#other-patrons-places)).
 
 ### 4. One check decides who may play what
 
