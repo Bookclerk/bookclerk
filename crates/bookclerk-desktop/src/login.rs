@@ -12,7 +12,8 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
-use tauri_plugin_autostart::AutoLaunchManager;
+use tauri::{AppHandle, Manager as _};
+use tauri_plugin_autostart::ManagerExt as _;
 
 /// The argument the entry starts the app with: run as a branch in the
 /// tray, without showing the window.
@@ -45,18 +46,46 @@ pub trait StartupEntry {
     fn remove(&self) -> anyhow::Result<()>;
 }
 
-impl StartupEntry for AutoLaunchManager {
+impl StartupEntry for AppHandle {
     fn is_on(&self) -> anyhow::Result<bool> {
-        Ok(self.is_enabled()?)
+        if !self.autolaunch().is_enabled()? {
+            return Ok(false);
+        }
+        if !cfg!(target_os = "linux") {
+            return Ok(true);
+        }
+        // The plugin only looks whether the entry's file is there, but
+        // desktops switch an entry off by a key inside it.
+        let file = self
+            .path()
+            .home_dir()?
+            .join(".config/autostart")
+            .join(format!("{}.desktop", self.package_info().name));
+        let entry =
+            std::fs::read_to_string(&file).with_context(|| format!("read {}", file.display()))?;
+        Ok(!switched_off(&entry))
     }
 
     fn add(&self) -> anyhow::Result<()> {
-        Ok(self.enable()?)
+        Ok(self.autolaunch().enable()?)
     }
 
     fn remove(&self) -> anyhow::Result<()> {
-        Ok(self.disable()?)
+        Ok(self.autolaunch().disable()?)
     }
+}
+
+/// Whether an XDG autostart entry says it is not to be started: hidden, or
+/// switched off by GNOME's key, which other desktops write too.
+fn switched_off(entry: &str) -> bool {
+    entry
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .any(|(key, value)| match (key.trim(), value.trim()) {
+            ("Hidden", value) => value.eq_ignore_ascii_case("true"),
+            ("X-GNOME-Autostart-enabled", value) => value.eq_ignore_ascii_case("false"),
+            _ => false,
+        })
 }
 
 /// What [`CHOICE_FILE`] holds.
@@ -141,12 +170,16 @@ impl LoginStart {
         self.write(on)
     }
 
-    /// The kept choice, or `None` before the first one.
+    /// The kept choice, or `None` before the first one. A damaged file reads
+    /// as on, which leaves the answer to the system's own list.
     fn read(&self) -> anyhow::Result<Option<Choice>> {
         match std::fs::read(&self.file) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map(Some)
-                .with_context(|| format!("{} is not valid", self.file.display())),
+            Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes).unwrap_or_else(|err| {
+                tracing::warn!(error = %err, file = %self.file.display(), "damaged choice");
+                Choice {
+                    start_at_sign_in: true,
+                }
+            }))),
             Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
             Err(err) => Err(err).with_context(|| format!("read {}", self.file.display())),
         }
@@ -155,9 +188,6 @@ impl LoginStart {
     /// Keeps `start_at_sign_in` as the choice.
     fn write(&self, start_at_sign_in: bool) -> anyhow::Result<()> {
         let choice = Choice { start_at_sign_in };
-        if self.read().ok().flatten() == Some(choice) {
-            return Ok(());
-        }
         std::fs::write(&self.file, serde_json::to_vec(&choice)?)
             .with_context(|| format!("write {}", self.file.display()))
     }
@@ -172,7 +202,7 @@ impl LoginStart {
 mod tests {
     use std::cell::Cell;
 
-    use super::{LoginStart, StartupEntry};
+    use super::{switched_off, LoginStart, StartupEntry};
 
     /// A startup list with room for this app only.
     #[derive(Default)]
@@ -235,13 +265,30 @@ mod tests {
     }
 
     #[test]
-    fn a_damaged_choice_changes_nothing() {
+    fn a_damaged_choice_leaves_it_to_the_systems_list() {
         let files = tempfile::tempdir().unwrap();
         let (login, entry) = (LoginStart::new(files.path()), FakeEntry::default());
-        std::fs::write(files.path().join(super::CHOICE_FILE), "{").unwrap();
-        assert!(login.apply(&entry, true).is_err());
-        assert_eq!(entry.added.get(), 0);
-        login.set(&entry, false).unwrap();
+        let damage = || std::fs::write(files.path().join(super::CHOICE_FILE), "{").unwrap();
+        damage();
         assert!(!login.apply(&entry, true).unwrap());
+        assert_eq!(entry.added.get(), 0);
+        login.set(&entry, true).unwrap();
+        damage();
+        assert!(login.apply(&entry, true).unwrap());
+        damage();
+        assert!(!login.apply(&entry, false).unwrap());
+        assert!(!entry.on.get());
+    }
+
+    #[test]
+    fn a_desktop_switches_an_entry_off_inside_its_file() {
+        let entry = "[Desktop Entry]\nType=Application\nName=Bookclerk";
+        assert!(!switched_off(entry));
+        for off in ["Hidden=true", "X-GNOME-Autostart-enabled=false"] {
+            assert!(switched_off(&format!("{entry}\n{off}\n")));
+        }
+        for on in ["Hidden=false", "X-GNOME-Autostart-enabled = true"] {
+            assert!(!switched_off(&format!("{entry}\n{on}\n")));
+        }
     }
 }

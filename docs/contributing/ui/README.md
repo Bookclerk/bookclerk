@@ -215,6 +215,8 @@ While the computer is a branch, the app outlives its window
   time the computer is a branch. Once the person turns it off, in the tray
   or in the system's own list, it stays off. `desktop.json` in the files
   directory keeps that choice.
+- **At the end of the session** the system sends `SIGTERM` (Linux and
+  macOS), which stops the host as cleanly as quitting does.
 - **Opening the app again** shows the window of the one already running
   (`tauri-plugin-single-instance`). The second process ends before it opens
   the library's files.

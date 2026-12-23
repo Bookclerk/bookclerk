@@ -18,7 +18,8 @@ use tokio::task::AbortHandle;
 
 use crate::alert::Alert;
 use crate::background::{
-    ask_on_close, hide_window, keep_in_step, show_window, starts_in_background, Background, OnClose,
+    ask_on_close, hide_window, keep_in_step, show_window, starts_in_background, window_wanted,
+    Background, OnClose, WindowWanted,
 };
 use crate::login::{LoginStart, BACKGROUND_ARG};
 use crate::player::{NativePlayer, PlayerCommand};
@@ -278,7 +279,7 @@ pub fn run() -> anyhow::Result<()> {
         .all(|name| std::env::var_os(name).is_none());
 
     let spawner = runtime.handle().clone();
-    let mut builder = tauri::Builder::default();
+    let mut builder = tauri::Builder::default().manage(WindowWanted::default());
     if own_files {
         // First of the plugins, so a second start ends in `build`, before
         // it opens the files the running app has open.
@@ -337,12 +338,17 @@ pub fn run() -> anyhow::Result<()> {
     } else {
         None
     };
-    app.manage(Background::new(login));
+    app.manage(Background::new(host.branch(), login));
     {
         let _runtime = runtime.enter();
         bookclerk_config::task::spawn_service(
             "desktop.background",
-            keep_in_step(app.handle().clone(), host.branch(), in_background),
+            keep_in_step(app.handle().clone(), in_background),
+        );
+        #[cfg(unix)]
+        bookclerk_config::task::spawn_service(
+            "desktop.signals",
+            end_when_told(app.handle().clone()),
         );
         bookclerk_config::task::spawn_service(
             "desktop.restart",
@@ -412,7 +418,34 @@ fn open_window(app: &AppHandle, visible: bool) -> anyhow::Result<()> {
             }
         })
         .build()?;
+    if window_wanted(app) {
+        // Opened again while this start in the background was loading.
+        show_window(app);
+    }
     Ok(())
+}
+
+/// Ends the app when the system tells it to stop (`SIGTERM`, as at the end
+/// of the person's session, or `SIGINT`), so its host shuts down cleanly.
+#[cfg(unix)]
+async fn end_when_told(app: AppHandle) {
+    use tokio::signal::unix::{signal, SignalKind};
+    let (mut terminate, mut interrupt) = match (
+        signal(SignalKind::terminate()),
+        signal(SignalKind::interrupt()),
+    ) {
+        (Ok(terminate), Ok(interrupt)) => (terminate, interrupt),
+        (Err(err), _) | (_, Err(err)) => {
+            tracing::warn!(error = %err, "could not listen for the system's stop signals");
+            return;
+        }
+    };
+    tokio::select! {
+        _ = terminate.recv() => {}
+        _ = interrupt.recv() => {}
+    }
+    tracing::info!("told to stop");
+    app.exit(0);
 }
 
 /// Ends the app once the host asks to start again on new bootstrap files

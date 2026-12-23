@@ -240,10 +240,11 @@ async fn keep_in_step(
             branch = is_branch(&state).instrument(span.clone()) => branch,
         };
         if let Some(branch) = branch {
+            // First, so the shell need not wait for the listeners.
+            says.send_if_modified(|said| said.replace(branch) != Some(branch));
             pass(&state, &app, branch, &mut running, &mut refused)
                 .instrument(span.clone())
                 .await;
-            says.send_if_modified(|said| said.replace(branch) != Some(branch));
         }
         if backstop {
             if let Some(up) = running.take() {

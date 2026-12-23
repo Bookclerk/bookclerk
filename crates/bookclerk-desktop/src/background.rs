@@ -14,11 +14,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use bookclerkd::embedded::MAIN_WINDOW_LABEL;
 use tauri::{AppHandle, Manager as _};
-use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_dialog::{DialogExt as _, MessageDialogButtons, MessageDialogResult};
 use tokio::sync::watch;
 
-use crate::login::{LoginStart, BACKGROUND_ARG};
+use crate::login::{LoginStart, StartupEntry as _, BACKGROUND_ARG};
 use crate::tray::Tray;
 
 /// What closing the window does.
@@ -39,21 +38,27 @@ impl OnClose {
     ///
     /// # Arguments
     ///
-    /// * `branch` - Whether this computer is a branch.
+    /// * `branch` - Whether this computer is a branch, once the host knows.
     /// * `tray` - Whether the system shows the app's tray icon.
-    pub fn of(branch: bool, tray: bool) -> Self {
+    pub fn of(branch: Option<bool>, tray: bool) -> Self {
         match (branch, tray) {
-            (false, _) => Self::Quit,
-            (true, true) => Self::Hide,
-            (true, false) => Self::Ask,
+            (Some(false), _) => Self::Quit,
+            (Some(true), true) => Self::Hide,
+            (Some(true), false) | (None, _) => Self::Ask,
         }
     }
 }
 
+/// Whether anyone asked for the window. Managed before the host starts,
+/// since the app can be opened again while a start in the background is
+/// still loading.
+#[derive(Default)]
+pub struct WindowWanted(AtomicBool);
+
 /// How the app runs behind its window, kept in Tauri's managed state.
 pub struct Background {
-    /// Whether this computer is a branch, as last heard from the host.
-    branch: AtomicBool,
+    /// Whether this computer is a branch, as the host last said.
+    branch: watch::Receiver<Option<bool>>,
     /// The tray icon, while there is one.
     tray: Tray,
     /// Starting at sign-in; `None` when this run is not the installed app
@@ -68,10 +73,11 @@ impl Background {
     ///
     /// # Arguments
     ///
+    /// * `branch` - What the host says this install is.
     /// * `login` - Starting at sign-in, where that is offered.
-    pub fn new(login: Option<LoginStart>) -> Self {
+    pub fn new(branch: watch::Receiver<Option<bool>>, login: Option<LoginStart>) -> Self {
         Self {
-            branch: AtomicBool::new(false),
+            branch,
             tray: Tray::default(),
             login,
             asking: AtomicBool::new(false),
@@ -80,7 +86,7 @@ impl Background {
 
     /// What closing the window does now.
     pub fn on_close(&self) -> OnClose {
-        OnClose::of(self.branch.load(Ordering::SeqCst), self.tray.is_shown())
+        OnClose::of(*self.branch.borrow(), self.tray.is_shown())
     }
 
     /// Applies what this install is to the startup entry.
@@ -88,13 +94,13 @@ impl Background {
     /// # Returns
     ///
     /// Whether the app starts at sign-in, or `None` where that is not
-    /// offered or could not be told (logged).
+    /// offered. After a failure (logged) it is what the system's list says.
     fn apply_login(&self, app: &AppHandle, branch: bool) -> Option<bool> {
-        match self.login.as_ref()?.apply(&*app.autolaunch(), branch) {
+        match self.login.as_ref()?.apply(app, branch) {
             Ok(on) => Some(on),
             Err(err) => {
                 tracing::warn!(error = %format!("{err:#}"), "could not update starting at sign-in");
-                None
+                Some(app.is_on().unwrap_or(false))
             }
         }
     }
@@ -110,7 +116,7 @@ pub fn set_login_start(app: &AppHandle, on: bool) -> bool {
     let Some(login) = background.login.as_ref() else {
         return false;
     };
-    match login.set(&*app.autolaunch(), on) {
+    match login.set(app, on) {
         Ok(()) => {
             tracing::info!(on, "starting at sign-in changed from the tray");
             on
@@ -122,8 +128,10 @@ pub fn set_login_start(app: &AppHandle, on: bool) -> bool {
     }
 }
 
-/// Brings the window back in front.
+/// Brings the window back in front, or has it open in view when the app is
+/// still starting.
 pub fn show_window(app: &AppHandle) {
+    app.state::<WindowWanted>().0.store(true, Ordering::SeqCst);
     let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
         return;
     };
@@ -134,6 +142,11 @@ pub fn show_window(app: &AppHandle) {
     if let Err(err) = shown {
         tracing::warn!(error = %err, "could not bring the window back");
     }
+}
+
+/// Whether [`show_window`] was called since the app started.
+pub fn window_wanted(app: &AppHandle) -> bool {
+    app.state::<WindowWanted>().0.load(Ordering::SeqCst)
 }
 
 /// Hides the window; the app keeps running.
@@ -167,8 +180,8 @@ pub fn ask_on_close(app: &AppHandle) {
     let mut dialog = app
         .dialog()
         .message(
-            "This computer is a branch: it keeps your library up to date and serves it to your \
-             browser and players. This desktop shows no tray icon, so open Bookclerk again to \
+            "A branch keeps your library up to date and serves it to your browser and players, \
+             with or without its window. This desktop shows no tray icon, so open Bookclerk again to \
              get the window back.",
         )
         .title("Keep Bookclerk running?")
@@ -204,25 +217,20 @@ pub fn ask_on_close(app: &AppHandle) {
 /// # Arguments
 ///
 /// * `app` - The running app, which manages a [`Background`].
-/// * `branch` - What the host says this install is.
 /// * `in_background` - Whether the app was started without its window.
-pub async fn keep_in_step(
-    app: AppHandle,
-    mut branch: watch::Receiver<Option<bool>>,
-    in_background: bool,
-) {
+pub async fn keep_in_step(app: AppHandle, in_background: bool) {
+    let mut branch = app.state::<Background>().branch.clone();
     let mut first = true;
     loop {
         let is_branch = *branch.borrow_and_update();
         if let Some(is_branch) = is_branch {
             let background = app.state::<Background>();
-            background.branch.store(is_branch, Ordering::SeqCst);
             let at_sign_in = background.apply_login(&app, is_branch);
             if is_branch {
                 background.tray.show(&app, at_sign_in).await;
             } else {
                 background.tray.hide(&app).await;
-                if first && in_background {
+                if first && in_background && !window_wanted(&app) {
                     tracing::info!(
                         "this computer is not a branch; nothing to run without a window"
                     );
@@ -253,10 +261,12 @@ mod tests {
 
     #[test]
     fn only_a_branch_outlives_its_window() {
-        assert_eq!(OnClose::of(false, false), OnClose::Quit);
-        assert_eq!(OnClose::of(false, true), OnClose::Quit);
-        assert_eq!(OnClose::of(true, true), OnClose::Hide);
-        assert_eq!(OnClose::of(true, false), OnClose::Ask);
+        assert_eq!(OnClose::of(Some(false), false), OnClose::Quit);
+        assert_eq!(OnClose::of(Some(false), true), OnClose::Quit);
+        assert_eq!(OnClose::of(Some(true), true), OnClose::Hide);
+        assert_eq!(OnClose::of(Some(true), false), OnClose::Ask);
+        // Not known yet: never end a branch by mistake.
+        assert_eq!(OnClose::of(None, false), OnClose::Ask);
     }
 
     #[test]
