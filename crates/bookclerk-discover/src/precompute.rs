@@ -1150,7 +1150,6 @@ pub async fn fetch_allocated_subject_candidates(
     // Every taste also browses the genres it leans to, so a store's shelf
     // is not only what the store relates to single books.
     let genres = taste_genres(&seeds);
-    let languages = stored.language_set();
     // Every genre this fetch browses; a stored title browsed for any other
     // genre is not kept.
     let browsed: Vec<String> = starter.iter().chain(&genres).cloned().collect();
@@ -1298,7 +1297,7 @@ pub async fn fetch_allocated_subject_candidates(
                 plugin_key: &plugin_key,
                 region: &opts.region,
                 genres: &genres,
-                languages: &languages,
+                languages: &stored.languages,
                 exclude_series_sets: opts.exclude_graphicaudio_series_sets,
             },
             owned,
@@ -2967,8 +2966,8 @@ struct GenreFill<'a> {
     region: &'a str,
     /// The genres the taste leans to ([`taste_genres`]).
     genres: &'a [String],
-    /// The reader's languages, as normalized codes.
-    languages: &'a HashSet<String>,
+    /// The languages the shelves show.
+    languages: &'a crate::recommend::ShelfLanguages,
     /// Whether GraphicAudio's series sets are left out.
     exclude_series_sets: bool,
 }
@@ -3027,7 +3026,7 @@ async fn pooled_genre_rows(
                 l.language
                     .as_deref()
                     .and_then(bookclerk_source::normalize_language)
-                    .is_none_or(|code| fill.languages.contains(&code))
+                    .is_none_or(|code| fill.languages.allows(&code))
             })
             .filter(|l| {
                 !owned.asins.contains(&l.product_id.to_ascii_uppercase())
@@ -4356,7 +4355,7 @@ pub(crate) fn seed_ages(newest: &HashMap<String, DateTime<Utc>>) -> HashMap<Stri
 /// does, what a candidate's genres add and which languages the reader
 /// listens in. Part of a taste's input digest, so a release that weighs
 /// evidence another way builds every taste again.
-pub const RANKING_POLICY_VERSION: u32 = 3;
+pub const RANKING_POLICY_VERSION: u32 = 4;
 
 /// How often a taste is built before its store gives up: once, and again
 /// each time its inputs changed or another builder published while it
@@ -10054,7 +10053,7 @@ mod tests {
                 plugin_key: "up",
                 region: "us",
                 genres: &genres,
-                languages: &HashSet::from([String::from("en")]),
+                languages: &crate::recommend::ShelfLanguages::of_preference(Some("en")).unwrap(),
                 exclude_series_sets: true,
             },
             &owned,

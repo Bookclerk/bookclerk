@@ -2143,6 +2143,8 @@ again. The web app reads the feed as soon as the choice is saved, as
 **Refresh** does: the ranking it started replaces the rows on screen when it
 lands, also when that read failed and was tried again.
 Titles fetched before are filtered again; stores are not asked in a language.
+The genres' [pooled titles](#edges-from-the-pool) in a newly chosen language
+come with the next fetch.
 
 A candidate whose store gave no language, or one `normalize_language` does not
 recognize, stays, as in catalog search, so a store's related titles should carry their language.

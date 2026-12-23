@@ -1989,7 +1989,7 @@ impl ShelfLanguages {
     }
 
     /// Whether a title in the language `code` (normalized) may be suggested.
-    fn allows(&self, code: &str) -> bool {
+    pub(crate) fn allows(&self, code: &str) -> bool {
         match self {
             Self::Every => true,
             Self::Only(codes) => codes.contains(code),
