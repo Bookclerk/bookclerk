@@ -2542,7 +2542,11 @@ pub async fn reload_daemon_config_held(state: &AppState) -> anyhow::Result<Strin
     // The node API's TLS listener stays bound from startup whatever the new
     // config says, and it serves the web app too.
     if !candidate_auth.enabled {
-        if let Some(bound) = state.node_api_tls_bound.get() {
+        let bound = *state
+            .node_api_tls_bound
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(bound) = bound {
             if !bound.ip().is_loopback() {
                 anyhow::bail!(
                     "daemon.auth.enabled=false is unsafe while the node API's TLS listener is bound beyond loopback ({bound}); restart the daemon to close it"

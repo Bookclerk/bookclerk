@@ -41,6 +41,8 @@ The desktop window follows the same rule: it is the operator only until an
 Owner exists, then the patron whose session the branch keeps for it, who elevates
 like anyone else (see
 [the desktop window](../contributing/ui/README.md#who-the-window-is-after-setup)).
+That holds for the window only: a browser that opens the desktop app's
+[listen address](operations.md#listen-addresses) signs in as on any server.
 
 ### Owners and elevation
 
