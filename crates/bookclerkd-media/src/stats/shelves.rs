@@ -117,7 +117,7 @@ pub struct OpenSeriesJson {
 /// Answer of `GET /api/stats/library`.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 #[doc(hidden)]
-pub struct LibraryStats {
+pub struct LibraryHoldings {
     /// How many books the library holds.
     #[schema(example = 214)]
     books: usize,
@@ -324,7 +324,7 @@ pub(super) fn first_by<K: Ord>(
     path = "/api/stats/library",
     params(StatsQuery),
     responses(
-        (status = 200, description = "What the library holds.", body = LibraryStats),
+        (status = 200, description = "What the library holds.", body = LibraryHoldings),
         (status = 400, description = "The period or the zone does not exist.", body = ErrorMessage, example = json!({"error": "that is not the name of a time zone"})),
         (status = 401, description = "The session ended since the request was admitted.", body = ErrorMessage, example = json!({"error": "sign in again"})),
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
@@ -334,7 +334,7 @@ pub(crate) async fn library_stats(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(query): Query<StatsQuery>,
-) -> Result<Json<LibraryStats>, WorksError> {
+) -> Result<Json<LibraryHoldings>, WorksError> {
     let failed = |err: LibraryError| read_failed(ROUTE, &err);
     let ask = parse_stats_query(query.period.as_deref(), query.tz.as_deref())
         .map_err(|err| refused(ROUTE, &err))?;
@@ -397,7 +397,7 @@ pub(crate) async fn library_stats(
     let rows = visible_works(&library, named.ids.iter().cloned(), scope)
         .await
         .map_err(failed)?;
-    Ok(Json(LibraryStats {
+    Ok(Json(LibraryHoldings {
         books: works.len(),
         minutes: shelf.minutes,
         added_lately: shelf.added_lately,

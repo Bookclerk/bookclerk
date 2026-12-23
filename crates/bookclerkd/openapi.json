@@ -44762,7 +44762,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/LibraryStats"
+                  "$ref": "#/components/schemas/LibraryHoldings"
                 }
               }
             }
@@ -77700,6 +77700,162 @@
           }
         }
       },
+      "LibraryHoldings": {
+        "type": "object",
+        "description": "Answer of `GET /api/stats/library`.",
+        "required": [
+          "books",
+          "minutes",
+          "added_lately",
+          "authors",
+          "narrators",
+          "series",
+          "added",
+          "genres",
+          "decades",
+          "lengths",
+          "top_authors",
+          "top_narrators",
+          "sources",
+          "longest",
+          "newest",
+          "open_series",
+          "works"
+        ],
+        "properties": {
+          "books": {
+            "type": "integer",
+            "description": "How many books the library holds.",
+            "example": 214,
+            "minimum": 0
+          },
+          "minutes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Minutes of audio in them: each counts its longest recording once.",
+            "example": 133440,
+            "minimum": 0
+          },
+          "added_lately": {
+            "type": "integer",
+            "description": "How many were added in the last 30 days.",
+            "example": 3,
+            "minimum": 0
+          },
+          "authors": {
+            "type": "integer",
+            "description": "How many authors wrote them.",
+            "example": 96,
+            "minimum": 0
+          },
+          "narrators": {
+            "type": "integer",
+            "description": "How many narrators read them.",
+            "example": 120,
+            "minimum": 0
+          },
+          "series": {
+            "type": "integer",
+            "description": "How many series they are from.",
+            "example": 38,
+            "minimum": 0
+          },
+          "added": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AddedMonth"
+            },
+            "description": "Books added in each of the last 12 months, this one last."
+          },
+          "genres": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HeldName"
+            },
+            "description": "The broad genres with the most books. A book can be in several."
+          },
+          "decades": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DecadeJson"
+            },
+            "description": "When the books came out, by decade, in order. Books whose date no\nsource gave are left out, and so are the decades without any."
+          },
+          "lengths": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LengthJson"
+            },
+            "description": "How long the books are. Books of unknown length are left out."
+          },
+          "top_authors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HeldName"
+            },
+            "description": "The authors with the most books."
+          },
+          "top_narrators": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HeldName"
+            },
+            "description": "The narrators with the most books."
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HeldName"
+            },
+            "description": "The stores the books came from, by plugin id, the most books first."
+          },
+          "longest": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The longest books, the longest first.",
+            "example": [
+              "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b"
+            ]
+          },
+          "newest": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The books added last, the newest first.",
+            "example": [
+              "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b"
+            ]
+          },
+          "open_series": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OpenSeriesJson"
+            },
+            "description": "Series to finish: those that lack the fewest books first."
+          },
+          "readers": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReadersJson",
+                "description": "What patrons played and liked of it. Absent while the library or the\ncaller hides patrons' listening, and for the operator."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "works": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkSummaryJson"
+            },
+            "description": "The works named above, each once."
+          }
+        }
+      },
       "LibraryItem": {
         "type": "object",
         "description": "An item: an edition with a stored copy.",
@@ -78157,157 +78313,56 @@
       },
       "LibraryStats": {
         "type": "object",
-        "description": "Answer of `GET /api/stats/library`.",
+        "description": "`GET /api/libraries/{id}/stats`.",
         "required": [
-          "books",
-          "minutes",
-          "added_lately",
-          "authors",
-          "narrators",
-          "series",
-          "added",
-          "genres",
-          "decades",
-          "lengths",
-          "top_authors",
-          "top_narrators",
-          "sources",
-          "longest",
-          "newest",
-          "open_series",
-          "works"
+          "totalItems",
+          "totalAuthors",
+          "totalGenres",
+          "totalDuration",
+          "numAudioTracks",
+          "totalSize"
         ],
         "properties": {
-          "books": {
-            "type": "integer",
-            "description": "How many books the library holds.",
-            "example": 214,
-            "minimum": 0
-          },
-          "minutes": {
+          "totalItems": {
             "type": "integer",
             "format": "int64",
-            "description": "Minutes of audio in them: each counts its longest recording once.",
-            "example": 133440,
+            "description": "Items.",
+            "example": 1,
             "minimum": 0
           },
-          "added_lately": {
+          "totalAuthors": {
             "type": "integer",
-            "description": "How many were added in the last 30 days.",
-            "example": 3,
+            "format": "int64",
+            "description": "Authors.",
+            "example": 1,
             "minimum": 0
           },
-          "authors": {
+          "totalGenres": {
             "type": "integer",
-            "description": "How many authors wrote them.",
-            "example": 96,
+            "format": "int64",
+            "description": "Genres.",
+            "example": 1,
             "minimum": 0
           },
-          "narrators": {
+          "totalDuration": {
+            "type": "number",
+            "format": "double",
+            "description": "Seconds of audio in all.",
+            "example": 36000.0
+          },
+          "numAudioTracks": {
             "type": "integer",
-            "description": "How many narrators read them.",
-            "example": 120,
+            "format": "int64",
+            "description": "Audio tracks in all.",
+            "example": 1,
             "minimum": 0
           },
-          "series": {
+          "totalSize": {
             "type": "integer",
-            "description": "How many series they are from.",
-            "example": 38,
+            "format": "int64",
+            "description": "Bytes in all: not counted.",
+            "example": 100000,
             "minimum": 0
-          },
-          "added": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/AddedMonth"
-            },
-            "description": "Books added in each of the last 12 months, this one last."
-          },
-          "genres": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/HeldName"
-            },
-            "description": "The broad genres with the most books. A book can be in several."
-          },
-          "decades": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/DecadeJson"
-            },
-            "description": "When the books came out, by decade, in order. Books whose date no\nsource gave are left out, and so are the decades without any."
-          },
-          "lengths": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/LengthJson"
-            },
-            "description": "How long the books are. Books of unknown length are left out."
-          },
-          "top_authors": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/HeldName"
-            },
-            "description": "The authors with the most books."
-          },
-          "top_narrators": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/HeldName"
-            },
-            "description": "The narrators with the most books."
-          },
-          "sources": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/HeldName"
-            },
-            "description": "The stores the books came from, by plugin id, the most books first."
-          },
-          "longest": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "The longest books, the longest first.",
-            "example": [
-              "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b"
-            ]
-          },
-          "newest": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "The books added last, the newest first.",
-            "example": [
-              "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b"
-            ]
-          },
-          "open_series": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/OpenSeriesJson"
-            },
-            "description": "Series to finish: those that lack the fewest books first."
-          },
-          "readers": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/ReadersJson",
-                "description": "What patrons played and liked of it. Absent while the library or the\ncaller hides patrons' listening, and for the operator."
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "works": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/WorkSummaryJson"
-            },
-            "description": "The works named above, each once."
           }
         }
       },
