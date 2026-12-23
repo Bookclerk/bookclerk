@@ -6,19 +6,22 @@
 //! card and nothing else: the daemon resolves the card before them and hands
 //! over the person it belongs to as [`CardIdentity`].
 
+use axum::body::Body;
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::{Extension, Json, Router};
 use bookclerk_node_proto::{
-    is_clerk_store_text, is_store_id, ClerkSignInPage, ClerkStore, ClerkStoreAccount,
-    ClerkStoreAuth, ClerkStorePassword, ClerkStoreSignIn, ClerkStores, MAX_CLERK_STORES,
-    MAX_CLERK_STORE_ACCOUNTS,
+    is_clerk_store_text, is_store_id, parse_clerk_store_password, parse_clerk_store_sign_in,
+    ClerkSignInPage, ClerkStore, ClerkStoreAccount, ClerkStoreAuth, ClerkStorePassword,
+    ClerkStoreSignIn, ClerkStores, MAX_CLERK_STORES, MAX_CLERK_STORE_ACCOUNTS,
+    MAX_CLERK_STORE_REQUEST_BYTES,
 };
 use bookclerk_source::PortalAuthMode;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::routes::{
-    connect_with_password, start_browser_sign_in, PortalError, PortalErrorBody, PortalState,
+    connect_with_password, read_json_body, start_browser_sign_in, PortalError, PortalErrorBody,
+    PortalState,
 };
 use super::sign_in::StartedFrom;
 
@@ -151,18 +154,24 @@ async fn clerk_stores(
     security(("clerkToken" = [])),
     responses(
         (status = 200, description = "The one-use path to open.", body = ClerkSignInPage),
-        (status = 400, description = "No deployed store has that id, the store does not sign in through the browser, or it named no page in time.", body = PortalErrorBody, example = json!({"error": "unknown source"})),
+        (status = 400, description = "The body is not a valid request, no deployed store has that id, the store does not sign in through the browser, or it named no page in time.", body = PortalErrorBody, example = json!({"error": "unknown source"})),
         (status = 401, description = "No library card was sent, or it no longer works (`unauthorized`).", body = PortalErrorBody, example = json!({"error": "unauthorized"})),
         (status = 403, description = "The library's administrator has not allowed the person to connect store accounts, the connection failed the transport policy (`transport_insecure`), or the person must enroll a second factor first (`mfa_enrollment_required`).", body = PortalErrorBody, example = json!({"error": "this library's administrator hasn't allowed you to connect store accounts here"})),
         (status = 404, description = "The library does not serve clerks on this address (`node_api_unmounted`).", body = PortalErrorBody, example = json!({"error": "node_api_unmounted"})),
+        (status = 413, description = "The body is longer than 16384 bytes.", body = PortalErrorBody, example = json!({"error": "the body is at most 16384 bytes"})),
+        (status = 415, description = "The request did not declare an `application/json` body.", body = PortalErrorBody, example = json!({"error": "the body must be sent as application/json"})),
         (status = 503, description = "The library could not check the card; try again (`session_check_unavailable`).", body = PortalErrorBody, example = json!({"error": "session_check_unavailable"})),
     ),
 )]
 async fn clerk_store_sign_in(
     State(state): State<PortalState>,
     Extension(CardIdentity(identity_id)): Extension<CardIdentity>,
-    Json(body): Json<ClerkStoreSignIn>,
+    headers: HeaderMap,
+    body: Body,
 ) -> Result<Json<ClerkSignInPage>, PortalError> {
+    let body = read_json_body(&headers, body, MAX_CLERK_STORE_REQUEST_BYTES).await?;
+    let body = parse_clerk_store_sign_in(&body)
+        .ok_or_else(|| PortalError::bad("the body must name a store and whether an app asks"))?;
     let from = if body.app {
         StartedFrom::App
     } else {
@@ -184,24 +193,29 @@ async fn clerk_store_sign_in(
     security(("clerkToken" = [])),
     responses(
         (status = 204, description = "The account was connected."),
-        (status = 400, description = "No deployed store has that id, the store takes no password, or it refused the sign-in (the body carries its message).", body = PortalErrorBody, example = json!({"error": "unknown source"})),
+        (status = 400, description = "The body is not a valid request, no deployed store has that id, the store takes no password, or it refused the sign-in (the body carries its message).", body = PortalErrorBody, example = json!({"error": "unknown source"})),
         (status = 401, description = "No library card was sent, or it no longer works (`unauthorized`).", body = PortalErrorBody, example = json!({"error": "unauthorized"})),
         (status = 403, description = "The library's administrator has not allowed the person to connect store accounts, the connection failed the transport policy (`transport_insecure`), or the person must enroll a second factor first (`mfa_enrollment_required`).", body = PortalErrorBody, example = json!({"error": "this library's administrator hasn't allowed you to connect store accounts here"})),
         (status = 404, description = "The library does not serve clerks on this address (`node_api_unmounted`).", body = PortalErrorBody, example = json!({"error": "node_api_unmounted"})),
         (status = 409, description = "The account has no saved sign-in when the login links it: a revoke took it back meanwhile. Signing in again connects it.", body = PortalErrorBody, example = json!({"error": "this account has no saved sign-in (it was disconnected while the sign-in finished); sign in again"})),
+        (status = 413, description = "The body is longer than 16384 bytes.", body = PortalErrorBody, example = json!({"error": "the body is at most 16384 bytes"})),
+        (status = 415, description = "The request did not declare an `application/json` body.", body = PortalErrorBody, example = json!({"error": "the body must be sent as application/json"})),
         (status = 503, description = "The library could not check the card; try again (`session_check_unavailable`).", body = PortalErrorBody, example = json!({"error": "session_check_unavailable"})),
     ),
 )]
 async fn clerk_store_password(
     State(state): State<PortalState>,
     Extension(CardIdentity(identity_id)): Extension<CardIdentity>,
-    Json(body): Json<ClerkStorePassword>,
+    headers: HeaderMap,
+    body: Body,
 ) -> Result<StatusCode, PortalError> {
+    let body = read_json_body(&headers, body, MAX_CLERK_STORE_REQUEST_BYTES).await?;
     let ClerkStorePassword {
         store,
         email,
         mut password,
-    } = body;
+    } = parse_clerk_store_password(&body)
+        .ok_or_else(|| PortalError::bad("the body must hold a store, an email and a password"))?;
     connect_with_password(
         &state,
         identity_id,

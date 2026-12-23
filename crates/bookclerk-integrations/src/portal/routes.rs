@@ -1306,17 +1306,7 @@ async fn set_connection_personal_sync(
     body: axum::body::Body,
 ) -> Result<Json<PersonalSyncView>, PortalError> {
     let identity = require_identity(&state, &headers).await?;
-    let declared_json = headers
-        .get(axum::http::header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split(';').next())
-        .is_some_and(|media| media.trim().eq_ignore_ascii_case("application/json"));
-    if !declared_json {
-        return Err(PortalError::not_json());
-    }
-    let body = axum::body::to_bytes(body, MAX_PERSONAL_SYNC_BODY_BYTES)
-        .await
-        .map_err(|_| PortalError::too_large(MAX_PERSONAL_SYNC_BODY_BYTES))?;
+    let body = read_json_body(&headers, body, MAX_PERSONAL_SYNC_BODY_BYTES).await?;
     let enabled = bookclerk_library::parse_personal_sync_request(&body)
         .map_err(|err| PortalError::bad(format!("invalid input: {err}")))?;
     let library = state.library_snapshot().await;
@@ -1491,18 +1481,7 @@ async fn set_connection_pace(
     body: axum::body::Body,
 ) -> Result<Json<PaceView>, PortalError> {
     let identity = require_identity(&state, &headers).await?;
-    let declared_json = headers
-        .get(axum::http::header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split(';').next())
-        .is_some_and(|media| media.trim().eq_ignore_ascii_case("application/json"));
-    if !declared_json {
-        return Err(PortalError::not_json());
-    }
-    // Read at most the cap before parsing: a pace body is a handful of keys.
-    let body = axum::body::to_bytes(body, MAX_PACE_BODY_BYTES)
-        .await
-        .map_err(|_| PortalError::too_large(MAX_PACE_BODY_BYTES))?;
+    let body = read_json_body(&headers, body, MAX_PACE_BODY_BYTES).await?;
     let request = bookclerk_library::pacing::parse_pace_request(&body)?;
     let library = state.library_snapshot().await;
     let links = library.list_account_links(identity.id).await?;
@@ -1925,6 +1904,31 @@ pub async fn mint_for_external_user(
     Ok(minted)
 }
 
+/// Reads a body declared as JSON, at most `max` bytes of it, for a parser
+/// that takes bytes.
+///
+/// # Errors
+///
+/// 415 when the request does not declare `application/json`, and 413 for a
+/// longer body.
+pub(super) async fn read_json_body(
+    headers: &HeaderMap,
+    body: axum::body::Body,
+    max: usize,
+) -> Result<axum::body::Bytes, PortalError> {
+    let declared_json = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|media| media.trim().eq_ignore_ascii_case("application/json"));
+    if !declared_json {
+        return Err(PortalError::not_json());
+    }
+    axum::body::to_bytes(body, max)
+        .await
+        .map_err(|_| PortalError::too_large(max))
+}
+
 #[derive(Debug)]
 /// Handler error mapped to an HTTP status and `{ "error": ... }` JSON body.
 pub(super) struct PortalError {
@@ -1936,7 +1940,7 @@ pub(super) struct PortalError {
 
 impl PortalError {
     /// Builds a 400 response for invalid input or a disabled/unknown source.
-    fn bad(msg: impl Into<String>) -> Self {
+    pub(super) fn bad(msg: impl Into<String>) -> Self {
         Self {
             status: StatusCode::BAD_REQUEST,
             message: msg.into(),

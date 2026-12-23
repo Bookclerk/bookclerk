@@ -67045,7 +67045,7 @@
             }
           },
           "400": {
-            "description": "No deployed store has that id, the store does not sign in through the browser, or it named no page in time. As `text/plain`, when the body is not syntactically valid JSON.",
+            "description": "The body is not a valid request, no deployed store has that id, the store does not sign in through the browser, or it named no page in time. As `text/plain`, when the body is not syntactically valid JSON.",
             "content": {
               "application/json": {
                 "schema": {
@@ -67103,8 +67103,16 @@
             }
           },
           "413": {
-            "description": "The body is larger than 2 MB.",
+            "description": "The body is longer than 16384 bytes. As `text/plain`, when the body is larger than 2 MB.",
             "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "example": {
+                  "error": "the body is at most 16384 bytes"
+                }
+              },
               "text/plain": {
                 "schema": {
                   "type": "string"
@@ -67114,8 +67122,16 @@
             }
           },
           "415": {
-            "description": "The request did not declare a JSON body.",
+            "description": "The request did not declare an `application/json` body. As `text/plain`, when the request did not declare a JSON body.",
             "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "example": {
+                  "error": "the body must be sent as application/json"
+                }
+              },
               "text/plain": {
                 "schema": {
                   "type": "string"
@@ -67200,7 +67216,7 @@
             "description": "The account was connected."
           },
           "400": {
-            "description": "No deployed store has that id, the store takes no password, or it refused the sign-in (the body carries its message). As `text/plain`, when the body is not syntactically valid JSON.",
+            "description": "The body is not a valid request, no deployed store has that id, the store takes no password, or it refused the sign-in (the body carries its message). As `text/plain`, when the body is not syntactically valid JSON.",
             "content": {
               "application/json": {
                 "schema": {
@@ -67271,8 +67287,16 @@
             }
           },
           "413": {
-            "description": "The body is larger than 2 MB.",
+            "description": "The body is longer than 16384 bytes. As `text/plain`, when the body is larger than 2 MB.",
             "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "example": {
+                  "error": "the body is at most 16384 bytes"
+                }
+              },
               "text/plain": {
                 "schema": {
                   "type": "string"
@@ -67282,8 +67306,16 @@
             }
           },
           "415": {
-            "description": "The request did not declare a JSON body.",
+            "description": "The request did not declare an `application/json` body. As `text/plain`, when the request did not declare a JSON body.",
             "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "example": {
+                  "error": "the body must be sent as application/json"
+                }
+              },
               "text/plain": {
                 "schema": {
                   "type": "string"

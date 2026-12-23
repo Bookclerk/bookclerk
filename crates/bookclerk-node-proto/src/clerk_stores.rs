@@ -16,8 +16,10 @@
 //! first request, so the address a system hands its browser on a command
 //! line is worth nothing afterwards.
 //!
-//! The answers come from another machine, so the clerk reads them with
-//! [`parse_clerk_stores`] and [`parse_clerk_sign_in_page`].
+//! Each side reads what the other machine sent with a parser here: the
+//! clerk the answers ([`parse_clerk_stores`], [`parse_clerk_sign_in_page`]),
+//! the library the bodies ([`parse_clerk_store_sign_in`],
+//! [`parse_clerk_store_password`]).
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -42,6 +44,13 @@ pub const SIGN_IN_TOKEN_LEN: usize = 32;
 
 /// Largest [`ClerkStores`] or [`ClerkSignInPage`] body, in bytes.
 pub const MAX_CLERK_STORES_BYTES: usize = 128 * 1024;
+
+/// Largest [`ClerkStoreSignIn`] or [`ClerkStorePassword`] body, in bytes:
+/// room for every field at its limit, each character escaped.
+pub const MAX_CLERK_STORE_REQUEST_BYTES: usize = 16 * 1024;
+
+/// Longest email or password in a [`ClerkStorePassword`], in bytes.
+pub const MAX_CLERK_STORE_CREDENTIAL_BYTES: usize = 1024;
 
 /// Most stores one [`ClerkStores`] lists.
 pub const MAX_CLERK_STORES: usize = 64;
@@ -138,6 +147,25 @@ pub struct ClerkStorePassword {
     pub password: zeroize::Zeroizing<String>,
 }
 
+impl ClerkStoreSignIn {
+    /// True when `store` is a store id ([`is_store_id`]).
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        is_store_id(&self.store)
+    }
+}
+
+impl ClerkStorePassword {
+    /// True when `store` is a store id ([`is_store_id`]) and the email and
+    /// the password are each 1 to [`MAX_CLERK_STORE_CREDENTIAL_BYTES`]
+    /// bytes.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        let fits = |text: &str| (1..=MAX_CLERK_STORE_CREDENTIAL_BYTES).contains(&text.len());
+        is_store_id(&self.store) && fits(&self.email) && fits(&self.password)
+    }
+}
+
 impl std::fmt::Debug for ClerkStorePassword {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ClerkStorePassword")
@@ -231,6 +259,52 @@ pub fn parse_clerk_stores(body: &[u8]) -> Option<ClerkStores> {
 pub fn parse_clerk_sign_in_page(body: &[u8]) -> Option<ClerkSignInPage> {
     let page: ClerkSignInPage = parse_object(body, |_| true)?;
     is_sign_in_page_path(&page.path).then_some(page)
+}
+
+/// Reads a clerk's `POST` [`CLERK_STORE_SIGN_IN_PATH`] body on the library:
+/// at most [`MAX_CLERK_STORE_REQUEST_BYTES`] of one JSON object with exactly
+/// the fields of [`ClerkStoreSignIn`], each once, passing
+/// [`ClerkStoreSignIn::is_valid`].
+///
+/// # Arguments
+///
+/// * `body` - The request's bytes.
+///
+/// # Returns
+///
+/// The request, or `None` when the body breaks any rule.
+#[must_use]
+pub fn parse_clerk_store_sign_in(body: &[u8]) -> Option<ClerkStoreSignIn> {
+    parse_request(body).filter(ClerkStoreSignIn::is_valid)
+}
+
+/// Reads a clerk's `POST` [`CLERK_STORE_PASSWORD_PATH`] body on the library:
+/// at most [`MAX_CLERK_STORE_REQUEST_BYTES`] of one JSON object with exactly
+/// the fields of [`ClerkStorePassword`], each once, passing
+/// [`ClerkStorePassword::is_valid`].
+///
+/// # Arguments
+///
+/// * `body` - The request's bytes.
+///
+/// # Returns
+///
+/// The request, or `None` when the body breaks any rule.
+#[must_use]
+pub fn parse_clerk_store_password(body: &[u8]) -> Option<ClerkStorePassword> {
+    parse_request(body).filter(ClerkStorePassword::is_valid)
+}
+
+/// One flat JSON object of at most [`MAX_CLERK_STORE_REQUEST_BYTES`] as `T`.
+///
+/// A derived struct also reads an array of its fields, so the body must
+/// open an object. Unlike [`parse_object`] this makes no second copy of the
+/// fields, one of which may be a password.
+fn parse_request<T: serde::de::DeserializeOwned>(body: &[u8]) -> Option<T> {
+    let object = body.trim_ascii_start().starts_with(b"{");
+    (object && body.len() <= MAX_CLERK_STORE_REQUEST_BYTES)
+        .then(|| serde_json::from_slice(body).ok())
+        .flatten()
 }
 
 /// One JSON object of at most [`MAX_CLERK_STORES_BYTES`] as `T`.
@@ -332,6 +406,30 @@ mod tests {
         ] {
             assert_eq!(read(&refused), None, "{refused}");
         }
+    }
+
+    #[test]
+    fn a_request_has_exactly_its_fields_within_their_limits() {
+        let sign_in = parse_clerk_store_sign_in(br#" {"store":"audible","app":true}"#);
+        assert!(sign_in.is_some_and(|request| request.app && request.store == "audible"));
+        for refused in [
+            r#"["audible",true]"#,
+            r#"{"store":"audible"}"#,
+            r#"{"store":"Audible","app":true}"#,
+            r#"{"store":"audible","app":true,"app":true}"#,
+            r#"{"store":"audible","app":true,"later":1}"#,
+        ] {
+            assert_eq!(parse_clerk_store_sign_in(refused.as_bytes()), None);
+        }
+        let password = |email: &str, password: &str| {
+            let body = serde_json::json!({"store": "libro", "email": email, "password": password});
+            parse_clerk_store_password(body.to_string().as_bytes()).is_some()
+        };
+        // Every byte escaped to six still fits the body.
+        let longest = "\u{1}".repeat(MAX_CLERK_STORE_CREDENTIAL_BYTES);
+        assert!(password(&longest, &longest));
+        assert!(!password("", "x") && !password("x", ""));
+        assert!(!password("x", &format!("{longest}x")));
     }
 
     #[test]

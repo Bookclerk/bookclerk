@@ -28,8 +28,8 @@ use axum::{Extension, Json};
 use bookclerk_control_plane::{load_clerk_card, load_clerk_link};
 use bookclerk_node_client::OwnerEndpoint;
 use bookclerk_node_proto::{
-    is_store_id, parse_clerk_sign_in_page, parse_clerk_stores, ClerkStorePassword,
-    ClerkStoreSignIn, ClerkStores, CLERK_AUTH_SCHEME, CLERK_STORES_PATH, CLERK_STORE_PASSWORD_PATH,
+    parse_clerk_sign_in_page, parse_clerk_stores, ClerkStorePassword, ClerkStoreSignIn,
+    ClerkStores, CLERK_AUTH_SCHEME, CLERK_STORES_PATH, CLERK_STORE_PASSWORD_PATH,
     CLERK_STORE_SIGN_IN_PATH, MAX_CLERK_STORES_BYTES,
 };
 use serde::{Deserialize, Serialize};
@@ -39,9 +39,6 @@ use crate::api::AppState;
 use crate::auth::UserCaller;
 use crate::library_link::join::join_error;
 use crate::node_api::branch::require_branch_admin;
-
-/// Longest email or password passed on, in bytes.
-const MAX_CREDENTIAL_BYTES: usize = 1024;
 
 /// Which library a clerk's Accounts page asks about.
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
@@ -321,16 +318,16 @@ pub async fn post_clerk_store_sign_in(
     if let Err(refused) = require_branch_admin(&state, caller).await {
         return refused;
     }
-    if !is_store_id(&body.store) {
+    let request = ClerkStoreSignIn {
+        store: body.store,
+        app: body.app,
+    };
+    if !request.is_valid() {
         return join_error(StatusCode::BAD_REQUEST, "invalid_request", "invalid store");
     }
     let library = match carded_library(&state, &body.library_id).await {
         Ok(library) => library,
         Err(refused) => return refused,
-    };
-    let request = ClerkStoreSignIn {
-        store: body.store,
-        app: body.app,
     };
     let (status, answer) = match ask(&library, CLERK_STORE_SIGN_IN_PATH, &request).await {
         Ok(answered) => answered,
@@ -380,9 +377,12 @@ pub async fn post_clerk_store_password(
     if let Err(refused) = require_branch_admin(&state, caller).await {
         return refused;
     }
-    let email = body.email.trim();
-    let fits = |text: &str| !text.is_empty() && text.len() <= MAX_CREDENTIAL_BYTES;
-    if !is_store_id(&body.store) || !fits(email) || !fits(&body.password) {
+    let request = ClerkStorePassword {
+        store: body.store.clone(),
+        email: body.email.trim().to_owned(),
+        password: body.password.clone(),
+    };
+    if !request.is_valid() {
         return join_error(
             StatusCode::BAD_REQUEST,
             "invalid_request",
@@ -392,11 +392,6 @@ pub async fn post_clerk_store_password(
     let library = match carded_library(&state, &body.library_id).await {
         Ok(library) => library,
         Err(refused) => return refused,
-    };
-    let request = ClerkStorePassword {
-        store: body.store.clone(),
-        email: email.to_owned(),
-        password: body.password.clone(),
     };
     match ask(&library, CLERK_STORE_PASSWORD_PATH, &request).await {
         Ok((204, _)) => {
