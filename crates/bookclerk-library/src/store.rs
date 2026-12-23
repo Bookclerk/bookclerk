@@ -8083,8 +8083,8 @@ pub use discover::{
     TasteInputDigest, TasteInputFence, TastePublication, TastePublished, TasteRevision,
 };
 pub use edition_copies::{
-    copy_retry_delay, CopyState, EditionCopy, COPY_RETRY_BASE_DELAY, COPY_RETRY_MAX_DELAY,
-    MAX_COPY_ATTEMPTS,
+    copy_retry_delay, CopyLabel, CopyState, EditionCopy, COPY_RETRY_BASE_DELAY,
+    COPY_RETRY_MAX_DELAY, MAX_COPY_ATTEMPTS,
 };
 pub use edition_enrichment::{
     EditionAsin, EditionEnrichment, EnrichAttemptOutcome, EnrichCandidate, EnrichCandidatePage,

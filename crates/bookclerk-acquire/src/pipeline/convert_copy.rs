@@ -10,10 +10,11 @@ use bookclerk_source::{PlainAudioPart, PlainFetch};
 use bookclerk_storage::StorageBackend;
 use tokio::io::AsyncWriteExt;
 
+use super::stored::record_copies;
 use super::{
-    cleanup_work_dir, placed_destinations, prepare_work_dir, record_copies, remaining_for_new_file,
-    resolve_title, status_key, store_copies, stored_copies, AcquireRequest, AcquireResult,
-    CopyOutcome, CopyResult, CopyTarget, CopyWhen,
+    cleanup_work_dir, placed_destinations, prepare_work_dir, remaining_for_new_file, resolve_title,
+    status_key, store_copies, AcquireRequest, AcquireResult, CopyOutcome, CopyResult, CopyTarget,
+    CopyWhen,
 };
 use crate::destinations::AcquireDestinations;
 use crate::error::{AcquireError, Result};
@@ -217,6 +218,7 @@ pub async fn convert_copy(
             destinations: recorded,
             when: CopyWhen::Always,
             language,
+            only: None,
         }];
         store_copies(library, &targets, &req, &work_dir, fetch, None).await
     }
@@ -227,22 +229,16 @@ pub async fn convert_copy(
     result.from_library = false;
     result.store_fetches = 0;
 
-    // A destination that held no copy of the edition before now holds
-    // this one, and one whose copy this rewrote takes the new audio's
-    // timeline cut; one that holds the main output keeps its key.
-    let held = stored_copies(library, &edition, target_set).await?;
-    let new_holders: Vec<CopyOutcome> = result
+    // Each destination that holds the copy now has it recorded as its own,
+    // beside the main output's. One that failed is not retried on its own:
+    // the convert's result says so, and it can be run again.
+    let stored: Vec<CopyOutcome> = result
         .copies
         .iter()
-        .filter(|outcome| match &outcome.result {
-            CopyResult::Stored { key } => held
-                .key_on(&outcome.destination)
-                .is_none_or(|held| held == key.as_str()),
-            CopyResult::Failed { .. } => false,
-        })
+        .filter(|outcome| matches!(outcome.result, CopyResult::Stored { .. }))
         .cloned()
         .collect();
-    record_copies(library, &edition, &new_holders).await?;
+    record_copies(library, &edition, &stored).await?;
     Ok(result)
 }
 
