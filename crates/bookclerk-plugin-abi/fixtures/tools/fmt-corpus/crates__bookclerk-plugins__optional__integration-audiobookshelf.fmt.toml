@@ -1,7 +1,7 @@
 api_version = 3
 id = "audiobookshelf"
 name = "Audiobookshelf"
-version = "0.2.0"
+version = "0.3.0"
 logo = "https://www.google.com/s2/favicons?domain=audiobookshelf.org&sz=128"
 runtime = "workerd"
 entrypoints = [
@@ -43,6 +43,11 @@ type = "js"
 [[modules]]
 name = "hash.js"
 path = "hash.js"
+type = "js"
+
+[[modules]]
+name = "history.js"
+path = "history.js"
 type = "js"
 
 [[modules]]

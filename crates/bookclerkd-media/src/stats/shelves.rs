@@ -152,8 +152,10 @@ pub struct LibraryStats {
     /// The stores the books came from, by plugin id, the most books first.
     sources: Vec<HeldName>,
     /// The longest books, the longest first.
+    #[schema(example = json!(["0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b"]))]
     longest: Vec<String>,
     /// The books added last, the newest first.
+    #[schema(example = json!(["0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b"]))]
     newest: Vec<String>,
     /// Series to finish: those that lack the fewest books first.
     open_series: Vec<OpenSeriesJson>,

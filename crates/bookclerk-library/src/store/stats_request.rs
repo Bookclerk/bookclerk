@@ -107,6 +107,7 @@ pub struct StatsSettingsBody {
     pub goal: Option<Option<GoalBody>>,
     /// `true` once they answered the note that patrons see each other's
     /// listening; `false` changes nothing.
+    #[schema(example = true)]
     pub notice_seen: Option<bool>,
 }
 

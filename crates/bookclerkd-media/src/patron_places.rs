@@ -9,7 +9,7 @@
 //!
 //! Every place is put on the timeline of the edition the caller plays. A
 //! place in another edition is matched by chapter, which needs two
-//! recordings that tell the same book ([`Telling::tells_the_same_chapters`])
+//! recordings that tell the same book (`Telling::tells_the_same_chapters`)
 //! and cut it into as many chapters; without that the patron is listed with
 //! no place.
 

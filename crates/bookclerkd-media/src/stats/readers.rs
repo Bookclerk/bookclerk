@@ -41,6 +41,7 @@ pub struct ReadersJson {
     #[schema(example = 61)]
     played: usize,
     /// Up to 12 books none of them has, the newest first.
+    #[schema(example = json!(["0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b"]))]
     pub(super) waiting: Vec<String>,
     /// The books they rated highest, from 4 up, of those at least three of
     /// them rated.

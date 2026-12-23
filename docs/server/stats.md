@@ -65,8 +65,9 @@ who may set patron limits.
   and listening at night, are counted in each patron's own zone, so
   nobody's run breaks at somebody else's midnight.
 - **A day counts** from one minute of listening. So does a book.
-- **Books finished** count on the day the library recorded for them. A
-  finished book with no day counts only in `all`.
+- **Books finished** count on the day they were finished, in the reader's
+  time zone when the moment is known. A finished book with no day counts
+  only in `all`.
 - **A sitting** is listening with no quarter hour left out.
 - **Now** is an open session whose player reported in the last two
   minutes.

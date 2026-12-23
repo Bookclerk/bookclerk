@@ -145,6 +145,7 @@ pub struct ListenEvent {
     work_id: String,
     /// When, to the quarter hour, or to the day for a book finished where
     /// the library did not see it (RFC 3339).
+    #[schema(example = "2026-01-18T21:15:00Z")]
     at: DateTime<Utc>,
 }
 

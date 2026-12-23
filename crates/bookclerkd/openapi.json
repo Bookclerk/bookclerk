@@ -78269,14 +78269,20 @@
             "items": {
               "type": "string"
             },
-            "description": "The longest books, the longest first."
+            "description": "The longest books, the longest first.",
+            "example": [
+              "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b"
+            ]
           },
           "newest": {
             "type": "array",
             "items": {
               "type": "string"
             },
-            "description": "The books added last, the newest first."
+            "description": "The books added last, the newest first.",
+            "example": [
+              "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b"
+            ]
           },
           "open_series": {
             "type": "array",
@@ -78668,7 +78674,8 @@
           "at": {
             "type": "string",
             "format": "date-time",
-            "description": "When, to the quarter hour, or to the day for a book finished where\nthe library did not see it (RFC 3339)."
+            "description": "When, to the quarter hour, or to the day for a book finished where\nthe library did not see it (RFC 3339).",
+            "example": "2026-01-18T21:15:00Z"
           }
         }
       },
@@ -79812,7 +79819,33 @@
               "format": "int64",
               "minimum": 0
             },
-            "description": "Time heard in each hour of the day in the period, from midnight:\n24 values, in milliseconds."
+            "description": "Time heard in each hour of the day in the period, from midnight:\n24 values, in milliseconds.",
+            "example": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              900000,
+              1800000,
+              600000,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              1200000,
+              0,
+              0,
+              0,
+              2700000,
+              1500000,
+              0
+            ]
           },
           "weekdays": {
             "type": "array",
@@ -79821,7 +79854,16 @@
               "format": "int64",
               "minimum": 0
             },
-            "description": "Time heard on each day of the week in the period, from Monday: 7\nvalues, in milliseconds."
+            "description": "Time heard on each day of the week in the period, from Monday: 7\nvalues, in milliseconds.",
+            "example": [
+              3600000,
+              0,
+              5400000,
+              1800000,
+              0,
+              7200000,
+              2700000
+            ]
           },
           "goal": {
             "oneOf": [
@@ -89358,7 +89400,10 @@
             "items": {
               "type": "string"
             },
-            "description": "Up to 12 books none of them has, the newest first."
+            "description": "Up to 12 books none of them has, the newest first.",
+            "example": [
+              "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b"
+            ]
           },
           "loved": {
             "type": "array",
@@ -92555,7 +92600,8 @@
           "started_at": {
             "type": "string",
             "format": "date-time",
-            "description": "When it began, to the quarter hour (RFC 3339)."
+            "description": "When it began, to the quarter hour (RFC 3339).",
+            "example": "2026-01-18T21:15:00Z"
           },
           "listened_ms": {
             "type": "integer",
@@ -92822,7 +92868,8 @@
               "boolean",
               "null"
             ],
-            "description": "`true` once they answered the note that patrons see each other's\nlistening; `false` changes nothing."
+            "description": "`true` once they answered the note that patrons see each other's\nlistening; `false` changes nothing.",
+            "example": true
           }
         },
         "additionalProperties": false
@@ -97086,7 +97133,10 @@
             "items": {
               "type": "string"
             },
-            "description": "Up to 100 of those the caller may see, the last finished first."
+            "description": "Up to 100 of those the caller may see, the last finished first.",
+            "example": [
+              "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b"
+            ]
           },
           "run": {
             "oneOf": [

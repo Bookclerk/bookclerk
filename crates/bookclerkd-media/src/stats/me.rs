@@ -104,6 +104,7 @@ impl GoalJson {
 #[doc(hidden)]
 pub struct SittingJson {
     /// When it began, to the quarter hour (RFC 3339).
+    #[schema(example = "2026-01-18T21:15:00Z")]
     started_at: DateTime<Utc>,
     /// Time heard in it, in milliseconds.
     #[schema(example = 12_300_000)]
@@ -157,6 +158,7 @@ pub struct YearJson {
     #[schema(example = 11)]
     finished: usize,
     /// Up to 100 of those the caller may see, the last finished first.
+    #[schema(example = json!(["0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b"]))]
     work_ids: Vec<String>,
     /// The most days in a row in it.
     run: Option<RunJson>,
@@ -195,9 +197,11 @@ pub struct MyStats {
     months: Vec<HeardMonth>,
     /// Time heard in each hour of the day in the period, from midnight:
     /// 24 values, in milliseconds.
+    #[schema(example = json!([0, 0, 0, 0, 0, 0, 900_000, 1_800_000, 600_000, 0, 0, 0, 0, 0, 0, 0, 0, 1_200_000, 0, 0, 0, 2_700_000, 1_500_000, 0]))]
     hours: Vec<u64>,
     /// Time heard on each day of the week in the period, from Monday: 7
     /// values, in milliseconds.
+    #[schema(example = json!([3_600_000, 0, 5_400_000, 1_800_000, 0, 7_200_000, 2_700_000]))]
     weekdays: Vec<u64>,
     /// Their goal for the year; absent when they set none.
     goal: Option<GoalJson>,

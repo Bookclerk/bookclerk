@@ -6,7 +6,7 @@
 //! when its listener is linked to a patron and its book is in the library.
 //! Neither has to be true when it is first read, so the whole history is
 //! read again when someone is linked, and every
-//! [`REREAD_AFTER_DAYS`] days for books that came later. Reading a session
+//! `REREAD_AFTER_DAYS` days for books that came later. Reading a session
 //! again writes nothing unless it changed.
 
 use std::collections::BTreeMap;
