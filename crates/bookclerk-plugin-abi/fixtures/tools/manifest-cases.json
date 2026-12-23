@@ -1183,6 +1183,56 @@
       "error": null
     },
     {
+      "name": "webhook answered by the plugin accepted",
+      "tables": "[vars]\n[[settings]]\nkey = \"key\"\ntype = \"string\"\n[[webhooks]]\nname = \"a\"\nrespond = true\nresponse_timeout_ms = 5000\n[webhooks.signature]\nscheme = \"ed25519\"\nheader = \"x-sig\"\npublic_key_setting = \"key\"\ntimestamp_header = \"x-time\"\ntimestamp_tolerance_secs = 60\nencoding = \"base64\"\nprefix = \"v1=\"\n",
+      "error": null
+    },
+    {
+      "name": "webhook stored with ed25519 accepted",
+      "tables": "[vars]\n[[settings]]\nkey = \"key\"\ntype = \"string\"\n[[webhooks]]\nname = \"a\"\n[webhooks.signature]\nscheme = \"ed25519\"\nheader = \"x-sig\"\npublic_key_setting = \"key\"\n",
+      "error": null
+    },
+    {
+      "name": "webhook answered without a signature",
+      "tables": "[[webhooks]]\nname = \"a\"\nrespond = true\n[webhooks.signature]\nscheme = \"none\"\n",
+      "error": "plugin.toml: webhooks[0].respond needs a signature scheme other than `none`"
+    },
+    {
+      "name": "webhook response time without respond",
+      "tables": "[[webhooks]]\nname = \"a\"\nresponse_timeout_ms = 500\n[webhooks.signature]\nscheme = \"none\"\n",
+      "error": "plugin.toml: webhooks[0].response_timeout_ms needs `respond = true`"
+    },
+    {
+      "name": "webhook response time out of range",
+      "tables": "[vars]\n[[settings]]\nkey = \"key\"\ntype = \"string\"\n[[webhooks]]\nname = \"a\"\nrespond = true\nresponse_timeout_ms = 10001\n[webhooks.signature]\nscheme = \"ed25519\"\nheader = \"x-sig\"\npublic_key_setting = \"key\"\n",
+      "error": "plugin.toml: webhooks[0].response_timeout_ms must be 100..=10000"
+    },
+    {
+      "name": "webhook answered keeps nothing",
+      "tables": "[vars]\n[[settings]]\nkey = \"key\"\ntype = \"string\"\n[[webhooks]]\nname = \"a\"\nrespond = true\nretention_secs = 60\n[webhooks.signature]\nscheme = \"ed25519\"\nheader = \"x-sig\"\npublic_key_setting = \"key\"\n",
+      "error": "plugin.toml: webhooks[0].retention_secs has no effect with `respond = true`"
+    },
+    {
+      "name": "webhook public key setting missing",
+      "tables": "[[webhooks]]\nname = \"a\"\n[webhooks.signature]\nscheme = \"ed25519\"\nheader = \"x-sig\"\npublic_key_setting = \"key\"\n",
+      "error": "plugin.toml: webhooks[0].signature.public_key_setting must name a `type = \"string\"` entry in [[settings]]"
+    },
+    {
+      "name": "webhook timestamp header repeats the signature header",
+      "tables": "[vars]\n[[settings]]\nkey = \"key\"\ntype = \"string\"\n[[webhooks]]\nname = \"a\"\n[webhooks.signature]\nscheme = \"ed25519\"\nheader = \"x-sig\"\npublic_key_setting = \"key\"\ntimestamp_header = \"x-sig\"\n",
+      "error": "plugin.toml: webhooks[0].signature.timestamp_header must be another lowercase header name the host may read"
+    },
+    {
+      "name": "webhook timestamp tolerance out of range",
+      "tables": "[vars]\n[[settings]]\nkey = \"key\"\ntype = \"string\"\n[[webhooks]]\nname = \"a\"\n[webhooks.signature]\nscheme = \"ed25519\"\nheader = \"x-sig\"\npublic_key_setting = \"key\"\ntimestamp_header = \"x-time\"\ntimestamp_tolerance_secs = 3601\n",
+      "error": "plugin.toml: webhooks[0].signature.timestamp_tolerance_secs must be 1..=3600"
+    },
+    {
+      "name": "webhook timestamp tolerance without its header",
+      "tables": "[vars]\n[[settings]]\nkey = \"key\"\ntype = \"string\"\n[[webhooks]]\nname = \"a\"\n[webhooks.signature]\nscheme = \"ed25519\"\nheader = \"x-sig\"\npublic_key_setting = \"key\"\ntimestamp_tolerance_secs = 60\n",
+      "error": "plugin.toml: webhooks[0].signature.timestamp_tolerance_secs needs a `timestamp_header`"
+    },
+    {
       "name": "webhooks binding collides with a kv namespace",
       "tables": "[[webhooks]]\nname = \"a\"\n[webhooks.signature]\nscheme = \"none\"\n[[kv_namespaces]]\nbinding = \"WEBHOOKS\"\n",
       "error": "plugin.toml: [kv_namespaces][0] binding collides with another binding"

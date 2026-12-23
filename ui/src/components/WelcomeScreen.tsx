@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { ClerkSignInForm } from "@/components/ClerkCardsPanel";
 import { DiagnosticsSetupStep } from "@/components/DiagnosticsSettings";
 import { JoinShell } from "@/components/JoinShell";
@@ -19,6 +19,33 @@ export interface WelcomeScreenProps {
   desktop?: boolean;
 }
 
+/** The choice the welcome screen shows before any setup step. */
+type WelcomeChoice = "kind" | "clerk" | "branch" | "join";
+
+/** Props for {@link ChoiceCard}. */
+interface ChoiceCardProps {
+  /** What the choice is called. */
+  title: string;
+  /** What choosing it means for this install. */
+  children: ReactNode;
+  /** The person chose it. */
+  onChoose: () => void;
+}
+
+/** One of two ways to set up, as a card the size of its text. */
+function ChoiceCard({ title, children, onChoose }: ChoiceCardProps) {
+  return (
+    <button
+      type="button"
+      className="space-y-1 rounded-md border border-ink/15 bg-paper p-4 text-left transition-colors hover:border-teal hover:bg-teal/5"
+      onClick={onChoose}
+    >
+      <span className="block font-semibold text-ink">{title}</span>
+      <span className="block text-sm text-ink/70">{children}</span>
+    </button>
+  );
+}
+
 /**
  * First start of a fresh install (operator only): start a new library, or
  * join an existing one as a branch. Either way the install then asks what
@@ -30,12 +57,12 @@ export interface WelcomeScreenProps {
  * warning; Settings → Server Settings reminds the operator until a copy is
  * saved.
  *
- * In the desktop window joining comes first: the window opens on signing
- * in to the library with a library card (the library's address, then
- * signing in as a patron there), and starting a library on this computer is
- * the alternative below it. A card makes this computer a clerk of that
- * library: it shows the books there and runs none of the library's work.
- * The library sends the browser back to `/clerk/callback`.
+ * The desktop window first asks what this computer is, since only there is
+ * someone in front of the screen. A **clerk** signs in to a library with a
+ * library card (the library's address, then signing in as a patron there;
+ * the library sends the browser back to `/clerk/callback`): it shows the
+ * books there and runs none of the library's work. A **branch** then gets
+ * the two choices a server has.
  */
 export function WelcomeScreen({
   defaultBranchName,
@@ -43,11 +70,12 @@ export function WelcomeScreen({
   onJoined,
   desktop = isDesktopWindow(),
 }: WelcomeScreenProps) {
-  const [joining, setJoining] = useState(desktop);
+  const [choice, setChoice] = useState<WelcomeChoice>(desktop ? "kind" : "branch");
   const [joinedTo, setJoinedTo] = useState<string | null>(null);
   const [startingNew, setStartingNew] = useState(false);
   const [diagnosticsDone, setDiagnosticsDone] = useState(false);
   const [askingRecovery, setAskingRecovery] = useState(false);
+  const here = desktop ? "computer" : "server";
 
   if (startingNew && askingRecovery) {
     return (
@@ -64,7 +92,7 @@ export function WelcomeScreen({
     return (
       <JoinShell
         title="Help improve Bookclerk"
-        lead="Choose what this server may share with the Bookclerk maintainers. Nothing is shared unless you turn it on."
+        lead={`Choose what this ${here} may share with the Bookclerk maintainers. Nothing is shared unless you turn it on.`}
       >
         <DiagnosticsSetupStep
           continueLabel={desktop ? "Continue" : "Continue to set up the Owner"}
@@ -80,7 +108,7 @@ export function WelcomeScreen({
         title="Help improve Bookclerk"
         lead={
           <>
-            This server is now a branch of <strong>{joinedTo}</strong>. Choose what it may share
+            This {here} is now a branch of <strong>{joinedTo}</strong>. Choose what it may share
             with the Bookclerk maintainers. Nothing is shared unless you turn it on.
           </>
         }
@@ -96,7 +124,7 @@ export function WelcomeScreen({
         title="Connected"
         lead={
           <>
-            This server is now a branch of <strong>{joinedTo}</strong>. The library's plugins ask
+            This {here} is now a branch of <strong>{joinedTo}</strong>. The library's plugins ask
             before they run here; approve them under Settings → Library.
           </>
         }
@@ -108,7 +136,28 @@ export function WelcomeScreen({
     );
   }
 
-  if (joining && desktop) {
+  if (choice === "kind") {
+    return (
+      <JoinShell title="Welcome to Bookclerk" lead="What should this computer be?">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <ChoiceCard title="A clerk" onChoose={() => setChoice("clerk")}>
+            Sign in to a library that runs somewhere else, and browse and play its books here. When
+            you close the window, Bookclerk closes.
+          </ChoiceCard>
+          <ChoiceCard title="A branch" onChoose={() => setChoice("branch")}>
+            Keep a library on this computer. It keeps running when you close the window, and starts
+            when you sign in to the computer.
+          </ChoiceCard>
+        </div>
+        <p className="text-sm text-ink/70">
+          Not sure? Choose a clerk if someone already gave you an account on their library. You can
+          make this computer a branch later.
+        </p>
+      </JoinShell>
+    );
+  }
+
+  if (choice === "clerk") {
     return (
       <JoinShell
         title="Sign in to your library"
@@ -116,53 +165,47 @@ export function WelcomeScreen({
       >
         <ClerkSignInForm defaultName={defaultBranchName ?? ""} />
         <div className="mt-6 border-t border-ink/10 pt-4">
-          <Button type="button" variant="secondary" onClick={() => setStartingNew(true)}>
-            Start a library on this computer instead
+          <Button type="button" variant="secondary" onClick={() => setChoice("kind")}>
+            Back
           </Button>
         </div>
       </JoinShell>
     );
   }
 
-  if (joining) {
+  if (choice === "join") {
     return (
       <JoinShell
         title="Join a library"
-        lead="This server becomes a branch: it keeps its own database and its own operator, and runs work the library sends it for your accounts. You approve each of the library's plugins here."
+        lead={`This ${here} becomes a branch: it keeps its own database and its own operator, and runs work the library sends it for your accounts. You approve each of the library's plugins here.`}
       >
         <JoinWizard
           defaultBranchName={defaultBranchName}
           onJoined={(origin) => setJoinedTo(origin)}
-          onCancel={() => setJoining(false)}
+          onCancel={() => setChoice("branch")}
         />
       </JoinShell>
     );
   }
 
   return (
-    <JoinShell title="Welcome to Bookclerk" lead="How should this server start?">
+    <JoinShell
+      title={desktop ? "Set up a branch" : "Welcome to Bookclerk"}
+      lead={desktop ? "Which library is it for?" : "How should this server start?"}
+    >
       <div className="grid gap-3 sm:grid-cols-2">
-        <button
-          type="button"
-          className="space-y-1 rounded-md border border-ink/15 bg-paper p-4 text-left transition-colors hover:border-teal hover:bg-teal/5"
-          onClick={() => setStartingNew(true)}
-        >
-          <span className="block font-semibold text-ink">Start a new library</span>
-          <span className="block text-sm text-ink/70">
-            Set up the first Owner, then add your store accounts.
-          </span>
-        </button>
-        <button
-          type="button"
-          className="space-y-1 rounded-md border border-ink/15 bg-paper p-4 text-left transition-colors hover:border-teal hover:bg-teal/5"
-          onClick={() => setJoining(true)}
-        >
-          <span className="block font-semibold text-ink">Join a library</span>
-          <span className="block text-sm text-ink/70">
-            Add this server as a branch of a library you already use.
-          </span>
-        </button>
+        <ChoiceCard title="Start a new library" onChoose={() => setStartingNew(true)}>
+          Set up the first Owner, then add your store accounts.
+        </ChoiceCard>
+        <ChoiceCard title="Join a library" onChoose={() => setChoice("join")}>
+          Add this {here} as a branch of a library you already use.
+        </ChoiceCard>
       </div>
+      {desktop ? (
+        <Button type="button" variant="secondary" onClick={() => setChoice("kind")}>
+          Back
+        </Button>
+      ) : null}
     </JoinShell>
   );
 }

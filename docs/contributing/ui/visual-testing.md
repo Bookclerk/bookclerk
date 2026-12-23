@@ -328,14 +328,16 @@ its new screenshots are approved. The `Visual baselines` workflow
    and changed images, with the list of changes in the commit message, to
    `pending/pr-<number>` and posts one comment on the pull request. The
    comment opens with how many screenshots are changed, new and removed,
-   and the approval checkbox. Below that, each category is a collapsed
-   section: changed screenshots show the approved and proposed image, new
-   ones only the proposed image and removed ones only the approved image.
-   A full-page phone screenshot is a "full page" link instead of an image,
-   under its screen's image when both changed, so tall pages don't stretch
-   the table. Every screenshot is listed. When a set is too large for one GitHub
-   comment (65,536 characters), the last rows show only the name. Their
-   images go in follow-on comments headed "Visual changes, continued",
+   and the approval checkbox. Below that, the screens of each category sit
+   in collapsed sections of up to ten. A screen is one page or component,
+   with its desktop and phone images in light and dark together: changed
+   screens show the approved image beside the proposed one, new ones only
+   the proposed image and removed ones only the approved image. Select an
+   image to open it at full size. A full-page phone screenshot is a "full
+   page" link under its screen's image, so tall pages don't stretch the
+   table. When a set is too large for one GitHub comment (65,536
+   characters), the comment says how many screens are left. They follow, in
+   collapsed sections too, in comments headed "Visual changes, continued",
    which the workflow edits, adds or deletes along with the main comment.
    The workflow then
    requests a review from the `visual-reviewers` team, so its members are

@@ -3,7 +3,7 @@
 //!
 //! The isolate holds a sockets-only grant token minted at `open`; each call
 //! names its operation in the path (`connect`, `send`, `close`,
-//! `attachment`, `list`) and carries that operation's fields as JSON. Binary
+//! `attachment`, `list`, `heartbeat`) and carries that operation's fields as JSON. Binary
 //! frames and attachments travel as base64. Every request is checked with the
 //! same `bookclerk_plugin_abi::sockets` rules the host applies again when it
 //! serves `Sockets`, so a malformed call fails here with a typed error and
@@ -11,12 +11,12 @@
 //! fuzz target drive the code the bridge runs.
 
 use bookclerk_plugin_abi::sockets::{
-    check_socket_attachment, check_socket_close, check_socket_frame, check_socket_id,
-    validate_socket_connect,
+    check_socket_attachment, check_socket_close, check_socket_frame, check_socket_heartbeat,
+    check_socket_id, validate_socket_connect,
 };
 use bookclerk_plugin_abi::{
-    PluginError, SocketAutoResponse, SocketConnectRequest, SocketFrame, SocketHeader, SocketInfo,
-    MAX_SOCKET_FRAME_BYTES,
+    PluginError, SocketAutoResponse, SocketConnectRequest, SocketFrame, SocketFrameMatch,
+    SocketHeader, SocketHeartbeat, SocketInfo, MAX_SOCKET_FRAME_BYTES,
 };
 use serde::{Deserialize, Serialize};
 
@@ -28,7 +28,14 @@ use serde::{Deserialize, Serialize};
 pub const MAX_SOCKET_ROUTE_BODY_BYTES: u32 = MAX_SOCKET_FRAME_BYTES * 6 + 64 * 1024;
 
 /// Operations the route serves, in path spelling.
-pub const SOCKET_ROUTE_OPS: [&str; 5] = ["connect", "send", "close", "attachment", "list"];
+pub const SOCKET_ROUTE_OPS: [&str; 6] = [
+    "connect",
+    "send",
+    "close",
+    "attachment",
+    "list",
+    "heartbeat",
+];
 
 /// One message as the route carries it: `{"text": "..."}` or
 /// `{"binary": "<base64>"}`.
@@ -133,6 +140,54 @@ pub struct RouteAttachment {
     pub attachment: Vec<u8>,
 }
 
+/// One heartbeat matcher as the route carries it: `{"exact": <frame>}` or
+/// `{"json": "<JSON object text>"}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub enum RouteFrameMatch {
+    /// The same frame, byte for byte.
+    Exact(RouteFrame),
+    /// Top-level members a JSON text frame must carry, as JSON text.
+    Json(String),
+}
+
+impl From<RouteFrameMatch> for SocketFrameMatch {
+    fn from(matcher: RouteFrameMatch) -> Self {
+        match matcher {
+            RouteFrameMatch::Exact(frame) => Self::Exact(frame.into()),
+            RouteFrameMatch::Json(text) => Self::Json(text),
+        }
+    }
+}
+
+impl From<SocketFrameMatch> for RouteFrameMatch {
+    fn from(matcher: SocketFrameMatch) -> Self {
+        match matcher {
+            SocketFrameMatch::Exact(frame) => Self::Exact(frame.into()),
+            SocketFrameMatch::Json(text) => Self::Json(text),
+        }
+    }
+}
+
+/// `POST /sockets/heartbeat` body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RouteHeartbeat {
+    /// Socket id.
+    pub socket: String,
+    /// Time between beats in milliseconds; zero stops the heartbeat.
+    pub interval_ms: u32,
+    /// Frame to send; absent only when stopping.
+    #[serde(default)]
+    pub frame: Option<RouteFrame>,
+    /// Frames that acknowledge a beat.
+    #[serde(default)]
+    pub acks: Vec<RouteFrameMatch>,
+    /// Frames by which the server asks for a beat at once.
+    #[serde(default)]
+    pub requests: Vec<RouteFrameMatch>,
+}
+
 /// `POST /sockets/list` body: an empty object.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -168,6 +223,13 @@ pub enum SocketCall {
     },
     /// `Sockets.list`.
     List,
+    /// `Sockets.setHeartbeat`.
+    SetHeartbeat {
+        /// Socket id.
+        socket: String,
+        /// The heartbeat, or the default (a zero interval) to stop.
+        heartbeat: SocketHeartbeat,
+    },
 }
 
 /// What the host answered one [`SocketCall`] with.
@@ -175,7 +237,7 @@ pub enum SocketCall {
 pub enum SocketReply {
     /// `connect` opened this socket.
     Connected(SocketInfo),
-    /// `send`, `close` or `attachment` finished.
+    /// `send`, `close`, `attachment` or `heartbeat` finished.
     Done,
     /// `list` found these open sockets, oldest first.
     Listed(Vec<SocketInfo>),
@@ -278,6 +340,30 @@ pub fn parse_socket_call(op: &str, body: &[u8]) -> Result<SocketCall, PluginErro
         "list" => {
             let RouteList {} = decode(op, body)?;
             Ok(SocketCall::List)
+        }
+        "heartbeat" => {
+            let route: RouteHeartbeat = decode(op, body)?;
+            check_socket_id(&route.socket)?;
+            let heartbeat = if route.interval_ms == 0 {
+                SocketHeartbeat::default()
+            } else {
+                SocketHeartbeat {
+                    // A missing frame reads as an empty one, which the
+                    // check below refuses.
+                    frame: route
+                        .frame
+                        .unwrap_or_else(|| RouteFrame::Text(String::new()))
+                        .into(),
+                    interval_ms: route.interval_ms,
+                    acks: route.acks.into_iter().map(Into::into).collect(),
+                    requests: route.requests.into_iter().map(Into::into).collect(),
+                }
+            };
+            check_socket_heartbeat(&heartbeat)?;
+            Ok(SocketCall::SetHeartbeat {
+                socket: route.socket,
+                heartbeat,
+            })
         }
         other => Err(PluginError::not_found(format!(
             "unknown sockets operation {other:?}"

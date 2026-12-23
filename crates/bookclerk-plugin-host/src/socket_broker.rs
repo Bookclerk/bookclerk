@@ -40,8 +40,8 @@ use bookclerk_plugin_abi::sockets::{
 };
 use bookclerk_plugin_abi::{
     LimitExceeded, PluginError as AbiError, Result as AbiResult, SocketClosed,
-    SocketConnectRequest, SocketFrame, SocketHandler, SocketInfo, SocketMessage, SocketMessageOk,
-    Sockets, MAX_ORIGIN_SOCKETS_PER_INSTANCE, MAX_SOCKETS_PER_INSTANCE,
+    SocketConnectRequest, SocketFrame, SocketHandler, SocketHeartbeat, SocketInfo, SocketMessage,
+    SocketMessageOk, Sockets, MAX_ORIGIN_SOCKETS_PER_INSTANCE, MAX_SOCKETS_PER_INSTANCE,
 };
 use bookclerk_workerd::socket_broker::SOCKET_BROKER_ENV;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -156,6 +156,8 @@ enum Command {
     Close(String, u16, String, oneshot::Sender<AbiResult<()>>),
     /// `Sockets.setAttachment`.
     SetAttachment(String, Vec<u8>, oneshot::Sender<AbiResult<()>>),
+    /// `Sockets.setHeartbeat`.
+    SetHeartbeat(String, SocketHeartbeat, oneshot::Sender<AbiResult<()>>),
     /// `Sockets.list`.
     List(oneshot::Sender<AbiResult<Vec<SocketInfo>>>),
 }
@@ -559,6 +561,24 @@ impl SocketBroker {
             }
         }
         outcome
+    }
+
+    /// Sets, replaces or stops the heartbeat the broker sends on a socket.
+    ///
+    /// # Errors
+    ///
+    /// `not_found` when the socket is not open; `invalid_params` for a
+    /// socket into the library, which needs none; the broker's refusal.
+    pub async fn set_heartbeat(&self, socket: String, heartbeat: SocketHeartbeat) -> AbiResult<()> {
+        if self.local_outbound(&socket).is_some() {
+            return Err(AbiError::invalid_params(
+                "a socket into the library takes no heartbeats",
+            ));
+        }
+        let missing = not_open(&socket);
+        self.ask(|reply| Command::SetHeartbeat(socket, heartbeat, reply))
+            .await
+            .unwrap_or(Err(missing))
     }
 
     /// The instance's open sockets, oldest first.
@@ -1017,6 +1037,13 @@ async fn serve(
             };
             let _ = reply.send(outcome);
         }
+        Command::SetHeartbeat(guest, heartbeat, reply) => {
+            let outcome = match held(&guest) {
+                Some(socket) => sockets.set_heartbeat(socket, heartbeat).await,
+                None => Err(not_open(&guest)),
+            };
+            let _ = reply.send(outcome);
+        }
         Command::List(reply) => {
             let outcome = sockets
                 .list()
@@ -1137,6 +1164,10 @@ impl Sockets for BrokerSockets {
 
     async fn list(&self) -> AbiResult<Vec<SocketInfo>> {
         self.broker.list().await
+    }
+
+    async fn set_heartbeat(&self, socket: String, heartbeat: SocketHeartbeat) -> AbiResult<()> {
+        self.broker.set_heartbeat(socket, heartbeat).await
     }
 }
 

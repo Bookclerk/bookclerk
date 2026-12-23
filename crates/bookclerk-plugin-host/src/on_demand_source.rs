@@ -218,6 +218,13 @@ impl OnDemandStatus for OnDemandSource {
     fn idle_timeout(&self) -> Duration {
         self.activation.idle_timeout()
     }
+
+    async fn respond_webhook(
+        &self,
+        request: bookclerk_plugin_abi::WebhookRequest,
+    ) -> crate::Result<bookclerk_plugin_abi::WebhookResponse> {
+        self.activation.respond_webhook(request).await
+    }
 }
 
 #[async_trait]

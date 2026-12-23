@@ -821,6 +821,27 @@ mod tests {
     }
 
     #[test]
+    fn the_desktop_crate_inherits_tauri_so_linux_packages_need_no_appindicator() {
+        // The Tauri CLI collects the features of every `tauri` entry that
+        // isn't inherited, and answers `tray-icon`, which only Windows and
+        // macOS turn on, by failing without libappindicator on Linux.
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("bookclerk-desktop")
+            .join("Cargo.toml");
+        let manifest: toml::Table = fs::read_to_string(manifest).unwrap().parse().unwrap();
+        let mut tables = vec![&manifest["dependencies"]];
+        for target in manifest["target"].as_table().unwrap().values() {
+            tables.extend(target.get("dependencies"));
+        }
+        let entries: Vec<_> = tables.iter().filter_map(|t| t.get("tauri")).collect();
+        assert_eq!(entries.len(), 2);
+        for entry in entries {
+            assert_eq!(entry["workspace"].as_bool(), Some(true), "{entry}");
+        }
+    }
+
+    #[test]
     fn tauri_bundles_the_desktop_crate_with_the_packaging_config() {
         let root = Path::new("/workspace");
         let cmd = tauri_build_command(root);

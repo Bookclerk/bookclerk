@@ -43,6 +43,40 @@ export interface SocketAutoResponsePair {
   response: SocketSendData;
 }
 
+/**
+ * Which messages from the server a heartbeat recognizes: one exact message
+ * (same kind, same bytes), or a text message that is a JSON object with
+ * every member of `json`, each equal, whatever other members it has.
+ * Only messages of at most 256 bytes are compared.
+ */
+export type SocketMessageMatch = SocketSendData | { json: Record<string, unknown> };
+
+/** Argument of {@link HostWebSocket.setHeartbeat}. */
+export interface SocketHeartbeatOptions {
+  /** Message the host sends at each beat. */
+  message: SocketSendData;
+  /**
+   * Time between beats, `MIN_SOCKET_HEARTBEAT_MS` to
+   * `MAX_SOCKET_HEARTBEAT_MS`. The first beat goes out at a random point of
+   * the first interval.
+   */
+  intervalMs: number;
+  /**
+   * Messages that acknowledge a beat, at most
+   * `MAX_SOCKET_HEARTBEAT_MATCHES`. They do not wake the plugin. When a beat
+   * is due and none arrived since the last one, the host drops the
+   * connection without a close message and `webSocketClose` gets code 1006.
+   * Left out, no acknowledgement is expected.
+   */
+  acks?: SocketMessageMatch[];
+  /**
+   * Messages by which the server asks for a beat at once, at most
+   * `MAX_SOCKET_HEARTBEAT_MATCHES`. The host answers with `message` and does
+   * not wake the plugin.
+   */
+  requests?: SocketMessageMatch[];
+}
+
 /** Options for {@link SocketsBinding.connect}. */
 export interface SocketConnectOptions {
   /**
@@ -129,6 +163,18 @@ export interface HostWebSocket {
    * @throws PluginError `payload_too_large` when it does not fit.
    */
   serializeAttachment(value: unknown): Promise<void>;
+  /**
+   * Have the host send a message on a timer while the plugin sleeps, for a
+   * server that expects heartbeats from its client. Calling it again
+   * replaces the message; a heartbeat whose interval stays the same keeps
+   * its timer, so a plugin can update a sequence number in the message each
+   * time it handles one.
+   *
+   * @param heartbeat - What to send and when, or `null` to stop.
+   * @throws PluginError `not_found` when the socket has closed,
+   *   `invalid_params` for a `tls://` stream or a value out of range.
+   */
+  setHeartbeat(heartbeat: SocketHeartbeatOptions | null): Promise<void>;
   /**
    * The attachment as this handle last saw it.
    *
@@ -660,6 +706,29 @@ export interface WebhooksBinding {
    * @returns Resolves when the host recorded both lists.
    */
   ack(name: string, leases: { acks?: string[]; retries?: string[] }): Promise<void>;
+}
+
+/**
+ * One verified request for a `[[webhooks]]` row with `respond = true`, the
+ * argument of the default entrypoint's `webhookRequest(request)`.
+ */
+export interface IncomingWebhookRequest {
+  /** `[[webhooks]]` name. */
+  name: string;
+  /** When the host received the request. */
+  timestamp: Date;
+  /**
+   * When the host stops waiting and answers the sender with 504. Work that
+   * takes longer belongs in a queue or a job.
+   */
+  deadline: Date;
+  /**
+   * Kept request headers, lowercase names: those the `[[webhooks]]` row
+   * lists, plus `content-type`.
+   */
+  headers: Record<string, string>;
+  /** Request body as received. */
+  body: Uint8Array;
 }
 
 /** Argument of the default entrypoint's `webhookDelivered(event)`. */

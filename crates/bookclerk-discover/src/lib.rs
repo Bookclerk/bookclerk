@@ -19,6 +19,7 @@ mod availability;
 mod candidates;
 mod catalog_fill;
 mod catalog_search;
+mod dramatised;
 mod edition_lookups;
 mod embed;
 mod entity_pages;

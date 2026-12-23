@@ -367,13 +367,25 @@ function webhook(src: Source): Table {
           ["encoding", str(sig, "encoding", "hex")],
           ["secret_setting", str(sig, "secret_setting")],
         ])
-      : table([["scheme", scheme]]);
+      : scheme === "ed25519"
+        ? table([
+            ["scheme", scheme],
+            ["header", str(sig, "header")],
+            ["prefix", nonEmptyString(sig, "prefix")],
+            ["encoding", str(sig, "encoding", "hex")],
+            ["timestamp_header", optString(sig, "timestamp_header")],
+            ["timestamp_tolerance_secs", intUnless(sig, "timestamp_tolerance_secs", 300)],
+            ["public_key_setting", str(sig, "public_key_setting")],
+          ])
+        : table([["scheme", scheme]]);
   return table([
     ["name", str(src, "name")],
     ["max_body_bytes", intUnless(src, "max_body_bytes", 64 * 1024)],
     ["rate_per_minute", intUnless(src, "rate_per_minute", 60)],
     ["retention_secs", intUnless(src, "retention_secs", 86_400)],
     ["headers", nonEmptyStrings(src, "headers")],
+    ["respond", trueOnly(src, "respond")],
+    ["response_timeout_ms", intUnless(src, "response_timeout_ms", 2_500)],
     ["signature", signature],
   ]);
 }

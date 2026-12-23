@@ -778,6 +778,25 @@ export interface SocketsListResults {
 }
 
 /**
+ * Params envelope of `Sockets.setHeartbeat`.
+ *
+ * @internal
+ */
+export interface SocketsSetHeartbeatParams {
+  socket: string;
+  heartbeat: T.SocketHeartbeat;
+}
+
+/**
+ * Results envelope of `Sockets.setHeartbeat`.
+ *
+ * @internal
+ */
+export interface SocketsSetHeartbeatResults {
+  result: T.EmptyReply;
+}
+
+/**
  * Params envelope of `SocketHandler.message`.
  *
  * @internal
@@ -1151,6 +1170,24 @@ export interface WebhookHandlerDeliveredParams {
  */
 export interface WebhookHandlerDeliveredResults {
   result: T.EmptyReply;
+}
+
+/**
+ * Params envelope of `WebhookHandler.respond`.
+ *
+ * @internal
+ */
+export interface WebhookHandlerRespondParams {
+  request: T.WebhookRequest;
+}
+
+/**
+ * Results envelope of `WebhookHandler.respond`.
+ *
+ * @internal
+ */
+export interface WebhookHandlerRespondResults {
+  result: T.WebhookRespondReply;
 }
 
 /**
@@ -12323,6 +12360,81 @@ export const SocketAutoResponseCodec: StructCodec<T.SocketAutoResponse> = {
 };
 
 /**
+ * Wire codec for `SocketFrameMatch` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const SocketFrameMatchCodec: StructCodec<T.SocketFrameMatch> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "exact":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          SocketFrameCodec.write(s.initStruct(0, 1, 1), v.value, caps);
+        }
+        break;
+      case "json":
+        s.setUint16(0, 1);
+        s.setText(0, v.value ?? "");
+        break;
+      default:
+        throw unknownUnion("SocketFrameMatch", (v as { kind: string }).kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "exact", value: SocketFrameCodec.read(s.getStruct(0, 1, 1), caps) };
+      case 1:
+        return { kind: "json", value: s.getText(0) };
+      default:
+        throw unknownUnion("SocketFrameMatch", disc);
+    }
+  },
+};
+
+/**
+ * Wire codec for `SocketHeartbeat` (1 data words, 3 pointers).
+ *
+ * @internal
+ */
+export const SocketHeartbeatCodec: StructCodec<T.SocketHeartbeat> = {
+  dataWords: 1,
+  pointerCount: 3,
+  write(s, v, caps) {
+    if (v.frame != null) {
+      SocketFrameCodec.write(s.initStruct(0, 1, 1), v.frame, caps);
+    }
+    s.setUint32(0, v.intervalMs ?? 0);
+    {
+      const list = v.acks ?? [];
+      const items = s.initStructList(1, list.length, 1, 1);
+      for (let i = 0; i < items.length; i++) {
+        SocketFrameMatchCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+    {
+      const list = v.requests ?? [];
+      const items = s.initStructList(2, list.length, 1, 1);
+      for (let i = 0; i < items.length; i++) {
+        SocketFrameMatchCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+  },
+  read(s, caps) {
+    return {
+      frame: SocketFrameCodec.read(s.getStruct(0, 1, 1), caps),
+      intervalMs: s.getUint32(0),
+      acks: s.getStructList(1, 1, 1).map((item) => SocketFrameMatchCodec.read(item, caps)),
+      requests: s.getStructList(2, 1, 1).map((item) => SocketFrameMatchCodec.read(item, caps)),
+    };
+  },
+};
+
+/**
  * Wire codec for `SocketConnectRequest` (0 data words, 7 pointers).
  *
  * @internal
@@ -13156,6 +13268,107 @@ export const WebhookDeliveredCodec: StructCodec<T.WebhookDelivered> = {
       name: s.getText(0),
       waiting: s.getUint32(0),
     };
+  },
+};
+
+/**
+ * Wire codec for `WebhookRequest` (2 data words, 3 pointers).
+ *
+ * @internal
+ */
+export const WebhookRequestCodec: StructCodec<T.WebhookRequest> = {
+  dataWords: 2,
+  pointerCount: 3,
+  write(s, v, caps) {
+    s.setText(0, v.name ?? "");
+    s.setUint64(0, BigInt(v.receivedAtUnixMs ?? 0));
+    s.setUint64(1, BigInt(v.deadlineUnixMs ?? 0));
+    {
+      const list = v.headers ?? [];
+      const items = s.initStructList(1, list.length, 0, 2);
+      for (let i = 0; i < items.length; i++) {
+        WebhookHeaderCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+    s.setData(2, v.body ?? EMPTY_BYTES);
+  },
+  read(s, caps) {
+    return {
+      name: s.getText(0),
+      receivedAtUnixMs: Number(s.getUint64(0)),
+      deadlineUnixMs: Number(s.getUint64(1)),
+      headers: s.getStructList(1, 0, 2).map((item) => WebhookHeaderCodec.read(item, caps)),
+      body: s.getData(2),
+    };
+  },
+};
+
+/**
+ * Wire codec for `WebhookResponse` (1 data words, 2 pointers).
+ *
+ * @internal
+ */
+export const WebhookResponseCodec: StructCodec<T.WebhookResponse> = {
+  dataWords: 1,
+  pointerCount: 2,
+  write(s, v, caps) {
+    void caps;
+    s.setUint16(0, v.status ?? 0);
+    if (v.contentType !== undefined) {
+      s.setText(0, v.contentType ?? "");
+    }
+    s.setData(1, v.body ?? EMPTY_BYTES);
+  },
+  read(s, caps) {
+    void caps;
+    const out: T.WebhookResponse = {
+      status: s.getUint16(0),
+      body: s.getData(1),
+    };
+    const contentTypeValue = s.getText(0);
+    if (!(contentTypeValue === "")) {
+      out.contentType = contentTypeValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `WebhookRespondReply` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const WebhookRespondReplyCodec: StructCodec<T.WebhookRespondReply> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          WebhookResponseCodec.write(s.initStruct(0, 1, 2), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("WebhookRespondReply", (v as { kind: string }).kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: WebhookResponseCodec.read(s.getStruct(0, 1, 2), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("WebhookRespondReply", disc);
+    }
   },
 };
 
@@ -17956,6 +18169,48 @@ export const SocketsListResultsCodec: StructCodec<SocketsListResults> = {
 };
 
 /**
+ * Wire codec for the `Sockets.setHeartbeat` params envelope (0 data words, 2 pointers).
+ *
+ * @internal
+ */
+export const SocketsSetHeartbeatParamsCodec: StructCodec<SocketsSetHeartbeatParams> = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    s.setText(0, v.socket ?? "");
+    if (v.heartbeat != null) {
+      SocketHeartbeatCodec.write(s.initStruct(1, 1, 3), v.heartbeat, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      socket: s.getText(0),
+      heartbeat: SocketHeartbeatCodec.read(s.getStruct(1, 1, 3), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `Sockets.setHeartbeat` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const SocketsSetHeartbeatResultsCodec: StructCodec<SocketsSetHeartbeatResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      EmptyReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: EmptyReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
  * Wire codec for the `SocketHandler.message` params envelope (0 data words, 1 pointers).
  *
  * @internal
@@ -18801,6 +19056,46 @@ export const WebhookHandlerDeliveredResultsCodec: StructCodec<WebhookHandlerDeli
   read(s, caps) {
     return {
       result: EmptyReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `WebhookHandler.respond` params envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const WebhookHandlerRespondParamsCodec: StructCodec<WebhookHandlerRespondParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.request != null) {
+      WebhookRequestCodec.write(s.initStruct(0, 2, 3), v.request, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      request: WebhookRequestCodec.read(s.getStruct(0, 2, 3), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `WebhookHandler.respond` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const WebhookHandlerRespondResultsCodec: StructCodec<WebhookHandlerRespondResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      WebhookRespondReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: WebhookRespondReplyCodec.read(s.getStruct(0, 1, 1), caps),
     };
   },
 };

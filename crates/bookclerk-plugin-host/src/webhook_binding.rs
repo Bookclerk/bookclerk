@@ -64,16 +64,16 @@ pub fn webhook_public_origin() -> Option<String> {
 pub struct WebhookEndpoint {
     /// The manifest's `[[webhooks]]` row.
     pub row: WebhookManifest,
-    /// The row's signing secret, when its rule names one and the operator
-    /// set it.
-    pub secret: Option<zeroize::Zeroizing<Vec<u8>>>,
+    /// The value of the setting the row's rule names (a shared secret or a
+    /// public key), when it names one and the operator set it.
+    pub key: Option<zeroize::Zeroizing<Vec<u8>>>,
 }
 
 impl std::fmt::Debug for WebhookEndpoint {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WebhookEndpoint")
             .field("row", &self.row)
-            .field("secret", &self.secret.as_ref().map(|_| "[redacted]"))
+            .field("key", &self.key.as_ref().map(|_| "[redacted]"))
             .finish()
     }
 }

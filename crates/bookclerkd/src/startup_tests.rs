@@ -726,9 +726,13 @@ async fn the_desktop_serves_localhost_once_it_is_set_up_as_a_branch() {
         .unwrap();
     let state = parts.state.clone();
     let host = EmbeddedHost::from_host(parts, None);
+    assert_eq!(*host.branch().borrow(), None, "nobody looked yet");
     host.serve_as_branch();
+    let mut branch = host.branch();
     settle().await;
     assert!(!serving(&state).await, "nobody set this computer up yet");
+    assert_eq!(*branch.borrow_and_update(), Some(false));
+    assert_eq!(host.files_dir().await, files.path());
     let connect = || tokio::net::TcpStream::connect(("127.0.0.1", port));
     assert!(connect().await.is_err(), "no port is open before setup");
 
@@ -737,6 +741,12 @@ async fn the_desktop_serves_localhost_once_it_is_set_up_as_a_branch() {
         .await;
     assert!(created.status().is_success());
     until_serving(&state, true).await;
+    let told = branch.wait_for(|branch| *branch == Some(true));
+    let told = tokio::time::timeout(std::time::Duration::from_secs(5), told).await;
+    drop(
+        told.expect("the shell hears that this is a branch")
+            .unwrap(),
+    );
 
     // A browser gets the app, and none of the window's own sign-in.
     let get = |path: &'static str| async move {
@@ -800,6 +810,13 @@ async fn a_desktop_that_joined_a_library_serves_from_launch_while_it_is_a_branch
         bookclerk_library::commit_signal::CommitTopic::Links,
     );
     until_serving(&state, false).await;
+    let mut branch = host.branch();
+    let told = branch.wait_for(|branch| *branch == Some(false));
+    let told = tokio::time::timeout(std::time::Duration::from_secs(5), told).await;
+    drop(
+        told.expect("the shell hears that it stopped being one")
+            .unwrap(),
+    );
     host.shutdown().await;
 }
 

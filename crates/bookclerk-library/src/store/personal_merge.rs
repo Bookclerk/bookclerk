@@ -11,7 +11,8 @@ use bookclerk_plugin_abi::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::playback::{reaches_end, PlaybackMs};
+use super::playback::{reaches_end, PlaybackMs, READING_AFTER_MS};
+use super::user_title_state::local_day;
 use crate::models::ReadingShelf;
 
 /// One side's value of a field and when it last changed.
@@ -1118,18 +1119,28 @@ pub fn plan_work_titles(titles: &[TitleSides<'_>], now_ms: u64) -> Vec<TitlePlan
         )
     };
     let mut plans: Vec<TitlePlan> = titles.iter().map(plan).collect();
-    if titles.len() < 2 {
-        return plans;
+    // Merging puts the winning finish on the first plan, whichever product
+    // it came from.
+    let finished_by = newest_move(&plans).unwrap_or(0);
+    if titles.len() >= 2 {
+        merge_work_pulls(titles, &mut plans, now_ms);
     }
-    let mut won = newest_work_pull(plans.iter().map(|p| &p.pull));
+    shelve_store_listening(titles, &mut plans, finished_by, now_ms);
+    plans
+}
+
+/// Settles the work-level fields the products of one work pull apart on
+/// their newest value ([`plan_work_titles`]).
+fn merge_work_pulls(titles: &[TitleSides<'_>], plans: &mut [TitlePlan], now_ms: u64) {
+    let mut won = newest_work_pull(plans);
     if won.is_empty() {
-        return plans;
+        return;
     }
     let kept = keep_newer_agreeing(titles, &mut won, now_ms);
     // Bookclerk now holds the winning values: merge every product against
     // them. What a product reported counts as agreed for those fields, so
     // the winner is settled and every other one is sent the winner.
-    for (title, plan) in titles.iter().zip(&mut plans) {
+    for (title, plan) in titles.iter().zip(plans.iter_mut()) {
         let base = title.baseline.cloned().unwrap_or_default();
         let theirs = StoreSide::of(title.remote, &base, title.terms, now_ms);
         let settled = settle_pulled(&base, &theirs, &won);
@@ -1176,27 +1187,158 @@ pub fn plan_work_titles(titles: &[TitleSides<'_>], now_ms: u64) -> Vec<TitlePlan
             ..won
         };
     }
-    plans
+}
+
+/// How recent a store's first place, or first finished mark, in a title
+/// synced before must be to count as listening since the last sync: thirty
+/// days, in milliseconds. An older one was held back until now, such as by a
+/// copy whose length did not match.
+const FIRST_PLACE_RECENT_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+
+/// Moves the work through the patron's shelves for listening done in the
+/// store's own app, as listening here does: a position that moved there
+/// puts it on *reading* with the day they started, and a finish there dates
+/// the day they finished.
+///
+/// Only a change since the last sync counts. The first sync of an account
+/// brings in every place the patron ever stopped at, and those say nothing
+/// about what they are reading now; a title's first place or finished mark
+/// after that counts when it is recent ([`FIRST_PLACE_RECENT_MS`]): a store
+/// may say nothing of a title until it is finished. Listening older than the
+/// patron's own last change of the shelf, or of the days, does not undo it.
+/// A store that keeps shelves or days of its own has said so itself. As with
+/// listening here, a finished work or one on *read* stays there, and a day
+/// already there is kept.
+///
+/// `finished_by` is the index of the product whose finished mark the first
+/// plan pulls: whether that mark is new is judged by what was agreed with
+/// that product, not with another one of the work's.
+fn shelve_store_listening(
+    titles: &[TitleSides<'_>],
+    plans: &mut [TitlePlan],
+    finished_by: usize,
+    now_ms: u64,
+) {
+    let Some(title) = titles.first() else {
+        return;
+    };
+    let (local, reads) = (title.local, &title.terms.reads);
+    let day = |ms: u64| {
+        let ms = if ms == 0 { now_ms } else { ms };
+        i64::try_from(ms)
+            .ok()
+            .and_then(chrono::DateTime::from_timestamp_millis)
+            .map(local_day)
+    };
+    let recent = |at: u64| at > 0 && now_ms.saturating_sub(at) <= FIRST_PLACE_RECENT_MS;
+    // The newest place that moved on, among the work's products.
+    let moved = titles
+        .iter()
+        .zip(plans.iter())
+        .filter(|(title, plan)| {
+            let at = plan.pull.changed_at.position;
+            title
+                .baseline
+                .is_some_and(|base| base.position.is_some() || recent(at))
+                && plan.pull.position.is_some_and(|ms| ms >= READING_AFTER_MS)
+        })
+        .map(|(_, plan)| plan.pull.changed_at.position)
+        .max();
+    let finished_at = plans
+        .first()
+        .map_or(0, |plan| plan.pull.changed_at.finished);
+    let finished_since = titles
+        .get(finished_by)
+        .and_then(|title| title.baseline)
+        .is_some_and(|base| base.finished.is_some() || recent(finished_at));
+    let sends_shelf = plans.iter().any(|plan| {
+        plan.push
+            .as_ref()
+            .is_some_and(|push| push.fields.finished || push.fields.reading_status)
+    });
+    let Some(first) = plans.first_mut() else {
+        return;
+    };
+    let pull = &mut first.pull;
+    let days = local.dates.value.clone().unwrap_or_default();
+    match pull.finished {
+        Some(true) => {
+            if finished_since
+                && !reads.reading_status
+                && !reads.reading_dates
+                && pull.dates.is_none()
+                && days.finished_on.is_none()
+                && local.dates.changed_at_ms <= pull.changed_at.finished
+            {
+                pull.changed_at.dates = pull.changed_at.finished;
+                pull.dates = Some(Some(ReadingDates {
+                    finished_on: day(pull.changed_at.finished),
+                    ..days
+                }));
+            }
+        }
+        Some(false) => {}
+        None => {
+            let Some(at) = moved else {
+                return;
+            };
+            let unread = local.finished.value.is_none()
+                && local.status.changed_at_ms <= at
+                && match local.status.value {
+                    None | Some(ReadingShelf::WantToRead | ReadingShelf::DidNotFinish) => true,
+                    Some(ReadingShelf::Reading | ReadingShelf::Read) => false,
+                };
+            if !unread || sends_shelf || reads.reading_status || pull.status.is_some() {
+                return;
+            }
+            pull.status = Some(Some(ReadingShelf::Reading));
+            pull.changed_at.status = at;
+            if !reads.reading_dates
+                && pull.dates.is_none()
+                && days.started_on.is_none()
+                && local.dates.changed_at_ms <= at
+            {
+                pull.changed_at.dates = at;
+                pull.dates = Some(Some(ReadingDates {
+                    started_on: day(at),
+                    ..days
+                }));
+            }
+        }
+    }
+}
+
+/// The index of the plan whose pull moves the work's finished flag or shelf
+/// last, the first one on a tie; `None` when no plan moves them.
+fn newest_move(plans: &[TitlePlan]) -> Option<usize> {
+    let mut won: Option<(usize, u64)> = None;
+    for (index, plan) in plans.iter().enumerate() {
+        let pull = &plan.pull;
+        let at = pull.changed_at.finished.max(pull.changed_at.status);
+        if (pull.finished.is_some() || pull.status.is_some())
+            && won.is_none_or(|(_, newest)| at > newest)
+        {
+            won = Some((index, at));
+        }
+    }
+    won.map(|(index, _)| index)
 }
 
 /// The newest work-level value of each field among several products'
 /// pulls, the first one on a tie; the position is left out.
-fn newest_work_pull<'a>(pulls: impl Iterator<Item = &'a PersonalPull>) -> PersonalPull {
+fn newest_work_pull(plans: &[TitlePlan]) -> PersonalPull {
     let mut won = PersonalPull::default();
-    for pull in pulls {
+    // The finished flag and the shelf move together.
+    if let Some(plan) = newest_move(plans).and_then(|index| plans.get(index)) {
+        let pull = &plan.pull;
+        won.finished = pull.finished;
+        won.status = pull.status;
+        won.changed_at.finished = pull.changed_at.finished;
+        won.changed_at.status = pull.changed_at.status;
+    }
+    for plan in plans {
+        let pull = &plan.pull;
         let at = &pull.changed_at;
-        // The finished flag and the shelf move together.
-        let moves = pull.finished.is_some() || pull.status.is_some();
-        let held = won.finished.is_some() || won.status.is_some();
-        if moves
-            && (!held
-                || at.finished.max(at.status) > won.changed_at.finished.max(won.changed_at.status))
-        {
-            won.finished = pull.finished;
-            won.status = pull.status;
-            won.changed_at.finished = at.finished;
-            won.changed_at.status = at.status;
-        }
         if pull.ratings.is_some() && (won.ratings.is_none() || at.ratings > won.changed_at.ratings)
         {
             won.ratings.clone_from(&pull.ratings);
@@ -2687,6 +2829,172 @@ mod tests {
             }),
             "until the store takes the push, its own value is the agreed one"
         );
+    }
+
+    /// Listening and finishing in the store's own app move the work through
+    /// the shelves, but only when they happened since the last sync.
+    #[test]
+    fn listening_in_the_stores_app_moves_the_shelf() {
+        /// One day, in milliseconds.
+        const DAY: u64 = 24 * 60 * 60 * 1000;
+        /// When the sync runs, in epoch milliseconds.
+        const NOW: u64 = 1_790_000_000_000;
+        let mut terms = StoreTerms {
+            reads: PersonalFields {
+                reading_status: false,
+                reading_dates: false,
+                ..ALL
+            },
+            writes: PersonalFields {
+                reading_status: false,
+                reading_dates: false,
+                ..ALL
+            },
+            scale: RatingScale {
+                kind: RatingScaleKind::WholeStars,
+                steps: 0,
+                dimensions: true,
+            },
+        };
+        let day = |ms: u64| {
+            Some(local_day(
+                chrono::DateTime::from_timestamp_millis(i64::try_from(ms).unwrap()).unwrap(),
+            ))
+        };
+        let mut mine = local();
+        mine.position = seen(None, 0);
+        let moved_at = |at: u64| {
+            let mut remote = store("A");
+            remote.position_ms = Some(600_000);
+            remote.position_changed_at_unix_ms = Some(at);
+            remote.runtime_ms = Some(36_000_000);
+            remote.finished = FinishedState::Unfinished;
+            remote
+        };
+        let synced = PersonalBaseline {
+            finished: Some(Agreed { value: None }),
+            ..PersonalBaseline::default()
+        };
+        let pull = |mine: &LocalPersonal,
+                    remote: &PersonalStateEntry,
+                    base: Option<&PersonalBaseline>,
+                    terms: &StoreTerms| {
+            plan_work_titles(
+                &[TitleSides {
+                    product_id: "A",
+                    local: mine,
+                    remote: Some(remote),
+                    baseline: base,
+                    terms,
+                }],
+                NOW,
+            )
+            .remove(0)
+            .pull
+        };
+
+        // Started there since the last sync.
+        let started = pull(&mine, &moved_at(NOW - DAY), Some(&synced), &terms);
+        assert_eq!(started.position, Some(600_000));
+        assert_eq!(started.status, Some(Some(ReadingShelf::Reading)));
+        assert_eq!(started.changed_at.status, NOW - DAY);
+        assert_eq!(started.changed_at.dates, NOW - DAY);
+        let dates = started.dates.expect("dated").expect("a day");
+        assert_eq!(dates.started_on, day(NOW - DAY));
+        assert_eq!(dates.finished_on, None);
+
+        // The first sync, and an old place held back until now, move none.
+        assert_eq!(pull(&mine, &moved_at(NOW - DAY), None, &terms).status, None);
+        let held_back = pull(&mine, &moved_at(NOW - 60 * DAY), Some(&synced), &terms);
+        assert_eq!((held_back.position, held_back.status), (Some(600_000), None));
+
+        // A shelf that says more stays; a typed day is kept.
+        for (shelf, moves) in [
+            (ReadingShelf::WantToRead, true),
+            (ReadingShelf::DidNotFinish, true),
+            (ReadingShelf::Reading, false),
+            (ReadingShelf::Read, false),
+        ] {
+            let mut shelved = mine.clone();
+            shelved.status = seen(Some(shelf), 5);
+            shelved.dates = seen(
+                Some(ReadingDates {
+                    started_on: Some("2026-01-02".into()),
+                    finished_on: None,
+                }),
+                5,
+            );
+            let got = pull(&shelved, &moved_at(NOW - DAY), Some(&synced), &terms);
+            assert_eq!(got.status.is_some(), moves, "{shelf:?}");
+            assert_eq!(got.dates, None, "{shelf:?}");
+        }
+
+        // A shelf the patron picked after that listening stays.
+        let mut picked = mine.clone();
+        picked.status = seen(Some(ReadingShelf::DidNotFinish), NOW - DAY + 1);
+        assert_eq!(
+            pull(&picked, &moved_at(NOW - DAY), Some(&synced), &terms).status,
+            None
+        );
+
+        // Finished there since the last sync: read, and dated. The first
+        // sync's finishes have no day.
+        let mut done = moved_at(NOW - DAY);
+        done.finished = FinishedState::Finished;
+        done.finished_changed_at_unix_ms = Some(NOW - DAY);
+        let finished = pull(&mine, &done, Some(&synced), &terms);
+        assert_eq!(finished.status, Some(Some(ReadingShelf::Read)));
+        assert_eq!(
+            finished.dates.expect("dated").expect("a day").finished_on,
+            day(NOW - DAY)
+        );
+        let first = pull(&mine, &done, None, &terms);
+        assert_eq!(first.status, Some(Some(ReadingShelf::Read)));
+        assert_eq!(first.dates, None);
+        // A store that says nothing of a title until it is finished: a
+        // recent mark is dated, an old one held back until now is not.
+        let silent = PersonalBaseline::default();
+        let marked = pull(&mine, &done, Some(&silent), &terms);
+        assert_eq!(
+            marked.dates.expect("dated").expect("a day").finished_on,
+            day(NOW - DAY)
+        );
+        done.finished_changed_at_unix_ms = Some(NOW - 60 * DAY);
+        assert_eq!(pull(&mine, &done, Some(&silent), &terms).dates, None);
+
+        // Another product of the work, synced before, says nothing about a
+        // finish from one that never was.
+        let mut other = store("B");
+        other.finished = FinishedState::Finished;
+        other.finished_changed_at_unix_ms = done.finished_changed_at_unix_ms;
+        let idle = moved_at(NOW - DAY);
+        let both = |theirs: Option<&PersonalBaseline>| {
+            let sides = [(&idle, Some(&synced)), (&other, theirs)].map(|(remote, baseline)| {
+                TitleSides {
+                    product_id: &remote.product_id,
+                    local: &mine,
+                    remote: Some(remote),
+                    baseline,
+                    terms: &terms,
+                }
+            });
+            plan_work_titles(&sides, NOW).remove(0).pull
+        };
+        let first = both(None);
+        assert_eq!((first.finished, first.dates), (Some(true), None));
+        let since = both(Some(&synced));
+        assert_eq!(
+            since.dates.expect("dated").expect("a day").finished_on,
+            day(NOW - 60 * DAY)
+        );
+
+        // A store that keeps shelves says so itself, and gets no days made
+        // up for it.
+        terms.reads.reading_status = true;
+        let own = pull(&mine, &moved_at(NOW - DAY), Some(&synced), &terms);
+        assert_eq!(own.status, None);
+        let own = pull(&mine, &done, Some(&synced), &terms);
+        assert_eq!((own.finished, own.dates), (Some(true), None));
     }
 
     /// A product that already holds Bookclerk's value wins with it over

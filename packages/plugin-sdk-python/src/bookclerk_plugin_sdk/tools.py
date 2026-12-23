@@ -30,6 +30,7 @@ from ._abi import (
     MAX_WEBHOOK_BODY_BYTES,
     MAX_WEBHOOK_HEADERS,
     MAX_WEBHOOK_NAME_BYTES,
+    MAX_WEBHOOK_RESPONSE_MS,
 )
 from ._manifest_format import format_manifest
 from ._toml_exact import read_manifest_text
@@ -2551,6 +2552,21 @@ _MAX_WEBHOOK_RATE_PER_MINUTE = 600
 _MAX_WEBHOOK_RETENTION_SECS = 7 * 86_400
 """Longest time a stored delivery may wait, in seconds (7 days)."""
 
+_DEFAULT_WEBHOOK_RETENTION_SECS = 86_400
+"""Default time a stored delivery waits, in seconds (1 day)."""
+
+_DEFAULT_WEBHOOK_RESPONSE_MS = 2_500
+"""Default time a ``respond`` row gives its plugin, in milliseconds."""
+
+_MIN_WEBHOOK_RESPONSE_MS = 100
+"""Shortest time a ``respond`` row may give its plugin, in milliseconds."""
+
+_DEFAULT_WEBHOOK_TIMESTAMP_TOLERANCE_SECS = 300
+"""Default distance of a signed timestamp from the host's clock, in seconds."""
+
+_MAX_WEBHOOK_TIMESTAMP_TOLERANCE_SECS = 3_600
+"""Largest such distance a rule may allow, in seconds (1 hour)."""
+
 _MAX_WEBHOOK_HEADER_NAME_BYTES = 64
 """Longest header name a row may name, in bytes."""
 
@@ -2575,8 +2591,21 @@ _FORBIDDEN_WEBHOOK_HEADERS = frozenset(
 )
 """Headers a row may never keep: they carry credentials or describe the hop."""
 
-_HMAC_SIGNATURE_FIELDS = frozenset({"scheme", "header", "prefix", "encoding", "secret_setting"})
-"""Keys an ``hmac-sha256`` signature table may carry; the host refuses any other."""
+_SIGNATURE_FIELDS = {
+    "hmac-sha256": frozenset({"scheme", "header", "prefix", "encoding", "secret_setting"}),
+    "ed25519": frozenset(
+        {
+            "scheme",
+            "header",
+            "prefix",
+            "encoding",
+            "timestamp_header",
+            "timestamp_tolerance_secs",
+            "public_key_setting",
+        }
+    ),
+}
+"""Keys each signed scheme's table may carry; the host refuses any other."""
 
 _WEBHOOK_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*\Z")
 """Webhook name grammar."""
@@ -2605,7 +2634,7 @@ def _webhook_number(row: dict[str, Any], field: str, default: int) -> int | None
     """Return an integer webhook field, its default when absent, or ``None``.
 
     Args:
-        row: Webhook row.
+        row: Webhook row or signature table.
         field: Field name.
         default: Serde default.
 
@@ -2616,6 +2645,78 @@ def _webhook_number(row: dict[str, Any], field: str, default: int) -> int | None
         return default
     value = row[field]
     return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _validate_webhook_response(i: int, row: dict[str, Any]) -> None:
+    """Validate one row's ``respond`` and ``response_timeout_ms``.
+
+    Args:
+        i: Row index.
+        row: Webhook row.
+
+    Raises:
+        ValueError: Naming the row.
+    """
+    respond = row.get("respond", False)
+    if not isinstance(respond, bool):
+        raise ValueError(f"plugin.toml: webhooks[{i}].respond must be true or false")
+    timeout = _webhook_number(row, "response_timeout_ms", _DEFAULT_WEBHOOK_RESPONSE_MS)
+    if timeout is None or not _MIN_WEBHOOK_RESPONSE_MS <= timeout <= MAX_WEBHOOK_RESPONSE_MS:
+        raise ValueError(
+            f"plugin.toml: webhooks[{i}].response_timeout_ms must be "
+            f"{_MIN_WEBHOOK_RESPONSE_MS}..={MAX_WEBHOOK_RESPONSE_MS}"
+        )
+    if not respond:
+        if timeout != _DEFAULT_WEBHOOK_RESPONSE_MS:
+            raise ValueError(
+                f"plugin.toml: webhooks[{i}].response_timeout_ms needs `respond = true`"
+            )
+        return
+    signature = row.get("signature")
+    if isinstance(signature, dict) and signature.get("scheme") == "none":
+        raise ValueError(
+            f"plugin.toml: webhooks[{i}].respond needs a signature scheme other than `none`"
+        )
+    retention = _webhook_number(row, "retention_secs", _DEFAULT_WEBHOOK_RETENTION_SECS)
+    if retention != _DEFAULT_WEBHOOK_RETENTION_SECS:
+        raise ValueError(
+            f"plugin.toml: webhooks[{i}].retention_secs has no effect with `respond = true`"
+        )
+
+
+def _validate_webhook_timestamp(i: int, signature: dict[str, Any]) -> None:
+    """Validate an ``ed25519`` rule's timestamp fields.
+
+    Args:
+        i: Row index.
+        signature: Signature table.
+
+    Raises:
+        ValueError: Naming the row.
+    """
+    stamp = signature.get("timestamp_header")
+    if stamp is not None and (
+        not _is_webhook_header_name(stamp)
+        or stamp in _FORBIDDEN_WEBHOOK_HEADERS
+        or stamp == signature.get("header")
+    ):
+        raise ValueError(
+            f"plugin.toml: webhooks[{i}].signature.timestamp_header must be another "
+            "lowercase header name the host may read"
+        )
+    tolerance = _webhook_number(
+        signature, "timestamp_tolerance_secs", _DEFAULT_WEBHOOK_TIMESTAMP_TOLERANCE_SECS
+    )
+    if tolerance is None or not 1 <= tolerance <= _MAX_WEBHOOK_TIMESTAMP_TOLERANCE_SECS:
+        raise ValueError(
+            f"plugin.toml: webhooks[{i}].signature.timestamp_tolerance_secs must be "
+            f"1..={_MAX_WEBHOOK_TIMESTAMP_TOLERANCE_SECS}"
+        )
+    if stamp is None and tolerance != _DEFAULT_WEBHOOK_TIMESTAMP_TOLERANCE_SECS:
+        raise ValueError(
+            f"plugin.toml: webhooks[{i}].signature.timestamp_tolerance_secs needs a "
+            "`timestamp_header`"
+        )
 
 
 def _validate_webhooks(m: dict[str, Any]) -> None:
@@ -2655,7 +2756,7 @@ def _validate_webhooks(m: dict[str, Any]) -> None:
                 f"plugin.toml: webhooks[{i}].rate_per_minute must be "
                 f"1..={_MAX_WEBHOOK_RATE_PER_MINUTE}"
             )
-        retention = _webhook_number(row, "retention_secs", 86_400)
+        retention = _webhook_number(row, "retention_secs", _DEFAULT_WEBHOOK_RETENTION_SECS)
         if retention is None or not 60 <= retention <= _MAX_WEBHOOK_RETENTION_SECS:
             raise ValueError(
                 f"plugin.toml: webhooks[{i}].retention_secs must be "
@@ -2680,6 +2781,7 @@ def _validate_webhooks(m: dict[str, Any]) -> None:
             if header in kept:
                 raise ValueError(f"plugin.toml: webhooks[{i}].headers repeats `{header}`")
             kept.add(header)
+        _validate_webhook_response(i, row)
         signature = row.get("signature") if isinstance(row.get("signature"), dict) else {}
         scheme = signature.get("scheme")
         if scheme == "none":
@@ -2689,15 +2791,16 @@ def _validate_webhooks(m: dict[str, Any]) -> None:
                     f'plugin.toml: webhooks[{i}].signature.{extra} does not apply to `scheme = "none"`'
                 )
             continue
-        if scheme != "hmac-sha256":
+        if scheme not in ("hmac-sha256", "ed25519"):
             raise ValueError(
-                f"plugin.toml: webhooks[{i}].signature.scheme must be `none` or `hmac-sha256`"
+                f"plugin.toml: webhooks[{i}].signature.scheme must be `none`, `hmac-sha256` "
+                "or `ed25519`"
             )
-        unknown = next((k for k in signature if k not in _HMAC_SIGNATURE_FIELDS), None)
+        unknown = next((k for k in signature if k not in _SIGNATURE_FIELDS[scheme]), None)
         if unknown is not None:
             raise ValueError(
                 f"plugin.toml: webhooks[{i}].signature.{unknown} is not a field of "
-                '`scheme = "hmac-sha256"`'
+                f'`scheme = "{scheme}"`'
             )
         header = signature.get("header") or ""
         if not _is_webhook_header_name(header) or header in _FORBIDDEN_WEBHOOK_HEADERS:
@@ -2721,15 +2824,20 @@ def _validate_webhooks(m: dict[str, Any]) -> None:
             raise ValueError(
                 f"plugin.toml: webhooks[{i}].signature.encoding must be `hex` or `base64`"
             )
-        secret = signature.get("secret_setting")
+        if scheme == "ed25519":
+            _validate_webhook_timestamp(i, signature)
+            field, kind = "public_key_setting", "string"
+        else:
+            field, kind = "secret_setting", "secret"
+        key = signature.get(field)
         settings = m.get("settings")
-        if not isinstance(secret, str) or not any(
-            isinstance(s, dict) and s.get("key") == secret and s.get("type") == "secret"
+        if not isinstance(key, str) or not any(
+            isinstance(s, dict) and s.get("key") == key and s.get("type") == kind
             for s in (settings if isinstance(settings, list) else [])
         ):
             raise ValueError(
-                f"plugin.toml: webhooks[{i}].signature.secret_setting must name a "
-                '`type = "secret"` entry in [[settings]]'
+                f"plugin.toml: webhooks[{i}].signature.{field} must name a "
+                f'`type = "{kind}"` entry in [[settings]]'
             )
 
 

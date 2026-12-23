@@ -64,6 +64,11 @@ join. Before setup, and as a clerk (only library cards), the app opens no
 port. When other programs hold every address, as a running `bookclerkd`
 does, the window still works and the app keeps trying.
 
+A branch keeps running when you close the desktop app's window: use its tray
+icon to open the window again, or to quit. It also starts when you sign in to
+the computer, unless you turn off **Start at sign-in** in the tray. See
+[A branch runs on without its window](../contributing/ui/README.md#a-branch-runs-on-without-its-window).
+
 The tray opens `http://localhost:<port>` and leaves name resolution to the
 OS. The port is the one of the `127.0.0.1` or `[::1]` bind, or else of a
 wildcard bind (`0.0.0.0` / `[::]`), whatever order `daemon.listen` lists

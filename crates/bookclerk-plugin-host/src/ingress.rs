@@ -298,4 +298,4 @@ impl SocketSink for IngressGuest {
 
 #[cfg(test)]
 #[path = "ingress_tests.rs"]
-mod tests;
+pub(crate) mod tests;

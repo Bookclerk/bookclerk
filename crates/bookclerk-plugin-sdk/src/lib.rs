@@ -114,7 +114,8 @@ pub use protocol::{
 pub use scan_page::{scan_page, StorePage};
 pub use sockets::{
     HostWebSocket, SocketAutoResponse, SocketClosed, SocketConnectRequest, SocketFrame,
-    SocketHandler, SocketHeader, SocketInfo, SocketMessage, Sockets,
+    SocketFrameMatch, SocketHandler, SocketHeader, SocketHeartbeat, SocketInfo, SocketMessage,
+    Sockets,
 };
 
 pub use bookclerk_plugin_abi::ai;
@@ -221,8 +222,8 @@ pub use bookclerk_plugin_abi::{
 };
 pub use bookclerk_plugin_abi::{
     WebhookAckRequest, WebhookDelivered, WebhookDelivery, WebhookHandler, WebhookHeader,
-    WebhookPullPage, WebhookPullRequest, Webhooks, MAX_WEBHOOK_PULL_BATCH,
-    MAX_WEBHOOK_VISIBILITY_MS,
+    WebhookPullPage, WebhookPullRequest, WebhookRequest, WebhookResponse, Webhooks,
+    MAX_WEBHOOK_PULL_BATCH, MAX_WEBHOOK_RESPONSE_BYTES, MAX_WEBHOOK_VISIBILITY_MS,
 };
 pub use otlp::{
     otlp_outcome, outcome_from_network_error, parse_partial_success, parse_retry_after,
