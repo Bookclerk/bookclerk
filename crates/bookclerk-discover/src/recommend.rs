@@ -900,7 +900,7 @@ pub(crate) async fn rank_candidates(
             push_shelf_category(&mut categories, "follows");
         }
         let off_taste = settled
-            && (off_taste(&c, &categories, share) || (childrens && !from_a_follow(&c.origin)));
+            && (off_taste(&c, &categories, share) || (childrens && !follows_writer_or_series(&c)));
         if c.starter_genre.is_some() {
             push_shelf_category(&mut categories, "starter_genre");
         }
@@ -2790,7 +2790,8 @@ fn genre_match(
 /// subject's books, wishes or follows, no liked author, narrator or series
 /// is on it, and its measured fit to the taste is none. A title only the
 /// pool brought for the genre ([`only_pool_listed`]) is there to fill the
-/// shelf with what fits, so it counts as off taste until it is measured.
+/// shelf with what fits, so it counts as off taste until it is measured,
+/// also when a liked person is on it.
 ///
 /// # Arguments
 ///
@@ -2803,10 +2804,28 @@ fn off_taste(
     categories: &[String],
     share: Option<f64>,
 ) -> bool {
-    c.starter_genre.is_some()
-        && c.seed_title.is_none()
-        && categories.iter().all(|kind| kind == "genre")
-        && share.map_or_else(|| only_pool_listed(&c.origin), |share| share <= 0.0)
+    if c.starter_genre.is_none() || c.seed_title.is_some() {
+        return false;
+    }
+    match share {
+        None => only_pool_listed(&c.origin),
+        Some(share) => share <= 0.0 && categories.iter().all(|kind| kind == "genre"),
+    }
+}
+
+/// Whether the subject follows the series or an author of `c`, and not
+/// only somebody who reads it: a followed narrator reads children's books
+/// for readers who do not.
+fn follows_writer_or_series(c: &crate::candidates::StorefrontCandidate) -> bool {
+    use crate::shelves::names_include;
+    c.origin
+        .split("; ")
+        .filter_map(|part| part.strip_prefix(crate::precompute::FOLLOW_ORIGIN))
+        .map(str::trim)
+        .any(|name| {
+            names_include(c.authors.as_deref(), name)
+                || !names_include(c.narrators.as_deref(), name)
+        })
 }
 
 /// What names a candidate's work here: its work, or its store and product
@@ -2829,15 +2848,13 @@ fn works_for_children(
     let mut adults = HashSet::new();
     for c in candidates {
         let work = listed_work(c);
-        match c
-            .categories
-            .as_deref()
-            .and_then(bookclerk_library::readership_of)
-        {
-            Some(Readership::Children) => children.insert(work),
-            Some(Readership::Adults) => adults.insert(work),
-            None => false,
-        };
+        for text in c.listed_genres() {
+            match bookclerk_library::readership_of(text) {
+                Some(Readership::Children) => children.insert(work),
+                Some(Readership::Adults) => adults.insert(work),
+                None => false,
+            };
+        }
     }
     children
         .difference(&adults)
@@ -3049,6 +3066,12 @@ mod tests {
         pooled.origin = "also listed in Fantasy".into();
         assert!(off_taste(&pooled, &genre, None), "a fill must be measured");
         assert!(!off_taste(&pooled, &genre, Some(0.1)), "a fill that fits");
+        let liked = [String::from("author")];
+        assert!(
+            off_taste(&pooled, &liked, None),
+            "measured, whoever wrote it"
+        );
+        assert!(!off_taste(&pooled, &liked, Some(0.0)));
         pooled.origin = "libro popular in Fantasy; also listed in Fantasy".into();
         assert!(!off_taste(&pooled, &genre, None), "the store named it too");
         let author = [String::from("author"), String::from("genre")];
@@ -3100,6 +3123,25 @@ mod tests {
     }
 
     #[test]
+    fn a_followed_narrator_does_not_speak_for_a_childrens_book() {
+        let follows = |origin: &str| {
+            let mut c = crate::candidates::hit_to_candidate(
+                "audible",
+                bookclerk_source::CatalogHit::default(),
+            );
+            c.origin = origin.into();
+            c.authors = Some("C.S. Lewis".into());
+            c.narrators = Some("Kenneth Branagh, Self Reader".into());
+            follows_writer_or_series(&c)
+        };
+        assert!(follows("deals; you follow C. S. Lewis"));
+        assert!(follows("you follow The Chronicles of Narnia"));
+        assert!(!follows("you follow Kenneth Branagh"));
+        assert!(follows("you follow Kenneth Branagh; you follow C.S. Lewis"));
+        assert!(!follows("related to “You”"));
+    }
+
+    #[test]
     fn a_work_is_for_children_when_one_listing_says_so_and_none_says_adults() {
         let listed = |source: &str, work: Option<&str>, genres: Option<&str>| {
             let mut c = crate::candidates::hit_to_candidate(
@@ -3128,6 +3170,34 @@ mod tests {
             found,
             HashSet::from([work("", "battle"), work("audible", "p")])
         );
+
+        // One row two stores' listings merged into still knows both labels,
+        // whichever text the row keeps.
+        let long = Some("Science Fiction; Fantasy; Action; Adventure; Magic; Quests");
+        let ladder = Some("Science Fiction & Fantasy > Fantasy > Epic Fantasy Of All Kinds");
+        for (other, childrens) in [(long, true), (ladder, false)] {
+            for (first, second) in [(kids, other), (other, kids)] {
+                let mut map = HashMap::new();
+                for (store, genres) in [("audible", first), ("chirp", second)] {
+                    let mut c = listed(store, Some("battle"), genres);
+                    c.expression_id = Some("read".into());
+                    crate::candidates::insert_candidate(
+                        &mut map,
+                        c,
+                        &HashSet::new(),
+                        &HashSet::new(),
+                        &HashSet::new(),
+                    );
+                }
+                let merged: Vec<_> = map.into_values().collect();
+                assert_eq!(merged.len(), 1);
+                assert_eq!(
+                    works_for_children(&merged).len(),
+                    usize::from(childrens),
+                    "{other:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -3417,6 +3487,7 @@ mod tests {
                 work_id: None,
                 expression_id: None,
                 publisher_votes: Vec::new(),
+                genre_texts: Vec::new(),
                 store_url: None,
             };
         let opts = RecommendOptions {

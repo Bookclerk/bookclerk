@@ -57,6 +57,7 @@ async fn a_genres_pooled_listings_come_most_rated_first() {
                 Some("Science Fiction & Fantasy > Science Fiction > Space Opera"),
                 Some(50),
             ),
+            title("libro", us, "short", Some("SF"), Some(45)),
             title("libro", us, "narrower", Some("Space Opera"), Some(40)),
             title("libro", us, "unrated", Some("SCIENCE FICTION"), None),
             title(
@@ -111,12 +112,13 @@ async fn a_genres_pooled_listings_come_most_rated_first() {
             .unwrap();
         let products: Vec<&str> = found.iter().map(|l| l.product_id.as_str()).collect();
         assert_eq!(
-            products[..3],
-            ["most", "anywhere", "narrower"],
+            products[..4],
+            ["most", "anywhere", "short", "narrower"],
             "{profile:?}"
         );
-        assert!(products[3..12].iter().all(|p| p.starts_with("tied-")));
-        assert_eq!(products[12..], ["few", "unrated"], "{profile:?}");
+        assert!(products[4..13].iter().all(|p| p.starts_with("tied-")));
+        assert_eq!(products[13..], ["few", "unrated"], "{profile:?}");
+        assert!(found.iter().all(|l| l.work_id.is_some()), "{profile:?}");
         assert_eq!(found[0].subtitle.as_deref(), Some("Part most"));
         // The narrower genre holds only its own.
         let narrow = store
@@ -154,7 +156,7 @@ fn a_genres_patterns_are_short_and_none_covers_another() {
     );
     assert_eq!(
         genre_patterns(&["sf", "sci fi", "science fiction", "roman\u{e9}"]),
-        ["%sci%fi%", "%science%fictio%"]
+        ["%sf%", "%sci%fi%", "%science%fictio%"]
     );
     assert_eq!(genre_patterns(&["comics"]), ["%comic%s%"]);
     for concept in bookclerk_genres::Vocabulary::bundled().concepts() {

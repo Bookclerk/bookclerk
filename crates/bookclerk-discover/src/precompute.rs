@@ -1228,7 +1228,9 @@ pub async fn fetch_allocated_subject_candidates(
                 // The store's earlier rows stay, except titles browsed for
                 // a genre this fetch no longer browses (a starter genre
                 // once the taste filled in): those would keep their shelf
-                // forever.
+                // forever. The pool fills no genre here either: it holds
+                // what stores answered, so the next fetch this store
+                // answers finds the same listings.
                 prune_unbrowsed_genres(library, subject, &store_id, &browsed).await?;
                 continue;
             }
@@ -1288,7 +1290,13 @@ pub async fn fetch_allocated_subject_candidates(
                 .into_iter()
                 .filter(|c| c.store_key == store_id)
                 .filter(|c| still_browsed(c.starter_genre.as_deref(), &browsed))
-                .filter(|c| keeps_stored(&c.origin, answered, filled.is_some()))
+                .filter_map(|mut c| {
+                    if followed.is_some() {
+                        c.origin = without_follow_origin(&c.origin)?;
+                    }
+                    c.origin = kept_origin(&c.origin, answered, filled.is_some())?;
+                    Some(c)
+                })
                 .filter(|c| {
                     // A listing this fetch found again keeps the kept row's
                     // other origins beside its fresh one.
@@ -1301,19 +1309,12 @@ pub async fn fetch_allocated_subject_candidates(
                     }
                     false
                 })
-                .filter_map(|c| {
-                    let origin = if followed.is_some() {
-                        without_follow_origin(&c.origin)?
-                    } else {
-                        c.origin
-                    };
-                    Some(CandidateRef {
-                        listing_id: c.listing.id,
-                        origin,
-                        seed_title: c.seed_title,
-                        seed_categories: c.seed_categories,
-                        starter_genre: c.starter_genre,
-                    })
+                .map(|c| CandidateRef {
+                    listing_id: c.listing.id,
+                    origin: c.origin,
+                    seed_title: c.seed_title,
+                    seed_categories: c.seed_categories,
+                    starter_genre: c.starter_genre,
                 })
                 .collect();
             rows.extend(kept);
@@ -2906,21 +2907,27 @@ pub(crate) fn only_pool_listed(origin: &str) -> bool {
         .all(|part| part.starts_with(POOL_GENRE_ORIGIN))
 }
 
-/// Whether a fetch keeps a candidate stored by an earlier one: what the
-/// pool alone brought stays until the pool is read again, and any other
-/// until its store answers in full.
+/// What a fetch keeps of the origin of a candidate stored by an earlier
+/// one: the part the pool brought stays until the pool is read again, and
+/// any other until the store answers in full. `None` when nothing stays.
 ///
 /// # Arguments
 ///
 /// * `origin` - The stored candidate's origin.
 /// * `answered` - Whether the store answered this fetch in full.
 /// * `pool_read` - Whether the pool's genre listings were read.
-fn keeps_stored(origin: &str, answered: bool, pool_read: bool) -> bool {
-    if only_pool_listed(origin) {
-        !pool_read
-    } else {
-        !answered
-    }
+fn kept_origin(origin: &str, answered: bool, pool_read: bool) -> Option<String> {
+    let kept: Vec<&str> = origin
+        .split("; ")
+        .filter(|part| {
+            if part.starts_with(POOL_GENRE_ORIGIN) {
+                !pool_read
+            } else {
+                !answered
+            }
+        })
+        .collect();
+    (!kept.is_empty()).then(|| kept.join("; "))
 }
 
 /// What the pool is asked for one store's genre shelves.
@@ -2969,8 +2976,18 @@ async fn pooled_genre_rows(
                 return None;
             }
         };
+        // A held work may be listed here under a product id of its own.
+        let works: Vec<String> = listed.iter().filter_map(|l| l.work_id.clone()).collect();
+        let held = match library.held_works(&works).await {
+            Ok(held) => held,
+            Err(err) => {
+                tracing::warn!(store = fill.store, error = %err, "discover: the works the library holds could not be read");
+                return None;
+            }
+        };
         let rows = listed
             .into_iter()
+            .filter(|l| l.work_id.as_ref().is_none_or(|work| !held.contains(work)))
             .filter(|l| {
                 sold_alone(
                     fill.store,
@@ -9990,13 +10007,23 @@ mod tests {
         assert_eq!(rows[1].starter_genre.as_deref(), Some("Science Fiction"));
 
         // Each part of what is stored waits for its own source.
+        let (store, pool) = ("up deals", rows[1].origin.as_str());
+        let both = format!("{store}; {pool}");
         for (origin, answered, pool_read, kept) in [
-            (rows[1].origin.as_str(), true, false, true),
-            (rows[1].origin.as_str(), false, true, false),
-            (rows[0].origin.as_str(), true, false, false),
-            (rows[0].origin.as_str(), false, true, true),
+            (pool, true, false, Some(pool)),
+            (pool, false, true, None),
+            (store, true, false, None),
+            (store, false, true, Some(store)),
+            (&both, true, false, Some(pool)),
+            (&both, false, true, Some(store)),
+            (&both, false, false, Some(both.as_str())),
+            (&both, true, true, None),
         ] {
-            assert_eq!(keeps_stored(origin, answered, pool_read), kept, "{origin}");
+            assert_eq!(
+                kept_origin(origin, answered, pool_read).as_deref(),
+                kept,
+                "{origin} {answered} {pool_read}"
+            );
         }
 
         // One genre adds no more than its share.

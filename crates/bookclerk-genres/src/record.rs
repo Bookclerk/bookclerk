@@ -70,22 +70,36 @@ impl Vocabulary {
     pub fn settled_concepts(&self, paths: &[Vec<LabelPiece<'_>>]) -> Vec<&Concept> {
         let mut plain: Vec<usize> = Vec::new();
         let mut composites: Vec<Vec<usize>> = Vec::new();
+        let mut pieces: Vec<PieceOutcome> = Vec::new();
+        let mut context: Vec<usize> = Vec::new();
+        let mut retry: Vec<&[LabelPiece<'_>]> = Vec::new();
         for path in paths {
-            for piece in self.match_path_in(path, &[]).pieces {
-                let PieceOutcome::Matched(found) = piece else {
-                    continue;
-                };
-                let composite = found
-                    .iter()
-                    .any(|(_, kind)| *kind == crate::MatchKind::CompositeAlias);
-                let named = found
-                    .iter()
-                    .filter_map(|(id, _)| self.by_id.get(id).copied());
-                if composite {
-                    composites.push(named.collect());
-                } else {
-                    plain.extend(named);
-                }
+            let result = self.match_path_in(path, &[]);
+            if path.len() == 1 && result.pieces == [PieceOutcome::Unmatched] {
+                retry.push(path);
+            }
+            self.push_concepts(&mut context, &result.concepts);
+            pieces.extend(result.pieces);
+        }
+        if !context.is_empty() {
+            for path in retry {
+                pieces.extend(self.match_path_in(path, &context).pieces);
+            }
+        }
+        for piece in pieces {
+            let PieceOutcome::Matched(found) = piece else {
+                continue;
+            };
+            let composite = found
+                .iter()
+                .any(|(_, kind)| *kind == crate::MatchKind::CompositeAlias);
+            let named = found
+                .iter()
+                .filter_map(|(id, _)| self.by_id.get(id).copied());
+            if composite {
+                composites.push(named.collect());
+            } else {
+                plain.extend(named);
             }
         }
         let backed = |member: usize| plain.iter().any(|&c| self.is_within(c, member));
@@ -301,6 +315,8 @@ mod tests {
         let epic = path(&["Science Fiction & Fantasy", "Fantasy", "Epic"]);
         assert_eq!(ids(&[both.clone(), epic]), ["epic-fantasy"]);
         assert_eq!(ids(std::slice::from_ref(&both)).len(), 2, "still open");
+        // A flat tag only the record's other labels give a meaning to.
+        assert_eq!(ids(&[both.clone(), path(&["Epic"])]), ["epic-fantasy"]);
         // A genre a label names on its own stays.
         let sf = path(&["Science Fiction"]);
         let named = ids(&[both, sf, path(&["Fantasy"])]);

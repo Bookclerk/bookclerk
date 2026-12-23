@@ -124,6 +124,12 @@ pub struct StorefrontCandidate {
     /// of them agree on (see `merge_candidate_metadata`). Never sent.
     #[serde(skip)]
     pub publisher_votes: Vec<String>,
+    /// The genre text of each store listing merged into this row, each
+    /// distinct one once. Empty until a second listing merges in, since
+    /// [`Self::categories`] then keeps the longest alone and one store may
+    /// say what another leaves out ("Children's Audiobooks"). Never sent.
+    #[serde(skip)]
+    pub genre_texts: Vec<String>,
 }
 
 /// Options for storefront candidate expansion.
@@ -490,7 +496,21 @@ pub(crate) fn hit_to_candidate(source_id: &str, hit: CatalogHit) -> StorefrontCa
         work_id: None,
         expression_id: None,
         publisher_votes: Vec::new(),
+        genre_texts: Vec::new(),
         store_url: None,
+    }
+}
+
+impl StorefrontCandidate {
+    /// Every genre text the listings behind this row gave: those merged
+    /// into it, or its own.
+    pub(crate) fn listed_genres(&self) -> impl Iterator<Item = &str> {
+        let own = self
+            .genre_texts
+            .is_empty()
+            .then_some(self.categories.as_deref())
+            .flatten();
+        self.genre_texts.iter().map(String::as_str).chain(own)
     }
 }
 
@@ -1269,6 +1289,7 @@ mod tests {
                 work_id: None,
                 expression_id: Some("x-hail".into()),
                 publisher_votes: Vec::new(),
+                genre_texts: Vec::new(),
                 store_url: None,
             },
             &owned_asins,
@@ -1311,6 +1332,7 @@ mod tests {
                 work_id: None,
                 expression_id: Some("x-hail".into()),
                 publisher_votes: Vec::new(),
+                genre_texts: Vec::new(),
                 store_url: None,
             },
             &owned_asins,
@@ -1353,6 +1375,7 @@ mod tests {
                 work_id: None,
                 expression_id: Some("x-hail".into()),
                 publisher_votes: Vec::new(),
+                genre_texts: Vec::new(),
                 store_url: None,
             },
             &owned_asins,
@@ -1411,6 +1434,7 @@ mod tests {
             work_id: Some("w-sunlit".into()),
             expression_id: Some(format!("x-{product_id}")),
             publisher_votes: Vec::new(),
+            genre_texts: Vec::new(),
             store_url: None,
         };
         let none = HashSet::new();
@@ -1470,6 +1494,7 @@ mod tests {
                 .filter(|l| *l == "Spanish")
                 .map(|_| String::from("x-es")),
             publisher_votes: Vec::new(),
+            genre_texts: Vec::new(),
             store_url: None,
         };
         let none = HashSet::new();

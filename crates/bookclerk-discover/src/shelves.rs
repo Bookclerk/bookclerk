@@ -1554,7 +1554,7 @@ fn best_store_for(r: &Recommendation, linked: &HashSet<String>) -> Option<String
 }
 
 /// True when `names` (a delimited list of people) includes `name`.
-fn names_include(names: Option<&str>, name: &str) -> bool {
+pub(crate) fn names_include(names: Option<&str>, name: &str) -> bool {
     let name = person_key(name);
     names
         .map(|list| split_people(list).iter().any(|n| person_key(n) == name))

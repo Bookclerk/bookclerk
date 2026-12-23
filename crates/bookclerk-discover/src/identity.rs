@@ -737,6 +737,13 @@ pub fn merge_candidate_metadata(into: &mut StorefrontCandidate, from: &Storefron
     fill_opt_string(&mut into.description, from.description.as_deref());
     merge_publisher(into, from);
     fill_opt_string(&mut into.published_at, from.published_at.as_deref());
+    let mut genre_texts: Vec<String> = Vec::new();
+    for text in into.listed_genres().chain(from.listed_genres()) {
+        if !genre_texts.iter().any(|known| known == text) {
+            genre_texts.push(text.to_string());
+        }
+    }
+    into.genre_texts = genre_texts;
     fill_opt_string(&mut into.categories, from.categories.as_deref());
     fill_opt_string(&mut into.language, from.language.as_deref());
     // A starter search that found a title another path found first still
@@ -1133,6 +1140,7 @@ mod tests {
             work_id: None,
             expression_id: None,
             publisher_votes: Vec::new(),
+            genre_texts: Vec::new(),
             store_url: None,
             starter_genre: None,
         }

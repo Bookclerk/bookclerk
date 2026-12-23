@@ -8,15 +8,19 @@ use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, Quer
 
 use super::work_detail::with_genre_paths;
 use super::LibraryStore;
-use crate::entities::{editions, store_listings};
+use crate::entities::{editions, expressions, store_listings};
 use crate::error::{LibraryError, Result};
 
 /// Longest stem of a genre's name in a `LIKE` pattern, in bytes: with its
 /// two `%` it is the shortest `maxPatternBytes` a database plugin declares.
 const STEM_BYTES: usize = 14;
 
-/// Shortest stem worth matching, in bytes: a shorter one is in most texts.
-const MIN_STEM_BYTES: usize = 3;
+/// Shortest stem worth matching, in bytes: the vocabulary's shortest name
+/// ("SF").
+const MIN_STEM_BYTES: usize = 2;
+
+/// Shortest word whose last `s` may have followed an apostrophe, less it.
+const MIN_PLURAL_BYTES: usize = 3;
 
 /// One pooled listing of a genre, with what a caller needs to judge it
 /// before reading the whole listing.
@@ -26,6 +30,8 @@ pub struct GenreListing {
     pub id: String,
     /// The store's product id.
     pub product_id: String,
+    /// The work the pool resolved the listing into, when it has one.
+    pub work_id: Option<String>,
     /// The title as the store prints it.
     pub title: String,
     /// The subtitle, when the store gives one.
@@ -41,6 +47,8 @@ struct GenreRow {
     id: String,
     /// `store_listings.product_id`.
     product_id: String,
+    /// `expressions.work_id` of the listing's edition.
+    work_id: Option<String>,
     /// `store_listings.title`.
     title: String,
     /// `store_listings.subtitle`.
@@ -75,7 +83,7 @@ fn genre_patterns(keys: &[&str]) -> Vec<String> {
             let words: Vec<String> = side
                 .split(' ')
                 .map(|word| match word.strip_suffix('s') {
-                    Some(stem) if stem.len() >= MIN_STEM_BYTES => format!("{stem}%s"),
+                    Some(stem) if stem.len() >= MIN_PLURAL_BYTES => format!("{stem}%s"),
                     _ => word.to_string(),
                 })
                 .collect();
@@ -186,6 +194,19 @@ impl LibraryStore {
             )
             .and_where(editions::Column::MediaKind.eq(MediaKind::Audio.as_str()))
             .to_owned();
+        let expression = Query::select()
+            .column((editions::Entity, editions::Column::ExpressionId))
+            .from(editions::Entity)
+            .and_where(
+                Expr::col((editions::Entity, editions::Column::Id))
+                    .equals((store_listings::Entity, L::EditionId)),
+            )
+            .to_owned();
+        let work = Query::select()
+            .column((expressions::Entity, expressions::Column::WorkId))
+            .from(expressions::Entity)
+            .and_where(expressions::Column::Id.in_subquery(expression))
+            .to_owned();
         let query = store_listings::Entity::find()
             .select_only()
             .columns([
@@ -197,6 +218,7 @@ impl LibraryStore {
                 L::Categories,
             ])
             .column_as(ratings(), "ratings")
+            .column_as(SimpleExpr::from(work), "work_id")
             .filter(L::PluginKey.eq(plugin_key))
             .filter(L::Marketplace.is_in(["", marketplace]))
             .filter(L::Categories.is_not_null())
@@ -242,6 +264,7 @@ impl LibraryStore {
                     .map(|row| GenreListing {
                         id: row.id,
                         product_id: row.product_id,
+                        work_id: row.work_id,
                         title: row.title,
                         subtitle: row.subtitle,
                         language: row.language,
