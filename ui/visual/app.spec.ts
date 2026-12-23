@@ -349,6 +349,25 @@ const PAGES: AppPage[] = [
   { name: "stats-everyone", viewer: "owner", path: "/stats" },
   { name: "stats-you", viewer: "owner", path: "/stats?tab=you" },
   { name: "stats-library", viewer: "owner", path: "/stats?tab=library" },
+  {
+    name: "stats-goal",
+    viewer: "owner",
+    path: "/stats?tab=you",
+    prepare: async (page) => {
+      const goal = page.getByRole("region", { name: "Goal for the year" });
+      await goal.getByRole("button", { name: "Change" }).click();
+      await expect(goal.getByRole("spinbutton", { name: "Aim for" })).toBeFocused();
+    },
+  },
+  {
+    name: "stats-year",
+    viewer: "owner",
+    path: "/stats?tab=you",
+    prepare: async (page) => {
+      await page.getByRole("button", { name: "See your year" }).click();
+      await expect(page.getByRole("dialog")).toBeVisible();
+    },
+  },
   { name: "stats-hidden", viewer: "owner", path: "/stats", scenario: "stats-hidden" },
   { name: "account-menu", viewer: "owner", path: "/wishlist", prepare: openAccountMenu },
   { name: "account-menu-operator", viewer: "operator", path: "/library", prepare: openAccountMenu },
@@ -3318,7 +3337,14 @@ for (const size of OTHER_SIZES) {
     test.skip(testInfo.project.name !== "desktop", "sets its own sizes; runs once");
     await page.setViewportSize({ width: size.width, height: size.height });
     const { problems } = await serveSamples(page, "owner");
-    for (const path of ["/discover", "/library", "/wishlist", "/accounts", "/library-status"]) {
+    for (const path of [
+      "/discover",
+      "/library",
+      "/wishlist",
+      "/stats",
+      "/accounts",
+      "/library-status",
+    ]) {
       await page.goto(APP_ORIGIN + path, { waitUntil: "networkidle" });
       const menu = page.getByRole("navigation", { name: "Main" });
       await expect(menu).toHaveCount(1);
