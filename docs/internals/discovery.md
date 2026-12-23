@@ -420,7 +420,7 @@ The genres a taste leans to are filled from the pool too
 (`pooled_genre_rows`). A store answers a genre with its 24 most popular
 titles, most of which may not suit the person, while the pool holds every
 listing any earlier answer named. Each fetch reads the store's pooled
-listings of each of those genres, most rated first, at no store call: the
+audiobook listings of each of those genres, most rated first, at no store call: the
 database narrows them by the genre's names, and each listing's genre text
 is then resolved to the [genre vocabulary](#precomputed-shelves), so a
 narrower genre counts as well. A broad label of two genres ("Science
@@ -431,7 +431,8 @@ does not hold and that are in the reader's languages join the candidates
 with the origin `also listed in <genre>`. They are there to fill the shelf
 with what fits, so once the taste is known they show only when their fit is
 measured and high enough (see [off taste](#precomputed-shelves)). A store
-that is not asked in a fetch, or does not answer, keeps the rows it had.
+that is not asked in a fetch, or does not answer, keeps the rows it had, and
+what the pool brought stays when the pool cannot be read.
 The starter genres of a thin taste are not filled this way: there is no
 taste yet to choose by.
 

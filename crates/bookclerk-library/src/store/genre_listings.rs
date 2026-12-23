@@ -2,12 +2,13 @@
 //! sell in it, read without asking the store.
 
 use bookclerk_plugin_abi::LimitExceeded;
-use sea_orm::sea_query::{Expr, ExprTrait as _, Func, SimpleExpr};
+use bookclerk_resolve::MediaKind;
+use sea_orm::sea_query::{Expr, ExprTrait as _, Func, Query, SimpleExpr};
 use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 
 use super::work_detail::with_genre_paths;
 use super::LibraryStore;
-use crate::entities::store_listings;
+use crate::entities::{editions, store_listings};
 use crate::error::{LibraryError, Result};
 
 /// Longest stem of a genre's name in a `LIKE` pattern, in bytes: with its
@@ -107,7 +108,8 @@ fn names_genre(categories: &str, id: &bookclerk_genres::ConceptId) -> bool {
 }
 
 impl LibraryStore {
-    /// The pooled listings a store sells in a genre, the most rated first.
+    /// The pooled audiobook listings a store sells in a genre, the most
+    /// rated first; the pool holds print and ebook editions as well.
     ///
     /// The database narrows the store's listings by the genre's names, and
     /// each genre text read is then resolved to the genre vocabulary, so a
@@ -155,6 +157,15 @@ impl LibraryStore {
         let named = patterns.iter().fold(Condition::any(), |any, pattern| {
             any.add(SimpleExpr::from(Func::lower(Expr::col(L::Categories))).like(pattern.as_str()))
         });
+        let audio = Query::select()
+            .expr(Expr::value(1_i64))
+            .from(editions::Entity)
+            .and_where(
+                Expr::col((editions::Entity, editions::Column::Id))
+                    .equals((store_listings::Entity, L::EditionId)),
+            )
+            .and_where(editions::Column::MediaKind.eq(MediaKind::Audio.as_str()))
+            .to_owned();
         let query = store_listings::Entity::find()
             .select_only()
             .columns([
@@ -170,6 +181,7 @@ impl LibraryStore {
             .filter(L::Marketplace.is_in(["", marketplace]))
             .filter(L::Categories.is_not_null())
             .filter(named)
+            .filter(Expr::exists(audio))
             .order_by_desc(ratings())
             .order_by_asc(L::Id);
         let mut out = Vec::new();

@@ -74,6 +74,14 @@ async fn a_genres_pooled_listings_come_most_rated_first() {
                 ),
                 Some(999),
             ),
+            CatalogListing {
+                draft: resolve::ListingDraft {
+                    expression_kind: Some(resolve::ExpressionKind::Text),
+                    media_kind: Some(resolve::MediaKind::Ebook),
+                    ..title("libro", us, "ebook", Some("Science Fiction"), Some(999)).draft
+                },
+                ..title("libro", us, "ebook", None, Some(999))
+            },
             title("libro", us, "untagged", None, Some(999)),
             title(
                 "libro",

@@ -1275,18 +1275,20 @@ pub async fn fetch_allocated_subject_candidates(
             owned,
         )
         .await;
-        if !fetched.complete || !fetched.answered {
+        let answered = fetched.complete && fetched.answered;
+        if !answered || filled.is_none() {
             // An incomplete answer can omit titles saved by an earlier
             // attempt. Keep those rows until a complete fetch replaces them,
             // without what a follow brought: this fetch read the follows
             // afresh, so a kept follow part could name one since removed.
+            // A pool that could not be read keeps what it brought before.
             let kept: Vec<CandidateRef> = library
                 .list_discover_candidates(subject)
                 .await?
                 .into_iter()
                 .filter(|c| c.store_key == store_id)
                 .filter(|c| still_browsed(c.starter_genre.as_deref(), &browsed))
-                .filter(|c| filled.is_none() || !only_pool_listed(&c.origin))
+                .filter(|c| keeps_stored(&c.origin, answered, filled.is_some()))
                 .filter(|c| {
                     // A listing this fetch found again keeps the kept row's
                     // other origins beside its fresh one.
@@ -2902,6 +2904,23 @@ pub(crate) fn only_pool_listed(origin: &str) -> bool {
     origin
         .split("; ")
         .all(|part| part.starts_with(POOL_GENRE_ORIGIN))
+}
+
+/// Whether a fetch keeps a candidate stored by an earlier one: what the
+/// pool alone brought stays until the pool is read again, and any other
+/// until its store answers in full.
+///
+/// # Arguments
+///
+/// * `origin` - The stored candidate's origin.
+/// * `answered` - Whether the store answered this fetch in full.
+/// * `pool_read` - Whether the pool's genre listings were read.
+fn keeps_stored(origin: &str, answered: bool, pool_read: bool) -> bool {
+    if only_pool_listed(origin) {
+        !pool_read
+    } else {
+        !answered
+    }
 }
 
 /// What the pool is asked for one store's genre shelves.
@@ -9969,6 +9988,16 @@ mod tests {
         let (first, second) = (id(0), id(1));
         assert_eq!(named, [(first.as_str(), false), (second.as_str(), true)]);
         assert_eq!(rows[1].starter_genre.as_deref(), Some("Science Fiction"));
+
+        // Each part of what is stored waits for its own source.
+        for (origin, answered, pool_read, kept) in [
+            (rows[1].origin.as_str(), true, false, true),
+            (rows[1].origin.as_str(), false, true, false),
+            (rows[0].origin.as_str(), true, false, false),
+            (rows[0].origin.as_str(), false, true, true),
+        ] {
+            assert_eq!(keeps_stored(origin, answered, pool_read), kept, "{origin}");
+        }
 
         // One genre adds no more than its share.
         let many: Vec<CandidateRef> = (0..POOL_GENRE_TITLES + 5)
