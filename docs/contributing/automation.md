@@ -110,8 +110,8 @@ TypeScript 7.
 
 The email notifier has its own pull request because its `modules/index.js`
 bundles React and React Email with esbuild. An update there usually needs
-`npm run build` in that directory, committed to the pull request, before the
-modules drift check passes, and it shouldn't hold back the `npm-tooling` round.
+that file rebuilt, and it shouldn't hold back the `npm-tooling` round. The
+rebuild is [automatic](#email-notifier-bundle).
 
 Majors are grouped too. When one of them breaks the build, fix it on that
 pull request, or add the `hold` label and turn its auto-merge off.
@@ -146,6 +146,23 @@ After changing `pyproject.toml` dependencies, run this in
 ```sh
 uv lock
 ```
+
+### Email notifier bundle
+
+`.github/workflows/dependabot-notifier-bundle.yml` runs when Dependabot
+opens or updates the `notifier-email-bundle` pull request. It rebuilds
+`modules/index.js` from the updated packages and commits the file to that
+pull request, so the modules drift check passes and auto-merge can land it.
+
+- The job that installs and runs the updated packages has a read-only token
+  and no secrets. A second job, which runs none of that code, commits the
+  file with the App token and the same two Dependabot secrets as auto-merge.
+- CI rebuilds the bundle again and compares it, so the pull request can't
+  merge a bundle that its sources don't produce.
+- The commit message carries `[dependabot skip]`, which lets Dependabot
+  rebase over the commit. The rebase then starts a new rebuild.
+- If the build fails, or changes more than `modules/index.js`, the workflow
+  fails and commits nothing. Fix the update by hand on the pull request.
 
 ### Policy knobs
 
@@ -208,6 +225,7 @@ GitHub App as [Dependabot auto-merge](#dependabot-auto-merge), not
 | `librofm-apk-probe.yml` | An `api-drift` issue; the `api-drift/librofm` branch and pull request |
 | `graphicaudio-api-probe.yml` | An `api-drift` issue; the `api-drift/graphicaudio` branch and pull request |
 | `chirp-api-probe.yml` | An `api-drift` issue; the `api-drift/chirp` branch and pull request |
+| `dependabot-notifier-bundle.yml` | The rebuilt `modules/index.js` on the email notifier's Dependabot branch ([bundle](#email-notifier-bundle)) |
 | `osv-remediate.yml` | Reads OSV code-scanning alerts; the `deps/osv-remediation` branch, pull request and auto-merge |
 | `cflite-batch.yml` | Draft security advisories for crashes, oracle failures included ([triage](fuzzing.md#fuzz-crash-triage)) |
 | `osv-advisories.yml` | Reads OSV code-scanning and Dependabot alerts; draft security advisories ([verdicts](#osv-advisories)) |

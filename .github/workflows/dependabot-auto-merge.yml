@@ -26,8 +26,10 @@ on:
 
 permissions: {}
 
+# Per actor, so the push from dependabot-notifier-bundle.yml, whose run skips
+# the job, can't cancel the run that arms auto-merge.
 concurrency:
-  group: dependabot-auto-merge-${{ github.event.pull_request.number }}
+  group: dependabot-auto-merge-${{ github.event.pull_request.number }}-${{ github.actor }}
   cancel-in-progress: true
 
 jobs:

@@ -1384,6 +1384,58 @@ class OsvRemediationWorkflowTest(unittest.TestCase):
         )
 
 
+class DependabotNotifierBundleTest(unittest.TestCase):
+    """`dependabot-notifier-bundle.yml` keeps package code away from the App token."""
+
+    GUEST = "crates/bookclerk-plugins/optional/notifier-email"
+
+    def setUp(self) -> None:
+        path = REPO / ".github" / "workflows" / "dependabot-notifier-bundle.yml"
+        self.workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+        self.jobs = self.workflow["jobs"]
+
+    def test_only_dependabot_starts_a_rebuild(self) -> None:
+        condition = self.jobs["build"]["if"]
+        self.assertIn("github.actor == 'dependabot[bot]'", condition)
+        self.assertIn("github.event.pull_request.user.login == 'dependabot[bot]'", condition)
+        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", condition)
+        self.assertEqual(self.jobs["push"]["needs"], "build")
+        self.assertEqual(self.jobs["push"]["if"], "needs.build.outputs.changed == 'true'")
+
+    def test_package_code_runs_without_secrets_or_write_access(self) -> None:
+        build = self.jobs["build"]
+        self.assertEqual(self.workflow["permissions"], {})
+        self.assertEqual(build["permissions"], {"contents": "read"})
+        self.assertNotIn("secrets.", yaml.safe_dump(build))
+        self.assertNotIn("secrets.", yaml.safe_dump(self.workflow.get("env", {})))
+        checkout = next(s for s in build["steps"] if s.get("uses", "").startswith("actions/checkout@"))
+        self.assertIs(checkout["with"]["persist-credentials"], False)
+
+    def test_the_job_with_the_token_never_checks_out_or_builds(self) -> None:
+        push = self.jobs["push"]
+        self.assertEqual(push["permissions"], {})
+        for step in push["steps"]:
+            self.assertNotIn("actions/checkout@", step.get("uses", ""))
+            self.assertNotRegex(step.get("run", ""), r"\b(npm|node|npx)\b")
+        commit = push["steps"][-1]["run"]
+        self.assertIn("expectedHeadOid: $head", commit)
+        self.assertIn("[dependabot skip]", commit)
+
+    def test_paths_are_the_guests(self) -> None:
+        # PyYAML reads the `on` key as True.
+        paths = self.workflow[True]["pull_request"]["paths"]
+        self.assertEqual(paths, [f"{self.GUEST}/package.json", f"{self.GUEST}/package-lock.json"])
+        self.assertEqual(self.workflow["env"]["GUEST"], self.GUEST)
+        for path in [*paths, f"{self.GUEST}/modules/index.js"]:
+            self.assertTrue((REPO / path).is_file(), path)
+
+    def test_actions_are_pinned(self) -> None:
+        for name, job in self.jobs.items():
+            for step in job["steps"]:
+                if "uses" in step:
+                    self.assertRegex(step["uses"], r"@[0-9a-f]{40}$", name)
+
+
 # --- Postgres-gated Rust tests vs the executor's `postgres` steps ----------
 #
 # Postgres tests skip (or are `#[ignore]`d) without BOOKCLERK_TEST_POSTGRES_URL,
