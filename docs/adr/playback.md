@@ -72,7 +72,9 @@ in SQL: the runtime is the report's, or the row's when the report has
 none, so two overlapping reports can't both miss the end or both finish
 it, and the work is marked only when that batch finished the edition.
 Opening a finished edition again starts it over and clears
-the edition's flag; the work stays finished.
+the edition's flag; the work stays finished. Since 2026-12-22 the same
+batches also move the work's reading status and days
+([store state ADR](store-personal-state.md), decision 10).
 
 `listening_progress` is unchanged. It holds what other servers report,
 per provider; `playback_progress` holds what Bookclerk's own players
