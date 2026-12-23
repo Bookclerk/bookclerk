@@ -324,15 +324,20 @@ export default function App() {
     };
   }, [impersonating]);
 
+  // Whether books show their taste match; null until the viewer's choice is read.
+  const [storedTasteMatch, setStoredTasteMatch] = useState<boolean | null>(null);
   useEffect(() => {
     if (auth !== "authed") return;
     let cancelled = false;
     void fetchPreferences()
       .then((prefs) => {
-        if (!cancelled) setThemePreference(prefs.theme);
+        if (cancelled) return;
+        setThemePreference(prefs.theme);
+        setStoredTasteMatch(prefs.show_taste_match);
       })
       .catch(() => {
-        /* keep local / FOUC theme */
+        // Keep the local theme, and show the match as it starts out.
+        if (!cancelled) setStoredTasteMatch(true);
       });
     return () => {
       cancelled = true;
@@ -697,6 +702,7 @@ export default function App() {
   return (
     <PreferencesProvider
       defaultView={session.default_view}
+      storedTasteMatch={storedTasteMatch}
       onDefaultViewChange={(v) => setSession((s) => (s ? { ...s, default_view: v } : s))}
     >
       <div className="flex h-full min-h-0 flex-col">

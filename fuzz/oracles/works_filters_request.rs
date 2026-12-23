@@ -12,8 +12,8 @@
 //!   the white space around them is dropped, at most
 //!   [`MAX_WORKS_FILTER_VALUE_BYTES`] bytes and, except under `series`,
 //!   not empty;
-//! - a named facet's values (`progress`, `status`, `media_kind`, `kind`)
-//!   are names it has;
+//! - a named facet's values (`progress`, `status`, `media_kind`, `kind`,
+//!   `match`) are names it has;
 //! - no more than [`MAX_WORKS_FILTER_VALUES`] values are left once repeats
 //!   within a facet are dropped, where a `genre` counts once more for each
 //!   `,`, `;`, `|` or `>` in it.
@@ -23,7 +23,7 @@
 //! error.
 
 use bookclerk_library::{
-    parse_works_filters, AcquireStatus, LibraryError, ListeningStage, WorksFilters,
+    parse_works_filters, AcquireStatus, LibraryError, ListeningStage, MatchFloor, WorksFilters,
     MAX_WORKS_FILTER_VALUES, MAX_WORKS_FILTER_VALUE_BYTES,
 };
 use bookclerk_resolve::{MediaKind, WorkKind};
@@ -63,16 +63,23 @@ pub fn check(data: &[u8]) -> bool {
     };
     let filters = got.unwrap_or_else(|err| panic!("{text:?} refused: {err:?}"));
     assert_eq!(filters, want, "{text:?}");
-    // Tags and progress are the caller's own; every facet named makes one
-    // filter, and none makes one that lets everything through unasked.
+    // Tags, progress and the taste are the caller's own; every facet named
+    // makes one filter but the match, which is a floor instead, and none
+    // makes one that lets everything through unasked.
     assert_eq!(
         filters.is_personal(),
-        !(want.tag.is_empty() && want.progress.is_empty()),
+        !(want.tag.is_empty() && want.progress.is_empty() && want.taste_match.is_empty()),
         "{text:?}"
     );
     assert_eq!(
         filters.page_filters(Some(1)).is_empty(),
-        filters.values() == 0,
+        filters.values() == want.taste_match.len(),
+        "{text:?}"
+    );
+    let lowest = want.taste_match.iter().map(|floor| floor.percent()).min();
+    assert_eq!(
+        filters.match_floor().map(MatchFloor::percent),
+        lowest,
         "{text:?}"
     );
     true
@@ -140,6 +147,15 @@ fn kind(name: &str) -> Option<WorkKind> {
     }
 }
 
+/// A least match by the percent the documentation gives it.
+fn floor(name: &str) -> Option<MatchFloor> {
+    match name {
+        "60" => Some(MatchFloor::Good),
+        "80" => Some(MatchFloor::Strong),
+        _ => None,
+    }
+}
+
 /// The filters the documented rule reads from `text`; `None` when it must
 /// be refused.
 fn expected(text: &str) -> Option<WorksFilters> {
@@ -172,6 +188,11 @@ fn expected(text: &str) -> Option<WorksFilters> {
             "kind" => {
                 filters.kind = list(value, kind)?;
                 values += filters.kind.len();
+                continue;
+            }
+            "match" => {
+                filters.taste_match = list(value, floor)?;
+                values += filters.taste_match.len();
                 continue;
             }
             "author" => &mut filters.author,

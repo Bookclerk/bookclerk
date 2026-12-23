@@ -38,6 +38,7 @@ const ENTITY_KINDS: readonly EntityKind[] = ["series", "authors", "narrators"];
 
 /** Page orders by the name the address gives them. */
 const SORTS: Record<WorkSort, true> = {
+  for_you: true,
   title: true,
   author: true,
   series: true,

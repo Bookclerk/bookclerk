@@ -238,6 +238,34 @@ async fn a_refresh_writes_one_row_per_held_work_and_pages_by_title_under(profile
     )
     .await;
     assert_eq!(newest.len(), 3);
+
+    // The ids alone, whole and in the order the pages come in.
+    for sort in [
+        WorkSort::Title,
+        WorkSort::Author,
+        WorkSort::Added,
+        WorkSort::Series,
+        WorkSort::Purchased,
+        WorkSort::Length,
+    ] {
+        let query = WorkPageQuery {
+            sort,
+            limit: 1,
+            ..WorkPageQuery::default()
+        };
+        let ids = store.library_work_ids(&query).await.unwrap();
+        let rows = walk_rows(&store, query).await;
+        let paged: Vec<String> = rows.into_iter().map(|row| row.work_id).collect();
+        assert_eq!(ids, paged, "{profile:?} {sort:?}");
+    }
+    let one_author = WorkPageQuery {
+        filter: Some(WorkFilter::Facet {
+            facet: WorkFacet::Author,
+            value: "Frank Herbert".into(),
+        }),
+        ..WorkPageQuery::default()
+    };
+    assert_eq!(store.library_work_ids(&one_author).await.unwrap().len(), 1);
     assert_eq!(newest[0], "Anathem", "the newest holding comes first");
     let by_author = walk(
         &store,

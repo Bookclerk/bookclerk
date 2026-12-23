@@ -1008,8 +1008,21 @@ function workSummary(b: Book): Record<string, unknown> {
     narrators: b.narrators.split(", "),
     stores: [b.store],
     ...(LISTENING[b.id] ? { listening: LISTENING[b.id] } : {}),
+    ...(MATCHES[b.id] === undefined ? {} : { taste_match: MATCHES[b.id] }),
   };
 }
+
+/** How well the sample books match the owner's taste; a missing one is not known. */
+const MATCHES: Record<string, number> = {
+  "w-dracula": 91,
+  "w-frankenstein": 94,
+  "w-time": 88,
+  "w-war": 83,
+  "w-sherlock": 77,
+  "w-treasure": 64,
+  "w-moby": 58,
+  "w-alice": 31,
+};
 
 /** Where the owner is in the books they started; the operator listens to none. */
 const LISTENING: Record<
@@ -1076,6 +1089,7 @@ const FACETS: Record<string, (b: Book) => string[]> = {
   library_tag: () => ["Classics"],
   collection: () => [],
   tag: () => [],
+  match: (b) => ["60", "80"].filter((floor) => (MATCHES[b.id] ?? -1) >= Number(floor)),
   progress: (b) => {
     const at = LISTENING[b.id];
     const stage = at?.position_ms ? "listening" : at?.is_finished ? "finished" : "not_started";
@@ -1117,6 +1131,9 @@ function libraryAnswer(pathname: string, search: string): Answer | undefined {
       ) &&
       (!q || `${b.title} ${b.authors}`.toLowerCase().includes(q)),
   );
+  if (params.get("sort") === "for_you") {
+    found.sort((a, b) => (MATCHES[b.id] ?? -1) - (MATCHES[a.id] ?? -1));
+  }
   if (params.get("sort") === "added") found.sort((a, b) => a.boughtDaysAgo - b.boughtDaysAgo);
   return {
     json: {
@@ -1385,6 +1402,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         discover_excluded_sources: [],
         theme: "system",
         taste_chart: "treemap",
+        show_taste_match: true,
         library_layout: "shelves",
       },
     }),
@@ -1398,6 +1416,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         discover_excluded_sources: [],
         theme: "system",
         taste_chart: "treemap",
+        show_taste_match: true,
         library_layout: "shelves",
       },
     }),

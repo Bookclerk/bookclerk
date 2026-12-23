@@ -22,7 +22,7 @@ use axum::Json;
 use bookclerk_discover::{MissingPrice, Recommendation};
 use bookclerk_library::{
     BrowseKind, EntityBrowseCursor, EntityRef, EntityStoreText, Follow, FollowKind, LibraryStore,
-    PersonRole, RecordingTrack, TrackGroup, WorkFacet, WorkScope,
+    MatchPercent, PersonRole, RecordingTrack, TrackGroup, WorkFacet, WorkScope,
 };
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +32,8 @@ use crate::library_works::{
     caller_scope, caller_view, read_failed, summaries, summaries_with_covers, WorkSummaryJson,
     WorksError,
 };
+use crate::taste_match::{average, match_cards, shown};
+use crate::taste_radar::{taste_in_scope, KeptProfile};
 
 /// Most collaborators a person page lists.
 const MAX_COLLABORATORS: usize = 24;
@@ -177,6 +179,11 @@ pub struct SeriesPageJson {
     /// in); absent when they do not follow it.
     #[serde(skip_serializing_if = "Option::is_none")]
     follow: Option<Follow>,
+    /// How well the series' books go with the caller's taste together, 0 to 100:
+    /// the average of the matches known among `entries`; absent
+    /// when fewer than two are.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    taste_match: Option<MatchPercent>,
 }
 
 /// A series on a person page.
@@ -249,6 +256,11 @@ pub struct PersonPageJson {
     /// not follow them.
     #[serde(skip_serializing_if = "Option::is_none")]
     follow: Option<Follow>,
+    /// How well the person's books go with the caller's taste together, 0 to 100:
+    /// the average of the matches known among `held` and `others`; absent
+    /// when fewer than two are.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    taste_match: Option<MatchPercent>,
 }
 
 /// The role a person page lists.
@@ -318,6 +330,11 @@ pub(crate) struct EntityTileJson {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "/api/covers/eyJ1IjoiaHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYy5qcGcifQ")]
     cover_path: Option<String>,
+    /// How well the held works it names go with the caller's taste together, 0 to 100:
+    /// the average of the matches known among those the caller may see; absent
+    /// when fewer than two are.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    taste_match: Option<MatchPercent>,
 }
 
 /// One page of a Library browse list.
@@ -395,6 +412,16 @@ impl VisibleWorks {
     /// Works shown.
     fn len(&self) -> usize {
         self.held.len() + self.cards.len()
+    }
+
+    /// The average match with the viewer's taste of the works shown.
+    fn taste_match(&self) -> Option<MatchPercent> {
+        average(
+            self.held
+                .values()
+                .map(|work| work.taste_match)
+                .chain(self.cards.values().map(|card| card.taste_match)),
+        )
     }
 }
 
@@ -556,6 +583,8 @@ struct Viewer<'a> {
     scope: Option<&'a WorkScope>,
     /// Whether they see prices and store links.
     sees_prices: bool,
+    /// Their taste, when books can be measured against it.
+    taste: Option<&'a KeptProfile>,
 }
 
 /// Splits `work_ids` into what the caller may see, ready to show
@@ -572,13 +601,15 @@ async fn visible_works(
         user_id,
         scope,
         sees_prices,
+        taste,
     } = viewer;
     let ScopedWorks {
         held,
         mut cards,
         hidden,
     } = scoped_works(state, library, work_ids, track, scope, route).await?;
-    let (held, held_covers) = summaries_with_covers(state, library, user_id, held, route).await?;
+    let (held, held_covers) =
+        summaries_with_covers(state, library, user_id, taste, held, route).await?;
     let held: BTreeMap<String, WorkSummaryJson> =
         held.into_iter().map(|s| (s.id.clone(), s)).collect();
     for card in cards.values_mut() {
@@ -589,6 +620,7 @@ async fn visible_works(
             card.hide_prices_and_links();
         }
     }
+    match_cards(state, library, taste, cards.values_mut().collect()).await;
     crate::covers::prefetch(
         state,
         held_covers
@@ -722,10 +754,12 @@ pub(crate) async fn get_series_page(
         .and_then(|key| groups.iter().position(|g| g.track.key() == key))
         .or_else(|| bookclerk_library::default_track(&groups));
     let mut group = chosen.and_then(|i| groups.get(i));
+    let taste = taste_in_scope(&state, &library, &headers, scope.as_ref(), ROUTE).await;
     let viewer = Viewer {
         user_id,
         scope: scope.as_ref(),
         sees_prices,
+        taste: taste.as_deref(),
     };
     let mut visible = visible_works(&state, &library, &works, group, viewer, ROUTE).await?;
     // A track whose every work the caller's scope hides gives way to the
@@ -788,6 +822,7 @@ pub(crate) async fn get_series_page(
         None
     };
     let held = visible.held.len();
+    let taste_match = visible.taste_match();
     let mut entries = Vec::with_capacity(shown.len());
     let mut seen = BTreeSet::new();
     for entry in page.entries {
@@ -830,6 +865,7 @@ pub(crate) async fn get_series_page(
     .await?;
     Ok(Json(SeriesPageJson {
         follow,
+        taste_match,
         id: page.series.id,
         name: page.series.name,
         authors,
@@ -887,10 +923,12 @@ pub(crate) async fn get_person_page(
         return Err(not_found("person"));
     }
     let sees_prices = crate::api::caller_sees_prices(&state, &headers).await;
+    let taste = taste_in_scope(&state, &library, &headers, scope.as_ref(), ROUTE).await;
     let viewer = Viewer {
         user_id,
         scope: scope.as_ref(),
         sees_prices,
+        taste: taste.as_deref(),
     };
     let visible = visible_works(&state, &library, &page.work_ids, None, viewer, ROUTE).await?;
     if visible.len() == 0 && visible.hidden > 0 {
@@ -939,6 +977,7 @@ pub(crate) async fn get_person_page(
         }
         RoleParam::Narrator => Vec::new(),
     };
+    let taste_match = visible.taste_match();
     let mut held: Vec<WorkSummaryJson> = visible.held.into_values().collect();
     held.sort_by(|a, b| {
         a.title
@@ -972,6 +1011,7 @@ pub(crate) async fn get_person_page(
     .await?;
     Ok(Json(PersonPageJson {
         follow,
+        taste_match,
         id: page.person.id,
         name: page.person.name,
         role,
@@ -1041,17 +1081,18 @@ async fn browse(
         .clamp(1, MAX_BROWSE_LIMIT);
     let library = state.library_snapshot().await;
     let scope = caller_scope(state, &library, headers, route).await?;
-    let page = library
-        .library_entities_page(kind, after.as_ref(), limit, scope.as_ref())
-        .await
-        .map_err(|e| match e {
-            // A cursor naming a row that is gone (merged since the last page).
-            bookclerk_library::LibraryError::Invalid(_) => (
-                StatusCode::BAD_REQUEST,
-                Json(ErrorMessage::new("invalid page cursor")),
-            ),
-            e => read_failed(route, &e),
-        })?;
+    let (page, taste) = tokio::join!(
+        library.library_entities_page(kind, after.as_ref(), limit, scope.as_ref()),
+        taste_in_scope(state, &library, headers, scope.as_ref(), route),
+    );
+    let page = page.map_err(|e| match e {
+        // A cursor naming a row that is gone (merged since the last page).
+        bookclerk_library::LibraryError::Invalid(_) => (
+            StatusCode::BAD_REQUEST,
+            Json(ErrorMessage::new("invalid page cursor")),
+        ),
+        e => read_failed(route, &e),
+    })?;
     let cover_works: Vec<String> = page
         .rows
         .iter()
@@ -1061,11 +1102,12 @@ async fn browse(
         .held_works_among(&cover_works, scope.as_ref())
         .await
         .map_err(|e| read_failed(route, &e))?;
-    let covers: BTreeMap<String, Option<String>> = summaries(state, &library, None, rows, route)
-        .await?
-        .into_iter()
-        .map(|s| (s.id.clone(), s.cover_path().map(str::to_string)))
-        .collect();
+    let covers: BTreeMap<String, Option<String>> =
+        summaries(state, &library, None, None, rows, route)
+            .await?
+            .into_iter()
+            .map(|s| (s.id.clone(), s.cover_path().map(str::to_string)))
+            .collect();
     let facet = match kind {
         BrowseKind::Series => WorkFacet::Series,
         BrowseKind::Person(PersonRole::Author) => WorkFacet::Author,
@@ -1088,6 +1130,9 @@ async fn browse(
             id: r.entity.id,
             name: r.entity.name,
             works: r.works,
+            taste_match: taste
+                .as_ref()
+                .and_then(|taste| average(r.work_ids.iter().map(|id| shown(taste.work_fit(id))))),
         })
         .collect();
     Ok(Json(EntityBrowseJson {
