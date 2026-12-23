@@ -3862,6 +3862,7 @@ REMOTE_LIBRARY_METHODS: tuple[str, ...] = (
     "syncListening",
     "pollEvents",
     "ackEvents",
+    "listeningSessions",
 )
 """RPC surface of the ``remoteLibrary`` entrypoint."""
 
@@ -3914,6 +3915,25 @@ class RemoteLibraryEntrypoint(NamedEntrypoint):
                 ``externalUserId`` of each user the host received.
         """
         return None
+
+    async def listeningSessions(
+        self, _params: abi.ListeningSessionsParams
+    ) -> abi.ListeningSessionsResult:
+        """One page of the listening sessions the remote library recorded.
+
+        Leave this out when the remote library keeps no sessions. A session
+        sent again under its id replaces the stored one.
+
+        Args:
+            _params: ``{"cursor": ...}``, the cursor of the last page the
+                host stored; empty to begin.
+
+        Returns:
+            ``{"items": [...], "cursor": ..., "more": ...}``: what is new or
+            changed since the cursor, the cursor after it, and whether the
+            host should ask again now.
+        """
+        raise _unsupported("listeningSessions")
 
     async def bookclerkInvoke(self, context=None, method="", *args):
         """Dispatch as the base adapter does, keeping old ``pollEvents`` overrides working.

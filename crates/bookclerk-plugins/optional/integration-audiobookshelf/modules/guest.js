@@ -6,6 +6,7 @@
  * code the isolate runs. The module imports only types from the SDK.
  */
 import { AbsClient, AbsFailure, RequestBudget } from "./client.js";
+import { readHistory } from "./history.js";
 import { collectListeningChanges } from "./listening.js";
 import { PING, PONG, onFrame, socketUrl } from "./push.js";
 import { PROVIDER } from "./settings.js";
@@ -277,6 +278,28 @@ export async function syncListening(state, ctx, nowMs) {
         }
         return sync.rows;
     });
+}
+/**
+ * `RemoteLibrary.listeningSessions`: one page of the sessions that are new
+ * or changed since the host's cursor. A server with no sessions route
+ * (404) has none.
+ *
+ * @param ctx - Settings and `fetch`.
+ * @param cursor - The host's cursor; empty to begin.
+ * @returns The page.
+ * @throws {AbsFailure} When the plugin is misconfigured or the sessions
+ *   cannot be listed.
+ */
+export async function listeningSessions(ctx, cursor) {
+    try {
+        return await readHistory(clientFor(ctx), cursor);
+    }
+    catch (err) {
+        if (err instanceof AbsFailure && err.status === 404) {
+            return { items: [], cursor, more: false };
+        }
+        throw err;
+    }
 }
 /**
  * `Oidc.authenticateUser`: signs a person in with their Audiobookshelf

@@ -1,4 +1,4 @@
-//! Replays the checked-in `abi_decode`, `abi_roundtrip`, `download_sink_key`, `db_stream`, `scan_page`, `quality_offers`, `entity_listing`, `feed_reply`, `metadata_editions_reply`, `metadata_passages_reply`, `plain_fetch`, `fetch_format`, `fetch_resume`, `metadata_file_record`, `notifier_reply`, `notify_address_body`, `notify_raise`, `ai_run_reply`, `ai_run`, `event_read`, `socket_request`, `webhook_message`, `storage_reply`, `origin_request`, `sign_in_answer`, `provision_reply`, `observability_reply`, `observability_query_reply`, `observability_hot_rows` and `personal_state_reply` fuzz corpora in PR CI
+//! Replays the checked-in `abi_decode`, `abi_roundtrip`, `download_sink_key`, `db_stream`, `scan_page`, `quality_offers`, `entity_listing`, `feed_reply`, `listening_history_reply`, `metadata_editions_reply`, `metadata_passages_reply`, `plain_fetch`, `fetch_format`, `fetch_resume`, `metadata_file_record`, `notifier_reply`, `notify_address_body`, `notify_raise`, `ai_run_reply`, `ai_run`, `event_read`, `socket_request`, `webhook_message`, `storage_reply`, `origin_request`, `sign_in_answer`, `provision_reply`, `observability_reply`, `observability_query_reply`, `observability_hot_rows` and `personal_state_reply` fuzz corpora in PR CI
 //! (no libFuzzer required), so an input that once crashed a decoder stays
 //! fixed (`docs/adr/untrusted-input-fuzzing.md`).
 // Test code: a failed assertion or a missing corpus file is the test failing,
@@ -4335,6 +4335,95 @@ fn feed_reply_seeds_are_current() {
         std::fs::create_dir_all(&dir).expect("corpus dir");
     }
     for (name, seed) in seeds {
+        let path = dir.join(name);
+        if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
+            std::fs::write(&path, &seed).expect("write seed");
+        }
+        assert_eq!(
+            std::fs::read(&path).expect("read seed"),
+            seed,
+            "{} is stale; rerun with UPDATE_FUZZ_SEEDS=1",
+            path.display()
+        );
+    }
+}
+
+#[path = "../../../fuzz/oracles/listening_history_reply.rs"]
+mod listening_history_reply_oracle;
+
+/// Mirrors `fuzz/fuzz_targets/listening_history_reply.rs` with the shared
+/// oracle.
+// Test code: a missing corpus file is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn fuzz_corpus_listening_history_reply_holds_invariants() {
+    for path in corpus_files("listening_history_reply") {
+        listening_history_reply_oracle::check(&std::fs::read(&path).expect("read"));
+    }
+}
+
+/// Seeds for `listening_history_reply`: an ordinary page, the empty last
+/// one, one session for each rule that leaves it out, and a page over the
+/// limit. Refresh with `UPDATE_FUZZ_SEEDS=1`.
+// Test code: failed I/O or encoding is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn listening_history_reply_seeds_are_current() {
+    use bookclerk_plugin_abi::{
+        encode_listening_sessions_bytes, read_listening_history, ListeningSession,
+        ListeningSessionsResult,
+    };
+
+    let session = |id: &str| ListeningSession {
+        session_id: id.into(),
+        external_user_id: "ada".into(),
+        asin: Some("B00TEST001".into()),
+        isbn: None,
+        started_at_unix_ms: 1_798_000_000_000,
+        ended_at_unix_ms: 1_798_003_600_000,
+        listened_seconds: 1800.25,
+    };
+    let page = |items: Vec<ListeningSession>, more: bool| ListeningSessionsResult {
+        items,
+        cursor: "1:0:1798003600000:1".into(),
+        more,
+    };
+    let mut odd = vec![session("a"), session(""), session("c"), session("d")];
+    odd[2].ended_at_unix_ms = 1;
+    odd[3].listened_seconds = f64::INFINITY;
+    let mut longer = session("longer");
+    longer.listened_seconds = 9_999_999.0;
+    let mut nobody = session("nobody");
+    nobody.external_user_id = String::new();
+    odd.extend([longer, nobody]);
+    let seeds = [
+        (
+            "page.bin",
+            page(vec![session("a"), session("b")], true),
+            Some(2),
+        ),
+        ("last.bin", page(Vec::new(), false), Some(0)),
+        ("unusable.bin", page(odd, false), Some(2)),
+        (
+            "too_many.bin",
+            page((0..257).map(|n| session(&n.to_string())).collect(), true),
+            None,
+        ),
+    ];
+    let dir =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/listening_history_reply");
+    if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
+        std::fs::create_dir_all(&dir).expect("corpus dir");
+    }
+    for (name, reply, kept) in seeds {
+        assert_eq!(
+            read_listening_history(reply.clone())
+                .ok()
+                .map(|page| page.sessions.len()),
+            kept,
+            "{name}"
+        );
+        let seed = encode_listening_sessions_bytes(&reply).expect("encode");
         let path = dir.join(name);
         if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
             std::fs::write(&path, &seed).expect("write seed");

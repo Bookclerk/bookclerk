@@ -516,6 +516,19 @@ class NamedEntrypointTests(unittest.IsolatedAsyncioTestCase):
             await RemoteLibraryEntrypoint().bookclerkInvoke({}, "pollEvents", {})
         self.assertEqual(ctx.exception.code, "unsupported")
 
+    async def test_remote_library_listening_sessions(self) -> None:
+        class Keeping(RemoteLibraryEntrypoint):
+            async def listeningSessions(self, params: dict[str, str]) -> dict[str, object]:
+                return {"items": [], "cursor": params["cursor"] + "1", "more": False}
+
+        page = await Keeping().bookclerkInvoke({}, "listeningSessions", {"cursor": "a"})
+        self.assertEqual(page, {"items": [], "cursor": "a1", "more": False})
+        with self.assertRaises(PluginError) as ctx:
+            await RemoteLibraryEntrypoint().bookclerkInvoke(
+                {}, "listeningSessions", {"cursor": ""}
+            )
+        self.assertEqual(ctx.exception.code, "unsupported")
+
     async def test_cli_invoke_allowlisted(self) -> None:
         class Cli(CliEntrypoint):
             async def invoke(self, params):

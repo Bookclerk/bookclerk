@@ -38,6 +38,8 @@ pub mod evidence_checks;
 pub mod follows;
 /// The library's `library_index` module, re-exported with its tests beside it.
 pub mod library_index;
+/// The library's `listening_stats` module, re-exported with its tests beside it.
+pub mod listening_stats;
 /// The library's `person_records` module, re-exported with its tests beside it.
 pub mod person_records;
 /// The library's `playback` module, re-exported with its tests beside it.

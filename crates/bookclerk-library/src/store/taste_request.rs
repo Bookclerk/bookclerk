@@ -230,6 +230,8 @@ struct RadarRequestFields {
     description: Option<String>,
 }
 
+pub(super) use object_body;
+
 object_body!(RadarRequest, RadarRequestFields, "a radar request object");
 
 /// The fields of [`AxisChoiceBody`] as JSON reads them.

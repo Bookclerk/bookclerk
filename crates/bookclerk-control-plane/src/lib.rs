@@ -77,6 +77,7 @@ use bookclerk_library::store_support::leases;
 mod link_copies;
 mod link_imports;
 use bookclerk_library::store_support::live;
+mod listening_goal;
 mod member_controls;
 pub(crate) use bookclerk_library::store_support::node_queue;
 mod node_status;
@@ -305,6 +306,9 @@ pub use link_copies::{
 pub use link_imports::{
     books_imported_from_link, import_link_title, record_copy_taken_from_link, HeldBookKey,
     LinkImport, LinkImportOutcome, OwnerShareFilter, TakenCopy,
+};
+pub use listening_goal::{
+    set_shared_listening_goal, shared_listening_goal, LISTENING_GOAL_NAMESPACE,
 };
 pub(crate) use live::{bump, bump_if_any, bump_if_stamped, sea_exec, sea_probe, Bump};
 pub use live::{changed_topics, live_revisions, LiveRevision, LiveRevisions, LiveTopic};

@@ -71,6 +71,10 @@ fn shared_routes() -> OpenApiRouter<Arc<AppState>> {
     OpenApiRouter::new()
         .routes(routes!(crate::library_works::list_works))
         .routes(routes!(crate::library_meaning::get_meaning_status))
+        .routes(routes!(crate::stats::me::my_stats))
+        .routes(routes!(crate::stats::shelves::library_stats))
+        .routes(routes!(crate::stats::settings::patch_stats_settings))
+        .routes(routes!(crate::stats::settings::put_shared_goal))
         .routes(routes!(crate::library_meaning::list_similar_works))
         .routes(routes!(crate::taste_radar::taste_radar))
         .routes(routes!(

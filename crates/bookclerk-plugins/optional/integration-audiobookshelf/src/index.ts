@@ -23,6 +23,8 @@ import {
   type HealthOk,
   type HostWebSocket,
   type ListeningProgress,
+  type ListeningSessionsParams,
+  type ListeningSessionsResult,
   type MetadataFileParseParams,
   type MetadataFileRecord,
   type MetadataFileRenderParams,
@@ -181,6 +183,16 @@ export class RemoteLibrary extends RemoteLibraryEntrypoint<Env> {
    */
   override ackEvents(params: EventAckParams): Promise<void> {
     return guarded(() => guest.ackEvents(STATE, contextOf(this.env), params.externalUserIds));
+  }
+
+  /**
+   * The listening sessions Audiobookshelf recorded, a page at a time.
+   *
+   * @param params - The cursor of the last page the host stored.
+   * @returns What is new or changed since, and the next cursor.
+   */
+  override listeningSessions(params: ListeningSessionsParams): Promise<ListeningSessionsResult> {
+    return guarded(() => guest.listeningSessions(contextOf(this.env), params.cursor));
   }
 }
 

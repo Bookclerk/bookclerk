@@ -1,0 +1,379 @@
+//! What the library holds, counted for its stats: every held work a patron
+//! may see with the few facts the page adds up, what is known of works'
+//! people and genres, how far each series is complete, and how patrons
+//! rated.
+//!
+//! The reads answer rows, not totals, wherever the page needs more than
+//! one total of them; the counting is done by the caller.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use sea_orm::sea_query::{Expr, ExprTrait as _};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
+
+use super::library_index::{held_works_in_scope, WorkFacet, WorkScope};
+use super::library_model::find_chunked_paged;
+use super::LibraryStore;
+use crate::entities::{
+    editions, expressions, library_work_facets, library_work_rows, series, series_entries,
+    user_title_state,
+};
+use crate::error::{LibraryError, Result};
+use crate::store_support::paging::{in_chunk, read_shrinking_with_tail, result_page};
+use crate::store_support::read_paged;
+
+/// One held work, as far as the stats count it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShelfWork {
+    /// The work.
+    pub work_id: String,
+    /// RFC 3339 time of its newest holding.
+    pub added_at: String,
+    /// Runtime in minutes of its longest held edition, when known.
+    pub length_minutes: Option<u64>,
+    /// The year its first edition came out, when one says.
+    pub published_year: Option<i32>,
+}
+
+/// One value a work has in the page index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkFacetValue {
+    /// The work.
+    pub work_id: String,
+    /// The facet's key for the value (a genre's concept id).
+    pub key: String,
+    /// The value as shown.
+    pub value: String,
+}
+
+/// A series the library holds part of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeriesShelf {
+    /// The series.
+    pub series_id: String,
+    /// Its name.
+    pub name: String,
+    /// A held work of it.
+    pub work_id: String,
+    /// How many of its works the library holds.
+    pub held: u64,
+    /// How many works it is known to have.
+    pub known: u64,
+}
+
+/// What one patron thinks of one work.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PatronRating {
+    /// The patron (`users.id`).
+    pub user_id: i64,
+    /// The work.
+    pub work_id: String,
+    /// Their overall rating, more than 0 and at most 5.
+    pub rating: f64,
+    /// RFC 3339 time they gave it, when recorded.
+    pub rated_at: Option<String>,
+}
+
+/// One held work before its year is known.
+#[derive(Debug, sea_orm::FromQueryResult)]
+struct ShelfRow {
+    /// The work.
+    key: String,
+    /// When its newest holding came.
+    added_at: String,
+    /// Its minutes; 0 when unknown.
+    length_minutes: i64,
+}
+
+/// The first publication of one work.
+#[derive(Debug, sea_orm::FromQueryResult)]
+struct PublishedRow {
+    /// The work.
+    key: String,
+    /// The earliest date an edition carries.
+    published_at: String,
+}
+
+/// How many works of one series a read counted.
+#[derive(Debug, sea_orm::FromQueryResult)]
+struct SeriesCount {
+    /// The series.
+    key: String,
+    /// The first of the counted works, by id.
+    work_id: String,
+    /// How many there are.
+    works: i64,
+}
+
+/// A row that is read in the order of one text column.
+trait Keyed: sea_orm::FromQueryResult + Send + Sync {
+    /// The column's value.
+    fn key(&self) -> &str;
+}
+
+impl Keyed for ShelfRow {
+    fn key(&self) -> &str {
+        &self.key
+    }
+}
+
+impl Keyed for PublishedRow {
+    fn key(&self) -> &str {
+        &self.key
+    }
+}
+
+impl Keyed for SeriesCount {
+    fn key(&self) -> &str {
+        &self.key
+    }
+}
+
+/// The year a stored date names, for one a library could hold.
+fn year_of(date: &str) -> Option<i32> {
+    let year: i32 = date.get(..4)?.parse().ok()?;
+    (1000..=9999).contains(&year).then_some(year)
+}
+
+impl LibraryStore {
+    /// Reads every row of `select` in the order of `key`, a page at a time.
+    ///
+    /// # Errors
+    ///
+    /// Returns the read error.
+    async fn read_by_key<E, T>(&self, select: sea_orm::Select<E>, key: E::Column) -> Result<Vec<T>>
+    where
+        E: EntityTrait,
+        T: Keyed,
+    {
+        let select = select.order_by_asc(key);
+        read_shrinking_with_tail(
+            u64::try_from(result_page(self)).unwrap_or(1),
+            None,
+            |_, last: Option<&T>, n| {
+                let mut select = select.clone();
+                if let Some(last) = last {
+                    select = select.filter(key.gt(last.key()));
+                }
+                async move {
+                    select
+                        .limit(n)
+                        .into_model::<T>()
+                        .all(self.db())
+                        .await
+                        .map_err(LibraryError::Orm)
+                }
+            },
+        )
+        .await
+    }
+
+    /// Every held work inside a patron scope, by id.
+    ///
+    /// # Arguments
+    ///
+    /// * `scope` - What the reader may see; `None` for all of it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the read error.
+    pub async fn shelf_works(&self, scope: Option<&WorkScope>) -> Result<Vec<ShelfWork>> {
+        use library_work_rows::Column as C;
+        self.ensure_scope_keys(scope).await?;
+        let rows: Vec<ShelfRow> = self
+            .read_by_key(
+                library_work_rows::Entity::find()
+                    .select_only()
+                    .column_as(C::WorkId, "key")
+                    .column(C::AddedAt)
+                    .column(C::LengthMinutes)
+                    .filter(C::WorkId.in_subquery(held_works_in_scope(scope))),
+                C::WorkId,
+            )
+            .await?;
+        // The date is text that sorts by time; a work has as many as its
+        // editions.
+        let published: BTreeMap<String, String> = self
+            .read_by_key::<_, PublishedRow>(
+                expressions::Entity::find()
+                    .select_only()
+                    .column_as(expressions::Column::WorkId, "key")
+                    .column_as(editions::Column::PublishedAt.min(), "published_at")
+                    .join(
+                        sea_orm::JoinType::InnerJoin,
+                        expressions::Entity::belongs_to(editions::Entity)
+                            .from(expressions::Column::Id)
+                            .to(editions::Column::ExpressionId)
+                            .into(),
+                    )
+                    .filter(expressions::Column::WorkId.in_subquery(held_works_in_scope(scope)))
+                    .filter(editions::Column::PublishedAt.is_not_null())
+                    .filter(editions::Column::PublishedAt.ne(""))
+                    .group_by(expressions::Column::WorkId),
+                expressions::Column::WorkId,
+            )
+            .await?
+            .into_iter()
+            .map(|row| (row.key, row.published_at))
+            .collect();
+        Ok(rows
+            .into_iter()
+            .map(|row| ShelfWork {
+                published_year: published.get(&row.key).and_then(|date| year_of(date)),
+                length_minutes: u64::try_from(row.length_minutes)
+                    .ok()
+                    .filter(|minutes| *minutes > 0),
+                added_at: row.added_at,
+                work_id: row.key,
+            })
+            .collect())
+    }
+
+    /// What works have in one facet of the page index.
+    ///
+    /// # Arguments
+    ///
+    /// * `work_ids` - The works, each once.
+    /// * `facet` - The facet.
+    ///
+    /// # Errors
+    ///
+    /// Returns the read error.
+    pub async fn facet_values_of_works(
+        &self,
+        work_ids: &[String],
+        facet: WorkFacet,
+    ) -> Result<Vec<WorkFacetValue>> {
+        use library_work_facets::Column as F;
+        Ok(
+            find_chunked_paged(self, work_ids, &[F::WorkId, F::Key], |chunk| {
+                library_work_facets::Entity::find()
+                    .filter(F::Facet.eq(facet.as_str()))
+                    .filter(F::WorkId.is_in(chunk.iter().cloned()))
+            })
+            .await?
+            .into_iter()
+            .map(|row| WorkFacetValue {
+                work_id: row.work_id,
+                key: row.key,
+                value: row.value,
+            })
+            .collect(),
+        )
+    }
+
+    /// The series the library holds some works of but not all, the most
+    /// nearly complete first.
+    ///
+    /// # Arguments
+    ///
+    /// * `scope` - What the reader may see; `None` for all of it. Only
+    ///   works inside it count as held.
+    /// * `most` - How many to return.
+    ///
+    /// # Errors
+    ///
+    /// Returns the read error.
+    pub async fn series_to_finish(
+        &self,
+        scope: Option<&WorkScope>,
+        most: usize,
+    ) -> Result<Vec<SeriesShelf>> {
+        use series_entries::Column as S;
+        self.ensure_scope_keys(scope).await?;
+        let counted = || {
+            series_entries::Entity::find()
+                .select_only()
+                .column_as(S::SeriesId, "key")
+                .column_as(S::WorkId.min(), "work_id")
+                .column_as(S::WorkId.count(), "works")
+                .group_by(S::SeriesId)
+        };
+        let held: Vec<SeriesCount> = self
+            .read_by_key(
+                counted().filter(S::WorkId.in_subquery(held_works_in_scope(scope))),
+                S::SeriesId,
+            )
+            .await?;
+        let known: BTreeMap<String, i64> = self
+            .read_by_key::<_, SeriesCount>(
+                counted().having(Expr::col(S::WorkId).count().gt(1)),
+                S::SeriesId,
+            )
+            .await?
+            .into_iter()
+            .map(|row| (row.key, row.works))
+            .collect();
+        let count = |works: i64| u64::try_from(works).unwrap_or(0);
+        let mut open: Vec<SeriesShelf> = held
+            .into_iter()
+            .filter_map(|row| {
+                let known = *known.get(&row.key)?;
+                (row.works < known).then(|| SeriesShelf {
+                    series_id: row.key,
+                    name: String::new(),
+                    work_id: row.work_id,
+                    held: count(row.works),
+                    known: count(known),
+                })
+            })
+            .collect();
+        open.sort_by(|a, b| {
+            (a.known - a.held, b.held, &a.series_id).cmp(&(b.known - b.held, a.held, &b.series_id))
+        });
+        open.truncate(most);
+        let ids: Vec<String> = open.iter().map(|series| series.series_id.clone()).collect();
+        let names: BTreeMap<String, String> =
+            find_chunked_paged(self, &ids, &[series::Column::Id], |chunk| {
+                series::Entity::find().filter(series::Column::Id.is_in(chunk.iter().cloned()))
+            })
+            .await?
+            .into_iter()
+            .map(|row| (row.id, row.name))
+            .collect();
+        Ok(open
+            .into_iter()
+            .filter_map(|shelf| {
+                Some(SeriesShelf {
+                    name: names.get(&shelf.series_id)?.clone(),
+                    ..shelf
+                })
+            })
+            .collect())
+    }
+
+    /// The overall ratings patrons gave.
+    ///
+    /// # Arguments
+    ///
+    /// * `users` - Whose ratings; none for an empty list.
+    ///
+    /// # Errors
+    ///
+    /// Returns the read error.
+    pub async fn ratings_by(&self, users: &[i64]) -> Result<Vec<PatronRating>> {
+        use user_title_state::Column as T;
+        let users: BTreeSet<i64> = users.iter().copied().collect();
+        let users: Vec<i64> = users.into_iter().collect();
+        let mut out = Vec::new();
+        for part in users.chunks(in_chunk(self, 8)) {
+            let rows = read_paged(
+                self,
+                user_title_state::Entity::find()
+                    .filter(T::UserId.is_in(part.iter().copied()))
+                    .filter(T::RatingOverall.gt(0.0)),
+                None,
+            )
+            .await?;
+            out.extend(rows.into_iter().filter_map(|row| {
+                Some(PatronRating {
+                    rating: row.rating_overall.filter(|rating| *rating <= 5.0)?,
+                    user_id: row.user_id,
+                    work_id: row.work_id,
+                    rated_at: row.ratings_changed_at,
+                })
+            }));
+        }
+        Ok(out)
+    }
+}

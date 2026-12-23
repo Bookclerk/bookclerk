@@ -3376,6 +3376,16 @@ impl remote_library_capnp::Server for RemoteLibraryServer {
         }
         Ok(())
     }
+
+    async fn listening_sessions(
+        self: Rc<Self>,
+        params: remote_library_capnp::ListeningSessionsParams,
+        mut results: remote_library_capnp::ListeningSessionsResults,
+    ) -> capnp::Result<()> {
+        let params = crate::generated::read_listening_sessions_params(params.get()?.get_params()?)?;
+        let outcome = self.inner.listening_sessions(params).await;
+        crate::generated::write_listening_sessions_reply(results.get().init_result(), &outcome)
+    }
 }
 
 /// Serves a guest's [`MetadataProvider`] as the Cap'n Proto `MetadataProvider`.
@@ -5873,6 +5883,16 @@ impl RemoteLibrary for RemoteLibraryClient {
             .map_err(from_capnp)?;
         let reply = req.send().promise.await.map_err(from_capnp)?;
         read_empty(reply_result!(reply))
+    }
+    async fn listening_sessions(
+        &self,
+        params: crate::ListeningSessionsParams,
+    ) -> Result<crate::ListeningSessionsResult> {
+        let mut req = self.client.listening_sessions_request();
+        crate::generated::write_listening_sessions_params(req.get().init_params(), &params)
+            .map_err(from_capnp)?;
+        let reply = req.send().promise.await.map_err(from_capnp)?;
+        crate::generated::read_listening_sessions_reply(reply_result!(reply)).map_err(from_capnp)?
     }
 }
 
@@ -11167,6 +11187,11 @@ mod tests {
                     })
                     .await
                     .expect("the default ackEvents accepts and does nothing");
+                let unsupported = remote
+                    .listening_sessions(crate::ListeningSessionsParams::default())
+                    .await
+                    .expect_err("the default listeningSessions is unsupported");
+                assert_eq!(unsupported.code, crate::PluginErrorCode::Unsupported);
                 let consumer = opened.event_consumer.expect("eventConsumer");
                 assert_eq!(
                     deliver(&consumer, sample_event("book_acquired"))

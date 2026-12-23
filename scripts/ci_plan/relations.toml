@@ -164,6 +164,8 @@ paths = [
     "fuzz/oracles/entity_listing.rs",
     "fuzz/corpus/feed_reply/**",
     "fuzz/oracles/feed_reply.rs",
+    "fuzz/corpus/listening_history_reply/**",
+    "fuzz/oracles/listening_history_reply.rs",
     "fuzz/corpus/metadata_editions_reply/**",
     "fuzz/oracles/metadata_editions_reply.rs",
     "fuzz/corpus/metadata_passages_reply/**",

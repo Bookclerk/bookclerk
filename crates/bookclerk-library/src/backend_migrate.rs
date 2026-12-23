@@ -38,22 +38,23 @@ use crate::entities::{
     embeddings, encrypted_secrets, entity_catalog_ids, entity_merges, event_deliveries,
     event_outbox_stats, expressions, holdings, ignored_titles, ingest_batches, ingest_members,
     intake_items, job_secret_handoffs, job_temp_paths, jobs, library_identity, library_links,
-    link_copy_files, link_imports, link_requests, listening_progress, listing_offers,
-    metadata_claims, node_credentials, node_enrollment_links, node_upload_sessions, nodes,
-    notifications, notify_deliveries, notify_destinations, notify_inbox, notify_inbox_routes,
-    notify_patron_offers, notify_patron_prefs, notify_patron_targets, notify_route_revisions,
-    notify_routes, oidc_auth_codes, oidc_clients, oidc_refresh_tokens, oidc_rp_states,
-    operator_sessions, patron_controls, patron_follows, patron_links, patron_scope_keys,
-    patron_scopes, pending_joins, person_changes, person_held_works, person_links,
-    person_notified_works, person_outbox, person_records, playback_progress, playback_sessions,
-    player_card_tokens, player_cards, player_passwords, plugin_artifacts, plugin_cron_cursors,
-    plugin_deployments, plugin_installs, plugin_instance_defaults, plugin_instances, plugin_kv,
-    plugin_placements, plugin_schemas, plugin_versions, plugin_webhooks, portal_identities,
-    portal_sessions, recovery_codes, recovery_notices, recovery_policy, remote_plugin_consents,
-    resolution_conflicts, resolution_overrides, saved_filters, security_audit_events, series,
-    series_entries, series_identifiers, store_listings, store_personal_baseline,
-    store_personal_sync, store_wanted_titles, title_request_sources, title_requests, user_invites,
-    user_preferences, user_reviews, user_title_state, user_work_tags, users, webauthn_challenges,
+    link_copy_files, link_imports, link_requests, listening_history_reads, listening_progress,
+    listening_settings, listening_slots, listing_offers, metadata_claims, node_credentials,
+    node_enrollment_links, node_upload_sessions, nodes, notifications, notify_deliveries,
+    notify_destinations, notify_inbox, notify_inbox_routes, notify_patron_offers,
+    notify_patron_prefs, notify_patron_targets, notify_route_revisions, notify_routes,
+    oidc_auth_codes, oidc_clients, oidc_refresh_tokens, oidc_rp_states, operator_sessions,
+    patron_controls, patron_follows, patron_links, patron_scope_keys, patron_scopes, pending_joins,
+    person_changes, person_held_works, person_links, person_notified_works, person_outbox,
+    person_records, playback_progress, playback_sessions, player_card_tokens, player_cards,
+    player_passwords, plugin_artifacts, plugin_cron_cursors, plugin_deployments, plugin_installs,
+    plugin_instance_defaults, plugin_instances, plugin_kv, plugin_placements, plugin_schemas,
+    plugin_versions, plugin_webhooks, portal_identities, portal_sessions, recovery_codes,
+    recovery_notices, recovery_policy, remote_plugin_consents, resolution_conflicts,
+    resolution_overrides, saved_filters, security_audit_events, series, series_entries,
+    series_identifiers, store_listings, store_personal_baseline, store_personal_sync,
+    store_wanted_titles, title_request_sources, title_requests, user_invites, user_preferences,
+    user_reviews, user_title_state, user_work_tags, users, webauthn_challenges,
     webauthn_credentials, window_book_parts, window_books, work_identifiers, work_tags,
     work_text_parts, works,
 };
@@ -362,6 +363,9 @@ macro_rules! copied_entities {
         $each!(discover_taste_settings);
         $each!(playback_progress);
         $each!(playback_sessions);
+        $each!(listening_slots);
+        $each!(listening_history_reads);
+        $each!(listening_settings);
         $each!(bookmarks);
         // Notification setup, the inbox and the delivery log; the log's
         // send jobs move with `jobs` below.

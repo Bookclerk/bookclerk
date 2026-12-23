@@ -7745,6 +7745,98 @@ _event_ack_params_codec = _Codec(0, 1, _write_event_ack_params, _read_event_ack_
 """Wire codec for ``EventAckParams`` (0 data words, 1 pointers)."""
 
 
+def _write_listening_sessions_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["cursor"])
+
+
+def _read_listening_sessions_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "cursor": s.get_text(0),
+    }
+
+
+_listening_sessions_params_codec = _Codec(0, 1, _write_listening_sessions_params, _read_listening_sessions_params)
+"""Wire codec for ``ListeningSessionsParams`` (0 data words, 1 pointers)."""
+
+
+def _write_listening_session(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["sessionId"])
+    s.set_text(1, v["externalUserId"])
+    if v.get("asin") is not None:
+        s.set_text(2, v["asin"])
+    if v.get("isbn") is not None:
+        s.set_text(3, v["isbn"])
+    s.set_u64(0, v["startedAtUnixMs"])
+    s.set_u64(1, v["endedAtUnixMs"])
+    s.set_f64(2, v["listenedSeconds"])
+
+
+def _read_listening_session(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "sessionId": s.get_text(0),
+        "externalUserId": s.get_text(1),
+        "startedAtUnixMs": s.get_u64(0),
+        "endedAtUnixMs": s.get_u64(1),
+        "listenedSeconds": s.get_f64(2),
+    }
+    asin = s.get_text(2)
+    if not (asin == ""):
+        out["asin"] = asin
+    isbn = s.get_text(3)
+    if not (isbn == ""):
+        out["isbn"] = isbn
+    return out
+
+
+_listening_session_codec = _Codec(3, 4, _write_listening_session, _read_listening_session)
+"""Wire codec for ``ListeningSession`` (3 data words, 4 pointers)."""
+
+
+def _write_listening_sessions_result(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    items = s.init_struct_list(0, len(v["items"]), 3, 4)
+    for item, elem in zip(items, v["items"], strict=True):
+        _listening_session_codec.write(item, elem, caps)
+    s.set_text(1, v["cursor"])
+    s.set_bool(0, v["more"])
+
+
+def _read_listening_sessions_result(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "items": [_listening_session_codec.read(item, caps) for item in s.get_struct_list(0, 3, 4)],
+        "cursor": s.get_text(1),
+        "more": s.get_bool(0),
+    }
+
+
+_listening_sessions_result_codec = _Codec(1, 2, _write_listening_sessions_result, _read_listening_sessions_result)
+"""Wire codec for ``ListeningSessionsResult`` (1 data words, 2 pointers)."""
+
+
+def _write_listening_sessions_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    kind = v["kind"]
+    if kind == "ok":
+        s.set_u16(0, 0)
+        _listening_sessions_result_codec.write(s.init_struct(0, 1, 2), v["value"], caps)
+    elif kind == "err":
+        s.set_u16(0, 1)
+        _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
+    else:
+        raise ValueError(f"unknown ListeningSessionsReply union member: {kind}")
+
+
+def _read_listening_sessions_reply(s: _StructReader, caps: _CapTable) -> Any:
+    disc = s.get_u16(0)
+    if disc == 0:
+        return {"kind": "ok", "value": _listening_sessions_result_codec.read(s.get_struct(0, 1, 2), caps)}
+    elif disc == 1:
+        return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
+    raise ValueError(f"unknown ListeningSessionsReply union member: {disc}")
+
+
+_listening_sessions_reply_codec = _Codec(1, 1, _write_listening_sessions_reply, _read_listening_sessions_reply)
+"""Wire codec for ``ListeningSessionsReply`` (1 data words, 1 pointers)."""
+
+
 def _write_observability_batch(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_u16(0, _ord(A.OBSERVABILITY_SIGNALS, v["signal"], "ObservabilitySignal"))
     s.set_u16(1, _ord(A.OBSERVABILITY_ENCODINGS, v["encoding"], "ObservabilityEncoding"))
@@ -12611,6 +12703,36 @@ def _read_remote_library_ack_events_results(s: _StructReader, caps: _CapTable) -
 
 _remote_library_ack_events_results_codec = _Codec(0, 1, _write_remote_library_ack_events_results, _read_remote_library_ack_events_results)
 """Wire codec for ``RemoteLibraryAckEventsResults`` (0 data words, 1 pointers)."""
+
+
+def _write_remote_library_listening_sessions_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("params") is not None:
+        _listening_sessions_params_codec.write(s.init_struct(0, 0, 1), v["params"], caps)
+
+
+def _read_remote_library_listening_sessions_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "params": _listening_sessions_params_codec.read(s.get_struct(0, 0, 1), caps),
+    }
+
+
+_remote_library_listening_sessions_params_codec = _Codec(0, 1, _write_remote_library_listening_sessions_params, _read_remote_library_listening_sessions_params)
+"""Wire codec for ``RemoteLibraryListeningSessionsParams`` (0 data words, 1 pointers)."""
+
+
+def _write_remote_library_listening_sessions_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _listening_sessions_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_remote_library_listening_sessions_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _listening_sessions_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_remote_library_listening_sessions_results_codec = _Codec(0, 1, _write_remote_library_listening_sessions_results, _read_remote_library_listening_sessions_results)
+"""Wire codec for ``RemoteLibraryListeningSessionsResults`` (0 data words, 1 pointers)."""
 
 
 def _write_plugin_cli_describe_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:

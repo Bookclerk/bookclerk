@@ -26,7 +26,7 @@ pub use bookclerk_plugin_abi::{
 pub use brand::Brand;
 pub use error::{IntegrationError, Result};
 pub use factory::{from_config, register_builtins};
-pub use listening::upsert_listening_snapshots;
+pub use listening::{import_listening_history, upsert_listening_snapshots};
 pub use portal::{
     mint_for_external_user, portal_identity_from_headers, portal_spa_router, portal_spa_routes,
     redeem_lose_next_responses, ConnectedAccount, ImageSrc, PortalState, RawSignInTarget,
@@ -43,8 +43,8 @@ pub use traits::{
     ProvidedOidcClient, QueueSubscription, ScheduledInvocation,
 };
 pub use types::{
-    CoverHeaders, ExternalUser, FetchedMedia, IntegrationHealth, ListeningProgressSnapshot,
-    MediaBodyEvent, SyncListeningProviderResult, SyncListeningSummary,
+    CoverHeaders, ExternalUser, FetchedMedia, HistoryPage, HistorySession, IntegrationHealth,
+    ListeningProgressSnapshot, MediaBodyEvent, SyncListeningProviderResult, SyncListeningSummary,
 };
 
 /// Serializes tests that install a process master key: the key is

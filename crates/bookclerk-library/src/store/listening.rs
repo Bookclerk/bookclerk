@@ -47,6 +47,10 @@ pub struct ListeningMatch {
     /// Edition carrying the identifier that decided the work, when exactly
     /// one edition carries it.
     pub edition_id: Option<String>,
+    /// [`Self::edition_id`], or one of the work's editions carrying the
+    /// identifier when several do: enough to say which book was played,
+    /// not which recording.
+    pub any_edition: Option<String>,
 }
 
 /// One stored listening row a batched write produced.
@@ -136,6 +140,7 @@ impl LibraryStore {
                     1 => editions.iter().next().cloned(),
                     _ => None,
                 },
+                any_edition: editions.iter().next().cloned(),
             })
         };
         Ok(normalised
