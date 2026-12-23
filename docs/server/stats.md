@@ -3,7 +3,8 @@
 Bookclerk adds up what each patron listened to, what the patrons listened
 to together, and what the library holds. This page describes what is
 stored, the routes that answer it, and how each number is counted. The
-decisions are in the [Listening stats ADR](../adr/listening-stats.md).
+decisions are in the [Listening stats ADR](../adr/listening-stats.md), and
+the page that shows the numbers is in the guide: [Stats](../guide/stats.md).
 Every route is in the [Web API](api/README.md) reference with example
 requests and responses.
 

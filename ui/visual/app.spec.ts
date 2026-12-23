@@ -346,6 +346,10 @@ const PAGES: AppPage[] = [
       await expect(page.getByRole("dialog")).toBeVisible();
     },
   },
+  { name: "stats-everyone", viewer: "owner", path: "/stats" },
+  { name: "stats-you", viewer: "owner", path: "/stats?tab=you" },
+  { name: "stats-library", viewer: "owner", path: "/stats?tab=library" },
+  { name: "stats-hidden", viewer: "owner", path: "/stats", scenario: "stats-hidden" },
   { name: "account-menu", viewer: "owner", path: "/wishlist", prepare: openAccountMenu },
   { name: "account-menu-operator", viewer: "operator", path: "/library", prepare: openAccountMenu },
   { name: "library-other-libraries", viewer: "owner", path: "/library", scenario: "window" },
@@ -2025,12 +2029,14 @@ async function openSettled(
         if (animation.effect?.getComputedTiming().endTime !== Infinity) animation.finish();
       }
       await Promise.all(
-        [...document.images].map((img) =>
-          // A lazy cover past the edge of a sideways shelf never loads.
-          img.complete || img.getBoundingClientRect().left >= innerWidth
+        [...document.images].map((img) => {
+          const { left, top } = img.getBoundingClientRect();
+          // A lazy cover past the edge of a sideways shelf, or far below the
+          // fold, never loads; neither is in the picture.
+          return img.complete || left >= innerWidth || top >= innerHeight
             ? null
-            : img.decode().catch(() => null),
-        ),
+            : img.decode().catch(() => null);
+        }),
       );
     });
   };
@@ -2083,6 +2089,9 @@ const SIZED_PAGES = new Set([
   "book-details",
   "series-page",
   "wishlist",
+  "stats-everyone",
+  "stats-you",
+  "stats-library",
   "my-taste",
   "accounts",
   "status",
@@ -2127,6 +2136,110 @@ for (const size of EXTRA_SIZES) {
 test("every page shot at the extra sizes exists", () => {
   const names = new Set(PAGES.map(({ name }) => name));
   expect([...SIZED_PAGES].filter((name) => !names.has(name))).toEqual([]);
+});
+
+test("Stats keeps the tab, the days and the order in its address", async ({ page }) => {
+  const { problems } = await serveSamples(page, "owner");
+  const asked: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname.startsWith("/api/stats/")) asked.push(url.pathname + url.search);
+  });
+  await page.goto(APP_ORIGIN + "/stats");
+  const board = page.getByRole("region", { name: "Leaderboard" });
+  await expect(board.getByRole("listitem").first()).toContainText("Sam Shelver");
+  await board.getByRole("combobox", { name: "Rank by" }).selectOption("New authors");
+  await expect(page).toHaveURL(/\/stats\?rank=authors$/);
+  await expect(board.getByRole("listitem").first()).toContainText("You");
+  await page.getByRole("button", { name: "Month" }).click();
+  await expect(page).toHaveURL(/period=month/);
+  await expect.poll(() => asked.at(-1)).toContain("/api/stats/patrons?period=month");
+
+  // The arrow keys move between the tabs, and Back returns to the last one.
+  await page.getByRole("tab", { name: "Everyone" }).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByRole("tab", { name: "You" })).toBeFocused();
+  await expect(page.getByRole("region", { name: "Your calendar" })).toBeVisible();
+  await expect(page).toHaveURL(/tab=you/);
+  await page.goBack();
+  await expect(board).toBeVisible();
+  await page.reload();
+  await expect(board.getByRole("combobox", { name: "Rank by" })).toHaveValue("authors");
+  expect(problems).toEqual([]);
+});
+
+test("a patron hides from Stats and joins in again", async ({ page }) => {
+  const { problems } = await serveSamples(page, "owner");
+  const sent: [string, unknown][] = [];
+  let shares = true;
+  const shown = answer("owner", "GET", "/api/stats/patrons")!.json as object;
+  const hidden = answer("owner", "GET", "/api/stats/patrons", null, "stats-hidden")!.json as object;
+  await page.route("**/api/stats/patrons?**", (route) =>
+    route.fulfill({ json: shares ? shown : hidden }),
+  );
+  await page.route("**/api/sharing/me", (route) => {
+    const body = route.request().postDataJSON() as { stats: boolean };
+    sent.push(["sharing", body]);
+    shares = body.stats;
+    return route.fulfill({ json: {} });
+  });
+  await page.route("**/api/stats/settings", (route) => {
+    sent.push(["settings", route.request().postDataJSON()]);
+    return route.fallback();
+  });
+  await page.goto(APP_ORIGIN + "/stats");
+  await page.getByRole("button", { name: "Hide me" }).click();
+  await expect(page.getByRole("region", { name: "You are hidden" })).toBeVisible();
+  await expect(page.getByText("Sam Shelver")).toHaveCount(0);
+  await page.getByRole("button", { name: "Join in" }).click();
+  await expect(page.getByRole("region", { name: "Leaderboard" })).toBeVisible();
+  expect(sent.filter(([what]) => what === "sharing")).toEqual([
+    ["sharing", { stats: false }],
+    ["sharing", { stats: true }],
+  ]);
+  expect(sent).toContainEqual(["settings", { notice_seen: true }]);
+  expect(problems).toEqual([]);
+});
+
+test("a patron sets a goal, and sees every book of their year", async ({ page }) => {
+  const { problems } = await serveSamples(page, "owner");
+  const goals: unknown[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "PATCH" || !request.url().endsWith("/api/stats/settings")) return;
+    const body = request.postDataJSON() as object;
+    if ("goal" in body) goals.push(body.goal);
+  });
+  await page.goto(APP_ORIGIN + "/stats?tab=you");
+  const card = page.getByRole("region", { name: "Goal for the year" });
+  await card.getByRole("button", { name: "Change" }).click();
+  const target = card.getByRole("spinbutton", { name: "Aim for" });
+  await expect(target).toBeFocused();
+  await target.fill("0");
+  await card.getByRole("button", { name: "Save" }).click();
+  await expect(card.getByRole("alert")).toHaveText("Enter a whole number from 1 to 8,784.");
+  await target.fill("300");
+  await card.getByRole("combobox", { name: "Of" }).selectOption("Hours");
+  await card.getByRole("button", { name: "Save" }).click();
+  await expect(target).toHaveCount(0);
+  expect(goals).toEqual([{ kind: "hours", target: 300 }]);
+
+  const open = page.getByRole("button", { name: "See your year" });
+  await open.click();
+  const year = page.getByRole("dialog", { name: "Your 2026 in books" });
+  await expect(year.getByRole("listitem")).toHaveCount(2);
+  await expectNoViolations(page);
+  await page.keyboard.press("Escape");
+  await expect(year).toHaveCount(0);
+  await expect(open).toBeFocused();
+  expect(problems).toEqual([]);
+});
+
+test("the operator sees only the library's stats", async ({ page }) => {
+  const { problems } = await serveSamples(page, "operator");
+  await page.goto(APP_ORIGIN + "/stats");
+  await expect(page.getByRole("region", { name: "Added each month" })).toBeVisible();
+  await expect(page.getByRole("tab")).toHaveCount(0);
+  expect(problems).toEqual([]);
 });
 
 test("the Library's shelves step aside for a filter, a search and See all, and come back", async ({

@@ -6,9 +6,9 @@ gives you.
 
 ## Screens
 
-**Discover**, **Library** and **Wishlist** are across the top of every page,
-or along the bottom on a phone held upright. Everything else is in the account menu: press
-your picture at the top right. It also holds **Preferences**, the light and
+**Discover**, **Library**, **Wishlist** and **Stats** are across the top of
+every page, or along the bottom on a phone held upright. Everything else is
+in the account menu: press your picture at the top right. It also holds **Preferences**, the light and
 dark switch, **Add a branch** and **Sign out**.
 
 - **Discover**: suggestions and catalog search across every store. See
@@ -19,6 +19,8 @@ dark switch, **Add a branch** and **Sign out**.
 - **Library**: every book in the library, whoever bought it, once
   however many accounts or formats it has. See [The Library](#the-library).
 - **Wishlist**: your wishlist and the Global queue everyone shares.
+- **Stats**: what you listened to, what the patrons listen to together, and
+  what the library holds. See [Stats](stats.md).
 - **Accounts**: connect and disconnect your store accounts. See
   [Stores](stores.md).
 - **Activity**: for Administrators, Owners and the operator, what the

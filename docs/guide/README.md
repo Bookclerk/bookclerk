@@ -18,6 +18,7 @@ your stores.
 - [The web app](web-app.md): the screens, roles and ways to sign in.
 - [Listen in the web app](listening.md): the player, bookmarks, the sleep
   timer and media keys.
+- [Stats](stats.md): your listening, everyone's, and the library's numbers.
 - [Sharing with your household](sharing.md): invites, what is shared, and
   Audiobookshelf.
 - [Join a library as a branch](branches.md): let a second computer help.

@@ -251,7 +251,7 @@ function Awards({ stats, patron, viewer }: PartProps) {
   if (stats.awards.length === 0) return null;
   return (
     <StatsCard title="Awards" sub="For the last 30 days">
-      <ul className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))] gap-3">
+      <ul className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-3">
         {stats.awards.map((award) => {
           const { name, icon: Icon } = AWARDS[award.kind];
           return (
@@ -284,14 +284,11 @@ function InTheSameBook({ stats, work, viewer, onOpen }: PartProps) {
   const name = (patron: QueueWisher) => patronName(patron, viewer);
   return (
     <StatsCard title="In the same book" sub="Who you can talk to, and about how much">
-      <ul>
+      <ul className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,17rem),1fr))] gap-x-8 gap-y-5">
         {books.map(({ book, places }) => {
           const patrons = places.patrons.map(({ patron }) => patron);
           return (
-            <li
-              key={book.id}
-              className="flex gap-3.5 border-b border-ink/10 py-3 first:pt-0 last:border-0 last:pb-0"
-            >
+            <li key={book.id} className="flex min-w-0 gap-3.5">
               <CoverButton work={book} onOpen={onOpen} className="h-16 w-16" />
               <span className="min-w-0 flex-1 space-y-1">
                 <span className="block truncate font-semibold text-ink">{book.title}</span>
@@ -378,7 +375,7 @@ function Together({
         {played.length > 0 ? (
           <div className="space-y-2">
             <h3 className="font-semibold text-ink">Played by the most patrons</h3>
-            <ul className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,15rem),1fr))] gap-x-6">
+            <ul className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,15rem),1fr))] gap-x-6 gap-y-3 *:border-0 *:py-0">
               {played.map(({ book, patrons }) => (
                 <BookLine
                   key={book.id}

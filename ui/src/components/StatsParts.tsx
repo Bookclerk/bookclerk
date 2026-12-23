@@ -74,12 +74,12 @@ export interface Total {
  */
 export function StatsTotals({ totals }: { totals: readonly Total[] }) {
   return (
-    <dl className="grid basis-full! grid-cols-[repeat(auto-fit,minmax(8.5rem,1fr))] gap-px overflow-hidden rounded-xl bg-ink/10 shadow-sm ring-1 ring-ink/10">
+    <dl className="flex basis-full! flex-wrap gap-px overflow-hidden rounded-xl bg-ink/10 shadow-sm ring-1 ring-ink/10">
       {totals.map(({ value, name, note }) => (
-        <div key={name} className="flex flex-col bg-card px-4 py-3.5 sm:px-5">
+        <div key={name} className="flex flex-[1_1_8.5rem] flex-col bg-card px-4 py-3.5 sm:px-5">
           {/* The number is read after its name, and drawn above it. */}
           <dt className="order-2 text-ink">{name}</dt>
-          <dd className="order-1 font-display text-3xl font-bold text-ink short:text-2xl">
+          <dd className="order-1 font-display text-2xl font-bold text-ink lg:text-3xl short:text-2xl">
             {value}
           </dd>
           {note ? <dd className={cn("order-3", quietClass)}>{note}</dd> : null}
@@ -190,7 +190,14 @@ export function StatsBars({ bars }: { bars: readonly Bar[] }) {
               style={{ height: `${(value / most) * 100}%` }}
             />
           </span>
-          <span aria-hidden className="h-5 whitespace-nowrap text-sm text-ink/70">
+          {/* With many bars only a few are named, each from its bar on. */}
+          <span
+            aria-hidden
+            className={cn(
+              "h-5 whitespace-nowrap text-sm text-ink/70",
+              bars.length > 12 && "self-start",
+            )}
+          >
             {label}
           </span>
         </li>

@@ -15,7 +15,6 @@ import { useStatsRead } from "@/components/statsRead";
 import type { WorkSummary } from "@/lib/api";
 import { storeLabel } from "@/lib/catalogTitle";
 import { useOpenEntity } from "@/lib/entityNav";
-import { formatDuration } from "@/lib/libraryFilters";
 import {
   counted,
   fetchLibraryStats,
@@ -212,7 +211,7 @@ export function StatsLibrary({ onOpen }: { onOpen: OpenWork }) {
         <BooksCard
           title="Longest books"
           books={booksOf(answer.longest)}
-          end={(book) => formatDuration(book.length_minutes ?? null)}
+          end={(book) => heardText((book.length_minutes ?? 0) * 60_000)}
           onOpen={onOpen}
         />
         <BooksCard

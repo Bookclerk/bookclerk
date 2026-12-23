@@ -18,7 +18,6 @@ import {
 import { useStatsRead } from "@/components/statsRead";
 import { Button } from "@/components/ui/button";
 import type { WorkSummary } from "@/lib/api";
-import { formatDuration } from "@/lib/libraryFilters";
 import {
   calendarOf,
   comparedText,
@@ -256,7 +255,7 @@ function Records({
     rows.push({
       name: "Longest book",
       what: longest.title,
-      value: formatDuration(longest.length_minutes ?? null),
+      value: heardText((longest.length_minutes ?? 0) * 60_000),
     });
   }
   if (run && run.days > 1) {
@@ -379,7 +378,10 @@ function YearInBooks({
           See your year
         </Button>
       </div>
-      <div aria-hidden className="flex min-w-0 flex-[0_1_30rem]">
+      <div
+        aria-hidden
+        className="flex min-w-0 flex-[0_1_30rem] sm:flex-[0_1_17rem] sm:justify-end lg:flex-[0_1_30rem]"
+      >
         {books.slice(0, BANNER_COVERS).map((book) => (
           <span
             key={book.id}

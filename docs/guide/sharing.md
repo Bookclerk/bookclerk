@@ -34,6 +34,7 @@ and make a new one.
 | The library: every book anyone's accounts own | Their store accounts and passwords |
 | The Global queue of wanted books | Their wishlist |
 | Where books are saved | Their Discover rows and preferences |
+| Listening, unless they [hide it](stats.md#keep-your-listening-to-yourself) | Their ratings |
 
 Each person connects their own store accounts on **Accounts**. Their books
 join the shared library; their passwords stay theirs.
