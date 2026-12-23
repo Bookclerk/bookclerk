@@ -40,8 +40,7 @@ export const ADMIN_CONTROLS: readonly AdminControlInfo[] = [
   {
     control: "fix_catalog",
     label: "Fix the catalog",
-    detail:
-      "Pin, unpin and split catalog matches, and write biographies. Reading the conflicts list stays open.",
+    detail: "Pin, unpin and split catalog matches. Reading the conflicts list stays open.",
   },
   {
     control: "invite_branches",
