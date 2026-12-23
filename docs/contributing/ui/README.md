@@ -70,14 +70,28 @@ wrappers are optional.
 | ---------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Web UI (`bookclerkd` + `ui/`)                                                            | Supported                                                                                                                                                      |
 | In-process tray (`bookclerkd` through the `bookclerk-tray` library → the system browser) | Supported on Linux (`ksni`), Windows and macOS (`tray-icon` without GTK features); skipped on headless hosts                                                   |
-| Desktop window (`bookclerk-desktop`, Tauri 2)                                            | Early: runs the web app in its own window with no listener (below). Unsigned packages for Linux, Windows and macOS ([Packages](#packages)); no tray or uploads |
+| Desktop window (`bookclerk-desktop`, Tauri 2)                                            | Early: runs the web app in its own window, and serves `daemon.listen` as a branch (below). Unsigned packages for Linux, Windows and macOS ([Packages](#packages)); no tray or uploads |
 
 ### The desktop window
 
 `bookclerk-desktop` runs the whole host in its own process and shows the
-web app in a Tauri window. It binds **no socket**: not `daemon.listen` and
-not the node API's TLS listener, so nothing else on the machine or the
-network can reach this host's web API.
+web app in a Tauri window. The window itself never uses a port.
+
+- **While the computer is a branch** (a library of its own, or joined to
+  another), the app also serves `daemon.listen`, and the node API's TLS
+  listener when its mode has one, as `bookclerkd` does. That is loopback only
+  by default. `bookclerkd::embedded`'s `branch_server` starts it at launch,
+  after the first Owner is created or when a library link changes.
+- **Before setup and as a clerk** it binds no socket, so nothing else on the
+  machine or the network can reach this host's web API.
+- A request on the port is an ordinary browser's: it gets none of the
+  window's credentials below. Code that treats the window differently asks
+  `bookclerkd_core::embedded::in_window()`, which is true only inside a
+  request the window made.
+- When no address is free, that is logged and they are tried again. An address beyond this
+  computer with operator auth off is refused. The window works either way.
+
+See the [install setup ADR](../../adr/install-setup.md). In the window:
 
 - The window loads the web app from the `bookclerk` custom scheme
   (`bookclerk://localhost/`; `http://bookclerk.localhost/` on Windows, where
@@ -207,12 +221,13 @@ sign in to it with library cards.
 
 Not there yet: the tray, uploads (when
 they come, through the native file picker), opening external links in the
-system browser, passkeys and sign-in providers (WebAuthn needs a real
-origin, and a provider's sign-in leaves the app), and signed packages. Joining or signing in to a library whose node API uses
+system browser, passkeys and sign-in providers in the window (WebAuthn needs
+a real origin, and a provider's sign-in leaves the app), and signed packages.
+Joining or signing in to a library whose node API uses
 a self-signed certificate does not work from the window yet: the webview does
 not trust that certificate for the sign-in pages. Links the host writes for other
-people, such as invite links, still name `integrations.public_origin` or the
-`daemon.listen` address, which the window does not serve. Joining a library
+people, such as invite links, name `integrations.public_origin` or the
+`daemon.listen` address, which only this computer reaches by default. Joining a library
 as a shared branch finishes the next time the app starts, where `bookclerkd` restarts
 itself.
 

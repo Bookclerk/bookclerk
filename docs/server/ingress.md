@@ -26,7 +26,7 @@ at [Public addresses](../plugins/abi.md#public-addresses-ingress).
   `daemon.auth.enabled = false`, because public traffic would reach the
   library without signing in.
 - **Run the daemon as a server.** Only `bookclerkd` serves a public
-  address; the desktop window does not.
+  address; the desktop app serves this computer's listen addresses only.
 
 ## Turn ingress on
 

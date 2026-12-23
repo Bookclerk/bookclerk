@@ -1,6 +1,6 @@
 [package]
 name = "bookclerk-desktop"
-description = "Desktop window for Bookclerk: the host runs in-process and the web app talks to it over a custom scheme, with no listener"
+description = "Desktop window for Bookclerk: the host runs in-process and the web app talks to it over a custom scheme"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
