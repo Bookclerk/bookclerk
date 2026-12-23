@@ -1,9 +1,10 @@
 import { Bookmark, Check } from "lucide-react";
+import { CoverBackdrop } from "@/components/CoverBackdrop";
 import { SampleWideButton } from "@/components/TitleActions";
 import { Availability, CoverButton, PriceLine, type ResultHandlers } from "@/components/TitleCard";
 import { useShelfTitle } from "@/components/shelfTitle";
 import { Button } from "@/components/ui/button";
-import { coverSrc, type TitleRequest } from "@/lib/api";
+import type { TitleRequest } from "@/lib/api";
 import { formatSeriesLabel, splitGenres } from "@/lib/catalogTitle";
 import type { SpotlightPick } from "@/lib/discoverShelves";
 import { formatDuration } from "@/lib/libraryFilters";
@@ -33,7 +34,6 @@ export function DiscoverSpotlight({
 }) {
   const { shelf, rec } = pick;
   const [title, prices] = useShelfTitle(rec, wishlistUuidForRec(wishlist, rec), true);
-  const backdrop = coverSrc(title.cover_path, 128);
   const about = descriptionPlainText(title.description);
   const wished = Boolean(title.wishlist_uuid);
   const facts = [
@@ -46,21 +46,10 @@ export function DiscoverSpotlight({
   return (
     <section
       aria-labelledby="spotlight-title"
-      className="relative isolate -mx-3 -mt-5 flex min-h-(--spotlight-height) items-center justify-between gap-8 px-3 py-9 sm:-mx-5 sm:px-5 max-md:portrait:min-h-0 max-md:portrait:flex-col max-md:portrait:items-stretch max-md:portrait:gap-5 max-md:portrait:py-5 [@media(height<32.5rem)]:min-h-0 [@media(height<32.5rem)]:py-5"
+      className="relative isolate -mx-3 overflow-hidden -mt-5 flex min-h-(--spotlight-height) items-center justify-between gap-8 px-3 py-9 sm:-mx-5 sm:px-5 max-md:portrait:min-h-0 max-md:portrait:flex-col max-md:portrait:items-stretch max-md:portrait:gap-5 max-md:portrait:py-5 [@media(height<32.5rem)]:min-h-0 [@media(height<32.5rem)]:py-5"
     >
-      {backdrop ? (
-        <div
-          className="absolute inset-y-0 right-0 -z-10 w-3/4 overflow-hidden mask-b-from-60% max-md:portrait:bottom-auto max-md:portrait:h-68 max-md:portrait:w-full max-md:portrait:mask-b-from-40% md:mask-l-from-10% md:mask-l-to-70% landscape:mask-l-from-10% landscape:mask-l-to-70%"
-          aria-hidden="true"
-        >
-          <img
-            src={backdrop}
-            alt=""
-            className="h-full w-full scale-125 object-cover blur-[clamp(30px,5vw,130px)] saturate-125"
-          />
-        </div>
-      ) : null}
-      <div className="flex min-w-0 max-w-[min(40rem,58%)] flex-col gap-2.5 max-md:portrait:max-w-none [@media(height<32.5rem)]:gap-1.5">
+      <CoverBackdrop path={title.cover_path} />
+      <div className="relative flex min-w-0 max-w-[min(40rem,58%)] flex-col gap-2.5 max-md:portrait:max-w-none [@media(height<32.5rem)]:gap-1.5">
         <p className="font-semibold text-teal-text">{shelf.title}</p>
         <h2
           id="spotlight-title"
@@ -111,7 +100,7 @@ export function DiscoverSpotlight({
           title={title}
           onOpen={() => onOpen(title)}
           size="full"
-          className="aspect-square w-(--spotlight-cover) rounded-xl shadow-2xl max-md:portrait:order-first max-md:portrait:w-49 max-md:portrait:self-center [@media(height<32.5rem)]:w-47"
+          className="relative z-1 aspect-square w-(--spotlight-cover) rounded-xl shadow-2xl max-md:portrait:order-first max-md:portrait:w-49 max-md:portrait:self-center [@media(height<32.5rem)]:w-47"
         />
       ) : null}
     </section>
