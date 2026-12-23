@@ -1359,7 +1359,12 @@ library holds as works, expressions and editions:
   in the same batch (see [Chapters](playback.md#chapters)). Claims and
   resolved lists carry a `locale`: empty for the edition's own language,
   else the language of a delivered stream whose own chapters were
-  measured on another timeline, and each language resolves on its own;
+  measured on another timeline, and each language resolves on its own.
+  A list no claim and no resolved row names any more is deleted, head row
+  and chapters in one batch, by hourly maintenance; a claim is written
+  only while its list is whole, and both batches lock the head row first,
+  so a claim that takes a list up again at that moment never finds it
+  half gone;
 - `edition_files`: every key an acquire wrote, per
   destination, with the edition it belongs to (a branch's delivered
   title's included), its role (`audio`, `part`,

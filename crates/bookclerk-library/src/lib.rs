@@ -262,8 +262,9 @@ pub use store::{
         copy_source_id, resolve_chapters, Chapter, ChapterCheck, ChapterClaim, ChapterClaimWrite,
         ChapterDigest, ChapterInput, ChapterLanguage, ChapterList, ChapterSource,
         ChapterSourceKind, ChapterSpan, ChaptersOutcome, ClaimQuality, EditionChapters, MarkerKind,
-        ProviderQuality, COPY_RUNTIME_TOLERANCE_MS, DELIVERY_SOURCE_PREFIX, MAX_CHAPTERS,
-        MAX_CHAPTER_DEPTH, MAX_CHAPTER_START_MS, MAX_CHAPTER_TITLE_BYTES,
+        ProviderQuality, CHAPTER_LIST_PRUNE_BATCH, COPY_RUNTIME_TOLERANCE_MS,
+        DELIVERY_SOURCE_PREFIX, MAX_CHAPTERS, MAX_CHAPTER_DEPTH, MAX_CHAPTER_START_MS,
+        MAX_CHAPTER_TITLE_BYTES,
     },
     chapters_request::{
         parse_chapter_edit_request, parse_chapter_pin_request, ChapterEditBody, ChapterEditEntry,

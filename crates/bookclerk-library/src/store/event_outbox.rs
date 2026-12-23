@@ -851,6 +851,44 @@ impl LibraryStore {
         Ok(next.as_deref().map(parse_dt))
     }
 
+    /// When the earliest delivery lease still held after `after` runs out,
+    /// unless its worker renews it.
+    ///
+    /// A delivery worker that found nothing to claim sleeps no longer than
+    /// until then, so a crashed node's delivery is picked up as its lease
+    /// ends. The read covers running deliveries only, of which there are at
+    /// most as many as the library's nodes run at once, through the `state`
+    /// prefix of `idx_event_deliveries_claim`.
+    ///
+    /// # Arguments
+    ///
+    /// * `after` - When the pass that found nothing started. A lease that ran
+    ///   out before it was reclaimed by that pass, so it is not answered and
+    ///   cannot spin the worker.
+    ///
+    /// # Returns
+    ///
+    /// `None` when no delivery is running under such a lease.
+    ///
+    /// # Errors
+    ///
+    /// Returns the read error.
+    pub async fn next_event_delivery_lease_expiry(
+        &self,
+        after: chrono::DateTime<Utc>,
+    ) -> Result<Option<chrono::DateTime<Utc>>> {
+        let next: Option<String> = event_deliveries::Entity::find()
+            .filter(event_deliveries::Column::State.eq(STATE_RUNNING))
+            .filter(event_deliveries::Column::LeaseExpiresAt.gt(after.to_rfc3339()))
+            .order_by_asc(event_deliveries::Column::LeaseExpiresAt)
+            .limit(1)
+            .into_column::<String, _>(event_deliveries::Column::LeaseExpiresAt)
+            .one(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?;
+        Ok(next.as_deref().map(parse_dt))
+    }
+
     /// [`Self::lease_next_event_delivery`] restricted to deliveries due at
     /// or before `due_by` (`run_after <= due_by`).
     ///

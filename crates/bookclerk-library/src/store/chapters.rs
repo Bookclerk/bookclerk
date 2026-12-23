@@ -17,6 +17,13 @@
 //! claim revision it read, so a resolution made from older claims never
 //! replaces a newer one. A change publishes `edition_updated` for the
 //! edition with `fields: ["chapters"]`.
+//!
+//! A list no claim and no resolved row names any more is deleted by
+//! scheduled maintenance ([`LibraryStore::prune_chapter_lists`]). The
+//! delete and every batch that names a list (a claim, a resolution) take the
+//! list's `chapter_lists` row first, and a claim is written only while its
+//! list is whole, so neither ends up naming a list that was just deleted. A
+//! reader that meets a list deleted under it reads the edition again.
 
 use std::fmt;
 
@@ -50,6 +57,34 @@ pub const MAX_CHAPTER_START_MS: u64 = crate::store::playback::MAX_PLAYBACK_MS;
 /// How many times a resolution is computed again when a newer claim lands
 /// while it is being written.
 const RESOLVE_ATTEMPTS: usize = 4;
+
+/// Attempts at writing a claim whose list maintenance deletes in between.
+/// The claim protects the list as soon as it is written, so a second
+/// attempt all but always succeeds.
+const CLAIM_ATTEMPTS: usize = 4;
+
+/// Attempts at reading an edition's chapters when the list its row named is
+/// deleted before it was read, which takes a new resolution and a prune
+/// between two reads.
+const READ_ATTEMPTS: usize = 3;
+
+/// Takes a list's `chapter_lists` row lock, binding its digest: the first
+/// statement of every batch that names the list, so on an engine whose
+/// batch runs at READ COMMITTED (native Postgres) it and a prune of the
+/// same list happen one after the other, and what follows reads what the
+/// other committed. SQLite already serializes writers.
+const LOCK_LIST: &str = "UPDATE chapter_lists SET digest = digest WHERE digest = ?";
+
+/// Most chapter lists one [`LibraryStore::prune_chapter_lists`] step
+/// deletes. Each list has at most [`MAX_CHAPTERS`] entries, so a step
+/// deletes at most 32,000 rows, and usually well under a thousand.
+pub const CHAPTER_LIST_PRUNE_BATCH: u32 = 16;
+
+/// SQL that is true when no claim and no resolved row names the
+/// `chapter_lists` row in scope.
+const LIST_UNNAMED: &str = "digest NOT IN (SELECT value_digest FROM metadata_claims) \
+     AND digest NOT IN (SELECT input_digest FROM metadata_claims WHERE input_digest IS NOT NULL) \
+     AND digest NOT IN (SELECT digest FROM edition_chapters)";
 
 /// The `subject_kind` of an edition's claims.
 const SUBJECT_EDITION: &str = "edition";
@@ -860,70 +895,194 @@ impl LibraryStore {
         if same && self.chapter_list_complete(&digest).await? {
             return Ok(ChaptersOutcome::Unchanged);
         }
-        self.store_chapter_list(&write.list, &digest).await?;
-        let now = now_str();
+        let count = stored(u64::try_from(write.list.chapters().len()).unwrap_or(0));
+        for _ in 0..CLAIM_ATTEMPTS {
+            self.store_chapter_list(&write.list, &digest).await?;
+            let now = now_str();
+            let whole = "EXISTS (SELECT 1 FROM chapter_lists WHERE digest = ?)";
+            let statements = vec![
+                batch::exec(LOCK_LIST, vec![batch::text(digest.as_str())]),
+                // The head row marks the list complete, so it is written
+                // only when every entry is there: a prune may have deleted
+                // the list since `store_chapter_list` found it.
+                batch::exec(
+                    "INSERT OR IGNORE INTO chapter_lists (digest, chapter_count, created_at) \
+                     SELECT ?, ?, ? WHERE (SELECT COUNT(*) FROM chapter_list_entries \
+                     WHERE digest = ?) = ?",
+                    vec![
+                        batch::text(digest.as_str()),
+                        batch::int(count),
+                        batch::text(&now),
+                        batch::text(digest.as_str()),
+                        batch::int(count),
+                    ],
+                ),
+                // The source's earlier claim is replaced; when it had none,
+                // the update matches nothing and the insert adds it.
+                batch::exec(
+                    &format!(
+                        "UPDATE metadata_claims SET quality = ?, value_digest = ?, \
+                         runtime_ms = ?, input_digest = ?, created_by_user_id = ?, \
+                         updated_at = ?, revision = {NEXT_REVISION} \
+                         WHERE subject_kind = 'edition' AND subject_id = ? \
+                         AND field = 'chapters' AND source_kind = ? AND source_id = ? \
+                         AND locale = ? AND {whole}"
+                    ),
+                    vec![
+                        batch::text(quality.as_str()),
+                        batch::text(digest.as_str()),
+                        batch::int_opt(runtime),
+                        batch::text_opt(input.map(ChapterDigest::as_str)),
+                        batch::int_opt(user),
+                        batch::text(&now),
+                        batch::text(edition_id),
+                        batch::text(edition_id),
+                        batch::text(kind.as_str()),
+                        batch::text(source_id),
+                        batch::text(write.language.locale()),
+                        batch::text(digest.as_str()),
+                    ],
+                ),
+                batch::exec(
+                    &format!(
+                        "INSERT OR IGNORE INTO metadata_claims (subject_kind, subject_id, field, \
+                         source_kind, source_id, locale, quality, value_digest, runtime_ms, \
+                         input_digest, revision, created_by_user_id, updated_at) \
+                         SELECT 'edition', ?, 'chapters', ?, ?, ?, ?, ?, ?, ?, {NEXT_REVISION}, \
+                         ?, ? WHERE {whole}"
+                    ),
+                    vec![
+                        batch::text(edition_id),
+                        batch::text(kind.as_str()),
+                        batch::text(source_id),
+                        batch::text(write.language.locale()),
+                        batch::text(quality.as_str()),
+                        batch::text(digest.as_str()),
+                        batch::int_opt(runtime),
+                        batch::text_opt(input.map(ChapterDigest::as_str)),
+                        batch::text(edition_id),
+                        batch::int_opt(user),
+                        batch::text(&now),
+                        batch::text(digest.as_str()),
+                    ],
+                ),
+                batch::query(
+                    &format!("SELECT 1 AS written WHERE {whole}"),
+                    vec![batch::text(digest.as_str())],
+                    1,
+                ),
+            ];
+            let last = statements.len() - 1;
+            let operation_id = format!("chapter-claim-{}", uuid::Uuid::new_v4());
+            let reply = self
+                .execute_host_batch(batch::request(&operation_id, statements))
+                .await?;
+            if !batch::rows(&reply, last).is_empty() {
+                return self.resolve_edition_chapters(edition_id).await;
+            }
+        }
+        Err(LibraryError::Conflict(format!(
+            "chapter list {digest} kept being deleted while edition {edition_id}'s claim was \
+             written"
+        )))
+    }
+
+    /// Deletes up to `limit` chapter lists that no claim (as its value or
+    /// as the list it was derived from) and no resolved row names, in one
+    /// atomic batch, oldest first.
+    ///
+    /// The batch takes the lists' `chapter_lists` rows first and checks
+    /// again that nothing names them, then deletes their entries and those
+    /// rows. A claim that starts naming
+    /// one of them at the same moment either keeps it or, when the delete
+    /// won, writes the list again whole
+    /// ([`Self::record_chapter_claim`]).
+    ///
+    /// Entries of a write that never finished have no `chapter_lists` row
+    /// and are left alone: a writer may still be adding to them, and the
+    /// next write of the same list completes them.
+    ///
+    /// # Arguments
+    ///
+    /// * `limit` - Most lists this step deletes, at most
+    ///   [`CHAPTER_LIST_PRUNE_BATCH`]. A caller drains a backlog by calling
+    ///   again while a step finds a full `limit`.
+    ///
+    /// # Returns
+    ///
+    /// How many unnamed lists the step found and tried to delete; one that
+    /// was named again in between is counted and kept.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error; nothing is deleted then.
+    pub async fn prune_chapter_lists(&self, limit: u32) -> Result<u64> {
+        use sea_orm::sea_query::Expr;
+        let digests: Vec<String> = chapter_lists::Entity::find()
+            .filter(Expr::cust(LIST_UNNAMED))
+            .order_by_asc(chapter_lists::Column::CreatedAt)
+            .order_by_asc(chapter_lists::Column::Digest)
+            .limit(u64::from(limit.min(CHAPTER_LIST_PRUNE_BATCH)))
+            .all(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?
+            .into_iter()
+            .map(|row| row.digest)
+            .collect();
+        if digests.is_empty() {
+            return Ok(0);
+        }
+        self.delete_unnamed_chapter_lists(&digests).await?;
+        Ok(u64::try_from(digests.len()).unwrap_or(u64::MAX))
+    }
+
+    /// The deleting batch of [`Self::prune_chapter_lists`]: deletes those
+    /// of `digests` that nothing names when it runs.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error; nothing is deleted then.
+    #[doc(hidden)]
+    pub async fn delete_unnamed_chapter_lists(&self, digests: &[String]) -> Result<()> {
+        let list = vec!["?"; digests.len()].join(", ");
+        let binds = || {
+            digests
+                .iter()
+                .map(|digest| batch::text(digest))
+                .collect::<Vec<_>>()
+        };
         let statements = vec![
+            // Row locks first (see `LOCK_LIST`): from here on no batch can
+            // start naming one of these lists.
             batch::exec(
-                "INSERT OR IGNORE INTO chapter_lists (digest, chapter_count, created_at) \
-                 VALUES (?, ?, ?)",
-                vec![
-                    batch::text(digest.as_str()),
-                    batch::int(stored(
-                        u64::try_from(write.list.chapters().len()).unwrap_or(0),
-                    )),
-                    batch::text(&now),
-                ],
+                &format!("UPDATE chapter_lists SET digest = digest WHERE digest IN ({list})"),
+                binds(),
             ),
-            // The source's earlier claim is replaced; when it had none,
-            // the update matches nothing and the insert adds it.
+            // Only entries of a list whose head row is still there and
+            // unnamed: those of a list an overlapping prune already deleted
+            // may belong to a writer storing it again.
             batch::exec(
                 &format!(
-                    "UPDATE metadata_claims SET quality = ?, value_digest = ?, runtime_ms = ?, \
-                     input_digest = ?, created_by_user_id = ?, updated_at = ?, \
-                     revision = {NEXT_REVISION} \
-                     WHERE subject_kind = 'edition' AND subject_id = ? AND field = 'chapters' \
-                     AND source_kind = ? AND source_id = ? AND locale = ?"
+                    "DELETE FROM chapter_list_entries WHERE digest IN ({list}) \
+                     AND digest IN (SELECT digest FROM chapter_lists WHERE {LIST_UNNAMED})"
                 ),
-                vec![
-                    batch::text(quality.as_str()),
-                    batch::text(digest.as_str()),
-                    batch::int_opt(runtime),
-                    batch::text_opt(input.map(ChapterDigest::as_str)),
-                    batch::int_opt(user),
-                    batch::text(&now),
-                    batch::text(edition_id),
-                    batch::text(edition_id),
-                    batch::text(kind.as_str()),
-                    batch::text(source_id),
-                    batch::text(write.language.locale()),
-                ],
+                binds(),
             ),
+            // A list whose last name went away since the statement above
+            // still has its entries and waits for the next prune.
             batch::exec(
                 &format!(
-                    "INSERT OR IGNORE INTO metadata_claims (subject_kind, subject_id, field, \
-                     source_kind, source_id, locale, quality, value_digest, runtime_ms, \
-                     input_digest, revision, created_by_user_id, updated_at) \
-                     SELECT 'edition', ?, 'chapters', ?, ?, ?, ?, ?, ?, ?, {NEXT_REVISION}, ?, ?"
+                    "DELETE FROM chapter_lists WHERE digest IN ({list}) AND {LIST_UNNAMED} \
+                     AND digest NOT IN (SELECT digest FROM chapter_list_entries \
+                     WHERE digest IN ({list}))"
                 ),
-                vec![
-                    batch::text(edition_id),
-                    batch::text(kind.as_str()),
-                    batch::text(source_id),
-                    batch::text(write.language.locale()),
-                    batch::text(quality.as_str()),
-                    batch::text(digest.as_str()),
-                    batch::int_opt(runtime),
-                    batch::text_opt(input.map(ChapterDigest::as_str)),
-                    batch::text(edition_id),
-                    batch::int_opt(user),
-                    batch::text(&now),
-                ],
+                binds().into_iter().chain(binds()).collect(),
             ),
         ];
-        let operation_id = format!("chapter-claim-{}", uuid::Uuid::new_v4());
+        let operation_id = format!("chapter-list-prune-{}", uuid::Uuid::new_v4());
         self.execute_host_batch(batch::request(&operation_id, statements))
-            .await?;
-        self.resolve_edition_chapters(edition_id).await
+            .await
+            .map(|_| ())
     }
 
     /// Removes an Administrator's edit of an edition's chapters, so they
@@ -1108,35 +1267,41 @@ impl LibraryStore {
         edition_id: &str,
         language: &ChapterLanguage,
     ) -> Result<Option<EditionChapters>> {
-        let Some(row) = edition_chapters::Entity::find_by_id((
-            edition_id.to_string(),
-            language.locale().to_string(),
-        ))
-        .one(&self.db)
+        let mut missing = String::new();
+        for _ in 0..READ_ATTEMPTS {
+            let Some(row) = edition_chapters::Entity::find_by_id((
+                edition_id.to_string(),
+                language.locale().to_string(),
+            ))
+            .one(&self.db)
             .await
             .map_err(LibraryError::Orm)?
-        else {
-            return Ok(None);
-        };
-        let (Some(digest), Some(source_kind)) = (
-            ChapterDigest::parse(&row.digest),
-            ChapterSourceKind::parse(&row.source_kind),
-        ) else {
-            return Err(LibraryError::Other(anyhow::anyhow!(
-                "edition {edition_id}'s resolved chapters are not readable"
-            )));
-        };
-        let list = self.chapter_list(&digest).await?.ok_or_else(|| {
-            LibraryError::Other(anyhow::anyhow!(
-                "edition {edition_id}'s chapter list {digest} is missing"
-            ))
-        })?;
-        Ok(Some(EditionChapters {
-            list,
-            source_kind,
-            source_id: row.source_id,
-            runtime_ms: row.runtime_ms.and_then(|ms| u64::try_from(ms).ok()),
-        }))
+            else {
+                return Ok(None);
+            };
+            let (Some(digest), Some(source_kind)) = (
+                ChapterDigest::parse(&row.digest),
+                ChapterSourceKind::parse(&row.source_kind),
+            ) else {
+                return Err(LibraryError::Other(anyhow::anyhow!(
+                    "edition {edition_id}'s resolved chapters are not readable"
+                )));
+            };
+            if let Some(list) = self.chapter_list(&digest).await? {
+                return Ok(Some(EditionChapters {
+                    list,
+                    source_kind,
+                    source_id: row.source_id,
+                    runtime_ms: row.runtime_ms.and_then(|ms| u64::try_from(ms).ok()),
+                }));
+            }
+            // The edition moved to another list and this one was deleted
+            // between the two reads: its row names the new one now.
+            missing = row.digest;
+        }
+        Err(LibraryError::Other(anyhow::anyhow!(
+            "edition {edition_id}'s chapter list {missing} is missing"
+        )))
     }
 
     /// The ASINs edition `edition_id` carries, as `(asin, marketplace)`:
@@ -1334,6 +1499,10 @@ impl LibraryStore {
         .await?;
         let damaged = || LibraryError::Other(anyhow::anyhow!("chapter list {digest} is damaged"));
         if u64::try_from(rows.len()).ok() != Some(count) {
+            // A list deleted since its row was read is gone, not damaged.
+            if !self.chapter_list_complete(digest).await? {
+                return Ok(None);
+            }
             return Err(damaged());
         }
         let mut input = Vec::with_capacity(rows.len());
@@ -1519,6 +1688,12 @@ impl LibraryStore {
         let guard = "(SELECT COALESCE(MAX(revision), 0) FROM metadata_claims \
              WHERE subject_kind = 'edition' AND subject_id = ? AND field = 'chapters') = ?";
         let mut statements = Vec::new();
+        if let Some(w) = winner {
+            statements.push(batch::exec(
+                LOCK_LIST,
+                vec![batch::text(w.digest.as_str())],
+            ));
+        }
         if changed {
             statements.push(chapters_event(edition_id, revision, &now, guard));
         }

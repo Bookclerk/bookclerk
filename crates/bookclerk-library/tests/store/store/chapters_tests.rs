@@ -838,3 +838,224 @@ fn a_streams_chapter_language_is_normalized_against_the_editions() {
     );
     assert_eq!(ChapterLanguage::from_locale(""), ChapterLanguage::Edition);
 }
+
+/// How many stored lists and how many chapters there are in all.
+async fn stored_lists(store: &LibraryStore) -> (usize, usize) {
+    use sea_orm::PaginatorTrait as _;
+    let lists = chapter_lists::Entity::find()
+        .count(store.db())
+        .await
+        .unwrap();
+    let entries = chapter_list_entries::Entity::find()
+        .count(store.db())
+        .await
+        .unwrap();
+    (
+        usize::try_from(lists).unwrap(),
+        usize::try_from(entries).unwrap(),
+    )
+}
+
+/// A list stays while a claim's value, a claim's input or a resolved row
+/// names it, and is deleted with its chapters once nothing does.
+#[tokio::test]
+async fn lists_nothing_names_are_deleted_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let kit = memory(profile).await;
+        let store = kit.store();
+        let edition = edition(store, "B0CHAP0010").await;
+        let first = list("First", 3);
+        let second = list("Second", 4);
+        let aligned = list("Aligned", 5);
+        for (source, list) in [
+            (store_chapters(), &first),
+            (
+                ChapterSource::Processed {
+                    input: Some(first.digest()),
+                },
+                &aligned,
+            ),
+            // Replaces the store's first list, which the processed claim
+            // still names as its input.
+            (store_chapters(), &second),
+        ] {
+            store
+                .record_chapter_claim(&edition, &claim(source, list))
+                .await
+                .unwrap();
+        }
+        assert_eq!(store.prune_chapter_lists(16).await.unwrap(), 0, "{name}");
+        assert_eq!(stored_lists(store).await, (3, 12), "{name}");
+
+        // An edit that is removed again leaves its list behind, and
+        // aligning to the second list drops the last name of the first.
+        let edit = list("Edited", 2);
+        store
+            .record_chapter_claim(
+                &edition,
+                &claim(ChapterSource::Person { user_id: None }, &edit),
+            )
+            .await
+            .unwrap();
+        store.remove_chapter_edit(&edition).await.unwrap();
+        store
+            .record_chapter_claim(
+                &edition,
+                &claim(
+                    ChapterSource::Processed {
+                        input: Some(second.digest()),
+                    },
+                    &aligned,
+                ),
+            )
+            .await
+            .unwrap();
+        assert_eq!(store.prune_chapter_lists(1).await.unwrap(), 1, "{name}");
+        assert_eq!(store.prune_chapter_lists(16).await.unwrap(), 1, "{name}");
+        assert_eq!(store.prune_chapter_lists(16).await.unwrap(), 0, "{name}");
+        assert_eq!(stored_lists(store).await, (2, 9), "{name}");
+        assert!(
+            store.chapter_list(&first.digest()).await.unwrap().is_none(),
+            "{name}"
+        );
+        let resolved = store.edition_chapters(&edition).await.unwrap().unwrap();
+        assert_eq!(resolved.list, aligned, "{name}");
+
+        // A list deleted earlier is stored whole again when it is claimed.
+        store
+            .record_chapter_claim(
+                &edition,
+                &claim(ChapterSource::Person { user_id: None }, &edit),
+            )
+            .await
+            .unwrap();
+        let resolved = store.edition_chapters(&edition).await.unwrap().unwrap();
+        assert_eq!(resolved.list, edit, "{name}");
+
+        // The batch checks again: a list named since it was picked stays.
+        store
+            .delete_unnamed_chapter_lists(&[edit.digest().to_string()])
+            .await
+            .unwrap();
+        let resolved = store.edition_chapters(&edition).await.unwrap().unwrap();
+        assert_eq!(resolved.list, edit, "{name}");
+        assert_eq!(kit.refused_begins(), 0, "{name}");
+    }
+}
+
+/// Entries of a write that never finished stay for the write that
+/// completes them.
+#[tokio::test]
+async fn an_unfinished_list_is_left_alone_and_completed_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let edition = edition(&store, "B0CHAP0011").await;
+        let marks = list("Track", 3);
+        chapter_list_entries::Entity::insert(chapter_list_entries::ActiveModel {
+            digest: sea_orm::ActiveValue::Set(marks.digest().to_string()),
+            position: sea_orm::ActiveValue::Set(0),
+            start_ms: sea_orm::ActiveValue::Set(0),
+            depth: sea_orm::ActiveValue::Set(0),
+            title: sea_orm::ActiveValue::Set("Track 1".into()),
+        })
+        .exec_without_returning(store.db())
+        .await
+        .unwrap();
+        assert_eq!(store.prune_chapter_lists(16).await.unwrap(), 0, "{name}");
+        // Nor does a prune that picked the list before another one deleted
+        // it touch what a writer has stored of it since.
+        store
+            .delete_unnamed_chapter_lists(&[marks.digest().to_string()])
+            .await
+            .unwrap();
+        assert_eq!(stored_lists(&store).await, (0, 1), "{name}");
+        store
+            .record_chapter_claim(&edition, &claim(store_chapters(), &marks))
+            .await
+            .unwrap();
+        let resolved = store.edition_chapters(&edition).await.unwrap().unwrap();
+        assert_eq!(resolved.list, marks, "{name}");
+    }
+}
+
+/// Claims that keep dropping and taking up the same two lists while a prune
+/// runs all the time: after every write the edition's list reads back whole.
+async fn claims_race_a_prune(store: &LibraryStore, rounds: usize) {
+    let edition = edition(store, "B0CHAP0012").await;
+    let lists = [list("One", 6), list("Two", 7)];
+    let writing = std::sync::atomic::AtomicBool::new(true);
+    let write = async {
+        for round in 0..rounds {
+            let list = &lists[round % 2];
+            store
+                .record_chapter_claim(&edition, &claim(store_chapters(), list))
+                .await
+                .unwrap();
+            let read = store.edition_chapters(&edition).await.unwrap().unwrap();
+            assert_eq!(&read.list, list, "round {round}");
+        }
+        writing.store(false, std::sync::atomic::Ordering::Relaxed);
+    };
+    let prune = async {
+        while writing.load(std::sync::atomic::Ordering::Relaxed) {
+            store.prune_chapter_lists(16).await.unwrap();
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::join!(write, prune);
+    store.prune_chapter_lists(16).await.unwrap();
+    assert_eq!(stored_lists(store).await.0, 1, "only the played list stays");
+}
+
+#[tokio::test]
+async fn a_claim_racing_a_prune_keeps_its_list_whole_under_every_profile() {
+    for profile in Profile::ALL {
+        let store = memory(profile).await.into_store();
+        claims_race_a_prune(&store, 20).await;
+    }
+}
+
+/// The same race on PostgreSQL, where the two batches really overlap and
+/// only the `chapter_lists` row lock orders them.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
+async fn postgres_a_claim_racing_a_prune_keeps_its_list_whole() {
+    let store = crate::store::tests::postgres_test_store().await;
+    claims_race_a_prune(&store, 200).await;
+}
+
+/// A resolved list whose rows are gone for good is reported, not read as an
+/// edition without chapters.
+#[tokio::test]
+async fn a_resolved_list_that_is_missing_is_an_error_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let edition = edition(&store, "B0CHAP0013").await;
+        let marks = list("Track", 3);
+        store
+            .record_chapter_claim(&edition, &claim(store_chapters(), &marks))
+            .await
+            .unwrap();
+        chapter_list_entries::Entity::delete_many()
+            .exec(store.db())
+            .await
+            .unwrap();
+        let damaged = store.edition_chapters(&edition).await.unwrap_err();
+        assert!(
+            damaged.to_string().contains("is damaged"),
+            "{name}: {damaged}"
+        );
+        chapter_lists::Entity::delete_many()
+            .exec(store.db())
+            .await
+            .unwrap();
+        let missing = store.edition_chapters(&edition).await.unwrap_err();
+        assert!(
+            missing.to_string().contains("is missing"),
+            "{name}: {missing}"
+        );
+    }
+}
