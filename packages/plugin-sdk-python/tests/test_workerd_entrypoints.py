@@ -524,9 +524,7 @@ class NamedEntrypointTests(unittest.IsolatedAsyncioTestCase):
         page = await Keeping().bookclerkInvoke({}, "listeningSessions", {"cursor": "a"})
         self.assertEqual(page, {"items": [], "cursor": "a1", "more": False})
         with self.assertRaises(PluginError) as ctx:
-            await RemoteLibraryEntrypoint().bookclerkInvoke(
-                {}, "listeningSessions", {"cursor": ""}
-            )
+            await RemoteLibraryEntrypoint().bookclerkInvoke({}, "listeningSessions", {"cursor": ""})
         self.assertEqual(ctx.exception.code, "unsupported")
 
     async def test_cli_invoke_allowlisted(self) -> None:
