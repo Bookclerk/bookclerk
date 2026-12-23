@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent
 import { ChevronRight, Loader2, Search } from "lucide-react";
 import { CoverThumb } from "@/components/CoverThumb";
 import { WishIconButton } from "@/components/TitleActions";
+import { TasteMatch } from "@/components/TasteMatch";
 import { useTitlePrices } from "@/components/titlePrices";
 import { Input } from "@/components/ui/input";
 import { inLibraryLabel, searchCatalog, type CatalogSearchHit, type TitleRequest } from "@/lib/api";
@@ -80,8 +81,9 @@ function QuickRow({
             <span className="block truncate text-sm text-teal-text">{owned}</span>
           ) : null}
         </span>
-        <span className="max-w-[45%] shrink-0 text-right text-sm font-semibold text-ink">
+        <span className="flex max-w-[45%] shrink-0 flex-col items-end text-right text-sm font-semibold text-ink">
           {(here ? owned : price) ?? (prices.loading ? <span aria-hidden>…</span> : null)}
+          {here ? null : <TasteMatch match={title.taste_match} />}
         </span>
       </button>
       {here ? null : (

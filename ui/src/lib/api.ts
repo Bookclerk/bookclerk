@@ -828,7 +828,7 @@ function normalizeRole(raw: string | undefined): AuthRole | undefined {
   return undefined;
 }
 
-async function parseJson<T>(res: Response): Promise<T> {
+export async function parseJson<T>(res: Response): Promise<T> {
   if (!res.ok) {
     const text = await res.text().catch(() => "");
     let message = text || `${res.status} ${res.statusText}`;
@@ -918,7 +918,7 @@ export async function fetchRetryingBusy(
   return res;
 }
 
-async function fetchWithTimeout(
+export async function fetchWithTimeout(
   input: RequestInfo | URL,
   init: RequestInit | undefined,
   ms: number,
@@ -5961,6 +5961,8 @@ export type CatalogSortDir = "asc" | "desc";
  * Server-side include/exclude filters for catalog search.
  */
 export type CatalogSearchFilters = {
+  /** Least match with the viewer's taste, a percentage. */
+  min_match?: "80" | "60";
   authors?: string[];
   narrators?: string[];
   series?: string[];
@@ -6563,7 +6565,8 @@ export async function searchCatalog(
     /** @deprecated use page_size */
     limit?: number;
     cursor?: string | null;
-    sort?: CatalogSearchSort;
+    /** `for_you` puts each page in the order of the viewer's taste. */
+    sort?: CatalogSearchSort | "for_you";
     sort_dir?: CatalogSortDir;
     field?: "author" | "narrator" | "series" | "genre";
     lang?: string;
@@ -6623,6 +6626,7 @@ export async function searchCatalog(
   if (f?.max_length_minutes != null && f.max_length_minutes > 0) {
     sp.set("max_length_minutes", String(f.max_length_minutes));
   }
+  if (f?.min_match) sp.set("min_match", f.min_match);
   const res = await fetchWithTimeout(
     `/api/discover/search?${sp}`,
     { credentials: "include" },

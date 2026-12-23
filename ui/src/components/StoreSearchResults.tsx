@@ -1,6 +1,8 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useContext, useMemo, useState, type ReactNode } from "react";
 import { Star } from "lucide-react";
 import { CoverThumb } from "@/components/CoverThumb";
+import { TasteMatch } from "@/components/TasteMatch";
+import { PreferencesContext } from "@/components/preferencesContext";
 import { StoreLogo } from "@/components/StoreLogo";
 import { PlayIconButton, SampleIconButton, WishIconButton } from "@/components/TitleActions";
 import { useReached, useTitlePrices } from "@/components/titlePrices";
@@ -86,6 +88,16 @@ function CustomerRating({ title, className }: { title: CatalogTitle; className?:
       <span className="sr-only"> out of 5 stars</span>
     </span>
   );
+}
+
+/**
+ * How well a result matches the viewer's taste. A book the library holds
+ * has none: the search does not say whether the viewer has heard it.
+ *
+ * @param props - The result.
+ */
+function ResultMatch({ title }: { title: CatalogTitle }) {
+  return held(title) ? null : <TasteMatch match={title.taste_match} />;
 }
 
 /**
@@ -292,7 +304,10 @@ function ResultCover({ title, ...handlers }: ResultProps) {
       <div className="text-sm">
         <Availability title={title} />
         {held(title) ? null : (
-          <PriceLine title={title} prices={prices} className="block truncate text-ink/75" />
+          <div className="flex items-center justify-between gap-2">
+            <PriceLine title={title} prices={prices} className="min-w-0 truncate text-ink/75" />
+            <ResultMatch title={title} />
+          </div>
         )}
         <CustomerRating title={title} className="text-ink" />
       </div>
@@ -362,10 +377,13 @@ function ResultRow({ title, ...handlers }: ResultProps) {
         {facts ? (
           <p className="hidden truncate text-xs text-ink/70 @3xl/results:block">{facts}</p>
         ) : null}
-        <p className="flex items-center gap-3 text-sm empty:hidden @3xl/results:hidden">
+        <p className="flex flex-wrap items-center gap-x-3 text-sm empty:hidden @3xl/results:hidden">
           <CustomerRating title={title} />
+          <ResultMatch title={title} />
           {title.length_minutes ? (
-            <span className="text-ink/70">{formatDuration(title.length_minutes)}</span>
+            <span className="whitespace-nowrap text-ink/70">
+              {formatDuration(title.length_minutes)}
+            </span>
           ) : null}
         </p>
         <div className="text-sm font-semibold">
@@ -379,8 +397,9 @@ function ResultRow({ title, ...handlers }: ResultProps) {
           )}
         </div>
       </div>
-      <div className="hidden justify-self-end text-sm font-semibold text-ink @3xl/results:block">
+      <div className="hidden flex-col items-end justify-self-end text-sm font-semibold text-ink @3xl/results:flex">
         <CustomerRating title={title} />
+        <ResultMatch title={title} />
       </div>
       <p className="hidden justify-self-end text-sm text-ink/70 @3xl/results:block">
         {title.length_minutes ? formatDuration(title.length_minutes) : null}
@@ -468,9 +487,15 @@ function StoreCell({
 /**
  * One result as a row of the price table.
  *
- * @param props - The result, the stores with a column, and the handlers.
+ * @param props - The result, the stores with a column, whether matches have
+ *   one, and the handlers.
  */
-function PriceRow({ title, stores, ...handlers }: ResultProps & { stores: readonly string[] }) {
+function PriceRow({
+  title,
+  stores,
+  matched,
+  ...handlers
+}: ResultProps & { stores: readonly string[]; matched: boolean }) {
   const [ref, near] = useReached<HTMLTableRowElement>();
   const [prices, priced] = useResult(title, near);
   const open = () => handlers.onOpen(priced);
@@ -486,6 +511,11 @@ function PriceRow({ title, stores, ...handlers }: ResultProps & { stores: readon
           </div>
         </div>
       </th>
+      {matched ? (
+        <td className="px-2 text-right">
+          <ResultMatch title={title} />
+        </td>
+      ) : null}
       <td className="px-2 text-right">
         <CustomerRating title={title} />
       </td>
@@ -534,10 +564,13 @@ function PriceCard({ title, stores, ...handlers }: ResultProps & { stores: reado
             className="font-display text-lg leading-snug font-semibold"
           />
           <p className="truncate text-sm text-ink/70">{title.authors ?? "Unknown author"}</p>
-          <p className="flex items-center gap-3 text-sm empty:hidden">
+          <p className="flex flex-wrap items-center gap-x-3 text-sm empty:hidden">
             <CustomerRating title={title} />
+            <ResultMatch title={title} />
             {title.length_minutes ? (
-              <span className="text-ink/70">{formatDuration(title.length_minutes)}</span>
+              <span className="whitespace-nowrap text-ink/70">
+                {formatDuration(title.length_minutes)}
+              </span>
             ) : null}
           </p>
           <Availability title={title} className="text-sm font-semibold" />
@@ -589,6 +622,9 @@ export function StoreSearchResults({
   roomForTable,
   ...handlers
 }: StoreSearchResultsProps) {
+  const hidden = useContext(PreferencesContext)?.tasteMatchShown === false;
+  /** Whether any result shows a match: without one its column would be empty. */
+  const matched = !hidden && titles.some((title) => !held(title) && title.taste_match != null);
   const each = (Item: (props: ResultProps) => ReactNode) =>
     titles.map((title) => <Item key={title.work_key} title={title} {...handlers} />);
   switch (layout) {
@@ -616,6 +652,11 @@ export function StoreSearchResults({
                 <th scope="col" className="pl-0! text-left">
                   Book
                 </th>
+                {matched ? (
+                  <th scope="col" className="text-right whitespace-nowrap">
+                    For you
+                  </th>
+                ) : null}
                 <th scope="col" className="text-right">
                   Rating
                 </th>
@@ -632,7 +673,13 @@ export function StoreSearchResults({
             </thead>
             <tbody>
               {titles.map((title) => (
-                <PriceRow key={title.work_key} title={title} stores={stores} {...handlers} />
+                <PriceRow
+                  key={title.work_key}
+                  title={title}
+                  stores={stores}
+                  matched={matched}
+                  {...handlers}
+                />
               ))}
             </tbody>
           </table>

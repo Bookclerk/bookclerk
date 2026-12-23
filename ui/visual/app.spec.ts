@@ -3043,6 +3043,29 @@ test("a store search is in the address: its text, order, filters and open book",
   expect(problems).toEqual([]);
 });
 
+test("a store search is ordered and filtered by the viewer's taste", async ({ page }) => {
+  const { problems } = await serveSamples(page, "owner");
+  const asked: URL[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === "/api/discover/search") asked.push(url);
+  });
+  await page.goto(APP_ORIGIN + "/discover?q=stevenson");
+  await expect(page.getByText("92% match with your taste")).toBeVisible();
+  // One that came without a match gets it once the server has measured it.
+  await expect(page.getByText("74% match with your taste")).toBeVisible();
+
+  await page.getByLabel("Sort by").selectOption({ label: "For you" });
+  await expect(page).toHaveURL(/[?&]sort=for_you/);
+  await expect(page.getByRole("button", { name: /^Sort (ascending|descending)/ })).toHaveCount(0);
+  await openFilters(page);
+  await page.getByRole("checkbox", { name: /^80% or better/ }).check();
+  await expect(page).toHaveURL(/[?&]match=80/);
+  await expect.poll(() => asked.at(-1)?.searchParams.get("min_match")).toBe("80");
+  expect(asked.at(-1)?.searchParams.get("sort")).toBe("for_you");
+  expect(problems).toEqual([]);
+});
+
 test("the store search layout is saved for the patron", async ({ page }) => {
   await serveSamples(page, "owner");
   const saved: unknown[] = [];

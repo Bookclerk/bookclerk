@@ -19,6 +19,12 @@ export type RuntimeChoice = Exclude<RuntimeBucket, "any">;
 /** A customer rating the filters offer: that many stars and up. */
 export type RatingChoice = 3 | 4;
 
+/** A match with the viewer's taste the filters offer: that percentage and up. */
+export type MatchChoice = "80" | "60";
+
+/** An order of the results; `for_you` is by the match with the viewer's taste. */
+export type StoreSortKey = CatalogSortKey | "for_you";
+
 /** A store search: its text, order and filters. */
 export interface StoreSearchAddress {
   /** The search text, trimmed, of at least {@link MIN_SEARCH_LENGTH} characters. */
@@ -26,13 +32,15 @@ export interface StoreSearchAddress {
   /** Search one field of the stores' catalogs instead of everything. */
   field?: CatalogSearchField;
   /** The order; absent for the viewer's preferred one. */
-  sort?: CatalogSortKey;
+  sort?: StoreSortKey;
   /** The order's direction; absent for the usual one of the order. */
   dir?: "asc" | "desc";
   /** A language code or `__all__`; absent for the preferred language. */
   language?: string;
   /** The only stores to show; empty for all the viewer has not left out. */
   stores: string[];
+  /** Matches with the viewer's taste; the lowest one counts, and none is any. */
+  matches: MatchChoice[];
   /** Customer ratings; the lowest one counts, and none is any rating. */
   ratings: RatingChoice[];
   /** Runtimes to show; none is any length. */
@@ -63,8 +71,9 @@ const NAME_PARAMS: Record<NameFilter, string> = {
 };
 
 /** Search orders by the name the address gives them. */
-const SORTS: Record<CatalogSortKey, true> = {
+const SORTS: Record<StoreSortKey, true> = {
   relevance: true,
+  for_you: true,
   popularity: true,
   rating: true,
   title: true,
@@ -106,6 +115,7 @@ export const STORE_SEARCH_PARAMS: readonly string[] = [
   "dir",
   "lang",
   "store",
+  "match",
   "rating",
   "length",
   "owned",
@@ -149,6 +159,7 @@ export function newStoreSearch(q: string): StoreSearchAddress {
   return {
     q: q.trim(),
     stores: [],
+    matches: [],
     ratings: [],
     runtimes: [],
     authors: [],
@@ -181,6 +192,7 @@ export function readStoreSearchAddress(search: string): StoreSearchAddress | nul
     dir: dir === "asc" || dir === "desc" ? dir : undefined,
     language: /^(?:[a-z]{2,3}|__all__)$/.test(language) ? language : undefined,
     stores: readValues(params, "store").map((store) => store.toLowerCase()),
+    matches: (["80", "60"] as const).filter((least) => params.getAll("match").includes(least)),
     ratings: ([4, 3] as const).filter((stars) => params.getAll("rating").includes(String(stars))),
     runtimes: (Object.keys(RUNTIMES) as RuntimeChoice[]).filter((runtime) =>
       params.getAll("length").includes(runtime),
@@ -212,6 +224,7 @@ export function writeStoreSearchAddress(search: string, state: StoreSearchAddres
     if (state.dir) params.set("dir", state.dir);
     if (state.language) params.set("lang", state.language);
     for (const store of state.stores) params.append("store", store);
+    for (const least of state.matches) params.append("match", least);
     for (const stars of state.ratings) params.append("rating", String(stars));
     for (const runtime of state.runtimes) params.append("length", runtime);
     for (const filter of Object.keys(NAME_PARAMS) as NameFilter[]) {

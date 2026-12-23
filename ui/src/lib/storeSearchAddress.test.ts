@@ -18,6 +18,7 @@ const FULL: StoreSearchAddress = {
   dir: "desc",
   language: "de",
   stores: ["libro", "chirp"],
+  matches: ["80"],
   ratings: [4],
   runtimes: ["under6", "over20"],
   authors: ["Verne, Jules"],

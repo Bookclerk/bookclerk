@@ -320,6 +320,23 @@ const STORE_RESULTS = [
 ] as const;
 
 /**
+ * How well the search results match the owner's taste. The rest came
+ * without a match, which the page asks for.
+ */
+const STORE_MATCHES: Record<string, number> = {
+  s6: 92,
+  "r-jekyll": 86,
+  "r-catriona": 81,
+  "r-arrow": 67,
+  "r-verses": 34,
+};
+
+/** The match a page is told of when it asks for a result that came without one. */
+const LATE_MATCHES: Record<string, number> = {
+  "The Master of Ballantrae: A Winter's Tale": 74,
+};
+
+/**
  * One store's offer for a search result.
  *
  * @param key - The result's key.
@@ -363,6 +380,7 @@ function storeHit(r: (typeof STORE_RESULTS)[number]) {
     description: `<p>${r.title} by Robert Louis Stevenson. A public-domain classic of the sea, the heather and the inn at the edge of the cove, in a new unabridged recording made for listening by the fire.</p>`,
     purchase_hints: offers,
     ...("series" in r ? { series: r.series, series_index: r.position } : {}),
+    ...(r.key in STORE_MATCHES ? { taste_match: STORE_MATCHES[r.key] } : {}),
     ...(held ? { in_library: held.as, library_work_id: held.id } : {}),
   };
 }
@@ -1662,6 +1680,14 @@ function signedIn(viewer: "owner" | "operator"): Routes {
     }),
     "GET /api/library/works/meaning": () => ({
       json: { search: "ready", similar: "ready" },
+    }),
+    "POST /api/discover/taste/matches": (body) => ({
+      json: {
+        matches: ((body as { books?: { title?: string }[] } | null)?.books ?? []).map(
+          (book) => LATE_MATCHES[book.title ?? ""] ?? null,
+        ),
+        pending: false,
+      },
     }),
     "POST /api/discover/taste/radar": () => ({
       json: {
