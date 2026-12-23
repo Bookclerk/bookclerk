@@ -321,6 +321,15 @@ impl ReadySignIn {
         }
     }
 
+    /// A sign-in that is due a refresh now.
+    #[cfg(test)]
+    pub(crate) fn overdue(credentials: Vec<u8>) -> Self {
+        Self {
+            credentials,
+            due_at: 0,
+        }
+    }
+
     /// True once it should be taken from [`ready_sign_in`] again before the
     /// next call.
     pub(crate) fn is_due(&self) -> bool {

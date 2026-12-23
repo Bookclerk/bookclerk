@@ -3317,6 +3317,10 @@ async fn drain_reply(
 }
 
 #[cfg(test)]
+#[path = "source_sign_in_tests.rs"]
+mod sign_in_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use bookclerk_library::configure_master_key;
