@@ -85,7 +85,7 @@ BASELINE_PATH = re.compile(
 
 #: The end of the id of a full-page screenshot: the whole scrolled page,
 #: beside the one ``<id>--<theme>.png`` cut to the phone's screen
-#: (ui/visual/app.spec.ts). The review comment links it from its screen's row
+#: (ui/visual/app.spec.ts). The review comment links it under its screen's image
 #: instead of showing it, so a tall page does not stretch the table.
 FULL_PAGE = "--full"
 
@@ -292,6 +292,15 @@ CATEGORIES = (
     ("added", "New", ("Proposed",)),
     ("removed", "Removed", ("Approved",)),
 )
+
+#: Most screens in one collapsed section of a comment, so opening a section
+#: shows a stretch a reviewer can scroll, not the whole set.
+SCREENS_PER_SECTION = 10
+
+#: How the images of each viewport sit in a comment: how many go side by
+#: side, and the widest one is drawn, in CSS pixels. Together they fill the
+#: width of a pull request comment. The image itself opens at full size.
+IMAGE_LAYOUT = {"desktop": (2, 360), "phone": (4, 168)}
 
 #: Largest event or API document read, in bytes.
 MAX_DOCUMENT_BYTES = 4 * 1024 * 1024
@@ -513,6 +522,22 @@ def full_page_screen(path: str) -> str | None:
     return f"{viewport}/{name[: -len(FULL_PAGE)]}--{theme}.png"
 
 
+def image_width(data: bytes) -> int | None:
+    """The width a screenshot was taken at, for drawing it no larger.
+
+    # Arguments
+    * ``data``: the PNG file.
+
+    # Returns
+    Its width in pixels, or ``None`` when the header cannot be read: the
+    comment then draws it at the widest its viewport allows.
+    """
+    try:
+        return png_size(data)[0]
+    except VisualBaselinesError:
+        return None
+
+
 def render_comment(
     head: str,
     set_commit: str,
@@ -538,20 +563,18 @@ def render_comments(
     changes: list[tuple[str, str]],
     raw_base: str,
     bot_login: str,
+    widths: dict[tuple[str, str], int | None] | None = None,
 ) -> list[str]:
     """Renders the bot's review comment for a proposed set, and the
-    continuation comments that hold the images it has no room for.
+    continuation comments that hold the screens it has no room for.
 
-    The review comment holds every change: a summary line with the count in
-    each category, the approval checkbox, then one collapsed section per
-    category. Changed screenshots show the approved and proposed image, new
-    ones only the proposed and removed ones only the approved. A full-page
-    screenshot (``full_page_screen``) is a "full page" link rather than an
-    image, on its screen's row when that changed the same way. A set too
-    large for one GitHub comment lists the rows that no longer fit by name
-    alone, says so under the summary, and shows their images in
-    continuation comments (each opened by ``MORE_MARKER``), so every image
-    can still be reviewed.
+    The review comment opens with a summary line with the count in each
+    category and the approval checkbox. Below it, and in the continuation
+    comments (each opened by ``MORE_MARKER``), come the screens of each
+    category in collapsed sections of at most ``SCREENS_PER_SECTION``. A
+    screen is one page or component: all its viewports and themes sit
+    together (``_screen_blocks``) and never split between comments, and no
+    screen is listed without its images.
 
     # Arguments
     * ``head``: the pull request head the set was recorded from.
@@ -562,16 +585,20 @@ def render_comments(
     * ``raw_base``: the raw-file URL prefix of the baselines repository,
       such as ``https://raw.githubusercontent.com/<owner>/<repo>``.
     * ``bot_login``: the automation App's login, for the reply command.
+    * ``widths``: the pixel width of each ``(column, path)`` image, from
+      ``image_width``, so a small component is not drawn enlarged.
 
     # Returns
     The review comment's body, opened by ``MARKER``, then each continuation
     comment's body in order; each body at most ``MAX_COMMENT_CHARS``.
     """
-    by_kind = {kind: [p for p, c in changes if c == kind] for kind, _, _ in CATEGORIES}
+    totals = {
+        kind: sum(1 for _, c in changes if c == kind) for kind, _, _ in CATEGORIES
+    }
     counts = ", ".join(
-        f"{len(by_kind[kind])} {title.lower()}"
+        f"{totals[kind]} {title.lower()}"
         for kind, title, _ in CATEGORIES
-        if by_kind[kind]
+        if totals[kind]
     )
     head_lines = [
         f"<!-- bookclerk-visual-baselines v1 head={head} set={set_commit} -->",
@@ -590,135 +617,193 @@ def render_comments(
         f"Without write access, a visual reviewer approves by replying `{approve_command(bot_login)}`.",
         "",
     ]
-
-    def image(column: str, path: str) -> str | None:
-        """The raw URL of ``path``'s image in ``column``, if there is one."""
-        if column == "Proposed":
-            return f"{raw_base}/{set_commit}/{path}"
-        commit = approved.get(path)
-        return f"{raw_base}/{commit}/{path}" if commit else None
-
-    def cell(column: str, path: str, full: str | None) -> str:
-        """``path``'s image in ``column`` (a link for a full page), then a
-        link to the full page ``full`` when the row carries one."""
-        url = image(column, path)
-        if url is None:
-            shown = "none"
-        elif full_page_screen(path) is not None:
-            shown = f"[full page]({url})"
-        else:
-            shown = f"![{column.lower()}]({url})"
-        full_url = image(column, full) if full else None
-        return f"{shown}<br>[full page]({full_url})" if full_url else shown
-
-    sections: list[tuple[str, list[str], list[str], list[str], list[str]]] = []
-    for kind, title, columns in CATEGORIES:
-        paths = by_kind[kind]
-        if not paths:
-            continue
-        header = [
-            "| Screenshot | " + " | ".join(columns) + " |",
-            "| --- |" + " --- |" * len(columns),
-        ]
-        top = [f"<details><summary>{title} ({len(paths)})</summary>", "", *header]
-        # A full page whose screen is in the same category rides on its row.
-        present = set(paths)
-        riders = {
-            screen: path
-            for path in paths
-            if (screen := full_page_screen(path)) is not None and screen in present
-        }
-        listed = [p for p in paths if full_page_screen(p) not in present]
-        rows = []
-        for path in listed:
-            full = riders.get(path)
-            cells = [cell(column, path, full) for column in columns]
-            rows.append(f"| `{path[:-4]}` | " + " | ".join(cells) + " |")
-        bare = [f"| `{path[:-4]}` |" + " |" * len(columns) for path in listed]
-        sections.append((title, header, top, rows, bare))
-    tail = ["</details>", ""]
     # Room for the note a set that overflows gets under its summary.
     note_room = 160
+    pages: list[list[str]] = [head_lines]
     size = sum(len(line) + 1 for line in head_lines) + note_room
-    size += sum(
-        sum(len(line) + 1 for line in top + tail) + sum(len(r) + 1 for r in bare)
-        for _, _, top, _, bare in sections
-    )
-    lines = list(head_lines)
-    overflow: list[tuple[str, list[str], list[str]]] = []
-    for title, header, top, rows, bare in sections:
-        lines += top
-        left: list[str] = []
-        for row, plain in zip(rows, bare, strict=True):
-            # Swap a bare row for its imaged one while the whole body fits.
-            if size - len(plain) + len(row) <= MAX_COMMENT_CHARS:
-                size += len(row) - len(plain)
-                lines.append(row)
-            else:
-                lines.append(plain)
-                left.append(row)
-        lines += tail
-        if left:
-            overflow.append((title, header, left))
-    pages = _continuation_pages(set_commit, overflow)
-    if pages:
-        missing = sum(len(left) for _, _, left in overflow)
-        lines.insert(
-            len(head_lines) - 1,
-            f"\n{missing} row(s) below have no room for their images here; "
-            f"they are in the {len(pages)} comment(s) that follow.",
+    screens_on_first = 0
+    total_screens = 0
+    for title, blocks in _screen_blocks(
+        set_commit, approved, changes, raw_base, widths or {}
+    ):
+        total_screens += len(blocks)
+        start = 0
+        while start < len(blocks):
+            # The section's own lines, at their longest: the summary names
+            # its first and last screen.
+            used = 0
+            end = start
+            while end < len(blocks) and end - start < SCREENS_PER_SECTION:
+                frame = len("\n".join(_section(title, blocks, start, end + 1, []))) + 1
+                need = used + len(blocks[end][1]) + 1
+                if size + frame + need > MAX_COMMENT_CHARS:
+                    break
+                used = need
+                end += 1
+            if end == start and size > _continuation_size(set_commit, len(pages)):
+                # Not even one screen fits: go on in a fresh comment.
+                pages.append(_continuation_head(set_commit, len(pages)))
+                size = _continuation_size(set_commit, len(pages) - 1)
+                continue
+            # A screen alone in a fresh comment always goes in.
+            end = max(end, start + 1)
+            section = _section(
+                title, blocks, start, end, [text for _, text in blocks[start:end]]
+            )
+            pages[-1].extend(section)
+            size += sum(len(line) + 1 for line in section)
+            if len(pages) == 1:
+                screens_on_first += end - start
+            start = end
+    if len(pages) > 1:
+        # Under the reply command, before the blank line that ends the head.
+        note = (
+            f"{total_screens - screens_on_first} of {total_screens} screen(s) have no "
+            f"room here; they are in the {len(pages) - 1} comment(s) that follow."
         )
-    return ["\n".join(lines), *pages]
+        pages[0][8:8] = ["", note]
+    return ["\n".join(page) for page in pages]
 
 
-def _continuation_pages(
-    set_commit: str, overflow: list[tuple[str, list[str], list[str]]]
+def _continuation_head(set_commit: str, part: int) -> list[str]:
+    """The opening lines of continuation comment ``part`` (from 1)."""
+    return [
+        f"<!-- bookclerk-visual-baselines-more v1 set={set_commit} part={part} -->",
+        "### Visual changes, continued",
+        "",
+    ]
+
+
+def _continuation_size(set_commit: str, part: int) -> int:
+    """The characters ``_continuation_head`` takes in a body."""
+    return sum(len(line) + 1 for line in _continuation_head(set_commit, part))
+
+
+def _section(
+    title: str, blocks: list[tuple[str, str]], start: int, end: int, body: list[str]
 ) -> list[str]:
-    """Lays the imaged rows the review comment had no room for out over
-    continuation comments.
+    """One collapsed section holding ``blocks[start:end]``.
 
     # Arguments
-    * ``set_commit``: the baselines commit holding the proposed set.
-    * ``overflow``: per category with rows left over, its title, its table
-      header and those rows, in the review comment's order.
+    * ``title``: the category's title.
+    * ``blocks``: every screen of the category, from ``_screen_blocks``.
+    * ``start``, ``end``: the screens this section holds.
+    * ``body``: their rendered blocks (empty to measure the frame alone).
 
     # Returns
-    Each continuation comment's body, opened by ``MORE_MARKER`` and at most
-    ``MAX_COMMENT_CHARS`` long; empty when nothing overflowed.
+    The section's lines; the summary says which screens are inside when it
+    is not all of them.
     """
-    pages: list[list[str]] = []
-    page: list[str] = []
-    size = 0
+    if start == 0 and end == len(blocks):
+        summary = f"{title}: {end} screen(s)"
+    else:
+        summary = (
+            f"{title}: screens {start + 1} to {end} of {len(blocks)}, "
+            f"<code>{blocks[start][0]}</code> to <code>{blocks[end - 1][0]}</code>"
+        )
+    return [f"<details><summary>{summary}</summary>", "", *body, "</details>", ""]
 
-    def start() -> None:
-        nonlocal page, size
-        page = [
-            f"<!-- bookclerk-visual-baselines-more v1 set={set_commit} part={len(pages) + 1} -->",
-            "### Visual changes, continued",
-            "",
-        ]
-        pages.append(page)
-        size = sum(len(line) + 1 for line in page)
 
-    for title, header, rows in overflow:
-        opened = False
-        for row in rows:
-            heading = [f"#### {title}", "", *header]
-            need = (
-                len(row) + 1 + (0 if opened else sum(len(h) + 1 for h in heading) + 1)
-            )
-            if not page or size + need > MAX_COMMENT_CHARS:
-                start()
-                opened = False
-                need = len(row) + 1 + sum(len(h) + 1 for h in heading) + 1
-            if not opened:
-                if len(page) > 3:
-                    page.append("")
-                page.extend(heading)
-                opened = True
-            page.append(row)
-            size += need
-    return ["\n".join(p) for p in pages]
+def _screen_blocks(
+    set_commit: str,
+    approved: dict[str, str],
+    changes: list[tuple[str, str]],
+    raw_base: str,
+    widths: dict[tuple[str, str], int | None],
+) -> list[tuple[str, list[tuple[str, str]]]]:
+    """Renders the changed screens of each category.
+
+    A block is the screen's name over one or more small tables, laid out by
+    ``IMAGE_LAYOUT``: desktop images two to a row, phone images four, light
+    before dark, the approved image beside the proposed one. A full-page
+    screenshot (``full_page_screen``) is a link rather than an image, so a
+    tall page does not stretch the table: under its screen's image when that
+    changed too and has the columns for it, else in a cell of its own.
+
+    # Arguments
+    As for ``render_comments``.
+
+    # Returns
+    Per category with changes, in ``CATEGORIES`` order: its title, and the
+    name and Markdown of each screen, sorted by name.
+    """
+    kinds = dict(changes)
+    columns_of = {kind: columns for kind, _, columns in CATEGORIES}
+
+    def url(column: str, path: str) -> str:
+        """The raw URL of ``path``'s image in ``column``."""
+        commit = set_commit if column == "Proposed" else approved[path]
+        return f"{raw_base}/{commit}/{path}"
+
+    # Each full page that rides on its screen's images, by screen.
+    riders: dict[str, str] = {}
+    for path, kind in kinds.items():
+        screen = full_page_screen(path)
+        if screen in kinds and set(columns_of[kind]) <= set(columns_of[kinds[screen]]):
+            riders[screen] = path
+    riding = set(riders.values())
+
+    def cell(column: str, path: str, widest: int) -> str:
+        """``path``'s image in ``column`` and the link to its full page."""
+        if full_page_screen(path) is not None:
+            return f"[full page]({url(column, path)})"
+        width = min(widest, widths.get((column, path)) or widest)
+        shown = (
+            f'<img alt="{column.lower()}" width="{width}" src="{url(column, path)}">'
+        )
+        full = riders.get(path)
+        if full is None:
+            return shown
+        if column not in columns_of[kinds[full]]:
+            # Keeps the images of the row level with each other.
+            return f"{shown}<br>no full page"
+        # Said only when the full page changed differently from its screen.
+        differs = kinds[full] != kinds[path]
+        note = (
+            {"added": " (new)", "removed": " (removed)"}[kinds[full]] if differs else ""
+        )
+        return f"{shown}<br>[full page{note}]({url(column, full)})"
+
+    found: list[tuple[str, list[tuple[str, str]]]] = []
+    for category, title, columns in CATEGORIES:
+        # Screen name -> viewport -> its (theme, path) screenshots.
+        screens: dict[str, dict[str, list[tuple[str, str]]]] = {}
+        for path, kind in kinds.items():
+            match = BASELINE_PATH.fullmatch(path)
+            if kind != category or path in riding or match is None:
+                continue
+            viewport, name, theme = match.groups()
+            name = name.removesuffix(FULL_PAGE)
+            screens.setdefault(name, {}).setdefault(viewport, []).append((theme, path))
+        blocks: list[tuple[str, str]] = []
+        for name in sorted(screens):
+            lines = [f"**`{name}`**", ""]
+            for viewport in VIEWPORTS:
+                across, widest = IMAGE_LAYOUT[viewport]
+                cells = [
+                    (
+                        f"{viewport.capitalize()} {theme}"
+                        + (f", {column.lower()}" if len(columns) > 1 else ""),
+                        cell(column, path, widest),
+                    )
+                    # "light" sorts after "dark", and shows first.
+                    for theme, path in sorted(
+                        screens[name].get(viewport, []), reverse=True
+                    )
+                    for column in columns
+                ]
+                for i in range(0, len(cells), across):
+                    row = cells[i : i + across]
+                    lines += [
+                        "| " + " | ".join(label for label, _ in row) + " |",
+                        "|" + " --- |" * len(row),
+                        "| " + " | ".join(shown for _, shown in row) + " |",
+                        "",
+                    ]
+            blocks.append((name, "\n".join(lines)))
+        if blocks:
+            found.append((title, blocks))
+    return found
 
 
 def parse_role(raw: bytes) -> str:
