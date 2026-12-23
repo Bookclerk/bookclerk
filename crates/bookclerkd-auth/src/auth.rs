@@ -14,7 +14,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::{Extension, Json};
 use bookclerk_config::{register_secret, session_cookie_flags};
 use bookclerk_control_plane::AdminControl;
-use bookclerk_integrations::session_for_identity;
+use bookclerk_integrations::{session_for_identity, session_for_identity_until};
 use bookclerk_library::{
     classify_session_client, hash_password, hash_token, user_prefs_key, verify_password,
     LibraryError, SessionClientInfo, UserRole, UserStatus, OPERATOR_PREFS_KEY,
@@ -329,6 +329,10 @@ pub struct AuthMeImpersonating {
     /// Display name of the impersonated user when the row exists.
     #[schema(example = "Sam")]
     pub display_name: Option<String>,
+    /// Seconds until the operator session behind the impersonation ends, and
+    /// the impersonation with it. The browser is then signed out.
+    #[schema(example = 840)]
+    pub expires_in_secs: u64,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -1151,7 +1155,7 @@ pub async fn me(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
         // SPA matches a normal user session (stop banner uses `impersonating`).
         if let Some(target_id) = op.impersonating_user_id {
             let (impersonating, prefs_key, identity_id) =
-                impersonation_me_fields(&library, Some(target_id)).await;
+                impersonation_me_fields(&library, target_id, op.expires_at).await;
             let default_view = default_view_for_subject(&library, &prefs_key, identity_id).await;
             let (role, can_acquire, user, portal) =
                 match impersonation_caller_identity(&library, target_id).await {
@@ -1170,7 +1174,7 @@ pub async fn me(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
                     can_acquire,
                     elevated: false,
                     administers_nodes,
-                    impersonating,
+                    impersonating: Some(impersonating),
                     portal,
                     user: match user {
                         Some(u) => Some(
@@ -1398,14 +1402,19 @@ async fn default_view_for_subject(
     }
 }
 
+/// Whole seconds from now until `expires_at`, `0` once it has passed.
+fn seconds_until(expires_at: chrono::DateTime<Utc>) -> u64 {
+    u64::try_from((expires_at - Utc::now()).num_seconds()).unwrap_or(0)
+}
+
 /// Banner, prefs key, and portal identity for an impersonated user (DB misses yield `None` fields).
+///
+/// `expires_at` is when the operator session impersonating them ends.
 async fn impersonation_me_fields(
     library: &bookclerk_library::LibraryStore,
-    user_id: Option<i64>,
-) -> (Option<AuthMeImpersonating>, String, Option<i64>) {
-    let Some(user_id) = user_id else {
-        return (None, OPERATOR_PREFS_KEY.to_string(), None);
-    };
+    user_id: i64,
+    expires_at: chrono::DateTime<Utc>,
+) -> (AuthMeImpersonating, String, Option<i64>) {
     let display_name = match timeout(AUTH_DB_TIMEOUT, library.get_user(user_id)).await {
         Ok(Ok(Some(u))) => u.display_name,
         _ => None,
@@ -1420,10 +1429,11 @@ async fn impersonation_me_fields(
         _ => None,
     };
     (
-        Some(AuthMeImpersonating {
+        AuthMeImpersonating {
             user_id,
             display_name,
-        }),
+            expires_in_secs: seconds_until(expires_at),
+        },
         user_prefs_key(user_id),
         identity_id,
     )
@@ -1785,7 +1795,7 @@ pub async fn elevate_end(
     path = "/api/auth/impersonate",
     request_body = ImpersonateRequest,
     responses(
-        (status = 200, description = "The session now acts as the user. The portal session cookie is set to one of theirs, and the portal session the request carried has ended.", body = ImpersonationStarted),
+        (status = 200, description = "The session now acts as the user. The portal session cookie is set to one of theirs, which ends no later than the operator session, and the portal session the request carried has ended.", body = ImpersonationStarted),
         (status = 401, description = "The caller is not signed in."),
         (status = 403, description = "The session is already impersonating a user, or the target user is disabled."),
         (status = 404, description = "No such user."),
@@ -1805,9 +1815,9 @@ pub async fn impersonate(
         return Err(StatusCode::BAD_REQUEST.into());
     }
     let library = state.library_snapshot().await;
-    let (token_hash, set_cookie) =
+    let (token_hash, set_cookie, op_expires) =
         if let Some(op) = resolve_operator_session(&state, &auth, &headers).await? {
-            (op.token_hash, None)
+            (op.token_hash, None, op.expires_at)
         } else if authorize_operator_bearer_only(&auth, &headers) {
             // Mint a durable session so impersonation state can be stored.
             let session_id = Uuid::new_v4().to_string();
@@ -1826,7 +1836,7 @@ pub async fn impersonate(
             };
             let max_age = auth.session_ttl.as_secs();
             let cookie = format!("{SESSION_COOKIE}={session_id}; {flags}; Max-Age={max_age}");
-            (token_hash, Some(cookie))
+            (token_hash, Some(cookie), expires)
         } else {
             return Err(StatusCode::UNAUTHORIZED.into());
         };
@@ -1856,13 +1866,21 @@ pub async fn impersonate(
             set_cookies.push(v);
         }
     }
+    // It ends with the operator session, so running out of operator access
+    // never leaves the browser signed in as the user.
     {
         let cfg = state.config.read().await;
-        let session_raw = session_for_identity(&library, &cfg.integrations, &identity)
+        // A lifetime too long to represent leaves the operator session's end.
+        let expires = i64::try_from(cfg.integrations.portal_session_ttl_hours)
+            .ok()
+            .and_then(ChronoDuration::try_hours)
+            .and_then(|ttl| Utc::now().checked_add_signed(ttl))
+            .map_or(op_expires, |usual| usual.min(op_expires));
+        let session_raw = session_for_identity_until(&library, &identity, expires, None)
             .await
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         let flags = session_cookie_flags(cfg.integrations.effective_public_origin());
-        let max_age = cfg.integrations.portal_session_ttl_hours * 3600;
+        let max_age = seconds_until(expires);
         let portal_cookie =
             format!("{PORTAL_SESSION_COOKIE}={session_raw}; {flags}; Max-Age={max_age}");
         if let Ok(v) = HeaderValue::from_str(&portal_cookie) {
@@ -1892,6 +1910,7 @@ pub async fn impersonate(
         impersonating: AuthMeImpersonating {
             user_id: target.id,
             display_name: target.display_name,
+            expires_in_secs: seconds_until(op_expires),
         },
     });
     let mut response = (StatusCode::OK, body).into_response();

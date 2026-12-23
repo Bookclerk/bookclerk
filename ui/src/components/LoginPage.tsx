@@ -66,9 +66,17 @@ function loginFailureMessage(err: unknown, fallback: string): string {
  * Operator-token paste is offered only before an Owner exists. Tray handoff
  * still signs the operator in without this form.
  *
- * @param props - Called with the new session after successful sign-in.
+ * @param props - `onSuccess` is called with the new session after successful
+ *   sign-in; `notice` says why the visitor was signed out, when they did not
+ *   do it themselves.
  */
-export function LoginPage({ onSuccess }: { onSuccess: (session: AuthSession) => void }) {
+export function LoginPage({
+  onSuccess,
+  notice,
+}: {
+  onSuccess: (session: AuthSession) => void;
+  notice?: string | null;
+}) {
   const [ticket] = useState(() => {
     dropTicketUnlessInvitePath();
     return inviteTicket();
@@ -279,6 +287,12 @@ export function LoginPage({ onSuccess }: { onSuccess: (session: AuthSession) => 
               ? "This server has no Owner yet. Paste the operator token to finish setup, or sign in if you already have an account."
               : "Sign in with your Bookclerk username and password."}
         </p>
+
+        {notice ? (
+          <p className="mt-4 text-sm font-medium" role="status">
+            {notice}
+          </p>
+        ) : null}
 
         {error ? (
           <p className="mt-4 text-sm font-medium text-brick-text" role="alert">

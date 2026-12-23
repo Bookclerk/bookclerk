@@ -118,6 +118,13 @@ pub struct Recommendation {
     /// Kept only while a feed is built, not stored or served.
     #[serde(skip)]
     pub taste_axis: Option<usize>,
+    /// Whether only a genre the stores were browsed by brought the card
+    /// here, and the subject's taste, measured by meaning, holds nothing
+    /// like it. Such a card stays off the "Popular in" and
+    /// "Picked for you on" shelves; a store's own list still shows it.
+    /// Kept only while a feed is built, not stored or served.
+    #[serde(skip)]
+    pub off_taste: bool,
     /// How close the card is by meaning to each of the subject's wished
     /// works the ranking was given: `(work id, cosine)`, in the order of
     /// those wishes, for the wishes whose work and the card's text both
@@ -840,9 +847,11 @@ pub(crate) async fn rank_candidates(
         .with_wishes(library, &opts.vectors.space, wishes)
         .await?;
     let mut scored: HashMap<String, Recommendation> = HashMap::new();
+    let settled = profile.is_settled();
 
     for (c, text) in candidates.into_iter().zip(&candidate_texts) {
         let similar = similarity.boost_of(text, c.work_id.as_deref());
+        let share = similarity.person_share_of(text, c.work_id.as_deref());
         let (mut score, mut reasons, mut categories) = score_work_against_taste(
             c.authors.as_deref(),
             c.narrators.as_deref(),
@@ -850,7 +859,7 @@ pub(crate) async fn rank_candidates(
             c.series_index.as_deref(),
             &profile,
             similar,
-            similarity.person_share_of(text, c.work_id.as_deref()),
+            share,
         );
         // Origin / category / deals are candidate-specific (not on wishlist rows).
         reasons.insert(0, c.origin.clone());
@@ -858,6 +867,7 @@ pub(crate) async fn rank_candidates(
             c.categories.as_deref(),
             c.seed_categories.as_deref(),
             &profile.liked_categories,
+            share,
         );
         if !genres.reasons.is_empty() {
             score += genres.score;
@@ -873,6 +883,7 @@ pub(crate) async fn rank_candidates(
             score += 2.0;
             push_shelf_category(&mut categories, "follows");
         }
+        let off_taste = settled && off_taste(&c, &categories, share);
         if c.starter_genre.is_some() {
             push_shelf_category(&mut categories, "starter_genre");
         }
@@ -881,6 +892,7 @@ pub(crate) async fn rank_candidates(
         let mut rec = listed_card(c, &opts.region);
         rec.taste_points = similar.map_or(0.0, |similar| similar.score);
         rec.taste_axis = similar.and_then(|similar| similar.axis);
+        rec.off_taste = off_taste;
         rec.wish_fits = similarity.wish_fits_of(text);
         rec.score = score;
         rec.reasons = reasons;
@@ -1057,6 +1069,17 @@ impl TasteProfile {
             series_affinity: scores.series_affinity,
             seed_centroid,
             semantic,
+        })
+    }
+
+    /// Whether the taste's axes hold enough works to say what the taste
+    /// does not hold: as many as end the browsing of starter genres
+    /// ([`crate::precompute::STARTER_GENRE_MIN_SEEDS`]). A thinner taste
+    /// is still being found out, and those genres are there to widen it.
+    fn is_settled(&self) -> bool {
+        self.semantic.as_ref().is_some_and(|semantic| {
+            let works: usize = semantic.axes.iter().map(|axis| axis.members.len()).sum();
+            works >= crate::precompute::STARTER_GENRE_MIN_SEEDS
         })
     }
 }
@@ -2182,6 +2205,8 @@ fn fold_other_recording(owner: &mut Recommendation, other: Recommendation) {
         bookclerk_library::push_queue_wisher(&mut owner.wishers, wisher);
     }
     owner.wish_count = owner.wish_count.max(other.wish_count);
+    // One recording that belongs on the shelves is enough for the work.
+    owner.off_taste &= other.off_taste;
     absorb_signals(
         owner,
         other.score,
@@ -2754,13 +2779,15 @@ async fn seed_embedding_centroid(
     }))
 }
 
-/// Weight of a liked genre the candidate itself lists.
-const OWN_GENRE_WEIGHT: f64 = 0.45;
+/// Most points a candidate's genres add. As with [`AUTHOR_POINTS_MAX`], a
+/// genre helps a candidate without deciding the row: a close fit to the
+/// taste adds up to 6.
+const GENRE_POINTS_MAX: f64 = 3.0;
 
-/// Weight of a liked genre only the seed lists, for a candidate whose store
-/// gave no genres of its own. Lower than [`OWN_GENRE_WEIGHT`]: the store
-/// found the candidate from the seed, but nothing says it shares the genre.
-const SEED_GENRE_WEIGHT: f64 = 0.15;
+/// Share of the genre points a candidate gets from its seed's genres, when
+/// its store gave none of its own: the store found the candidate from the
+/// seed, but nothing says it shares the genre.
+const SEED_GENRE_SHARE: f64 = 1.0 / 3.0;
 
 /// How a candidate's genres move its score.
 #[derive(Debug, Default, PartialEq)]
@@ -2773,41 +2800,84 @@ struct GenreMatch {
 
 /// Scores a candidate's genres against the genres the person likes.
 ///
+/// Each of the candidate's genres is worth up to [`GENRE_POINTS_MAX`],
+/// saturating with how much the person likes it
+/// ([`liked_person_points`]), and the candidate gets their **mean**: a
+/// genre the person does not read counts as nothing. A broad label nearly
+/// every book carries ("Literature & Fiction") so adds little to a book
+/// whose other genres are strange to the taste, and a long list of labels
+/// adds no more than a short one. A genre counts once, however often the
+/// genre ladders repeat it.
+///
 /// The candidate's own genres count when its store gave any. Only when it
-/// gave none do the seed's genres count, at [`SEED_GENRE_WEIGHT`]: a
+/// gave none do the seed's genres count, at [`SEED_GENRE_SHARE`]: a
 /// candidate the store found from a fantasy seed is not fantasy itself (a
-/// title search for *The Great Hunt* found a hunting guide). Each liked genre
-/// counts once, however often the genre ladders repeat it.
+/// title search for *The Great Hunt* found a hunting guide).
 ///
 /// # Arguments
 ///
 /// * `own` - Genres the candidate's store listed for it.
 /// * `seed` - Genres of the taste seed the store was asked about.
 /// * `liked` - Lowercased genre → how much the person likes it.
-fn genre_match(own: Option<&str>, seed: Option<&str>, liked: &HashMap<String, f64>) -> GenreMatch {
+/// * `share` - Share of the points the candidate's fit to the taste gives
+///   ([`liked_person_share`]); `None`, an unknown fit, gives them in full.
+fn genre_match(
+    own: Option<&str>,
+    seed: Option<&str>,
+    liked: &HashMap<String, f64>,
+    share: Option<f64>,
+) -> GenreMatch {
     let own = own.map(genre_tokens).unwrap_or_default();
     let (genres, weight) = if own.is_empty() {
-        (
-            seed.map(genre_tokens).unwrap_or_default(),
-            SEED_GENRE_WEIGHT,
-        )
+        (seed.map(genre_tokens).unwrap_or_default(), SEED_GENRE_SHARE)
     } else {
-        (own, OWN_GENRE_WEIGHT)
+        (own, 1.0)
     };
     let mut seen = HashSet::new();
-    let mut out = GenreMatch::default();
+    let mut points = 0.0;
+    let mut listed = 0.0;
+    let mut reasons = Vec::new();
     for genre in genres {
         let key = genre.to_lowercase();
-        let Some(w) = liked.get(&key) else {
+        let liking = liked.get(&key).copied();
+        if !seen.insert(key) {
             continue;
-        };
-        if seen.insert(key) {
-            out.score += w * weight;
-            out.reasons
-                .push(format!("matches liked category ({genre})"));
+        }
+        listed += 1.0;
+        if let Some(liking) = liking {
+            points += liked_person_points(liking, GENRE_POINTS_MAX);
+            reasons.push(format!("matches liked category ({genre})"));
         }
     }
-    out
+    if reasons.is_empty() {
+        return GenreMatch::default();
+    }
+    GenreMatch {
+        score: points / listed * weight * share.unwrap_or(1.0),
+        reasons,
+    }
+}
+
+/// Whether nothing but a browsed genre speaks for candidate `c`: it came
+/// from asking a store for a genre's popular titles, not from one of the
+/// subject's books, wishes or follows, no liked author, narrator or series
+/// is on it, and its measured fit to the taste is none.
+///
+/// # Arguments
+///
+/// * `c` - The candidate.
+/// * `categories` - The shelf kinds its score has earned so far.
+/// * `share` - [`liked_person_share`] of its fit; `None` when it could not
+///   be measured, which is not a poor fit.
+fn off_taste(
+    c: &crate::candidates::StorefrontCandidate,
+    categories: &[String],
+    share: Option<f64>,
+) -> bool {
+    c.starter_genre.is_some()
+        && c.seed_title.is_none()
+        && categories.iter().all(|kind| kind == "genre")
+        && share.is_some_and(|share| share <= 0.0)
 }
 
 /// Splits a genre / category line into its labels
@@ -2929,6 +2999,7 @@ mod tests {
             Some("Children's Audiobooks; Animals & Nature"),
             Some("Science Fiction & Fantasy; Fantasy; Epic"),
             &likes_fantasy(),
+            None,
         );
         assert_eq!(m, GenreMatch::default());
     }
@@ -2939,8 +3010,13 @@ mod tests {
             Some("Science Fiction & Fantasy; Fantasy; Epic; Fantasy"),
             None,
             &likes_fantasy(),
+            None,
         );
-        assert!((m.score - (2.0 + 1.0) * OWN_GENRE_WEIGHT).abs() < 1e-9);
+        // Three genres, one of them not liked.
+        let mean = (liked_person_points(2.0, GENRE_POINTS_MAX)
+            + liked_person_points(1.0, GENRE_POINTS_MAX))
+            / 3.0;
+        assert!((m.score - mean).abs() < 1e-9);
         assert_eq!(
             m.reasons,
             vec![
@@ -2952,10 +3028,79 @@ mod tests {
 
     #[test]
     fn the_seeds_genres_count_less_when_the_store_gave_none() {
-        let m = genre_match(None, Some("Fantasy"), &likes_fantasy());
-        assert!((m.score - 2.0 * SEED_GENRE_WEIGHT).abs() < 1e-9);
+        let m = genre_match(None, Some("Fantasy"), &likes_fantasy(), None);
+        let own = genre_match(Some("Fantasy"), None, &likes_fantasy(), None);
+        assert!((m.score - own.score * SEED_GENRE_SHARE).abs() < 1e-9);
+        assert!(m.score > 0.0 && m.score < own.score);
         assert_eq!(m.reasons.len(), 1);
-        const { assert!(SEED_GENRE_WEIGHT < OWN_GENRE_WEIGHT) };
+    }
+
+    /// In a large library every broad genre weighs hundreds: the points
+    /// stay within their most, and follow the book's fit.
+    #[test]
+    fn genre_points_are_bounded_and_follow_the_fit() {
+        let liked = HashMap::from([
+            ("literature & fiction".to_string(), 700.0),
+            ("science fiction & fantasy".to_string(), 900.0),
+            ("space opera".to_string(), 40.0),
+        ]);
+        let score = |own: &str, share| genre_match(Some(own), None, &liked, share).score;
+        let space = "Science Fiction & Fantasy; Space Opera";
+        let romance = "Literature & Fiction; Science Fiction & Fantasy; Romance; Harem; Comedy";
+        assert!(score(space, None) <= GENRE_POINTS_MAX);
+        assert!(score(space, None) > 2.0 * score(romance, None));
+        assert!((score(space, Some(0.5)) - score(space, None) / 2.0).abs() < 1e-9);
+        let unfit = genre_match(Some(romance), None, &liked, Some(0.0));
+        assert!(unfit.score.abs() < f64::EPSILON);
+        assert_eq!(unfit.reasons.len(), 2, "the genres are still named");
+    }
+
+    #[test]
+    fn only_a_browsed_title_with_nothing_else_for_it_is_off_taste() {
+        let browsed = || {
+            let mut c = crate::candidates::hit_to_candidate(
+                "audible",
+                bookclerk_source::CatalogHit {
+                    product_id: "B0BROWSED1".into(),
+                    title: "Popular".into(),
+                    ..Default::default()
+                },
+            );
+            c.starter_genre = Some("Action and Adventure".into());
+            c
+        };
+        let genre = [String::from("genre")];
+        assert!(off_taste(&browsed(), &genre, Some(0.0)));
+        assert!(off_taste(&browsed(), &[], Some(0.0)));
+        assert!(!off_taste(&browsed(), &genre, Some(0.1)), "it fits");
+        assert!(!off_taste(&browsed(), &genre, None), "not measured");
+        let author = [String::from("author"), String::from("genre")];
+        assert!(!off_taste(&browsed(), &author, Some(0.0)));
+        let mut related = browsed();
+        related.seed_title = Some("Dune".into());
+        assert!(!off_taste(&related, &genre, Some(0.0)));
+        related.starter_genre = None;
+        assert!(!off_taste(&related, &genre, Some(0.0)));
+    }
+
+    #[test]
+    fn a_work_is_off_taste_only_when_every_card_of_it_is() {
+        let card = |source: &str, expression: &str, off_taste: bool| Recommendation {
+            off_taste,
+            ..sunlit_listing(source, &format!("{source}-1"), expression, 1.0)
+        };
+        for (expression, relation) in [("x-one", "same recording"), ("x-two", "another")] {
+            for (first, second) in [(true, true), (true, false), (false, true)] {
+                let mut map = HashMap::new();
+                upsert_recommendation(&mut map, card("audible", "x-one", first));
+                upsert_recommendation(&mut map, card("libro", expression, second));
+                assert_eq!(
+                    only_card(map).off_taste,
+                    first && second,
+                    "{relation} {first} {second}"
+                );
+            }
+        }
     }
 
     /// A store card for one listing of *The Sunlit Man*, in work
@@ -4069,6 +4214,113 @@ mod tests {
             .await
             .unwrap();
         assert!(none.fits.is_empty());
+    }
+
+    /// A title found by browsing a genre ranks by its fit, not by how many
+    /// liked labels it carries, and one that fits nothing is off taste,
+    /// unless the taste is too thin to say so.
+    #[tokio::test]
+    async fn a_browsed_title_ranks_by_its_fit_not_its_labels() {
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
+            .await
+            .unwrap();
+        let space = bookclerk_library::VectorSpace {
+            model: "@embedder/browsed".into(),
+            revision: "r1".into(),
+            packs: String::new(),
+        };
+        let browsed = |title: &str, genres: &str| {
+            let mut c = crate::candidates::hit_to_candidate(
+                "audible",
+                bookclerk_source::CatalogHit {
+                    product_id: title.replace(' ', "-"),
+                    title: title.into(),
+                    ..Default::default()
+                },
+            );
+            c.categories = Some(genres.into());
+            c.starter_genre = Some("Action and Adventure".into());
+            c
+        };
+        let fits = browsed("The Lost Ranger", "Action & Adventure; Westerns");
+        let labels = browsed(
+            "Trapped in a Dating Sim",
+            "Literature & Fiction; Science Fiction & Fantasy; Action & Adventure; Fantasy",
+        );
+        let unmeasured = browsed("Not Embedded Yet", "Action & Adventure");
+        let rows: Vec<(String, Vec<u8>)> = [(&fits, [1.0, 0.0]), (&labels, [0.0, 1.0])]
+            .into_iter()
+            .map(|(c, vector)| {
+                let hash = text_hash(&candidate_text(c));
+                (hash, crate::embed::vector_to_bytes(&vector))
+            })
+            .collect();
+        let new: Vec<bookclerk_library::NewVector<'_>> = rows
+            .iter()
+            .map(|(hash, bytes)| bookclerk_library::NewVector {
+                target_id: hash,
+                vector: bytes,
+                text_hash: hash,
+            })
+            .collect();
+        library
+            .put_vectors(bookclerk_library::VECTOR_KIND_TEXT, &space, 2, &new)
+            .await
+            .unwrap();
+        let liked = [
+            "literature & fiction",
+            "science fiction & fantasy",
+            "action & adventure",
+            "fantasy",
+        ];
+        let opts = RecommendOptions {
+            vectors: VectorSource::new(space.clone(), None),
+            include_purchase_hints: false,
+            ..RecommendOptions::default()
+        };
+        for (works, settled) in [(5, true), (4, false)] {
+            let mut semantic = SemanticProfile::measured(&space, &[(&[1.0, 0.0], 1.0, 0.0, 1.0)]);
+            semantic.axes[0].members = (0..works)
+                .map(|at| crate::taste_profile::ProfileMember {
+                    work_id: format!("work-{at}"),
+                    weight: 1.0,
+                    evidence: Vec::new(),
+                    also: Vec::new(),
+                    built_with: None,
+                })
+                .collect();
+            let recs = rank_candidates(
+                &library,
+                &SourceRegistry::new(),
+                &ShelfLanguages::Only(std::collections::BTreeSet::from([String::from("en")])),
+                TasteToRank {
+                    scores: TasteScores {
+                        liked_categories: liked.map(|genre| (genre.to_string(), 500.0)).into(),
+                        ..TasteScores::default()
+                    },
+                    semantic: Some(semantic),
+                    wishes: &[],
+                },
+                vec![labels.clone(), unmeasured.clone(), fits.clone()],
+                &opts,
+            )
+            .await
+            .unwrap()
+            .recommendations;
+            let ranked: Vec<(&str, bool)> = recs
+                .iter()
+                .map(|r| (r.title.as_str(), r.off_taste))
+                .collect();
+            assert_eq!(
+                ranked,
+                [
+                    ("The Lost Ranger", false),
+                    ("Not Embedded Yet", false),
+                    ("Trapped in a Dating Sim", settled),
+                ],
+                "{works} works"
+            );
+        }
     }
 
     /// The same text scores the same in a ranking of 11, of 12 and of

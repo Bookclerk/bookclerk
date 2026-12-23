@@ -350,11 +350,9 @@ checks that only need to know which destination is which do not wake it.
 
 > [!NOTE]
 > A plugin that belongs to more than one family, such as a storage plugin
-> that also consumes events, runs as one guest that serves every family it
-> declares, and stays running for now. A plugin that declares both
-> `storefront` and `storage` is the exception: the daemon serves only its
-> storefront and integration side, and the CLI runs its storage in a
-> second guest for now.
+> that also consumes events or a storefront that is also a storage
+> destination, runs as one guest that serves every family it declares, and
+> stays running for now.
 
 A Python plugin's first start takes several seconds while Python loads and
 the plugin imports its modules. The host keeps a snapshot of the plugin
@@ -682,7 +680,7 @@ $FILES_DIR/
   plugins/.staging/              # partial extracts; never spawned from
   plugins/<PluginKey fs-id>/     # host-local tree: platform guests, dev trees, older installs
   plugin-packages/<name>/        # operator-placed package.json + archive.tar.gz
-  plugin-state/<PluginKey fs-id>/data
+  plugin-state/<PluginKey fs-id>/data            # its .cache folder is deleted when data is over the disk grant
   plugin-state/<PluginKey fs-id>/tmp
   plugin-state/<PluginKey fs-id>/session-<nonce>/  # host-owned; native-behind only
   plugin-state/<PluginKey fs-id>/snapshot/<key>/  # host-owned; Python start-up snapshot

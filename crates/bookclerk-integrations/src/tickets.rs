@@ -281,6 +281,34 @@ pub async fn session_for_identity_with_client(
     identity: &PortalIdentity,
     client: Option<&bookclerk_library::SessionClientInfo>,
 ) -> Result<String> {
+    let expires = Utc::now() + Duration::hours(integrations.portal_session_ttl_hours as i64);
+    session_for_identity_until(library, identity, expires, client).await
+}
+
+/// Creates a portal session for an identity that ends at a given time,
+/// whatever the configured session lifetime.
+///
+/// # Arguments
+///
+/// * `library` - Library that stores the session.
+/// * `identity` - Already-resolved portal identity.
+/// * `expires` - When the session stops working.
+/// * `client` - What the user's session list says about the device, if known.
+///
+/// # Returns
+///
+/// The raw session token, for the cookie.
+///
+/// # Errors
+///
+/// Returns an error when a pending recovery cannot be cancelled or the
+/// session cannot be stored.
+pub async fn session_for_identity_until(
+    library: &LibraryStore,
+    identity: &PortalIdentity,
+    expires: chrono::DateTime<Utc>,
+    client: Option<&bookclerk_library::SessionClientInfo>,
+) -> Result<String> {
     // Signing in to the web app cancels a pending recovery for the account,
     // before the session exists: a sign-in that cannot cancel it fails.
     if let Some(user_id) = identity.user_id {
@@ -288,7 +316,6 @@ pub async fn session_for_identity_with_client(
     }
     let session = generate_token();
     let session_hash = hash_token(&session);
-    let expires = Utc::now() + Duration::hours(integrations.portal_session_ttl_hours as i64);
     library
         .insert_portal_session_with_client(&session_hash, identity.id, expires, client)
         .await?;

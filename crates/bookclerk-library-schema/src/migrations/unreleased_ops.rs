@@ -2949,6 +2949,11 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Data(
         r"INSERT OR IGNORE INTO live_topic_revisions (topic, revision) VALUES ('notifications', 0)",
     ),
+    // The `accounts` live topic: a store account was connected or
+    // disconnected.
+    MigrationOp::Data(
+        r"INSERT OR IGNORE INTO live_topic_revisions (topic, revision) VALUES ('accounts', 0)",
+    ),
     // Notifications (`store::notifications`, `docs/adr/notifications.md`).
     // A destination is where a notifier instance sends: a library channel
     // the instance's own settings point at (`user_id` NULL, `address_json`

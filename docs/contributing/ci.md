@@ -1412,7 +1412,8 @@ These run outside `CI Gate`:
   applies [`osv-scanner.toml`](../../osv-scanner.toml) `IgnoredVulns`
   means **zero unignored, actionable** findings, not that ignored
   advisories have left the dependency graph. Each ignore must record
-  reachability evidence and an `ignoreUntil` review date. The scanner
+  reachability evidence and an `ignoreUntil` review date (the TypeDoc
+  packages below are the one exception to the date). The scanner
   reads the config beside each lockfile, so
   [`fuzz/osv-scanner.toml`](../../fuzz/osv-scanner.toml) repeats, with the
   same expiry, the root exceptions that the fuzz lockfile shares. The scan
@@ -1420,7 +1421,12 @@ These run outside `CI Gate`:
   files (`tools/demo`, `tools/diagnostics-collector`, `tools/site`,
   `tools/catalog`, `tools/link`) exempt
   `node-domexception`, which reaches them only through wrangler's
-  Cloudflare SDK, with an `effectiveUntil` review date.
+  Cloudflare SDK, with an `effectiveUntil` review date. The two
+  TypeDoc packages (`ui/typedoc`, `packages/plugin-sdk/typedoc`) exempt
+  `minimatch` 10, which TypeDoc pins, with no review date: they are
+  documentation tooling that never ships and matches only patterns
+  committed here. The scanner reports the exemptions as unused once
+  TypeDoc moves on, and an advisory with a new id still shows.
 - **SQL-v1 property** (`.github/workflows/sql-v1-proptest.yml`) runs a
   longer `proptest` suite (`PROPTEST_CASES=256`) on `bookclerk-plugin-abi-sql`
   and `bookclerk-db-exec`: grammar-aware sqlite admission, plus a

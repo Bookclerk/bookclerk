@@ -66,10 +66,38 @@ impl FanoutBackend {
         }
         Ok(Self { backends })
     }
+}
 
-    /// True when a child reported [`StorageError::NotFound`], allowing fallback to the next backend.
-    fn is_not_found(err: &StorageError) -> bool {
-        matches!(err, StorageError::NotFound(_))
+/// Whether `err`, from reading `key` in `backend`, means that this child
+/// doesn't hold the object, so the next child may answer.
+///
+/// Besides a missing object, that covers a key whose path in the child goes
+/// through a link: a read refuses it as an invalid key, while a batch probe
+/// reports it as missing, as the child's own listing does. A key the batch
+/// probe refuses too is a real error.
+async fn child_lacks(backend: &dyn StorageBackend, key: &str, err: &StorageError) -> bool {
+    match err {
+        StorageError::NotFound(_) => true,
+        StorageError::InvalidKey(_) => {
+            let probes = backend.head_many(&[key.to_string()]).await;
+            matches!(probes.as_deref(), Ok([None]))
+        }
+        StorageError::Io(_)
+        | StorageError::S3(_)
+        | StorageError::Remote(_)
+        | StorageError::PayloadTooLarge(_)
+        | StorageError::Integrity(_)
+        | StorageError::Conflict(_)
+        | StorageError::InvalidCursor(_)
+        | StorageError::Other(_) => false,
+    }
+}
+
+/// Whether `backend` holds `key`; see [`child_lacks`] for a refused key.
+async fn child_has(backend: &dyn StorageBackend, key: &str) -> Result<bool> {
+    match backend.exists(key).await {
+        Err(err) if child_lacks(backend, key, &err).await => Ok(false),
+        other => other,
     }
 }
 
@@ -124,7 +152,6 @@ impl StorageBackend for FanoutBackend {
     }
 
     async fn get(&self, key: &str) -> Result<Bytes> {
-        let mut last_not_found = None;
         for backend in &self.backends {
             match backend.head(key).await {
                 Ok(Some(probe)) => {
@@ -132,17 +159,17 @@ impl StorageBackend for FanoutBackend {
                     let (_probe, body) = backend.get_stream(key, None).await?;
                     return read_scalar_body(body, MAX_SCALAR_OBJECT_BYTES).await;
                 }
-                Ok(None) => last_not_found = Some(StorageError::NotFound(key.into())),
-                Err(err) if Self::is_not_found(&err) => last_not_found = Some(err),
+                Ok(None) => {}
+                Err(err) if child_lacks(backend.as_ref(), key, &err).await => {}
                 Err(err) => return Err(err),
             }
         }
-        Err(last_not_found.unwrap_or_else(|| StorageError::NotFound(key.into())))
+        Err(StorageError::NotFound(key.into()))
     }
 
     async fn exists(&self, key: &str) -> Result<bool> {
         for backend in &self.backends {
-            if backend.exists(key).await? {
+            if child_has(backend.as_ref(), key).await? {
                 return Ok(true);
             }
         }
@@ -150,15 +177,14 @@ impl StorageBackend for FanoutBackend {
     }
 
     async fn probe(&self, key: &str) -> Result<ObjectProbe> {
-        let mut last_not_found = None;
         for backend in &self.backends {
             match backend.probe(key).await {
                 Ok(probe) => return Ok(probe),
-                Err(err) if Self::is_not_found(&err) => last_not_found = Some(err),
+                Err(err) if child_lacks(backend.as_ref(), key, &err).await => {}
                 Err(err) => return Err(err),
             }
         }
-        Err(last_not_found.unwrap_or_else(|| StorageError::NotFound(key.into())))
+        Err(StorageError::NotFound(key.into()))
     }
 
     async fn copy(&self, from: &str, to: &str) -> Result<()> {
@@ -292,15 +318,14 @@ impl StorageBackend for FanoutBackend {
         crate::ObjectProbe,
         std::pin::Pin<Box<dyn tokio::io::AsyncRead + Send>>,
     )> {
-        let mut last_not_found = None;
         for backend in &self.backends {
             match backend.get_stream(key, range).await {
                 Ok(got) => return Ok(got),
-                Err(err) if Self::is_not_found(&err) => last_not_found = Some(err),
+                Err(err) if child_lacks(backend.as_ref(), key, &err).await => {}
                 Err(err) => return Err(err),
             }
         }
-        Err(last_not_found.unwrap_or_else(|| StorageError::NotFound(key.into())))
+        Err(StorageError::NotFound(key.into()))
     }
 
     async fn put_stream(
@@ -489,7 +514,7 @@ fn decode_fanout_cursor(cursor: Option<&str>, identity: &str) -> Result<(usize, 
 
 async fn earlier_has_key(earlier: &[Box<dyn StorageBackend>], key: &str) -> Result<bool> {
     for backend in earlier {
-        if backend.exists(key).await? {
+        if child_has(backend.as_ref(), key).await? {
             return Ok(true);
         }
     }
@@ -1118,5 +1143,45 @@ mod tests {
         ) -> Result<crate::PutStreamResult> {
             self.inner.put_stream(key, body, meta).await
         }
+    }
+
+    /// A link in an earlier child is no object there: the copy in a later
+    /// child is listed and read. A malformed key stays an error.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_key_through_a_link_in_an_earlier_child_reads_from_the_next() {
+        let a = tempdir().unwrap();
+        let b = tempdir().unwrap();
+        let first = LocalFsBackend::new(a.path().to_path_buf()).unwrap();
+        let second = LocalFsBackend::new(b.path().to_path_buf()).unwrap();
+        for (backend, key, body) in [
+            (&first, "other.m4b", "other"),
+            (&second, "book.m4b", "second"),
+        ] {
+            backend
+                .put(key, Bytes::from(body), ObjectMeta::default())
+                .await
+                .unwrap();
+        }
+        std::os::unix::fs::symlink("other.m4b", a.path().join("book.m4b")).unwrap();
+        std::os::unix::fs::symlink("other.m4b", a.path().join("only-a.m4b")).unwrap();
+        let fan = FanoutBackend::new(vec![Box::new(first), Box::new(second)]).unwrap();
+
+        let page = fan.list_page("", None, 10).await.unwrap();
+        let keys: Vec<_> = page.objects.iter().map(|o| o.key.as_str()).collect();
+        assert_eq!(keys, ["other.m4b", "book.m4b"]);
+        assert_eq!(fan.get("book.m4b").await.unwrap().as_ref(), b"second");
+        assert_eq!(fan.probe("book.m4b").await.unwrap().size, 6);
+        assert_eq!(fan.get_stream("book.m4b", None).await.unwrap().0.size, 6);
+        assert!(fan.exists("book.m4b").await.unwrap());
+
+        assert!(!fan.exists("only-a.m4b").await.unwrap());
+        let missing = fan.get("only-a.m4b").await.unwrap_err();
+        assert!(matches!(missing, StorageError::NotFound(_)), "{missing}");
+
+        let bad = fan.exists("../book.m4b").await.unwrap_err();
+        assert!(matches!(bad, StorageError::InvalidKey(_)), "{bad}");
+        let bad = fan.probe("../book.m4b").await.unwrap_err();
+        assert!(matches!(bad, StorageError::InvalidKey(_)), "{bad}");
     }
 }

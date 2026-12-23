@@ -776,7 +776,8 @@ traces and metrics to an observability platform, see
 When testing with real store accounts:
 
 1. Keep `library.auto_acquire = false`.
-2. After signing in, run `bookclerk library set-scan <account> --scan false`.
+2. Signing in queues one scan of that account, which downloads nothing.
+   After signing in, run `bookclerk library set-scan <account> --scan false`.
 3. Acquire **one** title (`--asin`, `--isbn` or a UUID), never the whole
    library.
 4. Use the CLI rather than `POST /scan` or `/acquire`, so nothing queues

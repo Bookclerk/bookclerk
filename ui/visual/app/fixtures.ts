@@ -1499,6 +1499,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
     "GET /api/config/join/sharing": () => ({ json: { libraries: [] } }),
     "GET /api/portal/connections": () => ({
       json: {
+        signing_in: [],
         connections: [
           {
             account_id: "robin@echo",

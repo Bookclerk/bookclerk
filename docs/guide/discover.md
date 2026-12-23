@@ -20,6 +20,8 @@ Discover shows rows of suggestions, each with its reason, for example:
 - **Similar to your books and wishes** and **Top picks for you**.
 - **Popular in** a genre your books and wishes lean to (or a few common
   genres while Discover is still learning your taste), ranked for you.
+  Once Discover knows your taste, popular titles unlike anything in it are
+  left out.
 - **Picked for you on** a store: the rest of your matches, each under the
   store where it costs you least. When no store has a price for a book
   yet, it sits under the store Discover found it at.

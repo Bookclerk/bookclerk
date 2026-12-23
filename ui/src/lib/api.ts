@@ -74,6 +74,8 @@ export interface AuthMeUser {
 export interface AuthMeImpersonating {
   user_id: number;
   display_name: string | null;
+  /** Seconds until the operator session, and the impersonation with it, ends. */
+  expires_in_secs: number;
 }
 
 /**
@@ -580,6 +582,17 @@ export interface PortalConnection {
   pace: PortalPace;
   /** The patron's own state that syncs with this account; absent when its store syncs none. */
   personal_sync?: PortalPersonalSync;
+}
+
+/** `GET /api/portal/connections`. */
+export interface PortalConnections {
+  /** The user's linked store accounts. */
+  connections: PortalConnection[];
+  /**
+   * Ids of the stores the user has a browser sign-in open for. One leaves the
+   * list when its sign-in ends, and its account is in `connections` by then.
+   */
+  signing_in: string[];
 }
 
 /** A personal-state field a store syncs. */
@@ -4202,14 +4215,14 @@ export async function portalSourceOauthStart(id: string): Promise<{ url: string 
 }
 
 /**
- * Lists linked store accounts for the current portal user.
+ * Lists the current portal user's storefront connections, and the stores
+ * they have a browser sign-in open for.
  *
- * @returns Connection rows.
+ * @returns The connections and the open sign-ins.
  */
-export async function portalConnections(): Promise<PortalConnection[]> {
+export async function portalConnections(): Promise<PortalConnections> {
   const res = await fetch("/api/portal/connections", { credentials: "include" });
-  const body = await parseJson<{ connections: PortalConnection[] }>(res);
-  return body.connections;
+  return parseJson<PortalConnections>(res);
 }
 
 /**

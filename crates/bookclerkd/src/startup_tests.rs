@@ -225,10 +225,10 @@ async fn signing_the_desktop_window_out_leaves_no_session_behind() {
     }
 }
 
-/// The window never puts back a session that ended meanwhile, nor one that
-/// signs in someone other than the user who stopped impersonating.
+/// The window never puts back a session that ended meanwhile, and goes back
+/// to its own patron when the elevation runs out while impersonating.
 #[tokio::test]
-async fn stopping_impersonation_in_the_window_restores_only_the_same_live_patron() {
+async fn impersonation_in_the_window_ends_as_its_own_live_patron() {
     let _dek = bookclerkd_core::test_support::process_dek_lock().await;
     let files = tempfile::tempdir().unwrap();
     let parts = assemble_host(opened(&files, "").await, HostMode::Embedded)
@@ -283,21 +283,31 @@ async fn stopping_impersonation_in_the_window_restores_only_the_same_live_patron
     let (_, me) = who(&host).await;
     assert_eq!(me["user"]["id"], dana, "{me}");
 
-    // The elevation runs out while acting as Sam, another Owner, who
-    // elevates and impersonates in turn: stopping goes back to Sam.
+    // The elevation runs out while impersonating: the window is the Owner
+    // again, on the same session, and no longer elevated.
     send("POST", "/api/auth/impersonate", act_as(sam)).await;
     host.expire_elevation();
-    send("POST", "/api/auth/elevate", elevate()).await;
-    send("POST", "/api/auth/impersonate", act_as(kim)).await;
-    assert_eq!(sessions(sam).await, 0, "the session replaced has ended");
-    send("DELETE", "/api/auth/impersonate", String::new()).await;
     let (_, me) = who(&host).await;
-    assert_eq!(me["user"]["id"], sam, "{me}");
+    assert_eq!(me["user"]["id"], dana, "{me}");
+    assert_eq!(me["elevated"], false, "{me}");
+    assert!(me["impersonating"].is_null(), "{me}");
+    assert_eq!(sessions(dana).await, 1);
+
+    // The library ended the elevation early, and Kim signs in while the
+    // window still holds its cookie: the Owner does not come back later.
+    send("POST", "/api/auth/elevate", elevate()).await;
+    send("POST", "/api/auth/impersonate", act_as(sam)).await;
+    let kim_signs_in = r#"{"login":"kim","password":"correct horse battery staple"}"#;
+    send("POST", "/api/auth/password", kim_signs_in.into()).await;
+    host.expire_elevation();
+    let (_, me) = who(&host).await;
+    assert_eq!(me["user"]["id"], kim, "{me}");
+    assert!(me["impersonating"].is_null(), "{me}");
+    assert_eq!(sessions(dana).await, 0);
 
     send("POST", "/api/auth/logout", "{}".into()).await;
-    for user in [dana, sam, kim] {
-        assert_eq!(sessions(user).await, 0, "user {user}");
-    }
+    assert_eq!(sessions(dana).await, 0);
+    assert_eq!(sessions(kim).await, 0);
     host.shutdown().await;
 }
 
