@@ -811,7 +811,7 @@ fn on(destination: &str) -> crate::PlayedCopy<'_> {
 
 /// Records `edition`'s copy on `destination` at `key`, written with `cut`,
 /// the way an acquire does.
-async fn store_copy(
+pub(crate) async fn store_copy(
     store: &LibraryStore,
     edition: &str,
     destination: &str,

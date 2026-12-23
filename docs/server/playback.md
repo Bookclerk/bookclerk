@@ -231,8 +231,9 @@ chapter counts as heard only by those who finished it.
 A patron is named by their display name. One without a display name is
 listed with a null name; their sign-in name is not told to others.
 
-**Who is listed.** Active patrons who have heard a minute of the book, in
-any edition of it, or have finished it. Nobody is listed when:
+**Who is listed.** Active patrons whose furthest place is at least a
+minute into the recording, in any edition of the book, or who have
+finished it. The playing speed does not matter. Nobody is listed when:
 
 - the library's switch is off (`enabled` is false): an Owner, an
   Administrator who may set patron limits, or the operator turns it with

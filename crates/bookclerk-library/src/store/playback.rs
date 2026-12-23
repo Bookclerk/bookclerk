@@ -36,7 +36,8 @@ use super::personal_merge::CopyTimelineCut;
 use super::user_title_state::local_day;
 use super::{now_str, parse_dt, parse_dt_opt, LibraryStore};
 use crate::entities::{
-    bookmarks, editions, expressions, playback_furthest, playback_progress, playback_sessions,
+    bookmarks, edition_copies, editions, expressions, playback_furthest, playback_progress,
+    playback_sessions,
 };
 use crate::error::{LibraryError, Result};
 use crate::models::ReadingShelf;
@@ -1797,17 +1798,23 @@ impl LibraryStore {
         let (probe, browse) = (shelving + write.probe, shelving + write.browse);
         statements.extend(write.statements);
         if let (Some(position), Some(heard)) = (edit.position, heard) {
-            // The write keeps the row's language, so that is the place's.
-            let stored = self.playback_progress(user_id, edition_id).await?;
+            let stored = playback_progress::Entity::find_by_id((user_id, edition_id.to_string()))
+                .one(&self.db)
+                .await
+                .map_err(LibraryError::Orm)?;
+            let cut = self
+                .kept_cut(edition_id, stored.as_ref(), position, cut)
+                .await?;
             let place = HeardPlace {
                 user_id,
                 edition_id,
-                language: stored.as_ref().and_then(|row| row.language.as_deref()),
+                // The write keeps the row's language, so that is the place's.
+                language: stored
+                    .as_ref()
+                    .map(|row| row.language.as_str())
+                    .filter(|code| !code.is_empty()),
                 position,
-                cut: match cut {
-                    PositionCut::AsStored => None,
-                    PositionCut::Of(cut) => cut,
-                },
+                cut,
             };
             statements.extend(place.raise_offline(heard.listened, &now));
         }
@@ -1844,6 +1851,54 @@ impl LibraryStore {
             progress,
             became_finished,
         })
+    }
+
+    /// The cut [`progress_statements`] leaves in the row for a position it
+    /// stores, for a place kept beside it ([`HeardPlace`]).
+    ///
+    /// # Arguments
+    ///
+    /// * `edition_id` - The edition.
+    /// * `row` - The row before the write; `None` when there is none yet.
+    /// * `position` - The position being stored.
+    /// * `cut` - The copy it was measured on.
+    ///
+    /// # Errors
+    ///
+    /// Returns the read error.
+    async fn kept_cut(
+        &self,
+        edition_id: &str,
+        row: Option<&playback_progress::Model>,
+        position: PlaybackMs,
+        cut: PositionCut,
+    ) -> Result<Option<CopyTimelineCut>> {
+        use edition_copies::Column as C;
+        let own =
+            row.and_then(|row| CopyTimelineCut::from_stored(row.lead_in_cut_ms, row.tail_cut_ms));
+        match cut {
+            PositionCut::Of(Some(cut)) => Ok(Some(cut)),
+            PositionCut::Of(None) => {
+                Ok(own.filter(|_| row.is_some_and(|row| row.position_ms == position.stored())))
+            }
+            PositionCut::AsStored if own.is_some() => Ok(own),
+            PositionCut::AsStored if row.is_some_and(|row| row.position_ms != 0) => Ok(None),
+            // The copy `edition_cut_sql` names.
+            PositionCut::AsStored => Ok(edition_copies::Entity::find()
+                .filter(C::EditionId.eq(edition_id))
+                .filter(C::State.eq("stored"))
+                .filter(C::LeadInCutMs.is_not_null())
+                .order_by_asc(C::Destination)
+                .order_by_asc(C::CopyFormat)
+                .order_by_asc(C::CopyQuality)
+                .order_by_asc(C::CopyLanguage)
+                .one(&self.db)
+                .await
+                .map_err(LibraryError::Orm)?
+                .and_then(|copy| {
+                    CopyTimelineCut::from_stored(copy.lead_in_cut_ms, copy.tail_cut_ms)
+                })),
+        }
     }
 
     /// Forgets one person's progress in one edition. The work's finished

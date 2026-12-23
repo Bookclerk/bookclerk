@@ -178,9 +178,11 @@ impl LibraryStore {
     /// included, with the furthest place each has heard in every edition of
     /// it.
     ///
-    /// Started means a minute heard (`READING_AFTER_MS`), as it does for
-    /// the shelves, or finished. Only active patrons count, and nobody is
-    /// answered to a reader who hides their own place.
+    /// Started means the first minute of the recording (`READING_AFTER_MS`)
+    /// is behind their furthest place, at any speed, or finished. The
+    /// shelves count the time spent listening instead, which a place from a
+    /// store or a linked library does not carry. Only active patrons count,
+    /// and nobody is answered to a reader who hides their own place.
     ///
     /// # Arguments
     ///
