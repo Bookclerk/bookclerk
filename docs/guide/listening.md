@@ -7,7 +7,8 @@ place on another.
 ## Play a book
 
 1. Open **Library**.
-2. Press **Play** on a book's row, or open the book and press **Play**.
+2. Press **Play** on a book in the list, or on its cover while you point at
+   it, or open the book and press **Play**.
 
 A book shows **Play** once its audio is acquired. If it has several
 audio editions, Bookclerk plays the one you listened to last.
@@ -67,10 +68,12 @@ the sample away.
 ## Continue listening
 
 Books you are part way through appear on the **Continue listening** shelf
-at the top of the Library, most recent first, each with a bar showing how
-far you are and the time left at your speed. Press one to carry on.
+at the top of the Library's **Shelves**, most recent first, each with a bar
+showing how far you are and the time left at your speed. Press one to carry
+on.
 
-The shelf hides while you search or filter the Library.
+The shelf hides while you search or filter the Library. In **Covers** and
+**List**, press **Listening** beside the search for the same books.
 
 ## Bookmarks
 

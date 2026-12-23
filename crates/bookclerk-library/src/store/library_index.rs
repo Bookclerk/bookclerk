@@ -21,15 +21,16 @@
 //!
 //! The same refresh writes the work's filter values (`library_work_facets`:
 //! authors, narrators, series, genres, publishers, sources, library tags
-//! and collections), fenced by the row's stamp, so a page can filter by one value
+//! and collections), fenced by the row's stamp, so a page can filter by them
 //! without joining the model. A person's own tags and progress filter
-//! through `user_work_tags` and `user_title_state` instead.
+//! through `user_work_tags`, `user_title_state`, `playback_progress` and
+//! `listening_progress` instead.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use bookclerk_resolve::{HoldingAccess, MediaKind, WorkKind};
 use chrono::Utc;
-use sea_orm::sea_query::{Expr, Query};
+use sea_orm::sea_query::{Expr, Func, Query};
 use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -40,9 +41,9 @@ use super::write_batches::{CountedBatches, WriteBatches};
 use super::LibraryStore;
 use crate::entities::{
     account_links, contributors, credits, edition_acquisitions, editions, expressions, holdings,
-    library_index_builds, library_work_facets, library_work_rows, patron_scope_keys,
-    portal_identities, series, series_entries, store_listings, user_title_state, user_work_tags,
-    works,
+    library_index_builds, library_work_facets, library_work_rows, listening_progress,
+    patron_scope_keys, playback_progress, portal_identities, series, series_entries,
+    store_listings, user_title_state, user_work_tags, works,
 };
 use crate::error::{LibraryError, Result};
 use crate::models::AcquireStatus;
@@ -450,14 +451,66 @@ pub enum WorkFilter {
         /// The tag.
         tag: String,
     },
-    /// Works the user marked finished, or did not. With no user, no work is
-    /// finished.
+    /// Works the user finished, or did not: they marked it finished here, or
+    /// a listening sync last reported it finished and they have not marked
+    /// it unfinished since. With no user, no work is finished.
     Finished {
         /// The user (`users.id`) whose state counts.
         user_id: Option<i64>,
         /// `true` for finished works, `false` for the rest.
         finished: bool,
     },
+    /// Works the user is part way through: an unfinished position in the
+    /// web player, a connected player or a listening sync, unless they
+    /// marked the work finished after it. With no user, nothing matches.
+    Listening {
+        /// The user (`users.id`) whose listening counts.
+        user_id: Option<i64>,
+    },
+    /// Works the user neither started nor finished anywhere Bookclerk knows
+    /// of. With no user, every work matches.
+    NotStarted {
+        /// The user (`users.id`) whose listening counts.
+        user_id: Option<i64>,
+    },
+    /// Works with any of these values under one facet, each matched as
+    /// [`WorkFilter::Facet`] matches it; no values match nothing.
+    AnyFacet {
+        /// The facet.
+        facet: WorkFacet,
+        /// The values.
+        values: Vec<String>,
+    },
+    /// Works whose furthest acquire state is one of these.
+    AnyStatus(Vec<AcquireStatus>),
+    /// Works with an edition of any of these media kinds.
+    AnyMedia(Vec<MediaKind>),
+    /// Works of any of these kinds.
+    AnyKind(Vec<WorkKind>),
+    /// Works any of these filters lets through; none matches nothing.
+    Any(Vec<WorkFilter>),
+    /// Works every one of these filters lets through.
+    All(Vec<WorkFilter>),
+}
+
+impl WorkFilter {
+    /// Whether the filter reads one person's own state (tags, progress),
+    /// which changes without a new revision of the page index.
+    #[must_use]
+    pub fn is_personal(&self) -> bool {
+        match self {
+            Self::Tag { .. }
+            | Self::Finished { .. }
+            | Self::Listening { .. }
+            | Self::NotStarted { .. } => true,
+            Self::Facet { .. }
+            | Self::AnyFacet { .. }
+            | Self::AnyStatus(_)
+            | Self::AnyMedia(_)
+            | Self::AnyKind(_) => false,
+            Self::Any(filters) | Self::All(filters) => filters.iter().any(Self::is_personal),
+        }
+    }
 }
 
 /// Where the next page of a [`WorkSort`] order starts: the sort values of
@@ -758,6 +811,13 @@ pub enum FacetValuesOf {
     Facet(WorkFacet),
     /// One user's tags (`users.id`).
     Tags(i64),
+    /// The furthest acquire states of the works ([`AcquireStatus`]).
+    Status,
+    /// The media kinds of the works' editions ([`MediaKind`]); a work with
+    /// two counts under both.
+    Media,
+    /// The kinds of the works ([`WorkKind`]).
+    Kind,
 }
 
 /// One value of a facet value list.
@@ -2294,7 +2354,37 @@ impl LibraryStore {
                 .cond_where(held)
                 .to_owned()
         };
+        let column = match of {
+            FacetValuesOf::Status => Some(library_work_rows::Column::AcquireStatus),
+            FacetValuesOf::Media => Some(library_work_rows::Column::MediaKinds),
+            FacetValuesOf::Kind => Some(library_work_rows::Column::Kind),
+            FacetValuesOf::Facet(_) | FacetValuesOf::Tags(_) => None,
+        };
+        if let Some(column) = column {
+            let counts = self.row_value_counts(column, scope).await?;
+            let mut values: Vec<FacetValue> = counts
+                .into_iter()
+                .filter(|(key, _)| after.is_none_or(|after| key.as_str() > after))
+                .map(|(key, works)| FacetValue {
+                    value: key.clone(),
+                    key,
+                    works,
+                })
+                .collect();
+            let wanted = usize::try_from(limit).unwrap_or(usize::MAX);
+            let more = values.len() > wanted;
+            values.truncate(wanted);
+            let next = more.then(|| values.last().map(|v| v.key.clone())).flatten();
+            return Ok(FacetValuesPage { values, next });
+        }
         let mut groups = match of {
+            FacetValuesOf::Status | FacetValuesOf::Media | FacetValuesOf::Kind => {
+                // Answered from the rows above.
+                return Ok(FacetValuesPage {
+                    values: Vec::new(),
+                    next: None,
+                });
+            }
             FacetValuesOf::Facet(facet) => {
                 use library_work_facets::Column as F;
                 let mut select = library_work_facets::Entity::find()
@@ -2358,6 +2448,62 @@ impl LibraryStore {
                 .collect(),
             next,
         })
+    }
+
+    /// How many held works in `scope` have each value of one of the page
+    /// index's own columns; a comma-joined set counts under each member.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when a read fails.
+    async fn row_value_counts(
+        &self,
+        column: library_work_rows::Column,
+        scope: Option<&WorkScope>,
+    ) -> Result<BTreeMap<String, u64>> {
+        /// One distinct stored value.
+        #[derive(Debug, sea_orm::FromQueryResult)]
+        struct Group {
+            /// The stored value.
+            value: String,
+            /// Works with it.
+            works: i64,
+        }
+        let query = WorkPageQuery {
+            scope: scope.cloned(),
+            ..WorkPageQuery::default()
+        };
+        let page = self.result_row_cap().min(100);
+        let mut counts: BTreeMap<String, u64> = BTreeMap::new();
+        let mut after: Option<String> = None;
+        loop {
+            let mut select = filtered_rows(&query)
+                .select_only()
+                .column_as(column, "value")
+                .column_as(library_work_rows::Column::WorkId.count(), "works");
+            if let Some(after) = &after {
+                select = select.filter(column.gt(after.as_str()));
+            }
+            let groups = select
+                .group_by(column)
+                .order_by_asc(column)
+                .limit(page)
+                .into_model::<Group>()
+                .all(self.db())
+                .await
+                .map_err(LibraryError::Orm)?;
+            let full = u64::try_from(groups.len()).unwrap_or(u64::MAX) >= page;
+            after = groups.last().map(|group| group.value.clone());
+            for group in groups {
+                for value in group.value.split(',').filter(|value| !value.is_empty()) {
+                    let entry = counts.entry(value.to_string()).or_default();
+                    *entry = entry.saturating_add(count(group.works));
+                }
+            }
+            if !full || after.is_none() {
+                return Ok(counts);
+            }
+        }
     }
 
     /// One page of the library's works from the page index.
@@ -2502,6 +2648,24 @@ impl LibraryStore {
 }
 
 impl LibraryStore {
+    /// How many works a query matches, whatever its order, cursor or limit.
+    ///
+    /// # Arguments
+    ///
+    /// * `query` - The filters.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when the read fails.
+    pub async fn library_works_count(&self, query: &WorkPageQuery) -> Result<u64> {
+        use sea_orm::PaginatorTrait as _;
+        self.ensure_scope_keys(query.scope.as_ref()).await?;
+        filtered_rows(query)
+            .count(self.db())
+            .await
+            .map_err(LibraryError::Orm)
+    }
+
     /// One page of the library's works by position: `limit` rows from
     /// `offset` in `query`'s order (reversed when `reversed`), and how
     /// many rows the query matches in all. `query.after` and
@@ -2593,14 +2757,7 @@ pub fn filtered_rows(query: &WorkPageQuery) -> sea_orm::Select<library_work_rows
     use library_work_rows::Column as C;
     let mut select = library_work_rows::Entity::find().filter(C::HoldingCount.gt(0));
     if let Some(kind) = query.media_kind {
-        let kind = kind.as_str();
-        select = select.filter(
-            Condition::any()
-                .add(C::MediaKinds.eq(kind))
-                .add(C::MediaKinds.like(format!("{kind},%")))
-                .add(C::MediaKinds.like(format!("%,{kind}")))
-                .add(C::MediaKinds.like(format!("%,{kind},%"))),
-        );
+        select = select.filter(media_condition(kind));
     }
     if let Some(kind) = query.kind {
         select = select.filter(C::Kind.eq(kind.as_str()));
@@ -2618,6 +2775,17 @@ pub fn filtered_rows(query: &WorkPageQuery) -> sea_orm::Select<library_work_rows
         select = select.filter(scope_condition(scope, query.owner_accounts.as_ref()));
     }
     select
+}
+
+/// Rows with an edition of `kind`, whose stored set is comma-joined.
+fn media_condition(kind: MediaKind) -> Condition {
+    use library_work_rows::Column as C;
+    let kind = kind.as_str();
+    Condition::any()
+        .add(C::MediaKinds.eq(kind))
+        .add(C::MediaKinds.like(format!("{kind},%")))
+        .add(C::MediaKinds.like(format!("%,{kind}")))
+        .add(C::MediaKinds.like(format!("%,{kind},%")))
 }
 
 /// The held works (`library_work_rows.work_id`) inside `scope`, as a
@@ -2718,50 +2886,8 @@ fn scope_works_subquery(key_set: &str, effect: &str) -> sea_orm::sea_query::Sele
 fn filter_condition(filter: &WorkFilter) -> Condition {
     use library_work_rows::Column as C;
     match filter {
-        WorkFilter::Facet { facet, value } => {
-            use library_work_facets::Column as F;
-            if *facet == WorkFacet::Genre
-                && bookclerk_genres::Vocabulary::bundled()
-                    .find(value)
-                    .is_none()
-            {
-                // A store's word, not a concept id or name: the concepts it
-                // names, or the label as the stores wrote it, so a label no
-                // record resolves on its own ("Epic" with no "Fantasy"
-                // beside it) still finds its works. A concept (the menu's
-                // values) matches only its own subtree, below.
-                let named = Condition::any()
-                    .add(
-                        Condition::all()
-                            .add(F::Facet.eq(WorkFacet::Genre.as_str()))
-                            .add(F::Key.is_in(genre_concept_keys(value))),
-                    )
-                    .add(
-                        Condition::all()
-                            .add(F::Facet.eq(WorkFacet::GenreLabel.as_str()))
-                            .add(F::Key.is_in(genre_label_keys(value))),
-                    );
-                let works = Query::select()
-                    .column(F::WorkId)
-                    .from(library_work_facets::Entity)
-                    .cond_where(named)
-                    .to_owned();
-                return Condition::all().add(C::WorkId.in_subquery(works));
-            }
-            let keys = facet_filter_keys(*facet, value);
-            let mut works = Query::select()
-                .column(F::WorkId)
-                .from(library_work_facets::Entity)
-                .and_where(F::Facet.eq(facet.as_str()))
-                .to_owned();
-            if *facet == WorkFacet::Series && keys.iter().all(String::is_empty) {
-                // In no series: no series value at all.
-                Condition::all().add(C::WorkId.not_in_subquery(works))
-            } else {
-                works.and_where(F::Key.is_in(keys));
-                Condition::all().add(C::WorkId.in_subquery(works))
-            }
-        }
+        WorkFilter::Facet { facet, value } => facet_condition(*facet, std::slice::from_ref(value)),
+        WorkFilter::AnyFacet { facet, values } => facet_condition(*facet, values),
         WorkFilter::Tag { user_id, tag } => match user_id {
             Some(user_id) => Condition::all().add(
                 C::WorkId.in_subquery(
@@ -2784,20 +2910,382 @@ fn filter_condition(filter: &WorkFilter) -> Condition {
                     Condition::all()
                 };
             };
-            let done = Query::select()
-                .column(user_title_state::Column::WorkId)
-                .from(user_title_state::Entity)
-                .and_where(user_title_state::Column::UserId.eq(*user_id))
-                .and_where(user_title_state::Column::IsFinished.ne(0))
-                .to_owned();
+            let marked = finished_works_subquery(*user_id);
+            let reported = reported_finished_works_subquery(*user_id);
             if *finished {
-                Condition::all().add(C::WorkId.in_subquery(done))
+                Condition::any()
+                    .add(C::WorkId.in_subquery(marked))
+                    .add(C::WorkId.in_subquery(reported))
             } else {
-                Condition::all().add(C::WorkId.not_in_subquery(done))
+                Condition::all()
+                    .add(C::WorkId.not_in_subquery(marked))
+                    .add(C::WorkId.not_in_subquery(reported))
             }
         }
+        WorkFilter::Listening { user_id } => {
+            let Some(user_id) = *user_id else {
+                return Condition::all().add(C::WorkId.is_null());
+            };
+            Condition::any()
+                .add(C::WorkId.in_subquery(played_works_subquery(user_id, true)))
+                .add(C::WorkId.in_subquery(reported_works_subquery(user_id, true)))
+        }
+        WorkFilter::NotStarted { user_id } => {
+            let Some(user_id) = *user_id else {
+                return Condition::all();
+            };
+            Condition::all()
+                .add(C::WorkId.not_in_subquery(played_works_subquery(user_id, false)))
+                .add(C::WorkId.not_in_subquery(reported_works_subquery(user_id, false)))
+                .add(C::WorkId.not_in_subquery(finished_works_subquery(user_id)))
+        }
+        WorkFilter::AnyStatus(statuses) => Condition::all()
+            .add(C::AcquireStatus.is_in(statuses.iter().map(|status| status.as_str()))),
+        WorkFilter::AnyMedia(kinds) => any_of(kinds.iter().map(|kind| media_condition(*kind))),
+        WorkFilter::AnyKind(kinds) => {
+            Condition::all().add(C::Kind.is_in(kinds.iter().map(|kind| kind.as_str())))
+        }
+        WorkFilter::Any(filters) => any_of(filters.iter().map(filter_condition)),
+        WorkFilter::All(filters) => filters
+            .iter()
+            .fold(Condition::all(), |all, one| all.add(filter_condition(one))),
     }
 }
+
+/// Rows any of `conditions` lets through; with none, no row (an empty
+/// `OR` would let every row through).
+fn any_of(conditions: impl Iterator<Item = Condition>) -> Condition {
+    let mut conditions = conditions.peekable();
+    if conditions.peek().is_none() {
+        // The work id is never null, so nothing matches.
+        return Condition::all().add(library_work_rows::Column::WorkId.is_null());
+    }
+    conditions.fold(Condition::any(), Condition::add)
+}
+
+/// Rows with any of `values` under `facet`, in one subquery whatever their
+/// number (plus one for "in no series").
+fn facet_condition(facet: WorkFacet, values: &[String]) -> Condition {
+    use library_work_facets::Column as F;
+    use library_work_rows::Column as C;
+    let mut keys: Vec<String> = Vec::new();
+    let mut labels: Vec<String> = Vec::new();
+    let mut in_none = false;
+    for value in values {
+        if facet == WorkFacet::Genre
+            && bookclerk_genres::Vocabulary::bundled()
+                .find(value)
+                .is_none()
+        {
+            // A store's word, not a concept id or name: the concepts it
+            // names, or the label as the stores wrote it, so a label no
+            // record resolves on its own ("Epic" with no "Fantasy"
+            // beside it) still finds its works. A concept (the menu's
+            // values) matches only its own subtree, below.
+            keys.extend(genre_concept_keys(value));
+            labels.extend(genre_label_keys(value));
+            continue;
+        }
+        let named = facet_filter_keys(facet, value);
+        if facet == WorkFacet::Series && named.iter().all(String::is_empty) {
+            // In no series: no series value at all.
+            in_none = true;
+        } else {
+            keys.extend(named);
+        }
+    }
+    for list in [&mut keys, &mut labels] {
+        list.sort_unstable();
+        list.dedup();
+    }
+    let under = |facet: WorkFacet, keys: Vec<String>| {
+        Condition::all()
+            .add(F::Facet.eq(facet.as_str()))
+            .add(F::Key.is_in(keys))
+    };
+    let works = |cond: Condition| {
+        Query::select()
+            .column(F::WorkId)
+            .from(library_work_facets::Entity)
+            .cond_where(cond)
+            .to_owned()
+    };
+    let mut named = Vec::new();
+    if !keys.is_empty() {
+        named.push(under(facet, keys));
+    }
+    if !labels.is_empty() {
+        named.push(under(WorkFacet::GenreLabel, labels));
+    }
+    let mut found = Vec::new();
+    if !named.is_empty() {
+        found.push(Condition::all().add(C::WorkId.in_subquery(works(any_of(named.into_iter())))));
+    }
+    if in_none {
+        found.push(Condition::all().add(
+            C::WorkId.not_in_subquery(works(Condition::all().add(F::Facet.eq(facet.as_str())))),
+        ));
+    }
+    any_of(found.into_iter())
+}
+
+/// The works a user marked finished.
+fn finished_works_subquery(user_id: i64) -> sea_orm::sea_query::SelectStatement {
+    Query::select()
+        .column(user_title_state::Column::WorkId)
+        .from(user_title_state::Entity)
+        .and_where(user_title_state::Column::UserId.eq(user_id))
+        .and_where(user_title_state::Column::IsFinished.ne(0))
+        .to_owned()
+}
+
+/// The works a listening sync reported a user finished in, through any of
+/// their portal identities, except those they marked unfinished here since.
+/// [`LibraryStore::work_listening`] decides a row's flag the same way.
+///
+/// A finished episode does not finish its show, so the show is not named.
+fn reported_finished_works_subquery(user_id: i64) -> sea_orm::sea_query::SelectStatement {
+    use listening_progress::Column as L;
+    use sea_orm::sea_query::ExprTrait as _;
+    let reported = |column: L| Expr::col((listening_progress::Entity, column));
+    let heard_at = Func::coalesce([reported(L::LastListenedAt), reported(L::UpdatedAt)]);
+    let unmarked = unmarked_since(user_id, reported(L::WorkId), heard_at.into());
+    Query::select()
+        .expr(reported(L::WorkId))
+        .from(listening_progress::Entity)
+        .inner_join(
+            portal_identities::Entity,
+            Expr::col((portal_identities::Entity, portal_identities::Column::Id))
+                .equals((listening_progress::Entity, L::IdentityId)),
+        )
+        .and_where(
+            Expr::col((portal_identities::Entity, portal_identities::Column::UserId))
+                .eq(Expr::val(user_id)),
+        )
+        .and_where(reported(L::IsFinished).ne(Expr::val(0_i64)))
+        .and_where(unmarked.not())
+        .to_owned()
+}
+
+/// True while a user marked a work unfinished here at or after `heard_at`,
+/// when a listening sync reported it finished: the mark is their last word.
+///
+/// # Arguments
+///
+/// * `user_id` - The listener (`users.id`).
+/// * `work` - The reported work's id.
+/// * `heard_at` - When the report is from, as stored.
+fn unmarked_since(
+    user_id: i64,
+    work: sea_orm::sea_query::Expr,
+    heard_at: sea_orm::sea_query::SimpleExpr,
+) -> sea_orm::sea_query::SimpleExpr {
+    use sea_orm::sea_query::ExprTrait as _;
+    use user_title_state::Column as S;
+    let state = |column: S| Expr::col((user_title_state::Entity, column));
+    // Stored times are RFC 3339 in UTC, whose text order is their order.
+    Expr::exists(
+        Query::select()
+            .expr(Expr::val(1_i64))
+            .from(user_title_state::Entity)
+            .and_where(state(S::UserId).eq(Expr::val(user_id)))
+            .and_where(state(S::WorkId).eq(work))
+            .and_where(state(S::IsFinished).eq(Expr::val(0_i64)))
+            .and_where(state(S::FinishedChangedAt).gte(heard_at))
+            .to_owned(),
+    )
+}
+
+/// True while a user finished the work of the row of `works` at or after
+/// `heard_at`, the time of their unfinished position in it: that position
+/// is from before they finished. Marking the top-level work here counts, and
+/// so does a listening sync's report of the work itself.
+/// [`LibraryStore::work_listening`] decides a row's position the same way.
+///
+/// # Arguments
+///
+/// * `user_id` - The listener (`users.id`).
+/// * `heard_at` - When the position is from, as stored.
+/// * `undated` - Whether a finish with no stored time counts too.
+fn finished_since(
+    user_id: i64,
+    heard_at: sea_orm::sea_query::SimpleExpr,
+    undated: bool,
+) -> sea_orm::sea_query::SimpleExpr {
+    use sea_orm::sea_query::ExprTrait as _;
+    use user_title_state::Column as S;
+    let state = |column: S| Expr::col((user_title_state::Entity, column));
+    // Stored times are RFC 3339 in UTC, whose text order is their order.
+    let mut since = Condition::any().add(state(S::FinishedChangedAt).gte(heard_at.clone()));
+    if undated {
+        since = since.add(state(S::FinishedChangedAt).is_null());
+    }
+    let marked = Expr::exists(
+        Query::select()
+            .expr(Expr::val(1_i64))
+            .from(user_title_state::Entity)
+            .and_where(state(S::UserId).eq(Expr::val(user_id)))
+            .and_where(state(S::IsFinished).ne(Expr::val(0_i64)))
+            .and_where(state(S::WorkId).eq(Expr::cust(TOP_LEVEL_WORK)))
+            .cond_where(since)
+            .to_owned(),
+    );
+    marked.or(reported_finish_since(user_id, heard_at))
+}
+
+/// True while a listening sync reported the work of the row of `works`
+/// finished at or after `heard_at`, through any of a user's portal
+/// identities, and they did not mark it unfinished since.
+///
+/// # Arguments
+///
+/// * `user_id` - The listener (`users.id`).
+/// * `heard_at` - When their unfinished position is from, as stored.
+fn reported_finish_since(
+    user_id: i64,
+    heard_at: sea_orm::sea_query::SimpleExpr,
+) -> sea_orm::sea_query::SimpleExpr {
+    use listening_progress::Column as L;
+    use sea_orm::sea_query::{Alias, ExprTrait as _};
+    // Named apart from the tables of the query around, which can be reading
+    // another report.
+    let finish = Alias::new("finish");
+    let finisher = Alias::new("finisher");
+    let reported = |column: L| Expr::col((finish.clone(), column));
+    let finished_at = Func::coalesce([reported(L::LastListenedAt), reported(L::UpdatedAt)]);
+    let unmarked = unmarked_since(user_id, reported(L::WorkId), finished_at.clone().into());
+    Expr::exists(
+        Query::select()
+            .expr(Expr::val(1_i64))
+            .from_as(listening_progress::Entity, finish.clone())
+            .join_as(
+                sea_orm::JoinType::InnerJoin,
+                portal_identities::Entity,
+                finisher.clone(),
+                Expr::col((finisher.clone(), portal_identities::Column::Id))
+                    .equals((finish.clone(), L::IdentityId)),
+            )
+            .and_where(
+                Expr::col((finisher.clone(), portal_identities::Column::UserId))
+                    .eq(Expr::val(user_id)),
+            )
+            .and_where(reported(L::WorkId).equals((works::Entity, works::Column::Id)))
+            .and_where(reported(L::IsFinished).ne(Expr::val(0_i64)))
+            .and_where(Expr::expr(finished_at).gte(heard_at))
+            .and_where(unmarked.not())
+            .to_owned(),
+    )
+}
+
+/// The top-level works (the show, for an episode) a user has a position
+/// in, in an edition they played here.
+///
+/// # Arguments
+///
+/// * `user_id` - The listener (`users.id`).
+/// * `unfinished` - Count only editions they have not reached the end of,
+///   played since they last finished the work.
+pub(super) fn played_works_subquery(
+    user_id: i64,
+    unfinished: bool,
+) -> sea_orm::sea_query::SelectStatement {
+    use sea_orm::sea_query::ExprTrait as _;
+    let mut select = Query::select();
+    select
+        .expr(Expr::cust(TOP_LEVEL_WORK))
+        .from(playback_progress::Entity)
+        .inner_join(
+            editions::Entity,
+            Expr::col((editions::Entity, editions::Column::Id)).equals((
+                playback_progress::Entity,
+                playback_progress::Column::EditionId,
+            )),
+        )
+        .inner_join(
+            expressions::Entity,
+            Expr::col((expressions::Entity, expressions::Column::Id))
+                .equals((editions::Entity, editions::Column::ExpressionId)),
+        )
+        .inner_join(
+            works::Entity,
+            Expr::col((works::Entity, works::Column::Id))
+                .equals((expressions::Entity, expressions::Column::WorkId)),
+        )
+        .and_where(
+            Expr::col((playback_progress::Entity, playback_progress::Column::UserId))
+                .eq(Expr::val(user_id)),
+        );
+    if unfinished {
+        select.and_where(
+            Expr::col((
+                playback_progress::Entity,
+                playback_progress::Column::IsFinished,
+            ))
+            .eq(Expr::val(0_i64)),
+        );
+        let played = |column| Expr::col((playback_progress::Entity, column));
+        let heard_at = Func::coalesce([
+            played(playback_progress::Column::PositionChangedAt),
+            played(playback_progress::Column::UpdatedAt),
+        ]);
+        select.and_where(finished_since(user_id, heard_at.into(), false).not());
+    }
+    select
+}
+
+/// The top-level works a listening sync reported a user in, through any of
+/// their portal identities.
+///
+/// # Arguments
+///
+/// * `user_id` - The listener (`users.id`).
+/// * `unfinished` - Count only works they are part way through there, since
+///   they last finished them if they did; else finished ones count too. An
+///   item only opened (no position) never does.
+pub(super) fn reported_works_subquery(
+    user_id: i64,
+    unfinished: bool,
+) -> sea_orm::sea_query::SelectStatement {
+    use listening_progress::Column as L;
+    use sea_orm::sea_query::ExprTrait as _;
+    let reported = |column: L| Expr::col((listening_progress::Entity, column));
+    let mut select = Query::select();
+    let mut heard = Condition::any()
+        .add(reported(L::Progress).gt(Expr::val(0.0)))
+        .add(reported(L::CurrentTimeSeconds).gt(Expr::val(0.0)));
+    if unfinished {
+        heard = Condition::all()
+            .add(heard)
+            .add(reported(L::IsFinished).eq(Expr::val(0_i64)));
+        let heard_at = Func::coalesce([reported(L::LastListenedAt), reported(L::UpdatedAt)]);
+        select.and_where(finished_since(user_id, heard_at.into(), true).not());
+    } else {
+        heard = heard.add(reported(L::IsFinished).ne(Expr::val(0_i64)));
+    }
+    select
+        .expr(Expr::cust(TOP_LEVEL_WORK))
+        .from(listening_progress::Entity)
+        .inner_join(
+            portal_identities::Entity,
+            Expr::col((portal_identities::Entity, portal_identities::Column::Id))
+                .equals((listening_progress::Entity, L::IdentityId)),
+        )
+        .inner_join(
+            works::Entity,
+            Expr::col((works::Entity, works::Column::Id))
+                .equals((listening_progress::Entity, L::WorkId)),
+        )
+        .and_where(
+            Expr::col((portal_identities::Entity, portal_identities::Column::UserId))
+                .eq(Expr::val(user_id)),
+        )
+        .cond_where(heard);
+    select
+}
+
+/// The show of an episode's row of `works`, else the work itself.
+const TOP_LEVEL_WORK: &str =
+    "CASE WHEN works.parent_work_id IS NULL THEN works.id ELSE works.parent_work_id END";
 
 /// The top-level works an account id holds a listing of: the works of the
 /// held editions, and the shows of held episodes.
@@ -2846,9 +3334,7 @@ fn owner_works_subquery(user_id: i64) -> sea_orm::sea_query::SelectStatement {
 fn held_works_subquery(holding: Condition) -> sea_orm::sea_query::SelectStatement {
     use sea_orm::sea_query::ExprTrait as _;
     Query::select()
-        .expr(Expr::cust(
-            "CASE WHEN works.parent_work_id IS NULL THEN works.id ELSE works.parent_work_id END",
-        ))
+        .expr(Expr::cust(TOP_LEVEL_WORK))
         .from(holdings::Entity)
         .inner_join(
             store_listings::Entity,

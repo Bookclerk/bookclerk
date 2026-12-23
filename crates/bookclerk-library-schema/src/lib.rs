@@ -161,7 +161,7 @@ pub use models::{
     EventStreamPage, EventStreamRead, EventStreamStart, EventSubscriber,
     EventSubscriberCatalogRecord, EventSubscriberNodeRecord, EventWakeGrant, GlobalQueueEntry,
     JobClaimCursor, JobClaimPage, JobFence, JobKind, JobPayload, JobRecord, JobResourceClass,
-    JobState, JobTempPath, JobTrigger, ListeningProgressRecord, OidcClientRecord,
+    JobState, JobTempPath, JobTrigger, LibraryLayout, ListeningProgressRecord, OidcClientRecord,
     OperatorSessionRecord, PendingWakeProgress, PortalIdentity, PortalSessionKind,
     PortalSessionRecord, PublishDomainEventOutcome, PublishDomainEventSpec, QueueWisher,
     ReadingShelf, RequestStatus, SecurityAuditEvent, StoredPasskey, StorefrontAllowance,

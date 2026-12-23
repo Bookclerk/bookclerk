@@ -1,141 +1,184 @@
 import type { ReactNode } from "react";
-import { CoverThumb } from "@/components/CoverThumb";
 import { Download, Play } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
+import { StoreLogo } from "@/components/StoreLogo";
+import { WorkCover } from "@/components/WorkCover";
 import { Button } from "@/components/ui/button";
-import { editionCoverUrl, type AcquireStatus, type MediaKind, type WorkSummary } from "@/lib/api";
+import type { WorkSummary } from "@/lib/api";
+import { storeLabel } from "@/lib/catalogTitle";
+import { formatDuration } from "@/lib/libraryFilters";
 import { rowOffersAcquire, rowOffersPlay } from "@/lib/playTarget";
+import { workFormats, workSeries, type WorkStatus } from "@/lib/workStatus";
 import { cn } from "@/lib/utils";
 
-const statusStyles: Record<AcquireStatus, string> = {
-  acquired: "bg-teal/15 text-teal-text",
-  not_acquired: "bg-ink/10 text-ink/80",
-  queued: "bg-parchment text-ink",
-  downloading: "bg-teal/25 text-ink",
-  error: "bg-brick/15 text-brick-text",
-};
+/**
+ * The columns of the Library's list, shared by its heading and every row:
+ * cover, book, narrator, series, length, format, store, status, buttons.
+ * They need the list to be wide; a narrower one keeps cover, book and
+ * buttons and says the rest under the book.
+ */
+export const listColumnsClass =
+  "grid grid-cols-[3.25rem_minmax(0,1fr)_auto] items-center gap-x-3 @4xl:grid-cols-[3rem_minmax(0,2.4fr)_minmax(0,1.1fr)_minmax(0,1.3fr)_4.5rem_minmax(0,0.9fr)_minmax(0,0.9fr)_minmax(0,1.2fr)_7rem]";
 
-const mediaLabels: Record<MediaKind, string> = {
-  audio: "Audio",
-  ebook: "Ebook",
-  print: "Print",
+/** A cell only a wide list has a column for. */
+export const wideCellClass = "hidden min-w-0 truncate text-sm text-ink/75 @4xl:block";
+
+/** The names of the list's columns, over a wide list. */
+export function WorkListHeading() {
+  return (
+    <div
+      aria-hidden
+      className={cn(
+        listColumnsClass,
+        "hidden border-b border-ink/15 px-2 py-2 text-xs font-semibold text-ink/70 @4xl:grid",
+      )}
+    >
+      <span className="col-span-2">Book</span>
+      <span>Narrator</span>
+      <span>Series</span>
+      <span className="text-right">Length</span>
+      <span>Format</span>
+      <span>Store</span>
+      <span>Status</span>
+    </div>
+  );
+}
+
+const dotStyles: Record<WorkStatus["tone"], string> = {
+  good: "bg-teal",
+  bad: "bg-brick",
+  quiet: "bg-ink/50",
 };
 
 /**
- * One library row: a work's cover, title, people, and its play or acquire
- * button.
+ * A work's state: a coloured dot and the words for it.
  *
- * @param props - Work, handlers, busy flag, and acquire visibility. With
- *   `onPlay`, a work whose audio is acquired shows a play button; `note`
+ * @param props - The state, and optional className.
+ */
+function StatusLine({ status, className }: { status: WorkStatus; className?: string }) {
+  return (
+    <span className={cn("flex min-w-0 items-center gap-2 text-sm", className)}>
+      <span className={cn("h-2 w-2 shrink-0 rounded-full", dotStyles[status.tone])} aria-hidden />
+      <span className={cn("truncate", status.tone === "bad" ? "text-brick-text" : "text-ink/75")}>
+        {status.label}
+      </span>
+    </span>
+  );
+}
+
+/**
+ * One row of the Library's list: a work's cover, title, people, what it
+ * comes as and where from, its state, and its play or acquire button.
+ *
+ * @param props - The work, its state line, handlers and busy flag. With
+ *   `onPlay`, a work whose audio is acquired shows a play button; with
+ *   `onAcquire`, one with something left to acquire shows Acquire; `note`
  *   is a last line under the people (such as the other libraries that
  *   hold the work too).
  */
 export function WorkRow({
   work,
+  status,
   onAcquire,
   onOpen,
   onPlay,
   busy,
-  showAcquire = true,
   note,
 }: {
   work: WorkSummary;
-  onAcquire: (work: WorkSummary) => void;
-  onOpen?: (work: WorkSummary) => void;
+  status: WorkStatus;
+  onAcquire?: (work: WorkSummary) => void;
+  onOpen: (work: WorkSummary) => void;
   onPlay?: (work: WorkSummary) => void;
   busy: boolean;
-  showAcquire?: boolean;
   note?: ReactNode;
 }) {
-  const series = work.series
-    ? `${work.series}${work.series_position ? ` #${work.series_position}` : ""}`
-    : null;
+  const series = workSeries(work);
+  const formats = workFormats(work);
   const editions = work.edition_count > 1 ? `${work.edition_count} editions` : null;
+  const narrators = work.narrators?.join(", ");
+  const length = work.length_minutes ? formatDuration(work.length_minutes) : null;
+  const stores = work.stores ?? [];
 
   return (
     <div
       data-work-id={work.id}
-      className="group grid grid-cols-[56px_1fr_auto] items-center gap-3 border-b border-ink/10 px-3 py-2.5 transition-colors hover:bg-card-mid sm:grid-cols-[64px_1fr_auto] sm:gap-4 sm:px-4"
+      className={cn(
+        listColumnsClass,
+        "border-b border-ink/10 px-2 py-2 transition-colors hover:bg-card-mid",
+      )}
     >
       <button
         type="button"
-        className="relative h-14 w-14 overflow-hidden rounded-md bg-fold shadow-sm sm:h-16 sm:w-16"
-        onClick={() => onOpen?.(work)}
+        tabIndex={-1}
+        className="relative h-13 w-13 overflow-hidden rounded-md bg-fold shadow-sm @4xl:h-12 @4xl:w-12"
+        onClick={() => onOpen(work)}
         aria-label={`Open details for ${work.title}`}
       >
-        {/* The storefront's cover through the daemon's cover cache first
-            (already thumbnail-sized and cached by the browser), then the
-            local sidecar of the cover edition (only acquired editions have
-            one; full size), then the Bookclerk mark. */}
-        <CoverThumb
-          path={work.cover_path}
-          sources={
-            work.cover_edition_id && work.acquire_status === "acquired"
-              ? [editionCoverUrl(work.cover_edition_id)]
-              : []
-          }
-          sourcesLast
-          className="h-full w-full rounded-none bg-transparent shadow-none"
-        />
+        <WorkCover work={work} />
       </button>
       <div className="min-w-0">
-        <div className="flex flex-wrap items-center gap-2">
-          <h2 className="truncate font-display text-base font-semibold leading-tight text-ink sm:text-lg">
-            {onOpen ? (
-              <button
-                type="button"
-                className="text-left hover:underline"
-                onClick={() => onOpen(work)}
-              >
-                {work.title}
-              </button>
-            ) : (
-              work.title
-            )}
-          </h2>
-          <Badge className={cn(statusStyles[work.acquire_status])}>
-            {work.acquire_status.replaceAll("_", " ")}
-          </Badge>
-          {work.kind === "podcast" ? <Badge className="bg-ink/8 text-ink/70">Podcast</Badge> : null}
-          {work.media_kinds.map((kind) => (
-            <Badge key={kind} className="bg-ink/8 text-ink/70">
-              {mediaLabels[kind]}
-            </Badge>
-          ))}
-        </div>
-        {work.authors ? (
-          <p className="mt-0.5 truncate text-sm text-ink/70">{work.authors}</p>
-        ) : null}
-        {series || editions ? (
-          <p className="mt-0.5 truncate text-xs text-ink/70">
-            {[series, editions].filter(Boolean).join(" · ")}
-          </p>
-        ) : null}
+        <h2 className="truncate font-semibold leading-snug text-ink">
+          <button
+            type="button"
+            className="max-w-full truncate rounded-sm text-left hover:underline focus-visible:outline-2 focus-visible:outline-teal"
+            onClick={() => onOpen(work)}
+            title={work.title}
+          >
+            {work.title}
+          </button>
+        </h2>
+        {work.authors ? <p className="truncate text-sm text-ink/70">{work.authors}</p> : null}
+        <p className="truncate text-xs text-ink/70 empty:hidden @4xl:hidden">
+          {[series, formats === "Audio" ? null : formats, editions].filter(Boolean).join(" · ")}
+        </p>
+        <StatusLine status={status} className="mt-0.5 @4xl:hidden" />
         {note}
       </div>
-      <div className="flex shrink-0 items-center">
+      <span className={wideCellClass} title={narrators}>
+        {narrators}
+      </span>
+      <span className={wideCellClass} title={series ?? undefined}>
+        {series}
+      </span>
+      <span className={cn(wideCellClass, "text-right tabular-nums")}>{length}</span>
+      <span className={wideCellClass}>
+        {formats}
+        {editions ? <span className="block truncate text-xs text-ink/70">{editions}</span> : null}
+      </span>
+      <span className={wideCellClass}>
+        {stores.map((store) => (
+          <span key={store} className="flex items-center gap-1.5">
+            <StoreLogo source={store} className="h-4 w-4" />
+            <span className="truncate">{storeLabel(store)}</span>
+          </span>
+        ))}
+      </span>
+      <StatusLine status={status} className="hidden @4xl:flex" />
+      <div className="flex shrink-0 items-center justify-end gap-1">
         {onPlay && rowOffersPlay(work) ? (
           <Button
-            variant="secondary"
-            className="px-2.5 py-1.5"
+            variant="ghost"
+            className="px-2.5"
             onClick={() => onPlay(work)}
             title="Play"
             aria-label={`Play ${work.title}`}
           >
-            <Play className="h-4 w-4" />
-            <span className="hidden sm:inline">Play</span>
+            <Play className="h-4 w-4 fill-current" aria-hidden />
           </Button>
         ) : null}
-        {showAcquire && rowOffersAcquire(work) ? (
+        {onAcquire && rowOffersAcquire(work) ? (
           <Button
             variant="secondary"
             className="px-2.5 py-1.5"
             disabled={busy || work.acquire_status === "downloading"}
             onClick={() => onAcquire(work)}
-            title="Acquire"
+            aria-label={`Acquire ${work.title}`}
           >
-            <Download className="h-4 w-4" />
-            <span className="hidden sm:inline">Acquire</span>
+            {onPlay && rowOffersPlay(work) ? (
+              <Download className="h-4 w-4" aria-hidden />
+            ) : (
+              "Acquire"
+            )}
           </Button>
         ) : null}
       </div>
