@@ -2,17 +2,13 @@ import { useCallback, useState, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import { fetchWorks, type WorkSort, type WorkSummary, type WorksFilters } from "@/lib/api";
 import { useLoad, useNewestRead } from "@/lib/hooks";
-import { isPersonalFilter } from "@/lib/libraryWorks";
 import { useLiveRefresh, type LiveTopic } from "@/lib/live";
 
 /** Most books one shelf shows; See all has the rest. */
 const SHELF_BOOKS = 20;
 
-/** What changes a shelf of the library's own state. */
-const LIBRARY_TOPICS: LiveTopic[] = ["library"];
-
-/** What changes a shelf of the person's progress. */
-const PERSONAL_TOPICS: LiveTopic[] = ["library", "playback"];
+/** What changes a shelf: its books, and the progress each one shows. */
+const SHELF_TOPICS: LiveTopic[] = ["library", "playback"];
 
 /**
  * A shelf's name, and a button to everything on it.
@@ -51,8 +47,8 @@ export function ShelfHeading({
 
 /**
  * A row of the library's works that scrolls sideways: the first ones of
- * one order and filter, read again when the library changes. Renders
- * nothing while it has none.
+ * one order and filter, read again when the library or the person's
+ * progress changes. Renders nothing while it has none.
  *
  * @param props - The shelf's id and name, which works it holds (`filters`
  *   must keep its identity between renders), how each one is shown, and
@@ -85,9 +81,7 @@ export function LibraryShelf({
     }
   }, [sort, filters, startRead]);
   useLoad(refresh);
-  // A shelf of the person's own progress changes as they listen too.
-  const personal = isPersonalFilter(filters ?? {});
-  useLiveRefresh(personal ? PERSONAL_TOPICS : LIBRARY_TOPICS, refresh, { pollMs: 0 });
+  useLiveRefresh(SHELF_TOPICS, refresh, { pollMs: 0 });
 
   if (works.length === 0) return null;
   return (

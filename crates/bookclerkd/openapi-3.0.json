@@ -90216,7 +90216,7 @@
                 "properties": {
                   "is_finished": {
                     "type": "boolean",
-                    "description": "Whether they marked the work finished.",
+                    "description": "Whether they finished the work: marked so here, or finished in a\nconnected player and not marked unfinished since.",
                     "example": false
                   },
                   "is_started": {
@@ -95852,7 +95852,7 @@
         "properties": {
           "is_finished": {
             "type": "boolean",
-            "description": "Whether they marked the work finished.",
+            "description": "Whether they finished the work: marked so here, or finished in a\nconnected player and not marked unfinished since.",
             "example": false
           },
           "is_started": {
@@ -96257,7 +96257,7 @@
             "properties": {
               "is_finished": {
                 "type": "boolean",
-                "description": "Whether they marked the work finished.",
+                "description": "Whether they finished the work: marked so here, or finished in a\nconnected player and not marked unfinished since.",
                 "example": false
               },
               "is_started": {

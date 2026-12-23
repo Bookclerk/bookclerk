@@ -261,7 +261,7 @@ export interface WorkSummary {
 
 /** How far the caller is in a listed work. */
 export interface WorkListening {
-  /** Whether they marked the work finished. */
+  /** Whether they finished the work, here or in a connected player. */
   is_finished: boolean;
   /** Whether they have played any of it, here or in a connected player. */
   is_started: boolean;

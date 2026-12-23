@@ -495,7 +495,8 @@ pub(crate) struct WorkSummaryJson {
 /// How far the caller is in a listed work.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub(crate) struct WorkListeningJson {
-    /// Whether they marked the work finished.
+    /// Whether they finished the work: marked so here, or finished in a
+    /// connected player and not marked unfinished since.
     #[schema(example = false)]
     is_finished: bool,
     /// Whether they have played any of it, here or in a connected player.

@@ -2128,6 +2128,35 @@ test("the Not started shelf drops a book once the listener starts it", async ({ 
   await expect(shelf).toHaveCount(0);
 });
 
+test("a shelf of any books follows the listener's place as it changes", async ({ page }) => {
+  let live: WebSocketRoute | undefined;
+  await serveSamples(page, "owner", undefined, (socket) => {
+    socket.send(JSON.stringify({ v: 1, type: "hello", topics: [] }));
+    live = socket;
+  });
+  let finished = false;
+  await page.route(/\/api\/library\/works\?/, (route) => {
+    const url = new URL(route.request().url());
+    if (!finished || url.searchParams.has("filters")) return route.fallback();
+    const listed = answer("owner", "GET", url.pathname, null, undefined, url.search)!.json as {
+      works: { id: string }[];
+    };
+    const listening = { is_finished: true, is_started: true };
+    return route.fulfill({
+      json: { ...listed, works: listed.works.map((work) => ({ ...work, listening })) },
+    });
+  });
+  await page.goto(APP_ORIGIN + "/library");
+  const shelf = page.getByRole("region", { name: "Recently added" });
+  await expect(shelf).toBeVisible();
+  // One sample is finished already; the rest are not.
+  await expect(shelf.getByText("Finished")).toHaveCount(1);
+  await expect.poll(() => Boolean(live)).toBe(true);
+  finished = true;
+  live!.send(JSON.stringify({ v: 1, type: "changed", topics: ["playback"] }));
+  await expect(shelf.getByText("Finished").nth(1)).toBeVisible();
+});
+
 test("a list filtered by progress is read again when the listener starts a book", async ({
   page,
 }) => {

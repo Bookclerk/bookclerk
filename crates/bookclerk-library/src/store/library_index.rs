@@ -451,8 +451,9 @@ pub enum WorkFilter {
         /// The tag.
         tag: String,
     },
-    /// Works the user marked finished, or did not. With no user, no work is
-    /// finished.
+    /// Works the user finished, or did not: they marked it finished here, or
+    /// a listening sync last reported it finished and they have not marked
+    /// it unfinished since. With no user, no work is finished.
     Finished {
         /// The user (`users.id`) whose state counts.
         user_id: Option<i64>,
@@ -2909,11 +2910,16 @@ fn filter_condition(filter: &WorkFilter) -> Condition {
                     Condition::all()
                 };
             };
-            let done = finished_works_subquery(*user_id);
+            let marked = finished_works_subquery(*user_id);
+            let reported = reported_finished_works_subquery(*user_id);
             if *finished {
-                Condition::all().add(C::WorkId.in_subquery(done))
+                Condition::any()
+                    .add(C::WorkId.in_subquery(marked))
+                    .add(C::WorkId.in_subquery(reported))
             } else {
-                Condition::all().add(C::WorkId.not_in_subquery(done))
+                Condition::all()
+                    .add(C::WorkId.not_in_subquery(marked))
+                    .add(C::WorkId.not_in_subquery(reported))
             }
         }
         WorkFilter::Listening { user_id } => {
@@ -3030,6 +3036,44 @@ fn finished_works_subquery(user_id: i64) -> sea_orm::sea_query::SelectStatement 
         .from(user_title_state::Entity)
         .and_where(user_title_state::Column::UserId.eq(user_id))
         .and_where(user_title_state::Column::IsFinished.ne(0))
+        .to_owned()
+}
+
+/// The works a listening sync reported a user finished in, through any of
+/// their portal identities, except those they marked unfinished here since.
+/// [`LibraryStore::work_listening`] decides a row's flag the same way.
+///
+/// A finished episode does not finish its show, so the show is not named.
+fn reported_finished_works_subquery(user_id: i64) -> sea_orm::sea_query::SelectStatement {
+    use listening_progress::Column as L;
+    use sea_orm::sea_query::ExprTrait as _;
+    use user_title_state::Column as S;
+    let reported = |column: L| Expr::col((listening_progress::Entity, column));
+    let state = |column: S| Expr::col((user_title_state::Entity, column));
+    let heard_at = Func::coalesce([reported(L::LastListenedAt), reported(L::UpdatedAt)]);
+    // Stored times are RFC 3339 in UTC, whose text order is their order.
+    let unmarked = Query::select()
+        .expr(Expr::val(1_i64))
+        .from(user_title_state::Entity)
+        .and_where(state(S::UserId).eq(Expr::val(user_id)))
+        .and_where(state(S::WorkId).equals((listening_progress::Entity, L::WorkId)))
+        .and_where(state(S::IsFinished).eq(Expr::val(0_i64)))
+        .and_where(state(S::FinishedChangedAt).gte(heard_at))
+        .to_owned();
+    Query::select()
+        .expr(reported(L::WorkId))
+        .from(listening_progress::Entity)
+        .inner_join(
+            portal_identities::Entity,
+            Expr::col((portal_identities::Entity, portal_identities::Column::Id))
+                .equals((listening_progress::Entity, L::IdentityId)),
+        )
+        .and_where(
+            Expr::col((portal_identities::Entity, portal_identities::Column::UserId))
+                .eq(Expr::val(user_id)),
+        )
+        .and_where(reported(L::IsFinished).ne(Expr::val(0_i64)))
+        .and_where(Expr::exists(unmarked).not())
         .to_owned()
 }
 

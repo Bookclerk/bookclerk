@@ -2582,6 +2582,42 @@ async fn listening_filters_and_places_follow_every_player_under(profile: Profile
     assert_eq!(places[children].position, Some(ms(240_000)), "{profile:?}");
     assert_eq!(places[messiah].position, Some(ms(0)), "{profile:?}");
     assert!(places[messiah].is_finished, "{profile:?}");
+
+    // Finishing one in the other app finishes it here, with no mark of its
+    // own, until it is marked unfinished.
+    store
+        .upsert_listening_progress(&NewListeningProgress {
+            is_finished: true,
+            ..heard(piranesi, 600.0)
+        })
+        .await
+        .unwrap();
+    let finished = at(ListeningStage::Finished, Some(ana)).await;
+    assert!(finished.contains(&"Piranesi".to_string()), "{profile:?}");
+    let open = at(ListeningStage::NotFinished, Some(ana)).await;
+    assert!(open.is_empty(), "{profile:?}: {open:?}");
+    let places = store.work_listening(ana, &ids).await.unwrap();
+    assert!(places[piranesi].is_finished, "{profile:?}");
+    assert_eq!(places[piranesi].position, None, "{profile:?}");
+    store
+        .set_user_title_state(
+            ana,
+            piranesi,
+            &UserBookFields {
+                is_finished: Some(false),
+                ..UserBookFields::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        at(ListeningStage::NotFinished, Some(ana)).await,
+        ["Piranesi"],
+        "{profile:?}"
+    );
+    let places = store.work_listening(ana, &ids).await.unwrap();
+    assert!(!places[piranesi].is_finished, "{profile:?}");
+    assert!(places[piranesi].is_started, "{profile:?}");
 }
 
 /// [`filtered`] over a filter the future owns.

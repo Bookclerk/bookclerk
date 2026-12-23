@@ -32,7 +32,8 @@ pub struct WorkRowNames {
 /// How far one listener is in one work.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WorkListening {
-    /// Whether they marked the work finished.
+    /// Whether they finished the work: marked so here, or last reported so
+    /// by a listening sync and not marked unfinished since.
     pub is_finished: bool,
     /// Whether they have played any of it, here or in an app a listening
     /// sync reads.
@@ -127,11 +128,10 @@ impl LibraryStore {
         user_id: i64,
         work_ids: &[String],
     ) -> Result<HashMap<String, WorkListening>> {
-        let (finished, played, reported) = tokio::try_join!(
+        let (marks, played, reported) = tokio::try_join!(
             find_chunked::<user_title_state::Entity, _>(self, work_ids, |part| {
                 user_title_state::Entity::find()
                     .filter(user_title_state::Column::UserId.eq(user_id))
-                    .filter(user_title_state::Column::IsFinished.ne(0))
                     .filter(user_title_state::Column::WorkId.is_in(part.iter().cloned()))
             }),
             self.played_editions_of_works(user_id, work_ids),
@@ -153,10 +153,15 @@ impl LibraryStore {
         )?;
         let mut state: HashMap<String, WorkListening> = HashMap::new();
         let mut finished_at: HashMap<String, Option<DateTime<Utc>>> = HashMap::new();
-        for row in finished {
-            state.entry(row.work_id.clone()).or_default().is_finished = true;
+        let mut unmarked_at: HashMap<String, DateTime<Utc>> = HashMap::new();
+        for row in marks {
             let at = parse_dt_opt(row.finished_changed_at.as_deref());
-            finished_at.insert(row.work_id, at);
+            if row.is_finished != 0 {
+                state.entry(row.work_id.clone()).or_default().is_finished = true;
+                finished_at.insert(row.work_id, at);
+            } else if let Some(at) = at {
+                unmarked_at.insert(row.work_id, at);
+            }
         }
         // Whether an unfinished position from `heard_at` is from before the
         // work was finished; `undated` is the answer for a finish with no
@@ -184,8 +189,15 @@ impl LibraryStore {
             }
             let heard_at = row.last_listened_at.as_ref().unwrap_or(&row.updated_at);
             let ended = row.is_finished == 0 && finished_since(&row.work_id, heard_at, true);
+            // The page index's `reported_finished_works_subquery` is the same
+            // rule.
+            let finished = row.is_finished != 0
+                && unmarked_at
+                    .get(&row.work_id)
+                    .is_none_or(|unmarked| *unmarked < parse_dt(heard_at));
             let entry = state.entry(row.work_id).or_default();
             entry.is_started = true;
+            entry.is_finished |= finished;
             if ended {
                 continue;
             }
