@@ -536,3 +536,14 @@ export function mergePrices(
     best: keepBest ? prev.best : next.best,
   };
 }
+
+/**
+ * Whether the library holds this very edition, so its price at the stores
+ * is of no use and it can be played instead of sampled.
+ *
+ * @param title - The result.
+ * @returns True for a held edition.
+ */
+export function heldEdition(title: CatalogTitle): boolean {
+  return title.in_library === "this_edition";
+}

@@ -16,6 +16,7 @@
 //! - `taste_chart`: `null`, `"treemap"`, `"sunburst"` or `"bubbles"`.
 //! - `library_layout`: `null`, `"shelves"`, `"covers"` or `"list"`.
 //! - `store_search_layout`: `null`, `"covers"`, `"list"` or `"prices"`.
+//! - `discover_layout`: `null`, `"spotlight"` or `"shelves"`.
 //!
 //! Any other key, with any value and written any number of times, is
 //! ignored: its value is skipped as JSON without being read, so bytes in
@@ -25,8 +26,8 @@
 //! `Invalid`, never another error.
 
 use bookclerk_library::{
-    parse_preferences_patch, LibraryError, LibraryLayout, PatchPreferencesBody, StoreSearchLayout,
-    TasteChart,
+    parse_preferences_patch, DiscoverLayout, LibraryError, LibraryLayout, PatchPreferencesBody,
+    StoreSearchLayout, TasteChart,
 };
 use serde_json::Value;
 
@@ -34,7 +35,7 @@ use serde_json::Value;
 pub const MAX_INPUT_BYTES: usize = 16 * 1024;
 
 /// The keys the body reads.
-const KEYS: [&str; 10] = [
+const KEYS: [&str; 11] = [
     "default_view",
     "disabled_shelves",
     "discover_sort",
@@ -45,6 +46,7 @@ const KEYS: [&str; 10] = [
     "taste_chart",
     "library_layout",
     "store_search_layout",
+    "discover_layout",
 ];
 
 /// Runs the oracle on one input.
@@ -129,6 +131,19 @@ fn layout(value: &Value) -> Option<Option<LibraryLayout>> {
     }
 }
 
+/// `null` or one of the two Discover layouts.
+fn discover_layout(value: &Value) -> Option<Option<DiscoverLayout>> {
+    match value {
+        Value::Null => Some(None),
+        Value::String(name) => match name.as_str() {
+            "spotlight" => Some(Some(DiscoverLayout::Spotlight)),
+            "shelves" => Some(Some(DiscoverLayout::Shelves)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// `null` or one of the three store search layouts.
 fn search_layout(value: &Value) -> Option<Option<StoreSearchLayout>> {
     match value {
@@ -168,6 +183,7 @@ fn expected(data: &[u8]) -> Option<PatchPreferencesBody> {
             "taste_chart" => body.taste_chart = chart(value)?,
             "library_layout" => body.library_layout = layout(value)?,
             "store_search_layout" => body.store_search_layout = search_layout(value)?,
+            "discover_layout" => body.discover_layout = discover_layout(value)?,
             _ => return None,
         }
     }

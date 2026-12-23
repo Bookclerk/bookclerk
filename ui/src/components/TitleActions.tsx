@@ -1,7 +1,18 @@
 import { useState } from "react";
-import { Bookmark, Check, Headphones, Loader2, Pause, Play, RotateCcw } from "lucide-react";
+import {
+  Bookmark,
+  Check,
+  Headphones,
+  Loader2,
+  Pause,
+  Play,
+  RotateCcw,
+  type LucideIcon,
+} from "lucide-react";
+import { Button } from "@/components/ui/button";
 import type { CatalogTitle } from "@/lib/catalogTitle";
 import { findSample, storeSampleFallback } from "@/lib/sample";
+import type { SampleState } from "@/lib/samplePlayer";
 import { detailIdentityKey, titleDetailFromCatalog } from "@/lib/titleDetail";
 import { cn } from "@/lib/utils";
 import { useSampleState, webSamplePlayer } from "@/lib/webPlayer";
@@ -18,21 +29,34 @@ type ActionProps = {
   className?: string;
 };
 
+/** What a sample button says and does. */
+type SampleButton = {
+  /** What is known: whether a store has one, and how it plays. */
+  status: SampleState["status"] | "looking" | "none" | "failed";
+  /** Its picture. */
+  icon: LucideIcon;
+  /** What pressing it does, before the book's name. */
+  words: string;
+  /** The press. */
+  press: () => void;
+};
+
 /**
- * Plays a short preview of a result in the player bar. Whether a store
- * offers one is only asked when it is pressed: a page of results would
- * otherwise ask every store about each of them.
+ * A button that plays a short preview of a book in the player bar. Whether
+ * a store offers one is only asked when it is pressed: a page of results
+ * would otherwise ask every store about each of them.
  *
- * @param props - The result, and classes for the button.
+ * @param title - The book.
+ * @returns What the button says and does.
  */
-export function SampleIconButton({ title, className }: ActionProps) {
+function useSampleButton(title: CatalogTitle): SampleButton {
   const [look, setLook] = useState<"idle" | "looking" | "none" | "failed">("idle");
   const playing = useSampleState();
   const key = detailIdentityKey(titleDetailFromCatalog(title));
   const mine = playing.target?.key === key;
   const status = mine ? playing.status : look;
 
-  const onClick = () => {
+  const press = () => {
     if (status === "none" || status === "looking") return;
     const player = webSamplePlayer();
     if (mine) {
@@ -63,7 +87,7 @@ export function SampleIconButton({ title, className }: ActionProps) {
       .catch(() => setLook("failed"));
   };
 
-  const [Icon, words] =
+  const [icon, words] =
     status === "playing"
       ? ([Pause, "Pause the sample of"] as const)
       : status === "looking" || status === "loading"
@@ -73,11 +97,21 @@ export function SampleIconButton({ title, className }: ActionProps) {
           : status === "none"
             ? ([Headphones, "No store has a sample of"] as const)
             : ([Headphones, "Play a sample of"] as const);
+  return { status, icon, words, press };
+}
+
+/**
+ * Plays a short preview of a result: the button's picture alone.
+ *
+ * @param props - The result, and classes for the button.
+ */
+export function SampleIconButton({ title, className }: ActionProps) {
+  const { status, icon: Icon, words, press } = useSampleButton(title);
   return (
     <button
       type="button"
       className={cn(iconButtonClass, className)}
-      onClick={onClick}
+      onClick={press}
       // Focusable while off, so a screen reader hears what became of it.
       aria-disabled={status === "none" || undefined}
       aria-label={`${words} ${title.title}`}
@@ -92,6 +126,27 @@ export function SampleIconButton({ title, className }: ActionProps) {
         aria-hidden
       />
     </button>
+  );
+}
+
+/**
+ * Plays a short preview of a book: a page's main button, with its words.
+ *
+ * @param props - The book, and classes for the button.
+ */
+export function SampleWideButton({ title, className }: ActionProps) {
+  const { status, icon: Icon, press } = useSampleButton(title);
+  return (
+    <Button className={className} onClick={press} aria-disabled={status === "none" || undefined}>
+      <Icon className={cn("h-4.5 w-4.5", Icon === Loader2 && "animate-spin")} aria-hidden />
+      {status === "playing"
+        ? "Pause sample"
+        : status === "none"
+          ? "No sample"
+          : status === "failed" || status === "error"
+            ? "Try the sample again"
+            : "Play sample"}
+    </Button>
   );
 }
 

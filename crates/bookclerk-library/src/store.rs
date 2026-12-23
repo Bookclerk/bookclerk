@@ -32,9 +32,9 @@ use crate::entities::{
 };
 use crate::error::{LibraryError, Result};
 use crate::models::{
-    user_prefs_key, AccountRecord, AcquireStatus, AcquireStatusCounts, GlobalQueueEntry,
-    LibraryLayout, ListeningProgressRecord, OidcClientRecord, PortalIdentity, QueueWisher,
-    RequestStatus, StoreSearchLayout, StoredPasskey, TasteChart, TitleRequestRecord,
+    user_prefs_key, AccountRecord, AcquireStatus, AcquireStatusCounts, DiscoverLayout,
+    GlobalQueueEntry, LibraryLayout, ListeningProgressRecord, OidcClientRecord, PortalIdentity,
+    QueueWisher, RequestStatus, StoreSearchLayout, StoredPasskey, TasteChart, TitleRequestRecord,
     TitleRequestSourceRecord, UserPreferences, UserPreferencesEdit, UserRecord, UserRole,
     UserStatus,
 };
@@ -6817,7 +6817,8 @@ impl LibraryStore {
                  discover_excluded_sources_json = COALESCE(?, discover_excluded_sources_json), \
                  theme = COALESCE(?, theme), taste_chart = COALESCE(?, taste_chart), \
                  library_layout = COALESCE(?, library_layout), \
-                 store_search_layout = COALESCE(?, store_search_layout), updated_at = ? \
+                 store_search_layout = COALESCE(?, store_search_layout), \
+                 discover_layout = COALESCE(?, discover_layout), updated_at = ? \
                  WHERE subject_key = ?",
                 vec![
                     batch::text_opt(edit.default_view.as_deref()),
@@ -6829,6 +6830,7 @@ impl LibraryStore {
                     batch::text_opt(edit.taste_chart.map(TasteChart::as_str)),
                     batch::text_opt(edit.library_layout.map(LibraryLayout::as_str)),
                     batch::text_opt(edit.store_search_layout.map(StoreSearchLayout::as_str)),
+                    batch::text_opt(edit.discover_layout.map(DiscoverLayout::as_str)),
                     batch::text(&now),
                     batch::text(subject_key),
                 ],
@@ -7682,6 +7684,7 @@ fn map_user_preferences(m: user_preferences::Model) -> UserPreferences {
         taste_chart: TasteChart::from_stored(&m.taste_chart),
         library_layout: LibraryLayout::from_stored(&m.library_layout),
         store_search_layout: StoreSearchLayout::from_stored(&m.store_search_layout),
+        discover_layout: DiscoverLayout::from_stored(&m.discover_layout),
         updated_at: parse_dt(&m.updated_at),
     }
 }

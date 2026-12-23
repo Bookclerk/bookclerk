@@ -1,4 +1,4 @@
-import type { DiscoverFeed, DiscoverShelf } from "@/lib/api";
+import type { DiscoverFeed, DiscoverShelf, Recommendation, ShelfSort } from "@/lib/api";
 
 /**
  * Why the Discover page read its stored feed.
@@ -170,17 +170,61 @@ export function seeAllShelfFromSearch(search: string): string | null {
   return id && id.trim() ? id : null;
 }
 
+/** Query parameter with the order of a See all view. */
+const SEE_ALL_SORT_PARAM = "sort";
+
+/** The orders a See all view offers, in menu order. */
+export const SHELF_SORTS: readonly { value: ShelfSort; label: string }[] = [
+  { value: "best", label: "For you" },
+  { value: "newest", label: "Newest" },
+  { value: "price", label: "Lowest price" },
+  { value: "shortest", label: "Shortest" },
+  { value: "longest", label: "Longest" },
+];
+
+/**
+ * The orders to offer for one shelf. A list a store publishes comes in the
+ * store's own order, which is not one for the viewer.
+ *
+ * @param shelfId - The shelf.
+ * @returns The orders with their names.
+ */
+export function shelfSorts(shelfId: string): readonly { value: ShelfSort; label: string }[] {
+  if (!shelfId.startsWith("feed:")) return SHELF_SORTS;
+  return SHELF_SORTS.map((sort) =>
+    sort.value === "best" ? { ...sort, label: "The store's order" } : sort,
+  );
+}
+
+/**
+ * The order a Discover URL gives a See all view.
+ *
+ * @param search - The document's `location.search`.
+ * @returns The order; the shelf's own when there is none it knows.
+ */
+export function seeAllSortFromSearch(search: string): ShelfSort {
+  const asked = new URLSearchParams(search).get(SEE_ALL_SORT_PARAM);
+  return SHELF_SORTS.find((sort) => sort.value === asked)?.value ?? "best";
+}
+
 /**
  * The query string for a Discover URL with `shelfId` open in See all.
  *
  * @param search - The current `location.search`, whose other parameters are kept.
  * @param shelfId - The shelf to open, or `null` to go back to the shelves.
+ * @param sort - Its order; the shelf's own is left out of the address.
  * @returns The new query string, with its leading `?` when not empty.
  */
-export function searchWithSeeAll(search: string, shelfId: string | null): string {
+export function searchWithSeeAll(
+  search: string,
+  shelfId: string | null,
+  sort: ShelfSort = "best",
+): string {
   const params = new URLSearchParams(search);
   if (shelfId) params.set(SEE_ALL_PARAM, shelfId);
   else params.delete(SEE_ALL_PARAM);
+  if (shelfId && sort !== "best") params.set(SEE_ALL_SORT_PARAM, sort);
+  else params.delete(SEE_ALL_SORT_PARAM);
   const next = params.toString();
   return next ? `?${next}` : "";
 }
@@ -226,4 +270,58 @@ export const FIRST_SCREEN = 6;
  */
 export function orderRowKeepingFirstScreen<T>(items: T[], order: (items: T[]) => T[]): T[] {
   return [...order(items.slice(0, FIRST_SCREEN)), ...order(items.slice(FIRST_SCREEN))];
+}
+
+/** The book Discover puts in front, and the shelf it comes from. */
+export interface SpotlightPick {
+  /** The shelf, whose heading says why the book is suggested. */
+  shelf: DiscoverShelf;
+  /** The book. */
+  rec: Recommendation;
+}
+
+/** Shelves of books the viewer knows already: wishes, and books they started. */
+const KNOWN_SHELVES: ReadonlySet<string> = new Set(["requests", "keep_listening"]);
+
+/**
+ * Picks the book Discover puts in front: the first of the first shelf that
+ * suggests something new and has a cover to show. It depends on the stored
+ * shelves alone, so wishing for the book does not swap it for another.
+ *
+ * @param shelves - The shelves, in order.
+ * @returns The pick, or `null` when no shelf has a book with a cover.
+ */
+export function spotlightPick(shelves: readonly DiscoverShelf[]): SpotlightPick | null {
+  const covered = (from: readonly DiscoverShelf[], fresh: boolean): SpotlightPick | null => {
+    for (const shelf of from) {
+      const rec = shelf.items.find((item) => item.cover_path && !(fresh && item.from_request));
+      if (rec) return { shelf, rec };
+    }
+    return null;
+  };
+  return (
+    covered(
+      shelves.filter((shelf) => !KNOWN_SHELVES.has(shelf.id)),
+      true,
+    ) ?? covered(shelves, false)
+  );
+}
+
+/**
+ * The shelves under the book in front, without that book at the head of
+ * its own shelf.
+ *
+ * @param shelves - The shelves, in order.
+ * @param pick - The book in front, if any.
+ * @returns The shelves to show; one the book was alone on is left out.
+ */
+export function shelvesUnder(
+  shelves: readonly DiscoverShelf[],
+  pick: SpotlightPick | null,
+): DiscoverShelf[] {
+  return shelves.flatMap((shelf) => {
+    if (shelf !== pick?.shelf) return [shelf];
+    const items = shelf.items.filter((rec) => rec !== pick.rec);
+    return items.length > 0 || shelfHasMore(shelf) ? [{ ...shelf, items }] : [];
+  });
 }

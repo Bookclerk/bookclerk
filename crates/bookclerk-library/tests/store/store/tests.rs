@@ -1343,6 +1343,7 @@ async fn check_user_preferences_roundtrip(store: &LibraryStore) {
     assert_eq!(defaults.taste_chart, TasteChart::Treemap);
     assert_eq!(defaults.library_layout, LibraryLayout::Shelves);
     assert_eq!(defaults.store_search_layout, StoreSearchLayout::Covers);
+    assert_eq!(defaults.discover_layout, DiscoverLayout::Spotlight);
     assert!(defaults.disabled_shelves.is_empty());
     assert!(store
         .get_user_preferences(OPERATOR_PREFS_KEY)
@@ -1361,6 +1362,7 @@ async fn check_user_preferences_roundtrip(store: &LibraryStore) {
         taste_chart: Some(TasteChart::Sunburst),
         library_layout: Some(LibraryLayout::List),
         store_search_layout: Some(StoreSearchLayout::Prices),
+        discover_layout: Some(DiscoverLayout::Shelves),
     };
     let saved = store
         .edit_user_preferences(OPERATOR_PREFS_KEY, None, &everything)
@@ -1391,6 +1393,7 @@ async fn check_user_preferences_roundtrip(store: &LibraryStore) {
     assert_eq!(saved.taste_chart, TasteChart::Sunburst);
     assert_eq!(saved.library_layout, LibraryLayout::List);
     assert_eq!(saved.store_search_layout, StoreSearchLayout::Prices);
+    assert_eq!(saved.discover_layout, DiscoverLayout::Shelves);
 
     let again = store
         .get_user_preferences(OPERATOR_PREFS_KEY)
@@ -1403,6 +1406,7 @@ async fn check_user_preferences_roundtrip(store: &LibraryStore) {
     assert_eq!(again.taste_chart, TasteChart::Sunburst);
     assert_eq!(again.library_layout, LibraryLayout::List);
     assert_eq!(again.store_search_layout, StoreSearchLayout::Prices);
+    assert_eq!(again.discover_layout, DiscoverLayout::Shelves);
 
     // A save of one preference leaves the rest as they are stored now.
     let one = UserPreferencesEdit {
@@ -1423,6 +1427,7 @@ async fn check_user_preferences_roundtrip(store: &LibraryStore) {
     assert_eq!(after.taste_chart, TasteChart::Sunburst);
     assert_eq!(after.library_layout, LibraryLayout::List);
     assert_eq!(after.store_search_layout, StoreSearchLayout::Prices);
+    assert_eq!(after.discover_layout, DiscoverLayout::Shelves);
     assert_eq!(fence().await.unwrap().subject, 3);
 
     let identity = store
@@ -1440,6 +1445,7 @@ async fn check_user_preferences_roundtrip(store: &LibraryStore) {
                 taste_chart: Some(TasteChart::Bubbles),
                 library_layout: Some(LibraryLayout::Covers),
                 store_search_layout: Some(StoreSearchLayout::List),
+                discover_layout: Some(DiscoverLayout::Spotlight),
                 ..UserPreferencesEdit::default()
             },
         )
@@ -1452,6 +1458,7 @@ async fn check_user_preferences_roundtrip(store: &LibraryStore) {
     assert_eq!(portal.taste_chart, TasteChart::Bubbles);
     assert_eq!(portal.library_layout, LibraryLayout::Covers);
     assert_eq!(portal.store_search_layout, StoreSearchLayout::List);
+    assert_eq!(portal.discover_layout, DiscoverLayout::Spotlight);
     assert!(portal.discover_language.is_none());
     assert!(portal.discover_excluded_sources.is_empty());
 

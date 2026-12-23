@@ -8017,6 +8017,8 @@ struct PreferencesResponse {
     library_layout: bookclerk_library::LibraryLayout,
     /// How store search shows its results.
     store_search_layout: bookclerk_library::StoreSearchLayout,
+    /// How Discover shows its shelves.
+    discover_layout: bookclerk_library::DiscoverLayout,
 }
 
 use bookclerk_library::PatchPreferencesBody;
@@ -8105,6 +8107,7 @@ async fn patch_preferences(
         taste_chart: body.taste_chart,
         library_layout: body.library_layout,
         store_search_layout: body.store_search_layout,
+        discover_layout: body.discover_layout,
     };
     let saved = timeout(
         PREFERENCES_TIMEOUT,
@@ -8135,6 +8138,7 @@ fn preferences_response(prefs: &bookclerk_library::UserPreferences) -> Preferenc
         taste_chart: prefs.taste_chart,
         library_layout: prefs.library_layout,
         store_search_layout: prefs.store_search_layout,
+        discover_layout: prefs.discover_layout,
     }
 }
 

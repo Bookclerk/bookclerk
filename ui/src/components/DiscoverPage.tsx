@@ -1,26 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  ArrowLeft,
-  ChevronRight,
-  Bookmark,
-  Loader2,
-  SlidersHorizontal,
-  Sparkles,
-} from "lucide-react";
+import { ArrowLeft, RefreshCw } from "lucide-react";
 import type { AppNavProps } from "@/components/AppNav";
 import { inAppClick } from "@/lib/links";
 import { AppTopBar } from "@/components/AppTopBar";
+import { DISCOVER_LAYOUT_OPTIONS } from "@/components/discoverLayouts";
+import { ShelfSection, ShelfSeeAll, ShelvesPlaceholder } from "@/components/DiscoverShelves";
+import { DiscoverSpotlight } from "@/components/DiscoverSpotlight";
 import { LayoutSwitch } from "@/components/LayoutSwitch";
 import { readSavedPreferences, useLayoutPreference } from "@/components/layoutPreference";
-import { CoverThumb } from "@/components/CoverThumb";
-import { StarRating } from "@/components/StarRating";
-import { StoreLogo } from "@/components/StoreLogo";
 import { StoreSearch } from "@/components/StoreSearch";
 import { STORE_LAYOUT_OPTIONS } from "@/components/storeSearchLayouts";
 import { StoreSearchBox } from "@/components/StoreSearchBox";
-import { useTitlePrices } from "@/components/titlePrices";
+import type { ResultHandlers } from "@/components/TitleCard";
 import { WaveformThrobber } from "@/components/WaveformThrobber";
-import { WisherAvatars } from "@/components/WisherAvatars";
 import { useRegisterShelvesChangeListener } from "@/components/usePreferences";
 import {
   CatalogTitleDetailModal,
@@ -32,55 +24,40 @@ import { Button } from "@/components/ui/button";
 import { loadEnabledSources } from "@/lib/enabledSources";
 import { cn, pageHeaderClass, pageWidthClass } from "@/lib/utils";
 import {
-  applyTitleMeta,
   attachWishersFromQueue,
   catalogTitleFromRec,
   discoverSearchFromMeta,
-  formatShelfBestPrice,
-  formatSeriesLabel,
-  preferCatalogLanguageOrder,
-  titleNeedsShelfMeta,
   type CatalogTitle,
 } from "@/lib/catalogTitle";
 import {
-  appendShelfPage,
   applyFeedRead,
   EMPTY_SHOWN_FEED,
   FeedReadIntent,
-  orderRowKeepingFirstScreen,
   searchWithSeeAll,
   seeAllShelfFromSearch,
-  shelfHasMore,
+  seeAllSortFromSearch,
+  shelvesUnder,
+  spotlightPick,
   type FeedRead,
   type ShownFeed,
 } from "@/lib/discoverShelves";
 import { LatestRead } from "@/lib/latestRead";
 import { useLiveRefresh } from "@/lib/live";
-import { watchNearScreen } from "@/lib/nearScreen";
 import {
   createWishlistItem,
   fetchDiscoverFeed,
-  fetchDiscoverShelf,
   fetchRequestQueue,
-  fetchTitleMeta,
   fetchWishlist,
   removeWishlistItem,
   requestDiscoverRefresh,
   signOut,
   userFacingApiError,
-  ApiError,
-  availableThroughLabel,
-  type BranchAvailability,
   type DiscoverFeed,
-  type DiscoverShelf,
   type ShelfSort,
-  type Recommendation,
   type TitleRequest,
 } from "@/lib/api";
-import { formatDuration } from "@/lib/libraryFilters";
 import { pathForView, takeQueuedDiscoverSearch } from "@/lib/routes";
-import { descriptionPlainText } from "@/lib/safeHtml";
-import { useKeyChanged, useLatest, useLoadOn } from "@/lib/hooks";
+import { useLatest, useLoadOn } from "@/lib/hooks";
 import { pricesVisible } from "@/lib/pricesVisible";
 import { USUAL_SEARCH_DEFAULTS, type StoreSearchDefaults } from "@/lib/storeSearch";
 import {
@@ -96,12 +73,7 @@ import {
 import { playWork } from "@/lib/webPlayer";
 import { wishlistUuidForRec } from "@/lib/wishMatch";
 
-/**
- * Cards a shelf adds at a time as it scrolls sideways. A shelf on screen
- * prices every card it has added in one go, so this is also the size of
- * the lookup batch a sideways scroll sends.
- */
-const SHELF_CHUNK = 8;
+/** Shelves added at a time as the page scrolls. */
 const SHELVES_INITIAL = 6;
 /** Delay between re-reads of a Discover feed that is still being prepared. */
 const FEED_POLL_MS = 4_000;
@@ -117,9 +89,6 @@ const FEED_POLL_SLOW_MS = 30_000;
 const TYPING_PAUSE_MS = 400;
 /** Marks a history entry made by opening a book's details on this page. */
 const OPENED_HERE = "bookclerk.book";
-
-const selectClassName =
-  "rounded-md border border-ink/15 bg-card-strong px-3 py-2 text-sm shadow-sm focus:border-teal focus:outline-none focus:ring-2 focus:ring-teal/30";
 
 /**
  * Puts a query into the page's address.
@@ -166,6 +135,9 @@ export function DiscoverPage({
   const [seeAll, setSeeAll] = useState<string | null>(() =>
     seeAllShelfFromSearch(window.location.search),
   );
+  const [seeAllSort, setSeeAllSort] = useState<ShelfSort>(() =>
+    seeAllSortFromSearch(window.location.search),
+  );
   // False until the first feed read answers, so the page shows placeholders
   // rather than "No recommendations yet" while it loads.
   const [feedLoaded, setFeedLoaded] = useState(false);
@@ -188,6 +160,7 @@ export function DiscoverPage({
   // which are asked for once.
   const [readPrefs] = useState(() => once(readSavedPreferences));
   const storeLayout = useLayoutPreference("store_search_layout", readPrefs);
+  const discoverLayout = useLayoutPreference("discover_layout", readPrefs);
   const [searchDefaults, setSearchDefaults] = useState<StoreSearchDefaults | null>(null);
   const [enabledSourceIds, setEnabledSourceIds] = useState<string[]>([]);
   const [selected, setSelected] = useState<CatalogTitle | null>(null);
@@ -502,6 +475,7 @@ export function DiscoverPage({
   // reload reopens it.
   function openSeeAll(shelfId: string | null) {
     setSeeAll(shelfId);
+    setSeeAllSort("best");
     writeAddress(searchWithSeeAll(window.location.search, shelfId), "push");
     document.querySelector("[data-page-scroll]")?.scrollTo({ top: 0 });
   }
@@ -512,6 +486,7 @@ export function DiscoverPage({
       const book = openBookFrom(query);
       const known = book === null ? undefined : openedBooks.current.get(book);
       setSeeAll(seeAllShelfFromSearch(query));
+      setSeeAllSort(seeAllSortFromSearch(query));
       setSearch(next);
       setSearchText(next?.q ?? "");
       setSelected(known ?? null);
@@ -553,7 +528,12 @@ export function DiscoverPage({
   const searchLayout =
     storeLayout.layout === "prices" && !pricesVisible() ? "list" : storeLayout.layout;
 
-  const shownShelves = feed.shelves.slice(0, visibleShelves);
+  const spotlight = useMemo(
+    () => (discoverLayout.layout === "spotlight" ? spotlightPick(feed.shelves) : null),
+    [discoverLayout.layout, feed.shelves],
+  );
+  const shelves = useMemo(() => shelvesUnder(feed.shelves, spotlight), [feed.shelves, spotlight]);
+  const shownShelves = shelves.slice(0, visibleShelves);
 
   useEffect(() => {
     const el = shelfSentinelRef.current;
@@ -561,14 +541,14 @@ export function DiscoverPage({
     const obs = new IntersectionObserver(
       (entries) => {
         if (!entries.some((e) => e.isIntersecting)) return;
-        setVisibleShelvesCount((n) => Math.min(n + SHELVES_INITIAL, feed.shelves.length));
+        setVisibleShelvesCount((n) => Math.min(n + SHELVES_INITIAL, shelves.length));
       },
       { rootMargin: "160px" },
     );
     obs.observe(el);
     return () => obs.disconnect();
     // Leaving See all mounts a new sentinel, so the observer follows it.
-  }, [feed.shelves.length, shownShelves.length, search, seeAll]);
+  }, [shelves.length, shownShelves.length, search, seeAll]);
 
   // An address opened afresh names a book; it is one of the shelves' until
   // a search is showing, whose results bring their own.
@@ -580,6 +560,17 @@ export function DiscoverPage({
     setWantedBook(null);
     setSelected(catalogTitleFromRec(wantedRec, wishlistUuidForRec(wishlist, wantedRec)));
   }
+
+  const handlers: ResultHandlers = {
+    onOpen: openBook,
+    onWishlist: (title) => void onWishlistTitle(title),
+    onRemoveWishlist: (title) => void onRemoveWishlist(title),
+    onPlay: library?.canListen ? (title) => void onPlayHeld(title) : undefined,
+    busy,
+  };
+  const waiting =
+    discoverLayout.layout === null ||
+    (feed.shelves.length === 0 && ((!feedLoaded && !feedFailed) || feed.state === "preparing"));
 
   const alert = error ? (
     <p
@@ -607,88 +598,103 @@ export function DiscoverPage({
 
       <div data-page-scroll className="min-h-0 flex-1 overflow-auto px-3 py-5 sm:px-5">
         <main className={cn("flex flex-col gap-5", pageWidthClass)}>
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-3 sm:gap-x-4 lg:gap-x-6">
-            <div className="flex min-w-0 items-center gap-1">
-              {search ? (
-                <a
-                  href={pathForView("discover")}
-                  onClick={inAppClick(showShelves)}
-                  aria-label="Back to Discover"
-                  title="Back to Discover"
-                  className="-ml-2 rounded-md p-2 text-ink/70 hover:bg-ink/5 hover:text-ink focus-visible:outline-2 focus-visible:outline-teal"
-                >
-                  <ArrowLeft className="h-5 w-5" aria-hidden />
-                </a>
-              ) : null}
-              <h1 className="font-display text-2xl font-semibold tracking-tight text-ink sm:text-3xl">
-                {search ? "Store search" : "Discover"}
-              </h1>
-            </div>
-            <div className="order-last w-full md:order-none md:w-auto md:min-w-48 md:max-w-160 md:flex-1">
-              <StoreSearchBox
-                text={searchText}
-                onText={setSearchText}
-                onSearch={searchTyped}
-                busy={search !== null && follows}
-                quick={
-                  search
-                    ? null
-                    : {
-                        defaults: searchDefaults ?? USUAL_SEARCH_DEFAULTS,
-                        wishlist,
-                        busy,
-                        onOpen: openBook,
-                        onWishlist: (title) => void onWishlistTitle(title),
-                        onRemoveWishlist: (title) => void onRemoveWishlist(title),
-                      }
-                }
-              />
-            </div>
-            <div className="ml-auto flex shrink-0 items-center gap-2">
-              {search ? (
-                <LayoutSwitch
-                  options={
-                    pricesVisible()
-                      ? STORE_LAYOUT_OPTIONS
-                      : STORE_LAYOUT_OPTIONS.filter((option) => option.value !== "prices")
-                  }
-                  layout={searchLayout}
-                  onLayout={storeLayout.choose}
-                />
-              ) : (
-                <>
+          {spotlight && !search && !seeAll ? (
+            <DiscoverSpotlight pick={spotlight} wishlist={wishlist} {...handlers} />
+          ) : null}
+          {search || !seeAll ? (
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-3 sm:gap-x-4 lg:gap-x-6">
+              <div
+                className={cn("flex min-w-0 items-center gap-1", spotlight && !search && "sr-only")}
+              >
+                {search ? (
                   <a
-                    href={pathForView("taste")}
-                    onClick={inAppClick(() => nav.onNavigate("taste"))}
-                    className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-sm font-medium text-ink/70 hover:bg-ink/5 hover:text-ink"
+                    href={pathForView("discover")}
+                    onClick={inAppClick(showShelves)}
+                    aria-label="Back to Discover"
+                    title="Back to Discover"
+                    className="-ml-2 rounded-md p-2 text-ink/70 hover:bg-ink/5 hover:text-ink focus-visible:outline-2 focus-visible:outline-teal"
                   >
-                    <SlidersHorizontal className="h-4 w-4" aria-hidden />
-                    My taste
+                    <ArrowLeft className="h-5 w-5" aria-hidden />
                   </a>
-                  <Button
-                    variant="secondary"
-                    onClick={() => void rebuild()}
-                    disabled={busy || feed.state === "refreshing"}
-                  >
-                    {feed.state === "refreshing" ? (
-                      <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
-                    ) : (
-                      <Sparkles className="h-4 w-4" aria-hidden />
-                    )}
-                    Refresh
-                  </Button>
-                </>
-              )}
+                ) : null}
+                <h1 className="font-display text-2xl font-semibold tracking-tight text-ink sm:text-3xl">
+                  {search ? "Store search" : "Discover"}
+                </h1>
+              </div>
+              <div className="order-last w-full md:order-none md:w-auto md:min-w-48 md:max-w-160 md:flex-1">
+                <StoreSearchBox
+                  text={searchText}
+                  onText={setSearchText}
+                  onSearch={searchTyped}
+                  busy={search !== null && follows}
+                  quick={
+                    search
+                      ? null
+                      : {
+                          defaults: searchDefaults ?? USUAL_SEARCH_DEFAULTS,
+                          wishlist,
+                          busy,
+                          onOpen: openBook,
+                          onWishlist: (title) => void onWishlistTitle(title),
+                          onRemoveWishlist: (title) => void onRemoveWishlist(title),
+                        }
+                  }
+                />
+              </div>
+              <div className="ml-auto flex shrink-0 items-center gap-2">
+                {search ? (
+                  <LayoutSwitch
+                    options={
+                      pricesVisible()
+                        ? STORE_LAYOUT_OPTIONS
+                        : STORE_LAYOUT_OPTIONS.filter((option) => option.value !== "prices")
+                    }
+                    layout={searchLayout}
+                    onLayout={storeLayout.choose}
+                  />
+                ) : (
+                  <>
+                    <a
+                      href={pathForView("taste")}
+                      onClick={inAppClick(() => nav.onNavigate("taste"))}
+                      className="rounded-md px-2 py-1.5 text-sm font-semibold text-ink/75 hover:bg-ink/5 hover:text-ink"
+                    >
+                      My taste
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => void rebuild()}
+                      disabled={busy || feed.state === "refreshing"}
+                      aria-label="Refresh"
+                      title="Look for new shelves"
+                      className="rounded-md p-2 text-ink/70 hover:bg-ink/5 hover:text-ink focus-visible:outline-2 focus-visible:outline-teal disabled:opacity-60 pointer-coarse:p-3"
+                    >
+                      <RefreshCw
+                        className={cn(
+                          "h-4.5 w-4.5",
+                          feed.state === "refreshing" && "animate-spin motion-reduce:animate-none",
+                        )}
+                        aria-hidden
+                      />
+                    </button>
+                    <LayoutSwitch
+                      options={DISCOVER_LAYOUT_OPTIONS}
+                      layout={discoverLayout.layout}
+                      onLayout={discoverLayout.choose}
+                    />
+                  </>
+                )}
+              </div>
             </div>
-          </div>
+          ) : null}
           {alert}
+          {(search ? storeLayout : discoverLayout).saveFailed ? (
+            <p className="text-sm text-brick-text" role="alert">
+              Changed for this visit only. It could not be saved to your account.
+            </p>
+          ) : null}
           {search ? (
             <>
-              {storeLayout.saveFailed ? (
-                <p className="text-sm text-brick-text" role="alert">
-                  Changed for this visit only. It could not be saved to your account.
-                </p>
-              ) : null}
               <StoreSearch
                 search={search}
                 onSearch={(next) => showSearch(next, "replace")}
@@ -701,13 +707,7 @@ export function DiscoverPage({
                   setWantedBook(null);
                   setSelected(title);
                 }}
-                handlers={{
-                  onOpen: openBook,
-                  onWishlist: (title) => void onWishlistTitle(title),
-                  onRemoveWishlist: (title) => void onRemoveWishlist(title),
-                  onPlay: library?.canListen ? (title) => void onPlayHeld(title) : undefined,
-                  busy,
-                }}
+                handlers={handlers}
               />
             </>
           ) : (
@@ -722,9 +722,15 @@ export function DiscoverPage({
                   <span>Updating shelves from your latest changes…</span>
                 </p>
               ) : shown.newerReady ? (
-                <p className="text-sm text-teal-text" role="status" aria-live="polite">
-                  New shelves are ready. Press Refresh to see them.
-                </p>
+                <div
+                  className="flex items-center justify-between gap-3 rounded-lg bg-teal/15 py-1.5 pr-1.5 pl-4 text-ink"
+                  role="status"
+                >
+                  New shelves are ready.
+                  <Button variant="ghost" disabled={busy} onClick={() => void rebuild()}>
+                    Show them
+                  </Button>
+                </div>
               ) : null}
 
               {seeAll ? (
@@ -735,28 +741,20 @@ export function DiscoverPage({
                   shelfId={seeAll}
                   fallbackTitle={feed.shelves.find((s) => s.id === seeAll)?.title}
                   wishlist={wishlist}
-                  busy={busy}
+                  sort={seeAllSort}
+                  onSort={(next) => {
+                    setSeeAllSort(next);
+                    writeAddress(searchWithSeeAll(window.location.search, seeAll, next), "replace");
+                  }}
                   onBack={() => openSeeAll(null)}
-                  onOpen={openBook}
-                  onWishlist={(title) => void onWishlistTitle(title)}
+                  handlers={handlers}
                 />
-              ) : feed.shelves.length === 0 &&
-                ((!feedLoaded && !feedFailed) || feed.state === "preparing") ? (
-                <div aria-busy="true" className="space-y-3">
-                  <p className="text-sm text-ink/70" role="status">
-                    {feedLoaded ? "Preparing your shelves…" : "Loading your shelves…"}
-                  </p>
-                  {[0, 1, 2].map((row) => (
-                    <div key={row} className="flex gap-3 overflow-hidden" aria-hidden="true">
-                      {[0, 1, 2, 3, 4, 5].map((card) => (
-                        <div
-                          key={card}
-                          className="h-40 w-28 shrink-0 animate-pulse rounded-md bg-ink/5"
-                        />
-                      ))}
-                    </div>
-                  ))}
-                </div>
+              ) : waiting ? (
+                <ShelvesPlaceholder layout={discoverLayout.layout ?? "spotlight"}>
+                  {feedLoaded && feed.state === "preparing"
+                    ? "Preparing your shelves…"
+                    : "Loading your shelves…"}
+                </ShelvesPlaceholder>
               ) : feed.shelves.length === 0 ? (
                 <p className="text-sm text-ink/70">
                   No recommendations yet — finish or rate a few titles.
@@ -768,13 +766,11 @@ export function DiscoverPage({
                       key={shelf.id}
                       shelf={shelf}
                       wishlist={wishlist}
-                      busy={busy}
-                      onOpen={openBook}
-                      onWishlist={(title) => void onWishlistTitle(title)}
+                      handlers={handlers}
                       onSeeAll={() => openSeeAll(shelf.id)}
                     />
                   ))}
-                  {shownShelves.length < feed.shelves.length ? (
+                  {shownShelves.length < shelves.length ? (
                     <div ref={shelfSentinelRef} className="h-6" aria-hidden />
                   ) : null}
                 </>
@@ -805,520 +801,5 @@ export function DiscoverPage({
         />
       ) : null}
     </div>
-  );
-}
-
-/**
- * "Available through Riley's branch": the branches of this library that
- * currently list a title. Renders nothing when none does.
- */
-function AvailableThrough({
-  through,
-  className,
-}: {
-  through: BranchAvailability[] | undefined;
-  className?: string;
-}) {
-  const label = availableThroughLabel(through);
-  if (!label) return null;
-  return (
-    <p className={cn("line-clamp-1 font-medium text-teal-text", className)} title={label}>
-      {label}
-    </p>
-  );
-}
-
-/**
- * One Discover row: the first titles of a shelf, scrolled sideways, and a
- * See all link when the shelf holds more.
- */
-function ShelfSection({
-  shelf,
-  wishlist,
-  busy,
-  onOpen,
-  onWishlist,
-  onSeeAll,
-}: {
-  shelf: DiscoverShelf;
-  wishlist: TitleRequest[];
-  busy: boolean;
-  onOpen: (title: CatalogTitle) => void;
-  onWishlist: (title: CatalogTitle) => void;
-  /** Opens the shelf's See all view. */
-  onSeeAll: () => void;
-}) {
-  const more = shelfHasMore(shelf);
-  const [visible, setVisible] = useState(SHELF_CHUNK);
-  const scrollerRef = useRef<HTMLDivElement | null>(null);
-  const sectionRef = useRef<HTMLElement | null>(null);
-  // Once the shelf comes near the screen, every card it has added looks up
-  // its prices and details at the same moment, so they share one batch
-  // instead of one request per card as each slides into view.
-  // (Without IntersectionObserver every shelf is active from the start.)
-  const [active, setActive] = useState(() => typeof IntersectionObserver === "undefined");
-
-  useEffect(() => {
-    const el = sectionRef.current;
-    if (!el || active) return;
-    // Half a screen below the fold: the next shelf down is priced before
-    // the viewer reaches it.
-    return watchNearScreen(el, 0.5, (near) => {
-      if (near) setActive(true);
-    });
-  }, [active]);
-
-  // The preferred language first, without moving a title across the row's
-  // first screen, which the server kept unique across rows.
-  const orderedItems = useMemo(
-    () => orderRowKeepingFirstScreen(shelf.items, (items) => preferCatalogLanguageOrder(items)),
-    [shelf.items],
-  );
-
-  // Another shelf, or one that grew or shrank, shows its first chunk again.
-  const chunkReset = useKeyChanged(`${shelf.id}|${orderedItems.length}`);
-  if (chunkReset) setVisible(SHELF_CHUNK);
-
-  useEffect(() => {
-    const el = scrollerRef.current;
-    if (!el) return;
-    // Keep at least a screen's width of cards past the visible ones: add the
-    // next chunk (and so send its lookup batch) once less than that is left,
-    // so its prices are in before it slides into view.
-    const onScroll = () => {
-      if (el.scrollLeft + 2 * el.clientWidth >= el.scrollWidth) {
-        setVisible((n) => Math.min(n + SHELF_CHUNK, orderedItems.length));
-      }
-    };
-    // A wide screen may show the whole first chunk; top the buffer up now.
-    onScroll();
-    el.addEventListener("scroll", onScroll, { passive: true });
-    return () => el.removeEventListener("scroll", onScroll);
-  }, [orderedItems.length, visible]);
-
-  const items = orderedItems.slice(0, visible);
-
-  return (
-    <section ref={sectionRef} className="space-y-3">
-      <div className="flex items-end justify-between gap-3">
-        <div className="min-w-0">
-          <h2 className="text-lg font-semibold text-ink">{shelf.title}</h2>
-          {shelf.subtitle ? <p className="text-sm text-ink/70">{shelf.subtitle}</p> : null}
-        </div>
-        {more ? (
-          <button
-            type="button"
-            onClick={onSeeAll}
-            className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-sm font-medium text-teal-text hover:bg-teal/10"
-            aria-label={`See all ${shelf.total ?? ""} in ${shelf.title}`}
-          >
-            See all
-            <ChevronRight className="h-4 w-4" aria-hidden />
-          </button>
-        ) : null}
-      </div>
-      <div ref={scrollerRef} className="-mx-4 flex gap-3 overflow-x-auto px-4 pb-2 snap-x">
-        {items.map((r, i) => (
-          <ShelfCard
-            key={`${shelf.id}-${r.asin ?? r.isbn ?? r.title}-${i}`}
-            rec={r}
-            wishlistUuid={wishlistUuidForRec(wishlist, r)}
-            wishlisted={wishlistUuidForRec(wishlist, r) !== null}
-            busy={busy}
-            active={active}
-            onOpen={onOpen}
-            onWishlist={onWishlist}
-          />
-        ))}
-        {visible < orderedItems.length ? (
-          <div className="flex w-8 shrink-0 items-center justify-center text-xs text-ink/35">…</div>
-        ) : more ? (
-          <button
-            type="button"
-            onClick={onSeeAll}
-            className="flex w-28 shrink-0 snap-start flex-col items-center justify-center gap-1 rounded-md border border-dashed border-ink/20 text-sm font-medium text-teal-text hover:bg-teal/5"
-          >
-            <ChevronRight className="h-5 w-5" aria-hidden />
-            See all {shelf.total}
-          </button>
-        ) : null}
-      </div>
-    </section>
-  );
-}
-
-/** Titles a See all view loads at a time. */
-const SEE_ALL_PAGE = 48;
-
-/** The orders a See all view offers, in menu order. */
-const SHELF_SORTS: { value: ShelfSort; label: string }[] = [
-  { value: "best", label: "Best match" },
-  { value: "newest", label: "Newest" },
-  { value: "price", label: "Lowest price" },
-  { value: "shortest", label: "Shortest" },
-  { value: "longest", label: "Longest" },
-];
-
-/**
- * A shelf's See all view: every title it holds as a grid, in pages, in the
- * order the viewer picks.
- */
-function ShelfSeeAll({
-  shelfId,
-  fallbackTitle,
-  wishlist,
-  busy,
-  onBack,
-  onOpen,
-  onWishlist,
-}: {
-  shelfId: string;
-  /** The row's heading, shown until the first page answers. */
-  fallbackTitle: string | undefined;
-  wishlist: TitleRequest[];
-  busy: boolean;
-  onBack: () => void;
-  onOpen: (title: CatalogTitle) => void;
-  onWishlist: (title: CatalogTitle) => void;
-}) {
-  const [sort, setSort] = useState<ShelfSort>("best");
-  const [shelf, setShelf] = useState<DiscoverShelf | null>(null);
-  const [items, setItems] = useState<Recommendation[]>([]);
-  const [nextOffset, setNextOffset] = useState<number | null>(0);
-  // Page zero is read as the view opens.
-  const [loading, setLoading] = useState(true);
-  const [failure, setFailure] = useState<"missing" | "error" | "changed" | null>(null);
-  // Each start from page zero (opening, a new sort, "Show the new shelf")
-  // is a new view; an answer for an older view changes nothing, not even
-  // `loading`, so a page of an old sort never lands in a new one.
-  const view = useRef(0);
-  // The view a page is being read for, so the sentinel never asks twice.
-  const reading = useRef<number | null>(null);
-  // The shelf order page zero came from; a later page in another order
-  // stops the list rather than skipping or repeating titles.
-  const revision = useRef<string | undefined>(undefined);
-  const sentinelRef = useRef<HTMLDivElement | null>(null);
-  const recKey = (r: Recommendation) => r.work_key ?? r.asin ?? r.isbn ?? r.title;
-
-  async function loadPage(offset: number, order: ShelfSort, at: number) {
-    if (reading.current === at) return;
-    reading.current = at;
-    setLoading(true);
-    try {
-      const page = await fetchDiscoverShelf(shelfId, { offset, limit: SEE_ALL_PAGE, sort: order });
-      if (at !== view.current) return;
-      const pageRevision = page.revision ?? page.computed_at;
-      if (offset === 0) {
-        revision.current = pageRevision;
-      } else if (pageRevision !== revision.current) {
-        setFailure("changed");
-        setNextOffset(null);
-        return;
-      }
-      setShelf(page.shelf);
-      setItems((prev) =>
-        offset === 0 ? page.shelf.items : appendShelfPage(prev, page.shelf.items, recKey),
-      );
-      setNextOffset(page.next_offset ?? null);
-      setFailure(null);
-    } catch (err) {
-      if (at !== view.current) return;
-      setFailure(err instanceof ApiError && err.status === 404 ? "missing" : "error");
-      setNextOffset(null);
-    } finally {
-      if (at === view.current) {
-        reading.current = null;
-        setLoading(false);
-      }
-    }
-  }
-
-  /** Starts the list again from page zero in `order`, as a new view. */
-  function startView(order: ShelfSort) {
-    view.current += 1;
-    reading.current = null;
-    revision.current = undefined;
-    setItems([]);
-    setNextOffset(null);
-    setFailure(null);
-    void loadPage(0, order, view.current);
-  }
-
-  // The opening view; a new order starts again from its select.
-  useLoadOn(null, () => loadPage(0, sort, view.current));
-
-  useEffect(() => {
-    const el = sentinelRef.current;
-    if (!el || nextOffset === null || loading) return;
-    const at = view.current;
-    const obs = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting)) void loadPage(nextOffset, sort, at);
-      },
-      { rootMargin: "240px" },
-    );
-    obs.observe(el);
-    return () => obs.disconnect();
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- re-armed per page
-  }, [nextOffset, loading, sort]);
-
-  const heading = shelf?.title ?? fallbackTitle ?? "Shelf";
-  return (
-    <section className="space-y-4" aria-busy={loading}>
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div className="min-w-0 space-y-1">
-          <button
-            type="button"
-            onClick={onBack}
-            className="inline-flex items-center gap-1 text-sm font-medium text-ink/70 hover:text-ink"
-          >
-            <ArrowLeft className="h-4 w-4" aria-hidden />
-            All shelves
-          </button>
-          <h2 className="font-display text-2xl font-semibold tracking-tight text-ink">{heading}</h2>
-          {shelf?.subtitle ? <p className="text-sm text-ink/70">{shelf.subtitle}</p> : null}
-          {shelf ? (
-            <p className="text-sm text-ink/70">
-              {shelf.total ?? items.length}{" "}
-              {(shelf.total ?? items.length) === 1 ? "title" : "titles"}
-            </p>
-          ) : null}
-        </div>
-        <label className="flex items-center gap-2 text-sm text-ink/70">
-          Sort
-          <select
-            className={selectClassName}
-            value={sort}
-            onChange={(e) => {
-              const next = e.target.value as ShelfSort;
-              setSort(next);
-              startView(next);
-            }}
-          >
-            {SHELF_SORTS.map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
-      {failure === "missing" ? (
-        <p className="text-sm text-ink/70">
-          This shelf is no longer in your Discover feed. Go back to see your current shelves.
-        </p>
-      ) : failure === "changed" ? (
-        <p className="flex flex-wrap items-center gap-2 text-sm text-ink/70" role="status">
-          This shelf was updated while you browsed.
-          <button
-            type="button"
-            className="font-medium text-teal-text hover:underline"
-            onClick={() => startView(sort)}
-          >
-            Show the new shelf
-          </button>
-        </p>
-      ) : failure === "error" ? (
-        <p
-          className="rounded-md border border-brick/25 bg-brick/5 px-3 py-2 text-sm text-brick-text"
-          role="alert"
-        >
-          Couldn't load this shelf. Try again.
-        </p>
-      ) : null}
-      <div className="flex flex-wrap gap-3">
-        {items.map((r, i) => (
-          <ShelfCard
-            key={`${shelfId}-${recKey(r)}-${i}`}
-            rec={r}
-            wishlistUuid={wishlistUuidForRec(wishlist, r)}
-            wishlisted={wishlistUuidForRec(wishlist, r) !== null}
-            busy={busy}
-            active
-            onOpen={onOpen}
-            onWishlist={onWishlist}
-          />
-        ))}
-      </div>
-      {loading ? (
-        <p className="flex items-center gap-2 text-sm text-ink/70" role="status">
-          <Loader2 className="h-4 w-4 animate-spin text-teal-text" aria-hidden />
-          Loading…
-        </p>
-      ) : null}
-      {nextOffset !== null && !loading ? (
-        <div ref={sentinelRef} className="h-6" aria-hidden />
-      ) : null}
-    </section>
-  );
-}
-
-function ShelfCard({
-  rec,
-  wishlistUuid,
-  wishlisted,
-  busy,
-  active,
-  onOpen,
-  onWishlist,
-}: {
-  rec: Recommendation;
-  wishlistUuid: string | null;
-  wishlisted: boolean;
-  busy: boolean;
-  /** True once the card's shelf is near the screen: look up prices and details. */
-  active: boolean;
-  onOpen: (title: CatalogTitle) => void;
-  onWishlist: (title: CatalogTitle) => void;
-}) {
-  const [title, setTitle] = useState(() => catalogTitleFromRec(rec, wishlistUuid));
-  // A new recommendation or wishlist entry starts the card again while
-  // rendering, so the last card is never painted under the new one.
-  const recChanged = useKeyChanged(rec);
-  const wishChanged = useKeyChanged(wishlistUuid);
-  if (recChanged || wishChanged) setTitle(catalogTitleFromRec(rec, wishlistUuid));
-
-  const query = useMemo(
-    () => ({
-      title: rec.title,
-      authors: rec.authors,
-      asin: rec.asin,
-      isbn: rec.isbn,
-      candidate_source: rec.candidate_source,
-      candidate_product_id: rec.candidate_product_id,
-      store_editions: rec.store_editions,
-    }),
-    [rec],
-  );
-  const { hints, best, loading } = useTitlePrices(query, rec.purchase_hints, active);
-
-  useEffect(() => {
-    if (!active || !titleNeedsShelfMeta(catalogTitleFromRec(rec, wishlistUuid))) return;
-    let cancelled = false;
-    fetchTitleMeta({
-      title: rec.title,
-      authors: rec.authors,
-      asin: rec.asin,
-      isbn: rec.isbn,
-      narrators: rec.narrators,
-      length_minutes: rec.length_minutes,
-      store_editions: rec.store_editions,
-    })
-      .then((meta) => {
-        if (!cancelled && meta) setTitle((prev) => applyTitleMeta(prev, meta));
-      })
-      .catch(() => {
-        // The card keeps what the feed said.
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [active, rec, wishlistUuid]);
-
-  const blurb = descriptionPlainText(title.description);
-  const seriesLabel = formatSeriesLabel(title.series, title.series_index);
-  const bestPrice = best ? formatShelfBestPrice(best) : null;
-
-  return (
-    <article className="w-40 shrink-0 snap-start rounded-lg bg-card-mid p-2.5 shadow-sm ring-1 ring-ink/5 sm:w-44">
-      <button
-        type="button"
-        className="w-full text-left"
-        onClick={() => onOpen({ ...title, purchase_hints: hints })}
-      >
-        <CoverThumb
-          path={title.cover_path}
-          size={360}
-          className="aspect-square w-full rounded-md shadow-sm"
-        />
-        <p className="mt-2.5 line-clamp-2 text-sm font-semibold leading-snug text-ink hover:underline">
-          {title.title}
-        </p>
-        <p className="mt-1 line-clamp-1 text-xs text-ink/70">{title.authors ?? "Unknown author"}</p>
-        {seriesLabel || title.length_minutes ? (
-          <p className="mt-0.5 line-clamp-1 text-[11px] text-ink/70">
-            {[seriesLabel, title.length_minutes ? formatDuration(title.length_minutes) : null]
-              .filter(Boolean)
-              .join(" · ")}
-          </p>
-        ) : null}
-        <AvailableThrough through={title.available_through} className="mt-1 text-[11px]" />
-        {!title.cover_path && (blurb || rec.reasons[0]) ? (
-          <p className="mt-1.5 line-clamp-2 text-[11px] leading-snug text-ink/70">
-            {blurb || rec.reasons[0]}
-          </p>
-        ) : null}
-      </button>
-
-      {(title.wishers?.length ?? 0) > 0 ? (
-        <div className="mt-1.5">
-          <WisherAvatars
-            wishers={title.wishers ?? []}
-            wishCount={title.wish_count}
-            max={4}
-            avatarClassName="h-4 w-4 text-[8px]"
-          />
-        </div>
-      ) : null}
-
-      {title.rating_overall != null ? (
-        <div
-          className={cn(
-            "flex items-center gap-1",
-            (title.wishers?.length ?? 0) > 0 ? "mt-1" : "mt-1.5",
-          )}
-        >
-          <StarRating value={title.rating_overall} starClassName="h-3 w-3" />
-          <span className="text-[11px] tabular-nums text-ink/70">
-            {title.rating_overall.toFixed(1)}
-          </span>
-        </div>
-      ) : null}
-
-      {best || (active && loading) ? (
-        <div
-          className={
-            title.rating_overall != null || (title.wishers?.length ?? 0) > 0 ? "mt-1" : "mt-2"
-          }
-        >
-          {best?.url ? (
-            <a
-              href={best.url}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex max-w-full items-center gap-1.5 text-[12px] font-semibold text-teal-text hover:underline"
-              onClick={(e) => e.stopPropagation()}
-              aria-label={`Best price at ${best.source}${bestPrice ? `: ${bestPrice}` : ""}`}
-            >
-              <StoreLogo source={best.source} className="h-4 w-4" />
-              <span className="tabular-nums">
-                {bestPrice ?? (active && loading ? "…" : "Open")}
-              </span>
-            </a>
-          ) : (
-            <p className="inline-flex max-w-full items-center gap-1.5 text-[12px] font-semibold text-ink/70">
-              {best ? <StoreLogo source={best.source} className="h-4 w-4" /> : null}
-              <span className="tabular-nums">{bestPrice ?? (active && loading ? "…" : "")}</span>
-            </p>
-          )}
-        </div>
-      ) : null}
-
-      <div className="mt-2.5">
-        <Button
-          variant={wishlisted ? "secondary" : "ghost"}
-          className="h-8 w-full justify-center gap-1.5 px-2 text-[11px]"
-          disabled={busy || wishlisted}
-          onClick={(e) => {
-            e.stopPropagation();
-            onWishlist(title);
-          }}
-          aria-label={`${wishlisted ? "Wishlisted" : "Wishlist"} ${title.title}`}
-        >
-          <Bookmark className={`h-3.5 w-3.5 ${wishlisted ? "fill-current" : ""}`} />
-          {wishlisted ? "Wishlisted" : "Wishlist"}
-        </Button>
-      </div>
-    </article>
   );
 }

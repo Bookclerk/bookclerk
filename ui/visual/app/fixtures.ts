@@ -1547,6 +1547,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         taste_chart: "treemap",
         library_layout: "shelves",
         store_search_layout: "covers",
+        discover_layout: "spotlight",
       },
     }),
     "PATCH /api/preferences": () => ({
@@ -1561,6 +1562,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         taste_chart: "treemap",
         library_layout: "shelves",
         store_search_layout: "covers",
+        discover_layout: "spotlight",
       },
     }),
     "GET /api/portal/sources": () => ({ json: { sources: SOURCES } }),
@@ -1572,6 +1574,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
             title: "Picked for you",
             subtitle: "From what you finished lately",
             items: SUGGESTIONS.slice(0, 5).map(suggestion),
+            total: SUGGESTIONS.length,
           },
           {
             id: "more-by",
@@ -1585,6 +1588,16 @@ function signedIn(viewer: "owner" | "operator"): Routes {
           { id: "more-by", label: "More by authors you own" },
         ],
         state: "ready",
+        computed_at: ago(30),
+      },
+    }),
+    "GET /api/discover/shelves/for-you": () => ({
+      json: {
+        id: "for-you",
+        title: "Picked for you",
+        subtitle: "From what you finished lately",
+        items: SUGGESTIONS.map(suggestion),
+        total: SUGGESTIONS.length,
         computed_at: ago(30),
       },
     }),

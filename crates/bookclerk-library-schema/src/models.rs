@@ -1485,6 +1485,8 @@ pub struct UserPreferences {
     pub library_layout: LibraryLayout,
     /// How store search shows its results.
     pub store_search_layout: StoreSearchLayout,
+    /// How Discover shows its shelves.
+    pub discover_layout: DiscoverLayout,
     /// RFC 3339 timestamp when the row was last modified.
     pub updated_at: DateTime<Utc>,
 }
@@ -1507,6 +1509,7 @@ impl UserPreferences {
             taste_chart: TasteChart::default(),
             library_layout: LibraryLayout::default(),
             store_search_layout: StoreSearchLayout::default(),
+            discover_layout: DiscoverLayout::default(),
             updated_at: Utc::now(),
         }
     }
@@ -1536,6 +1539,8 @@ pub struct UserPreferencesEdit {
     pub library_layout: Option<LibraryLayout>,
     /// New way for store search to show its results.
     pub store_search_layout: Option<StoreSearchLayout>,
+    /// New way for Discover to show its shelves.
+    pub discover_layout: Option<DiscoverLayout>,
 }
 
 /// Subject key for the shared operator account.
@@ -1624,6 +1629,38 @@ impl LibraryLayout {
             "covers" => Self::Covers,
             "list" => Self::List,
             _ => Self::Shelves,
+        }
+    }
+}
+
+/// How a person's Discover page shows its shelves.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DiscoverLayout {
+    /// One suggestion large at the top, with the shelves under it.
+    #[default]
+    Spotlight,
+    /// Only the shelves.
+    Shelves,
+}
+
+impl DiscoverLayout {
+    /// The stored and wire name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Spotlight => "spotlight",
+            Self::Shelves => "shelves",
+        }
+    }
+
+    /// The layout a stored name names; an unknown name is the default
+    /// spotlight.
+    #[must_use]
+    pub fn from_stored(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "shelves" => Self::Shelves,
+            _ => Self::Spotlight,
         }
     }
 }

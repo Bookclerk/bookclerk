@@ -110,6 +110,16 @@ const SETTLE_MS = 500;
 const PAGES: AppPage[] = [
   { name: "sign-in", viewer: "signed-out", path: "/" },
   { name: "discover", viewer: "owner", path: "/discover" },
+  {
+    name: "discover-shelves",
+    viewer: "owner",
+    path: "/discover",
+    prepare: async (page) => {
+      await page.getByRole("button", { name: "Shelves", exact: true }).click();
+      await expect(page.getByRole("heading", { level: 1, name: "Discover" })).toBeVisible();
+    },
+  },
+  { name: "discover-see-all", viewer: "owner", path: "/discover?shelf=for-you" },
   { name: "library", viewer: "owner", path: "/library" },
   {
     name: "library-covers-filters",
@@ -3015,4 +3025,57 @@ test("the quick results follow the arrow keys and close on Escape", async ({ pag
   await expect(quick.getByText("Kidnapped")).toBeVisible();
   await box.press("Enter");
   await expect(page).toHaveURL(/\/discover\?q=stevenson$/);
+});
+
+test("the Discover layout is saved for the patron", async ({ page }) => {
+  await serveSamples(page, "owner");
+  const saved: unknown[] = [];
+  await page.route("**/api/preferences", (route) => {
+    if (route.request().method() !== "PATCH") return route.fallback();
+    saved.push(route.request().postDataJSON());
+    const sample = answer("owner", "GET", "/api/preferences", null)!.json as object;
+    return route.fulfill({ json: { ...sample, discover_layout: "shelves" } });
+  });
+  await page.goto(APP_ORIGIN + "/discover");
+  const front = page.getByRole("region", { name: "Middlemarch" });
+  await expect(front.getByRole("button", { name: "Open book" })).toBeVisible();
+  // The book in front is not on its shelf a second time.
+  await expect(page.getByRole("button", { name: "Middlemarch", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Shelves", exact: true }).click();
+  await expect.poll(() => saved).toEqual([{ discover_layout: "shelves" }]);
+  await expect(front).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Middlemarch", exact: true })).toBeVisible();
+});
+
+test("a shelf's See all view keeps its order in the address", async ({ page }) => {
+  await serveSamples(page, "owner");
+  await page.goto(APP_ORIGIN + "/discover");
+  await page
+    .getByRole("button", { name: /^See all \d+ in Picked for you/ })
+    .first()
+    .click();
+  const sort = page.getByLabel("Sort");
+  await expect(sort).toHaveValue("best");
+  await sort.selectOption("price");
+  await expect(page).toHaveURL(/shelf=for-you&sort=price$/);
+  await page.reload();
+  await expect(sort).toHaveValue("price");
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(page).toHaveURL(/\/discover$/);
+});
+
+test("Discover's placeholder fills the window as its shelves do", async ({ page }) => {
+  await serveSamples(page, "owner");
+  await page.route("**/api/discover/recommendations*", () => new Promise(() => {}));
+  await page.goto(APP_ORIGIN + "/discover");
+  await expect(page.getByText("Loading your shelves…")).toBeVisible();
+  const placeholder = page.locator("[aria-busy=true]").last();
+  const box = await placeholder.boundingBox();
+  const size = page.viewportSize()!;
+  expect(box!.y + box!.height).toBeGreaterThanOrEqual(size.height);
+  const card = page.locator("[aria-busy=true] .aspect-square");
+  const right = await card.evaluateAll((cards) =>
+    Math.max(...cards.map((c) => c.getBoundingClientRect().right)),
+  );
+  expect(right).toBeGreaterThanOrEqual(size.width - 24);
 });

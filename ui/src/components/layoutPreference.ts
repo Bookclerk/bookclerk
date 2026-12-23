@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   fetchPreferences,
   patchPreferences,
+  type DiscoverLayout,
   type LibraryLayout,
   type StoreSearchLayout,
   type UserPreferences,
@@ -14,10 +15,16 @@ export interface LayoutPreferences {
   library_layout: LibraryLayout;
   /** A store search's results. */
   store_search_layout: StoreSearchLayout;
+  /** Discover's suggestions. */
+  discover_layout: DiscoverLayout;
 }
 
 /** A page's layout until the stored one is read, or when it cannot be. */
-const USUAL: LayoutPreferences = { library_layout: "shelves", store_search_layout: "covers" };
+const USUAL: LayoutPreferences = {
+  library_layout: "shelves",
+  store_search_layout: "covers",
+  discover_layout: "spotlight",
+};
 
 /**
  * The layout saves of this page, one after another. Shared by every visit
@@ -26,7 +33,7 @@ const USUAL: LayoutPreferences = { library_layout: "shelves", store_search_layou
  */
 const saves = {
   /** How many choices were made for each page; only the last is worth saving. */
-  made: { library_layout: 0, store_search_layout: 0 } satisfies Record<
+  made: { library_layout: 0, store_search_layout: 0, discover_layout: 0 } satisfies Record<
     keyof LayoutPreferences,
     number
   >,

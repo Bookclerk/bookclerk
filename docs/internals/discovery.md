@@ -2928,9 +2928,10 @@ search and the shelves; `null` = the browser's in search and the
 shelves of a listed store's feeds are hidden with it),
 `taste_chart` (how [My Taste](#my-taste) draws the taste: `treemap`, the
 default, `sunburst` or `bubbles`). `library_layout` there is how the
-Library shows its titles: `shelves`, the default, `covers` or `list`, and
+Library shows its titles: `shelves`, the default, `covers` or `list`,
 `store_search_layout` how store search shows its results: `covers`, the
-default, `list` or `prices`.
+default, `list` or `prices`, and `discover_layout` how Discover shows its
+shelves: `spotlight`, the default, or `shelves`.
 
 Audible Discover browse uses public `GET /1.0/catalog/search` (website index).
 The older `GET /1.0/catalog/products?keywords=` filter often omits titles that

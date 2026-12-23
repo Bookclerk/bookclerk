@@ -9,7 +9,11 @@ import {
   readWithIntent,
   searchWithSeeAll,
   seeAllShelfFromSearch,
+  seeAllSortFromSearch,
   shelfHasMore,
+  shelfSorts,
+  shelvesUnder,
+  spotlightPick,
 } from "./discoverShelves";
 
 function shelf(id: string, items: number, total?: number): DiscoverShelf {
@@ -179,5 +183,58 @@ describe("orderRowKeepingFirstScreen", () => {
     const shown = orderRowKeepingFirstScreen(items, bFirst);
     expect(shown.slice(0, 6).sort()).toEqual(items.slice(0, 6));
     expect(shown.slice(6)).toEqual(["b8", "b7"]);
+  });
+});
+
+/**
+ * A shelf whose books all have covers.
+ *
+ * @param id - Its id.
+ * @param items - How many books it holds.
+ * @returns The shelf.
+ */
+function covered(id: string, items: number): DiscoverShelf {
+  const plain = shelf(id, items);
+  return { ...plain, items: plain.items.map((item) => ({ ...item, cover_path: "/c" })) };
+}
+
+describe("the book in front of Discover", () => {
+  it("is the first new suggestion with a cover", () => {
+    const shelves = [covered("requests", 2), shelf("bare", 2), covered("for-you", 3)];
+    const pick = spotlightPick(shelves);
+    expect(pick?.shelf.id).toBe("for-you");
+    expect(pick?.rec.title).toBe("for-you-0");
+  });
+
+  it("is a wish when nothing else has a cover, and missing when no book has one", () => {
+    expect(spotlightPick([shelf("for-you", 2), covered("requests", 2)])?.shelf.id).toBe("requests");
+    expect(spotlightPick([shelf("for-you", 2)])).toBeNull();
+    expect(spotlightPick([])).toBeNull();
+  });
+
+  it("is left out of the shelf it came from, and only there", () => {
+    const shelves = [covered("a", 3), covered("b", 2)];
+    const under = shelvesUnder(shelves, spotlightPick(shelves));
+    expect(under.map((s) => s.items.map((item) => item.title))).toEqual([
+      ["a-1", "a-2"],
+      ["b-0", "b-1"],
+    ]);
+    expect(shelvesUnder(shelves, null)).toEqual(shelves);
+  });
+});
+
+describe("the order of a See all view", () => {
+  it("starts with the best for the reader and is kept in the address", () => {
+    expect(seeAllSortFromSearch("?shelf=for-you")).toBe("best");
+    expect(seeAllSortFromSearch("?shelf=for-you&sort=nonsense")).toBe("best");
+    const priced = searchWithSeeAll("?shelf=for-you", "for-you", "price");
+    expect(seeAllSortFromSearch(priced)).toBe("price");
+    expect(searchWithSeeAll(priced, "for-you", "best")).not.toContain("sort=");
+    expect(searchWithSeeAll(priced, null)).not.toContain("sort=");
+  });
+
+  it("names the store's own order on a store's list", () => {
+    expect(shelfSorts("for-you")[0]?.label).toBe("For you");
+    expect(shelfSorts("feed:chirp:deals")[0]?.label).toBe("The store's order");
   });
 });

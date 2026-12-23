@@ -5,7 +5,16 @@ track of books you want but do not own yet, across every store at once.
 
 ## Discover
 
-Discover shows rows of suggestions, each with its reason, for example:
+Discover puts one suggestion in front, with its description, its best price
+and a sample to play, and rows of more suggestions under it. The switch above
+the rows chooses how it looks, and Bookclerk remembers it for you on every
+device:
+
+- **Spotlight**: one book in front, then the rows.
+- **Shelves**: only the rows, so more books fit on the screen.
+
+Point at a cover to play a sample or add the book to your wishlist; on a touch
+screen, open the book for them. Each row has its reason, for example:
 
 - **On the wishlist**: what people in your household want, first.
 - **Finish these series**: the next book in a series you started.
@@ -33,8 +42,11 @@ Discover shows rows of suggestions, each with its reason, for example:
   store's own order (number 1 first) rather than ordered for you.
 
 Each row shows up to 20 books. When a row has more, **See all** at its
-end (and beside its heading) opens every book on it, up to 200, in pages
-you can sort by best match, newest, lowest price, shortest or longest.
+end (and beside its heading) opens every book on it, up to 200, with their
+customer ratings. They start in the order that suits you best (**For you**),
+or in the store's order for a store list, and you can sort them by newest,
+lowest price, shortest or longest instead. The page's address keeps the row
+and its order.
 No book is among the first six of two rows, so the top of the page
 never repeats itself; further along a row, a book may also appear on
 another. Store lists are the exception: they show the list as the store
@@ -70,13 +82,14 @@ wishlist, and refreshed every day. The first time you open Discover they may
 take a minute; the page shows placeholders and fills in on its own. After
 that, the rows on screen stay where they are while you browse: wishing for
 a book marks its card without moving it, and rows rebuilt in the background
-wait until you press **Refresh** or reload the page (the page says **New
-shelves are ready** when there are some). The exceptions are a change of your
+wait until you ask for them. When there are some, the page says **New
+shelves are ready**: select **Show them**, press the refresh button, or
+reload the page. The exceptions are a change of your
 preferred language, and a change to what your library lets you see: then the
 rows are replaced without asking. Rows keep their headings from one
 rebuild to the next unless another author, genre or wish clearly takes over.
-**Refresh** shows new rows that are ready, or asks for a rebuild right away
-and shows its rows when it lands.
+The refresh button beside **My taste** shows new rows that are ready, or asks
+for a rebuild right away and shows its rows when it lands.
 
 To hide rows you do not want, open **Preferences** in the account menu.
 

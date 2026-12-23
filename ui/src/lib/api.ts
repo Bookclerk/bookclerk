@@ -2459,6 +2459,8 @@ export interface UserPreferences {
   library_layout: LibraryLayout;
   /** How a store search shows its results. */
   store_search_layout: StoreSearchLayout;
+  /** How Discover shows its suggestions. */
+  discover_layout: DiscoverLayout;
 }
 
 /**
@@ -2497,6 +2499,22 @@ export const STORE_SEARCH_LAYOUTS: readonly StoreSearchLayout[] = ["covers", "li
  */
 export function normalizeStoreSearchLayout(raw: unknown): StoreSearchLayout {
   return STORE_SEARCH_LAYOUTS.find((layout) => layout === raw) ?? "covers";
+}
+
+/** How Discover shows its suggestions: one book in front of the shelves, or shelves alone. */
+export type DiscoverLayout = "spotlight" | "shelves";
+
+/** Every Discover layout, the usual one first. */
+export const DISCOVER_LAYOUTS: readonly DiscoverLayout[] = ["spotlight", "shelves"];
+
+/**
+ * Reads a stored Discover layout.
+ *
+ * @param raw - The value the server sent.
+ * @returns The layout; the usual one for a value this app does not know.
+ */
+export function normalizeDiscoverLayout(raw: unknown): DiscoverLayout {
+  return DISCOVER_LAYOUTS.find((layout) => layout === raw) ?? "spotlight";
 }
 
 /** A chart My Taste can draw a taste as. */
@@ -3091,6 +3109,7 @@ function parsePreferencesBody(body: {
   taste_chart?: string;
   library_layout?: string;
   store_search_layout?: string;
+  discover_layout?: string;
 }): UserPreferences {
   return {
     default_view: normalizeView(body.default_view),
@@ -3110,6 +3129,7 @@ function parsePreferencesBody(body: {
     taste_chart: normalizeTasteChart(body.taste_chart),
     library_layout: normalizeLibraryLayout(body.library_layout),
     store_search_layout: normalizeStoreSearchLayout(body.store_search_layout),
+    discover_layout: normalizeDiscoverLayout(body.discover_layout),
   };
 }
 
@@ -3146,6 +3166,8 @@ export async function patchPreferences(body: {
   taste_chart?: TasteChart;
   library_layout?: LibraryLayout;
   store_search_layout?: StoreSearchLayout;
+  /** New Discover layout. */
+  discover_layout?: DiscoverLayout;
 }): Promise<UserPreferences> {
   const res = await fetchWithTimeout(
     "/api/preferences",

@@ -35,6 +35,8 @@ pub struct Model {
     pub library_layout: String,
     /// How store search shows its results (`covers`, `list` or `prices`).
     pub store_search_layout: String,
+    /// How Discover shows its shelves (`spotlight` or `shelves`).
+    pub discover_layout: String,
     /// RFC 3339 timestamp when the row was last modified.
     pub updated_at: String,
 }
