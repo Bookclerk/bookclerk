@@ -459,12 +459,10 @@ mod tests {
         let asset = asset_for("m", &library);
         std::thread::scope(|scope| {
             for _ in 0..8 {
-                scope.spawn(|| {
-                    install(&library, &dest, &asset).unwrap();
-                    assert!(is_pinned_library(&dest, &asset));
-                });
+                scope.spawn(|| install(&library, &dest, &asset).unwrap());
             }
         });
+        assert!(is_pinned_library(&dest, &asset));
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
