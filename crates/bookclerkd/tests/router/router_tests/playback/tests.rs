@@ -1184,6 +1184,7 @@ async fn each_language_of_a_file_plays_on_its_own() {
         AudioStream, ChapterClaimWrite, ChapterLanguage, ChapterSource, FileProbe,
     };
     use bookclerk_tags::StreamRole;
+    use sea_orm::ConnectionTrait as _;
     let _dek = crate::auth::tests::process_dek_lock().await;
     bookclerk_media::replace_pool(bookclerk_media::MediaPool::new(
         bookclerk_media::MediaPoolConfig {
@@ -1505,6 +1506,31 @@ async fn each_language_of_a_file_plays_on_its_own() {
         spanish["moved_from"],
         json!({"language": null, "position_ms": 75_000, "mapped": false})
     );
+
+    // Nor is another patron's unlabelled place compared, in any language,
+    // even when the catalog says which one the edition is in.
+    world
+        .store
+        .db()
+        .execute_unprepared("UPDATE expressions SET language = 'en'")
+        .await
+        .unwrap();
+    let sam_id = world
+        .store
+        .get_portal_identity("test", "sam-ext")
+        .await
+        .unwrap()
+        .unwrap()
+        .user_id
+        .unwrap();
+    listened(&world, sam_id, &id, 70_000).await;
+    for language in ["en", "es"] {
+        let uri = format!("/api/library/editions/{id}/patrons?language={language}");
+        let body = get(&world, &uri, Some(riley)).await.json();
+        let place = &body["patrons"][0]["place"];
+        assert_eq!(place["comparable"], false, "{language} {body}");
+        assert_eq!(body["safe_chapters"], Value::Null, "{language}");
+    }
 }
 
 /// Listens as `user` to `edition` up to `position` in one go.

@@ -288,6 +288,10 @@ impl Comparison<'_> {
             // which is what plays when there is no choice.
             if ours.is_some() {
                 language = language.or_else(|| languages.default_language());
+                // That stream names no language: neither does the place.
+                if language.is_none() {
+                    return Ok(None);
+                }
             }
             if language == ours {
                 return Ok(Some(position));
