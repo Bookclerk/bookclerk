@@ -22,6 +22,7 @@ window = [
     "dep:bookclerk-config",
     "dep:bookclerkd",
     "dep:bookclerk-player-engine",
+    "dep:bookclerk-window-policy",
     "dep:cpal",
     "dep:serde",
     "dep:serde_json",
@@ -31,6 +32,7 @@ window = [
     "dep:tauri",
     "dep:tauri-build",
     "dep:notify-rust",
+    "dep:open",
     "dep:tauri-plugin-dialog",
 ]
 
@@ -40,6 +42,7 @@ anyhow.workspace = true
 # window runs.
 bookclerk-config = { workspace = true, optional = true }
 bookclerkd = { path = "../bookclerkd", optional = true }
+bookclerk-window-policy = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
 # Default features minus `compression` (the window embeds no assets: the
@@ -58,6 +61,9 @@ tauri = { version = "2.12.5", default-features = false, features = ["wry", "comm
 # Windows. Held on 4.18, the last line on the zbus 5 that the media
 # controls already bring, so the window carries one D-Bus stack.
 notify-rust = { version = "~4.18.0", optional = true }
+# Hands a web page's address to the system's default browser (a clerk's
+# store sign-in, the library's own pages).
+open = { version = "5", optional = true }
 # The system's own file and folder picker, which the consent form opens to
 # point a plugin's requested host file somewhere else (GTK 3 on Linux, the
 # same toolkit the webview already brings).

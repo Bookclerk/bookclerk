@@ -3,6 +3,7 @@
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 
+use bookclerk_window_policy::browser_url;
 use bookclerkd::embedded::{
     live_refusal, EmbeddedHost, EmbeddedOptions, LiveRefusal, Navigation, MAIN_WINDOW_LABEL,
 };
@@ -170,6 +171,37 @@ async fn notify(webview: Webview, title: String, body: String) -> Result<(), Str
         .map_err(|err| format!("the notification did not run: {err}"))?
 }
 
+/// Opens a page in the system's default browser: the store sign-in a clerk
+/// starts on its library, and the library's own pages.
+///
+/// The browser is another program, so only web addresses pass
+/// ([`bookclerk_window_policy::browser_url`]). The system may start it with
+/// the address on a command line; a sign-in's address works once, so it is
+/// worth nothing by the time anyone could read it there.
+///
+/// # Arguments
+///
+/// * `webview` - The calling webview; refused unless it is the main window
+///   on one of the app's own pages.
+/// * `url` - The page's absolute address.
+///
+/// # Errors
+///
+/// Returns an error for a foreign caller, an address that is not a web
+/// page's, or a system without a browser.
+#[tauri::command]
+async fn open_in_browser(webview: Webview, url: String) -> Result<(), String> {
+    own_page(&webview)?;
+    let Some(url) = browser_url(&url) else {
+        return Err("that is not an address the browser can open".into());
+    };
+    // Finding the browser can wait on the desktop's own services.
+    tauri::async_runtime::spawn_blocking(move || open::that_detached(url))
+        .await
+        .map_err(|err| format!("the browser did not start: {err}"))?
+        .map_err(|_| "no browser could be opened on this computer".to_owned())
+}
+
 /// What the consent form asks the system's picker for.
 #[derive(Clone, Copy, Debug, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -277,6 +309,7 @@ pub fn run() -> anyhow::Result<()> {
         .invoke_handler(tauri::generate_handler![
             live,
             notify,
+            open_in_browser,
             pick_host_path,
             player,
             player_events
@@ -314,13 +347,39 @@ pub fn run() -> anyhow::Result<()> {
         })
         .build(tauri::generate_context!())?;
 
-    app.run(move |_app, event| {
-        if let RunEvent::Exit = event {
+    app.run(move |app, event| match event {
+        RunEvent::Exit => {
             let host = Arc::clone(&host);
             on_worker(&runtime, async move { host.shutdown().await });
         }
+        // A `bookclerk://` link was followed. macOS starts the app or hands
+        // the link to the running one; elsewhere it starts the app anew.
+        #[cfg(target_os = "macos")]
+        RunEvent::Opened { .. } => come_back(app),
+        _ => {
+            let _ = app;
+        }
     });
     Ok(())
+}
+
+/// Brings the window to the front, for a person who followed a
+/// `bookclerk://` link back from the browser.
+///
+/// The link says nothing else: any page can open one, so its text is never
+/// read.
+#[cfg(target_os = "macos")]
+fn come_back(app: &tauri::AppHandle) {
+    let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
+        return;
+    };
+    let shown = window
+        .show()
+        .and_then(|()| window.unminimize())
+        .and_then(|()| window.set_focus());
+    if let Err(error) = shown {
+        tracing::warn!(%error, "the window did not come to the front");
+    }
 }
 
 /// Runs `work` on one of `runtime`'s worker threads, in the caller's span,

@@ -17,7 +17,9 @@ use axum::Router;
 use bookclerk_config::trace_context::TraceParent;
 use bookclerk_config::{Config, ListenAddrs};
 use bookclerk_control_plane::{AdminControl, ScanRequester};
-use bookclerk_integrations::{portal_spa_routes, PortalState};
+use bookclerk_integrations::{
+    clerk_store_routes, portal_spa_routes, PortalState, CLERK_STORES_MOUNT,
+};
 use bookclerk_library::{
     hash_token, ClaimTicketRecord, JobRecord, JobTrigger, LibraryError, LibraryStore, QueueWisher,
     RequestStatus, TitleRequestRecord,
@@ -1647,8 +1649,9 @@ pub fn guarded(
 ///
 /// # Returns
 ///
-/// [`route_groups`], the node API, this document's own route and the
-/// Accounts (portal) routes nested at `/api/portal`.
+/// [`route_groups`], the node API, this document's own route, the
+/// Accounts (portal) routes nested at `/api/portal` and a clerk's store
+/// sign-in routes nested at [`CLERK_STORES_MOUNT`].
 pub fn documented_groups() -> Vec<DocumentedGroup> {
     let mut out: Vec<DocumentedGroup> = route_groups()
         .into_iter()
@@ -1673,6 +1676,7 @@ pub fn documented_groups() -> Vec<DocumentedGroup> {
         Access::Public,
     ));
     out.push(DocumentedGroup::new(portal_spa_routes(), Access::Public).nested("/api/portal"));
+    out.push(DocumentedGroup::new(clerk_store_routes(), Access::Public).nested(CLERK_STORES_MOUNT));
     out
 }
 
@@ -1767,6 +1771,15 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
             .with_state(crate::openapi::shared_v30_document())
             .split_for_parts()
             .0,
+    );
+
+    // A clerk's store sign-ins, with a library card and nothing else. They
+    // share the portal's open sign-ins, whose pages the portal serves.
+    app = app.nest(
+        CLERK_STORES_MOUNT,
+        bookclerk_integrations::clerk_store_router(portal_state.clone()).route_layer(
+            middleware::from_fn_with_state(state.clone(), crate::clerk_token::admit_store_card),
+        ),
     );
 
     // SPA Accounts / claim APIs (Path=/ portal session cookie).

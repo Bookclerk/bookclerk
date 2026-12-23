@@ -2797,6 +2797,7 @@ def _write_sign_in_response(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     for item, elem in zip(items, v["headers"], strict=True):
         _origin_header_codec.write(item, elem, caps)
     s.set_data(1, v["body"])
+    s.set_bool(16, v["finished"])
 
 
 def _read_sign_in_response(s: _StructReader, caps: _CapTable) -> Any:
@@ -2804,6 +2805,7 @@ def _read_sign_in_response(s: _StructReader, caps: _CapTable) -> Any:
         "status": s.get_u16(0),
         "headers": [_origin_header_codec.read(item, caps) for item in s.get_struct_list(0, 0, 2)],
         "body": s.get_data(1),
+        "finished": s.get_bool(16),
     }
 
 

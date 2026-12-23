@@ -21043,6 +21043,15 @@
             "kind": "data"
           },
           "offset": 1
+        },
+        {
+          "name": "finished",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 16
         }
       ]
     },

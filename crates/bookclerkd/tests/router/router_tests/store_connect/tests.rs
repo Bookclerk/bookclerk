@@ -16,7 +16,7 @@ use crate::auth::tests::portal_cookie_for;
 const STORE: &str = "test:pwstore";
 
 /// A password store that accepts every sign-in.
-struct PasswordStore;
+pub(crate) struct PasswordStore;
 
 #[async_trait::async_trait]
 impl ContentSource for PasswordStore {

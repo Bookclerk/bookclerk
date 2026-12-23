@@ -2922,6 +2922,12 @@ struct SignInResponse {
   headers @1 :List(OriginHeader);
   # Response body, at most `maxSignInResponseBodyBytes`.
   body @2 :Data;
+  # True when this answer ends the browser's part: the guest holds what
+  # `loginComplete` needs. The host then serves its own finish page in place
+  # of `headers` and `body`, so a person who came from a Bookclerk app finds
+  # the way back to it. A guest still sends its "you can close this tab"
+  # page, for hosts that do not know this field.
+  finished @3 :Bool;
 }
 
 # Result union of `ContentSource.loginRequest`.

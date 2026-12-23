@@ -71,6 +71,9 @@ a later change supersedes one, its **Status** says so.
 - [Desktop window identity](desktop-window-identity.md): the desktop
   window is the person signed in to the computer's OS account, whose session its
   branch keeps sealed, and elevates like anyone else.
+- [Store sign-in from apps](store-sign-in-from-apps.md): a clerk or the
+  desktop app opens a store's sign-in in the system browser, the library
+  finishes it, and a `bookclerk://` link only brings the app back.
 - [What needs the operator](owner-and-operator.md): the rule for which
   actions need elevation, and the switches an Owner sets on each
   Administrator.

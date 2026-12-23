@@ -3360,7 +3360,7 @@ fn sign_in_answer_seeds_are_current() {
         seed
     };
     let text = |tag: u8, value: String| tagged(tag, value.as_bytes());
-    let answer = |status: u16, headers: &[(&str, &str)], body: &[u8]| {
+    let answer_with = |status: u16, headers: &[(&str, &str)], body: &[u8], finished: bool| {
         let response = SignInResponse {
             status,
             headers: headers
@@ -3371,9 +3371,12 @@ fn sign_in_answer_seeds_are_current() {
                 })
                 .collect(),
             body: body.to_vec(),
+            finished,
         };
         tagged(2, &serde_json::to_vec(&response).expect("json"))
     };
+    let answer =
+        |status, headers: &[(&str, &str)], body: &[u8]| answer_with(status, headers, body, false);
     let seeds: Vec<(&str, Vec<u8>)> = vec![
         ("target_page.bin", text(0, PATH.into())),
         ("target_subpage.bin", text(0, format!("{PATH}/ap/signin?openid=1"))),
@@ -3392,6 +3395,10 @@ fn sign_in_answer_seeds_are_current() {
         (
             "answer_ok.bin",
             answer(200, &[("Content-Type", "text/html"), ("X-Frame", "1")], b"<p>hi</p>"),
+        ),
+        (
+            "answer_finished.bin",
+            answer_with(200, &[("Content-Type", "text/html")], b"<p>done</p>", true),
         ),
         (
             "answer_redirect.bin",

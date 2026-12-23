@@ -258,6 +258,7 @@ class Storefront extends StorefrontEntrypoint {
       status: 302,
       headers: [{ name: "location", value: `${params.target}next` }],
       body: new TextEncoder().encode(""),
+      finished: params.method === "POST",
     };
   }
   async refreshCredentials(params) {
@@ -1556,6 +1557,21 @@ function decodeReply(reply, resultsCodec, caps) {
   assert.deepEqual(answered.value.headers, [
     { name: "location", value: "/api/portal/sign-in/t/next" },
   ]);
+  assert.equal(answered.value.finished, false);
+  const last = decodeReply(
+    await invoke("ContentSource", "loginRequest", W.ContentSourceLoginRequestParamsCodec, {
+      params: {
+        sessionId: "s1",
+        method: "POST",
+        target: "/api/portal/sign-in/t/done",
+        headers: [],
+        body: new Uint8Array(0),
+      },
+    }),
+    W.ContentSourceLoginRequestResultsCodec,
+  );
+  assert.equal(last.kind, "ok");
+  assert.equal(last.value.finished, true);
 }
 
 {

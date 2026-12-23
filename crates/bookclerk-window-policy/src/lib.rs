@@ -22,6 +22,8 @@
 //!   join (this install becomes a branch), a library card (this install
 //!   signs in as a clerk) or a patron link (the window's patron links their
 //!   own account on a library the branch joined).
+//! - [`browser_url`]: the addresses a page may have the system browser open
+//!   (a clerk's store sign-in, a library's own page).
 //! - [`sign_in_ttl`]: how long that sign-in stays open, from the start
 //!   route's answer.
 
@@ -285,6 +287,39 @@ pub fn live_refusal(webview_label: &str, page_url: &str) -> Option<LiveRefusal> 
     }
 }
 
+/// Longest address the system browser is asked to open, in bytes.
+pub const MAX_BROWSER_URL_BYTES: usize = 2048;
+
+/// The address the system browser may be asked to open for `raw`.
+///
+/// The system starts whatever program handles an address's scheme, and may
+/// pass it on a command line, so only web pages pass: absolute `https`
+/// addresses, and `http` ones on this computer (a library or branch served
+/// here). A user name, password, control character or space is refused.
+///
+/// # Arguments
+///
+/// * `raw` - The address the page gave.
+///
+/// # Returns
+///
+/// The address in its normal form, or `None` when it must not be opened.
+#[must_use]
+pub fn browser_url(raw: &str) -> Option<String> {
+    let plain = raw.len() <= MAX_BROWSER_URL_BYTES && raw.bytes().all(|b| b.is_ascii_graphic());
+    if !plain {
+        return None;
+    }
+    let url = url::Url::parse(raw).ok()?;
+    let web = match url.scheme() {
+        "https" => url.host_str().is_some_and(|host| !host.is_empty()),
+        "http" => is_loopback_http(&url),
+        _ => false,
+    };
+    (web && url.username().is_empty() && url.password().is_none() && !raw.contains('\\'))
+        .then(|| url.into())
+}
+
 /// How long the window may show the library's sign-in, from a successful
 /// start route's JSON answer (a join's or a library card's).
 ///
@@ -406,6 +441,42 @@ mod tests {
         let app_referer = headers(&[("referer", "bookclerk://localhost/settings")]);
         assert_eq!(refusal(&Method::DELETE, &app_referer, "/api/jobs"), None);
         assert_eq!(refusal(&Method::POST, &HeaderMap::new(), "/api/jobs"), None);
+    }
+
+    #[test]
+    fn the_browser_opens_only_web_pages() {
+        for (raw, opened) in [
+            (
+                "https://books.example.com/api/portal/sign-in/x",
+                "https://books.example.com/api/portal/sign-in/x",
+            ),
+            (
+                "http://localhost:8787/accounts",
+                "http://localhost:8787/accounts",
+            ),
+            ("http://127.0.0.1:1/", "http://127.0.0.1:1/"),
+            ("https://books.example.com", "https://books.example.com/"),
+        ] {
+            assert_eq!(browser_url(raw).as_deref(), Some(opened), "{raw}");
+        }
+        let long = format!("https://a.example/{}", "x".repeat(MAX_BROWSER_URL_BYTES));
+        for raw in [
+            "http://books.example.com/",
+            "file:///etc/passwd",
+            "bookclerk://open",
+            "javascript:alert(1)",
+            "ms-settings:",
+            "https://user@a.example/",
+            "https://:pw@a.example/",
+            "https://a.example/ --flag",
+            "https://a.example\\@b.example/",
+            "--help",
+            "/accounts",
+            "",
+            &long,
+        ] {
+            assert_eq!(browser_url(raw), None, "{raw}");
+        }
     }
 
     #[test]
