@@ -7254,6 +7254,8 @@ export interface EntityStoreText {
   image_path?: string;
   /** The store's own page; absent for a patron who may not see store links. */
   page_url?: string;
+  /** Id of the store the text and the page are from; absent when none has any. */
+  source?: string;
   /** Books the store lists in the series (or by the person). */
   book_count?: number;
   /** True while a catalog fill queued for this page runs: read it again when jobs change. */
@@ -7311,6 +7313,8 @@ export interface SeriesPage {
   name: string;
   /** The series' authors, most books first. */
   authors: EntityLink[];
+  /** Who reads its books, most books first. */
+  narrators: EntityLink[];
   /** What a store says about it. */
   store: EntityStoreText;
   /** The kinds of recording the series exists in, one per tab. */
@@ -7400,7 +7404,7 @@ export interface PersonPage {
   series: PersonSeries[];
   /** Their other books the pool knows, newest first. */
   others: Recommendation[];
-  /** On an author page, the narrators of their books. */
+  /** On an author page the narrators of their books, on a narrator page the authors they read. */
   collaborators: Collaborator[];
   /** On a narrator page, the top genres of `others`. */
   genres: { name: string; work_ids: string[] }[];
@@ -7447,8 +7451,8 @@ export interface SeriesWishResult {
 export interface EntityTile extends EntityLink {
   /** Held works it names that the caller may see. */
   works: number;
-  /** Same-origin path of one of those works' covers. */
-  cover_path?: string;
+  /** Same-origin paths of the covers of up to three of those works. */
+  cover_paths: string[];
   /** Same-origin path of the person's picture; absent for a series. */
   picture_path?: string;
   /**
@@ -7609,6 +7613,76 @@ export async function wishForSeries(id: string, track?: string): Promise<SeriesW
     body: JSON.stringify(track ? { track } : {}),
   });
   return parseJson(res);
+}
+
+/** A genre or theme the books of a page share. */
+export interface SharedLabel {
+  /** Genre id, as the Library's genre filter takes it; absent for a theme. */
+  id?: string;
+  /** The words to show. */
+  label: string;
+  /** The page's books that carry it. */
+  work_ids: string[];
+}
+
+/** One book of a similar series or person, for its cover. */
+export interface SimilarCover {
+  /** The book's work. */
+  work_id: string;
+  /** Its title. */
+  title: string;
+  /** Same-origin path of its cover; absent without one. */
+  cover_path?: string;
+}
+
+/** A series or person like the one a page is about. */
+export interface SimilarEntity extends EntityLink {
+  /** A series' authors; empty for a person. */
+  authors: EntityLink[];
+  /** Same-origin path of a person's picture; absent for a series. */
+  image_path?: string;
+  /** Its books the caller may see, in the library and at the stores. */
+  books: number;
+  /** How many of those the library holds. */
+  held: number;
+  /** Up to five of its books for their covers. */
+  covers: SimilarCover[];
+  /** Genres and themes both share, at most three. */
+  shared: string[];
+  /**
+   * The average match of its books with the viewer's taste, 0 to 100;
+   * absent when fewer than two are known.
+   */
+  taste_match?: number;
+}
+
+/** What a series or person is known for, and the ones most like it. */
+export interface SimilarEntities {
+  /** The genres and themes its books share, best first. */
+  known_for: { genres: SharedLabel[]; themes: SharedLabel[] };
+  /** `ready` when `similar` was looked up; otherwise why it is empty. */
+  state: "ready" | "no_model" | "embedding";
+  /** Whether asking again in a few seconds may list more. */
+  pending: boolean;
+  /** The most alike, closest first. */
+  similar: SimilarEntity[];
+}
+
+/**
+ * Reads what a series, author or narrator is known for and who or what is
+ * most like it. Slower than the page itself, so ask once that is shown.
+ *
+ * @param kind - The kind of page.
+ * @param id - The series' or person's id.
+ * @returns The answer.
+ */
+export async function fetchSimilarEntities(kind: EntityKind, id: string): Promise<SimilarEntities> {
+  const key = encodeURIComponent(id);
+  const path =
+    kind === "series"
+      ? `/api/series/${key}/similar`
+      : `/api/contributors/${key}/similar?role=${kind === "authors" ? "author" : "narrator"}`;
+  return parseJson(await fetchRetryingBusy(path, { credentials: "include" }));
 }
 
 /**

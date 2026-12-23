@@ -97,15 +97,31 @@ To hide rows you do not want, open **Preferences** in the account menu.
 
 Every author, narrator and series name in a book's details opens its page
 once Bookclerk knows who or what it names. A name it doesn't know yet keeps
-its search link, or shows as plain text. A series page lists the books in reading order: the ones in your library,
+its search link, or shows as plain text.
+
+A series page lists the books in reading order: the ones in your library,
 the ones on your wishlist, and the ones the stores sell, with their prices.
-It says how many of the series you have, and what the books you don't
-have cost together from the cheapest store for each, in the currency most
-of them are sold in (a book with no price in that currency is counted
-apart). An author's page
-shows their books in your library, their series, their other books and
-the narrators they work with; a narrator's page groups their other books
-by genre.
+It says who writes and reads them, how many of the series you have, and what
+the books you don't have cost together from the cheapest store for each, in
+the currency most of them are sold in (a book with no price in that currency
+is counted apart).
+
+An author's page shows their series, the narrators who read them, and their
+books: yours first, then the ones the stores sell, newest first. A
+narrator's page does the same with the authors they read. On a wide enough
+card you can play a book of yours, or hear a sample of a store's book and
+add it to your wishlist, without opening it.
+
+Under **Genres** and **Themes** are the kinds of books these are. Select one
+to see only the books on the page that have it, and select it again, or
+**Show all**, for the rest. A genre also links to all its books in your
+Library.
+
+At the bottom, **Similar series**, **Similar authors** or **Similar
+narrators** lists the ones whose books are most like these, closest first,
+from your library and your stores, and names what they share. It compares
+the books, not a narrator's voice. It needs a model for searching by
+meaning, and is left out without one.
 
 Author and narrator pages show a picture and a biography when a source has
 one, with a line that says where each came from. They come from the store
@@ -116,8 +132,8 @@ remove it with **Remove ours**. Without a picture, the page shows the
 person's initials.
 
 When a series is sold as more than one kind of recording, such as a
-narration and a full-cast dramatisation, its page shows one tab for each,
-with how many of that kind you have. It opens on the kind you have most
+narration and a full-cast dramatisation, its page shows one tab for each over
+the books, with how many of that kind you have. It opens on the kind you have most
 of.
 
 ### Following a series or person
@@ -126,21 +142,23 @@ Select **Follow** on a series, author or narrator page to hear about new
 books. When Bookclerk first learns of a book you don't have after you
 follow, for example because a store lists it, Bookclerk tells you in the
 bell and wherever you get notifications, and the books show in the
-**From what you follow** row. The bell button beside **Following** turns
-the notifications off or on; select **Following** to stop following.
+**From what you follow** row. The bell button beside **Following** says
+whether you are told about new books, and turns that off or on; select **Following** to stop following.
 
 > [!NOTE]
 > Notifications go to a patron's own inbox. Signed in with the operator
 > token, or through a sign-in that has no patron account behind it, a
 > follow still fills the row and keeps wishing, but sends no notification.
 
-On a series page, **Wish for the series** adds every book you don't have,
-in the kind of recording the tab shows, to your wishlist, and follows the
-series so that new books in that kind are wished for when they come out.
-Taking a book off your wishlist keeps it off when later books arrive. A
-long series gets its first 100 books at once; while some books on the tab
-have no wish, the button reads **Wish for the rest** and wishes for those
-too.
+On a series page, **Wishlist the series** (**Wishlist the rest** when you
+have some of it) adds every book you don't have, in the kind of recording the
+tab shows, to your wishlist, and follows the series so that new books in that
+kind are wished for when they come out. Clear **Also wish for new books in
+the series** to stop that and keep what is on your wishlist. Taking a book off
+your wishlist keeps it off when later books arrive. A long series gets its
+first 100 books at once; while some books on the tab have no wish, the button
+stays and wishes for those too. Once they all have one, it reads **All on
+your wishlist**.
 
 Pages show what Bookclerk already knows. When it has not looked up a
 series or person at the stores in the last week, opening the page asks
@@ -191,6 +209,11 @@ good one.
 Books you started or finished show no percentage. Neither does a book
 Bookclerk has not read closely enough yet, and nobody sees one before they
 have a taste. The number changes as you finish, rate and wish for books.
+
+Series, authors and narrators have one too: the average of their books, once
+Bookclerk knows it for two or more. It is on their pages, in the Library's
+lists of them, and under **Similar series**, **Similar authors** and
+**Similar narrators**.
 
 Sort the Library by **For you** to see the best matches first, or open
 **Filters** and pick **Match with your taste** to see only good ones. To hide
