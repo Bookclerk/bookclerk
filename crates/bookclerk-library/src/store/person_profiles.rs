@@ -7,7 +7,7 @@
 //! `MetadataProvider.person` with a biography, a picture or both, each with
 //! the credit it must be shown with. The `person_lookup` job asks about the
 //! people of held works, and first about the ones whose page is open. What
-//! a store itself says about a person is separate ([`super::EntityStoreText`]).
+//! a store itself says about a person is separate ([`crate::EntityStoreText`]).
 //! See `docs/internals/discovery.md`, *Biographies and pictures*.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
