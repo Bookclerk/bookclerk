@@ -1,6 +1,7 @@
 api_version = 3
 id = "cloudflare_relay"
 name = "Cloudflare relay"
+description = "Gives the library a public address through a relay in your own Cloudflare account, with nothing opened on your network."
 version = "0.1.0"
 runtime = "workerd"
 entrypoints = [

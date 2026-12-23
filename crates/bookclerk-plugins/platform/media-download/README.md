@@ -3,7 +3,8 @@
 A `mediaDownload` plugin (id `media_download`) that downloads public media
 for the host: cover art, and storefronts' audio samples. It runs in
 `workerd` and may reach any public website, because cover art and samples
-live on every store's and catalog's own CDN.
+live on every store's and catalog's own CDN. It is a platform plugin: it
+ships with every install and is on by default.
 
 - `downloadMedia` takes up to 32 `https` URLs and a per-body byte cap (at
   most 10 MiB for images, 32 MiB for audio). It fetches four at a time,
@@ -39,7 +40,7 @@ regenerates `modules/`, and CI fails when the committed copy differs.
 
 ```sh
 cd packages/plugin-sdk && npm ci && npm run build
-cd ../../crates/bookclerk-plugins/optional/media-download
+cd ../../crates/bookclerk-plugins/platform/media-download
 npm ci
 npm run typecheck
 npm run build

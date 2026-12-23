@@ -1,6 +1,7 @@
 api_version = 3
 id = "libro"
 name = "Libro.fm"
+description = "Connects Libro.fm accounts: lists their books, searches the store and downloads what they own."
 version = "0.2.0"
 logo = "https://www.google.com/s2/favicons?domain=libro.fm&sz=128"
 runtime = "workerd"

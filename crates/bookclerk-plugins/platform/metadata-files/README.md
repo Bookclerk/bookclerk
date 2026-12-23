@@ -124,7 +124,7 @@ them against an oracle written from the ABI's record rules (see
 
 ```sh
 cd packages/plugin-sdk && npm ci && npm run build
-cd ../../crates/bookclerk-plugins/optional/metadata-files
+cd ../../crates/bookclerk-plugins/platform/metadata-files
 npm ci
 npm run typecheck
 npm run build
