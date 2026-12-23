@@ -189,6 +189,8 @@ SPA sources are stale, or run `cd ui && npm ci && npm run build`.
 cargo package-plugins      # product plugin archives (no examples) → target/dist/plugins/
 cargo package-hosts        # hosts + jail + media-worker + bookclerk-workerd + workerd → target/dist/
 cargo package-platform     # hosts + helpers + pinned workerd + sqlite + local → target/dist/
+cargo package-desktop      # the desktop app's installers → target/release/bundle/
+cargo package-server       # the Linux server's .deb → target/release/bundle/server/
 ```
 
 Archive names follow the [Plugin registry](../plugins/registry.md):
@@ -372,7 +374,8 @@ The desktop app's unsigned packages (see
 [Packages](ui/README.md#packages)) are built by
 [`.github/workflows/desktop-packages.yml`](../../.github/workflows/desktop-packages.yml):
 a `.deb` and an AppImage on Linux, an NSIS installer on Windows, and a
-`.dmg` on macOS. Each is a full release build on its own runner.
+`.dmg` on macOS. Each is a full release build on its own runner. The Linux
+job also builds the [server package](#server-package).
 
 The images workflow calls it, so it runs on the images' schedule (see
 [When it runs](#when-it-runs)):
@@ -382,13 +385,25 @@ The images workflow calls it, so it runs on the images' schedule (see
 - for a published release, whose packages it attaches to the release.
 
 A pull request runs it only when it changes the workflow or the packaging
-configuration (`tauri.packaging*.json`, `crates/bookclerk-dev/src/package.rs`).
+configuration (`tauri.packaging*.json`, `packaging/desktop/`,
+`packaging/server/`, `packaging/systemd/`, and `package.rs` and
+`server_package.rs` in `crates/bookclerk-dev/src/`).
 CI's [desktop job](ci.md#desktop-job) covers the window's code on every pull
 request. A change that breaks how the packaged app finds its runtime shows
 up in the next nightly build.
 
-Every build checks each expected installer format and uploads the packages
-as a workflow artifact named for the operating system and full commit SHA,
+Every build checks each expected installer format, then installs each package
+on its runner and checks what it gives a person:
+
+- `packaging/desktop/smoke.sh` (Linux and macOS) and `smoke.ps1` (Windows)
+  run the `bookclerk` command as each package offers it, and open a new
+  library through the packaged, jailed database plugin. The Windows script
+  also checks that installing and uninstalling leave the rest of the user's
+  `PATH` as it was. No window opens, since the runners have no screen.
+- `packaging/server/smoke.sh` installs the server package and checks the
+  service, as described [below](#server-package).
+
+It then uploads the packages as a workflow artifact named for the operating system and full commit SHA,
 kept for 14 days. Nightly and manual main builds can reuse an unexpired
 archive with a SHA-256 digest from a scheduled or manual image publish on
 that revision. A failed macOS job can therefore be retried independently
@@ -411,6 +426,38 @@ gh attestation verify <downloaded package> --owner <owner>
 
 Only that job holds `contents: write`, `id-token: write` and
 `attestations: write`.
+
+### Server package
+
+`cargo package-server` builds `bookclerk-server_<version>_<arch>.deb`, for
+Debian and Ubuntu computers without a screen. It depends on no webview. It
+needs `dpkg-dev`, runs on 64-bit Linux only, and holds:
+
+| Path                                        | What                                                                                                     |
+| ------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `/usr/lib/bookclerk/`                       | The `cargo package-platform` bundle plus `ui/dist`                                                       |
+| `/usr/bin/bookclerk`                        | The command on the service's library, run as the service's user (`packaging/server/bookclerk.sh`)        |
+| `/usr/lib/systemd/system/bookclerkd.service` | The unit in `packaging/systemd/`                                                                        |
+| `/usr/share/doc/bookclerk-server/`          | The license and `config.example.toml`                                                                    |
+
+- **Installing** creates the `bookclerk` user and `/var/lib/bookclerk`, then
+  enables and starts the service. The daemon's default address is loopback,
+  so nothing beyond the computer reaches it.
+- **Upgrading** restarts the service. A service the administrator disabled
+  stays disabled.
+- **Removing or purging** keeps `/var/lib/bookclerk`, which holds the
+  library's key and may hold the books.
+- It **conflicts** with the desktop app's package, `bookclerk`: both install
+  `/usr/bin/bookclerk`, and a computer is one install.
+- Its library dependencies come from `dpkg-shlibdeps`, so a package installs
+  on the release it was built on or a newer one: Ubuntu 24.04 or Debian 13
+  and later when built on Ubuntu 24.04.
+
+`packaging/server/smoke.sh <package>` installs it on a throwaway computer
+with systemd and checks all of this. The published packages are for x86-64.
+To get one for a 64-bit Arm server, run `cargo package-server` on it.
+
+### No build cache
 
 The package builds keep no Rust cache. Three release caches would not fit
 beside CI's caches in the repository's 10 GB, and a nightly build has no

@@ -1718,6 +1718,7 @@ dependencies = [
  "anyhow",
  "bookclerk-config",
  "bookclerk-player-engine",
+ "bookclerk-sandbox",
  "bookclerk-tray",
  "bookclerk-window-policy",
  "bookclerkd",

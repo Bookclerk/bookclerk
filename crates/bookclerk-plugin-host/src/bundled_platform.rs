@@ -36,7 +36,7 @@ static ATTEMPTED: tokio::sync::Mutex<Vec<PathBuf>> = tokio::sync::Mutex::const_n
 ///
 /// * `files_dir` - Host `$BOOKCLERK_FILES_DIR` that owns `plugins/` and the install ledger.
 pub async fn install_bundled_platform_plugins(files_dir: &Path) {
-    let Ok(exe) = std::env::current_exe() else {
+    let Ok(exe) = bookclerk_sandbox::current_host_exe() else {
         return;
     };
     let Some(bundle) = bundled_plugins_dir_for(&exe) else {

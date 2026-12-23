@@ -1,7 +1,9 @@
 # Builds the desktop app's unsigned packages on Linux, Windows and macOS
 # (`cargo package-desktop`, see docs/contributing/ui/README.md#packages):
-# a .deb and an AppImage, an NSIS installer, and an app plus .dmg. Each job
-# uploads its packages as a workflow artifact (kept 14 days).
+# a .deb and an AppImage, an NSIS installer, and an app plus .dmg. The Linux
+# job also builds the server's .deb (`cargo package-server`). Each job
+# installs its packages, checks the `bookclerk` command from them, and
+# uploads them as a workflow artifact (kept 14 days).
 #
 # A full release build on three runners, so it runs with the images, not on
 # every pull request: `images-publish.yml` calls it nightly for missing
@@ -36,6 +38,10 @@ on:
       - "crates/bookclerk-desktop/tauri.packaging.json"
       - "crates/bookclerk-desktop/tauri.packaging.macos.json"
       - "crates/bookclerk-dev/src/package.rs"
+      - "crates/bookclerk-dev/src/server_package.rs"
+      - "packaging/desktop/**"
+      - "packaging/server/**"
+      - "packaging/systemd/**"
   workflow_dispatch:
 
 # Least privilege: checkout and artifact upload only. Nothing is pushed.
@@ -163,13 +169,18 @@ jobs:
           fi
           time cargo package-desktop
 
+      # The same release build again, now with the daemon.
+      - name: Build the server package (Linux)
+        if: runner.os == 'Linux'
+        run: cargo package-server
+
       - name: Check each installer format
         shell: bash
         run: |
           set -euo pipefail
           cd target/release/bundle
           case "$RUNNER_OS" in
-            Linux)   formats=('deb/*.deb' 'appimage/*.AppImage') ;;
+            Linux)   formats=('deb/*.deb' 'appimage/*.AppImage' 'server/*.deb') ;;
             Windows) formats=('nsis/*.exe') ;;
             macOS)   formats=('dmg/*.dmg') ;;
             *) exit 1 ;;
@@ -182,6 +193,26 @@ jobs:
             "$found" || { echo "::error::Missing installer: $pattern"; exit 1; }
           done
 
+      # The server's package replaces the desktop app's, so it comes last.
+      - name: Install each package and run it (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          bash packaging/desktop/smoke.sh target/release/bundle/appimage/*.AppImage
+          bash packaging/desktop/smoke.sh target/release/bundle/deb/*.deb
+          bash packaging/server/smoke.sh target/release/bundle/server/*.deb
+
+      - name: Install the package and run its command (macOS)
+        if: runner.os == 'macOS'
+        run: bash packaging/desktop/smoke.sh target/release/bundle/dmg/*.dmg
+
+      - name: Install the package and run its command (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $installer = (Get-Item target/release/bundle/nsis/*.exe).FullName
+          & packaging/desktop/smoke.ps1 -Installer $installer
+
       - name: Upload the packages
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -189,6 +220,7 @@ jobs:
           path: |
             target/release/bundle/deb/*.deb
             target/release/bundle/appimage/*.AppImage
+            target/release/bundle/server/*.deb
             target/release/bundle/nsis/*.exe
             target/release/bundle/dmg/*.dmg
           if-no-files-found: error
@@ -214,8 +246,8 @@ jobs:
           path: ${{ runner.temp }}/packages
           merge-multiple: true
 
-      # Each artifact keeps its `deb/`, `appimage/`, `nsis/` or `dmg/`
-      # folder (the upload's common root is `target/release/bundle`), so
+      # Each artifact keeps its `deb/`, `appimage/`, `server/`, `nsis/` or
+      # `dmg/` folder (the upload's common root is `target/release/bundle`), so
       # gather the installers into one flat folder before attesting.
       - name: Collect the installers
         env:

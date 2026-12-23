@@ -1438,7 +1438,8 @@ These run outside `CI Gate`:
   smoke-tests the release image (see below).
 - **Desktop packages** (`.github/workflows/desktop-packages.yml`) builds
   the desktop app's unsigned packages on Linux, Windows and macOS with
-  `cargo package-desktop`. The images workflow retries missing installers for each
+  `cargo package-desktop`, and the Linux server's with `cargo package-server`,
+  then installs each and runs its `bookclerk` command. The images workflow retries missing installers for each
   main SHA nightly and by hand. Releases build every platform (see
   [Desktop packages](packaging.md#desktop-packages)). A pull request runs it
   only when it changes the packaging, and skips drafts.

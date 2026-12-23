@@ -76,6 +76,19 @@ paths = [
 package = "bookclerkd"
 paths = ["examples/plugins-echo-native-rust/plugin.toml"]
 
+# The packaging tests check the installed files and the commands against the
+# packages that carry them. Building and installing the packages is
+# desktop-packages.yml's.
+[[test_input]]
+package = "bookclerk-dev"
+paths = [
+    "crates/bookclerk-desktop/Cargo.toml",
+    "crates/bookclerk-desktop/tauri.packaging.json",
+    "packaging/desktop/**",
+    "packaging/server/**",
+    "packaging/systemd/**",
+]
+
 # `cli_reference_is_current` compares the generated CLI reference with the
 # clap definitions.
 [[test_input]]
