@@ -70,7 +70,7 @@ wrappers are optional.
 | ---------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Web UI (`bookclerkd` + `ui/`)                                                            | Supported                                                                                                                                                      |
 | In-process tray (`bookclerkd` through the `bookclerk-tray` library → the system browser) | Supported on Linux (`zbus`), Windows and macOS (`tray-icon` without GTK features); skipped on headless hosts                                                   |
-| Desktop window (`bookclerk-desktop`, Tauri 2)                                            | Early: runs the web app in its own window, and serves `daemon.listen` as a branch (below). Unsigned packages for Linux, Windows and macOS ([Packages](#packages)); no tray or uploads |
+| Desktop window (`bookclerk-desktop`, Tauri 2)                                            | Early: runs the web app in its own window, and serves `daemon.listen` as a branch (below). Unsigned packages for Linux, Windows and macOS ([Packages](#packages)); no uploads |
 
 ### The desktop window
 
@@ -166,8 +166,15 @@ See the [install setup ADR](../../adr/install-setup.md). In the window:
 
 #### First run in the window
 
-On a fresh install the window opens on **Sign in to your library**: the
-person enters the library's address (with its port, if it has one) and
+On a fresh install the window first asks what this computer should be:
+
+- **A clerk** signs in to a library that runs somewhere else.
+- **A branch** keeps a library here, and then chooses between **Start a new
+  library** and **Join a library**, as on `bookclerkd`'s
+  [welcome screen](../../server/branches.md#first-start).
+
+A clerk continues on **Sign in to your library**: the person enters the
+library's address (with its port, if it has one) and
 signs in on the library with their account there, through the same library
 card sign-in a server uses (see
 [Signing in with a library card](../../server/sign-in.md#signing-in-with-a-library-card)).
@@ -177,9 +184,9 @@ is not a branch, so nothing the library deploys ever runs there. A clerk
 has no patrons of its own, so the window stays the operator of its own
 install and keeps no window session.
 
-**Start a library on this computer instead** sets up a library here, as
-`bookclerkd`'s first run does. Creating the Owner there signs the window in
-as that Owner and keeps that session.
+**Start a new library** sets up a library here, as `bookclerkd`'s first run
+does. Creating the Owner there signs the window in as that Owner and keeps
+that session.
 
 Before the Owner, the window asks for a recovery copy of the library key,
 which it keeps in the OS keychain where no backup of the library folder
@@ -189,6 +196,50 @@ into the Downloads folder. **Skip for now** shows a warning first; Settings
 then reminds the operator (Server Settings) or an Owner (Account) until a
 copy is saved. See
 [Database → The key in the OS keychain](../../server/database.md#the-key-in-the-os-keychain).
+
+#### A branch runs on without its window
+
+While the computer is a branch, the app outlives its window
+(`crates/bookclerk-desktop/src/background.rs`):
+
+- **Closing the window hides it.** The host, its server and the page keep
+  running, so playback goes on and the bell's alerts still arrive.
+- **The tray** (`tray.rs`) has **Open Bookclerk**, **Start at sign-in** and
+  **Quit Bookclerk**. On Linux it is a StatusNotifierItem, served by
+  `bookclerk-tray` as `bookclerkd`'s is; on
+  Windows and macOS it is Tauri's own. Quitting there, or with the system's
+  own quit command on macOS, ends the app.
+- **A desktop that shows no tray icons** (GNOME without an extension, for
+  one) leaves nothing on the screen to say the app runs, so closing the
+  window asks whether to **Keep running** or **Quit**. **Cancel** leaves the
+  window open.
+- **It starts when the person signs in to the computer** (`login.rs`), with
+  `--background`, which keeps the window hidden. The app adds itself to the
+  system's startup programs (`tauri-plugin-autostart`: an XDG autostart
+  entry, a macOS launch agent, or the user's `Run` key on Windows) the first
+  time the computer is a branch, and leaves `desktop.json` in the files
+  directory to say so. From then on the system's list decides: once the
+  person turns the entry off, in the tray or in that list, it stays off
+  until they turn it on again.
+- **At the end of the session** the system sends `SIGTERM` (Linux and
+  macOS), which stops the host as cleanly as quitting does.
+- **Opening the app again** shows the window of the one already running.
+  The second process ends before it opens the library's files. On Linux the
+  running app owns a name on the session bus, and a second start sends it a
+  request without contents (`instance.rs`). Without a session bus a second
+  start can't reach the first, so where no tray shows either, closing the
+  window ends the app. Windows and macOS use `tauri-plugin-single-instance`.
+
+A clerk, or a computer nobody set up yet, has nothing to keep running:
+closing the window ends the app, there is no tray, and nothing starts at
+sign-in. A computer that stops being a branch loses all three.
+
+> [!NOTE]
+> A run with `BOOKCLERK_FILES_DIR` or `BOOKCLERK_CONFIG` set is not the
+> installed app: it runs beside one, and never adds itself to the startup
+> programs, which would start it without those variables. Neither does a
+> development build. Opening the app again doesn't reach such a run, so
+> where no tray shows, closing its window ends it without asking.
 
 #### Who the window is after setup
 
@@ -219,7 +270,7 @@ Each person on a shared computer uses their own OS account. To share one
 library between them, one account's install is the branch and the others
 sign in to it with library cards.
 
-Not there yet: the tray, uploads (when
+Not there yet: uploads (when
 they come, through the native file picker), opening external links in the
 system browser, passkeys and sign-in providers in the window (WebAuthn needs
 a real origin, and a provider's sign-in leaves the app), and signed packages.
@@ -227,9 +278,11 @@ Joining or signing in to a library whose node API uses
 a self-signed certificate does not work from the window yet: the webview does
 not trust that certificate for the sign-in pages. Links the host writes for other
 people, such as invite links, name `integrations.public_origin` or the
-`daemon.listen` address, which only this computer reaches by default. Joining a library
-as a shared branch finishes the next time the app starts, where `bookclerkd` restarts
-itself.
+`daemon.listen` address, which only this computer reaches by default.
+
+Joining a library as a shared branch replaces the files the host reads once
+at startup, so the app closes and opens again by itself, as `bookclerkd`
+restarts.
 
 To build and run it:
 
@@ -313,11 +366,17 @@ release builds all three platforms and attaches the packages. Nothing is signed 
 ### Advisories the desktop window brings in
 
 On Linux, Tauri 2 (tao, wry, webkit2gtk and muda) is built on gtk-rs 0.19,
-which has no open advisories. The window has no exceptions of its own in
-[`osv-scanner.toml`](../../../osv-scanner.toml).
+which has no open advisories.
 
-Everything that speaks D-Bus (the tray, the keyring, `mpris-server` and
-`notify-rust`) is on zbus 6, so the window adds no second D-Bus stack.
+Everything that speaks D-Bus (the tray, opening the app again, the keyring,
+`mpris-server` and `notify-rust`) is on zbus 6, so the window adds no second
+D-Bus stack.
+
+The window has three exceptions of its own in
+[`osv-scanner.toml`](../../../osv-scanner.toml), for zbus 5's `zvariant`,
+`zbus_names` and `zvariant_derive`, which are unmaintained. They come from the
+Linux half of `tauri-plugin-single-instance`, which `Cargo.lock` lists although
+only Windows and macOS builds use the plugin, so no build contains them.
 
 Tauri's GTK4 / WebKitGTK 6 backend is still the preferred target
 ([tauri#12563](https://github.com/tauri-apps/tauri/issues/12563),
@@ -329,6 +388,10 @@ Tauri's GTK4 / WebKitGTK 6 backend is still the preferred target
 > explaining them.
 
 ## The tray
+
+This is `bookclerkd`'s tray. The desktop app has
+[its own](#a-branch-runs-on-without-its-window), which opens its window
+instead of a browser.
 
 On a graphical session, `bookclerkd` can start an optional **in-process
 tray** (the library crate `bookclerk-tray`) that opens the UI in the
@@ -396,7 +459,8 @@ the Linux GTK3 graph. Only the desktop window brings gtk-rs into the root
 [Advisories the desktop window brings in](#advisories-the-desktop-window-brings-in)).
 
 > [!WARNING]
-> Don't enable the `tray-icon` or `muda` default features in the tray.
+> Don't enable the `tray-icon` or `muda` default features in the tray, or
+> Tauri's `tray-icon` feature on Linux: it brings libappindicator.
 
 ## The player
 

@@ -1830,11 +1830,13 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   shared oracle is `fuzz/oracles/throttle_reason.rs`, replayed from
   `bookclerk-storefront`.
 - **`tray_menu`**: the first byte counts the ids that follow, and the rest
-  is property or event names by line. A table of the menu, written out in
-  the oracle, says what every request gets: a layout only for the root and
-  the five entries, children only below the root, exactly the properties
-  asked for, each known id once however often it was asked for, and an
-  action only for the event `clicked` on a button. Unknown ids are refused
+  is property or event names by line. Each input is asked of the daemon's
+  menu and of one with check marks, as the desktop app's has, before and
+  after a mark changes. A table of each menu, written out in the oracle,
+  says what every request gets: a layout only for the root and the five
+  entries, children only below the root, exactly the properties asked for,
+  each known id once however often it was asked for, and an action only for
+  the event `clicked` on a line that does something. Unknown ids are refused
   or reported, never acted on. The shared oracle is
   `fuzz/oracles/tray_menu.rs`, replayed from `bookclerk-tray`.
 - **`media_controls`**: the first byte says whether something is loaded,

@@ -50,6 +50,8 @@ pub(super) struct BranchServer {
     look: Arc<Notify>,
     /// Set to true when the window closes.
     closing: watch::Sender<bool>,
+    /// Whether this computer is a branch, as last read; `None` until then.
+    branch: watch::Receiver<Option<bool>>,
     /// The service, taken when it is waited for.
     task: Mutex<Option<JoinHandle<()>>>,
 }
@@ -65,15 +67,22 @@ impl BranchServer {
     pub(super) fn start(state: Arc<AppState>, app: axum::Router) -> Self {
         let look = Arc::new(Notify::new());
         let (closing, closed) = watch::channel(false);
+        let (says, branch) = watch::channel(None);
         let task = bookclerk_config::task::spawn_service(
             "desktop.branch_server",
-            keep_in_step(state, app, Arc::clone(&look), closed),
+            keep_in_step(state, app, Arc::clone(&look), says, closed),
         );
         Self {
             look,
             closing,
+            branch,
             task: Mutex::new(Some(task)),
         }
+    }
+
+    /// Whether this computer is a branch: the last answer, and each change.
+    pub(super) fn branch(&self) -> watch::Receiver<Option<bool>> {
+        self.branch.clone()
     }
 
     /// Asks the service to look at the install now, after a request that
@@ -210,11 +219,12 @@ async fn start_tls(state: &Arc<AppState>, cfg: &Config, app: &axum::Router) -> N
 }
 
 /// Starts and stops the listeners as the install becomes a branch or stops
-/// being one, until `closed` says true.
+/// being one, until `closed` says true, and tells `says` which it is.
 async fn keep_in_step(
     state: Arc<AppState>,
     app: axum::Router,
     look: Arc<Notify>,
+    says: watch::Sender<Option<bool>>,
     mut closed: watch::Receiver<bool>,
 ) {
     let mut links = commit_signal::subscribe(CommitTopic::Links);
@@ -230,6 +240,8 @@ async fn keep_in_step(
             branch = is_branch(&state).instrument(span.clone()) => branch,
         };
         if let Some(branch) = branch {
+            // First, so the shell need not wait for the listeners.
+            says.send_if_modified(|said| said.replace(branch) != Some(branch));
             pass(&state, &app, branch, &mut running, &mut refused)
                 .instrument(span.clone())
                 .await;
