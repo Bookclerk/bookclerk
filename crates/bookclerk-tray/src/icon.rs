@@ -88,6 +88,15 @@ fn decode_png_rgba(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_packaged_icon_has_four_bytes_a_pixel_and_something_to_see() {
+        let icon = super::icon_rgba();
+        assert_eq!((icon.width, icon.height), (32, 32));
+        assert_eq!(icon.pixels.len(), 32 * 32 * 4);
+        let alphas = || icon.pixels.iter().skip(3).step_by(4);
+        assert!(alphas().any(|alpha| *alpha == 255), "nothing is opaque");
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn packaged_tray_icon_decodes() {
