@@ -34,6 +34,7 @@ use crate::entities::{
 use crate::store_support::batch;
 use crate::error::{LibraryError, Result};
 use crate::models::AcquireStatus;
+use crate::playing_order::{sort_in_playing_order, PlayingPosition};
 
 /// An audio file that was never probed, from
 /// [`LibraryStore::unprobed_audio_files`].
@@ -544,6 +545,9 @@ pub struct ProbedAudioFile {
     /// until the file has been probed, or when the probe found none it
     /// could describe.
     pub streams: Vec<AudioStream>,
+    /// Where the file plays among the files its writer wrote on the
+    /// destination, when recorded.
+    pub position: Option<PlayingPosition>,
 }
 
 impl ProbedAudioFile {
@@ -594,7 +598,7 @@ impl ProbedAudioFile {
 /// copy's reference file is left out of the copy's playing order and the
 /// files it offers. The reference is the copy's primary audio
 /// ([`FileRole::Audio`]), or for a copy split by chapter (none), the
-/// chapter file first by key. Nothing is read from names or tags, so a
+/// chapter file that plays first. Nothing is read from names or tags, so a
 /// chapter-split copy kept as delivered, whose parts are tagged in
 /// different languages, stays one copy of parts.
 ///
@@ -624,11 +628,15 @@ pub fn other_language_files(
         let reference = match (primaries.next(), primaries.next()) {
             (Some(primary), None) => Some(*primary),
             (Some(_), Some(_)) => None,
-            (None, _) => group
-                .iter()
-                .filter(|file| file.role == FileRole::Chapter)
-                .min_by(|a, b| a.storage_key.cmp(&b.storage_key))
-                .copied(),
+            (None, _) => {
+                let mut chapters: Vec<&ProbedAudioFile> = group
+                    .iter()
+                    .copied()
+                    .filter(|file| file.role == FileRole::Chapter)
+                    .collect();
+                sort_audio_files(&mut chapters);
+                chapters.first().copied()
+            }
         };
         let Some(language) = reference.and_then(|file| file.copy_language.as_deref()) else {
             continue;
@@ -645,6 +653,12 @@ pub fn other_language_files(
         );
     }
     others
+}
+
+/// Puts the audio files of one copy on one destination in playing order
+/// ([`crate::sort_in_playing_order`]).
+pub fn sort_audio_files(files: &mut [&ProbedAudioFile]) {
+    sort_in_playing_order(files, |file| file.position, |file| &file.storage_key);
 }
 
 /// Stream rows grouped by the file and probe that wrote them:
@@ -689,6 +703,7 @@ fn probed_audio_file(row: edition_files::Model, streams: &mut StreamsByProbe) ->
         role: FileRole::parse(&row.role),
         destination: row.destination,
         storage_key: row.storage_key,
+        position: PlayingPosition::from_stored(row.play_order),
         probe,
         streams: mine.into_iter().map(stored_stream).collect(),
     }
@@ -961,6 +976,42 @@ impl LibraryStore {
             .await
     }
 
+    /// [`Self::record_edition_file`] for an audio file whose place among
+    /// the title's files on `destination` is known (`position`, `None` when
+    /// it is not): the row keeps it ([`ProbedAudioFile::position`]).
+    ///
+    /// # Returns
+    ///
+    /// `true` when the key is now `owner`'s; `false` when another live
+    /// edition holds it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a write fails.
+    pub async fn record_placed_edition_file(
+        &self,
+        destination: &str,
+        key: &str,
+        owner: &FileOwner,
+        role: FileRole,
+        position: Option<PlayingPosition>,
+    ) -> Result<bool> {
+        let recorded = self
+            .record_file_as(
+                destination,
+                key,
+                owner,
+                role,
+                None,
+                None,
+                position,
+                ACQUIRE_WRITER,
+                true,
+            )
+            .await?;
+        Ok(recorded != RecordedFile::Refused)
+    }
+
     /// [`Self::record_edition_file`] for a file of one library copy
     /// (`output.copies`): the row also names the copy's format and quality,
     /// or none when `copy` is `None`.
@@ -989,6 +1040,7 @@ impl LibraryStore {
                 role,
                 copy,
                 None,
+                None,
                 ACQUIRE_WRITER,
                 true,
             )
@@ -1002,7 +1054,8 @@ impl LibraryStore {
     /// the delivery had a stream per language; it is kept only with a
     /// `copy` ([`ProbedAudioFile::copy_language`]). A new row takes it at
     /// once; a row taken over keeps its earlier language until the write
-    /// lands ([`Self::set_written_file_language`]).
+    /// lands ([`Self::set_written_file_language`]). `position` is where an
+    /// audio file plays among those the run writes on `destination`.
     ///
     /// # Returns
     ///
@@ -1023,6 +1076,7 @@ impl LibraryStore {
         role: FileRole,
         copy: Option<&bookclerk_config::OutputCopy>,
         language: Option<&str>,
+        position: Option<PlayingPosition>,
         writer: &AcquireWriter,
     ) -> Result<RecordedFile> {
         // Audio is recorded ahead of the write: incomplete until the
@@ -1044,6 +1098,7 @@ impl LibraryStore {
             role,
             copy,
             language,
+            position,
             writer.as_str(),
             !probed,
         )
@@ -1093,11 +1148,13 @@ impl LibraryStore {
         role: FileRole,
         copy: Option<&bookclerk_config::OutputCopy>,
         language: Option<&str>,
+        position: Option<PlayingPosition>,
         writer: &str,
         complete: bool,
     ) -> Result<RecordedFile> {
         let now = now_str();
         let complete = i64::from(complete);
+        let play_order = position.map(PlayingPosition::to_stored);
         let copy_format = copy.map(|copy| copy.format.as_str().to_string());
         let copy_quality = copy.map(|copy| copy.quality.to_string());
         // A language names one copy's recording: a file of no copy has none.
@@ -1130,6 +1187,7 @@ impl LibraryStore {
             // are there (`Self::set_written_file_cut`).
             lead_in_cut_ms: Set(None),
             tail_cut_ms: Set(None),
+            play_order: Set(play_order),
         })
         .on_conflict(
             OnConflict::columns([
@@ -1211,7 +1269,7 @@ impl LibraryStore {
                 edition_files::Column::CopyQuality,
                 Expr::value(copy_quality),
             )
-
+            .col_expr(edition_files::Column::PlayOrder, Expr::value(play_order))
             .col_expr(edition_files::Column::Writer, Expr::value(writer))
             .col_expr(edition_files::Column::WrittenAt, Expr::value(now))
             .col_expr(edition_files::Column::WriteComplete, Expr::value(complete))
@@ -2060,8 +2118,9 @@ impl LibraryStore {
     }
 
     /// The audio keys (primary audio, parts and chapters) recorded for
-    /// `owner` on `destination`, in key order: every file a copy of the
-    /// edition's recording there needs.
+    /// `owner` on `destination`: every file a copy of the edition's
+    /// recording there needs. Each library copy's files (`output.copies`)
+    /// come together, in playing order ([`crate::sort_in_playing_order`]).
     ///
     /// # Errors
     ///
@@ -2081,7 +2140,25 @@ impl LibraryStore {
             &[edition_files::Column::StorageKey],
         )
         .await?;
-        Ok(rows.into_iter().map(|row| row.storage_key).collect())
+        let mut copies: std::collections::BTreeMap<_, Vec<edition_files::Model>> =
+            std::collections::BTreeMap::new();
+        for row in rows {
+            copies
+                .entry((row.copy_format.clone(), row.copy_quality.clone()))
+                .or_default()
+                .push(row);
+        }
+        Ok(copies
+            .into_values()
+            .flat_map(|mut files| {
+                sort_in_playing_order(
+                    &mut files,
+                    |row| PlayingPosition::from_stored(row.play_order),
+                    |row| &row.storage_key,
+                );
+                files.into_iter().map(|row| row.storage_key)
+            })
+            .collect())
     }
 
     /// True when another live edition's file is recorded, on any
@@ -2297,6 +2374,7 @@ mod tests {
                     copy: &str,
                     recorded: Option<&str>,
                     languages: &[&str]| ProbedAudioFile {
+            position: None,
             destination: destination.into(),
             storage_key: key.into(),
             role,

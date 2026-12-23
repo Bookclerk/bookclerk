@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { AppTabBar } from "@/components/AppNav";
 import { LoginPage } from "@/components/LoginPage";
 import { NotFoundPage } from "@/components/NotFoundPage";
 import { PlayerBar } from "@/components/PlayerBar";
@@ -631,6 +632,7 @@ export default function App() {
     defaultView: session.default_view,
     role,
     administersNodes: session.administers_nodes,
+    user: session.user,
   };
 
   let page = (
@@ -746,6 +748,7 @@ export default function App() {
         </div>
         {/* Below every screen, so a book keeps playing while moving between them. */}
         <PlayerBar />
+        <AppTabBar view={view} onNavigate={navigate} />
       </div>
     </PreferencesProvider>
   );

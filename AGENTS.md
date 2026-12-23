@@ -310,8 +310,8 @@ Four binaries (the workspace `default-members`):
 Optional companion (workspace member, not a default-member):
 
 - `bookclerk-tray` — in-process tray library linked into `bookclerkd` (opens the
-  web UI in the browser; Linux `ksni`; Windows/macOS `tray-icon` with GTK
-  features off). See `docs/contributing/ui/README.md`.
+  web UI in the browser; Linux StatusNotifierItem over `zbus`; Windows/macOS
+  `tray-icon` with GTK features off). See `docs/contributing/ui/README.md`.
 
 Frontend sources live in `ui/` (Vite/React); `cargo dev` / `cargo build-app --platform`
 rebuild `ui/dist` when SPA sources are newer than the last Vite output. Manual:
@@ -321,7 +321,8 @@ Optional desktop window (workspace member, not a default-member):
 
 - `bookclerk-desktop` — Tauri 2 window that runs the host in-process
   (`bookclerkd::embedded`) and serves the web app over the `bookclerk`
-  custom scheme with no listener. Behind its `window` feature (needs
+  custom scheme; it also serves `daemon.listen` while the install is a
+  branch (`docs/adr/install-setup.md`). Behind its `window` feature (needs
   WebKitGTK 4.1 development files on Linux). Its gtk-rs graph needs no OSV
   ignores of its own; see
   `docs/contributing/ui/README.md#advisories-the-desktop-window-brings-in`.

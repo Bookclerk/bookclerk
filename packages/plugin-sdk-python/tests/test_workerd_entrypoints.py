@@ -50,10 +50,10 @@ def _event(event_type: str, payload: bytes = b"") -> dict:
 
 class EventMessageTests(unittest.TestCase):
     def test_first_outcome_wins(self) -> None:
-        msg = EventMessage(_event("book_acquired", b'{"titleId":"t1"}'))
+        msg = EventMessage(_event("book_acquired", b'{"editionId":"t1"}'))
         self.assertEqual(msg.type, "book_acquired")
         self.assertEqual(msg.attempts, 2)
-        self.assertEqual(msg.json(), {"titleId": "t1"})
+        self.assertEqual(msg.json(), {"editionId": "t1"})
         msg.retry(delay_seconds=5, reason="later")
         msg.ack()
         assert msg.result is not None
@@ -341,6 +341,13 @@ class PersonalStateDefaultTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ctx.exception.code, "unsupported")
         with self.assertRaises(PluginError) as ctx:
             await store.writePersonalState({"accountId": "a1", "changes": []})
+        self.assertEqual(ctx.exception.code, "unsupported")
+
+    async def test_wanted_titles_listed_and_unsupported_by_default(self) -> None:
+        self.assertIn("listWantedTitles", workerd_module.STOREFRONT_METHODS)
+        store = StorefrontEntrypoint.__new__(StorefrontEntrypoint)
+        with self.assertRaises(PluginError) as ctx:
+            await store.listWantedTitles({"accountId": "a1", "cursor": ""})
         self.assertEqual(ctx.exception.code, "unsupported")
 
 

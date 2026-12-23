@@ -242,16 +242,29 @@ impl PackFile {
 /// False when the file cannot be read or either differs.
 #[must_use]
 pub fn file_matches(path: &std::path::Path, bytes: u64, sha256: &Sha256Hex) -> bool {
+    std::fs::File::open(path).is_ok_and(|file| reader_matches(file, bytes, sha256))
+}
+
+/// Whether what `reader` gives until its end has a given length and
+/// SHA-256, read in pieces so its size never matters to memory.
+///
+/// # Arguments
+///
+/// * `reader` - The content, from its start.
+/// * `bytes` - The length it must have.
+/// * `sha256` - The digest it must have.
+///
+/// # Returns
+///
+/// False when reading fails or either differs.
+#[must_use]
+pub fn reader_matches(mut reader: impl std::io::Read, bytes: u64, sha256: &Sha256Hex) -> bool {
     use sha2::Digest;
-    use std::io::Read;
-    let Ok(mut file) = std::fs::File::open(path) else {
-        return false;
-    };
     let mut hasher = sha2::Sha256::new();
     let mut buffer = vec![0u8; 256 * 1024];
     let mut length = 0u64;
     loop {
-        let Ok(read) = file.read(&mut buffer) else {
+        let Ok(read) = reader.read(&mut buffer) else {
             return false;
         };
         if read == 0 {

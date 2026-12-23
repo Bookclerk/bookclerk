@@ -4,7 +4,7 @@ import type { DiscoverFeed, DiscoverShelf } from "@/lib/api";
  * Why the Discover page read its stored feed.
  *
  * - `load`: the page opened, or the viewer changed which shelves they see.
- * - `refresh`: the viewer pressed Refresh.
+ * - `refresh`: the viewer pressed Refresh or chose another preferred language.
  * - `live`: a live update or a poll, which the viewer did not ask for.
  */
 export type FeedRead = "load" | "refresh" | "live";
@@ -14,8 +14,8 @@ export interface ShownFeed {
   /** The feed on screen. */
   feed: DiscoverFeed;
   /**
-   * True after Refresh while the daemon is still ranking: the next shelves
-   * it stores replace the ones on screen.
+   * True after Refresh or a new preferred language while the daemon is still
+   * ranking: the next shelves it stores replace the ones on screen.
    */
   awaitingRefresh: boolean;
   /**
@@ -63,7 +63,12 @@ function unfinished(feed: DiscoverFeed): boolean {
 export function applyFeedRead(shown: ShownFeed, next: DiscoverFeed, read: FeedRead): ShownFeed {
   switch (read) {
     case "load":
-      return { feed: next, awaitingRefresh: false, newerReady: false };
+      // Showing or hiding a shelf does not take back an earlier Refresh.
+      return {
+        feed: next,
+        awaitingRefresh: shown.awaitingRefresh && unfinished(next),
+        newerReady: false,
+      };
     case "refresh":
       return { feed: next, awaitingRefresh: unfinished(next), newerReady: false };
     case "live": {
@@ -91,15 +96,16 @@ export function applyFeedRead(shown: ShownFeed, next: DiscoverFeed, read: FeedRe
 
 /**
  * The reason to apply a read with when it wins over a Refresh or load the
- * viewer asked for that has not been applied yet: a later live read that
- * answers first carries the viewer's intent, so they need not ask again.
+ * viewer asked for that has not been applied yet: a later read that answers
+ * first carries the viewer's intent, so they need not ask again. A load never
+ * weakens a pending Refresh.
  *
  * @param read - Why this read was made.
  * @param asked - The pending Refresh or load the read wins over.
- * @returns `asked` for a live read, otherwise `read`.
+ * @returns `asked` for a live read or a pending Refresh, otherwise `read`.
  */
 export function readWithIntent(read: FeedRead, asked: FeedRead): FeedRead {
-  return read === "live" ? asked : read;
+  return read === "live" || asked === "refresh" ? asked : read;
 }
 
 /**
@@ -114,17 +120,19 @@ export class FeedReadIntent {
   private asked: { read: FeedRead; ticket: number } | null = null;
 
   /**
-   * Records a Refresh or load the viewer asked for.
+   * Records a Refresh or load the viewer asked for. A load made while a
+   * Refresh is pending keeps the Refresh.
    *
    * @param read - `refresh` or `load`.
    * @param ticket - The ticket its read took.
    */
   ask(read: FeedRead, ticket: number): void {
-    this.asked = { read, ticket };
+    this.asked = { read: this.asked ? readWithIntent(read, this.asked.read) : read, ticket };
   }
 
   /**
-   * Forgets the pending intent when its own read failed.
+   * Forgets the pending intent when its own read failed and nothing retries
+   * it. A read that will be retried keeps the intent for the retry instead.
    *
    * @param ticket - The failed read's ticket.
    */

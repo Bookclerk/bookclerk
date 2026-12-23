@@ -75,7 +75,7 @@ export function PreferencesProvider({
         onOpenChange={setOpen}
         defaultView={defaultView}
         onDefaultViewChange={onDefaultViewChange}
-        onDisabledShelvesChange={() => shelvesListener.current?.()}
+        onShelvesChange={(read) => shelvesListener.current?.(read)}
         tasteChart={tasteChart}
       />
     </PreferencesContext.Provider>
@@ -87,14 +87,14 @@ function PreferencesDialog({
   onOpenChange,
   defaultView,
   onDefaultViewChange,
-  onDisabledShelvesChange,
+  onShelvesChange,
   tasteChart,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   defaultView: AppView;
   onDefaultViewChange?: (view: AppView) => void;
-  onDisabledShelvesChange?: () => void;
+  onShelvesChange?: ShelvesListener;
   tasteChart: TasteChartState;
 }) {
   const titleId = useId();
@@ -231,7 +231,7 @@ function PreferencesDialog({
     try {
       const saved = await patchPreferences({ disabled_shelves: next });
       setIgnored(saved.disabled_shelves);
-      onDisabledShelvesChange?.();
+      onShelvesChange?.("load");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save shelf prefs");
       setIgnored(prev);
@@ -245,7 +245,7 @@ function PreferencesDialog({
     discover_sort_dir?: CatalogSortDir;
     discover_language?: string | null;
     discover_excluded_sources?: string[];
-  }) {
+  }): Promise<boolean> {
     setBusy(true);
     setError(null);
     try {
@@ -254,11 +254,22 @@ function PreferencesDialog({
       setDiscoverSortDir(saved.discover_sort_dir);
       setDiscoverLanguage(saved.discover_language ?? LANG_BROWSER);
       setExcludedSources(saved.discover_excluded_sources ?? []);
+      return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save Discover prefs");
+      return false;
     } finally {
       setBusy(false);
     }
+  }
+
+  async function saveLanguage(next: string) {
+    setDiscoverLanguage(next);
+    const saved = await saveDiscoverPrefs({
+      discover_language: next === LANG_BROWSER ? null : next,
+    });
+    // The daemon ranks the shelves again in the new language.
+    if (saved) onShelvesChange?.("refresh");
   }
 
   async function toggleExcludedSource(sourceId: string) {
@@ -270,7 +281,7 @@ function PreferencesDialog({
     setExcludedSources(next);
     await saveDiscoverPrefs({ discover_excluded_sources: next });
     // The lists a store publishes are shelves, which go or come back.
-    onDisabledShelvesChange?.();
+    onShelvesChange?.("load");
   }
 
   if (!open) return null;
@@ -432,13 +443,7 @@ function PreferencesDialog({
                     className="w-full rounded-md border border-ink/15 bg-card-strong px-3 py-2 shadow-sm focus:border-teal focus:outline-none focus:ring-2 focus:ring-teal/30"
                     value={discoverLanguage}
                     disabled={busy}
-                    onChange={(e) => {
-                      const next = e.target.value;
-                      setDiscoverLanguage(next);
-                      void saveDiscoverPrefs({
-                        discover_language: next === LANG_BROWSER ? null : next,
-                      });
-                    }}
+                    onChange={(e) => void saveLanguage(e.target.value)}
                   >
                     <option value={LANG_BROWSER}>
                       Browser default ({preferredCatalogLanguage()})
@@ -449,6 +454,11 @@ function PreferencesDialog({
                       </option>
                     ))}
                   </select>
+                  <span className="block text-xs text-ink/70">
+                    For search and for the rows on Discover. With the browser default, search uses
+                    your browser&apos;s language and rows follow the languages of the books you
+                    listen to.
+                  </span>
                 </label>
               </div>
               <div className="space-y-2">

@@ -971,7 +971,7 @@ export function AccountSettingsPanel({
                         <RefreshCw className="h-4 w-4" aria-hidden />
                         Make new codes
                       </Button>
-                      <p className="text-xs text-ink/60">
+                      <p className="text-xs text-ink/70">
                         A new set replaces the old one, so codes you saved before stop working.
                       </p>
                     </>

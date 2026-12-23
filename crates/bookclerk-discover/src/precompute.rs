@@ -462,6 +462,10 @@ pub struct SubjectTaste {
     /// Identifiers of every title the library holds, read with the taste so
     /// a subject job reads the library once.
     pub owned: OwnedIdentities,
+    /// The languages the subject chose for their shelves in Preferences;
+    /// `None` when they chose none, so their books say
+    /// ([`crate::recommend::reader_languages`]).
+    pub(crate) chosen_languages: Option<crate::recommend::ShelfLanguages>,
 }
 
 /// Identifiers of every title the library holds, used to keep titles the
@@ -504,6 +508,7 @@ impl SubjectTaste {
             wished_at: HashMap::new(),
             linked_sources: HashSet::new(),
             owned,
+            chosen_languages: None,
         }
     }
 
@@ -528,6 +533,7 @@ impl SubjectTaste {
             wished_at,
             linked_sources,
             owned,
+            chosen_languages: None,
         }
     }
 
@@ -653,6 +659,7 @@ fn by_interest<T>(
 /// (`LibraryStore::taste_choices`) nothing of the household's stands in. With no signal of their own
 /// at all (a new member, or a visitor who has connected no store yet), and
 /// always for the operator, the household library is used as it stands.
+/// The language they chose in Preferences, if any, comes with it.
 ///
 /// # Arguments
 ///
@@ -664,6 +671,25 @@ fn by_interest<T>(
 ///
 /// Returns the library read error.
 pub async fn load_subject_taste(
+    library: &LibraryStore,
+    subject: &DiscoverSubject,
+    opts: &RecommendOptions,
+) -> Result<SubjectTaste> {
+    let preferences = library.get_user_preferences(&subject.key()).await?;
+    let mut taste = gather_subject_taste(library, subject, opts).await?;
+    taste.chosen_languages = crate::recommend::ShelfLanguages::of_preference(
+        preferences.and_then(|p| p.discover_language).as_deref(),
+    );
+    Ok(taste)
+}
+
+/// The books, listening and wishes of [`load_subject_taste`], without the
+/// subject's preferences.
+///
+/// # Errors
+///
+/// Returns the library read error.
+async fn gather_subject_taste(
     library: &LibraryStore,
     subject: &DiscoverSubject,
     opts: &RecommendOptions,
@@ -1046,6 +1072,7 @@ pub async fn load_subject_taste(
         wished_at,
         linked_sources,
         owned,
+        chosen_languages: None,
     })
 }
 
@@ -1140,7 +1167,7 @@ pub async fn fetch_allocated_subject_candidates(
     let base = total / stores.len();
     let extra = total % stores.len();
 
-    let mut tasks: JoinSet<(String, String, StoreFetch, usize)> = JoinSet::new();
+    let mut tasks: JoinSet<(String, String, String, StoreFetch, usize)> = JoinSet::new();
     for (index, source) in stores.into_iter().enumerate() {
         // Split the total budget so the stores together never exceed it; a
         // store whose share is zero is not asked and keeps its stored rows.
@@ -1171,6 +1198,7 @@ pub async fn fetch_allocated_subject_candidates(
         let exclude_sets = opts.exclude_graphicaudio_series_sets;
         tasks.spawn_traced(async move {
             let id = source.id().to_string();
+            let plugin_key = source.plugin_key().to_string();
             let allowance = fetch_id.as_deref().map(|fetch_id| CallAllowance {
                 fetch_id,
                 store_id: &store_id,
@@ -1203,11 +1231,11 @@ pub async fn fetch_allocated_subject_candidates(
             } else {
                 0
             };
-            (id, store_id, fetched, priced)
+            (id, plugin_key, store_id, fetched, priced)
         });
     }
     while let Some(joined) = tasks.join_next().await {
-        let Ok((store, store_id, fetched, priced)) = joined else {
+        let Ok((store, plugin_key, store_id, fetched, priced)) = joined else {
             tracing::warn!("a discover store fetch task stopped before it finished");
             continue;
         };
@@ -1226,7 +1254,9 @@ pub async fn fetch_allocated_subject_candidates(
                 // The store's earlier rows stay, except titles browsed for
                 // a genre this fetch no longer browses (a starter genre
                 // once the taste filled in): those would keep their shelf
-                // forever.
+                // forever. The pool fills no genre here either: it holds
+                // what stores answered, so the next fetch this store
+                // answers finds the same listings.
                 prune_unbrowsed_genres(library, subject, &store_id, &browsed).await?;
                 continue;
             }
@@ -1258,17 +1288,41 @@ pub async fn fetch_allocated_subject_candidates(
                 starter_genre: p.candidate.starter_genre,
             });
         }
-        if !fetched.complete || !fetched.answered {
+        // `None` when the pool could not be read: what it brought before
+        // stays then.
+        let filled = pooled_genre_rows(
+            library,
+            &GenreFill {
+                store: &store,
+                plugin_key: &plugin_key,
+                region: &opts.region,
+                genres: &genres,
+                languages: &stored.languages,
+                exclude_series_sets: opts.exclude_graphicaudio_series_sets,
+            },
+            owned,
+        )
+        .await;
+        let answered = fetched.complete && fetched.answered;
+        if !answered || filled.is_none() {
             // An incomplete answer can omit titles saved by an earlier
             // attempt. Keep those rows until a complete fetch replaces them,
             // without what a follow brought: this fetch read the follows
             // afresh, so a kept follow part could name one since removed.
+            // A pool that could not be read keeps what it brought before.
             let kept: Vec<CandidateRef> = library
                 .list_discover_candidates(subject)
                 .await?
                 .into_iter()
                 .filter(|c| c.store_key == store_id)
                 .filter(|c| still_browsed(c.starter_genre.as_deref(), &browsed))
+                .filter_map(|mut c| {
+                    if followed.is_some() {
+                        c.origin = without_follow_origin(&c.origin)?;
+                    }
+                    c.origin = kept_origin(&c.origin, answered, filled.is_some())?;
+                    Some(c)
+                })
                 .filter(|c| {
                     // A listing this fetch found again keeps the kept row's
                     // other origins beside its fresh one.
@@ -1281,23 +1335,17 @@ pub async fn fetch_allocated_subject_candidates(
                     }
                     false
                 })
-                .filter_map(|c| {
-                    let origin = if followed.is_some() {
-                        without_follow_origin(&c.origin)?
-                    } else {
-                        c.origin
-                    };
-                    Some(CandidateRef {
-                        listing_id: c.listing.id,
-                        origin,
-                        seed_title: c.seed_title,
-                        seed_categories: c.seed_categories,
-                        starter_genre: c.starter_genre,
-                    })
+                .map(|c| CandidateRef {
+                    listing_id: c.listing.id,
+                    origin: c.origin,
+                    seed_title: c.seed_title,
+                    seed_categories: c.seed_categories,
+                    starter_genre: c.starter_genre,
                 })
                 .collect();
             rows.extend(kept);
         }
+        add_genre_rows(&mut rows, filled.unwrap_or_default());
         let key = CandidateStore {
             key: &store_id,
             source: &store,
@@ -1683,10 +1731,12 @@ async fn fetch_one_store(
     // Compilations repeat books sold on their own, so shelves leave them
     // out (search still lists them).
     let keep = |p: &PooledCandidate| {
-        !crate::candidates::looks_like_compilation(&p.candidate.title)
-            && !(exclude_series_sets
-                && id.eq_ignore_ascii_case("graphicaudio")
-                && crate::candidates::looks_like_series_set(&p.candidate.title))
+        sold_alone(
+            &id,
+            &p.candidate.title,
+            p.candidate.subtitle.as_deref(),
+            exclude_series_sets,
+        )
     };
     // A store that publishes feeds publishes its deals as one; `listDeals`
     // is asked only of the others.
@@ -2782,10 +2832,35 @@ pub(crate) const FOLLOW_ORIGIN: &str = "you follow";
 /// Most works of followed series and people one fetch brings in.
 const MAX_FOLLOWED_WORKS: usize = 80;
 
+/// [`FOLLOW_ORIGIN`] of a followed narrator, whose name comes after it. The
+/// listing found may be another recording of the work, so its own narrators
+/// do not tell.
+const NARRATOR_FOLLOW_ORIGIN: &str = "you follow (narrator)";
+
+/// The origin part of a follow of `kind` named `name`.
+fn follow_origin(kind: bookclerk_library::FollowKind, name: &str) -> String {
+    use bookclerk_library::FollowKind;
+    let start = match kind {
+        FollowKind::Series | FollowKind::Author => FOLLOW_ORIGIN,
+        FollowKind::Narrator => NARRATOR_FOLLOW_ORIGIN,
+    };
+    format!("{start} {name}")
+}
+
+/// Whether a follow of a series or an author brought the candidate, and not
+/// only one of a narrator: a followed narrator reads children's books for
+/// readers who do not.
+pub(crate) fn follows_writer_or_series(origin: &str) -> bool {
+    origin
+        .split("; ")
+        .any(|part| part.starts_with(FOLLOW_ORIGIN) && !part.starts_with(NARRATOR_FOLLOW_ORIGIN))
+}
+
 /// A pool listing of a work by a series or person the subject follows.
 #[derive(Debug, Clone)]
 pub(crate) struct FollowedListing {
-    /// The candidate's origin: [`FOLLOW_ORIGIN`] and the followed name.
+    /// The candidate's origin: a [`follow_origin`] part for each follow that
+    /// names its work.
     origin: String,
     /// The listing.
     listing: bookclerk_library::CatalogListingRecord,
@@ -2805,11 +2880,13 @@ async fn followed_listings(
             let Some(followed) = library.followed_works(follow.kind, &follow.id).await? else {
                 continue;
             };
+            let part = follow_origin(follow.kind, &follow.name);
             for work in followed.work_ids {
-                if !origin_of.contains_key(&work) {
-                    origin_of.insert(work.clone(), format!("{FOLLOW_ORIGIN} {}", follow.name));
+                let known = origin_of.entry(work.clone()).or_insert_with(|| {
                     order.push(work);
-                }
+                    String::new()
+                });
+                join_follow_origin(known, &part);
             }
         }
         let held = library.held_works(&order).await?;
@@ -2841,6 +2918,179 @@ async fn followed_listings(
             tracing::warn!(subject = %subject.key(), error = %err, "discover: follows could not be read");
             None
         }
+    }
+}
+
+/// Whether a title is a book of its own, not a compilation of books sold
+/// one by one, which the shelves leave out.
+///
+/// # Arguments
+///
+/// * `store` - Source id of the store that lists it.
+/// * `title` - The title as the store prints it.
+/// * `subtitle` - The subtitle, when the store gives one.
+/// * `exclude_series_sets` - Whether GraphicAudio's series sets count as
+///   compilations.
+fn sold_alone(store: &str, title: &str, subtitle: Option<&str>, exclude_series_sets: bool) -> bool {
+    !crate::candidates::is_compilation(title, subtitle)
+        && !(exclude_series_sets
+            && store.eq_ignore_ascii_case("graphicaudio")
+            && crate::candidates::looks_like_series_set(title))
+}
+
+/// Origin of a candidate the pool alone brings for a browsed genre, before
+/// the genre's name.
+const POOL_GENRE_ORIGIN: &str = "also listed in";
+
+/// Most titles the pool adds to one genre of one store in a fetch, twice
+/// what the store itself is asked for: the ranking drops those that do not
+/// fit the taste, so a shelf needs several times what it shows.
+const POOL_GENRE_TITLES: usize = 48;
+
+/// Most pooled listings read for one genre of one store. Titles the
+/// library holds, the store named itself, or the reader's languages leave
+/// out do not count towards [`POOL_GENRE_TITLES`].
+const POOL_GENRE_READ: u64 = 256;
+
+/// Whether a candidate's origin says the pool alone brought it, for a
+/// browsed genre: nothing the store answered for this person names it.
+pub(crate) fn only_pool_listed(origin: &str) -> bool {
+    origin
+        .split("; ")
+        .all(|part| part.starts_with(POOL_GENRE_ORIGIN))
+}
+
+/// What a fetch keeps of the origin of a candidate stored by an earlier
+/// one: the part the pool brought stays until the pool is read again, and
+/// any other until the store answers in full. `None` when nothing stays.
+///
+/// # Arguments
+///
+/// * `origin` - The stored candidate's origin.
+/// * `answered` - Whether the store answered this fetch in full.
+/// * `pool_read` - Whether the pool's genre listings were read.
+fn kept_origin(origin: &str, answered: bool, pool_read: bool) -> Option<String> {
+    let kept: Vec<&str> = origin
+        .split("; ")
+        .filter(|part| {
+            if part.starts_with(POOL_GENRE_ORIGIN) {
+                !pool_read
+            } else {
+                !answered
+            }
+        })
+        .collect();
+    (!kept.is_empty()).then(|| kept.join("; "))
+}
+
+/// What the pool is asked for one store's genre shelves.
+struct GenreFill<'a> {
+    /// The store's source id.
+    store: &'a str,
+    /// The store's plugin key.
+    plugin_key: &'a str,
+    /// The marketplace browsed.
+    region: &'a str,
+    /// The genres the taste leans to ([`taste_genres`]).
+    genres: &'a [String],
+    /// The languages the shelves show.
+    languages: &'a crate::recommend::ShelfLanguages,
+    /// Whether GraphicAudio's series sets are left out.
+    exclude_series_sets: bool,
+}
+
+/// The pool's listings of each genre the taste leans to, at one store, at
+/// no store call: a store answers a genre with its few most popular titles,
+/// while the pool holds every listing any earlier answer named.
+///
+/// Best effort: a failed read brings none (`None`), and the fetch goes on.
+///
+/// # Arguments
+///
+/// * `owned` - The titles the library holds, which are left out.
+///
+/// # Returns
+///
+/// The rows of each genre, most rated first, in the genres' order.
+async fn pooled_genre_rows(
+    library: &LibraryStore,
+    fill: &GenreFill<'_>,
+    owned: &OwnedIdentities,
+) -> Option<Vec<Vec<CandidateRef>>> {
+    let mut out = Vec::with_capacity(fill.genres.len());
+    for genre in fill.genres {
+        let listed = library
+            .pooled_genre_listings(fill.plugin_key, fill.region, genre, POOL_GENRE_READ)
+            .await;
+        let listed = match listed {
+            Ok(listed) => listed,
+            Err(err) => {
+                tracing::warn!(store = fill.store, error = %err, "discover: the pool's genre listings could not be read");
+                return None;
+            }
+        };
+        // A held work may be listed here under a product id of its own.
+        let works: Vec<String> = listed.iter().filter_map(|l| l.work_id.clone()).collect();
+        let held = match library.held_works(&works).await {
+            Ok(held) => held,
+            Err(err) => {
+                tracing::warn!(store = fill.store, error = %err, "discover: the works the library holds could not be read");
+                return None;
+            }
+        };
+        let rows = listed
+            .into_iter()
+            .filter(|l| l.work_id.as_ref().is_none_or(|work| !held.contains(work)))
+            .filter(|l| {
+                sold_alone(
+                    fill.store,
+                    &l.title,
+                    l.subtitle.as_deref(),
+                    fill.exclude_series_sets,
+                )
+            })
+            .filter(|l| {
+                l.language
+                    .as_deref()
+                    .and_then(bookclerk_source::normalize_language)
+                    .is_none_or(|code| fill.languages.allows(&code))
+            })
+            .filter(|l| {
+                !owned.asins.contains(&l.product_id.to_ascii_uppercase())
+                    && !owned.isbns.contains(&l.product_id)
+                    && !owned
+                        .products
+                        .contains(&format!("{}:{}", fill.store, l.product_id))
+            })
+            .map(|l| CandidateRef {
+                listing_id: l.id,
+                origin: format!("{POOL_GENRE_ORIGIN} {genre}"),
+                seed_title: None,
+                seed_categories: None,
+                starter_genre: Some(genre.clone()),
+            })
+            .collect();
+        out.push(rows);
+    }
+    Some(out)
+}
+
+/// Adds up to [`POOL_GENRE_TITLES`] of each genre's pooled rows to a
+/// store's rows, leaving out listings the store's rows already name: those
+/// keep the reason the store gave.
+///
+/// # Arguments
+///
+/// * `rows` - The store's rows.
+/// * `filled` - Each genre's rows, from [`pooled_genre_rows`].
+fn add_genre_rows(rows: &mut Vec<CandidateRef>, filled: Vec<Vec<CandidateRef>>) {
+    let mut named: HashSet<String> = rows.iter().map(|row| row.listing_id.clone()).collect();
+    for genre in filled {
+        let fresh = genre
+            .into_iter()
+            .filter(|row| named.insert(row.listing_id.clone()))
+            .take(POOL_GENRE_TITLES);
+        rows.extend(fresh);
     }
 }
 
@@ -3689,7 +3939,6 @@ async fn rank_feed_once(
     // the same inputs stores the same shelves.
     let mut candidates: Vec<StorefrontCandidate> = map.into_values().collect();
     candidates.sort_by(|a, b| (&a.source, &a.product_id).cmp(&(&b.source, &b.product_id)));
-    let languages = taste.language_set();
     // The wishes that may head a shelf: each card is measured against
     // them, so a wish's shelf can hold books like it by other people.
     let wishes = taste.shelf.wish_works();
@@ -3699,7 +3948,7 @@ async fn rank_feed_once(
     } = rank_candidates(
         library,
         registry,
-        &languages,
+        &taste.languages,
         crate::recommend::TasteToRank {
             scores: taste.scores,
             semantic: taste.profile,
@@ -4130,9 +4379,10 @@ pub(crate) fn seed_ages(newest: &HashMap<String, DateTime<Utc>>) -> HashMap<Stri
 
 /// Version of the rules a ranking scores by beside the profile: how
 /// evidence becomes seed weights, the library's share, what a low rating
-/// does and what a candidate's genres add. Part of a taste's input digest, so a release that weighs
+/// does, what a candidate's genres add and which languages the reader
+/// listens in. Part of a taste's input digest, so a release that weighs
 /// evidence another way builds every taste again.
-pub const RANKING_POLICY_VERSION: u32 = 2;
+pub const RANKING_POLICY_VERSION: u32 = 4;
 
 /// How often a taste is built before its store gives up: once, and again
 /// each time its inputs changed or another builder published while it
@@ -7346,6 +7596,47 @@ mod tests {
             .any(|axis| axis.id == ids[1].as_str() && axis.importance == 1.5));
     }
 
+    /// Choosing a language moves the subject's input revision, so the next
+    /// ranking builds the taste again in it; choosing none goes back to
+    /// what their books say.
+    #[tokio::test]
+    async fn a_ranking_follows_the_chosen_language() {
+        use crate::recommend::ShelfLanguages;
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
+            .await
+            .unwrap();
+        let subject = DiscoverSubject::Operator;
+        let opts = RecommendOptions::default();
+        let english = ShelfLanguages::of_preference(Some("en")).unwrap();
+        for (choice, expected) in [
+            (None, english.clone()),
+            (
+                Some("es"),
+                ShelfLanguages::of_preference(Some("es")).unwrap(),
+            ),
+            (Some("__all__"), ShelfLanguages::Every),
+            (None, english),
+        ] {
+            library
+                .upsert_user_preferences(
+                    &subject.key(),
+                    None,
+                    "discover",
+                    &[],
+                    "relevance",
+                    "desc",
+                    choice,
+                    &[],
+                    "system",
+                    bookclerk_library::TasteChart::Treemap,
+                )
+                .await
+                .unwrap();
+            let (_, taste, _) = ranking_taste(&library, &subject, &opts).await.unwrap();
+            assert_eq!(taste.languages, expected, "{choice:?}");
+        }
+    }
+
     /// The digest of what a build of `taste` consumes.
     async fn digest_of(
         library: &LibraryStore,
@@ -8940,7 +9231,10 @@ mod tests {
         let row = library.get_discover_taste(&subject).await.unwrap().unwrap();
         assert_eq!(row.seed_scope, SeedScope::Own);
         let taste = StoredTaste::decode(&row.taste_json).unwrap();
-        assert!(!taste.languages.is_empty());
+        assert_eq!(
+            taste.languages,
+            crate::recommend::ShelfLanguages::of_preference(Some("en")).unwrap()
+        );
         assert!(taste.shelf.owned_sources.contains("libro"));
 
         // The ranking takes the scope from the stored taste, not the library.
@@ -9539,6 +9833,92 @@ mod tests {
         assert_eq!(row.starter_genre.as_deref(), Some("Fantasy"));
     }
 
+    /// A work both its author's and its narrator's follow name keeps both, so
+    /// the narrator's never hides the author's.
+    #[tokio::test]
+    async fn a_followed_listing_names_every_follow_of_its_work() {
+        use bookclerk_library::{FollowChoice, FollowKind, PersonRole};
+        use bookclerk_resolve as resolve;
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
+            .await
+            .unwrap();
+        let draft = resolve::ListingDraft {
+            plugin_key: "rel".into(),
+            marketplace: Some("us".into()),
+            product_id: "P1".into(),
+            work_kind: Some(resolve::WorkKind::Book),
+            expression_kind: Some(resolve::ExpressionKind::Narration),
+            media_kind: Some(resolve::MediaKind::Audio),
+            title: "Book One".into(),
+            credits: vec![
+                ("Ann Author".into(), resolve::CreditRole::Author, None),
+                ("Ned Reader".into(), resolve::CreditRole::Narrator, None),
+            ],
+            ..resolve::ListingDraft::default()
+        };
+        library
+            .record_catalog_listing(&resolve::Listing::from_draft(&draft).unwrap())
+            .await
+            .unwrap();
+        let product = bookclerk_library::ListedProduct::new("rel", "us", "P1");
+        let pooled = library.pooled_products(&[product]).await.unwrap();
+        let listing = pooled.into_values().next().unwrap();
+        let listing = library
+            .catalog_listings(&[listing.id])
+            .await
+            .unwrap()
+            .remove(0);
+        let works = [listing.work_id.unwrap()];
+        let subject = DiscoverSubject::Operator;
+        for (kind, role, expected) in [
+            (
+                FollowKind::Narrator,
+                PersonRole::Narrator,
+                "you follow (narrator) Ned Reader",
+            ),
+            (
+                FollowKind::Author,
+                PersonRole::Author,
+                "you follow Ann Author; you follow (narrator) Ned Reader",
+            ),
+        ] {
+            let person = library.people_of_works(&works, role).await.unwrap();
+            let choice = FollowChoice {
+                kind,
+                id: &person[0].entity.id,
+                notify: Some(true),
+                wish_track: None,
+            };
+            library.set_follow(&subject, None, &choice).await.unwrap();
+            let followed = followed_listings(&library, &subject).await.unwrap();
+            let origins: Vec<&str> = followed.iter().map(|f| f.origin.as_str()).collect();
+            assert_eq!(origins, [expected]);
+            assert_eq!(
+                follows_writer_or_series(&followed[0].origin),
+                kind == FollowKind::Author
+            );
+        }
+    }
+
+    /// Only a followed series or author speaks for a children's book, whoever
+    /// reads the listing the follow brought.
+    #[test]
+    fn a_followed_narrator_does_not_speak_for_a_childrens_book() {
+        use bookclerk_library::FollowKind;
+        let narrator = follow_origin(FollowKind::Narrator, "Kenneth Branagh");
+        let author = follow_origin(FollowKind::Author, "C. S. Lewis");
+        assert!(from_a_follow(&narrator) && !follows_writer_or_series(&narrator));
+        assert!(!follows_writer_or_series(&format!("deals; {narrator}")));
+        assert!(follows_writer_or_series(&format!("{narrator}; {author}")));
+        assert!(follows_writer_or_series(&format!("deals; {author}")));
+        assert!(follows_writer_or_series(&follow_origin(
+            FollowKind::Series,
+            "The Chronicles of Narnia"
+        )));
+        assert!(!follows_writer_or_series("related to “You”"));
+        assert_eq!(without_follow_origin(&narrator), None);
+    }
+
     /// A listing a deal and a follow both found keeps the follow in its
     /// origin; a kept row loses its follow parts, which the fetch rewrites.
     #[test]
@@ -9737,6 +10117,108 @@ mod tests {
         assert_eq!(rows[0].listing.product_id, "old");
         // The empty deals answer was not cached, so both fetches asked.
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    /// The genres a taste leans to are filled from the pool at no store
+    /// call: listings the store named itself, compilations, titles in
+    /// another language and held ones are left out, and what the pool
+    /// brought before gives way to what it brings now.
+    #[tokio::test]
+    async fn the_pool_fills_the_genres_a_taste_leans_to() {
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
+            .await
+            .unwrap();
+        let now = Utc::now();
+        let hit = |product: &str, title: &str, language: &str| {
+            let hit = CatalogHit {
+                product_id: product.to_string(),
+                title: title.to_string(),
+                categories: Some("Science Fiction".into()),
+                language: Some(language.to_string()),
+                work_kind: bookclerk_source::records::WorkKind::Book,
+                expression_kind: bookclerk_source::records::ExpressionKind::Narration,
+                media_kind: bookclerk_source::records::MediaKind::Audio,
+                ..CatalogHit::default()
+            };
+            catalog_listing("up", "us", &hit, now)
+        };
+        let ids = library
+            .record_catalog_listings(&[
+                hit("named", "Named By The Store", "en"),
+                hit("pooled", "Known From Before", "en"),
+                hit("german", "Der Wüstenplanet", "de"),
+                hit("set", "Saga Books 1-3", "en"),
+                hit("held", "Held Already", "en"),
+            ])
+            .await
+            .unwrap()
+            .ids;
+        let id = |at: usize| ids[at].clone().unwrap();
+        let genres = [String::from("Science Fiction")];
+        let owned = OwnedIdentities {
+            products: HashSet::from([String::from("up:held")]),
+            ..OwnedIdentities::default()
+        };
+        let filled = pooled_genre_rows(
+            &library,
+            &GenreFill {
+                store: "up",
+                plugin_key: "up",
+                region: "us",
+                genres: &genres,
+                languages: &crate::recommend::ShelfLanguages::of_preference(Some("en")).unwrap(),
+                exclude_series_sets: true,
+            },
+            &owned,
+        )
+        .await
+        .unwrap();
+        let mut rows = vec![CandidateRef {
+            listing_id: id(0),
+            origin: "up popular in Science Fiction".into(),
+            seed_title: None,
+            seed_categories: None,
+            starter_genre: Some("Science Fiction".into()),
+        }];
+        add_genre_rows(&mut rows, filled);
+        let named: Vec<(&str, bool)> = rows
+            .iter()
+            .map(|row| (row.listing_id.as_str(), only_pool_listed(&row.origin)))
+            .collect();
+        let (first, second) = (id(0), id(1));
+        assert_eq!(named, [(first.as_str(), false), (second.as_str(), true)]);
+        assert_eq!(rows[1].starter_genre.as_deref(), Some("Science Fiction"));
+
+        // Each part of what is stored waits for its own source.
+        let (store, pool) = ("up deals", rows[1].origin.as_str());
+        let both = format!("{store}; {pool}");
+        for (origin, answered, pool_read, kept) in [
+            (pool, true, false, Some(pool)),
+            (pool, false, true, None),
+            (store, true, false, None),
+            (store, false, true, Some(store)),
+            (&both, true, false, Some(pool)),
+            (&both, false, true, Some(store)),
+            (&both, false, false, Some(both.as_str())),
+            (&both, true, true, None),
+        ] {
+            assert_eq!(
+                kept_origin(origin, answered, pool_read).as_deref(),
+                kept,
+                "{origin} {answered} {pool_read}"
+            );
+        }
+
+        // One genre adds no more than its share.
+        let many: Vec<CandidateRef> = (0..POOL_GENRE_TITLES + 5)
+            .map(|n| CandidateRef {
+                listing_id: format!("l{n}"),
+                ..rows[1].clone()
+            })
+            .collect();
+        let mut rows = Vec::new();
+        add_genre_rows(&mut rows, vec![many]);
+        assert_eq!(rows.len(), POOL_GENRE_TITLES);
     }
 
     /// A store that does not answer keeps its rows, but not titles browsed

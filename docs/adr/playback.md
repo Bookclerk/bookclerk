@@ -2,7 +2,9 @@
 
 - **Status:** Accepted (decisions made with the maintainer on 2026-11-19).
   Decisions 1 to 8 are built (8 in the [player API ADR](player-api.md));
-  9 is planned
+  9 is planned. Since 2026-12-22 the desktop window's media controls on
+  Linux come from `mpris-server` instead of `souvlaki`, which stays on
+  Windows and macOS
 - **Date:** 2026-11-19
 - **Related:** [Library data model](library-data-model.md),
   [Patron scopes and linked sign-in](patron-scopes.md),

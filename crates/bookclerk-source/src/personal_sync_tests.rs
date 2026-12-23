@@ -11,7 +11,7 @@ use bookclerk_library::{
 use bookclerk_plugin_abi::{
     FinishedState, IdentifierScheme, PersonalFields, PersonalMatch, PersonalStateChange,
     PersonalStateEntry, PersonalWriteOutcome, PersonalWriteStatus, RatingScale, RatingScaleKind,
-    ReadPersonalStateResult, ReadingStatus,
+    ReadPersonalStateResult, ReadingStatus, WantedTitle, WantedTitles,
 };
 
 use super::{sync_personal_state, sync_personal_state_before_play};
@@ -68,6 +68,14 @@ struct StoreState {
     fail_write_batch: Option<usize>,
     /// A patron's change to make here while the store is read, once.
     during_read: Option<(LibraryStore, DuringRead)>,
+    /// The titles on the account's want-to-read list.
+    wanted: Vec<WantedTitle>,
+    /// Want-to-read titles per page; 0 answers everything on one page.
+    wanted_page_size: usize,
+    /// Fail the want-to-read page that starts at this position.
+    fail_wanted_at: Option<usize>,
+    /// Every want-to-read cursor asked for.
+    wanted_reads: Vec<String>,
 }
 
 /// A change a patron makes here while a sync reads the store.
@@ -217,6 +225,33 @@ impl ContentSource for Scripted {
                 .collect(),
             stop,
         })
+    }
+
+    async fn list_wanted_titles(
+        &self,
+        _scope: &SourceScope,
+        _account_id: &str,
+        cursor: &str,
+    ) -> Result<Option<WantedTitles>> {
+        let mut state = self.state.lock().unwrap();
+        state.wanted_reads.push(cursor.to_owned());
+        let start: usize = cursor.parse().unwrap_or(0);
+        if state.fail_wanted_at == Some(start) {
+            return Err(SourceError::Other(anyhow::anyhow!("list unavailable")));
+        }
+        let end = match state.wanted_page_size {
+            0 => state.wanted.len(),
+            size => (start + size).min(state.wanted.len()),
+        };
+        Ok(Some(WantedTitles {
+            titles: state.wanted[start..end].to_vec(),
+            next_cursor: if end < state.wanted.len() {
+                end.to_string()
+            } else {
+                String::new()
+            },
+            refreshed_credentials: None,
+        }))
     }
 
     async fn login(
@@ -588,7 +623,7 @@ async fn hold_untrimmed_copy(library: &LibraryStore, user: i64) {
     let writer = bookclerk_library::AcquireWriter::for_run();
     let role = bookclerk_library::FileRole::Audio;
     library
-        .record_run_edition_file("local", "A/a.m4b", &owner, role, None, None, &writer)
+        .record_run_edition_file("local", "A/a.m4b", &owner, role, None, None, None, &writer)
         .await
         .unwrap();
     let cut = Some(bookclerk_library::CopyTimelineCut::default());
@@ -597,7 +632,12 @@ async fn hold_untrimmed_copy(library: &LibraryStore, user: i64) {
         .await
         .unwrap());
     library
-        .set_copy_stored(&title.edition_id, "local", "A/a.m4b")
+        .set_copy_stored(
+            &title.edition_id,
+            "local",
+            &bookclerk_library::CopyLabel::default(),
+            "A/a.m4b",
+        )
         .await
         .unwrap();
 }
@@ -1115,6 +1155,7 @@ async fn a_store_matched_by_identifiers_syncs_the_patrons_works() {
             ..PersonalFields::default()
         },
         matching: PersonalMatch::Identifiers,
+        wanted_titles: false,
         rating_scale: RatingScale {
             kind: RatingScaleKind::HalfStars,
             steps: 0,
@@ -1223,6 +1264,7 @@ async fn one_store_entry_answers_one_work() {
             ..PersonalFields::default()
         },
         matching: PersonalMatch::Identifiers,
+        wanted_titles: false,
         rating_scale: RatingScale {
             kind: RatingScaleKind::HalfStars,
             steps: 0,
@@ -1281,6 +1323,7 @@ async fn a_one_work_sync_keeps_a_reference_another_work_holds() {
             ..PersonalFields::default()
         },
         matching: PersonalMatch::Identifiers,
+        wanted_titles: false,
         rating_scale: RatingScale {
             kind: RatingScaleKind::HalfStars,
             steps: 0,
@@ -1358,4 +1401,161 @@ async fn a_rate_limited_call_is_paced_and_retried() {
         calls.load(std::sync::atomic::Ordering::SeqCst),
         super::MAX_PACED_RETRIES + 1
     );
+}
+
+/// A want-to-read title named only by its title.
+fn wanted(store_ref: &str, title: &str) -> WantedTitle {
+    WantedTitle {
+        store_ref: store_ref.into(),
+        title: title.into(),
+        authors: vec!["Jess Marlow".into()],
+        ..WantedTitle::default()
+    }
+}
+
+/// The titles on `user`'s wishlist, in title order.
+async fn wishlist(store: &LibraryStore, user: i64) -> Vec<String> {
+    let identity = store
+        .first_portal_identity_for_user(user)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut titles: Vec<String> = store
+        .list_wishlist(Some(identity.id))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|wish| wish.title)
+        .collect();
+    titles.sort();
+    titles
+}
+
+/// Only the want-to-read list, with no personal-state field.
+fn wanted_support() -> PersonalStateSupport {
+    PersonalStateSupport {
+        wanted_titles: true,
+        ..PersonalStateSupport::default()
+    }
+}
+
+/// A store that only lists what its patron wants to read: a sync of the
+/// whole account wishes for each title once, a wish the patron removed stays
+/// away until the title leaves the list and comes back, and a title that
+/// leaves the list takes its wish with it.
+#[tokio::test]
+async fn want_to_read_titles_are_wished_for_once() {
+    let (store, user, works) = library(&["B0WANT0001"]).await;
+    let (source, state) = scripted(wanted_support());
+    let scope = scope(&store, &source);
+    {
+        let mut state = state.lock().unwrap();
+        state.wanted = vec![
+            wanted("1", "First"),
+            wanted("2", "Second"),
+            wanted("3", "Third"),
+        ];
+        state.wanted_page_size = 2;
+    }
+    let sync = |work: Option<&'static str>| {
+        sync_personal_state(&store, &source, &scope, "riley-acct", work)
+    };
+
+    // A sync of one work leaves the list alone.
+    assert!(!works.is_empty());
+    let one = sync(Some("no-such-work")).await.unwrap();
+    assert_eq!(one.wished, 0);
+    assert!(state.lock().unwrap().wanted_reads.is_empty());
+
+    assert_eq!(sync(None).await.unwrap().wished, 3);
+    assert_eq!(state.lock().unwrap().wanted_reads, ["", "2"]);
+    assert_eq!(wishlist(&store, user).await, ["First", "Second", "Third"]);
+
+    let identity = store
+        .first_portal_identity_for_user(user)
+        .await
+        .unwrap()
+        .unwrap();
+    let second = store
+        .list_wishlist(Some(identity.id))
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|wish| wish.title == "Second")
+        .unwrap();
+    store
+        .update_title_request_status(
+            &second.uuid,
+            bookclerk_library::RequestStatus::Cancelled,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(sync(None).await.unwrap().wished, 0);
+    assert_eq!(wishlist(&store, user).await, ["First", "Third"]);
+
+    // Off the list and back on is asking for it again.
+    state.lock().unwrap().wanted = vec![wanted("3", "Third")];
+    let off = sync(None).await.unwrap();
+    assert_eq!((off.wished, off.unwished), (0, 1));
+    assert_eq!(wishlist(&store, user).await, ["Third"]);
+    state.lock().unwrap().wanted = vec![wanted("2", "Second"), wanted("3", "Third")];
+    assert_eq!(sync(None).await.unwrap().wished, 1);
+    assert_eq!(wishlist(&store, user).await, ["Second", "Third"]);
+    // The store takes no shelf, so nothing was sent to it.
+    assert!(state.lock().unwrap().writes.is_empty());
+}
+
+/// A list that fails part-way keeps the wishes made, removes none, and
+/// leaves its error on the account; a sync that is off reads no list.
+#[tokio::test]
+async fn a_failed_want_to_read_page_removes_nothing() {
+    let (store, user, _) = library(&[]).await;
+    let (source, state) = scripted(wanted_support());
+    let scope = scope(&store, &source);
+    {
+        let mut state = state.lock().unwrap();
+        state.wanted = vec![wanted("1", "First"), wanted("2", "Second")];
+        state.wanted_page_size = 1;
+        state.fail_wanted_at = Some(1);
+    }
+    let failed = sync_personal_state(&store, &source, &scope, "riley-acct", None).await;
+    assert!(failed.is_err());
+    assert_eq!(wishlist(&store, user).await, ["First"]);
+    let status = store
+        .personal_sync_status("audible", "riley-acct")
+        .await
+        .unwrap();
+    assert!(status.last_error.is_some());
+    let seen = store
+        .wanted_links("audible", "riley-acct", user)
+        .await
+        .unwrap();
+    assert_eq!(seen.into_keys().collect::<Vec<_>>(), ["1"]);
+
+    // The first page changed and the second still fails: "1" is not known
+    // to be gone.
+    state.lock().unwrap().wanted[0] = wanted("9", "Ninth");
+    assert!(
+        sync_personal_state(&store, &source, &scope, "riley-acct", None)
+            .await
+            .is_err()
+    );
+    let seen = store
+        .wanted_links("audible", "riley-acct", user)
+        .await
+        .unwrap();
+    assert_eq!(seen.into_keys().collect::<Vec<_>>(), ["1", "9"]);
+    assert_eq!(wishlist(&store, user).await, ["First", "Ninth"]);
+
+    store
+        .set_personal_sync_enabled("audible", "riley-acct", false)
+        .await
+        .unwrap();
+    let before = state.lock().unwrap().wanted_reads.len();
+    let off = sync_personal_state(&store, &source, &scope, "riley-acct", None)
+        .await
+        .unwrap();
+    assert!(off.skipped.is_some());
+    assert_eq!(state.lock().unwrap().wanted_reads.len(), before);
 }

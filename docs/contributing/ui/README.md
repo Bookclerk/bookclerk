@@ -69,15 +69,29 @@ wrappers are optional.
 | Path                                                                                     | Status                                                                                                                                                         |
 | ---------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Web UI (`bookclerkd` + `ui/`)                                                            | Supported                                                                                                                                                      |
-| In-process tray (`bookclerkd` through the `bookclerk-tray` library → the system browser) | Supported on Linux (`ksni`), Windows and macOS (`tray-icon` without GTK features); skipped on headless hosts                                                   |
-| Desktop window (`bookclerk-desktop`, Tauri 2)                                            | Early: runs the web app in its own window with no listener (below). Unsigned packages for Linux, Windows and macOS ([Packages](#packages)); no tray or uploads |
+| In-process tray (`bookclerkd` through the `bookclerk-tray` library → the system browser) | Supported on Linux (`zbus`), Windows and macOS (`tray-icon` without GTK features); skipped on headless hosts                                                   |
+| Desktop window (`bookclerk-desktop`, Tauri 2)                                            | Early: runs the web app in its own window, and serves `daemon.listen` as a branch (below). Unsigned packages for Linux, Windows and macOS ([Packages](#packages)); no tray or uploads |
 
 ### The desktop window
 
 `bookclerk-desktop` runs the whole host in its own process and shows the
-web app in a Tauri window. It binds **no socket**: not `daemon.listen` and
-not the node API's TLS listener, so nothing else on the machine or the
-network can reach this host's web API.
+web app in a Tauri window. The window itself never uses a port.
+
+- **While the computer is a branch** (a library of its own, or joined to
+  another), the app also serves `daemon.listen`, and the node API's TLS
+  listener when its mode has one, as `bookclerkd` does. That is loopback only
+  by default. `bookclerkd::embedded`'s `branch_server` starts it at launch,
+  after the first Owner is created or when a library link changes.
+- **Before setup and as a clerk** it binds no socket, so nothing else on the
+  machine or the network can reach this host's web API.
+- A request on the port is an ordinary browser's: it gets none of the
+  window's credentials below. Code that treats the window differently asks
+  `bookclerkd_core::embedded::in_window()`, which is true only inside a
+  request the window made.
+- When no address is free, that is logged and they are tried again. An address beyond this
+  computer with operator auth off is refused. The window works either way.
+
+See the [install setup ADR](../../adr/install-setup.md). In the window:
 
 - The window loads the web app from the `bookclerk` custom scheme
   (`bookclerk://localhost/`; `http://bookclerk.localhost/` on Windows, where
@@ -129,22 +143,26 @@ network can reach this host's web API.
   The host reads the track through the session's stream route and a
   confined `bookclerk-media-worker pcm` process decodes it. The
   `bookclerk-player-engine` crate changes the speed and the sample rate,
-  and `cpal` plays it on the default output device. `souvlaki` drives
-  MPRIS (over zbus), the Windows media overlay and Now Playing. See
+  and `cpal` plays it on the default output device.
+  `crates/bookclerk-desktop/src/controls.rs` drives the system's media
+  controls: MPRIS on Linux with `mpris-server`, the Windows media overlay
+  and macOS's Now Playing with `souvlaki`. See
   [Playback](../../server/playback.md#the-desktop-window).
 - The bell's alerts ([Notifications](../../server/notifications.md#the-bell-browser-and-desktop-notifications))
   use the system's notifications in the window: `ui/src/lib/notifications.ts`
   calls `notify` with the entry's title and text, and
   `crates/bookclerk-desktop/src/alert.rs` folds the title to one line,
   trims both to what a notification shows (120 and 500 characters) and
-  posts it with `notify-rust` (D-Bus on Linux over the zbus that `souvlaki`
-  already brings, the notification center on macOS, a toast on Windows).
+  posts it with `notify-rust` (D-Bus on Linux over the same `zbus` as the
+  media controls, the notification center on macOS, a toast on Windows).
   The title and text were bounded by the library's notification rules
   before they reached the inbox.
 - These rules (which requests are refused, the headers the router sees,
   where the window may go, who may start the live feed) live in the `bookclerk-window-policy` crate,
   which the `window_policy` fuzz target checks (see
-  [Fuzzing](../fuzzing.md)).
+  [Fuzzing](../fuzzing.md)). It also decides which seek and position
+  requests from the Linux session bus reach the player
+  (`media_controls`, with a fuzz target of that name).
 
 #### First run in the window
 
@@ -203,12 +221,13 @@ sign in to it with library cards.
 
 Not there yet: the tray, uploads (when
 they come, through the native file picker), opening external links in the
-system browser, passkeys and sign-in providers (WebAuthn needs a real
-origin, and a provider's sign-in leaves the app), and signed packages. Joining or signing in to a library whose node API uses
+system browser, passkeys and sign-in providers in the window (WebAuthn needs
+a real origin, and a provider's sign-in leaves the app), and signed packages.
+Joining or signing in to a library whose node API uses
 a self-signed certificate does not work from the window yet: the webview does
 not trust that certificate for the sign-in pages. Links the host writes for other
-people, such as invite links, still name `integrations.public_origin` or the
-`daemon.listen` address, which the window does not serve. Joining a library
+people, such as invite links, name `integrations.public_origin` or the
+`daemon.listen` address, which only this computer reaches by default. Joining a library
 as a shared branch finishes the next time the app starts, where `bookclerkd` restarts
 itself.
 
@@ -297,11 +316,8 @@ On Linux, Tauri 2 (tao, wry, webkit2gtk and muda) is built on gtk-rs 0.19,
 which has no open advisories. The window has no exceptions of its own in
 [`osv-scanner.toml`](../../../osv-scanner.toml).
 
-It shares three with the tray and the keyring: `zvariant`, `zbus_names` and
-`zvariant_derive` (`RUSTSEC-2026-0370` to `RUSTSEC-2026-0372`) are
-unmaintained since they were folded into zbus 6. The window reaches them
-through `souvlaki` and `notify-rust`, which stay on zbus 5 with the rest
-([#382](https://github.com/Bookclerk/bookclerk/issues/382)).
+Everything that speaks D-Bus (the tray, the keyring, `mpris-server` and
+`notify-rust`) is on zbus 6, so the window adds no second D-Bus stack.
 
 Tauri's GTK4 / WebKitGTK 6 backend is still the preferred target
 ([tauri#12563](https://github.com/tauri-apps/tauri/issues/12563),
@@ -320,7 +336,7 @@ system browser. There is no separate tray binary.
 
 | OS              | Backend                                                 |
 | --------------- | ------------------------------------------------------- |
-| Linux           | StatusNotifierItem (`ksni`, no GTK or WebKit)           |
+| Linux           | StatusNotifierItem over `zbus` (no GTK or WebKit)       |
 | Windows / macOS | `tray-icon` with default features **disabled** (no GTK) |
 
 - Turn it off with `[daemon] tray = false`, `BOOKCLERK_NO_TRAY=1` or

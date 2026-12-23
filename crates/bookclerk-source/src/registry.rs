@@ -353,6 +353,7 @@ async fn sync_personal_after_scan(
                 titles = summary.titles,
                 pulled = summary.pulled,
                 pushed = summary.pushed,
+                wished = summary.wished,
                 refused = summary.refused,
                 failed = summary.failed,
                 skipped = summary.skipped.unwrap_or(""),

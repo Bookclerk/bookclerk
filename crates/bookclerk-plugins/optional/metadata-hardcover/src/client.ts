@@ -16,6 +16,7 @@ import type {
   MetadataLookupParams,
   MetadataRecord,
   MetadataSearchParams,
+  WantedTitles,
 } from "@bookclerk/plugin-sdk/workerd";
 import {
   GRAPHQL_URL,
@@ -46,6 +47,12 @@ import {
   type MutationAnswer,
   type ShelfRow,
 } from "./personal.ts";
+import {
+  planWantedBooks,
+  planWantedRows,
+  wantedRowsFromBody,
+  wantedTitlesFromBody,
+} from "./wanted.ts";
 
 /** The subset of `fetch` the client calls. */
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>;
@@ -302,4 +309,23 @@ export async function writePersonal(
       ? new Map()
       : mutationAnswers(await post(options, datesRequest), "d", steps.length);
   return [...refused, ...outcomesOf(steps, rows, dates, datesRequest !== undefined)];
+}
+
+/**
+ * One page of the patron's "Want to read" shelf: one request lists its rows,
+ * one reads their books.
+ *
+ * @param options - How to reach Hardcover, as the patron's account.
+ * @param cursor - The previous page's cursor; empty for the first.
+ * @returns The page's titles and the next cursor.
+ * @throws {ProviderFailure} When the cursor is not one of ours, or a request
+ *   fails or is answered only in part.
+ */
+export async function listWanted(options: ClientOptions, cursor: string): Promise<WantedTitles> {
+  const rows = wantedRowsFromBody(await post(options, planWantedRows(cursor)), cursor);
+  const titles =
+    rows.books.length === 0
+      ? []
+      : wantedTitlesFromBody(await post(options, planWantedBooks(rows.books)), rows.books);
+  return { titles, nextCursor: rows.nextCursor };
 }

@@ -42,6 +42,7 @@ on:
       - "crates/bookclerk-library-schema/**"
       - "crates/bookclerk-control-plane/**"
       - "crates/bookclerk-plugins/platform/database-sqlite/**"
+      - "crates/bookclerk-tray/**"
       - "crates/bookclerk-window-policy/**"
       - "crates/bookclerk-discover/**"
       - "crates/bookclerk-model-pack/**"

@@ -9104,6 +9104,125 @@ var ReadPersonalStateReplyCodec = {
     }
   }
 };
+var ListWantedTitlesParamsCodec = {
+  dataWords: 0,
+  pointerCount: 3,
+  write(s, v, caps) {
+    s.setText(0, v.accountId ?? "");
+    if (v.credential != null) {
+      AccountCredentialCodec.write(s.initStruct(1, 1, 2), v.credential, caps);
+    }
+    s.setText(2, v.cursor ?? "");
+  },
+  read(s, caps) {
+    return {
+      accountId: s.getText(0),
+      credential: AccountCredentialCodec.read(s.getStruct(1, 1, 2), caps),
+      cursor: s.getText(2)
+    };
+  }
+};
+var WantedTitleCodec = {
+  dataWords: 0,
+  pointerCount: 6,
+  write(s, v, caps) {
+    s.setText(0, v.storeRef ?? "");
+    s.setText(1, v.title ?? "");
+    s.setTextList(2, v.authors ?? []);
+    {
+      const list = v.identifiers ?? [];
+      const items = s.initStructList(3, list.length, 1, 2);
+      for (let i = 0; i < items.length; i++) {
+        IdentifierCodec.write(items[i], list[i], caps);
+      }
+    }
+    {
+      const list = v.otherIdentifiers ?? [];
+      const items = s.initStructList(4, list.length, 1, 2);
+      for (let i = 0; i < items.length; i++) {
+        IdentifierCodec.write(items[i], list[i], caps);
+      }
+    }
+    if (v.coverUrl !== void 0) {
+      s.setText(5, v.coverUrl ?? "");
+    }
+  },
+  read(s, caps) {
+    const out = {
+      storeRef: s.getText(0),
+      title: s.getText(1),
+      authors: s.getTextList(2),
+      identifiers: s.getStructList(3, 1, 2).map((item) => IdentifierCodec.read(item, caps)),
+      otherIdentifiers: s.getStructList(4, 1, 2).map((item) => IdentifierCodec.read(item, caps))
+    };
+    const coverUrlValue = s.getText(5);
+    if (!(coverUrlValue === "")) {
+      out.coverUrl = coverUrlValue;
+    }
+    return out;
+  }
+};
+var WantedTitlesCodec = {
+  dataWords: 0,
+  pointerCount: 3,
+  write(s, v, caps) {
+    {
+      const list = v.titles ?? [];
+      const items = s.initStructList(0, list.length, 0, 6);
+      for (let i = 0; i < items.length; i++) {
+        WantedTitleCodec.write(items[i], list[i], caps);
+      }
+    }
+    s.setText(1, v.nextCursor ?? "");
+    if (v.refreshedCredentials !== void 0) {
+      s.setData(2, v.refreshedCredentials ?? EMPTY_BYTES);
+    }
+  },
+  read(s, caps) {
+    const out = {
+      titles: s.getStructList(0, 0, 6).map((item) => WantedTitleCodec.read(item, caps)),
+      nextCursor: s.getText(1)
+    };
+    const refreshedCredentialsValue = s.getData(2);
+    if (!(refreshedCredentialsValue.length === 0)) {
+      out.refreshedCredentials = refreshedCredentialsValue;
+    }
+    return out;
+  }
+};
+var WantedTitlesReplyCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          WantedTitlesCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("WantedTitlesReply", v.kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: WantedTitlesCodec.read(s.getStruct(0, 0, 3), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("WantedTitlesReply", disc);
+    }
+  }
+};
 var PersonalStateChangeCodec = {
   dataWords: 0,
   pointerCount: 2,
@@ -12390,6 +12509,34 @@ var ContentSourceWritePersonalStateResultsCodec = {
   read(s, caps) {
     return {
       result: WritePersonalStateReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
+var ContentSourceListWantedTitlesParamsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.params != null) {
+      ListWantedTitlesParamsCodec.write(s.initStruct(0, 0, 3), v.params, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      params: ListWantedTitlesParamsCodec.read(s.getStruct(0, 0, 3), caps)
+    };
+  }
+};
+var ContentSourceListWantedTitlesResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      WantedTitlesReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: WantedTitlesReplyCodec.read(s.getStruct(0, 1, 1), caps)
     };
   }
 };
@@ -16406,6 +16553,13 @@ var okPersonalOutcomes = (value) => {
   }
   return okPass(value);
 };
+var okWantedTitles = (value) => {
+  const v = value ?? {};
+  if (!Array.isArray(v.titles)) {
+    throw PluginError.fromWire("internal", "listWantedTitles must return an object with a titles list");
+  }
+  return okPass(value);
+};
 var okEditions = (value) => {
   const v = value ?? {};
   if (!Array.isArray(v.groups)) {
@@ -16840,7 +16994,8 @@ var METHODS = {
     listFeeds: withoutParams("storefront", "listFeeds", ContentSourceListFeedsParamsCodec, ContentSourceListFeedsResultsCodec, okFeedList),
     readFeed: withParams("storefront", "readFeed", ContentSourceReadFeedParamsCodec, ContentSourceReadFeedResultsCodec, okFeedPage),
     readPersonalState: withParams("storefront", "readPersonalState", ContentSourceReadPersonalStateParamsCodec, ContentSourceReadPersonalStateResultsCodec, okPersonalEntries),
-    writePersonalState: withParams("storefront", "writePersonalState", ContentSourceWritePersonalStateParamsCodec, ContentSourceWritePersonalStateResultsCodec, okPersonalOutcomes)
+    writePersonalState: withParams("storefront", "writePersonalState", ContentSourceWritePersonalStateParamsCodec, ContentSourceWritePersonalStateResultsCodec, okPersonalOutcomes),
+    listWantedTitles: withParams("storefront", "listWantedTitles", ContentSourceListWantedTitlesParamsCodec, ContentSourceListWantedTitlesResultsCodec, okWantedTitles)
   },
   Destination: {
     head: spec({
@@ -19379,6 +19534,7 @@ var STOREFRONT_METHODS = Object.freeze([
   "readFeed",
   "readPersonalState",
   "writePersonalState",
+  "listWantedTitles",
   "diagnose",
   "health"
 ]);
@@ -19714,6 +19870,20 @@ var StorefrontEntrypoint = class extends NamedEntrypoint {
    */
   writePersonalState(_params) {
     return Promise.reject(unsupported("writePersonalState"));
+  }
+  /**
+   * One page of the titles the account holder wants to read, for a store
+   * whose `describe()` declares `catalog.wantedTitles`. The host keeps
+   * the list and that patron's wishlist the same. All pages
+   * together are the whole list: a title missing from every page reads as
+   * no longer wanted, so throw rather than leave out titles that could not
+   * be read. The default rejects as unsupported.
+   *
+   * @param _params - Account, credentials and the page's cursor.
+   * @returns The page's titles with their identifiers, and the next cursor.
+   */
+  listWantedTitles(_params) {
+    return Promise.reject(unsupported("listWantedTitles"));
   }
   /**
    * Refresh one account's sign-in now when its access token expires within

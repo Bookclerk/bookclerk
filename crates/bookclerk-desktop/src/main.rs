@@ -1,10 +1,11 @@
-//! `bookclerk-desktop` — Bookclerk in its own window, with no listener.
+//! `bookclerk-desktop` — Bookclerk in its own window.
 //!
 //! The process runs the whole host in-process (`bookclerkd::embedded`) on
 //! its own Tokio runtime and opens one Tauri window. The window loads the
 //! web app from the `bookclerk` custom scheme, and every request on that
-//! scheme goes straight to the host's router: no socket is bound, so nothing
-//! else on the machine or the network can reach this host's web API.
+//! scheme goes straight to the host's router, never through a port. While
+//! this computer is a branch the host also serves `daemon.listen` (loopback
+//! by default), as `bookclerkd` does; otherwise no socket is bound.
 //!
 //! The window shows only pages from that scheme, except while joining a
 //! library, when it shows the library's own sign-in pages until the library
@@ -21,6 +22,8 @@
 
 #[cfg(feature = "window")]
 mod alert;
+#[cfg(feature = "window")]
+mod controls;
 #[cfg(feature = "window")]
 mod player;
 #[cfg(feature = "window")]

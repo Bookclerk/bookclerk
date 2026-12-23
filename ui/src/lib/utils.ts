@@ -20,6 +20,10 @@ export function cn(...inputs: ClassValue[]) {
 export const pageWidthClass =
   "mx-auto w-full max-w-6xl lg:max-w-7xl xl:max-w-[85rem] 2xl:max-w-[96rem]";
 
+/** The bar across the top of every signed-in page, which stays while the page scrolls. */
+export const pageHeaderClass =
+  "sticky top-0 z-10 border-b border-ink/15 bg-bar px-3 py-2.5 sm:px-5";
+
 /**
  * Title detail dialog width classes — wider than form modals for commerce + reviews.
  */

@@ -1,18 +1,20 @@
-//! Each edition's copy at each output destination (`edition_copies`).
+//! Each edition's copies at each output destination (`edition_copies`).
 //!
 //! An acquire writes to every destination in its target set at once and
 //! succeeds as soon as one of them holds the complete files (storage
 //! destinations ADR, `docs/adr/storage-destinations.md`, decision 3). Each
-//! destination's outcome is recorded here: [`CopyState::Stored`] with the
-//! edition's primary audio key there, or [`CopyState::Pending`] with the
+//! destination's outcome is recorded here, one row per output copy
+//! ([`CopyLabel`]: the main output, each `output.copies` entry, and each
+//! language of a copy made per language): [`CopyState::Stored`] with the
+//! copy's primary audio key there, or [`CopyState::Pending`] with the
 //! failure and the time the next background attempt is due. A copy that
 //! keeps failing turns [`CopyState::Failed`] after [`MAX_COPY_ATTEMPTS`]
 //! and is left for the operator (a forced acquire tries it again).
 //!
 //! Acquire candidate selection reads these rows: an acquired edition is
-//! visited again while a destination whose filter takes it has no stored
-//! copy and is not waiting out a retry delay
-//! ([`EditionCopy::wants_attempt`]). A destination with no row has never
+//! visited again while a destination whose filter takes it has a copy due
+//! for another attempt ([`EditionCopy::wants_attempt`]) or no row at all.
+//! A destination with no row has never
 //! been given the edition, so an edition acquired before the destination
 //! existed, or before its filter took the edition, is copied there by the
 //! next acquire run.
@@ -20,6 +22,7 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
+use bookclerk_config::{CopyFormat, CopyQuality, OutputCopy};
 use chrono::{DateTime, SecondsFormat, Utc};
 use sea_orm::sea_query::OnConflict;
 use sea_orm::{ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter};
@@ -37,7 +40,7 @@ use crate::FileRole;
 pub const MAX_COPY_ATTEMPTS: u32 = 8;
 
 /// Columns one `edition_copies` row binds on insert.
-const COPY_COLUMNS: usize = 11;
+const COPY_COLUMNS: usize = 14;
 
 /// Delay before the first background retry of a failed copy; each later
 /// failure doubles it, up to [`COPY_RETRY_MAX_DELAY`].
@@ -45,6 +48,98 @@ pub const COPY_RETRY_BASE_DELAY: Duration = Duration::from_secs(5 * 60);
 
 /// The longest delay between two background retries of one copy.
 pub const COPY_RETRY_MAX_DELAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Which of an edition's copies on one destination a row is about.
+///
+/// The default label names no copy: audio that is not one of the library's
+/// output copies as far as Bookclerk knows, such as a branch's upload.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CopyLabel {
+    /// The output copy; `None` when the files are of no known one.
+    copy: Option<OutputCopy>,
+    /// The language of the recording, trimmed and in lower case, when the
+    /// copy is made once per language; never set without a copy.
+    language: Option<String>,
+}
+
+impl CopyLabel {
+    /// The label of `copy` in `language`, spelled as `edition_files` spells
+    /// it. A language without a copy, and an empty one, are dropped.
+    #[must_use]
+    pub fn new(copy: Option<OutputCopy>, language: Option<&str>) -> Self {
+        let language = copy
+            .as_ref()
+            .and(language)
+            .map(|language| language.trim().to_ascii_lowercase())
+            .filter(|language| !language.is_empty());
+        Self { copy, language }
+    }
+
+    /// The output copy; `None` when the files are of no known one.
+    #[must_use]
+    pub fn copy(&self) -> Option<&OutputCopy> {
+        self.copy.as_ref()
+    }
+
+    /// The language, when the copy is made once per language.
+    #[must_use]
+    pub fn language(&self) -> Option<&str> {
+        self.language.as_deref()
+    }
+
+    /// The `copy_format`, `copy_quality` and `copy_language` columns: empty
+    /// for a part the label does not have.
+    pub(crate) fn columns(&self) -> [String; 3] {
+        let (format, quality) = match &self.copy {
+            Some(copy) => (copy.format.as_str().to_owned(), copy.quality.to_string()),
+            None => (String::new(), String::new()),
+        };
+        [format, quality, self.language.clone().unwrap_or_default()]
+    }
+
+    /// The label three stored columns spell; `None` for a copy this build
+    /// does not know.
+    pub(crate) fn from_columns(format: &str, quality: &str, language: &str) -> Option<Self> {
+        let copy = if format.is_empty() && quality.is_empty() {
+            None
+        } else {
+            Some(OutputCopy {
+                format: CopyFormat::parse(format)?,
+                quality: CopyQuality::parse(quality)?,
+            })
+        };
+        Some(Self::new(copy, Some(language)))
+    }
+
+    /// The label a recorded file carries; the default label for a copy this
+    /// build does not know.
+    pub(crate) fn of_file(file: &edition_files::Model) -> Self {
+        Self::from_columns(
+            file.copy_format.as_deref().unwrap_or_default(),
+            file.copy_quality.as_deref().unwrap_or_default(),
+            file.copy_language.as_deref().unwrap_or_default(),
+        )
+        .unwrap_or_default()
+    }
+
+    /// Whether files labelled `other` may be this copy's: the labels are
+    /// the same, or one of them names no copy.
+    pub(crate) fn may_be(&self, other: &Self) -> bool {
+        self == other || self.copy.is_none() || other.copy.is_none()
+    }
+}
+
+impl std::fmt::Display for CopyLabel {
+    /// Writes the copy (`mp3:64k`), with its language when it has one, or
+    /// `unnamed`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match (&self.copy, &self.language) {
+            (Some(copy), Some(language)) => write!(f, "{copy} ({language})"),
+            (Some(copy), None) => write!(f, "{copy}"),
+            (None, _) => f.write_str("unnamed"),
+        }
+    }
+}
 
 /// Where an edition's copy at one destination stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -86,17 +181,19 @@ impl CopyState {
     }
 }
 
-/// One edition's copy at one destination.
+/// One of an edition's copies at one destination.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditionCopy {
     /// The edition (`editions.id`).
     pub edition_id: String,
     /// The destination's plugin instance id.
     pub destination: String,
+    /// Which of the edition's copies there it is.
+    pub label: CopyLabel,
     /// Where the copy stands.
     pub state: CopyState,
-    /// The edition's primary audio key on the destination, once a write
-    /// there was stored.
+    /// The copy's primary audio key on the destination, once a write there
+    /// was stored.
     pub storage_key: Option<String>,
     /// Failed writes since the copy was last stored.
     pub attempts: u32,
@@ -104,6 +201,9 @@ pub struct EditionCopy {
     pub next_attempt_at: Option<DateTime<Utc>>,
     /// The last write failure; `None` once stored.
     pub last_error: Option<String>,
+    /// The version of the row this was read from: every write of the copy
+    /// replaces it.
+    pub write_id: String,
 }
 
 impl EditionCopy {
@@ -119,17 +219,23 @@ impl EditionCopy {
         }
     }
 
-    /// The copy a stored row describes; `None` for a state this build does
-    /// not know.
+    /// The copy a stored row describes; `None` for a state or an output
+    /// copy this build does not know.
     fn from_row(row: edition_copies::Model) -> Option<Self> {
         Some(Self {
             state: CopyState::parse(&row.state)?,
+            label: CopyLabel::from_columns(
+                &row.copy_format,
+                &row.copy_quality,
+                &row.copy_language,
+            )?,
             attempts: u32::try_from(row.attempts).unwrap_or(u32::MAX),
             next_attempt_at: row.next_attempt_at.as_deref().and_then(parse_time),
             edition_id: row.edition_id,
             destination: row.destination,
             storage_key: row.storage_key,
             last_error: row.last_error,
+            write_id: row.write_id,
         })
     }
 }
@@ -164,10 +270,64 @@ pub(crate) fn new_write_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
 
+/// `edition_copies`' primary key: the order its rows are read in.
+pub(crate) const COPY_KEY: [edition_copies::Column; 5] = [
+    edition_copies::Column::EditionId,
+    edition_copies::Column::Destination,
+    edition_copies::Column::CopyFormat,
+    edition_copies::Column::CopyQuality,
+    edition_copies::Column::CopyLanguage,
+];
+
+/// The condition that names one copy's row, for a statement on
+/// `edition_copies`; [`copy_row_binds`] gives its binds.
+pub(crate) const COPY_ROW: &str = "edition_id = ? AND destination = ? AND copy_format = ? \
+     AND copy_quality = ? AND copy_language = ?";
+
+/// The binds of [`COPY_ROW`].
+pub(crate) fn copy_row_binds(
+    edition_id: &str,
+    destination: &str,
+    label: &CopyLabel,
+) -> Vec<bookclerk_plugin_abi::DbValue> {
+    let mut binds = vec![batch::text(edition_id), batch::text(destination)];
+    binds.extend(label.columns().iter().map(|column| batch::text(column)));
+    binds
+}
+
+/// The label columns of a row.
+fn label_columns(row: &edition_copies::Model) -> [String; 3] {
+    [
+        row.copy_format.clone(),
+        row.copy_quality.clone(),
+        row.copy_language.clone(),
+    ]
+}
+
+/// The select for one copy's row.
+fn copy_row(
+    edition_id: &str,
+    destination: &str,
+    label: &CopyLabel,
+) -> sea_orm::Select<edition_copies::Entity> {
+    let [format, quality, language] = label.columns();
+    edition_copies::Entity::find_by_id((
+        edition_id.to_owned(),
+        destination.to_owned(),
+        format,
+        quality,
+        language,
+    ))
+}
+
 impl LibraryStore {
-    /// Records that `destination` holds the complete files of `edition_id`,
-    /// with its primary audio at `storage_key` there. Clears any pending
-    /// retry.
+    /// Records that `destination` holds the complete files of `edition_id`'s
+    /// copy `label`, with its primary audio at `storage_key` there. Clears
+    /// any pending retry.
+    ///
+    /// A key belongs to one copy: a row that held `storage_key` under
+    /// another label (audio recorded before anyone named its copy) becomes
+    /// this copy's.
     ///
     /// The copy takes the timeline cut its file was written with
     /// ([`Self::set_written_file_cut`]); a key with no recorded file keeps
@@ -175,8 +335,8 @@ impl LibraryStore {
     /// listener's position measured with that cut moves onto the new
     /// timeline in the same batch, and the runtime a player reported for
     /// the replaced copy is dropped, so neither can be lost apart from the
-    /// other. A position measured on another destination's copy with a cut
-    /// of its own stays: it moves when its listener plays this one.
+    /// other. A position measured on another stored copy with a cut of its
+    /// own stays: it moves when its listener plays this one.
     ///
     /// # Errors
     ///
@@ -186,28 +346,69 @@ impl LibraryStore {
         &self,
         edition_id: &str,
         destination: &str,
+        label: &CopyLabel,
         storage_key: &str,
     ) -> Result<()> {
-        let file =
-            edition_files::Entity::find_by_id((destination.to_owned(), storage_key.to_owned()))
-                .one(self.db())
-                .await
-                .map_err(LibraryError::Orm)?
-                .filter(|file| file.owner_kind == "edition" && file.owner_id == edition_id);
-        let cut = match file {
+        let here = self.copies_on(edition_id, destination).await?;
+        let own = here.iter().find(|row| label_columns(row) == label.columns());
+        // The key's rows under other labels: at most one becomes this
+        // copy's, the rest go. A named copy that only waits for a retry
+        // keeps its row, since the retry is still owed.
+        let mut same_key = here.iter().filter(|row| {
+            row.storage_key.as_deref() == Some(storage_key)
+                && label_columns(row) != label.columns()
+                && (row.copy_format.is_empty()
+                    || row.state != CopyState::Pending.as_str())
+        });
+        let relabelled = if own.is_none() { same_key.next() } else { None };
+        let file = self.file_of_edition(edition_id, destination, storage_key).await?;
+        let cut = match &file {
             Some(file) => CopyTimelineCut::from_stored(file.lead_in_cut_ms, file.tail_cut_ms),
-            None => self.copy_cut(edition_id, destination).await?,
+            None => own.or(relabelled).and_then(|copy| {
+                CopyTimelineCut::from_stored(copy.lead_in_cut_ms, copy.tail_cut_ms)
+            }),
         };
         let (lead_in_cut, tail_cut) = CopyTimelineCut::to_stored(cut);
         let now = stored_time(Utc::now());
         let write_id = new_write_id();
         let mut statements = Vec::new();
+        let on_row = |row: &edition_copies::Model, mut binds: Vec<_>| {
+            binds.extend(
+                [
+                    &row.edition_id,
+                    &row.destination,
+                    &row.copy_format,
+                    &row.copy_quality,
+                    &row.copy_language,
+                    &row.write_id,
+                ]
+                .map(|column| batch::text(column)),
+            );
+            binds
+        };
+        if let Some(row) = relabelled {
+            let named = label.columns().iter().map(|c| batch::text(c)).collect();
+            statements.push(batch::exec(
+                &format!(
+                    "UPDATE edition_copies SET copy_format = ?, copy_quality = ?, \
+                     copy_language = ? WHERE {COPY_ROW} AND write_id = ?"
+                ),
+                on_row(row, named),
+            ));
+        }
+        for row in same_key {
+            statements.push(batch::exec(
+                &format!("DELETE FROM edition_copies WHERE {COPY_ROW} AND write_id = ?"),
+                on_row(row, Vec::new()),
+            ));
+        }
         if let Some(cut) = cut {
             // Before the copy's row takes the new cut, which tells the
             // positions measured on the replaced one; the bump reads them
             // before they move.
             let whose = RebasedPositions::MeasuredOn {
                 destination,
+                label,
                 write_id: None,
             };
             statements.push(bump_if_any(
@@ -216,32 +417,31 @@ impl LibraryStore {
             ));
             statements.push(rebase_progress(edition_id, whose, cut));
         }
+        let mut inserted = copy_row_binds(edition_id, destination, label);
+        inserted.extend([batch::text(CopyState::Stored.as_str()), batch::text(&now)]);
+        let mut updated = vec![
+            batch::text(CopyState::Stored.as_str()),
+            batch::text(storage_key),
+            batch::text(&now),
+            batch::text(&write_id),
+            batch::int_opt(lead_in_cut),
+            batch::int_opt(tail_cut),
+        ];
+        updated.extend(copy_row_binds(edition_id, destination, label));
         statements.extend([
             batch::exec(
                 "INSERT OR IGNORE INTO edition_copies \
-                 (edition_id, destination, state, updated_at) VALUES (?, ?, ?, ?)",
-                vec![
-                    batch::text(edition_id),
-                    batch::text(destination),
-                    batch::text(CopyState::Stored.as_str()),
-                    batch::text(&now),
-                ],
+                 (edition_id, destination, copy_format, copy_quality, copy_language, \
+                 state, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                inserted,
             ),
             batch::exec(
-                "UPDATE edition_copies SET state = ?, storage_key = ?, attempts = 0, \
-                 next_attempt_at = NULL, last_error = NULL, updated_at = ?, write_id = ?, \
-                 lead_in_cut_ms = ?, tail_cut_ms = ? \
-                 WHERE edition_id = ? AND destination = ?",
-                vec![
-                    batch::text(CopyState::Stored.as_str()),
-                    batch::text(storage_key),
-                    batch::text(&now),
-                    batch::text(&write_id),
-                    batch::int_opt(lead_in_cut),
-                    batch::int_opt(tail_cut),
-                    batch::text(edition_id),
-                    batch::text(destination),
-                ],
+                &format!(
+                    "UPDATE edition_copies SET state = ?, storage_key = ?, attempts = 0, \
+                     next_attempt_at = NULL, last_error = NULL, updated_at = ?, write_id = ?, \
+                     lead_in_cut_ms = ?, tail_cut_ms = ? WHERE {COPY_ROW}"
+                ),
+                updated,
             ),
         ]);
         let operation_id = format!("copy-stored-{write_id}");
@@ -250,8 +450,58 @@ impl LibraryStore {
         Ok(())
     }
 
-    /// How much of the store's timeline `edition_id`'s copy on
-    /// `destination` leaves out, as [`Self::set_copy_stored`] recorded it.
+    /// The rows of `edition_id`'s copies on `destination`, in key order.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the read fails.
+    async fn copies_on(
+        &self,
+        edition_id: &str,
+        destination: &str,
+    ) -> Result<Vec<edition_copies::Model>> {
+        super::keyset::read_keyset(
+            self,
+            edition_copies::Entity::find()
+                .filter(edition_copies::Column::EditionId.eq(edition_id))
+                .filter(edition_copies::Column::Destination.eq(destination)),
+            &COPY_KEY,
+        )
+        .await
+    }
+
+    /// The recorded file at `key` on `destination`, when it is
+    /// `edition_id`'s.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the read fails.
+    async fn file_of_edition(
+        &self,
+        edition_id: &str,
+        destination: &str,
+        key: &str,
+    ) -> Result<Option<edition_files::Model>> {
+        Ok(
+            edition_files::Entity::find_by_id((destination.to_owned(), key.to_owned()))
+                .one(self.db())
+                .await
+                .map_err(LibraryError::Orm)?
+                .filter(|file| file.owner_kind == "edition" && file.owner_id == edition_id),
+        )
+    }
+
+    /// How much of the store's timeline one of `edition_id`'s copies on
+    /// `destination` leaves out.
+    ///
+    /// # Arguments
+    ///
+    /// * `edition_id` - The edition.
+    /// * `destination` - The destination's plugin instance id.
+    /// * `key` - A file of the copy meant, such as the one being played:
+    ///   the copy whose primary audio it is, as [`Self::set_copy_stored`]
+    ///   recorded it, else what the file itself was recorded with. `None`,
+    ///   or a key nothing records, means the first stored copy there.
     ///
     /// # Returns
     ///
@@ -264,21 +514,61 @@ impl LibraryStore {
         &self,
         edition_id: &str,
         destination: &str,
+        key: Option<&str>,
     ) -> Result<Option<CopyTimelineCut>> {
-        Ok(
-            edition_copies::Entity::find_by_id((edition_id.to_owned(), destination.to_owned()))
-                .one(self.db())
-                .await
-                .map_err(LibraryError::Orm)?
-                .and_then(|copy| {
-                    CopyTimelineCut::from_stored(copy.lead_in_cut_ms, copy.tail_cut_ms)
-                }),
-        )
+        let copies = self.copies_on(edition_id, destination).await?;
+        if let Some(key) = key {
+            if let Some(copy) = copies
+                .iter()
+                .find(|copy| copy.storage_key.as_deref() == Some(key))
+            {
+                return Ok(CopyTimelineCut::from_stored(
+                    copy.lead_in_cut_ms,
+                    copy.tail_cut_ms,
+                ));
+            }
+            if let Some(file) = self.file_of_edition(edition_id, destination, key).await? {
+                return Ok(CopyTimelineCut::from_stored(
+                    file.lead_in_cut_ms,
+                    file.tail_cut_ms,
+                ));
+            }
+        }
+        Ok(copies
+            .iter()
+            .find(|copy| copy.state == CopyState::Stored.as_str())
+            .or(copies.first())
+            .and_then(|copy| CopyTimelineCut::from_stored(copy.lead_in_cut_ms, copy.tail_cut_ms)))
     }
 
-    /// Records that writing `edition_id` to `destination` failed with
-    /// `error` at `now`. The copy turns pending with its next attempt due
-    /// after [`copy_retry_delay`], or failed once it has failed
+    /// Forgets `copy` as it was read: a copy the library no longer makes
+    /// there. Its files, and their rows, are left alone.
+    ///
+    /// # Returns
+    ///
+    /// `false` when the copy was written since it was read; it then stays.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the write fails.
+    pub async fn forget_copy(&self, copy: &EditionCopy) -> Result<bool> {
+        let [format, quality, language] = copy.label.columns();
+        let deleted = edition_copies::Entity::delete_many()
+            .filter(edition_copies::Column::EditionId.eq(&copy.edition_id))
+            .filter(edition_copies::Column::Destination.eq(&copy.destination))
+            .filter(edition_copies::Column::CopyFormat.eq(format))
+            .filter(edition_copies::Column::CopyQuality.eq(quality))
+            .filter(edition_copies::Column::CopyLanguage.eq(language))
+            .filter(edition_copies::Column::WriteId.eq(&copy.write_id))
+            .exec(self.db())
+            .await
+            .map_err(LibraryError::Orm)?;
+        Ok(deleted.rows_affected > 0)
+    }
+
+    /// Records that writing `edition_id`'s copy `label` to `destination`
+    /// failed with `error` at `now`. The copy turns pending with its next
+    /// attempt due after [`copy_retry_delay`], or failed once it has failed
     /// [`MAX_COPY_ATTEMPTS`] times. A key an earlier stored copy recorded is
     /// kept.
     ///
@@ -297,14 +587,14 @@ impl LibraryStore {
         &self,
         edition_id: &str,
         destination: &str,
+        label: &CopyLabel,
         error: &str,
         now: DateTime<Utc>,
     ) -> Result<CopyState> {
-        let before =
-            edition_copies::Entity::find_by_id((edition_id.to_owned(), destination.to_owned()))
-                .one(self.db())
-                .await
-                .map_err(LibraryError::Orm)?;
+        let before = copy_row(edition_id, destination, label)
+            .one(self.db())
+            .await
+            .map_err(LibraryError::Orm)?;
         let (attempts, storage_key) = match before {
             Some(row) => (
                 u32::try_from(row.attempts)
@@ -321,9 +611,13 @@ impl LibraryStore {
                 .unwrap_or(chrono::Duration::MAX);
             (CopyState::Pending, Some(stored_time(now + delay)))
         };
+        let [copy_format, copy_quality, copy_language] = label.columns();
         let row = edition_copies::ActiveModel {
             edition_id: Set(edition_id.to_owned()),
             destination: Set(destination.to_owned()),
+            copy_format: Set(copy_format),
+            copy_quality: Set(copy_quality),
+            copy_language: Set(copy_language),
             state: Set(state.as_str().to_owned()),
             storage_key: Set(storage_key),
             attempts: Set(i64::from(attempts)),
@@ -338,10 +632,7 @@ impl LibraryStore {
         };
         edition_copies::Entity::insert(row)
             .on_conflict(
-                OnConflict::columns([
-                    edition_copies::Column::EditionId,
-                    edition_copies::Column::Destination,
-                ])
+                OnConflict::columns(COPY_KEY)
                 .update_columns([
                     edition_copies::Column::State,
                     edition_copies::Column::StorageKey,
@@ -359,9 +650,9 @@ impl LibraryStore {
         Ok(state)
     }
 
-    /// Records a stored copy of `edition_id` on each destination where its
-    /// primary audio file is recorded (`edition_files`, role `audio`) and
-    /// no copy row exists yet.
+    /// Records each stored copy of `edition_id` whose primary audio file is
+    /// recorded on a destination (`edition_files`, role `audio`) and that
+    /// has no row yet.
     ///
     /// An edition acquired before copies were recorded has files but no
     /// copy rows; its audio rows say where the acquire wrote it. Call this
@@ -390,17 +681,21 @@ impl LibraryStore {
         )
         .await?;
         let now = stored_time(Utc::now());
-        // One row per destination: its first audio file in key order, as
+        // One row per copy: its first audio file in key order, as
         // the row-at-a-time inserts this replaces kept. The rows go in as
         // few multi-row inserts as the backend's binds and statement size
         // admit (usually one).
         let mut seen = BTreeSet::new();
         let rows: Vec<edition_copies::ActiveModel> = files
             .into_iter()
-            .filter(|file| seen.insert(file.destination.clone()))
-            .map(|file| edition_copies::ActiveModel {
+            .map(|file| (CopyLabel::of_file(&file).columns(), file))
+            .filter(|(label, file)| seen.insert((file.destination.clone(), label.clone())))
+            .map(|([format, quality, language], file)| edition_copies::ActiveModel {
                 edition_id: Set(edition_id.to_owned()),
                 destination: Set(file.destination),
+                copy_format: Set(format),
+                copy_quality: Set(quality),
+                copy_language: Set(language),
                 state: Set(CopyState::Stored.as_str().to_owned()),
                 storage_key: Set(Some(file.storage_key)),
                 attempts: Set(0),
@@ -414,10 +709,7 @@ impl LibraryStore {
             .collect();
         let insert = |part: &[edition_copies::ActiveModel]| {
             edition_copies::Entity::insert_many(part.iter().cloned()).on_conflict(
-                OnConflict::columns([
-                    edition_copies::Column::EditionId,
-                    edition_copies::Column::Destination,
-                ])
+                OnConflict::columns(COPY_KEY)
                 .do_nothing()
                 .to_owned(),
             )
@@ -440,8 +732,8 @@ impl LibraryStore {
     }
 
     /// Every recorded copy of the editions in `edition_ids`, ordered by
-    /// edition then destination. Rows in a state this build does not know
-    /// are left out.
+    /// edition, destination, then label. Rows in a state or of an output
+    /// copy this build does not know are left out.
     ///
     /// # Errors
     ///
@@ -450,10 +742,7 @@ impl LibraryStore {
         let copies = super::library_model::find_chunked_paged::<edition_copies::Entity, _>(
             self,
             edition_ids,
-            &[
-                edition_copies::Column::EditionId,
-                edition_copies::Column::Destination,
-            ],
+            &COPY_KEY,
             |part| {
                 edition_copies::Entity::find()
                     .filter(edition_copies::Column::EditionId.is_in(part.iter().cloned()))
@@ -494,6 +783,9 @@ impl LibraryStore {
                 edition_copies::Column::NextAttemptAt,
                 edition_copies::Column::EditionId,
                 edition_copies::Column::Destination,
+                edition_copies::Column::CopyFormat,
+                edition_copies::Column::CopyQuality,
+                edition_copies::Column::CopyLanguage,
             ],
             super::keyset::KeyOrder::Ascending,
             limit,
@@ -530,7 +822,7 @@ impl LibraryStore {
                 .filter(edition_copies::Column::State.eq(CopyState::Pending.as_str()))
                 .filter(edition_copies::Column::NextAttemptAt.lte(stored_time(now)))
                 .filter(edition_copies::Column::Destination.is_in(destinations.iter().cloned())),
-            &[edition_copies::Column::Destination],
+            &COPY_KEY,
         )
         .await?;
         for row in due {
@@ -548,6 +840,9 @@ impl LibraryStore {
                 )
                 .filter(edition_copies::Column::EditionId.eq(edition_id))
                 .filter(edition_copies::Column::Destination.eq(row.destination))
+                .filter(edition_copies::Column::CopyFormat.eq(row.copy_format))
+                .filter(edition_copies::Column::CopyQuality.eq(row.copy_quality))
+                .filter(edition_copies::Column::CopyLanguage.eq(row.copy_language))
                 .filter(edition_copies::Column::State.eq(CopyState::Pending.as_str()))
                 .exec(self.db())
                 .await
@@ -586,6 +881,8 @@ mod tests {
             attempts: 1,
             next_attempt_at,
             last_error: None,
+            label: CopyLabel::default(),
+            write_id: String::new(),
         };
         assert!(!copy(CopyState::Stored, None).wants_attempt(now));
         assert!(!copy(CopyState::Failed, None).wants_attempt(now));
@@ -628,17 +925,17 @@ mod tests {
             let dests = vec!["local".to_owned(), "s3".to_owned()];
 
             store
-                .set_copy_stored(&one, "local", "A/One.m4b")
+                .set_copy_stored(&one, "local", &crate::CopyLabel::default(), "A/One.m4b")
                 .await
                 .unwrap();
             let first = store
-                .set_copy_pending(&one, "s3", "bucket offline", now)
+                .set_copy_pending(&one, "s3", &crate::CopyLabel::default(), "bucket offline", now)
                 .await
                 .unwrap();
             assert_eq!(first, CopyState::Pending);
             assert_eq!(
                 store
-                    .set_copy_pending(&one, "local", "disk full", now)
+                    .set_copy_pending(&one, "local", &crate::CopyLabel::default(), "disk full", now)
                     .await
                     .unwrap(),
                 CopyState::Pending
@@ -712,7 +1009,7 @@ mod tests {
 
             for _ in 1..MAX_COPY_ATTEMPTS {
                 store
-                    .set_copy_pending(&one, "s3", "bucket offline", now)
+                    .set_copy_pending(&one, "s3", &crate::CopyLabel::default(), "bucket offline", now)
                     .await
                     .unwrap();
             }
@@ -725,7 +1022,7 @@ mod tests {
             assert_eq!(s3.next_attempt_at, None);
 
             store
-                .set_copy_stored(&one, "s3", "library/one.m4b")
+                .set_copy_stored(&one, "s3", &crate::CopyLabel::default(), "library/one.m4b")
                 .await
                 .unwrap();
             let copies = store
@@ -769,7 +1066,7 @@ mod tests {
             }
             let now = Utc::now();
             store
-                .set_copy_pending(&one, "nas", "offline", now)
+                .set_copy_pending(&one, "nas", &crate::CopyLabel::default(), "offline", now)
                 .await
                 .unwrap();
 
@@ -796,6 +1093,232 @@ mod tests {
                 ]
             );
             assert_eq!(kit.refused_begins(), 0, "{profile:?}");
+        }
+    }
+
+    /// An output copy, from its two words.
+    fn copy(format: &str, quality: &str) -> CopyLabel {
+        CopyLabel::from_columns(format, quality, "").expect("a known copy")
+    }
+
+    /// What tests compare of `edition`'s copies: destination, label
+    /// columns, state and key.
+    async fn summary(
+        store: &LibraryStore,
+        edition: &str,
+    ) -> Vec<(String, String, CopyState, Option<String>)> {
+        store
+            .copies_of_editions(&[edition.to_owned()])
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| {
+                (
+                    row.destination,
+                    row.label.columns().join("/"),
+                    row.state,
+                    row.storage_key,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn labels_are_spelled_as_the_files_are() {
+        let m4b = OutputCopy {
+            format: CopyFormat::M4b,
+            quality: CopyQuality::ORIGINAL,
+        };
+        let label = CopyLabel::new(Some(m4b.clone()), Some(" EN "));
+        assert_eq!(label.language(), Some("en"));
+        assert_eq!(label.columns(), ["m4b", "original", "en"]);
+        assert_eq!(label.to_string(), "m4b:original (en)");
+        assert_eq!(copy("mp3", "64k").to_string(), "mp3:64k");
+        assert_eq!(CopyLabel::default().to_string(), "unnamed");
+        assert_eq!(
+            CopyLabel::from_columns("m4b", "original", "en"),
+            Some(label.clone())
+        );
+        assert_eq!(CopyLabel::new(None, Some("en")), CopyLabel::default());
+        assert_eq!(CopyLabel::new(Some(m4b), Some(" ")).language(), None);
+        assert_eq!(
+            CopyLabel::from_columns("", "", ""),
+            Some(CopyLabel::default())
+        );
+        assert_eq!(CopyLabel::from_columns("wav", "original", ""), None);
+        assert!(label.may_be(&CopyLabel::default()));
+        assert!(!label.may_be(&copy("m4b", "original")));
+    }
+
+    /// Each copy on a destination has its own state, retries and key, and a
+    /// copy no longer made is forgotten only as it was read.
+    #[tokio::test]
+    async fn copies_on_one_destination_are_tracked_apart() {
+        for profile in Profile::ALL {
+            let kit = sqlite::memory(profile).await;
+            let store = kit.store().clone();
+            let one = edition(&store, "B00ONE0001").await;
+            let (main, extra) = (copy("m4b", "original"), copy("mp3", "64k"));
+            let english = CopyLabel::new(extra.copy().cloned(), Some("en"));
+            let now = Utc::now();
+            store
+                .set_copy_stored(&one, "local", &main, "A/One.m4b")
+                .await
+                .unwrap();
+            store
+                .set_copy_pending(&one, "local", &extra, "disk full", now)
+                .await
+                .unwrap();
+            store
+                .set_copy_pending(&one, "local", &english, "disk full", now)
+                .await
+                .unwrap();
+            let row = |label: &CopyLabel, state, key: Option<&str>| {
+                (
+                    "local".to_owned(),
+                    label.columns().join("/"),
+                    state,
+                    key.map(ToOwned::to_owned),
+                )
+            };
+            let name = profile.name();
+            assert_eq!(
+                summary(&store, &one).await,
+                vec![
+                    row(&main, CopyState::Stored, Some("A/One.m4b")),
+                    row(&extra, CopyState::Pending, None),
+                    row(&english, CopyState::Pending, None),
+                ],
+                "{name}"
+            );
+            // One edition, however many of its copies are due.
+            let later = now + chrono::Duration::hours(1);
+            let here = ["local".to_owned()];
+            assert_eq!(
+                store.due_copy_editions(later, &here, 10).await.unwrap(),
+                vec![one.clone()],
+                "{name}"
+            );
+            store.defer_copy_retries(&one, &here, later).await.unwrap();
+            assert_eq!(
+                store.due_copy_editions(later, &here, 10).await.unwrap(),
+                Vec::<String>::new(),
+                "{name}: every due copy waits"
+            );
+
+            store
+                .set_copy_stored(&one, "local", &extra, "A/One.mp3")
+                .await
+                .unwrap();
+            let read = store.copies_of_editions(std::slice::from_ref(&one)).await.unwrap();
+            let stale = read[2].clone();
+            store
+                .set_copy_pending(&one, "local", &english, "disk full", now)
+                .await
+                .unwrap();
+            assert!(!store.forget_copy(&stale).await.unwrap(), "{name}");
+            let read = store.copies_of_editions(std::slice::from_ref(&one)).await.unwrap();
+            assert_eq!(read[2].attempts, 2, "{name}");
+            assert!(store.forget_copy(&read[2]).await.unwrap(), "{name}");
+            assert_eq!(
+                summary(&store, &one).await,
+                vec![
+                    row(&main, CopyState::Stored, Some("A/One.m4b")),
+                    row(&extra, CopyState::Stored, Some("A/One.mp3")),
+                ],
+                "{name}"
+            );
+            assert_eq!(kit.refused_begins(), 0, "{name}");
+        }
+    }
+
+    /// A key recorded before its copy was known becomes the named copy's:
+    /// no second row stays behind for the same file.
+    #[tokio::test]
+    async fn a_key_belongs_to_one_copy() {
+        for profile in Profile::ALL {
+            let kit = sqlite::memory(profile).await;
+            let store = kit.store().clone();
+            let one = edition(&store, "B00ONE0001").await;
+            let name = profile.name();
+            let main = copy("m4b", "original");
+            let unnamed = CopyLabel::default();
+            let stored = |label: &CopyLabel| {
+                vec![(
+                    "local".to_owned(),
+                    label.columns().join("/"),
+                    CopyState::Stored,
+                    Some("A/One.m4b".to_owned()),
+                )]
+            };
+            for label in [&unnamed, &main, &main] {
+                store
+                    .set_copy_stored(&one, "local", label, "A/One.m4b")
+                    .await
+                    .unwrap();
+                assert_eq!(summary(&store, &one).await, stored(label), "{name}");
+            }
+            // Again with both rows there.
+            store
+                .set_copy_stored(&one, "local", &main, "A/Two.m4b")
+                .await
+                .unwrap();
+            store
+                .set_copy_stored(&one, "local", &unnamed, "A/One.m4b")
+                .await
+                .unwrap();
+            assert_eq!(summary(&store, &one).await.len(), 2, "{name}");
+            store
+                .set_copy_stored(&one, "local", &main, "A/One.m4b")
+                .await
+                .unwrap();
+            assert_eq!(summary(&store, &one).await, stored(&main), "{name}");
+            assert_eq!(kit.refused_begins(), 0, "{name}");
+        }
+    }
+
+    /// Files recorded for several copies give each its own row.
+    #[tokio::test]
+    async fn recorded_files_give_each_copy_a_row() {
+        for profile in Profile::ALL {
+            let kit = sqlite::memory(profile).await;
+            let store = kit.store().clone();
+            let one = edition(&store, "B00ONE0001").await;
+            let owner = crate::FileOwner::Edition(one.clone());
+            let writer = crate::AcquireWriter::for_run();
+            let extra = copy("mp3", "64k");
+            for (key, label, language) in [
+                ("A/One.m4b", copy("m4b", "original"), None),
+                ("A/One [en].mp3", extra.clone(), Some("en")),
+                ("A/One [fr].mp3", extra, Some("fr")),
+            ] {
+                store
+                    .record_run_edition_file(
+                        "local",
+                        key,
+                        &owner,
+                        FileRole::Audio,
+                        label.copy(),
+                        language,
+                        None,
+                        &writer,
+                    )
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(store.record_copies_from_files(&one).await.unwrap(), 3);
+            assert_eq!(store.record_copies_from_files(&one).await.unwrap(), 0);
+            let labels: Vec<String> = summary(&store, &one)
+                .await
+                .into_iter()
+                .map(|(_, label, _, _)| label)
+                .collect();
+            assert_eq!(
+                labels,
+                ["m4b/original/", "mp3/64k/en", "mp3/64k/fr"],
+                "{}",
+                profile.name()
+            );
         }
     }
 }

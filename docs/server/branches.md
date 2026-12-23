@@ -968,7 +968,11 @@ destination as it was delivered.
    stream: track, language, role, codec, bitrate and running time; see
    [what a stored file's row says](media.md#what-a-stored-files-row-says)), and
    for the primary audio and parts their place in playing order
-   (`track`, the primary 1 and its parts 2 to n). A copy whose parts
+   (`track`, the primary 1 and its parts 2 to n). The primary audio also
+   lists the chapters the store gave for the title (`chapters`), when the
+   offered audio runs as long as the audio they were timed on; the
+   library uses them only when the audio embeds none, as a store's files
+   kept as delivered may. A copy whose parts
    can't be numbered that way fails on the host. The library answers
    `upload.granted`. A title whose edition the library
    already holds is answered `edition_acquired`, and the host counts it as
@@ -1156,17 +1160,22 @@ library it joined, in turn, for the copy of that listing.
   downloads the library's whole edition and the store is not asked: the
   audio, as one file or as parts, the cover, the companion PDF when the
   branch keeps PDFs, and the store's catalog record (`.metadata.json`)
-  when the branch keeps those. The account's clips and bookmarks are
+  when the branch keeps those. A branch that keeps the record
+  (`save_metadata_json`) fetches from its store when the library's copy
+  has none, since a taken copy would leave the title without it. The account's clips and bookmarks are
   never taken from a copy. The files then go through the branch's own
   acquire like a store download: converted to the branch's output
-  format, named by its templates, tagged, probed and recorded. Chapters
+  format, named by its templates, tagged, probed and recorded. A single
+  MP3 or Opus file bound for the same format keeps its audio even when a
+  metadata provider's chapters go into it. Chapters
   are read from the downloaded file in the confined media worker. A
   branch whose output re-encodes or repackages the audio checks the
   encoding first, as for a copy from another store: one the media worker
   can't decode is removed, and the branch fetches from its store.
 - **Parts: in the library's playing order.** The library numbers the
   primary audio 1 and each part after it (`track`), in the order its own
-  player plays them, and the branch lays the parts end to end in that
+  player plays them (the order the files were written in, which the
+  library recorded), and the branch lays the parts end to end in that
   order, never by name. Chapters embedded in each part move to the
   part's start on the book's timeline, and a part with none becomes one
   chapter; when a part's running time can't be read, each part is one
@@ -1186,7 +1195,7 @@ library it joined, in turn, for the copy of that listing.
   downloads the library's copy too, probes it itself, and stores it in
   place of its own download only when its own probe agrees. Otherwise it
   keeps its own, as it does when the two don't fit in the acquire's
-  scratch budget together. A branch whose output re-encodes or
+  scratch budget together with room to package the copy. A branch whose output re-encodes or
   repackages the audio takes only a copy the media worker reads (AAC,
   ALAC, FLAC or MP3; see [what audio it reads](media.md#what-audio-it-reads)),
   so a copy in another encoding, such as Opus, is taken only by a branch
@@ -1203,10 +1212,10 @@ library it joined, in turn, for the copy of that listing.
 - **Audio that doesn't package: the store.** The copy is checked by its
   tags before it is taken, so a copy whose tags read but whose audio
   doesn't decode fails only when the output repackages or re-encodes it.
-  The branch then removes the copy and fetches the title from its store
-  (again, for a copy from another store that replaced the download) and
-  stores the copy that failed, and every copy after it, from that
-  download. Nothing of a copy reaches a destination before its audio is
+  The branch then removes the copy and stores the copy that failed, and
+  every copy after it, from the store's download: the one it already has,
+  for a copy from another store that was compared with it, or else one it
+  fetches now. A title is never downloaded twice in one acquire. Nothing of a copy reaches a destination before its audio is
   packaged, so no destination is left with the library's broken audio;
   copies already stored keep the library's audio, which was recorded as
   taken before anything was stored.

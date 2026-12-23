@@ -525,8 +525,13 @@ function httpsUrl(value: unknown): string | undefined {
   if (s === undefined || !/^https:\/\/[^\s]+$/i.test(s)) return undefined;
   try {
     const url = new URL(s);
-    return url.protocol === "https:" && url.username === "" && url.password === ""
-      ? url.toString()
+    const out = url.toString();
+    // Escaping can make the text longer than it came.
+    return url.protocol === "https:" &&
+      url.username === "" &&
+      url.password === "" &&
+      out.length <= 2048
+      ? out
       : undefined;
   } catch {
     return undefined;
@@ -539,7 +544,7 @@ function httpsUrl(value: unknown): string | undefined {
  * @param value - Untrusted JSON value.
  * @returns The URL, or `undefined`.
  */
-function imageUrl(value: unknown): string | undefined {
+export function imageUrl(value: unknown): string | undefined {
   return httpsUrl(object(value)?.url);
 }
 
@@ -601,7 +606,7 @@ export function creditRole(value: unknown): CreditRole | undefined {
  * @param value - Untrusted contributors list.
  * @param roles - Roles to keep.
  */
-function addCredits(out: Credit[], value: unknown, roles: ReadonlySet<CreditRole>): void {
+export function addCredits(out: Credit[], value: unknown, roles: ReadonlySet<CreditRole>): void {
   if (!Array.isArray(value)) return;
   for (const entry of value) {
     if (out.length >= MAX_CREDITS) return;
