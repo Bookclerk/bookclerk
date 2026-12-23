@@ -12,7 +12,7 @@ the tray appears when `[daemon].tray` is enabled (default).
 
 | OS | Tray backend |
 | --- | --- |
-| Linux | StatusNotifierItem via `ksni` |
+| Linux | StatusNotifierItem and its menu, served over `zbus` |
 | Windows / macOS | `tray-icon` with **default features disabled** (no GTK) + `winit` event loop |
 
 ## Run

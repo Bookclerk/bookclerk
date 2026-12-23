@@ -1,8 +1,8 @@
 //! The tray of a branch: **Open Bookclerk**, **Start at sign-in** and
 //! **Quit Bookclerk**.
 //!
-//! On Linux it is a StatusNotifierItem over D-Bus (`ksni`), which some
-//! desktops don't show, so [`Tray::is_shown`] says whether this one does.
+//! On Linux it is a StatusNotifierItem over D-Bus, served by
+//! [`bookclerk_tray`] as `bookclerkd`'s is. Some desktops don't show one, so [`Tray::is_shown`] says whether this one does.
 //! On Windows and macOS it is Tauri's own, on Tauri's event loop.
 
 #[cfg(target_os = "linux")]
@@ -21,30 +21,42 @@ const QUIT: &str = "Quit Bookclerk";
 /// The Linux tray.
 #[cfg(target_os = "linux")]
 mod sni {
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex, PoisonError};
 
-    use ksni::blocking::{Handle, TrayMethods as _};
-    use ksni::menu::{CheckmarkItem, StandardItem};
-    use ksni::{MenuItem, OfflineReason, ToolTip};
-    use tauri::AppHandle;
+    use bookclerk_config::task::{spawn_blocking, spawn_on};
+    use bookclerk_tray::menu::{Entry, Menu};
+    use bookclerk_tray::sni::{Look, PanelItem};
+    use tauri::{AppHandle, Manager as _};
+    use tokio::runtime::Handle;
 
     use super::{OPEN, QUIT, START_AT_SIGN_IN};
-    use crate::background::{set_login_start, show_window};
+    use crate::background::{set_login_start, show_window, Background};
+
+    /// What a click in the tray asks for.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Action {
+        /// Bring the window back.
+        Open,
+        /// Turn starting at sign-in on or off.
+        StartAtSignIn,
+        /// End the app.
+        Quit,
+    }
 
     /// The tray icon, while there is one.
     #[derive(Default)]
     pub struct Tray {
-        /// The running item, once it is registered.
-        item: Mutex<Option<Handle<Item>>>,
-        /// Whether this desktop has no tray to show it, for now.
-        offline: Arc<AtomicBool>,
+        /// The icon on the bus.
+        item: Mutex<Option<Arc<PanelItem<Action>>>>,
+        /// Whether the app starts at sign-in, as the menu says. Held while a
+        /// click changes it, so two quick clicks follow each other.
+        at_sign_in: tokio::sync::Mutex<bool>,
     }
 
     impl Tray {
         /// Whether the desktop shows the icon.
         pub fn is_shown(&self) -> bool {
-            self.lock().is_some() && !self.offline.load(Ordering::SeqCst)
+            self.item().is_some_and(|item| item.is_shown())
         }
 
         /// Shows the icon; already there, it stays. A desktop without a
@@ -56,38 +68,29 @@ mod sni {
         /// * `at_sign_in` - Whether the app starts at sign-in, or `None` to
         ///   leave the entry out.
         pub async fn show(&self, app: &AppHandle, at_sign_in: Option<bool>) {
-            if self.lock().is_some() {
+            if self.item().is_some() {
                 return;
             }
-            let icon = bookclerk_tray::icon_rgba();
-            let (Ok(width), Ok(height)) = (icon.width.try_into(), icon.height.try_into()) else {
-                return;
+            *self.at_sign_in.lock().await = at_sign_in.unwrap_or_default();
+            let look = Look {
+                id: "bookclerk-desktop",
+                icon: bookclerk_tray::tray_icon(),
+                description: "",
+                activate: Action::Open,
             };
-            let mut data = icon.pixels;
-            for pixel in data.as_chunks_mut::<4>().0 {
-                // RGBA to the ARGB a StatusNotifierItem carries.
-                pixel.rotate_right(1);
-            }
-            let item = Item {
-                app: app.clone(),
-                icon: ksni::Icon {
-                    width,
-                    height,
-                    data,
-                },
-                at_sign_in,
-                offline: Arc::clone(&self.offline),
+            let on_click = {
+                let (app, runtime) = (app.clone(), Handle::current());
+                Arc::new(move |action| match action {
+                    Action::Open => show_window(&app),
+                    Action::StartAtSignIn => {
+                        spawn_on(&runtime, toggle_login(app.clone()));
+                    }
+                    Action::Quit => app.exit(0),
+                })
             };
-            self.offline.store(false, Ordering::SeqCst);
-            // Its blocking calls must not run on a runtime worker.
-            let spawned = bookclerk_config::task::spawn_blocking(move || {
-                item.assume_sni_available(true).spawn()
-            })
-            .await;
-            match spawned {
-                Ok(Ok(handle)) => *self.lock() = Some(handle),
-                Ok(Err(err)) => tracing::warn!(error = %err, "no tray icon on this desktop"),
-                Err(err) => tracing::error!(error = %err, "the tray did not start"),
+            match PanelItem::new(look, menu(at_sign_in), on_click).await {
+                Ok(item) => *self.lock() = Some(Arc::new(item)),
+                Err(err) => tracing::warn!(error = %err, "no tray icon on this desktop"),
             }
         }
 
@@ -95,96 +98,66 @@ mod sni {
         pub async fn hide(&self, _app: &AppHandle) {
             let item = self.lock().take();
             if let Some(item) = item {
-                let gone = bookclerk_config::task::spawn_blocking(move || item.shutdown().wait());
-                if let Err(err) = gone.await {
+                if let Err(err) = item.remove().await {
                     tracing::warn!(error = %err, "the tray did not stop cleanly");
                 }
             }
         }
 
-        /// The item, under its lock.
-        fn lock(&self) -> std::sync::MutexGuard<'_, Option<Handle<Item>>> {
+        /// The icon, while there is one.
+        fn item(&self) -> Option<Arc<PanelItem<Action>>> {
+            self.lock().clone()
+        }
+
+        /// The icon, under its lock.
+        fn lock(&self) -> std::sync::MutexGuard<'_, Option<Arc<PanelItem<Action>>>> {
             self.item.lock().unwrap_or_else(PoisonError::into_inner)
         }
     }
 
-    /// The item the desktop's tray shows.
-    struct Item {
-        /// The running app.
-        app: AppHandle,
-        /// The icon's pixels.
-        icon: ksni::Icon,
-        /// Whether the app starts at sign-in; `None` leaves the entry out.
-        at_sign_in: Option<bool>,
-        /// Told whether the desktop has no tray to show the item.
-        offline: Arc<AtomicBool>,
+    /// The menu.
+    ///
+    /// # Arguments
+    ///
+    /// * `at_sign_in` - Whether the app starts at sign-in, or `None` to
+    ///   leave the entry out.
+    fn menu(at_sign_in: Option<bool>) -> Menu<Action> {
+        let mut entries = vec![Entry::Button {
+            label: OPEN,
+            icon_name: "",
+            action: Action::Open,
+        }];
+        entries.extend(at_sign_in.map(|checked| Entry::Check {
+            label: START_AT_SIGN_IN,
+            checked,
+            action: Action::StartAtSignIn,
+        }));
+        entries.push(Entry::Separator);
+        entries.push(Entry::Button {
+            label: QUIT,
+            icon_name: "application-exit",
+            action: Action::Quit,
+        });
+        Menu::new(entries)
     }
 
-    impl ksni::Tray for Item {
-        fn id(&self) -> String {
-            "bookclerk-desktop".into()
+    /// Follows a click on **Start at sign-in**, and shows what it came to.
+    async fn toggle_login(app: AppHandle) {
+        let tray = app.state::<Background>().inner().tray();
+        let mut at_sign_in = tray.at_sign_in.lock().await;
+        let wanted = !*at_sign_in;
+        let changed = {
+            let app = app.clone();
+            spawn_blocking(move || set_login_start(&app, wanted)).await
+        };
+        match changed {
+            Ok(now) => *at_sign_in = now,
+            Err(err) => tracing::error!(error = %err, "changing the startup entry did not end"),
         }
-
-        fn title(&self) -> String {
-            "Bookclerk".into()
-        }
-
-        fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-            vec![self.icon.clone()]
-        }
-
-        fn tool_tip(&self) -> ToolTip {
-            ToolTip {
-                title: "Bookclerk".into(),
-                ..Default::default()
+        if let Some(item) = tray.item() {
+            if let Err(err) = item.set_checked(Action::StartAtSignIn, *at_sign_in).await {
+                tracing::warn!(error = %err, "the tray's sign-in entry was not updated");
             }
-        }
-
-        fn activate(&mut self, _x: i32, _y: i32) {
-            show_window(&self.app);
-        }
-
-        fn watcher_online(&self) {
-            self.offline.store(false, Ordering::SeqCst);
-        }
-
-        fn watcher_offline(&self, reason: OfflineReason) -> bool {
-            tracing::info!(?reason, "this desktop shows no tray icon for now");
-            self.offline.store(true, Ordering::SeqCst);
-            true
-        }
-
-        fn menu(&self) -> Vec<MenuItem<Self>> {
-            let mut menu = vec![StandardItem {
-                label: OPEN.into(),
-                activate: Box::new(|item: &mut Self| show_window(&item.app)),
-                ..Default::default()
-            }
-            .into()];
-            if let Some(checked) = self.at_sign_in {
-                menu.push(
-                    CheckmarkItem {
-                        label: START_AT_SIGN_IN.into(),
-                        checked,
-                        activate: Box::new(move |item: &mut Self| {
-                            item.at_sign_in = Some(set_login_start(&item.app, !checked));
-                        }),
-                        ..Default::default()
-                    }
-                    .into(),
-                );
-            }
-            menu.push(MenuItem::Separator);
-            menu.push(
-                StandardItem {
-                    label: QUIT.into(),
-                    icon_name: "application-exit".into(),
-                    activate: Box::new(|item: &mut Self| item.app.exit(0)),
-                    ..Default::default()
-                }
-                .into(),
-            );
-            menu
         }
     }
 }

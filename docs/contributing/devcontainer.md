@@ -57,7 +57,7 @@ That variant:
 - bind-mounts the host session runtime (`$XDG_RUNTIME_DIR` →
   `/run/host-user`) and `/tmp/.X11-unix`;
 - sets `DBUS_SESSION_BUS_ADDRESS`, so `bookclerkd`'s in-process tray
-  (`ksni`) can appear on the **host** StatusNotifier panel;
+  can appear on the **host** StatusNotifier panel;
 - relaxes AppArmor and SELinux labels for Landlock and sandbox
   experiments. Keep those `runArgs` out of the default portable config.
 
@@ -130,7 +130,8 @@ for everything else.
 | Python 3 + a virtualenv with `scripts/tests/requirements.txt` | First on `PATH`, so `python3` has PyYAML for the CI planner tests |
 | `pkg-config` + `libssl-dev` | No workspace crate builds `openssl-sys` since the in-host ONNX feature was removed; they stay in the image until its next revision |
 | `capnproto` | Compiles `schema/plugin.capnp` (the plugin ABI's native RPC) |
-| `libdbus-1-dev` + `xdg-utils` | The Linux tray (`ksni` / zbus), and `xdg-open` for "Open Bookclerk" |
+| `libdbus-1-dev` | No workspace crate links libdbus (everything on D-Bus goes through `zbus`); it stays in the image until its next revision |
+| `xdg-utils` | `xdg-open`, for the tray's "Open Bookclerk" |
 | `openssh-client` | SSH commit signing in the Dev Container |
 | Cargo registry and git | The workspace `.cargo-home/` (`CARGO_HOME` on the bind mount) |
 | Linux desktop + tray | The optional [`devcontainer.linux-desktop.json`](../../.devcontainer/devcontainer.linux-desktop.json) |

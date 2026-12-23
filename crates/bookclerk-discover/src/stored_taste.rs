@@ -21,12 +21,14 @@
 //! statements are small, as one generation a reader sees whole or not at
 //! all (`LibraryStore::publish_discover_taste`).
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::HashMap;
 
 use chrono::{DateTime, Duration, Utc};
 
 use crate::precompute::SubjectTaste;
-use crate::recommend::{build_taste_scores, reader_languages, shelf_taste, TasteScores};
+use crate::recommend::{
+    build_taste_scores, reader_languages, shelf_taste, ShelfLanguages, TasteScores,
+};
 use crate::shelves::ShelfTaste;
 use crate::taste_profile::SemanticProfile;
 
@@ -34,7 +36,7 @@ use crate::taste_profile::SemanticProfile;
 ///
 /// A stored taste with another format does not decode, counts as missing
 /// and is loaded from the library again.
-pub const STORED_TASTE_FORMAT: u32 = 4;
+pub const STORED_TASTE_FORMAT: u32 = 5;
 
 /// Most bytes a stored taste's JSON may take once escaped as a JSON string.
 ///
@@ -77,8 +79,9 @@ pub fn stored_taste_max_age() -> Duration {
 pub(crate) struct StoredTaste {
     /// [`STORED_TASTE_FORMAT`] when written.
     format: u32,
-    /// Normalized codes of the languages the reader listens in.
-    pub(crate) languages: BTreeSet<String>,
+    /// The languages the shelves are in: the one the person chose, or
+    /// those they listen in.
+    pub(crate) languages: ShelfLanguages,
     /// Liked authors, narrators, categories and series, and the seed works.
     pub(crate) scores: TasteScores,
     /// Shelf titles and placement context, wish titles and linked stores
@@ -113,7 +116,9 @@ impl StoredTaste {
             .extend(taste.wish_work_ids.iter().cloned());
         Self {
             format: STORED_TASTE_FORMAT,
-            languages: reader_languages(&taste.books).into_iter().collect(),
+            languages: taste.chosen_languages.clone().unwrap_or_else(|| {
+                reader_languages(&taste.books, &taste.weights, &taste.listening)
+            }),
             scores,
             shelf,
             profile: None,
@@ -143,11 +148,6 @@ impl StoredTaste {
             .as_deref()
             .and_then(SemanticProfile::decode);
         Some(taste)
-    }
-
-    /// The reader's languages, as ranking filters them.
-    pub(crate) fn language_set(&self) -> HashSet<String> {
-        self.languages.iter().cloned().collect()
     }
 
     /// Encodes the taste as JSON no larger than `max_bytes` once escaped as
@@ -245,6 +245,8 @@ pub(crate) fn is_fresh(computed_at: DateTime<Utc>, now: DateTime<Utc>) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
 
     /// A statement size that cuts a wide taste down to a few entries.
@@ -264,7 +266,7 @@ mod tests {
             taste.shelf.authors.insert(name.clone(), (name, weight));
             taste.scores.seed_work_ids.insert(format!("work-{i:06}"));
         }
-        taste.languages.insert("en".into());
+        taste.languages = ShelfLanguages::Only(BTreeSet::from(["en".to_string()]));
         taste
     }
 
@@ -388,7 +390,7 @@ mod tests {
     #[test]
     fn a_taste_that_cannot_fit_is_refused() {
         let mut taste = wide(2);
-        taste.languages.insert("l".repeat(4 * 1024));
+        taste.languages = ShelfLanguages::Only(BTreeSet::from(["l".repeat(4 * 1024)]));
         assert!(taste.encode(1024).is_err());
     }
 
@@ -419,7 +421,10 @@ mod tests {
             lightest_kept,
             f64::from(u32::try_from(10_000 - kept).unwrap())
         );
-        assert_eq!(back.languages, BTreeSet::from(["en".to_string()]));
+        assert_eq!(
+            back.languages,
+            ShelfLanguages::Only(BTreeSet::from(["en".to_string()]))
+        );
     }
 
     #[test]

@@ -201,7 +201,8 @@ impl LibraryStore {
     ///
     /// The sync row is created (enabled) on first use. When the linked
     /// patron is not the one the baselines were recorded for, the baselines
-    /// are dropped, so the new patron's first sync starts over.
+    /// and the seen want-to-read entries are dropped, so the new patron's
+    /// first sync starts over.
     ///
     /// # Arguments
     ///
@@ -232,6 +233,10 @@ impl LibraryStore {
             let statements = vec![
                 batch::exec(
                     "DELETE FROM store_personal_baseline WHERE plugin_key = ? AND account_id = ?",
+                    vec![batch::text(plugin_key), batch::text(account_id)],
+                ),
+                batch::exec(
+                    "DELETE FROM store_wanted_titles WHERE plugin_key = ? AND account_id = ?",
                     vec![batch::text(plugin_key), batch::text(account_id)],
                 ),
                 batch::exec(
@@ -722,7 +727,7 @@ impl LibraryStore {
     /// editions', ordered by
     /// [`identifier_rank`] and capped at
     /// [`bookclerk_plugin_abi::MAX_PERSONAL_TITLE_IDENTIFIERS`].
-    async fn patron_identifiers(
+    pub(super) async fn patron_identifiers(
         &self,
         works: &[String],
     ) -> Result<HashMap<String, Vec<bookclerk_plugin_abi::Identifier>>> {
@@ -838,16 +843,13 @@ impl LibraryStore {
             .map(|row| (row.edition_id.clone(), row))
             .collect();
         // The cut of each edition's stored copy, for a patron with no
-        // position yet: the first destination's, as `progress_statements`
+        // position yet: the first one's, as `progress_statements`
         // picks it.
         let mut cuts: HashMap<String, CopyTimelineCut> = HashMap::new();
         for row in super::library_model::find_chunked_paged::<edition_copies::Entity, _>(
             self,
             &editions,
-            &[
-                edition_copies::Column::EditionId,
-                edition_copies::Column::Destination,
-            ],
+            &super::edition_copies::COPY_KEY,
             |part| {
                 edition_copies::Entity::find()
                     .filter(edition_copies::Column::EditionId.is_in(part.iter().cloned()))

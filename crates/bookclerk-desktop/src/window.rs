@@ -21,6 +21,8 @@ use crate::background::{
     ask_on_close, hide_window, keep_in_step, show_window, starts_in_background, window_wanted,
     Background, OnClose, WindowWanted,
 };
+#[cfg(not(any(windows, target_os = "macos")))]
+use crate::instance::{Instance, Start};
 use crate::login::{LoginStart, BACKGROUND_ARG};
 use crate::player::{NativePlayer, PlayerCommand};
 
@@ -279,16 +281,19 @@ pub fn run() -> anyhow::Result<()> {
         .all(|name| std::env::var_os(name).is_none());
 
     let spawner = runtime.handle().clone();
-    let mut builder = tauri::Builder::default().manage(WindowWanted::default());
-    if own_files {
+    let builder = tauri::Builder::default().manage(WindowWanted::default());
+    #[cfg(any(windows, target_os = "macos"))]
+    let builder = if own_files {
         // First of the plugins, so a second start ends in `build`, before
         // it opens the files the running app has open.
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+        builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if !starts_in_background(args) {
                 show_window(app);
             }
-        }));
-    }
+        }))
+    } else {
+        builder
+    };
     let app = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(
@@ -312,6 +317,19 @@ pub fn run() -> anyhow::Result<()> {
         })
         .setup(move |app| Ok(open_window(app.handle(), !in_background)?))
         .build(tauri::generate_context!())?;
+    #[cfg(not(any(windows, target_os = "macos")))]
+    if own_files {
+        // Before the host opens the files the running app has open.
+        let handle = app.handle().clone();
+        let claim = crate::instance::claim(in_background, move || show_window(&handle));
+        match on_worker(&runtime, claim)? {
+            Start::First(Some(instance)) => {
+                app.manage(instance);
+            }
+            Start::First(None) => {}
+            Start::Again => return Ok(()),
+        }
+    }
 
     // The window opens in `setup`, once `run` starts the event loop, so
     // everything it needs is managed by then.
@@ -380,6 +398,16 @@ pub fn run() -> anyhow::Result<()> {
             let host = Arc::clone(&host);
             on_worker(&runtime, async move { host.shutdown().await });
             if restart_is_requested() {
+                // The new process must not take this one for the running app.
+                #[cfg(any(windows, target_os = "macos"))]
+                tauri_plugin_single_instance::destroy(app);
+                #[cfg(not(any(windows, target_os = "macos")))]
+                if app.try_state::<Instance>().is_some() {
+                    let app = app.clone();
+                    on_worker(&runtime, async move {
+                        app.state::<Instance>().release().await;
+                    });
+                }
                 start_again(app);
             }
         }
@@ -460,8 +488,6 @@ async fn end_for_restart(app: AppHandle) {
 /// Starts this app again as its host stops, with its window in view: the
 /// person was just using it to join a library.
 fn start_again(app: &AppHandle) {
-    // The new process must not take this one for the running app.
-    tauri_plugin_single_instance::destroy(app);
     let started = tauri::process::current_binary(&app.env())
         .and_then(|binary| std::process::Command::new(binary).spawn());
     match started {

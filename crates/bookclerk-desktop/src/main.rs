@@ -31,6 +31,10 @@ mod alert;
 #[cfg(feature = "window")]
 mod background;
 #[cfg(feature = "window")]
+mod controls;
+#[cfg(all(feature = "window", unix, not(target_os = "macos")))]
+mod instance;
+#[cfg(feature = "window")]
 mod login;
 #[cfg(feature = "window")]
 mod player;

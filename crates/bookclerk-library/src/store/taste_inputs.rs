@@ -48,7 +48,8 @@ use crate::store_support::LiveTopic;
 #[doc(hidden)]
 pub enum TasteInputKey<'a> {
     /// One subject's taste choices (works left out, the library setting,
-    /// what an axis is called and how much it counts), by subject key.
+    /// what an axis is called and how much it counts) and the language
+    /// they chose for Discover, by subject key.
     Subject(&'a str),
     /// What patrons may see: a visibility rule or a membership changed.
     Scope,

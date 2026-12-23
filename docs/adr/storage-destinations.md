@@ -47,13 +47,14 @@ There is no ordered rule list and no fallback destination.
    filter. An empty set fails the job at once ("no destination accepts
    this book").
 2. The download streams to every target in the set at the same time.
-3. The job succeeds as soon as one target holds the complete files.
-   Failed transfers and unavailable targets are retried in the
+3. The job succeeds when one target holds the complete files of one
+   output copy. Failed transfers and unavailable targets are retried in the
    background.
-4. Each stored copy is recorded per destination instance, with the key
-   it used and its state (stored, pending retry, failed). In the data
-   model these are `edition_copies` rows keyed by edition and
-   destination, beside the per-file `edition_files` rows; a holding
+4. Each output copy is recorded per destination instance, with the key
+   it used and its state (stored, pending retry, failed), so one that
+   fails beside another is retried alone. In the data
+   model these are `edition_copies` rows keyed by edition, destination
+   and output copy, beside the per-file `edition_files` rows; a holding
    remains a store entitlement
    ([library data model](library-data-model.md)).
 5. Changing a template or filter affects new acquires. Moving existing

@@ -69,7 +69,7 @@ wrappers are optional.
 | Path                                                                                     | Status                                                                                                                                                         |
 | ---------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Web UI (`bookclerkd` + `ui/`)                                                            | Supported                                                                                                                                                      |
-| In-process tray (`bookclerkd` through the `bookclerk-tray` library → the system browser) | Supported on Linux (`ksni`), Windows and macOS (`tray-icon` without GTK features); skipped on headless hosts                                                   |
+| In-process tray (`bookclerkd` through the `bookclerk-tray` library → the system browser) | Supported on Linux (`zbus`), Windows and macOS (`tray-icon` without GTK features); skipped on headless hosts                                                   |
 | Desktop window (`bookclerk-desktop`, Tauri 2)                                            | Early: runs the web app in its own window, and serves `daemon.listen` as a branch (below). Unsigned packages for Linux, Windows and macOS ([Packages](#packages)); no uploads |
 
 ### The desktop window
@@ -143,22 +143,26 @@ See the [install setup ADR](../../adr/install-setup.md). In the window:
   The host reads the track through the session's stream route and a
   confined `bookclerk-media-worker pcm` process decodes it. The
   `bookclerk-player-engine` crate changes the speed and the sample rate,
-  and `cpal` plays it on the default output device. `souvlaki` drives
-  MPRIS (over zbus), the Windows media overlay and Now Playing. See
+  and `cpal` plays it on the default output device.
+  `crates/bookclerk-desktop/src/controls.rs` drives the system's media
+  controls: MPRIS on Linux with `mpris-server`, the Windows media overlay
+  and macOS's Now Playing with `souvlaki`. See
   [Playback](../../server/playback.md#the-desktop-window).
 - The bell's alerts ([Notifications](../../server/notifications.md#the-bell-browser-and-desktop-notifications))
   use the system's notifications in the window: `ui/src/lib/notifications.ts`
   calls `notify` with the entry's title and text, and
   `crates/bookclerk-desktop/src/alert.rs` folds the title to one line,
   trims both to what a notification shows (120 and 500 characters) and
-  posts it with `notify-rust` (D-Bus on Linux over the zbus that `souvlaki`
-  already brings, the notification center on macOS, a toast on Windows).
+  posts it with `notify-rust` (D-Bus on Linux over the same `zbus` as the
+  media controls, the notification center on macOS, a toast on Windows).
   The title and text were bounded by the library's notification rules
   before they reached the inbox.
 - These rules (which requests are refused, the headers the router sees,
   where the window may go, who may start the live feed) live in the `bookclerk-window-policy` crate,
   which the `window_policy` fuzz target checks (see
-  [Fuzzing](../fuzzing.md)).
+  [Fuzzing](../fuzzing.md)). It also decides which seek and position
+  requests from the Linux session bus reach the player
+  (`media_controls`, with a fuzz target of that name).
 
 #### First run in the window
 
@@ -201,7 +205,8 @@ While the computer is a branch, the app outlives its window
 - **Closing the window hides it.** The host, its server and the page keep
   running, so playback goes on and the bell's alerts still arrive.
 - **The tray** (`tray.rs`) has **Open Bookclerk**, **Start at sign-in** and
-  **Quit Bookclerk**. On Linux it is a StatusNotifierItem (`ksni`); on
+  **Quit Bookclerk**. On Linux it is a StatusNotifierItem, served by
+  `bookclerk-tray` as `bookclerkd`'s is; on
   Windows and macOS it is Tauri's own. Quitting there, or with the system's
   own quit command on macOS, ends the app.
 - **A desktop that shows no tray icons** (GNOME without an extension, for
@@ -218,9 +223,11 @@ While the computer is a branch, the app outlives its window
   until they turn it on again.
 - **At the end of the session** the system sends `SIGTERM` (Linux and
   macOS), which stops the host as cleanly as quitting does.
-- **Opening the app again** shows the window of the one already running
-  (`tauri-plugin-single-instance`). The second process ends before it opens
-  the library's files.
+- **Opening the app again** shows the window of the one already running.
+  The second process ends before it opens the library's files. On Linux the
+  running app owns a name on the session bus, and a second start sends it a
+  request without contents (`instance.rs`); Windows and macOS use
+  `tauri-plugin-single-instance`.
 
 A clerk, or a computer nobody set up yet, has nothing to keep running:
 closing the window ends the app, there is no tray, and nothing starts at
@@ -358,15 +365,17 @@ release builds all three platforms and attaches the packages. Nothing is signed 
 ### Advisories the desktop window brings in
 
 On Linux, Tauri 2 (tao, wry, webkit2gtk and muda) is built on gtk-rs 0.19,
-which has no open advisories. The window has no exceptions of its own in
-[`osv-scanner.toml`](../../../osv-scanner.toml).
+which has no open advisories.
 
-It shares three with the tray and the keyring: `zvariant`, `zbus_names` and
-`zvariant_derive` (`RUSTSEC-2026-0370` to `RUSTSEC-2026-0372`) are
-unmaintained since they were folded into zbus 6. The window reaches them
-through `souvlaki`, `notify-rust`, `ksni` and
-`tauri-plugin-single-instance`, which stay on zbus 5 with the rest
-([#382](https://github.com/Bookclerk/bookclerk/issues/382)).
+Everything that speaks D-Bus (the tray, opening the app again, the keyring,
+`mpris-server` and `notify-rust`) is on zbus 6, so the window adds no second
+D-Bus stack.
+
+The window has three exceptions of its own in
+[`osv-scanner.toml`](../../../osv-scanner.toml), for zbus 5's `zvariant`,
+`zbus_names` and `zvariant_derive`, which are unmaintained. They come from the
+Linux half of `tauri-plugin-single-instance`, which `Cargo.lock` lists although
+only Windows and macOS builds use the plugin, so no build contains them.
 
 Tauri's GTK4 / WebKitGTK 6 backend is still the preferred target
 ([tauri#12563](https://github.com/tauri-apps/tauri/issues/12563),
@@ -389,7 +398,7 @@ system browser. There is no separate tray binary.
 
 | OS              | Backend                                                 |
 | --------------- | ------------------------------------------------------- |
-| Linux           | StatusNotifierItem (`ksni`, no GTK or WebKit)           |
+| Linux           | StatusNotifierItem over `zbus` (no GTK or WebKit)       |
 | Windows / macOS | `tray-icon` with default features **disabled** (no GTK) |
 
 - Turn it off with `[daemon] tray = false`, `BOOKCLERK_NO_TRAY=1` or

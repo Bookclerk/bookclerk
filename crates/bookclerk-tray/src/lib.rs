@@ -1,6 +1,6 @@
 //! In-process system tray for `bookclerkd` (opens the web UI in a browser).
 //!
-//! - Linux: StatusNotifierItem via `ksni` (no GTK/WebKit)
+//! - Linux: a StatusNotifierItem served over `zbus` (no GTK/WebKit)
 //! - Windows / macOS: `tray-icon` with default features disabled (no GTK)
 
 // Pre-existing sites, grandfathered until fixed: https://github.com/Bookclerk/bookclerk/issues/284
@@ -17,11 +17,17 @@ mod icon;
 
 #[cfg(target_os = "linux")]
 mod linux_tray;
+#[cfg(target_os = "linux")]
+pub mod menu;
+#[cfg(target_os = "linux")]
+pub mod sni;
 
 #[cfg(any(windows, target_os = "macos"))]
 mod native_tray;
 
 pub use client::{SharedTrayConfig, TrayConfig};
+#[cfg(target_os = "linux")]
+pub use icon::tray_icon;
 pub use icon::{icon_rgba, IconRgba};
 
 /// Run the tray on the current thread until the user chooses Quit tray.

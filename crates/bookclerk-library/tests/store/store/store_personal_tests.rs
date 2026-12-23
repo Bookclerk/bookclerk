@@ -603,7 +603,10 @@ async fn pulled_fields_keep_the_stores_change_times_under_every_profile() {
                 user_id: user,
                 edition_id: &after.edition_id,
                 serving_node_id: "node-1",
-                destination: "local",
+                played: crate::PlayedCopy {
+                    destination: "local",
+                    key: None,
+                },
                 files_digest: "digest",
                 client_kind: crate::PlayerKind::Web,
                 client_name: "Web",
@@ -798,6 +801,14 @@ async fn patron_titles_cover_state_and_holdings_under_every_profile() {
     }
 }
 
+/// The first copy stored on `destination`, as a player there plays it.
+fn on(destination: &str) -> crate::PlayedCopy<'_> {
+    crate::PlayedCopy {
+        destination,
+        key: None,
+    }
+}
+
 /// Records `edition`'s copy on `destination` at `key`, written with `cut`,
 /// the way an acquire does.
 async fn store_copy(
@@ -809,7 +820,7 @@ async fn store_copy(
 ) {
     write_copy_file(store, edition, destination, key, cut).await;
     store
-        .set_copy_stored(edition, destination, key)
+        .set_copy_stored(edition, destination, &crate::CopyLabel::default(), key)
         .await
         .unwrap();
 }
@@ -881,16 +892,27 @@ async fn a_recorded_cut_shapes_the_copys_timeline_under_every_profile() {
         // so recording the copy later still finds it.
         write_copy_file(store, &before.edition_id, "local", "A/a.m4b", Some(cut)).await;
         assert_eq!(
-            store.copy_cut(&before.edition_id, "local").await.unwrap(),
+            store
+                .copy_cut(&before.edition_id, "local", None)
+                .await
+                .unwrap(),
             None,
             "{name}"
         );
         store
-            .set_copy_stored(&before.edition_id, "local", "A/a.m4b")
+            .set_copy_stored(
+                &before.edition_id,
+                "local",
+                &crate::CopyLabel::default(),
+                "A/a.m4b",
+            )
             .await
             .unwrap();
         assert_eq!(
-            store.copy_cut(&before.edition_id, "local").await.unwrap(),
+            store
+                .copy_cut(&before.edition_id, "local", None)
+                .await
+                .unwrap(),
             Some(cut),
             "{name}"
         );
@@ -908,7 +930,10 @@ async fn a_recorded_cut_shapes_the_copys_timeline_under_every_profile() {
         // One that cannot say forgets the cut of the audio it replaced.
         store_copy(store, &before.edition_id, "local", "A/a.m4b", None).await;
         assert_eq!(
-            store.copy_cut(&before.edition_id, "local").await.unwrap(),
+            store
+                .copy_cut(&before.edition_id, "local", None)
+                .await
+                .unwrap(),
             None,
             "{name}"
         );
@@ -934,7 +959,7 @@ async fn a_position_follows_a_copy_whose_file_moved_under_every_profile() {
             finished: None,
         };
         store
-            .set_playback_progress_on(user, &edition, None, &edit(600_000), "d")
+            .set_playback_progress_on(user, &edition, None, &edit(600_000), on("d"))
             .await
             .unwrap();
         write_copy_file(store, &edition, "d", "B/a.m4b", Some(whole)).await;
@@ -959,7 +984,7 @@ async fn a_position_follows_a_copy_whose_file_moved_under_every_profile() {
             .await
             .unwrap();
         assert_eq!(
-            store.copy_cut(&edition, "d").await.unwrap(),
+            store.copy_cut(&edition, "d", None).await.unwrap(),
             Some(whole),
             "{name}"
         );
@@ -1006,7 +1031,10 @@ async fn positions_follow_the_cut_of_the_copy_played_under_every_profile() {
                         user_id: user,
                         edition_id: &edition,
                         serving_node_id: "node-1",
-                        destination,
+                        played: crate::PlayedCopy {
+                            destination,
+                            key: None,
+                        },
                         files_digest: "digest",
                         client_kind: crate::PlayerKind::Web,
                         client_name: "Web",
@@ -1062,7 +1090,7 @@ async fn positions_follow_the_cut_of_the_copy_played_under_every_profile() {
         assert_eq!(position().await, (700_000, Some(35_991_000)), "{name}");
         // Reading the position as that copy times it stores nothing.
         let there = store
-            .playback_progress_on(user, &edition, "a")
+            .playback_progress_on(user, &edition, on("a"))
             .await
             .unwrap()
             .unwrap();
@@ -1093,7 +1121,7 @@ async fn positions_follow_the_cut_of_the_copy_played_under_every_profile() {
             finished: None,
         };
         store
-            .set_playback_progress_on(user, &edition, None, &edit(650_000), "a")
+            .set_playback_progress_on(user, &edition, None, &edit(650_000), on("a"))
             .await
             .unwrap();
         let title = only_title(store, user, name).await;
@@ -1101,7 +1129,7 @@ async fn positions_follow_the_cut_of_the_copy_played_under_every_profile() {
         open("b").await;
         assert_eq!(position().await.0, 655_000, "{name}");
         store
-            .set_playback_progress_on(user, &edition, None, &edit(700_000), "b")
+            .set_playback_progress_on(user, &edition, None, &edit(700_000), on("b"))
             .await
             .unwrap();
         open("b").await;
@@ -1154,7 +1182,7 @@ async fn another_copys_runtime_never_finishes_the_edition_under_every_profile() 
             let (edition, work) = (edition.clone(), work.clone());
             async move {
                 let change = store
-                    .set_playback_progress_on(user, &edition, Some(&work), &edit, destination)
+                    .set_playback_progress_on(user, &edition, Some(&work), &edit, on(destination))
                     .await
                     .unwrap_or_else(|err| panic!("{name}: {err}"));
                 assert!(!change.became_finished, "{name}: {destination}");
@@ -1185,7 +1213,10 @@ async fn another_copys_runtime_never_finishes_the_edition_under_every_profile() 
                 user_id: user,
                 edition_id: &edition,
                 serving_node_id: "node-1",
-                destination: "b",
+                played: crate::PlayedCopy {
+                    destination: "b",
+                    key: None,
+                },
                 files_digest: "digest",
                 client_kind: crate::PlayerKind::Web,
                 client_name: "Web",
@@ -1273,7 +1304,10 @@ async fn moved_positions_stay_inside_the_copy_under_every_profile() {
                 user_id: user,
                 edition_id: &edition,
                 serving_node_id: "node-1",
-                destination: "z",
+                played: crate::PlayedCopy {
+                    destination: "z",
+                    key: None,
+                },
                 files_digest: "digest",
                 client_kind: crate::PlayerKind::Web,
                 client_name: "Web",
@@ -1306,5 +1340,329 @@ async fn moved_positions_stay_inside_the_copy_under_every_profile() {
             "{name}"
         );
         assert_eq!(kit.refused_begins(), 0, "{name}");
+    }
+}
+
+/// A want-to-read title with `ids`, by one author.
+fn wanted(
+    store_ref: &str,
+    title: &str,
+    ids: &[(bookclerk_plugin_abi::IdentifierScheme, &str)],
+) -> bookclerk_plugin_abi::WantedTitle {
+    bookclerk_plugin_abi::WantedTitle {
+        store_ref: store_ref.into(),
+        title: title.into(),
+        authors: vec!["Jess Marlow".into(), "Alex Reed".into()],
+        identifiers: ids
+            .iter()
+            .map(|(scheme, value)| bookclerk_plugin_abi::Identifier {
+                scheme: *scheme,
+                value: (*value).into(),
+                marketplace: None,
+            })
+            .collect(),
+        cover_url: Some("https://covers.example.com/1.jpg".into()),
+        ..bookclerk_plugin_abi::WantedTitle::default()
+    }
+}
+
+/// A want-to-read title the library lacks becomes one wish of the linked
+/// patron with its store lookups queued; one the library holds, or the
+/// patron already wishes for, makes none.
+#[tokio::test]
+async fn a_wanted_title_becomes_one_wish_under_every_profile() {
+    use bookclerk_library::WantedTitleOutcome as Outcome;
+    use bookclerk_plugin_abi::IdentifierScheme as Scheme;
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (kit, user, held) = library(profile, "B0SYNCW001").await;
+        let store = kit.store();
+        let wish = |title: bookclerk_plugin_abi::WantedTitle| async move {
+            store
+                .wish_for_wanted_title(user, &title)
+                .await
+                .unwrap_or_else(|err| panic!("{name}: {err}"))
+        };
+
+        let by_asin = wanted("1", "Another Spelling", &[(Scheme::Asin, "b0syncw001")]);
+        assert_eq!(wish(by_asin).await, Outcome::Held, "{name}");
+        // Another carrier's identifier names the held work too.
+        let mut by_print = wanted("2", "Another Spelling", &[]);
+        by_print.other_identifiers = wanted("", "", &[(Scheme::Asin, "B0SYNCW001")]).identifiers;
+        assert_eq!(wish(by_print).await, Outcome::Held, "{name}");
+
+        let new = wanted(
+            "3",
+            "A New Book",
+            &[
+                (Scheme::HardcoverBook, "4711"),
+                (Scheme::Isbn, "9780306406157"),
+                (Scheme::Asin, "B0SYNCW002"),
+            ],
+        );
+        let Outcome::Wished(uuid) = wish(new.clone()).await else {
+            panic!("{name}: no wish was made");
+        };
+        let already = Outcome::AlreadyWished(uuid.clone());
+        assert_eq!(wish(new).await, already, "{name}");
+        // The store's work id names the wished work under any title, and
+        // the title and authors name it without an identifier.
+        let renamed = wanted("4", "Renamed", &[(Scheme::HardcoverBook, "4711")]);
+        assert_eq!(wish(renamed).await, already, "{name}");
+        let unnamed = wanted("5", "A New Book", &[]);
+        assert_eq!(wish(unnamed).await, already, "{name}");
+
+        let identity = store
+            .first_portal_identity_for_user(user)
+            .await
+            .unwrap()
+            .unwrap();
+        let wishes = store.list_wishlist(Some(identity.id)).await.unwrap();
+        assert_eq!(wishes.len(), 1, "{name}");
+        assert_eq!(wishes[0].uuid, uuid, "{name}");
+        assert_eq!(wishes[0].title, "A New Book", "{name}");
+        assert_eq!(
+            wishes[0].cover_url.as_deref(),
+            Some("https://covers.example.com/1.jpg"),
+            "{name}"
+        );
+        assert_ne!(wishes[0].work_id, held, "{name}");
+        let intake = store.catalog_intake_page(10).await.unwrap();
+        assert_eq!(intake.len(), 1, "{name}");
+        assert_eq!(intake[0].subject, wishes[0].uuid, "{name}");
+        let body: serde_json::Value = serde_json::from_str(&intake[0].payload).unwrap();
+        assert_eq!(body["body"]["asin"], "B0SYNCW002", "{name}");
+        assert_eq!(body["body"]["authors"], "Jess Marlow, Alex Reed", "{name}");
+    }
+}
+
+/// Want-to-read entries are kept per account, page past a
+/// backend's row cap, are forgotten by reference, and start over for a new
+/// patron.
+#[tokio::test]
+async fn wanted_entries_follow_the_account_and_its_patron_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (kit, user, _) = library(profile, "B0SYNCW011").await;
+        let store = kit.store();
+        store
+            .personal_sync_target("audible", "riley-acct")
+            .await
+            .unwrap();
+        for store_ref in ["10", "11", "12", "11"] {
+            store
+                .record_wanted_link("audible", "riley-acct", store_ref, None, true)
+                .await
+                .unwrap_or_else(|err| panic!("{name}: {err}"));
+        }
+        // An account that is gone records nothing.
+        store
+            .record_wanted_link("audible", "no-such-account", "10", None, true)
+            .await
+            .unwrap();
+        let seen = |account: &'static str| async move {
+            store
+                .wanted_links("audible", account, user)
+                .await
+                .unwrap_or_else(|err| panic!("{name}: {err}"))
+                .into_keys()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(seen("riley-acct").await, ["10", "11", "12"], "{name}");
+        assert!(seen("no-such-account").await.is_empty(), "{name}");
+        store
+            .forget_wanted_titles("audible", "riley-acct", &["10".into(), "12".into()])
+            .await
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+        assert_eq!(seen("riley-acct").await, ["11"], "{name}");
+
+        let other = store
+            .create_user(UserRole::Member, Some("Sam"), None)
+            .await
+            .unwrap()
+            .id;
+        let from = store
+            .first_portal_identity_for_user(user)
+            .await
+            .unwrap()
+            .unwrap();
+        store
+            .unlink_account(from.id, "audible", "riley-acct")
+            .await
+            .unwrap();
+        let to = store
+            .ensure_local_portal_identity(other, Some("Sam"))
+            .await
+            .unwrap();
+        store
+            .link_account(to.id, "audible", "riley-acct", "audible")
+            .await
+            .unwrap();
+        store
+            .personal_sync_target("audible", "riley-acct")
+            .await
+            .unwrap();
+        assert!(seen("riley-acct").await.is_empty(), "{name}");
+    }
+}
+
+/// An entry of a want-to-read list follows its wish: through a cancel, a
+/// new wish for the same work, a fold into another wish, and a wish whose
+/// row is gone. A wish waits to be listed until an entry stands for it.
+#[tokio::test]
+async fn a_wanted_entry_follows_its_wish_under_every_profile() {
+    use bookclerk_library::{LinkedWish, WantedTitleOutcome as Outcome};
+    use bookclerk_plugin_abi::IdentifierScheme as Scheme;
+    use sea_orm::ConnectionTrait as _;
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (kit, user, _) = library(profile, "B0SYNCW021").await;
+        let store = kit.store();
+        let wish = |store_ref: &'static str, title: &'static str, book: &'static str| async move {
+            let title = wanted(store_ref, title, &[(Scheme::HardcoverBook, book)]);
+            match store.wish_for_wanted_title(user, &title).await {
+                Ok(Outcome::Wished(uuid)) => uuid,
+                other => panic!("{name}: {other:?}"),
+            }
+        };
+        let to_list = |work: Option<String>| async move {
+            store
+                .wishes_to_list("audible", "riley-acct", user, work.as_deref())
+                .await
+                .unwrap_or_else(|err| panic!("{name}: {err}"))
+        };
+        let link = |store_ref: &'static str| async move {
+            store
+                .wanted_links("audible", "riley-acct", user)
+                .await
+                .unwrap_or_else(|err| panic!("{name}: {err}"))
+                .remove(store_ref)
+                .unwrap_or_else(|| panic!("{name}: no entry"))
+        };
+        let cancel = |uuid: String| async move {
+            store
+                .update_title_request_status(&uuid, crate::RequestStatus::Cancelled, None)
+                .await
+                .unwrap_or_else(|err| panic!("{name}: {err}"));
+        };
+
+        let first = wish("1", "First Book", "4711").await;
+        let second = wish("2", "Second Book", "4712").await;
+        let waiting = to_list(None).await;
+        assert_eq!(waiting.len(), 2, "{name}");
+        assert_eq!(waiting[0].identifiers.len(), 1, "{name}");
+        let work = waiting
+            .iter()
+            .find(|w| w.uuid == first)
+            .unwrap()
+            .work_id
+            .clone();
+        assert_eq!(to_list(Some(work.clone())).await.len(), 1, "{name}");
+        for (store_ref, uuid) in [("1", &first), ("2", &second)] {
+            store
+                .record_wanted_link("audible", "riley-acct", store_ref, Some(uuid), true)
+                .await
+                .unwrap_or_else(|err| panic!("{name}: {err}"));
+        }
+        assert!(to_list(None).await.is_empty(), "{name}");
+
+        let before = store.open_wish_uuids(user).await.unwrap();
+        assert_eq!(
+            before,
+            [first.clone(), second.clone()].into_iter().collect(),
+            "{name}"
+        );
+        cancel(first.clone()).await;
+        match link("1").await.wish {
+            LinkedWish::Cancelled {
+                uuid,
+                work_id,
+                at_ms,
+            } => {
+                assert_eq!((uuid, work_id), (first.clone(), work.clone()), "{name}");
+                assert!(at_ms.is_some_and(|at| at > 0), "{name}");
+            }
+            other => panic!("{name}: {other:?}"),
+        }
+        let again = wish("1", "First Book", "4711").await;
+        assert_eq!(
+            link("1").await.wish,
+            LinkedWish::Open {
+                uuid: again.clone()
+            },
+            "{name}"
+        );
+
+        // The second wish turns out to be the first one's work: its entry
+        // stands for the wish that is left, not for a cancel.
+        let folded = store
+            .repoint_title_request(
+                &second,
+                &crate::WishWork {
+                    work_id: work.clone(),
+                    edition_id: None,
+                },
+            )
+            .await
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+        assert_eq!(folded, crate::Repointed::Folded(again.clone()), "{name}");
+        assert_eq!(
+            link("2").await.wish,
+            LinkedWish::Open {
+                uuid: again.clone()
+            },
+            "{name}"
+        );
+
+        // The wish was made again after the sync began, by a request that
+        // started before it: its own time is older, and it stays.
+        store
+            .db()
+            .execute_unprepared(&format!(
+                "UPDATE title_requests SET created_at = '2000-01-01T00:00:00+00:00' \
+                 WHERE uuid = '{again}'"
+            ))
+            .await
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+        assert!(
+            !store
+                .unwish_wanted_title(user, &first, &before)
+                .await
+                .unwrap(),
+            "{name}"
+        );
+        assert_eq!(
+            link("1").await.wish,
+            LinkedWish::Open {
+                uuid: again.clone()
+            },
+            "{name}"
+        );
+        let now = store.open_wish_uuids(user).await.unwrap();
+        assert!(
+            store.unwish_wanted_title(user, &again, &now).await.unwrap(),
+            "{name}"
+        );
+        assert!(
+            !store.unwish_wanted_title(user, &again, &now).await.unwrap(),
+            "{name}"
+        );
+        assert!(
+            !store
+                .unwish_wanted_title(user, "no-such-wish", &now)
+                .await
+                .unwrap(),
+            "{name}"
+        );
+        store
+            .record_wanted_link("audible", "riley-acct", "2", Some("no-such-wish"), false)
+            .await
+            .unwrap();
+        let gone = link("2").await;
+        assert_eq!(
+            (gone.wish, gone.listed),
+            (LinkedWish::None, false),
+            "{name}"
+        );
     }
 }

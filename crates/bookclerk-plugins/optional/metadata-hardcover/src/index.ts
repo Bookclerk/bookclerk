@@ -18,6 +18,7 @@ import {
   type AccountCredential,
   type CatalogHit,
   type HealthOk,
+  type ListWantedTitlesParams,
   type LoginCompleteParams,
   type LoginParams,
   type LoginResult,
@@ -39,10 +40,12 @@ import {
   type SearchCatalogParams,
   type SignInRequest,
   type SignInResponse,
+  type WantedTitles,
 } from "@bookclerk/plugin-sdk/workerd";
 import type { Env } from "../bookclerk-configuration.js";
 import {
   editions,
+  listWanted,
   lookup,
   readPersonal,
   search,
@@ -155,8 +158,8 @@ export class Metadata extends MetadataEntrypoint<Env> {
 
 /**
  * `storefront` entrypoint: links Hardcover accounts, keeps their sign-in
- * fresh, and syncs the patron's shelves, ratings, reviews and reading
- * dates. It lists no books; a scan answers an empty, complete pass, after
+ * fresh, syncs the patron's shelves, ratings, reviews and reading dates,
+ * and lists the books they want to read. It lists no books; a scan answers an empty, complete pass, after
  * which the host syncs the patron's state.
  */
 export class Storefront extends StorefrontEntrypoint<Env> {
@@ -211,6 +214,16 @@ export class Storefront extends StorefrontEntrypoint<Env> {
       const outcomes = await writePersonal(this.options(params.credential), params.changes, today);
       return { outcomes };
     });
+  }
+
+  /**
+   * One page of the patron's "Want to read" shelf, for their wishlist.
+   *
+   * @param params - The account, its sign-in and the page's cursor.
+   * @returns The page's books with their identifiers, and the next cursor.
+   */
+  override listWantedTitles(params: ListWantedTitlesParams): Promise<WantedTitles> {
+    return guarded(() => listWanted(this.options(params.credential), params.cursor));
   }
 
   /**
@@ -350,6 +363,7 @@ export default class HardcoverPlugin extends BookclerkEntrypoint<Env> {
         personalWrites: PERSONAL_FIELDS,
         personalMatch: "identifiers",
         ratingScale: { kind: "halfStars", steps: 0, dimensions: false },
+        wantedTitles: true,
       },
     };
   }

@@ -104,6 +104,12 @@ impl Background {
         OnClose::of(*self.branch.borrow(), self.tray.is_shown(), self.reopens)
     }
 
+    /// The tray icon, while there is one.
+    #[cfg(target_os = "linux")]
+    pub fn tray(&self) -> &Tray {
+        &self.tray
+    }
+
     /// Applies what this install is to the startup entry.
     ///
     /// # Returns

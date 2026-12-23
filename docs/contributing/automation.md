@@ -125,11 +125,6 @@ entry joins a multi-ecosystem group, that every lockfile outside
 `examples/` is covered, and that the vitest packages and the action pins
 share a group.
 
-In Cargo, Dependabot leaves zbus majors and notify-rust 4.19 and later
-alone, so the desktop keeps one D-Bus stack: its media controls and tray
-are on zbus 5, and notify-rust 4.18 is the last line on it. Lift both
-ignores when those crates move to zbus 6.
-
 `examples/` lockfiles are left out, because they are reference plugins and
 never packaged. The full OSV scan still reports them.
 

@@ -256,13 +256,15 @@ The drain runs on the plugin's call thread, inside the same call as
 3. The next attempt at the title cannot read the resume folder while an
    earlier drain still writes it: calls on one plugin run one at a time.
 
-A failed attempt keeps what arrived. The next one offers each file back to the
+A failed attempt keeps what arrived. The next one, also after a restart, offers each file back to the
 guest at the bytes already held, with the validator the guest gave it, and
 the guest continues the file or starts it over. A file is offered only when a
 validator or a size lets the host notice that it changed; a guest that resumes
 a changed file, starts at an offset the host did not offer, or sends more than
 its declared size has that file discarded so the next attempt starts it over.
-The folder goes when the title is stored, or after a day without an attempt.
+Once the job has ended without storing the title, the title's next acquire
+takes the folder over. It goes when the title is stored, after a day without an
+attempt, or when its job has ended and another acquire is short of scratch.
 
 Destinations ingest **byte streams** over the plugin ABI rather than a host
 file descriptor. SQLite gets spawn-time file grants for `library.db` and its
