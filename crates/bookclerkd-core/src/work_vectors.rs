@@ -236,7 +236,7 @@ impl WorkMatrix {
     ///
     /// # Returns
     ///
-    /// `None` with fewer than [`MEAN_LEAST_WORKS`] works, whose mean is
+    /// `None` with fewer than `MEAN_LEAST_WORKS` works, whose mean is
     /// mostly the works compared themselves.
     pub fn mean(&self) -> Option<Vec<f32>> {
         if self.dims == 0 || self.ids.len() < MEAN_LEAST_WORKS {

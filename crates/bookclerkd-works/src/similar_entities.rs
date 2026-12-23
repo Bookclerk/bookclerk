@@ -11,11 +11,11 @@
 //! Every series and person is not measured each time. The books nearest
 //! to the mean are looked up in this node's index, and the store's books
 //! by what a store relates to these books or files under the same genre
-//! ([`store_works`]); who those books belong to is measured, by all of
+//! (`store_works`); who those books belong to is measured, by all of
 //! their books and not only the near ones.
 //!
 //! The caller's scope is applied before anything is measured
-//! ([`scoped_works`]), so a hidden book moves no order. Lists ask no
+//! (`scoped_works`), so a hidden book moves no order. Lists ask no
 //! model while they are read: a store book never embedded is embedded in
 //! the background and counts at the next read (`pending`). See
 //! `docs/internals/discovery.md`, *Similar series and people*.
