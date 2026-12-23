@@ -396,8 +396,7 @@ library database, so the whole library shares one index:
   `holding_access_changed` and `book_acquired`. The catalog folds the registrations into one
   subscriber, so each event is handled once in the library. An edition
   event refreshes its edition's work, a holding event the work of its
-  listing, and `book_acquired` the work of its edition (or of its title,
-  when the payload names no edition). A refresh reads the work as it is
+  listing, and `book_acquired` the work of its edition. A refresh reads the work as it is
   now and writes its whole row. A link writes a title's credits and
   series in batches after the link itself, so the last of those batches
   publishes an `edition_updated` for the listing's edition while some

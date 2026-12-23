@@ -111,8 +111,8 @@ export default class EchoFetchPlugin extends BookclerkEntrypoint<Env> {
   override async event(batch: EventBatch): Promise<void> {
     for (const msg of batch.messages) {
       if (msg.type === "book_acquired") {
-        const titleId = msg.json<{ titleId?: string }>().titleId ?? "";
-        console.log(`${PLUGIN_ID} saw book_acquired titleId=${titleId}`);
+        const editionId = msg.json<{ editionId?: string }>().editionId ?? "";
+        console.log(`${PLUGIN_ID} saw book_acquired editionId=${editionId}`);
       }
       msg.ack();
     }
