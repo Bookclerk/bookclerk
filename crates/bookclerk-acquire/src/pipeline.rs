@@ -4283,7 +4283,7 @@ async fn store_plain_fetch(
                 let own = crate::file_evidence::packaged_chapters_of(
                     &part.path,
                     packaged.track,
-                    probe_audio_duration_ms(&packaged.output),
+                    played_duration_ms(&packaged.output),
                 )
                 .await;
                 if let Some(own) = own {
@@ -6072,6 +6072,20 @@ fn probe_audio_duration_ms(path: &Path) -> Option<u64> {
         }
     }
     None
+}
+
+/// How long the packaged M4B at `path` plays, in milliseconds: its samples
+/// without the start an edit list skips (an Opus pre-skip). `None` when it
+/// cannot be parsed.
+fn played_duration_ms(path: &Path) -> Option<u64> {
+    let samples_ms = probe_audio_duration_ms(path)?;
+    let movie = parse_mp4(path).ok()?;
+    let movie_ms = movie
+        .mvhd_duration
+        .saturating_mul(1000)
+        .checked_div(u64::from(movie.mvhd_timescale))
+        .filter(|ms| *ms > 0);
+    Some(movie_ms.map_or(samples_ms, |ms| ms.min(samples_ms)))
 }
 
 /// Builds a naming context from the request, filling gaps from the library row.
@@ -10682,6 +10696,35 @@ pub(crate) mod tests {
         acquire_book(&store, &destinations, req, &source)
             .await
             .expect("the split ran on the packaged audio");
+    }
+
+    /// The start an edit list skips (an Opus pre-skip) is not played, so
+    /// the movie's shorter length bounds the chapters.
+    #[test]
+    fn a_skipped_start_is_not_played() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.m4b");
+        let fixture = bookclerk_mp4::fixture::ProgressiveFixture::with_generated_samples(50);
+        fixture.write(&path).unwrap();
+        let samples_ms = probe_audio_duration_ms(&path).unwrap();
+        let set_movie_ms = |ms: u64| {
+            let mut bytes = std::fs::read(&path).unwrap();
+            let mvhd = bytes.windows(4).position(|w| w == b"mvhd").unwrap();
+            // After the name: version and flags, two times, the timescale.
+            let scale = u32::from_be_bytes(bytes[mvhd + 16..mvhd + 20].try_into().unwrap());
+            let duration = u32::try_from(ms * u64::from(scale) / 1000).unwrap();
+            bytes[mvhd + 20..mvhd + 24].copy_from_slice(&duration.to_be_bytes());
+            std::fs::write(&path, bytes).unwrap();
+        };
+        set_movie_ms(samples_ms / 2);
+        let played = played_duration_ms(&path).unwrap();
+        assert!(played.abs_diff(samples_ms / 2) <= 1, "{played} ms");
+        assert_eq!(probe_audio_duration_ms(&path), Some(samples_ms));
+        // A header without a length, or with too long a one, says nothing.
+        for ms in [0, samples_ms * 2] {
+            set_movie_ms(ms);
+            assert_eq!(played_duration_ms(&path), Some(samples_ms));
+        }
     }
 
     /// A single MP3 packaged into an M4B keeps the chapters embedded in it

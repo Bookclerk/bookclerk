@@ -420,10 +420,10 @@ fn keep_chapter_tracks(mp4: &Mp4File, opts: &RemuxOptions, kept: &mut Vec<KeptTr
     let replaced = main.and_then(|track| track.chapter_track);
     let mut lists: Vec<(u32, KeptTrack)> = Vec::new();
     for track in kept.iter_mut() {
-        let wanted = track_of(track.kind)
-            .and_then(|track| track.chapter_track)
-            .filter(|id| Some(*id) != replaced);
-        let Some(id) = wanted else {
+        let Some(source) = track_of(track.kind) else {
+            continue;
+        };
+        let Some(id) = source.chapter_track.filter(|id| Some(*id) != replaced) else {
             continue;
         };
         if !lists.iter().any(|(listed, _)| *listed == id) {
@@ -431,7 +431,7 @@ fn keep_chapter_tracks(mp4: &Mp4File, opts: &RemuxOptions, kept: &mut Vec<KeptTr
                 .chapter_tracks
                 .iter()
                 .find(|chapters| chapters.track_id == id)
-                .and_then(|chapters| cut_chapters(chapters, opts.trim))
+                .and_then(|chapters| cut_chapters(chapters, source, opts.trim))
             else {
                 continue;
             };
@@ -445,14 +445,43 @@ fn keep_chapter_tracks(mp4: &Mp4File, opts: &RemuxOptions, kept: &mut Vec<KeptTr
 }
 
 /// A chapter track's samples as the trim leaves them: a chapter that runs
-/// into or out of the window keeps the part inside it, so the first one
+/// into or out of the audio kept keeps the part inside it, so the first one
 /// starts at 0.
+///
+/// A trim keeps whole audio samples, so the audio may start a little before
+/// the window and end a little after it; the chapters follow the audio.
+///
+/// # Arguments
+///
+/// * `chapters` - The chapter track.
+/// * `audio` - The audio track whose timeline it is on.
+/// * `trim` - The trim window, if any.
 ///
 /// # Returns
 ///
 /// `None` when no chapter is left.
-fn cut_chapters(chapters: &ChapterTrack, trim: Option<TrimRange>) -> Option<KeptTrack> {
-    let ticks = |ms: u64| ms.saturating_mul(u64::from(chapters.timescale)) / 1000;
+fn cut_chapters(
+    chapters: &ChapterTrack,
+    audio: &AudioTrack,
+    trim: Option<TrimRange>,
+) -> Option<KeptTrack> {
+    // An audio time on the chapter track's clock, to the nearest tick.
+    let ticks = |time: u64| {
+        let scale = u128::from(audio.timescale.max(1));
+        let scaled = (u128::from(time) * u128::from(chapters.timescale) + scale / 2) / scale;
+        u64::try_from(scaled).unwrap_or(u64::MAX)
+    };
+    let window = match trim {
+        None => None,
+        Some(trim) => {
+            let kept =
+                select_samples_by_ms(&audio.samples, audio.timescale, trim.start_ms, trim.end_ms);
+            let first = audio.samples.get(*kept.first()?)?;
+            let last = audio.samples.get(*kept.last()?)?;
+            let end = last.start_cts.saturating_add(u64::from(last.duration));
+            Some((ticks(first.start_cts), ticks(end)))
+        }
+    };
     let mut list = KeptTrack {
         kind: TrackKind::Chapters {
             trimmed: trim.is_some(),
@@ -465,14 +494,14 @@ fn cut_chapters(chapters: &ChapterTrack, trim: Option<TrimRange>) -> Option<Kept
         descriptions: Vec::new(),
     };
     for sample in &chapters.samples {
-        let duration = match trim {
+        let duration = match window {
             None => sample.duration,
-            Some(trim) => {
+            Some((from, to)) => {
                 let end = sample
                     .start_cts
                     .saturating_add(u64::from(sample.duration))
-                    .min(trim.end_ms.map_or(u64::MAX, ticks));
-                let inside = end.saturating_sub(sample.start_cts.max(ticks(trim.start_ms)));
+                    .min(to);
+                let inside = end.saturating_sub(sample.start_cts.max(from));
                 // At most the sample's own duration, so it always fits.
                 match u32::try_from(inside) {
                     Ok(0) | Err(_) => continue,
@@ -1207,10 +1236,13 @@ fn keep_tracks_of_moov(
         if let Some(id) = link {
             // After `tkhd`, the order QuickTime writes; every linked track
             // has one, since its chapter track was found by its id.
-            let at = find_direct_child(&body, pos, trak_end, b"tkhd")?
-                .map_or(pos + 8, |(_, tkhd_end)| tkhd_end);
+            let (tkhd, at) =
+                find_direct_child(&body, pos, trak_end, b"tkhd")?.unwrap_or((pos + 8, pos + 8));
             let tref = chapter_reference(id);
-            body = splice_replace(&body, at, at, &tref)?;
+            // `tkhd` is replaced with itself and the reference: an insertion
+            // at its end is outside the track when it is the last child.
+            let with_tref = [&body[tkhd..at], &tref].concat();
+            body = splice_replace(&body, tkhd, at, &with_tref)?;
             for type_rel in type_rels.iter_mut().filter(|type_rel| **type_rel >= at) {
                 *type_rel += tref.len();
             }

@@ -403,6 +403,8 @@ impl Run<'_> {
                 && bookclerk_media::pool()
                     .is_without_audio(&self.staged(candidate.member_no))
                     .await;
+            // A cancel during the last probe is still a cancel.
+            self.check_cancelled()?;
             if silent {
                 refused.push(outcome(
                     candidate.member_no,

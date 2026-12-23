@@ -68,7 +68,7 @@ use axum::Json;
 use bookclerk_control_plane::plan_playback;
 use bookclerk_cover::token::is_coverable;
 use bookclerk_integrations::MediaBodyEvent;
-use bookclerk_library::PlayedCopy;
+use bookclerk_library::{AudioStream, PlayedCopy};
 use bookclerk_media::SampleCodec;
 use bookclerk_node_proto::{parse_copy_range, CopyRange};
 use serde::{Deserialize, Serialize};
@@ -287,11 +287,9 @@ pub(crate) async fn get_edition_sample(
     // The stream to cut from, read through its single-stream view. A file
     // of one stream, or of a container without views, is read whole; so is
     // one whose stream the worker cannot decode, for the first it can.
-    let viewed = languages.view_for(0, language.as_deref()).filter(|stream| {
-        stream
-            .codec
-            .is_some_and(bookclerk_media::capabilities::decodes)
-    });
+    let viewed = languages
+        .view_for(0, language.as_deref())
+        .filter(|stream| decodable(stream));
     if let Some(stream) = viewed {
         let start_ms = copy
             .start_ms(language.as_deref(), stream.duration_ms)
@@ -328,12 +326,12 @@ pub(crate) async fn get_edition_sample(
             ),
         }
     }
-    // The worker picks the stream of a whole file itself, the first whose
-    // codec it knows: the sample starts by that one's chapters.
+    // The worker picks the stream of a whole file itself, the first it can
+    // decode: the sample starts by that one's chapters.
     let file = files
         .iter()
         .find(|file| file.destination == destination_id && file.storage_key == track_key);
-    let decoded = file.and_then(|file| file.streams.iter().find(|stream| stream.codec.is_some()));
+    let decoded = file.and_then(|file| worker_stream(&file.streams));
     let playing = if languages.languages().is_empty() {
         language.as_deref()
     } else {
@@ -577,6 +575,19 @@ fn offered_formats() -> Vec<SampleFormatJson> {
         .collect()
 }
 
+/// True when the media worker decodes `stream`.
+fn decodable(stream: &AudioStream) -> bool {
+    stream
+        .codec
+        .is_some_and(bookclerk_media::capabilities::decodes)
+}
+
+/// The stream the media worker plays when it is given a whole file: the
+/// first of `streams` it can decode.
+fn worker_stream(streams: &[AudioStream]) -> Option<&AudioStream> {
+    streams.iter().find(|stream| decodable(stream))
+}
+
 /// The edition sample path for edition `id`, when the caller may hear it
 /// and this node can cut a sample from it: the playback plan's rights
 /// check passes and one of this node's destinations holds its audio. Cuts
@@ -813,3 +824,28 @@ pub async fn download(
 /// Chunks of a store sample's download held between the plugin and the
 /// worker; the plugin's download waits once they are full.
 const DOWNLOAD_CHUNKS_AHEAD: usize = 16;
+
+#[cfg(test)]
+mod tests {
+    use bookclerk_tags::AudioCodec;
+
+    use super::*;
+
+    #[test]
+    fn a_whole_file_plays_its_first_decodable_stream() {
+        let stream = |track_ref, codec| AudioStream {
+            track_ref,
+            codec,
+            ..AudioStream::default()
+        };
+        // No build decodes AC-4, and a codec nobody named is no better.
+        let streams = [
+            stream(1, None),
+            stream(2, Some(AudioCodec::Ac4)),
+            stream(3, Some(AudioCodec::Aac)),
+            stream(4, Some(AudioCodec::Mp3)),
+        ];
+        assert_eq!(worker_stream(&streams).map(|s| s.track_ref), Some(3));
+        assert!(worker_stream(&streams[..2]).is_none());
+    }
+}

@@ -1015,5 +1015,16 @@ mod tests {
         let id = parse_mp4(&m4b).unwrap().audio.track_id;
         assert!(id.is_some());
         assert_eq!(track_of(&m4b, false), id);
+
+        // Reopened through the FFmpeg demuxer.
+        #[cfg(feature = "libav")]
+        {
+            let mut bytes = bookclerk_libav::fixtures::AMR_WB_3GP.to_vec();
+            let tkhd = bytes.windows(4).position(|w| w == b"tkhd").unwrap();
+            bytes[tkhd + 16..tkhd + 20].copy_from_slice(&7u32.to_be_bytes());
+            let phone = dir.path().join("one.3gp");
+            std::fs::write(&phone, &bytes).unwrap();
+            assert_eq!(track_of(&phone, false), Some(7));
+        }
     }
 }

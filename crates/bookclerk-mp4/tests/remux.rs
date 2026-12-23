@@ -884,6 +884,18 @@ fn another_streams_own_chapter_track_is_kept() {
     remux_progressive(&input, &output, &trim, &mut CopySamples).unwrap();
     assert_eq!(chapter_lists(&output), german([0, 100], [100, 300]));
 
+    // Whole samples are kept, so this window keeps 200 to 700 ms, and the
+    // list stays beside the words it names.
+    let between = RemuxOptions {
+        trim: Some(TrimRange {
+            start_ms: 250,
+            end_ms: Some(650),
+        }),
+        track: None,
+    };
+    remux_progressive(&input, &output, &between, &mut CopySamples).unwrap();
+    assert_eq!(chapter_lists(&output), german([0, 100], [100, 400]));
+
     // One stream alone gets its chapters from the caller, as before.
     let one = RemuxOptions {
         trim: None,
@@ -893,6 +905,39 @@ fn another_streams_own_chapter_track_is_kept() {
     assert_eq!(chapter_links(&output), vec![None]);
     let (_, moov) = read_moov(&output).unwrap();
     assert!(!moov.windows(4).any(|w| w == b"text" || w == b"tref"));
+}
+
+/// A track whose `tkhd` comes last keeps its list: the reference goes into
+/// the track, not after it.
+#[test]
+fn a_reference_goes_into_a_track_that_ends_with_its_header() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in.m4b");
+    let output = dir.path().join("out.m4b");
+    two_timelines().write(&input).unwrap();
+    let mut bytes = std::fs::read(&input).unwrap();
+    let size_at = |bytes: &[u8], at: usize| {
+        usize::try_from(u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap())).unwrap()
+    };
+    // The second audio track: its header moves behind its other boxes.
+    let trak = bytes
+        .windows(4)
+        .enumerate()
+        .filter(|(_, w)| w == b"trak")
+        .nth(1)
+        .unwrap()
+        .0
+        - 4;
+    let end = trak + size_at(&bytes, trak);
+    assert_eq!(&bytes[trak + 12..trak + 16], b"tkhd");
+    let header = size_at(&bytes, trak + 8);
+    bytes[trak + 8..end].rotate_left(header);
+    std::fs::write(&input, &bytes).unwrap();
+    assert_eq!(chapter_links(&input), vec![Some(1001), Some(1002)]);
+
+    remux_progressive(&input, &output, &RemuxOptions::default(), &mut CopySamples).unwrap();
+    assert_eq!(chapter_links(&output), vec![None, Some(1002)]);
+    assert_eq!(parse_mp4(&output).unwrap().more_audio.len(), 1);
 }
 
 /// The `mp4_parse` seed whose remux keeps a chapter track is the file
