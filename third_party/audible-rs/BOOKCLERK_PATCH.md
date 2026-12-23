@@ -86,6 +86,9 @@ This vendored tree is identical to the pinned upstream revision except:
     offers and decodes `gzip`, `deflate` and `br`; Amazon compresses a
     request that looks like a browser navigation even when it names no
     encoding.
+14. `BufferedResponse::finished` marks the answer that ends the browser's
+    part (the page shown once the authorization code was captured), so the
+    plugin can tell the Bookclerk host to serve its own finish page.
 
 Re-vendor when bumping the `audible-rs` git rev in the workspace
 `Cargo.toml`, then re-apply these patches.

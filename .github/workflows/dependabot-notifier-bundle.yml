@@ -1,0 +1,145 @@
+# Rebuild the email notifier's committed bundle on its Dependabot PRs.
+#
+# `modules/index.js` bundles React and React Email with esbuild. Dependabot
+# updates the lockfile but cannot run the build, so its pull request fails
+# the modules drift check (docs/contributing/automation.md#email-notifier-bundle).
+#
+# - `build` runs the updated packages' code, so it has a read-only token, no
+#   secrets and no install scripts. It hands over one file.
+# - `push` never runs pull request code. It commits that file to the pull
+#   request's branch with the App token, through the API, so the commit is
+#   signed and starts CI. CI rebuilds the bundle and compares, so a file that
+#   doesn't come from the sources fails there.
+# - `[dependabot skip]` in the commit message lets Dependabot rebase over the
+#   commit; the rebase starts this workflow again.
+#
+# Runs started by Dependabot see only Dependabot secrets, so this uses the
+# ones dependabot-auto-merge.yml uses.
+
+name: Dependabot notifier bundle
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - crates/bookclerk-plugins/optional/notifier-email/package.json
+      - crates/bookclerk-plugins/optional/notifier-email/package-lock.json
+
+permissions: {}
+
+# Per actor, so the run the App's own push starts (every job skipped) doesn't
+# cancel the run that pushed.
+concurrency:
+  group: dependabot-notifier-bundle-${{ github.event.pull_request.number }}-${{ github.actor }}
+  cancel-in-progress: true
+
+env:
+  GUEST: crates/bookclerk-plugins/optional/notifier-email
+
+jobs:
+  build:
+    name: rebuild bundle
+    # The actor check also stops the App's own push from starting another run.
+    if: >-
+      github.actor == 'dependabot[bot]' &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.build.outputs.changed }}
+    steps:
+      # The branch itself, not the merge with main: the file is committed there.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .tool-versions
+
+      - name: Rebuild the bundle
+        id: build
+        run: |
+          set -euo pipefail
+          # npm builds the linked SDK while it installs the guest.
+          npm ci --ignore-scripts --no-audit --no-fund --prefix packages/plugin-sdk
+          cd "$GUEST"
+          npm ci --ignore-scripts --no-audit --no-fund
+          rm -rf modules
+          npm run build
+          changes="$(git status --porcelain --untracked-files=all -- modules)"
+          if [[ -z "$changes" ]]; then
+            echo "The committed bundle is current."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          elif [[ "$changes" == " M $GUEST/modules/index.js" ]]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::the build changed more than modules/index.js; rebuild and commit it by hand"
+            printf '%s\n' "$changes"
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.build.outputs.changed == 'true'
+        with:
+          name: notifier-bundle
+          path: ${{ env.GUEST }}/modules/index.js
+          if-no-files-found: error
+          retention-days: 1
+
+  push:
+    name: commit bundle
+    needs: build
+    if: needs.build.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: notifier-bundle
+          path: ${{ runner.temp }}/bundle
+
+      - name: Mint App token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.DEPENDABOT_MERGE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.DEPENDABOT_MERGE_APP_KEY }}
+          permission-contents: write
+
+      # `expectedHeadOid` refuses the commit if the branch moved since the
+      # build; the push that moved it starts a run of its own.
+      - name: Commit the bundle to the pull request
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BUNDLE: ${{ runner.temp }}/bundle/index.js
+        run: |
+          set -euo pipefail
+          base64 --wrap=0 "$BUNDLE" > "$RUNNER_TEMP/bundle.b64"
+          # The bundle is too long for an argument, so it is read from a file.
+          jq -n \
+            --arg repo "$GITHUB_REPOSITORY" \
+            --arg branch "$HEAD_REF" \
+            --arg head "$HEAD_SHA" \
+            --arg path "$GUEST/modules/index.js" \
+            --rawfile contents "$RUNNER_TEMP/bundle.b64" \
+            '{
+              query: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }",
+              variables: {input: {
+                branch: {repositoryNameWithOwner: $repo, branchName: $branch},
+                expectedHeadOid: $head,
+                message: {
+                  headline: "Rebuild the email notifier bundle",
+                  body: "[dependabot skip]"
+                },
+                fileChanges: {additions: [{path: $path, contents: $contents}]}
+              }}
+            }' > "$RUNNER_TEMP/commit.json"
+          gh api graphql --input "$RUNNER_TEMP/commit.json" --jq '.data.createCommitOnBranch.commit.oid'
