@@ -29,8 +29,9 @@ pub struct RadarRequest {
     /// as the store title they describe only when its text fields take
     /// at most 16,384 bytes together, and then: to measure the book
     /// while the work has no vector yet, while the library knows it by
-    /// its title alone, or when the caller may not see it and their
-    /// taste holds no wish for it; and `genres` to pick spokes while
+    /// its title alone and they name a genre, a series or a synopsis, or
+    /// when the caller may not see it and their taste holds no wish for
+    /// it; and `genres` to pick spokes while
     /// neither the work nor a wish for it has genres. Otherwise the work
     /// waits for its own vector, or is refused.
     #[schema(example = "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b")]
@@ -100,6 +101,18 @@ impl RadarRequest {
         let title = named(self.title.as_ref())?;
         self.check_title_bytes().ok()?;
         Some(title)
+    }
+
+    /// Whether the store title a request that names a work also describes
+    /// ([`Self::fallback_title`]) says more than its title and authors: a
+    /// genre, a series or a synopsis. A title alone says less of a book
+    /// than the vector the library keeps for it.
+    #[must_use]
+    pub fn fallback_says_something(&self) -> bool {
+        self.fallback_title().is_some()
+            && [&self.series, &self.genres, &self.description]
+                .into_iter()
+                .any(|field| named(field.as_ref()).is_some())
     }
 
     /// Checks that the text fields fit in [`MAX_RADAR_TITLE_BYTES`]
@@ -377,6 +390,22 @@ mod tests {
         assert_eq!(with_work.fallback_title(), None);
         assert_eq!(work.fallback_title(), Some("T"));
         assert_eq!(title.fallback_title(), None);
+        // A title and authors alone say less than the work's own vector;
+        // a genre, a series or a synopsis say more.
+        let titled = RadarRequest {
+            work_id: Some("w1".into()),
+            title: Some("T".into()),
+            authors: Some("A".into()),
+            genres: Some("  ".into()),
+            ..RadarRequest::default()
+        };
+        assert!(!titled.fallback_says_something());
+        let described = RadarRequest {
+            series: Some("S".into()),
+            ..titled
+        };
+        assert!(described.fallback_says_something());
+        assert!(!with_work.fallback_says_something());
     }
 
     /// An axis body renames, gives the name back, sets the importance, or

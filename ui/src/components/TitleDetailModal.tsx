@@ -656,42 +656,67 @@ type TitleDetailModalProps = Parameters<typeof TitleDetailDialog>[0];
 
 /** A book opened from the taste radar's nearest books, over the dialog it was opened from. */
 interface OpenedBook {
-  /** Its library work. */
-  work_id: string;
-  /** Its title proper. */
-  title: string;
-  /** Its cover, when it has one. */
-  cover_path?: string;
+  /** Its title detail: the library's whole record once loaded, else its title and cover. */
+  detail: TitleDetail;
+  /** The library's record of it, so the dialog can play and acquire it. */
+  work: WorkDetail | null;
+}
+
+/** The books opened over one dialog, and which dialog that is. */
+interface OpenedStack {
+  /** {@link detailIdentityKey} of the dialog they were opened over. */
+  over: string;
+  /** The books, the one shown last. */
+  books: OpenedBook[];
 }
 
 /**
  * Rich title detail dialog (covers, meta links, wishlist/acquire, reviews).
  *
  * A book opened from the taste radar's "Nearest of yours" takes the
- * dialog's place; closing it goes back to the book it was opened from.
+ * dialog's place once the library's record of it has loaded, so its
+ * authors and identifiers are there before the public lookup asks for
+ * it; closing it goes back to the book it was opened from. A new title
+ * given to the dialog closes them all.
  *
  * @param props - Detail model, busy flag, close/wishlist/acquire/search handlers.
  */
 export function TitleDetailModal(props: TitleDetailModalProps) {
-  const [opened, setOpened] = useState<OpenedBook[]>([]);
-  const open = (book: OpenedBook) =>
-    setOpened((stack) => [
-      ...stack,
-      { work_id: book.work_id, title: book.title, cover_path: book.cover_path },
-    ]);
+  const over = detailIdentityKey(props.detail);
+  const [stack, setStack] = useState<OpenedStack>({ over, books: [] });
+  const opened = stack.over === over ? stack.books : [];
+  const open: OpenWork = (book) => {
+    const push = (next: OpenedBook) =>
+      setStack((s) => ({ over, books: [...(s.over === over ? s.books : []), next] }));
+    void fetchWork(book.work_id)
+      .then((work) =>
+        push({
+          detail: { ...titleDetailFromWork(work, workAcquireStatus(work)), held_work_id: work.id },
+          work,
+        }),
+      )
+      .catch(() =>
+        // Only its title and cover: the dialog tries the library again.
+        push({
+          detail: {
+            title: book.title,
+            cover_path: book.cover_path ?? null,
+            held_work_id: book.work_id,
+            showCommerce: false,
+          },
+          work: null,
+        }),
+      );
+  };
   const top = opened[opened.length - 1];
   if (!top) return <TitleDetailDialog {...props} onOpenWork={open} />;
   return (
     <TitleDetailDialog
-      key={`${opened.length}:${top.work_id}`}
-      detail={{
-        title: top.title,
-        cover_path: top.cover_path ?? null,
-        held_work_id: top.work_id,
-        showCommerce: false,
-      }}
+      key={`${opened.length}:${top.detail.work_id ?? top.detail.held_work_id ?? ""}`}
+      detail={top.detail}
+      libraryWork={top.work}
       library={props.library}
-      onClose={() => setOpened((stack) => stack.slice(0, -1))}
+      onClose={() => setStack((s) => ({ over, books: s.books.slice(0, -1) }))}
       onOpenWork={open}
     />
   );
@@ -713,6 +738,7 @@ function TitleDetailDialog({
   onMetaSearch,
   showAcquire = false,
   library,
+  libraryWork: loadedWork = null,
   extra,
   onOpenWork,
 }: {
@@ -737,9 +763,11 @@ function TitleDetailDialog({
   extra?: ReactNode;
   /** Opens a book from the taste radar's nearest books in this dialog's place. */
   onOpenWork?: OpenWork;
+  /** The library's record of the title, when the caller has already loaded it. */
+  libraryWork?: WorkDetail | null;
 }) {
   const [detail, setDetail] = useState(initial);
-  const [libraryWork, setLibraryWork] = useState<WorkDetail | null>(null);
+  const [libraryWork, setLibraryWork] = useState<WorkDetail | null>(loadedWork);
   const [libraryBusy, setLibraryBusy] = useState(false);
   const [libraryNote, setLibraryNote] = useState<string | null>(null);
   const [hints, setHints] = useState<PurchaseHint[]>(initial.purchase_hints ?? []);

@@ -220,7 +220,15 @@ export function TasteRadarChart({ axes, onOpenWork }: TasteRadarChartProps) {
   const tileId = useId();
   const tasteClipId = useId();
   if (axes.length < 3) return null;
-  const strongest = axes.reduce((best, axis, i) => (axis.score > axes[best]!.score ? i : best), 0);
+  // The interest the book fits best opens the tile: a genre spoke always
+  // reads a full fit, and says nothing of where it sits in the taste.
+  const strongest = axes.reduce(
+    (best, axis, i) =>
+      axis.picked !== "genre" && (axes[best]!.picked === "genre" || axis.score > axes[best]!.score)
+        ? i
+        : best,
+    0,
+  );
   const shownIndex = hovered ?? pinned ?? strongest;
   const shown = axes[Math.min(shownIndex, axes.length - 1)]!;
   const step = 1 / axes.length;

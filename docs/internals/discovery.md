@@ -781,7 +781,9 @@ from has the whole synopsis. When neither the work nor a wish for it has
 a description, the first synopsis among the work's pooled listings (in
 listing id order) is used, with those listings' categories and series
 where the work and its wish name none. Without it such a book is placed
-from its title alone, far from books of its kind.
+from its title alone, far from books of its kind. The taste's naming and
+the radar read the same filled text, so such a book is named, given its
+genres and placed as it was embedded.
 
 ### Which space serves
 
@@ -857,10 +859,15 @@ node whose plugin serves the model. It is queued when:
   example the first fill after a big library scan) left so many works
   without a vector that the model no longer covered nearly all of them,
   and the radar and search by meaning answered `embedding` until the
-  next hourly look or restart.
+  next hourly look or restart. A node without a model queues the job
+  for every other live node, as the one that serves the model may not be
+  the one that filled; a node with no model ends it at once.
   When the job is already queued, running or parked, the fill asks it to
   walk every work once more when it ends: it goes on from the last work
-  it read, by id, and would pass over new works behind it.
+  it read, by id, and would pass over new works behind it. A fill while
+  the job ranks and prunes at its end, and the daemon's start with a job
+  parked from before, ask the same, so the job walks again before it
+  ends.
 
 The job walks `works` in id order, 128 at a time. Each page costs one
 read of the works, one read of their stored text hashes, and model runs
@@ -1239,8 +1246,11 @@ and both are named, beside the other axes, by a genre or series other
 than each other's and a work's title. One half may keep the old name:
 a "Thriller & Suspense" of spy thrillers and detective mysteries keeps
 the spy thrillers and names the rest "Mystery". A split refused is
-logged at debug level with why. One split per axis; the axes are then ordered by weight again, heaviest
-first.
+logged at debug level with why. One split per axis and build, and none
+that would take the taste past 30 axes; the axes are then ordered by
+weight again, heaviest first. A half that kept the broad name may be
+split again by a later build, which starts from it, only while it is
+still large and mixed enough, so the splitting stops.
 
 A phrase or genre label written all in lower case or all in capitals is
 shown in title case, like the labels beside it ("science fiction" becomes
@@ -1839,7 +1849,9 @@ the book's own genres. Up to six are picked for the book (`picked`):
    they are, as an interest's does. It has no examples, adds
    nothing to a ranking and is never `ranked_by`. A store title's
    genres pick these spokes whether it is sent alone or beside a work
-   that has none.
+   that has none. A genre that a third of the taste carries is no gap
+   in it, though no one interest carries it more than the rest, and has
+   no spoke.
 4. Any room left goes to interests where the book's `position` is above
    0, the highest first, so a radar draws fewer than six spokes when the
    book sits inside no other fit.
@@ -1862,11 +1874,14 @@ drawn "Children's Audiobooks"), or where a genre spoke already drawn sits
 under the same rung: similar spokes are drawn once. The web app
 draws three or more axes as a radar and one or two as a row each, and
 marks a spoke shown because the book is near it and a spoke that is a
-genre of the book.
+genre of the book. It opens on the tile of the interest the book fits
+best, never a genre spoke's, which reads a full fit and says nothing of
+where the book sits in the taste.
 
 A library work the library knows only the title of (no genres,
 description or series) is measured by the store listing's text when the
-request sends one, as its own vector, embedded from the title alone,
+request sends one that says more than a title and authors (a genre, a
+series or a synopsis), as its own vector, embedded from the title alone,
 says nothing. It is still found in the taste by its id and its own
 vector: a work of the taste's own embedded again since the build
 answers `rebuilding`, the share its own vector has of its axis is taken
@@ -1892,7 +1907,8 @@ end). A book that fits one axis scores 0 on the others, and its
 positions still say which of them it is nearer. On an interest the
 radar draws, the position is then lifted by half the share of the
 interest's weight that carries the book's genres (the same share that
-picks the spoke), so a book the store files with an interest's works
+picks the spoke, with the book itself left out, so a book of the taste
+does not lift itself), so a book the store files with an interest's works
 moves out along its spoke even where its description reads unlike
 them: one all of whose works carry the book's genre lifts it by 0.5.
 The score, and what a ranking adds, keep the text's fit. Nothing is

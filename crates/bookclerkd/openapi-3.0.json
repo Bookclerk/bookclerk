@@ -88175,7 +88175,7 @@
         "properties": {
           "work_id": {
             "type": "string",
-            "description": "The library work to place. When set, the other fields are read\nas the store title they describe only when its text fields take\nat most 16,384 bytes together, and then: to measure the book\nwhile the work has no vector yet, while the library knows it by\nits title alone, or when the caller may not see it and their\ntaste holds no wish for it; and `genres` to pick spokes while\nneither the work nor a wish for it has genres. Otherwise the work\nwaits for its own vector, or is refused.",
+            "description": "The library work to place. When set, the other fields are read\nas the store title they describe only when its text fields take\nat most 16,384 bytes together, and then: to measure the book\nwhile the work has no vector yet, while the library knows it by\nits title alone and they name a genre, a series or a synopsis, or\nwhen the caller may not see it and their taste holds no wish for\nit; and `genres` to pick spokes while\nneither the work nor a wish for it has genres. Otherwise the work\nwaits for its own vector, or is refused.",
             "example": "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b",
             "nullable": true
           },

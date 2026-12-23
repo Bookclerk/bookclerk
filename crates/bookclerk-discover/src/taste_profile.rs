@@ -1949,13 +1949,17 @@ impl ProfileInputs {
             .collect();
         let with_vector: Vec<String> = axis_seeds.iter().map(|seed| seed.work_id.clone()).collect();
         let works = library.works_by_ids(&with_vector).await?;
-        // A wished work is named from what its wish knows of the book.
-        let wished: HashMap<String, crate::embed::WishText> = library
+        // A wished work is named from what its wish knows of the book, and
+        // a work the catalog added with a title alone from its store
+        // listing, as it was embedded.
+        let mut wished: HashMap<String, crate::embed::WishText> = library
             .list_global_request_queue()
             .await?
             .iter()
             .map(|entry| (entry.work_id.clone(), crate::embed::WishText::of(entry)))
             .collect();
+        let listed: Vec<bookclerk_library::WorkRecord> = works.values().cloned().collect();
+        crate::embed::fill_from_listings(library, &listed, &mut wished).await?;
         let books: Vec<AxisBook> = axis_seeds
             .iter()
             .map(|seed| {
@@ -2140,7 +2144,11 @@ const MIXED_MIN_HALF: usize = 5;
 /// work's title. One half may keep the old name: a mixed "Thriller &
 /// Suspense" of spy thrillers and detective mysteries leaves the spy
 /// thrillers under it and names the rest "Mystery". One split per
-/// interest.
+/// interest and build, and none that would take the taste past
+/// [`crate::MAX_FINE_INTERESTS`]. A half that kept the broad name may be
+/// split again on a later build, which starts from it: only while it is
+/// still large enough and its halves are named apart, so each split
+/// leaves smaller, more alike interests and the splitting stops.
 ///
 /// # Arguments
 ///
@@ -2160,6 +2168,10 @@ fn split_mixed(
     let names = name_axes(&groups, books);
     let count = groups.len();
     for at in 0..count {
+        // A split adds an interest: none past the most a taste holds.
+        if groups.len() >= crate::MAX_FINE_INTERESTS {
+            break;
+        }
         let Some(name) = names.get(at) else {
             continue;
         };
@@ -2552,6 +2564,13 @@ mod tests {
         // behind an interest of 7.
         let split = split_mixed(vec![(0..16).collect(), (16..23).collect()], &seeds, &books);
         assert_eq!(split.iter().map(Vec::len).collect::<Vec<_>>(), [8, 8, 7]);
+        // No split takes a taste past the most interests it may hold.
+        let mut full: Vec<Vec<usize>> = vec![(0..16).collect(), (16..23).collect()];
+        full.extend((2..crate::MAX_FINE_INTERESTS).map(|_| Vec::new()));
+        assert_eq!(
+            split_mixed(full, &seeds, &books).len(),
+            crate::MAX_FINE_INTERESTS
+        );
         // An interest named by a narrower rung is left whole, and so is
         // one too small to split.
         let one_kind =

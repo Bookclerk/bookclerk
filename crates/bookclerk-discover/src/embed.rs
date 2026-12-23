@@ -585,7 +585,9 @@ fn filled(text: Option<&str>) -> bool {
 /// A work the catalog adds from a store's series or author shelf is kept
 /// with a title and credits only, while the listing it came from has the
 /// store's whole synopsis; without it such a work is embedded from its
-/// title and lands far from books of its kind.
+/// title and lands far from books of its kind. What names the taste's
+/// interests and reads their genres (`AxisBook::of_wished`) reads the
+/// same filled text, so such a work is placed and named as it is embedded.
 ///
 /// # Arguments
 ///
@@ -596,11 +598,11 @@ fn filled(text: Option<&str>) -> bool {
 /// # Errors
 ///
 /// Returns the database error.
-async fn fill_from_listings(
+pub async fn fill_from_listings(
     library: &LibraryStore,
     works: &[WorkRecord],
     wished: &mut HashMap<String, WishText>,
-) -> Result<()> {
+) -> bookclerk_library::Result<()> {
     let missing: Vec<String> = works
         .iter()
         .filter(|work| {

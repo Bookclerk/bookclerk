@@ -446,7 +446,8 @@ async fn kept_profile(
         .works_by_ids(&ids)
         .await
         .map_err(|err| read_failed(ROUTE, &err).into_response())?;
-    let wished = wish_texts(library, &ids).await?;
+    let listed: Vec<bookclerk_library::WorkRecord> = works.values().cloned().collect();
+    let wished = wish_texts(library, &listed).await?;
     let mut titles = HashMap::with_capacity(works.len());
     let mut genres = HashMap::with_capacity(works.len());
     let mut narrowest = HashMap::with_capacity(works.len());
@@ -482,19 +483,22 @@ async fn kept_profile(
     Ok(kept)
 }
 
-/// What each open wish for one of `ids` knows of its book, by work id:
-/// what a profile is named and a wished work embedded from where the
-/// work has none of it. Only the wishes for those works are read.
+/// What each open wish for one of `works` knows of its book, by work id,
+/// and for a work with no synopsis from either, what its store listings
+/// say ([`bookclerk_discover::fill_from_listings`]): what a profile is
+/// named and a work embedded from where the work has none of it. Only the
+/// wishes and listings of those works are read.
 ///
 /// # Errors
 ///
-/// A 500 when those wishes cannot be read.
+/// A 500 when those wishes or listings cannot be read.
 async fn wish_texts(
     library: &LibraryStore,
-    ids: &[String],
+    works: &[bookclerk_library::WorkRecord],
 ) -> Result<HashMap<String, bookclerk_discover::WishText>, Response> {
-    Ok(library
-        .request_queue_for_works(ids)
+    let ids: Vec<String> = works.iter().map(|work| work.id.clone()).collect();
+    let mut wished: HashMap<String, bookclerk_discover::WishText> = library
+        .request_queue_for_works(&ids)
         .await
         .map_err(|err| read_failed(ROUTE, &err).into_response())?
         .iter()
@@ -504,7 +508,11 @@ async fn wish_texts(
                 bookclerk_discover::WishText::of(entry),
             )
         })
-        .collect())
+        .collect();
+    bookclerk_discover::fill_from_listings(library, works, &mut wished)
+        .await
+        .map_err(|err| read_failed(ROUTE, &err).into_response())?;
+    Ok(wished)
 }
 
 /// The caller's taste profile, for a route that only orders by it.
@@ -1148,8 +1156,13 @@ struct GenreWeights {
 }
 
 impl GenreWeights {
-    /// Reads `profile`'s works' genre paths from `works`.
-    fn of(profile: &SemanticProfile, works: &HashMap<String, Vec<String>>) -> Self {
+    /// Reads `profile`'s works' genre paths from `works`, leaving out
+    /// `skip` (the book being drawn, so it does not lift itself).
+    fn of(
+        profile: &SemanticProfile,
+        works: &HashMap<String, Vec<String>>,
+        skip: Option<&str>,
+    ) -> Self {
         let mut axes = Vec::with_capacity(profile.axes.len());
         let mut axis_totals = Vec::with_capacity(profile.axes.len());
         let mut taste: HashMap<String, f64> = HashMap::new();
@@ -1158,7 +1171,11 @@ impl GenreWeights {
         for axis in &profile.axes {
             let mut carried: HashMap<String, f64> = HashMap::new();
             let mut total = 0.0_f64;
-            for member in &axis.members {
+            for member in axis
+                .members
+                .iter()
+                .filter(|member| skip != Some(member.work_id.as_str()))
+            {
                 let weight = member.weight.max(0.0);
                 total += weight;
                 let paths = works.get(&member.work_id);
@@ -1246,7 +1263,7 @@ fn parts_of(
     genres: &HashMap<String, Vec<String>>,
     narrowest: &HashMap<String, Vec<String>>,
 ) -> Vec<f64> {
-    let genres = GenreWeights::of(profile, genres);
+    let genres = GenreWeights::of(profile, genres, None);
     let mut parts = vec![0.0_f64; profile.axes.len()];
     let mut seen: HashSet<&str> = HashSet::new();
     for (home, axis) in profile.axes.iter().enumerate() {
@@ -1295,14 +1312,16 @@ impl SpokeGenres<'_> {
     /// genre's share of the whole taste; 0 otherwise. A genre most of the
     /// taste carries ("Science Fiction" in a reader of science fiction)
     /// says nothing of which of its interests the book belongs to. The
-    /// members are read once ([`GenreWeights`]), not once per genre.
+    /// members are read once ([`GenreWeights`]), not once per genre, and
+    /// the book's own work ([`Self::own`]) not at all: a book of the taste
+    /// does not make its interest carry its genres.
     fn stands_for(&self, profile: &SemanticProfile) -> Vec<Vec<f64>> {
         let paths: Vec<String> = self
             .book
             .iter()
             .map(bookclerk_discover::GenreRung::path)
             .collect();
-        let weights = GenreWeights::of(profile, self.works);
+        let weights = GenreWeights::of(profile, self.works, self.own);
         (0..profile.axes.len())
             .map(|at| {
                 paths
@@ -1554,18 +1573,29 @@ fn spokes(
             continue;
         }
         let mut weight = 0.0_f64;
+        let mut whole = 0.0_f64;
         let mut counted: Vec<&ProfileMember> = Vec::new();
         let mut seen: HashSet<&str> = HashSet::new();
         for member in profile.axes.iter().flat_map(|axis| axis.members.iter()) {
+            let own = genres.own == Some(member.work_id.as_str());
+            if own || !seen.insert(member.work_id.as_str()) {
+                continue;
+            }
+            whole += member.weight.max(0.0);
             let carries = genres
                 .works
                 .get(&member.work_id)
                 .is_some_and(|keys| keys.contains(&path));
-            let own = genres.own == Some(member.work_id.as_str());
-            if carries && !own && seen.insert(member.work_id.as_str()) {
+            if carries {
                 weight += member.weight.max(0.0);
                 counted.push(member);
             }
+        }
+        // A genre the taste as a whole carries ([`CARRIES_GENRE`] of it)
+        // is no gap in it, though no one interest carries it more than the
+        // rest: no spoke says the taste lacks it.
+        if whole > 0.0 && weight / whole * CARRIES_GENRE.1 >= CARRIES_GENRE.0 {
+            continue;
         }
         let books = counted.len();
         // Whose works carry it, as for an interest: none counts as the
@@ -1842,7 +1872,7 @@ pub(crate) async fn taste_radar(
             if plain.says_something() && has_genres {
                 Some(plain)
             } else {
-                let wished = wish_texts(&library, &[id.to_string()]).await?;
+                let wished = wish_texts(&library, std::slice::from_ref(work)).await?;
                 Some(bookclerk_discover::AxisBook::of_wished(
                     work,
                     wished.get(id),
@@ -1866,11 +1896,13 @@ pub(crate) async fn taste_radar(
         .map(bookclerk_discover::narrowest_genres)
         .unwrap_or_default();
     let (book, fit): (Arc<Vec<f32>>, _) = match work_id {
-        // Known by its title alone: the listing's text says more.
+        // Known by its title alone: the listing's text says more, where
+        // it says more than a title (a book opened from another's radar
+        // sends its title alone, and its stored vector says more).
         // It is still found in the profile by its id and its own vector,
         // so a member whose vector changed waits for the rebuild and its
         // own share of its axis is taken out.
-        Some(id) if bare && request.fallback_title().is_some() => {
+        Some(id) if bare && request.fallback_says_something() => {
             let own = matrix.vector_of(id).zip(matrix.stamp_of(id));
             let listing =
                 title_vector(&state, &library, &standing, &standing.reading, &request).await;
@@ -2627,6 +2659,32 @@ pub(crate) mod tests {
         assert_eq!((genre.books, genre.share), (0, 0.0));
         assert!(genre.contribution.abs() < f32::EPSILON);
         assert_eq!(ranked_by(&axes).as_deref(), Some("ax_6"));
+        // A genre the whole taste carries is no gap in it, though no one
+        // interest carries it more than the rest: no genre spoke says the
+        // taste lacks it.
+        let everywhere: HashMap<String, Vec<String>> = (0..7)
+            .flat_map(|at| [format!("w{at}"), format!("x{at}")])
+            .map(|work| {
+                (
+                    work,
+                    bookclerk_discover::genre_paths(
+                        "Science Fiction & Fantasy > Science Fiction > Cyberpunk",
+                    ),
+                )
+            })
+            .collect();
+        let common = SpokeGenres {
+            book: genres.book.clone(),
+            works: &everywhere,
+            own: None,
+        };
+        let axes = spokes(&profile, placed_all(), &common, &[]);
+        assert!(
+            axes.iter()
+                .all(|axis| axis.id != "genre:science fiction > cyberpunk"),
+            "{:?}",
+            axes.iter().map(|axis| &axis.id).collect::<Vec<_>>()
+        );
 
         // An interest named after one work the caller did not finish or
         // rate is no spoke; the next heaviest takes its place.
@@ -2825,6 +2883,19 @@ pub(crate) mod tests {
         assert!((parts[0] - (2.0 + 0.1 / 1.1)).abs() < 1e-9, "{parts:?}");
         assert!((parts[1] - (1.0 + 1.0 / 1.1)).abs() < 1e-9, "{parts:?}");
         assert!((parts[2] - 2.0).abs() < 1e-9, "{parts:?}");
+        // The epic interest carries epic fantasy through c alone: c's own
+        // radar does not read c as its interest's reason to carry it.
+        let book = bookclerk_discover::narrowest_genres(epic);
+        let stands = |own: Option<&str>| {
+            SpokeGenres {
+                book: book.clone(),
+                works: &genres,
+                own,
+            }
+            .stands_for(&profile)
+        };
+        assert!((stands(None)[1][0] - 0.5).abs() < 1e-9);
+        assert!(stands(Some("c"))[1][0].abs() < 1e-9);
     }
 
     /// Taste slots are shared out among broad groups by weight (largest

@@ -398,6 +398,19 @@ pub(crate) async fn enqueue_discover_embed(
     trigger: JobTrigger,
 ) -> anyhow::Result<AdmitJob> {
     let node_id = this_node(state).await?;
+    enqueue_discover_embed_on(state, trigger, node_id).await
+}
+
+/// Admits a `discover_embed` job pinned to `node_id`.
+///
+/// # Errors
+///
+/// Returns the admission error.
+async fn enqueue_discover_embed_on(
+    state: &AppState,
+    trigger: JobTrigger,
+    node_id: String,
+) -> anyhow::Result<AdmitJob> {
     let (max_pending, max_attempts) = queue_limits(state).await;
     admit(
         state,
@@ -528,8 +541,10 @@ pub(crate) async fn embed_if_needed(
 /// "embedding" until the daemon restarted. A job already queued, running
 /// or parked takes this one's place, and is asked to walk the library
 /// once more when it ends ([`WorkVectors::embed_again`]): it goes by work
-/// id from where it was, and would pass over new works behind it. Does
-/// nothing on a node without a model.
+/// id from where it was, and would pass over new works behind it. A
+/// node without a model asks every other live node instead
+/// ([`embed_on_other_nodes`]), since the one that serves the model may
+/// not be the one that filled.
 ///
 /// [`WorkVectors::embed_again`]: crate::work_vectors::WorkVectors::embed_again
 ///
@@ -539,9 +554,21 @@ pub(crate) async fn embed_if_needed(
 pub(crate) async fn embed_added_works(state: &AppState) {
     let router = Arc::clone(&state.deployment_runtime().ai);
     if ModelEmbedder::current(&router).await.is_none() {
+        embed_on_other_nodes(state).await;
         return;
     }
-    match enqueue_discover_embed(state, JobTrigger::Scheduler).await {
+    let admitted = enqueue_discover_embed(state, JobTrigger::Scheduler).await;
+    walk_again_if_queued(state, admitted);
+}
+
+/// After a `discover_embed` job was asked for: when one already queued,
+/// running or parked took its place, asks that one to walk the library
+/// once more when it ends ([`WorkVectors::embed_again`]), and logs a
+/// job that could not be queued.
+///
+/// [`WorkVectors::embed_again`]: crate::work_vectors::WorkVectors::embed_again
+fn walk_again_if_queued(state: &AppState, admitted: anyhow::Result<AdmitJob>) {
+    match admitted {
         Ok(AdmitJob::Created(_)) => {}
         Ok(AdmitJob::Duplicate(_)) => {
             state
@@ -552,10 +579,43 @@ pub(crate) async fn embed_added_works(state: &AppState) {
         // The next fill that pools books asks again, and a ranking's
         // hourly recheck ([`embed_if_needed`]) catches up besides.
         Ok(AdmitJob::QueueFull) => {
-            tracing::warn!("job queue full: the embedding of the added works waits for a later fill or recheck");
+            tracing::warn!("job queue full: the embedding waits for a later fill or recheck");
         }
         Err(err) => {
+            tracing::warn!(error = %err, "could not queue the embedding of the library");
+        }
+    }
+}
+
+/// Queues a `discover_embed` job for every other live node, for works a
+/// node without a model added: a node that has no model writes nothing
+/// and ends at once, and the one that serves the model embeds them now
+/// rather than at its hourly recheck.
+async fn embed_on_other_nodes(state: &AppState) {
+    let here = match this_node(state).await {
+        Ok(node) => node,
+        Err(err) => {
             tracing::warn!(error = %err, "could not queue the embedding of the added works");
+            return;
+        }
+    };
+    let library = state.library_snapshot().await;
+    let nodes = match bookclerk_control_plane::list_node_statuses(&library).await {
+        Ok(nodes) => nodes,
+        Err(err) => {
+            tracing::warn!(error = %err, "could not list the nodes to embed the added works on");
+            return;
+        }
+    };
+    let now_ms = Utc::now().timestamp_millis();
+    for node in nodes {
+        if node.node_id == here || !node.is_live(now_ms) {
+            continue;
+        }
+        if let Err(err) =
+            enqueue_discover_embed_on(state, JobTrigger::Scheduler, node.node_id.clone()).await
+        {
+            tracing::warn!(node = %node.node_id, error = %err, "could not queue the embedding of the added works");
         }
     }
 }
@@ -669,67 +729,78 @@ async fn run_embed_turn(
             .store(false, Ordering::Release);
     }
     let turn_ends = Instant::now() + turn_duration;
-    loop {
-        if job_cancelled(ctx, &library).await {
-            anyhow::bail!("cancelled");
-        }
-        let pass = {
-            let _gate = state
-                .discover_gate
-                .clone()
-                .acquire_owned()
-                .await
-                .map_err(|_| anyhow::anyhow!("discover gate closed"))?;
-            bookclerk_discover::embed_dirty_works_from(
-                &library,
-                embedder.as_mut(),
-                Some(Instant::now() + slice),
-                resume.as_deref(),
-            )
-            .await?
-        };
-        written = written.saturating_add(pass.written);
-        if pass.finished {
-            // Works added while the walk was under way may sit behind it.
-            if state.work_vectors.embed_again.swap(false, Ordering::AcqRel) {
-                resume = None;
-                continue;
+    let (serving, pruned, reranked) = 'walks: loop {
+        loop {
+            if job_cancelled(ctx, &library).await {
+                anyhow::bail!("cancelled");
             }
-            break;
+            let pass = {
+                let _gate = state
+                    .discover_gate
+                    .clone()
+                    .acquire_owned()
+                    .await
+                    .map_err(|_| anyhow::anyhow!("discover gate closed"))?;
+                bookclerk_discover::embed_dirty_works_from(
+                    &library,
+                    embedder.as_mut(),
+                    Some(Instant::now() + slice),
+                    resume.as_deref(),
+                )
+                .await?
+            };
+            written = written.saturating_add(pass.written);
+            if pass.finished {
+                // Works added while the walk was under way may sit behind it.
+                if state.work_vectors.embed_again.swap(false, Ordering::AcqRel) {
+                    resume = None;
+                    continue;
+                }
+                break;
+            }
+            let turn = EmbedTurn {
+                model: space.model.clone(),
+                revision: space.revision.clone(),
+                after: pass.resume.context("embedding slice did not advance")?,
+                written,
+                served_before: served_before.clone(),
+            };
+            if let Some(parked) =
+                checkpoint_embed_turn(&library, ctx, &turn, Instant::now() >= turn_ends).await?
+            {
+                state.work_vectors.changed().await;
+                return Ok(parked);
+            }
+            resume = Some(turn.after);
         }
-        let turn = EmbedTurn {
-            model: space.model.clone(),
-            revision: space.revision.clone(),
-            after: pass.resume.context("embedding slice did not advance")?,
-            written,
-            served_before: served_before.clone(),
-        };
-        if let Some(parked) =
-            checkpoint_embed_turn(&library, ctx, &turn, Instant::now() >= turn_ends).await?
-        {
-            state.work_vectors.changed().await;
-            return Ok(parked);
-        }
-        resume = Some(turn.after);
-    }
-    let serving = serving_space(&library, &space).await?;
-    // Searches on this node read the new vectors at once.
-    state.work_vectors.changed().await;
-    warm_work_vectors(state).await;
-    let pruned = bookclerk_discover::prune_vectors(&library, &serving)
-        .await
-        .unwrap_or_else(|err| {
-            tracing::warn!(error = %err, "could not prune unused vectors");
-            0
+        let serving = serving_space(&library, &space).await?;
+        // Searches on this node read the new vectors at once.
+        state.work_vectors.changed().await;
+        warm_work_vectors(state).await;
+        let pruned = bookclerk_discover::prune_vectors(&library, &serving)
+            .await
+            .unwrap_or_else(|err| {
+                tracing::warn!(error = %err, "could not prune unused vectors");
+                0
+            });
+        // Rankings read other vectors now: a work's changed, or the model
+        // took over from what served before.
+        let changed = served_before.as_ref().is_none_or(|(model, revision)| {
+            *model != serving.model || *revision != serving.revision
         });
-    // Rankings read other vectors now: a work's changed, or the model
-    // took over from what served before.
-    let changed = served_before
-        .is_none_or(|(model, revision)| model != serving.model || revision != serving.revision);
-    let reranked = if written > 0 || changed {
-        rerank_every_feed(state, &library).await
-    } else {
-        0
+        let reranked = if written > 0 || changed {
+            rerank_every_feed(state, &library).await
+        } else {
+            0
+        };
+        // Works added while the job ended (it still counted as running, so
+        // their fill only asked it to walk again) are embedded by one more
+        // walk before it ends.
+        if state.work_vectors.embed_again.swap(false, Ordering::AcqRel) {
+            resume = None;
+            continue 'walks;
+        }
+        break 'walks (serving, pruned, reranked);
     };
     tracing::info!(
         model = %space.model,
@@ -795,9 +866,10 @@ pub fn spawn_model_watcher(state: Arc<AppState>) {
             if ModelEmbedder::current(&router).await.is_none() {
                 continue;
             }
-            if let Err(err) = enqueue_discover_embed(&state, JobTrigger::Scheduler).await {
-                tracing::warn!(error = %err, "could not queue the embedding of the library");
-            }
+            // A job parked before a restart was asked nothing of the
+            // works added since it parked: it walks again when it ends.
+            let admitted = enqueue_discover_embed(&state, JobTrigger::Scheduler).await;
+            walk_again_if_queued(&state, admitted);
             warm_work_vectors(&state).await;
         }
     });
