@@ -2914,3 +2914,58 @@ test("visible attachment failures retry without replacing linked pages", async (
   expect(pages).toEqual([null, "next"]);
   await expect(page.getByText("Second linked page", { exact: true })).toBeVisible();
 });
+
+/** Window sizes the screenshots leave out, and the menu each one shows. */
+const OTHER_SIZES = [
+  { name: "very wide", width: 3440, height: 1440, tabBar: false },
+  { name: "a phone on its side", width: 844, height: 390, tabBar: false },
+  { name: "a small phone on its side", width: 667, height: 375, tabBar: false },
+  { name: "a narrow phone", width: 320, height: 640, tabBar: true },
+];
+
+for (const size of OTHER_SIZES) {
+  test(`pages use the whole window: ${size.name}`, async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== "desktop", "sets its own sizes; runs once");
+    await page.setViewportSize({ width: size.width, height: size.height });
+    const { problems } = await serveSamples(page, "owner");
+    for (const path of ["/discover", "/library", "/wishlist", "/accounts", "/library-status"]) {
+      await page.goto(APP_ORIGIN + path, { waitUntil: "networkidle" });
+      const menu = page.getByRole("navigation", { name: "Main" });
+      await expect(menu).toHaveCount(1);
+      // The tab bar is the page's last thing; the other menu is in its first.
+      const top = (await menu.boundingBox())!.y;
+      expect(top > size.height / 2, `${path}: tab bar along the bottom`).toBe(size.tabBar);
+      const main = (await page.locator("main").boundingBox())!;
+      // Only the page's own padding, which never passes 1.25rem, is left.
+      expect(main.x, `${path}: space at the left`).toBeLessThanOrEqual(25);
+      expect(size.width - main.x - main.width, `${path}: space at the right`).toBeLessThanOrEqual(
+        40,
+      );
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      );
+      expect(overflow, `${path}: scrolls sideways`).toBe(0);
+    }
+    expect(problems).toEqual([]);
+  });
+}
+
+test("text and covers grow with a very wide window", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "sets its own sizes; runs once");
+  await serveSamples(page, "owner");
+  const measured: Record<number, { text: number; cover: number }> = {};
+  for (const width of [1280, 1440, 3440, 5120]) {
+    await page.setViewportSize({ width, height: 1000 });
+    await page.goto(APP_ORIGIN + "/library", { waitUntil: "networkidle" });
+    const cover = page.getByRole("region", { name: "Recently added" }).getByRole("listitem");
+    measured[width] = {
+      text: await page.evaluate(() => Number.parseFloat(getComputedStyle(document.body).fontSize)),
+      cover: Math.round((await cover.first().boundingBox())!.width),
+    };
+  }
+  expect(measured[1280]).toEqual({ text: 16, cover: 160 });
+  expect(measured[1440]).toEqual({ text: 16, cover: 160 });
+  expect(measured[3440]).toEqual({ text: 18.88, cover: 236 });
+  // No further than that: a wider window has more of them instead.
+  expect(measured[5120]).toEqual(measured[3440]);
+});

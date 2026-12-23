@@ -7,7 +7,7 @@ gives you.
 ## Screens
 
 **Discover**, **Library** and **Wishlist** are across the top of every page,
-or along the bottom on a phone. Everything else is in the account menu: press
+or along the bottom on a phone held upright. Everything else is in the account menu: press
 your picture at the top right. It also holds **Preferences**, the light and
 dark switch, **Add a branch** and **Sign out**.
 

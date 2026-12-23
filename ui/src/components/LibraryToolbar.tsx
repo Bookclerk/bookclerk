@@ -105,7 +105,7 @@ export function LibraryHeading({
   const acquireLabel = pending > 0 ? `Acquire ${pending} pending` : "Acquire pending";
   return (
     <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
-      <h1 className="font-display text-2xl font-semibold tracking-tight text-ink sm:text-3xl">
+      <h1 className="font-display text-2xl font-semibold tracking-tight text-ink sm:text-3xl short:text-xl">
         Library
       </h1>
       <div

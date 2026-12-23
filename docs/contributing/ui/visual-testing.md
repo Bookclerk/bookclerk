@@ -121,6 +121,11 @@ everything, checks the grown page with axe-core again and records it as
 with anything pinned to the bottom of the screen below it. A page that fits
 the screen has no full-page screenshot.
 
+Two more tests in the same file cover the window sizes without a
+screenshot. They check that the main pages use the whole window with the
+right menu at 3440 × 1440, 844 × 390, 667 × 375 and 320 × 640, and that text and covers
+grow in a very wide window.
+
 A new page, or a state a page shows only sometimes, gets a `PAGES` entry,
 with a scenario when the default samples don't produce it.
 

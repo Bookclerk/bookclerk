@@ -1051,7 +1051,11 @@ export function LibraryPage({
                         shownAs !== "list" &&
                           "grid grid-cols-[repeat(auto-fill,minmax(min(var(--cover),calc(50%-0.5rem)),1fr))] gap-x-4 gap-y-6 sm:gap-x-5",
                       )}
-                      style={{ "--cover": `${coverPx}px` } as CSSProperties}
+                      style={
+                        {
+                          "--cover": `calc(${coverPx / 16}rem + var(--cover-growth))`,
+                        } as CSSProperties
+                      }
                     >
                       {failure ? (
                         <ListNotice>
