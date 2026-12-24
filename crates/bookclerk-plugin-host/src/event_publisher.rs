@@ -22,6 +22,7 @@ use bookclerk_plugin_abi::{
 };
 
 use crate::consent::{EventAccess, PluginGrant};
+use crate::rpc_session::{HOST_SHARED_ACCOUNT, OPERATOR_ACCOUNT};
 use crate::PluginManifest;
 
 /// Plugin ABI result (the wire error the guest receives).
@@ -211,6 +212,16 @@ pub struct OutboxEventPublisher {
 }
 
 impl OutboxEventPublisher {
+    /// The store account whose events a read is limited to; `None` for a
+    /// session the host opened for itself ([`HOST_SHARED_ACCOUNT`],
+    /// [`OPERATOR_ACCOUNT`]) or for nobody, which reads every account's.
+    fn account_scope(&self) -> Option<&str> {
+        match self.account_id.as_str() {
+            "" | HOST_SHARED_ACCOUNT | OPERATOR_ACCOUNT => None,
+            account => Some(account),
+        }
+    }
+
     /// Validates `event` and builds the outbox row the host will insert.
     ///
     /// # Errors
@@ -299,7 +310,8 @@ impl EventPublisher for OutboxEventPublisher {
     async fn read(&self, request: EventReadRequest) -> Result<EventReadPage> {
         // Answering for one account says whose events they are, so a session
         // opened for an account reads only what may name it.
-        let readable = |sub: &&EventCatalogSubscription| self.account_id.is_empty() || sub.identity;
+        let account = self.account_scope();
+        let readable = |sub: &&EventCatalogSubscription| account.is_none() || sub.identity;
         let consented: BTreeSet<String> = self
             .readers
             .subscriptions
@@ -331,7 +343,7 @@ impl EventPublisher for OutboxEventPublisher {
                 .filter(|sub| query.types.contains(&sub.event_type))
                 .cloned()
                 .collect(),
-            account_id: (!self.account_id.is_empty()).then(|| self.account_id.clone()),
+            account_id: account.map(str::to_owned),
             plugin_key: self.plugin_id.clone(),
             retention_days: self.readers.retention_days,
             settle_secs: self.readers.settle_secs,
@@ -793,6 +805,8 @@ from = ["platform:bookclerk/source-chirp", "platform:bookclerk/source-libro"]
         let plain = account(false, "").await.expect("read");
         assert_eq!(plain.events[0].account_id, "");
         assert_eq!(plain.events[0].correlation_id, "");
+        let shared = account(false, HOST_SHARED_ACCOUNT).await.expect("read");
+        assert_eq!(shared.events, plain.events);
         let named = account(true, "").await.expect("read");
         assert_eq!(named.events[0].account_id, "acct");
         // Reading one account's events says whose they are.
@@ -878,7 +892,9 @@ from = ["platform:bookclerk/source-chirp", "platform:bookclerk/source-libro"]
         assert_eq!(a.len(), 2);
         assert!(a.iter().all(|e| e.account_id == "acct-a"));
         assert_eq!(read("acct-b").await.len(), 3);
-        assert_eq!(read("").await.len(), 5, "an unscoped invocation sees all");
+        for whole in ["", HOST_SHARED_ACCOUNT, OPERATOR_ACCOUNT] {
+            assert_eq!(read(whole).await.len(), 5, "`{whole}` sees all");
+        }
     }
 
     #[tokio::test]

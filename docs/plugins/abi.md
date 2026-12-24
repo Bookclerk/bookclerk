@@ -370,8 +370,8 @@ needs a producer.
 - **Account scope.** An invocation opened for an account reads only that
   account's events. That says whose they are, so it reads only the
   consumers whose identity is approved, and is `forbidden` when there are
-  none. An invocation with no account reads every account, as its
-  deliveries do.
+  none. An invocation the host opens for no account, such as an
+  integration's, reads every account, as its deliveries do.
 - **Where it starts.** Pass at most one of `after` (a cursor from an
   earlier page) and `since` (a `Date` or Unix milliseconds; `sinceUnixMs`
   is accepted as the same field). With neither,
