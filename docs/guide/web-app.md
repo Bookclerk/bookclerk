@@ -109,7 +109,9 @@ can do with the book:
 - **Add to shelf**, for its shelf and the days you started and finished it;
 - **Mark finished**;
 - **Acquire**, for people allowed to download books;
-- **Wishlist**, for a book the library doesn't have.
+- **Wishlist**, for a book the library doesn't have, or has only in
+  another kind of recording than the edition you opened, such as a
+  dramatised edition of a book it has as a narration.
 
 Below that, the page has:
 

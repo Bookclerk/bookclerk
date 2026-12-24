@@ -34,6 +34,12 @@ pub(crate) struct StoreBookJson {
     /// book has a library page (`GET /api/library/works/{id}`).
     #[schema(example = false)]
     held: bool,
+    /// Whether the library holds the kind of recording the address names:
+    /// false for a dramatised edition of a book held only as a narration,
+    /// which can still be wished for. An address that names a work, or a
+    /// recording whose kind is not known, answers the same as `held`.
+    #[schema(example = false)]
+    recording_held: bool,
     /// The book as the stores list it, with the prices they gave.
     card: Recommendation,
 }
@@ -60,7 +66,7 @@ fn cards_failed(route: &str, err: &bookclerk_discover::DiscoverError) -> WorksEr
 async fn answer(
     state: &AppState,
     headers: &HeaderMap,
-    held: bool,
+    (held, recording_held): (bool, bool),
     mut card: Recommendation,
 ) -> Json<StoreBookJson> {
     state
@@ -69,7 +75,44 @@ async fn answer(
     if !crate::api::caller_sees_prices(state, headers).await {
         card.hide_prices_and_links();
     }
-    Json(StoreBookJson { held, card })
+    Json(StoreBookJson {
+        held,
+        recording_held,
+        card,
+    })
+}
+
+/// Whether the library holds `work` in the kind of recording the pool
+/// listing `listing` sells, by the rule that says when a wish for it is met
+/// (`HeldTracks::satisfy`). `work` is held.
+///
+/// # Errors
+///
+/// The 500 answer when the library cannot be read.
+async fn is_recording_held(
+    library: &bookclerk_library::LibraryStore,
+    work: &str,
+    listing: &str,
+    route: &str,
+) -> Result<bool, WorksError> {
+    let recordings = library
+        .work_recordings(&[work.to_string()])
+        .await
+        .map_err(|e| read_failed(route, &e))?
+        .remove(work)
+        .unwrap_or_default();
+    let named = recordings
+        .iter()
+        .find(|r| r.listing_ids.iter().any(|id| id == listing));
+    // Of an unknown kind, any copy of the book counts.
+    let Some(wanted) = named.filter(|r| !r.held).and_then(|r| r.track.as_ref()) else {
+        return Ok(true);
+    };
+    Ok(recordings
+        .iter()
+        .filter(|r| r.held)
+        .filter_map(|r| r.track.as_ref())
+        .any(|held| wanted.accepts(held)))
 }
 
 /// Whether the library holds `work`.
@@ -127,7 +170,7 @@ pub(crate) async fn get_work_card(
     .remove(&one[0])
     .ok_or_else(not_found)?;
     let held = is_held(&library, &one[0], ROUTE).await?;
-    Ok(answer(&state, &headers, held, card).await)
+    Ok(answer(&state, &headers, (held, held), card).await)
 }
 
 /// Reads one store's product as a book: from the shared listing pool, with
@@ -187,6 +230,8 @@ pub(crate) async fn get_store_book(
         .map_err(|e| cards_failed(ROUTE, &e))?;
         if let Some((card, work)) = card.and_then(|c| c.work_id.clone().map(|w| (c, w))) {
             let held = is_held(&library, &work, ROUTE).await?;
+            let recording_held =
+                held && is_recording_held(&library, &work, &listing.id, ROUTE).await?;
             if let Some(scope) = scope.as_ref() {
                 let visible = if held {
                     work_visible(&state, &library, &[work], scope, ROUTE).await?
@@ -197,7 +242,7 @@ pub(crate) async fn get_store_book(
                     return Err(not_found());
                 }
             }
-            return Ok(answer(&state, &headers, held, card).await);
+            return Ok(answer(&state, &headers, (held, recording_held), card).await);
         }
     }
     let deployed = deployed.ok_or_else(not_found)?;
@@ -209,7 +254,7 @@ pub(crate) async fn get_store_book(
                 .is_none_or(|s| s.admits_unheld(&card.unheld_item()))
         })
         .ok_or_else(not_found)?;
-    Ok(answer(&state, &headers, false, card).await)
+    Ok(answer(&state, &headers, (false, false), card).await)
 }
 
 /// Reads how each store and book site rates a title.

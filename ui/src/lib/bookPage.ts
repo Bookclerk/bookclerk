@@ -16,6 +16,11 @@ import {
 export interface StoreBook {
   /** Whether the library holds the card's work. */
   held: boolean;
+  /**
+   * Whether it holds the kind of recording the address names: false for a
+   * dramatised edition of a book held only as a narration.
+   */
+  recording_held: boolean;
   /** The book, with the prices the stores gave. */
   card: Recommendation;
 }

@@ -180,7 +180,7 @@ function BookBody({
         manifest={manifest}
         playable={Boolean(library.canListen && work && playableEdition(work))}
         onAcquire={library.canAcquire && work ? () => void data.acquire() : undefined}
-        onWish={work || detail.wishlist_uuid ? undefined : () => void data.wish()}
+        onWish={data.recordingHeld || detail.wishlist_uuid ? undefined : () => void data.wish()}
         onUnwish={detail.wishlist_uuid ? () => void data.unwish() : undefined}
         busy={data.busy}
         problem={data.problem ?? own?.failed ?? null}

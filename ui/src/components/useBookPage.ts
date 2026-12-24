@@ -55,6 +55,11 @@ export interface BookPageData {
   detail: TitleDetail | null;
   /** The library's record, when it holds the book. */
   work: WorkDetail | null;
+  /**
+   * Whether the library holds the kind of recording the page is about. False
+   * with a `work` for a dramatised edition of a book held as a narration.
+   */
+  recordingHeld: boolean;
   /** The work's id, held or not, when one is known. */
   workId: string | null;
   /** The work's series and people with their page ids, once read. */
@@ -87,6 +92,8 @@ interface Found {
   title: CatalogTitle | null;
   /** The library's record of a held book. */
   work: WorkDetail | null;
+  /** Whether the address names a kind of recording the held book lacks. */
+  otherRecording?: boolean;
 }
 
 /** Whether a read failed because there is no such book. */
@@ -159,10 +166,12 @@ async function readProduct(
 ): Promise<Found> {
   let title = seed;
   let heldWork = "";
+  let otherRecording = false;
   try {
-    const { held, card } = await fetchStoreBook(store, product);
+    const { held, recording_held, card } = await fetchStoreBook(store, product);
     title = freshen(seed, catalogTitleFromRec(card, null));
     if (held) heldWork = card.work_id ?? "";
+    otherRecording = held && !recording_held;
   } catch (err) {
     if (!isMissing(err) || !seed) throw err;
     // A shelf's card outlives its store's answer, and a linked library's
@@ -179,7 +188,7 @@ async function readProduct(
     : title
       ? await heldCopy(title)
       : null;
-  return { title, work };
+  return { title, work, otherRecording };
 }
 
 /**
@@ -432,6 +441,7 @@ export function useBookPage(route: BookRoute, seed: BookSeed | null): BookPageDa
     state,
     detail,
     work,
+    recordingHeld: work !== null && !found.otherRecording,
     workId,
     names: people,
     hints: hints ?? detail?.purchase_hints ?? [],
@@ -443,12 +453,15 @@ export function useBookPage(route: BookRoute, seed: BookSeed | null): BookPageDa
     wish: () =>
       change(async () => {
         if (!detail || detail.wishlist_uuid) return;
+        // Beside a held copy of another kind, only the store's own numbers:
+        // the page fills gaps from the copy, which would be wished instead.
+        const ids = found.otherRecording && title ? title : detail;
         await createWishlistItem({
           title: detail.title,
           authors: detail.authors ?? undefined,
-          asin: detail.asin ?? undefined,
-          isbn: detail.isbn ?? undefined,
-          store_editions: detail.store_editions ?? undefined,
+          asin: ids.asin ?? undefined,
+          isbn: ids.isbn ?? undefined,
+          store_editions: ids.store_editions ?? undefined,
           purchase_hints: detail.purchase_hints ?? undefined,
           cover_url: detail.cover_url ?? undefined,
           description: detail.description ?? undefined,

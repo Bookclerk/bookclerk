@@ -126,6 +126,7 @@ async fn a_books_page_reads_its_card_and_reviews_within_the_scope() {
     // A held book says so, by its product or its work.
     let (_, book) = ask(&app, None, "/api/store-books/audible/B001", None).await;
     assert_eq!(book["held"], true, "{book}");
+    assert_eq!(book["recording_held"], true, "{book}");
     assert_eq!(book["card"]["work_id"], dune.as_str());
     let (status, book) = ask(&app, None, &format!("/api/works/{emma}/card"), None).await;
     assert_eq!(status, StatusCode::OK, "{book}");
@@ -253,6 +254,22 @@ async fn a_books_page_reads_its_card_and_reviews_within_the_scope() {
     let (status, page) = ask(&app, cookie, &reviews, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(page["total"], 0, "{page}");
+
+    // A narration in the library leaves the dramatised edition to wish for.
+    let mut narrated = NewBook::minimal("B00E", "acct", "us", "Emma");
+    narrated.authors = Some("Jane Austen".into());
+    library.upsert_book(&narrated).await.expect("book");
+    library
+        .refresh_library_works(std::slice::from_ref(&emma))
+        .await
+        .expect("refresh");
+    for (product, recording_held) in [("B00E", true), ("B0DE", false)] {
+        let uri = format!("/api/store-books/audible/{product}");
+        let (_, book) = ask(&app, None, &uri, None).await;
+        assert_eq!(book["card"]["work_id"], emma.as_str(), "{book}");
+        assert_eq!(book["held"], true, "{book}");
+        assert_eq!(book["recording_held"], recording_held, "{book}");
+    }
 }
 
 #[tokio::test]

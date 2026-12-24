@@ -3050,6 +3050,49 @@ test("a held book opened at its address shows the patron's wish for it", async (
   await expect(page.getByRole("button", { name: "Remove from wishlist" })).toBeVisible();
 });
 
+test("a dramatised edition can be wished for beside a held narration", async ({ page }) => {
+  await serveSamples(page, "owner");
+  const sample = answer("owner", "GET", "/api/store-books/echo/p-sign")!.json as { card: object };
+  let recording_held = false;
+  await page.route("**/api/store-books/echo/p-drama", (route) =>
+    route.fulfill({
+      json: {
+        held: true,
+        recording_held,
+        card: {
+          ...sample.card,
+          title: "The Hound, dramatised",
+          asin: null,
+          isbn: null,
+          work_id: "w-hound",
+          store_editions: [{ source: "echo", product_id: "p-drama" }],
+        },
+      },
+    }),
+  );
+  let wish: { asin?: string; isbn?: string; store_editions: object[] } | null = null;
+  await page.route("**/api/wishlist", (route) => {
+    if (route.request().method() === "POST") wish = route.request().postDataJSON();
+    return route.fulfill({ json: [] });
+  });
+  const main = page.getByRole("main", { name: "The Hound, dramatised" });
+  const button = main.getByRole("button", { name: "Wishlist", exact: true });
+  await page.goto(APP_ORIGIN + "/books/echo/p-drama");
+  // The held narration is there too: its own state can be edited.
+  await expect(main.getByRole("button", { name: "Add to shelf" })).toBeVisible();
+  await button.click();
+  // The wish names the edition on the page, not the narration's numbers.
+  await expect
+    .poll(() => wish?.store_editions)
+    .toEqual([{ source: "echo", product_id: "p-drama" }]);
+  expect(wish).not.toHaveProperty("asin");
+  expect(wish).not.toHaveProperty("isbn");
+  recording_held = true;
+  await page.reload();
+  await expect(main.getByRole("button", { name: "Add to shelf" })).toBeVisible();
+  await expect(button).toHaveCount(0);
+});
+
 test("a book's address opens it, and its links go on from there", async ({ page }) => {
   await serveSamples(page, "owner");
   await page.goto(APP_ORIGIN + "/books/w-hound?from=library");

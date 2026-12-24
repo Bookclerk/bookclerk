@@ -2585,7 +2585,7 @@ function bookPageAnswer(pathname: string): Answer | undefined {
         ? SIGN_OF_FOUR
         : null;
   return card
-    ? { json: { held: false, card } }
+    ? { json: { held: false, recording_held: false, card } }
     : { status: 404, json: { error: "book not found" } };
 }
 

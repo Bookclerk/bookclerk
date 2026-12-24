@@ -99179,12 +99179,18 @@
         "description": "The card of a book the stores sell.",
         "required": [
           "held",
+          "recording_held",
           "card"
         ],
         "properties": {
           "held": {
             "type": "boolean",
             "description": "Whether the library holds the card's work (`card.work_id`), so the\nbook has a library page (`GET /api/library/works/{id}`).",
+            "example": false
+          },
+          "recording_held": {
+            "type": "boolean",
+            "description": "Whether the library holds the kind of recording the address names:\nfalse for a dramatised edition of a book held only as a narration,\nwhich can still be wished for. An address that names a work, or a\nrecording whose kind is not known, answers the same as `held`.",
             "example": false
           },
           "card": {

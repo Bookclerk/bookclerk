@@ -2801,7 +2801,10 @@ Library current in the navigation.
 - **What the page reads.** A held work is `GET /api/library/works/{id}`. For
   the rest, `GET /api/works/{work_id}/card` and
   `GET /api/store-books/{store}/{product_id}` answer whether the library
-  holds the book and, when it doesn't, its store card. A stored listing
+  holds the book, with its store card. The second also says whether the
+  library holds that kind of recording (`recording_held`, by the rule that
+  meets a wish), so a dramatised edition can be wished for while only the
+  narration is held. A stored listing
   answers first; only a listing nothing has stored asks its store. A book
   outside the caller's scope is not found, like an unknown one.
 - **Combined ratings.** `POST /api/discover/title-ratings` takes the
