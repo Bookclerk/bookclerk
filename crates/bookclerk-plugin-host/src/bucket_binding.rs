@@ -7,7 +7,8 @@
 //! key the guest sends is checked by [`bookclerk_plugin_abi::bucket`] and
 //! joined to the prefix before the destination's storage backend sees it,
 //! and every listed key is stripped of the prefix again, so the guest can
-//! neither name nor see an object outside its prefix.
+//! neither name nor see an object outside its prefix, nor the records a
+//! local destination keeps beside its objects.
 //!
 //! The backend is looked up on every call, so a binding whose destination
 //! is deployed after the guest (or redeployed) works without a respawn, and
@@ -32,6 +33,11 @@ use bookclerk_storage::{ObjectMeta, ObjectProbe, StorageBackend, StorageError};
 use tokio::io::AsyncRead;
 
 use crate::consent::{bucket_grant, PluginGrant, PluginGrantStore};
+
+/// Most pages one `list` reads from the destination. Pages that lose half
+/// their names to hidden records fill in about ten; the cap only bounds a
+/// destination that lists nothing else.
+const MAX_LIST_CALLS: usize = 32;
 
 /// Plugin ABI result (the wire error the guest receives).
 type Result<T> = std::result::Result<T, PluginError>;
@@ -99,6 +105,83 @@ impl BucketDestination {
             })
     }
 
+    /// One page of the objects the guest may see under `prefix`.
+    ///
+    /// The destination also lists names the guest can't use, such as the
+    /// records a local one keeps beside its objects. They are left out, and
+    /// the page is filled from what follows them. `next_cursor` is set only
+    /// while another visible object follows, so a listing never ends on an
+    /// empty page.
+    ///
+    /// At most [`MAX_LIST_CALLS`] pages are read from the destination, so a
+    /// long run of hidden names can end a page early; its cursor goes on
+    /// from there.
+    ///
+    /// # Arguments
+    ///
+    /// * `prefix` - The destination prefix, the operator's folder included.
+    /// * `cursor` - The cursor of the page before, if any.
+    /// * `limit` - Most objects to return, at least 1.
+    ///
+    /// # Errors
+    ///
+    /// Returns `unavailable` when the destination is not deployed or fails,
+    /// and `invalid_cursor` when it no longer knows the cursor.
+    async fn visible_page(
+        &self,
+        prefix: &str,
+        mut cursor: Option<String>,
+        limit: u32,
+    ) -> Result<ListPage> {
+        let backend = self.backend().await?;
+        let limit = limit.max(1);
+        let mut page = ListPage::default();
+        for _ in 0..MAX_LIST_CALLS {
+            let kept = u32::try_from(page.objects.len()).unwrap_or(u32::MAX);
+            let missing = limit.saturating_sub(kept);
+            if missing == 0 {
+                // The page is full: look whether a visible object follows.
+                // Two names step over the record of the last object.
+                let Ok(ahead) = backend.list_page(prefix, cursor.as_deref(), 2).await else {
+                    // This page is whole; the next call reports the failure.
+                    return Ok(page);
+                };
+                if ahead
+                    .objects
+                    .iter()
+                    .any(|object| self.prefix.strip(&object.key).is_some())
+                {
+                    return Ok(page);
+                }
+                cursor = ahead.next_cursor;
+                page.next_cursor.clone_from(&cursor);
+            } else {
+                let listed = backend
+                    .list_page(prefix, cursor.as_deref(), missing)
+                    .await
+                    .map_err(guest_error)?;
+                page.objects
+                    .extend(listed.objects.into_iter().filter_map(|object| {
+                        Some(ObjectInfo {
+                            key: self.prefix.strip(&object.key)?,
+                            size: object.size,
+                            etag: object.etag,
+                            modified_at_ms: object.modified_at_ms,
+                            version_id: object.version_id,
+                            signature: object.signature,
+                        })
+                    }));
+                cursor = listed.next_cursor;
+                page.next_cursor.clone_from(&cursor);
+            }
+            if cursor.is_none() {
+                page.next_cursor = None;
+                return Ok(page);
+            }
+        }
+        Ok(page)
+    }
+
     /// Guest metadata for a probe of the checked guest key `key`.
     fn metadata(key: &BucketKey, probe: ObjectProbe) -> ObjectMetadata {
         ObjectMetadata {
@@ -164,36 +247,12 @@ impl Destination for BucketDestination {
         } else {
             options.limit.min(MAX_LIST_PAGE)
         };
-        let page = self
-            .backend()
-            .await?
-            .list_page(
-                &self.prefix.scope_list(&prefix),
-                options.cursor.as_deref(),
-                limit,
-            )
-            .await
-            .map_err(guest_error)?;
-        let objects = page
-            .objects
-            .into_iter()
-            .filter_map(|object| {
-                let key = self.prefix.strip(&object.key)?;
-                Some(ObjectInfo {
-                    key,
-                    size: object.size,
-                    etag: object.etag,
-                    modified_at_ms: object.modified_at_ms,
-                    version_id: object.version_id,
-                    signature: object.signature,
-                })
-            })
-            .collect();
-        Ok(ListPage {
-            objects,
-            next_cursor: page.next_cursor,
-            ..ListPage::default()
-        })
+        self.visible_page(
+            &self.prefix.scope_list(&prefix),
+            options.cursor.filter(|cursor| !cursor.is_empty()),
+            limit,
+        )
+        .await
     }
 
     async fn get(&self, key: &str, range: Option<ByteRange>) -> Result<ReadResult> {

@@ -18,6 +18,7 @@ Example:
 from __future__ import annotations
 
 import hashlib
+import re
 import time
 import unicodedata
 from collections.abc import AsyncIterator, Callable
@@ -33,6 +34,10 @@ TestBucketOperation = Literal["head", "list", "get", "put", "delete"]
 
 _MAX_BUCKET_KEY_BYTES = 1024
 """Longest key or list prefix, in UTF-8 bytes (R2's object-key limit)."""
+
+_RESERVED_KEY_SEGMENT = re.compile(r"\.bookclerk-meta\.json[. ]*\Z", re.ASCII | re.IGNORECASE)
+"""End of the names a destination keeps for itself, in any ASCII case and with
+the dots and spaces Windows would drop."""
 
 _MAX_BUCKET_CURSOR_BYTES = 4096
 """Longest list cursor the host's bucket route forwards, in bytes."""
@@ -121,7 +126,8 @@ def _check_name(what: Literal["key", "list prefix"], text: str) -> None:
 
     Raises:
         PluginError: ``invalid_params`` when it is too long, or has an empty
-            or dot segment, a backslash or a control character.
+            or dot segment, a backslash or a control character, or is a key
+            with a segment a destination keeps for itself.
     """
     if not isinstance(text, str):
         raise _invalid(f"bucket {what} must be a string")
@@ -136,6 +142,8 @@ def _check_name(what: Literal["key", "list prefix"], text: str) -> None:
         segments.pop()
     if any(segment in ("", ".", "..") for segment in segments):
         raise _invalid(f"bucket {what} has an empty or dot segment")
+    if what == "key" and any(_RESERVED_KEY_SEGMENT.search(segment) for segment in segments):
+        raise _invalid("bucket key has a segment ending in the reserved .bookclerk-meta.json")
 
 
 def _window(data: bytes, offset: int | None, length: int | None) -> bytes:

@@ -985,9 +985,10 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   well-formed body (1), a `get` or `put` query (2), or an operator folder
   and a listed key split at the first NUL (3). A key, list prefix and
   folder are accepted exactly when an independent scan of the segment
-  rules agrees. Every accepted key joined to a folder stays under it, has
-  no dot segment and strips back to itself; a listed key strips to a guest
-  key exactly when it lies under the folder with a valid rest, and joins
+  rules agrees, and a key only when no segment has the reserved ending
+  `.bookclerk-meta.json`. Every accepted key joined to a folder stays
+  under it, has no dot segment and strips back to itself; a listed key
+  strips to a guest key exactly when it lies under the folder with a valid rest, and joins
   back to what was listed. The shared oracle is
   `fuzz/oracles/bucket_request.rs`, replayed from `bookclerk-workerd`.
 - **`metrics_data_point`**: byte 0 modulo 2 picks a `/metrics/write`

@@ -458,6 +458,12 @@ The rules:
   `list` prefix follows the same rules but may end part way through a
   segment. Anything else fails with `invalid_params` before the host
   touches storage.
+- **Reserved names.** No segment of a key may end in
+  `.bookclerk-meta.json`, in upper or lower case, with or without dots and
+  spaces after it (Windows drops those). A local-disk destination
+  keeps its own record of `<key>` in `<key>.bookclerk-meta.json`, and a
+  plugin can neither open nor overwrite it. The name is reserved on every
+  destination, and `list` leaves such objects out.
 - **Scope.** The host joins each key to the operator's folder and calls
   the destination's storage backend itself, the one the library writes
   books with. A listed key outside the folder is left out. A destination
@@ -468,7 +474,9 @@ The rules:
 - **Operations.** `head`, `list`, `get` (optionally a byte range), `put`
   and `delete`. A `put` streams; it can't stage, carry a SHA-256 or be
   conditional (each answers `unsupported`), and `copy` is `unsupported`. A page holds at most
-  `maxListPage` keys.
+  `maxListPage` keys. The host fills a page past the names it leaves out,
+  so a page is shorter than its limit only at the end or after a long run
+  of them: list on while there is a `nextCursor`.
 - **Transports.** Native guests receive `Bindings.buckets`
   (`NamedBucket`), each a Cap'n Proto `Destination` that serves the
   operations above (Rust: `Bindings::take_named_bucket`). Under workerd,
@@ -510,9 +518,7 @@ on its own in a fake: queue one with `failNext` (`fail_next`).
 > A fake accepts both `a` and `a/b` as keys. A local-disk destination can't
 > hold both, because `a` would be a file and a folder at once. It answers
 > `unavailable` for a key that makes a longer path than its disk takes, such
-> as one near 1,024 bytes on macOS. Its listing also names the
-> `<key>.bookclerk-meta.json` file it keeps beside an object, which a fake
-> and an object store never list.
+> as one near 1,024 bytes on macOS.
 
 ## Metrics datasets
 
