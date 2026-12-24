@@ -954,6 +954,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         discover_excluded_sources_json TEXT NOT NULL DEFAULT '[]',
         theme TEXT NOT NULL DEFAULT 'system',
         taste_chart TEXT NOT NULL DEFAULT 'treemap',
+        library_layout TEXT NOT NULL DEFAULT 'shelves',
         updated_at TEXT NOT NULL,
         FOREIGN KEY(identity_id) REFERENCES portal_identities(id) ON DELETE CASCADE
     )",

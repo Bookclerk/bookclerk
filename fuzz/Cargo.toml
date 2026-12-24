@@ -1168,6 +1168,13 @@ test = false
 doc = false
 
 [[bin]]
+name = "works_filters_request"
+path = "fuzz_targets/works_filters_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "preferences_request"
 path = "fuzz_targets/preferences_request.rs"
 test = false

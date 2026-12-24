@@ -301,6 +301,29 @@ fn fuzz_corpus_follow_request_replays() {
     assert!(refused > 0, "every follow_request seed was accepted");
 }
 
+/// The `works_filters_request` oracle, shared with the fuzz target: a
+/// `filters` value is accepted exactly when it is one object of facets,
+/// each written once with a list of values it can have.
+#[path = "../../../fuzz/oracles/works_filters_request.rs"]
+mod works_filters_request_oracle;
+
+#[test]
+// A missing or unreadable seed is the test failing.
+#[allow(clippy::expect_used)]
+fn fuzz_corpus_works_filters_request_replays() {
+    let (mut accepted, mut refused) = (0, 0);
+    for path in corpus_files("works_filters_request") {
+        if works_filters_request_oracle::check(&std::fs::read(&path).expect("read")) {
+            accepted += 1;
+        } else {
+            refused += 1;
+        }
+    }
+    // The seeds reach both sides.
+    assert!(accepted > 0, "no works_filters_request seed was accepted");
+    assert!(refused > 0, "every works_filters_request seed was accepted");
+}
+
 /// The `preferences_request` oracle, shared with the fuzz target: a
 /// preferences body is accepted exactly when it is one object that gives
 /// each of its keys, written once, a value of the documented type.

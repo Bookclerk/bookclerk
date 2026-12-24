@@ -80,9 +80,9 @@ use crate::entities::{
 use crate::error::{LibraryError, Result};
 use crate::models::{
     user_prefs_key, AccountRecord, AcquireStatus, AcquireStatusCounts, GlobalQueueEntry,
-    ListeningProgressRecord, OidcClientRecord, PortalIdentity, QueueWisher, RequestStatus,
-    StoredPasskey, TasteChart, TitleRequestRecord, TitleRequestSourceRecord, UserPreferences,
-    UserRecord, UserRole, UserStatus,
+    LibraryLayout, ListeningProgressRecord, OidcClientRecord, PortalIdentity, QueueWisher,
+    RequestStatus, StoredPasskey, TasteChart, TitleRequestRecord, TitleRequestSourceRecord,
+    UserPreferences, UserRecord, UserRole, UserStatus,
 };
 use crate::store_support::{batch, Bump, LiveTopic};
 use crate::AtomicTxnBackend;

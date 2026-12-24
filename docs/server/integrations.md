@@ -489,7 +489,7 @@ Discover. Library rows show this cached thumbnail first and fall back to
 the full-size cover saved beside an acquired file only when the thumbnail
 can't load.
 
-The library list asks for a cover only when its row is on screen or within
+The library list asks for a cover only when its row or tile is on screen or within
 one screen above or below it, and loads its next rows at the same distance.
 A cover still loading when its row moves further away is cancelled, so
 scrolling fast through a long library loads the covers where you stop. A

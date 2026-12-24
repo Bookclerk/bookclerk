@@ -904,9 +904,16 @@ input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.works_filters_request]
+crate = "bookclerk-library"
+boundary = "The filters a signed-in caller sends GET /api/library/works: a JSON object from facet to values"
+input_from = "signed-in user"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.preferences_request]
 crate = "bookclerk-library"
-boundary = "What a signed-in caller sends PATCH /api/preferences: the views, sorts, language, theme, shelf and store lists and My Taste chart"
+boundary = "What a signed-in caller sends PATCH /api/preferences: the views, sorts, language, theme, shelf and store lists, My Taste chart and Library layout"
 input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]

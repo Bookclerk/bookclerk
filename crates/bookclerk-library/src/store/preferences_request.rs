@@ -13,7 +13,7 @@ use serde::de::value::MapAccessDeserializer;
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
-use crate::{LibraryError, Result, TasteChart};
+use crate::{LibraryError, LibraryLayout, Result, TasteChart};
 
 /// A partial preferences update: each field left out (or, but for
 /// `discover_language`, given as `null`) keeps its stored value. Keys the
@@ -48,6 +48,8 @@ pub struct PatchPreferencesBody {
     pub theme: Option<String>,
     /// Replacement chart for My Taste when set.
     pub taste_chart: Option<TasteChart>,
+    /// Replacement Library layout when set.
+    pub library_layout: Option<LibraryLayout>,
 }
 
 /// The body's fields as the JSON names them.
@@ -77,6 +79,9 @@ struct PreferencesFields {
     /// See [`PatchPreferencesBody::taste_chart`].
     #[serde(default, deserialize_with = "chart_name")]
     taste_chart: Option<TasteChart>,
+    /// See [`PatchPreferencesBody::library_layout`].
+    #[serde(default, deserialize_with = "layout_name")]
+    library_layout: Option<LibraryLayout>,
 }
 
 /// Reads the chart as a name only (or `null`): the enum's own reader
@@ -92,6 +97,22 @@ fn chart_name<'de, D: Deserializer<'de>>(
         Some(other) => Err(serde::de::Error::unknown_variant(
             other,
             &["treemap", "sunburst", "bubbles"],
+        )),
+    }
+}
+
+/// Reads the layout as a name only (or `null`), as [`chart_name`] does.
+fn layout_name<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<LibraryLayout>, D::Error> {
+    match Option::<String>::deserialize(d)?.as_deref() {
+        None => Ok(None),
+        Some("shelves") => Ok(Some(LibraryLayout::Shelves)),
+        Some("covers") => Ok(Some(LibraryLayout::Covers)),
+        Some("list") => Ok(Some(LibraryLayout::List)),
+        Some(other) => Err(serde::de::Error::unknown_variant(
+            other,
+            &["shelves", "covers", "list"],
         )),
     }
 }
@@ -131,6 +152,7 @@ impl<'de> Deserialize<'de> for PatchPreferencesBody {
             discover_excluded_sources: fields.discover_excluded_sources,
             theme: fields.theme,
             taste_chart: fields.taste_chart,
+            library_layout: fields.library_layout,
         })
     }
 }
@@ -143,8 +165,8 @@ impl<'de> Deserialize<'de> for PatchPreferencesBody {
 /// object, that write one of the body's keys twice, or that give one of
 /// them a value of another type: a string (or `null`) for the views,
 /// sorts, language and theme, a list of strings (or `null`) for the shelf
-/// and store lists, and `treemap`, `sunburst`, `bubbles` (or `null`) for
-/// the chart.
+/// and store lists, `treemap`, `sunburst`, `bubbles` (or `null`) for the
+/// chart, and `shelves`, `covers`, `list` (or `null`) for the layout.
 pub fn parse_preferences_patch(body: &[u8]) -> Result<PatchPreferencesBody> {
     serde_json::from_slice(body)
         .map_err(|err| LibraryError::Invalid(format!("preferences body: {err}")))
@@ -155,11 +177,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_chart_is_a_name_never_an_object() {
+    fn a_chart_or_layout_is_a_name_never_an_object() {
         for body in [
             &br#"{"taste_chart":{"bubbles":null}}"#[..],
             br#"{"taste_chart":"pie"}"#,
             br#"{"taste_chart":3}"#,
+            br#"{"library_layout":{"list":null}}"#,
+            br#"{"library_layout":"grid"}"#,
         ] {
             assert!(
                 matches!(parse_preferences_patch(body), Err(LibraryError::Invalid(_))),
@@ -178,11 +202,12 @@ mod tests {
     #[test]
     fn a_patch_reads_each_key_and_keeps_what_is_left_out() {
         let body = parse_preferences_patch(
-            br#"{"theme":"dark","taste_chart":"bubbles","discover_language":null,"other":1}"#,
+            br#"{"theme":"dark","taste_chart":"bubbles","library_layout":"list","discover_language":null,"other":1}"#,
         )
         .unwrap();
         assert_eq!(body.theme.as_deref(), Some("dark"));
         assert_eq!(body.taste_chart, Some(TasteChart::Bubbles));
+        assert_eq!(body.library_layout, Some(LibraryLayout::List));
         assert_eq!(body.discover_language, Some(None));
         assert_eq!(body.default_view, None);
         assert_eq!(

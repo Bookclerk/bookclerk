@@ -1,5 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Download, RefreshCw, ScanSearch } from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
+import { ChevronLeft } from "lucide-react";
 import type { AppNavProps } from "@/components/AppNav";
 import { AppTopBar } from "@/components/AppTopBar";
 import { ContinueListening } from "@/components/ContinueListening";
@@ -10,17 +18,20 @@ import { ConvertBookPanel } from "@/components/ConvertBookPanel";
 import { RealignChaptersPanel } from "@/components/RealignChaptersPanel";
 import { titleDetailFromWork } from "@/lib/titleDetail";
 import { SimilarWorks } from "@/components/SimilarWorks";
-import { WorkRow } from "@/components/WorkRow";
+import { LibraryFilters, FiltersScreen } from "@/components/LibraryFilters";
+import { useCoverWidth, useLibraryLayoutState } from "@/components/libraryLayoutState";
+import { LibraryShelf } from "@/components/LibraryShelf";
+import { LibraryHeading, LibraryToolbar } from "@/components/LibraryToolbar";
+import { WorkListHeading, WorkRow } from "@/components/WorkRow";
+import { WorkTile } from "@/components/WorkTile";
 import { JobsStrip } from "@/components/JobsStrip";
 import { WaveformThrobber } from "@/components/WaveformThrobber";
-import { ElsewhereNote, RemoteWorkRow } from "@/components/OtherLibraryRows";
+import { ElsewhereNote, RemoteWorkRow, RemoteWorkTile } from "@/components/OtherLibraryRows";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import {
   ApiError,
   acquirableEditions,
   fetchEventDeliveries,
-  fetchFacetValues,
   fetchJobs,
   fetchMeaningStatus,
   fetchStatus,
@@ -30,29 +41,29 @@ import {
   storedEditions,
   triggerAcquire,
   triggerScan,
-  type AcquireStatus,
   type AuthRole,
-  type EntityKind,
   type EventDeliveryInfo,
   type JobInfo,
   type MeaningStatus,
-  type MediaKind,
+  type LibraryLayout,
+  type ListeningStage,
   type StatusResponse,
   type WorkDetail,
-  type WorkFacet,
   type WorkSearchMode,
   type WorkSort,
   type WorkSummary,
+  type WorksFilters,
 } from "@/lib/api";
 import {
-  FACET_OPTIONS,
-  facetQuery,
+  filterCount,
+  isPersonalFilter,
   metaSearchQuery,
-  readFacetValues,
-  facetOptionGroups,
-  type FacetOption,
   readWorks,
+  keepUnchanged,
   patchWorks,
+  filtersFit,
+  withFilter,
+  withoutPersonal,
 } from "@/lib/libraryWorks";
 import {
   canChangeBranchSharing,
@@ -67,94 +78,43 @@ import {
   showsStandaloneLinkedBooks,
   type LibraryPlace,
 } from "@/lib/libraryMerge";
+import { readLibraryAddress, writeLibraryAddress, type BrowseMode } from "@/lib/libraryAddress";
 import { useWindowBooks } from "@/lib/useWindowBooks";
 import { canListenAs } from "@/lib/desktop";
 import { useLiveRefresh } from "@/lib/live";
 import { CoversNearScreen, watchNearScreen } from "@/lib/nearScreen";
 import { playableEdition } from "@/lib/playTarget";
-import { playWork } from "@/lib/webPlayer";
+import { playWork, usePlayerState } from "@/lib/webPlayer";
 import { cn, pageHeaderClass, pageWidthClass } from "@/lib/utils";
+import { workStatus } from "@/lib/workStatus";
+import { useMedia } from "@/lib/useMedia";
 
 const PAGE_SIZE = 40;
 
-/** What the Library lists: its titles, or the series, authors or narrators of them. */
-type BrowseMode = "titles" | EntityKind;
-
-/** The Library's browse modes, in the order the switch shows them. */
-const BROWSE_MODES: { value: BrowseMode; label: string }[] = [
-  { value: "titles", label: "Titles" },
-  { value: "series", label: "Series" },
-  { value: "authors", label: "Authors" },
-  { value: "narrators", label: "Narrators" },
-];
-
-/**
- * The browse mode the address names (`?browse=series`), so Back from a
- * series or person page returns to the list it was opened from.
- *
- * @returns The mode, `titles` when the address names none.
- */
-function browseFromLocation(): BrowseMode {
-  const v = new URLSearchParams(window.location.search).get("browse");
-  return v === "series" || v === "authors" || v === "narrators" ? v : "titles";
-}
-
-/**
- * Writes the browse mode into the address without a history entry.
- *
- * @param mode - The mode now shown.
- */
-function rememberBrowse(mode: BrowseMode): void {
-  const params = new URLSearchParams(window.location.search);
-  if (mode === "titles") params.delete("browse");
-  else params.set("browse", mode);
-  const search = params.toString();
-  window.history.replaceState(
-    window.history.state,
-    "",
-    `${window.location.pathname}${search ? `?${search}` : ""}${window.location.hash}`,
-  );
-}
-
 /** What a title load does; see `loadWorks` in {@link LibraryPage}. */
-type LoadKind = "replace" | "reload" | "append";
+type LoadKind = "replace" | "reread" | "reload" | "append";
 
-/** Acquire-status filter options (`all` sends none). */
-const STATUS_OPTIONS: { value: AcquireStatus | "all"; label: string }[] = [
-  { value: "all", label: "Any status" },
-  { value: "not_acquired", label: "Not acquired" },
-  { value: "queued", label: "Queued" },
-  { value: "downloading", label: "Downloading" },
-  { value: "acquired", label: "Acquired" },
-  { value: "error", label: "Error" },
-];
+/** No filters, one object so a load does not see a change in it. */
+const NO_FILTERS: WorksFilters = {};
 
-/** Media-kind filter options (`all` sends none). */
-const MEDIA_OPTIONS: { value: MediaKind | "all"; label: string }[] = [
-  { value: "all", label: "Any format" },
-  { value: "audio", label: "Audio" },
-  { value: "ebook", label: "Ebook" },
-  { value: "print", label: "Print" },
-];
+/** No values of a filter. */
+const NO_VALUES: readonly string[] = [];
 
-/** The two ways a search reads its text. */
-const SEARCH_MODES: { value: WorkSearchMode; label: string; hint: string }[] = [
-  { value: "words", label: "Words", hint: "Find titles, authors, narrators and series" },
-  { value: "meaning", label: "Meaning", hint: "Find books about what you describe" },
-];
+/** Books that are here and not started: the shelf of what to listen to next. */
+const NOT_STARTED: WorksFilters = {
+  status: ["acquired"],
+  media_kind: ["audio"],
+  progress: ["not_started"],
+};
 
-/** Page orders; a search orders by relevance instead. */
-const SORT_OPTIONS: { value: WorkSort; label: string }[] = [
-  { value: "title", label: "Title" },
-  { value: "author", label: "Author" },
-  { value: "series", label: "Series" },
-  { value: "purchased", label: "Purchase date" },
-  { value: "added", label: "Date added" },
-  { value: "length", label: "Duration" },
-];
+/** Books a store has that nobody downloaded yet. */
+const WAITING: WorksFilters = { status: ["not_acquired"] };
 
-const selectClassName =
-  "rounded-md border border-ink/15 bg-card-strong px-3 py-2 text-sm shadow-sm focus:border-teal focus:outline-none focus:ring-2 focus:ring-teal/30";
+/** The quick progress choices; any other set of values is none of them. */
+const QUICK_STAGES: readonly ListeningStage[] = ["listening", "not_started", "finished"];
+
+/** What the Library shows its titles as now; see `layout` in {@link LibraryPage}. */
+type ShownAs = LibraryLayout | null;
 
 /**
  * Library view — the library's works, searchable and filterable, with
@@ -163,6 +123,10 @@ const selectClassName =
  * library this server is a branch of or holds a library card for are in
  * the same list: a book this library has too gets an "Also in" line, and
  * one only they hold gets a row of its own in the list's order.
+ *
+ * The titles show as the viewer likes: shelves by theme over all of them,
+ * covers, or a list. A search or a filter always answers with one list, so
+ * the shelves step aside for it.
  *
  * @param props - Logout, acquire permission, nav, optional role, and
  *   whether a patron elevated to the operator.
@@ -181,6 +145,8 @@ export function LibraryPage({
   /** Whether the caller is a patron elevated to the operator. */
   elevated?: boolean;
 }) {
+  // What the address asked for when the page opened.
+  const [opened] = useState(() => readLibraryAddress(window.location.search));
   const [works, setWorks] = useState<WorkSummary[]>([]);
   // False until the first load answers, so the list shows that it is
   // loading rather than "no books".
@@ -190,35 +156,34 @@ export function LibraryPage({
   const [status, setStatus] = useState<StatusResponse | null>(null);
   const [jobs, setJobs] = useState<JobInfo[]>([]);
   const [deliveries, setDeliveries] = useState<EventDeliveryInfo[]>([]);
-  const [q, setQ] = useState("");
-  const [debouncedQ, setDebouncedQ] = useState("");
+  const [q, setQ] = useState(opened.q);
+  const [debouncedQ, setDebouncedQ] = useState(opened.q.trim());
   // Whether the search reads the words of `q` or what it means; the
   // choice is offered once the library has an embedding model.
-  const [searchMode, setSearchMode] = useState<WorkSearchMode>("words");
+  const [searchMode, setSearchMode] = useState<WorkSearchMode>(opened.searchMode);
   const [meaning, setMeaning] = useState<MeaningStatus | null>(null);
   const byMeaning = searchMode === "meaning" && meaning?.search === "ready";
-  const [statusFilter, setStatusFilter] = useState<AcquireStatus | "all">("all");
-  const [mediaFilter, setMediaFilter] = useState<MediaKind | "all">("all");
-  const [browse, setBrowseState] = useState<BrowseMode>(browseFromLocation);
-  const setBrowse = (mode: BrowseMode) => {
-    setBrowseState(mode);
-    rememberBrowse(mode);
-  };
-  const [sortKey, setSortKey] = useState<WorkSort>("title");
-  const [facet, setFacet] = useState<WorkFacet | "all">("all");
-  // The chosen value of `facet`; null until one is chosen.
-  const [facetValue, setFacetValue] = useState<string | null>(null);
-  // The menu of `facet`'s values, with the facet it was read for.
-  // The filter in force: a facet counts once a value is chosen, so picking
-  // only the facet does not reload the list.
-  const appliedFacet = facetValue === null ? "all" : facet;
-  const appliedValue = appliedFacet === "all" ? null : facetValue;
-  // Bumped by Refresh to read the facet menu again.
+  // The operator is no library user, so it has nothing to play as. In the
+  // desktop window a patron who elevated keeps listening as themselves.
+  const canListen = canListenAs(role, elevated);
+  const [picked, setFilters] = useState<WorksFilters>(opened.filters);
+  // A shared address can name tags or progress that the viewer has none of.
+  const filters = useMemo(
+    () => (canListen ? picked : withoutPersonal(picked)),
+    [canListen, picked],
+  );
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const wide = useMedia("(min-width: 64rem)");
+  const { layout, choose: chooseLayout, saveFailed: layoutUnsaved } = useLibraryLayoutState();
+  const [coverPx, setCoverPx] = useCoverWidth();
+  // Set by See all on Recently added: every title, in the shelf's order.
+  const [everything, setEverything] = useState(opened.everything);
+  // How many works pass the filters; null while the server has not said.
+  const [total, setTotal] = useState<number | null>(null);
+  const [browse, setBrowse] = useState<BrowseMode>(opened.browse);
+  const [sortKey, setSortKey] = useState<WorkSort>(opened.sort);
+  // Bumped by Refresh to read the filters' values again.
   const [facetReads, setFacetReads] = useState(0);
-  const [facetMenu, setFacetMenu] = useState<{
-    facet: WorkFacet;
-    values: FacetOption[];
-  } | null>(null);
   const [selected, setSelected] = useState<WorkSummary | null>(null);
   // The detail read for an opened work, with the id it was read for.
   const [loadedDetail, setLoadedDetail] = useState<WorkDetail | null>(null);
@@ -229,7 +194,7 @@ export function LibraryPage({
   // One load runs at a time; a request made meanwhile waits in
   // `pendingRef` and runs when it finishes (see `loadWorks`).
   const loadingRef = useRef(false);
-  const pendingRef = useRef<"replace" | "reload" | null>(null);
+  const pendingRef = useRef<Exclude<LoadKind, "append"> | null>(null);
   // Bumped by every load that replaces the list, so an answer for a
   // previous search or filter never lands on top of it.
   const generationRef = useRef(0);
@@ -245,14 +210,27 @@ export function LibraryPage({
   // whether it is still in view (the list may not have grown).
   const [sentinelCheck, setSentinelCheck] = useState(0);
   // Books of the libraries this server is a branch of or holds a card for.
-  const [place, setPlace] = useState<LibraryPlace>("all");
+  const [place, setPlace] = useState<LibraryPlace>(opened.place);
+  // The address follows without history entries, so Back leaves the Library.
+  useEffect(() => {
+    const { pathname, search, hash } = window.location;
+    const next = writeLibraryAddress(search, {
+      browse,
+      q: debouncedQ,
+      searchMode,
+      filters,
+      place,
+      sort: sortKey,
+      everything,
+    });
+    if (next !== search) {
+      window.history.replaceState(window.history.state, "", `${pathname}${next}${hash}`);
+    }
+  }, [browse, debouncedQ, searchMode, filters, place, sortKey, everything]);
   const [visibleIds, setVisibleIds] = useState("");
-  const standalone = showsStandaloneLinkedBooks({
-    place,
-    status: statusFilter,
-    media: mediaFilter,
-    facetApplied: appliedFacet !== "all",
-  });
+  const media = filters.media_kind ?? NO_VALUES;
+  const narrowed = filterCount(filters) > media.length;
+  const standalone = showsStandaloneLinkedBooks({ place, media, narrowed });
   // A local search hit may have a linked edition with a different title.
   // Check candidate ids before hiding rows the visibility observer cannot see.
   const filterByAttachment =
@@ -412,24 +390,6 @@ export function LibraryPage({
     return () => window.clearTimeout(t);
   }, [preparing, meaning, refreshMeaning]);
 
-  // Reads the value menu of the chosen facet, again on every Refresh (so a
-  // failed read can be retried).
-  useEffect(() => {
-    if (facet === "all") return;
-    let current = true;
-    readFacetValues(fetchFacetValues, facet)
-      .then((values) => {
-        if (current) setFacetMenu({ facet, values });
-      })
-      .catch((err: unknown) => {
-        if (current) setError(err instanceof Error ? err.message : "Failed to load filter values");
-      });
-    return () => {
-      current = false;
-    };
-  }, [facet, facetReads]);
-  const facetValues = facetMenu && facetMenu.facet === facet ? facetMenu.values : null;
-
   const clearWorks = useCallback(() => {
     const none: WorkSummary[] = [];
     worksRef.current = none;
@@ -437,6 +397,7 @@ export function LibraryPage({
     livePageRevisionRef.current = undefined;
     cursorRef.current = null;
     setWorks(none);
+    setTotal(null);
     setNextCursor(null);
   }, []);
 
@@ -448,6 +409,8 @@ export function LibraryPage({
    * conditionally and keeps the loaded list at an unchanged revision. A
    * changed revision starts at a new first page in the current order. Search
    * and personal facets reread their loaded range since they have no revision.
+   * `reread` reads the loaded range whatever its revision, for what rows say
+   * of the caller alone.
    * `append` reads the next page and is dropped while another load runs
    * (the sentinel asks again afterwards).
    */
@@ -464,6 +427,8 @@ export function LibraryPage({
         if (kind === "replace") {
           ++generationRef.current;
           pendingRef.current = "replace";
+        } else if (kind === "reread" && pendingRef.current !== "replace") {
+          pendingRef.current = "reread";
         } else if (kind === "reload" && pendingRef.current === null) {
           pendingRef.current = "reload";
         }
@@ -474,10 +439,9 @@ export function LibraryPage({
       const generation = kind === "append" ? generationRef.current : ++generationRef.current;
       // A changed order or expired revision starts a new bounded page. An
       // unchanged reply retains every loaded row and the current cursor.
-      const unversionedQuery =
-        Boolean(debouncedQ) || appliedFacet === "tag" || appliedFacet === "progress";
+      const unversionedQuery = Boolean(debouncedQ) || isPersonalFilter(filters);
       const wanted =
-        kind === "reload" && unversionedQuery
+        kind === "reread" || (kind === "reload" && unversionedQuery)
           ? Math.max(PAGE_SIZE, worksRef.current.length)
           : PAGE_SIZE;
       if (kind === "append") setLoadingMore(true);
@@ -490,9 +454,7 @@ export function LibraryPage({
             q: debouncedQ || undefined,
             search: byMeaning ? "meaning" : undefined,
             sort: sortKey,
-            status: statusFilter,
-            media_kind: mediaFilter === "all" ? undefined : mediaFilter,
-            ...facetQuery(appliedFacet, appliedValue),
+            filters,
           },
           wanted,
           kind === "append" && cursorRef.current !== null
@@ -504,6 +466,7 @@ export function LibraryPage({
             : undefined,
           () => generation === generationRef.current,
           clearWorks,
+          unversionedQuery ? undefined : PAGE_SIZE,
         );
         if (generation !== generationRef.current) return;
         if (read.unchanged) {
@@ -517,6 +480,7 @@ export function LibraryPage({
             succeeded = true;
             worksRef.current = patched;
             setWorks(patched);
+            if (read.total !== undefined) setTotal(read.total);
             revisionRef.current = read.revision;
             setError(null);
           } else {
@@ -527,7 +491,9 @@ export function LibraryPage({
         if (kind === "append" && !read.replaced) {
           worksRef.current = [...worksRef.current, ...read.works];
         } else {
-          worksRef.current = read.works;
+          worksRef.current =
+            kind === "reread" ? keepUnchanged(worksRef.current, read.works) : read.works;
+          setTotal(read.total ?? null);
         }
         revisionRef.current = read.revision;
         livePageRevisionRef.current = read.livePageRevision;
@@ -559,16 +525,7 @@ export function LibraryPage({
         }
       }
     },
-    [
-      debouncedQ,
-      byMeaning,
-      sortKey,
-      statusFilter,
-      mediaFilter,
-      appliedFacet,
-      appliedValue,
-      clearWorks,
-    ],
+    [debouncedQ, byMeaning, sortKey, filters, clearWorks],
   );
   // Declared before the effects that load, so a queued load runs the
   // version for the current search and filter.
@@ -752,9 +709,8 @@ export function LibraryPage({
         {
           sort: sortKey,
           q: debouncedQ,
-          status: statusFilter,
-          media: mediaFilter,
-          facetApplied: appliedFacet !== "all",
+          media,
+          narrowed,
           place: shownPlace,
           complete: loaded && nextCursor === null && attachmentsReady,
           remoteThrough: otherLibraries.through,
@@ -775,9 +731,8 @@ export function LibraryPage({
       otherLibraries.through,
       sortKey,
       debouncedQ,
-      statusFilter,
-      mediaFilter,
-      appliedFacet,
+      media,
+      narrowed,
       shownPlace,
       loaded,
       nextCursor,
@@ -789,9 +744,12 @@ export function LibraryPage({
   // are not zero matches, and a failed attachment read keeps its
   // notice instead of an empty state.
   const listState: "rows" | "loading" | "failed" | "empty" =
-    items.length > 0
+    items.length > 0 && layout !== null
       ? "rows"
-      : !loaded || (!attachmentsReady && !failure) || (standalone && otherLibraries.pending)
+      : !loaded ||
+          layout === null ||
+          (!attachmentsReady && !failure) ||
+          (standalone && otherLibraries.pending)
         ? "loading"
         : !attachmentsReady
           ? "failed"
@@ -799,9 +757,60 @@ export function LibraryPage({
             ? "empty"
             : "rows";
 
-  // The operator is no library user, so it has nothing to play as. In the
-  // desktop window a patron who elevated keeps listening as themselves.
-  const canListen = canListenAs(role, elevated);
+  // Where the listener is in the loaded books, and which of them pass a
+  // filter by progress, moves on without a new revision of the works.
+  useLiveRefresh(["playback"], () => loadWorks("reread"), { pollMs: 0, enabled: canListen });
+
+  const { speed } = usePlayerState();
+  const statusOf = (work: WorkSummary) =>
+    workStatus(work, work.listening, { personal: canListen, speed });
+
+  const searching = Boolean(debouncedQ);
+  const filtersOn = filterCount(filters) + (shownPlace === "all" ? 0 : 1);
+  const results = searching || filtersOn > 0 || everything;
+  const shownAs: ShownAs = layout === "shelves" && results ? "covers" : layout;
+  const clearFilters = () => {
+    setFilters(NO_FILTERS);
+    setPlace("all");
+  };
+  /** Leaves a search, filters or See all for the shelves they came from. */
+  const backToShelves = () => {
+    clearFilters();
+    setQ("");
+    setDebouncedQ("");
+    setSortKey("title");
+    setEverything(false);
+  };
+  const progress = filters.progress ?? NO_VALUES;
+  const stage =
+    progress.length === 0
+      ? null
+      : progress.length === 1
+        ? QUICK_STAGES.find((quick) => quick === progress[0])
+        : undefined;
+
+  // Of the other libraries' books only the ones read so far are known.
+  const elsewhere = items.filter((item) => item.kind === "remote").length;
+  // The server counts this library's books, whoever else has them.
+  const counted = shownPlace === "all" || shownPlace === "this" ? total : null;
+  const here = counted ?? items.length - elsewhere;
+  const more = nextCursor !== null || moreLinked;
+  const count =
+    listState === "loading" ? null : (
+      <>
+        {counted === null && more
+          ? `${items.length} shown, more as you scroll`
+          : `${here} ${here === 1 ? "book" : "books"}`}
+        {counted !== null || !more
+          ? elsewhere > 0
+            ? moreLinked
+              ? ", and more in other libraries"
+              : `, and ${elsewhere} ${otherHosts.length === 1 ? `at ${otherHosts[0]}` : "in other libraries"}`
+            : ""
+          : ""}
+        {loadingMore ? " · loading more…" : ""}
+      </>
+    );
 
   async function onScan() {
     setBusyKey("scan");
@@ -862,354 +871,288 @@ export function LibraryPage({
     onLogout();
   }
 
+  const handlers = {
+    busy: busyKey !== null,
+    onOpen: setSelected,
+    onPlay: canListen ? (work: WorkSummary) => void onPlayWork(work) : undefined,
+    onAcquire: canAcquire ? (work: WorkSummary) => void onAcquireWork(work) : undefined,
+  };
+  const tile = (work: WorkSummary) => (
+    <WorkTile {...handlers} work={work} status={statusOf(work)} />
+  );
+  const elsewhereNote = (entries: WindowEntryView[]) =>
+    entries.length > 0 ? <ElsewhereNote entries={entries} /> : undefined;
+  const filterPanel = (
+    <LibraryFilters
+      filters={filters}
+      onChange={setFilters}
+      place={shownPlace}
+      onPlace={setPlace}
+      hosts={otherHosts}
+      personal={canListen}
+      reads={facetReads}
+      onClear={clearFilters}
+    />
+  );
+
   return (
     <div className="flex h-full flex-col">
       <header className={pageHeaderClass}>
-        <div className={cn("flex flex-col gap-3", pageWidthClass)}>
+        <div className={pageWidthClass}>
           <AppTopBar nav={nav} onSignOut={onSignOut} />
-          <div className="flex items-center gap-3">
-            <h1 className="sr-only font-display text-2xl font-semibold tracking-tight text-ink sm:not-sr-only">
-              Library
-            </h1>
-            <div
-              role="group"
-              aria-label="Show"
-              className="flex min-w-0 flex-1 overflow-hidden rounded-md border border-ink/15 bg-card-strong text-sm shadow-sm sm:flex-none"
-            >
-              {BROWSE_MODES.map((mode) => (
-                <button
-                  key={mode.value}
-                  type="button"
-                  aria-pressed={browse === mode.value}
-                  onClick={() => setBrowse(mode.value)}
-                  className={cn(
-                    "flex-1 px-2 py-1.5 sm:px-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-teal/50",
-                    browse === mode.value
-                      ? "bg-teal/15 font-semibold text-ink"
-                      : "text-ink hover:bg-card-mid",
-                  )}
-                >
-                  {mode.label}
-                </button>
-              ))}
-            </div>
-            <div className="flex shrink-0 items-center gap-2 sm:ml-auto">
-              {/* A phone shows the icons alone, so the row stays one line. */}
-              {canAcquire ? (
-                <>
-                  <Button
-                    variant="secondary"
-                    className="px-2.5 sm:px-3.5"
-                    onClick={() => void onScan()}
-                    disabled={busyKey !== null}
-                    aria-label="Scan"
-                    title="Scan"
-                  >
-                    <ScanSearch className="h-4 w-4" aria-hidden />
-                    <span className="hidden sm:inline">Scan</span>
-                  </Button>
-                  <Button
-                    className="px-2.5 sm:px-3.5"
-                    onClick={() => void onAcquirePending()}
-                    disabled={busyKey !== null || pendingCount === 0}
-                    aria-label="Acquire pending"
-                    title="Acquire all pending"
-                  >
-                    <Download className="h-4 w-4" aria-hidden />
-                    <span className="hidden sm:inline">Acquire pending</span>
-                  </Button>
-                </>
-              ) : (
-                <Button
-                  variant="secondary"
-                  className="px-2.5 sm:px-3.5"
-                  onClick={() => {
-                    setGridReloads((n) => n + 1);
-                    void refresh();
-                  }}
-                  disabled={busyKey !== null}
-                  aria-label="Refresh"
-                  title="Refresh"
-                >
-                  <RefreshCw className="h-4 w-4" aria-hidden />
-                  <span className="hidden sm:inline">Refresh</span>
-                </Button>
-              )}
-            </div>
-          </div>
-          {browse === "titles" ? (
-            <div className="flex flex-col gap-2">
-              <div className="flex flex-col gap-2 sm:flex-row">
-                <Input
-                  value={q}
-                  onChange={(e) => setQ(e.target.value)}
-                  placeholder={
-                    byMeaning
-                      ? "Describe what you are looking for…"
-                      : "Search title, author:, narrator:, series:, asin:…"
-                  }
-                />
-                {meaning && meaning.search !== "no_model" ? (
-                  <div
-                    role="group"
-                    aria-label="Search by"
-                    className="flex shrink-0 overflow-hidden rounded-md border border-ink/15 bg-card-strong text-sm shadow-sm"
-                  >
-                    {SEARCH_MODES.map((mode) => {
-                      const preparing = mode.value === "meaning" && meaning.search !== "ready";
-                      const on = mode.value === (byMeaning ? "meaning" : "words");
-                      return (
-                        <button
-                          key={mode.value}
-                          type="button"
-                          aria-pressed={on}
-                          disabled={preparing}
-                          title={
-                            preparing
-                              ? "The library is still being prepared for search by meaning"
-                              : mode.hint
-                          }
-                          onClick={() => setSearchMode(mode.value)}
-                          className={cn(
-                            "flex-1 px-3 py-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-teal/50 disabled:cursor-not-allowed disabled:text-ink/70",
-                            on ? "bg-teal/15 font-semibold text-ink" : "text-ink hover:bg-card-mid",
-                          )}
-                        >
-                          {mode.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                ) : null}
-              </div>
-              <div
-                className={cn(
-                  "grid grid-cols-2 gap-2 sm:grid-cols-3",
-                  otherHosts.length > 0 ? "lg:grid-cols-6" : "lg:grid-cols-5",
-                )}
-              >
-                {otherHosts.length > 0 ? (
-                  <select
-                    value={shownPlace}
-                    onChange={(e) => setPlace(e.target.value as LibraryPlace)}
-                    className={selectClassName}
-                    aria-label="Library"
-                  >
-                    <option value="all">Every library</option>
-                    <option value="this">This library</option>
-                    <option value="other">Other libraries</option>
-                    <option value="yours">Yours in other libraries</option>
-                    {otherHosts.length > 1 || shownPlace.startsWith("host:")
-                      ? otherHosts.map((host) => (
-                          <option key={host} value={`host:${host}`}>
-                            {host}
-                          </option>
-                        ))
-                      : null}
-                  </select>
-                ) : null}
-                <select
-                  value={facet}
-                  onChange={(e) => {
-                    setFacet(e.target.value as WorkFacet | "all");
-                    setFacetValue(null);
-                  }}
-                  className={selectClassName}
-                  aria-label="Filter by"
-                >
-                  {FACET_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.value === "all" ? opt.label : `Filter: ${opt.label}`}
-                    </option>
-                  ))}
-                </select>
-                {facet !== "all" ? (
-                  <select
-                    value={facetValue ?? ""}
-                    onChange={(e) => setFacetValue(e.target.value === "" ? null : e.target.value)}
-                    className={selectClassName}
-                    aria-label="Filter value"
-                    disabled={facetValues === null}
-                  >
-                    <option value="">{facetValues === null ? "Loading…" : "Any"}</option>
-                    {facetOptionGroups(facetValues ?? []).map(({ group, options }) => {
-                      const items = options.map((opt) => (
-                        <option key={opt.value} value={opt.value}>
-                          {opt.label}
-                        </option>
-                      ));
-                      return group ? (
-                        <optgroup key={group} label={group}>
-                          {items}
-                        </optgroup>
-                      ) : (
-                        items
-                      );
-                    })}
-                  </select>
-                ) : null}
-                <select
-                  value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value as AcquireStatus | "all")}
-                  className={selectClassName}
-                  aria-label="Acquire status"
-                >
-                  {STATUS_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  value={mediaFilter}
-                  onChange={(e) => setMediaFilter(e.target.value as MediaKind | "all")}
-                  className={selectClassName}
-                  aria-label="Format"
-                >
-                  {MEDIA_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  value={debouncedQ ? "relevance" : sortKey}
-                  onChange={(e) => setSortKey(e.target.value as WorkSort)}
-                  className={selectClassName}
-                  aria-label="Sort by"
-                  disabled={Boolean(debouncedQ)}
-                >
-                  {debouncedQ ? <option value="relevance">Sort: Best match</option> : null}
-                  {SORT_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      Sort: {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
+        </div>
+      </header>
+
+      <div data-page-scroll className="min-h-0 flex-1 overflow-auto px-3 py-5 sm:px-5">
+        <main className={cn("flex flex-col gap-4", pageWidthClass)}>
+          <LibraryHeading
+            browse={browse}
+            onBrowse={setBrowse}
+            layout={layout}
+            onLayout={(next) => {
+              if (next === "shelves") backToShelves();
+              chooseLayout(next);
+            }}
+            busy={busyKey !== null}
+            pending={pendingCount}
+            canAcquire={canAcquire}
+            onScan={() => void onScan()}
+            onAcquirePending={() => void onAcquirePending()}
+            onRefresh={() => {
+              setGridReloads((n) => n + 1);
+              void refresh();
+            }}
+          />
+          {layoutUnsaved ? (
+            <p className="text-sm text-brick-text" role="alert">
+              Changed for this visit only. It could not be saved to your account.
+            </p>
           ) : null}
-          {browse !== "titles" ? (
-            // Scan and Acquire still report here while a browse list shows.
-            error ? (
-              <p className="text-sm font-medium text-brick-text" role="alert">
-                {error}
-              </p>
-            ) : null
-          ) : error ? (
+          {error ? (
             <div className="flex flex-wrap items-center gap-2">
               <p className="text-sm font-medium text-brick-text" role="alert">
                 {error}
               </p>
               {/* After a reset the old rows and cursor are gone; read page one again. */}
-              <Button
-                variant="secondary"
-                className="h-7 px-2 text-xs"
-                onClick={() => void loadWorks("replace")}
-              >
-                Reload list
-              </Button>
-            </div>
-          ) : (
-            <p className="text-xs text-ink/70">
-              Showing {items.length} {items.length === 1 ? "title" : "titles"}
-              {nextCursor !== null || moreLinked ? " · scroll for more" : ""}
-              {loadingMore ? " · loading more…" : ""}
-            </p>
-          )}
-        </div>
-      </header>
-
-      <div data-page-scroll className="min-h-0 flex-1 overflow-auto">
-        <main className={cn("w-full", pageWidthClass)}>
-          {browse !== "titles" ? (
-            <div className="bg-card shadow-[inset_0_1px_0_rgba(11,53,83,0.06)]">
-              <CoversNearScreen value={true}>
-                <EntityBrowseGrid key={browse} kind={browse} reload={gridReloads} />
-              </CoversNearScreen>
+              {browse === "titles" ? (
+                <Button
+                  variant="secondary"
+                  className="h-7 px-2 text-xs"
+                  onClick={() => void loadWorks("replace")}
+                >
+                  Reload list
+                </Button>
+              ) : null}
             </div>
           ) : null}
-          {browse !== "titles" ? null : (
+          {browse !== "titles" ? (
+            <CoversNearScreen value={true}>
+              <EntityBrowseGrid key={browse} kind={browse} reload={gridReloads} />
+            </CoversNearScreen>
+          ) : (
             <>
-              {/* Only on the unfiltered library: a search is for finding something else. */}
-              {canListen && !debouncedQ && appliedFacet === "all" ? <ContinueListening /> : null}
-              <div
-                ref={rowsRef}
-                className="animate-[rowIn_500ms_ease-out] bg-card shadow-[inset_0_1px_0_rgba(11,53,83,0.06)]"
-              >
-                {failure ? (
-                  <div
-                    className="flex flex-wrap items-center gap-2 border-b border-ink/10 px-3 py-2 text-xs text-ink/70 sm:px-4"
-                    role="status"
+              <LibraryToolbar
+                q={q}
+                onQ={setQ}
+                byMeaning={byMeaning}
+                meaning={meaning}
+                onSearchMode={setSearchMode}
+                filtersOn={filtersOn}
+                filtersOpen={filtersOpen}
+                onFilters={() => setFiltersOpen((open) => !open)}
+                sort={shownAs === "shelves" ? null : sortKey}
+                onSort={setSortKey}
+                searching={searching}
+                stage={stage}
+                onStage={
+                  canListen
+                    ? (next) =>
+                        setFilters((prev) => withFilter(prev, "progress", next ? [next] : []))
+                    : undefined
+                }
+                stageFits={filtersFit(withFilter(filters, "progress", ["listening"]))}
+                count={count}
+                coverWidth={
+                  shownAs === "list" || shownAs === null
+                    ? null
+                    : { px: coverPx, onChange: setCoverPx }
+                }
+              />
+              <div className="flex items-start gap-8">
+                {filtersOpen && wide ? (
+                  <aside
+                    aria-label="Filters"
+                    className="sticky top-0 max-h-[calc(100dvh-7rem)] w-60 shrink-0 overflow-y-auto pb-4 pr-1"
                   >
-                    <span>Couldn&apos;t load linked matches. {failure.message}</span>
-                    {failure.denied ? null : (
-                      <Button
-                        variant="secondary"
-                        className="h-7 px-2 text-xs"
-                        onClick={retryPageAttachments}
+                    {filterPanel}
+                  </aside>
+                ) : null}
+                <div className="min-w-0 flex-1">
+                  {shownAs === "shelves" ? (
+                    <div className="mb-6 flex flex-col gap-6">
+                      {canListen ? <ContinueListening /> : null}
+                      <LibraryShelf
+                        id="shelf-added"
+                        title="Recently added"
+                        sort="added"
+                        onSeeAll={() => {
+                          setSortKey("added");
+                          setEverything(true);
+                        }}
                       >
-                        Retry linked matches
-                      </Button>
-                    )}
-                  </div>
-                ) : null}
-                {otherLibraries.stale ? (
-                  <div
-                    className="flex flex-wrap items-center gap-2 border-b border-ink/10 px-3 py-2 text-xs text-ink/70 sm:px-4"
-                    role="status"
-                  >
-                    <span>
-                      Couldn&apos;t refresh the books of {otherHosts.join(", ")}; showing the last
-                      ones read.
-                    </span>
+                        {tile}
+                      </LibraryShelf>
+                      {canListen ? (
+                        <LibraryShelf
+                          id="shelf-not-started"
+                          title="Not started"
+                          sort="added"
+                          filters={NOT_STARTED}
+                          onSeeAll={() => {
+                            setSortKey("added");
+                            setFilters(NOT_STARTED);
+                          }}
+                        >
+                          {tile}
+                        </LibraryShelf>
+                      ) : null}
+                      {canAcquire ? (
+                        <LibraryShelf
+                          id="shelf-waiting"
+                          title="Waiting to be acquired"
+                          sort="added"
+                          filters={WAITING}
+                          onSeeAll={() => {
+                            setSortKey("added");
+                            setFilters(WAITING);
+                          }}
+                        >
+                          {tile}
+                        </LibraryShelf>
+                      ) : null}
+                      <h2 className="-mb-3 font-display text-xl font-semibold tracking-tight text-ink">
+                        All books
+                      </h2>
+                    </div>
+                  ) : layout === "shelves" ? (
                     <Button
-                      variant="secondary"
-                      className="h-7 px-2 text-xs"
-                      onClick={() => void otherLibraries.reload()}
+                      variant="ghost"
+                      className="-ml-2 mb-3 px-2 py-1"
+                      onClick={backToShelves}
                     >
-                      Try again
+                      <ChevronLeft className="h-4 w-4" aria-hidden />
+                      Back to shelves
                     </Button>
-                  </div>
-                ) : null}
-                {listState === "loading" ? (
-                  <div className="flex justify-center px-4 py-16" role="status">
-                    <WaveformThrobber size="sm" />
-                    <span className="sr-only">Loading the library…</span>
-                  </div>
-                ) : listState === "failed" ? null : listState === "empty" ? (
-                  <p className="px-4 py-16 text-center text-sm text-ink/70">
-                    No books match this view.
-                    {canAcquire
-                      ? " Run a scan or adjust filters."
-                      : " Link a store under Accounts."}
-                  </p>
-                ) : (
-                  <CoversNearScreen value={true}>
-                    {items.map((item) =>
-                      item.kind === "remote" ? (
-                        <RemoteWorkRow key={`elsewhere:${item.entry.key}`} entry={item.entry} />
+                  ) : null}
+                  <div className="@container">
+                    <div
+                      ref={rowsRef}
+                      className={cn(
+                        shownAs !== "list" &&
+                          "grid grid-cols-[repeat(auto-fill,minmax(min(var(--cover),calc(50%-0.5rem)),1fr))] gap-x-4 gap-y-6 sm:gap-x-5",
+                      )}
+                      style={{ "--cover": `${coverPx}px` } as CSSProperties}
+                    >
+                      {failure ? (
+                        <ListNotice>
+                          <span>Couldn&apos;t load linked matches. {failure.message}</span>
+                          {failure.denied ? null : (
+                            <Button
+                              variant="secondary"
+                              className="h-7 px-2 text-xs"
+                              onClick={retryPageAttachments}
+                            >
+                              Retry linked matches
+                            </Button>
+                          )}
+                        </ListNotice>
+                      ) : null}
+                      {otherLibraries.stale ? (
+                        <ListNotice>
+                          <span>
+                            Couldn&apos;t refresh the books of {otherHosts.join(", ")}; showing the
+                            last ones read.
+                          </span>
+                          <Button
+                            variant="secondary"
+                            className="h-7 px-2 text-xs"
+                            onClick={() => void otherLibraries.reload()}
+                          >
+                            Try again
+                          </Button>
+                        </ListNotice>
+                      ) : null}
+                      {listState === "loading" ? (
+                        <div className="col-span-full flex justify-center px-4 py-16" role="status">
+                          <WaveformThrobber size="sm" />
+                          <span className="sr-only">Loading the library…</span>
+                        </div>
+                      ) : listState === "failed" ? null : listState === "empty" ? (
+                        <p className="col-span-full px-4 py-16 text-center text-sm text-ink/70">
+                          No books match this view.
+                          {canAcquire
+                            ? " Run a scan or adjust filters."
+                            : " Link a store under Accounts."}
+                        </p>
                       ) : (
-                        <WorkRow
-                          key={item.work.id}
-                          work={item.work}
-                          busy={busyKey !== null}
-                          showAcquire={canAcquire}
-                          onOpen={setSelected}
-                          onPlay={canListen ? (w) => void onPlayWork(w) : undefined}
-                          onAcquire={(w) => void onAcquireWork(w)}
-                          note={
-                            item.elsewhere.length > 0 ? (
-                              <ElsewhereNote entries={item.elsewhere} />
-                            ) : undefined
-                          }
-                        />
-                      ),
-                    )}
-                  </CoversNearScreen>
-                )}
-                <div ref={sentinelRef} data-load-more className="h-8" aria-hidden />
+                        <CoversNearScreen value={true}>
+                          {shownAs === "list" ? <WorkListHeading /> : null}
+                          {items.map((item) =>
+                            item.kind === "remote" ? (
+                              shownAs === "list" ? (
+                                <RemoteWorkRow
+                                  key={`elsewhere:${item.entry.key}`}
+                                  entry={item.entry}
+                                />
+                              ) : (
+                                <RemoteWorkTile
+                                  key={`elsewhere:${item.entry.key}`}
+                                  entry={item.entry}
+                                />
+                              )
+                            ) : shownAs === "list" ? (
+                              <WorkRow
+                                key={item.work.id}
+                                {...handlers}
+                                work={item.work}
+                                status={statusOf(item.work)}
+                                note={elsewhereNote(item.elsewhere)}
+                              />
+                            ) : (
+                              <WorkTile
+                                key={item.work.id}
+                                {...handlers}
+                                listed
+                                work={item.work}
+                                status={statusOf(item.work)}
+                                note={elsewhereNote(item.elsewhere)}
+                              />
+                            ),
+                          )}
+                        </CoversNearScreen>
+                      )}
+                      <div
+                        ref={sentinelRef}
+                        data-load-more
+                        className="col-span-full h-8"
+                        aria-hidden
+                      />
+                    </div>
+                  </div>
+                </div>
               </div>
+              {filtersOpen && !wide ? (
+                <FiltersScreen
+                  done={
+                    counted === null
+                      ? "Show books"
+                      : `Show ${counted} ${counted === 1 ? "book" : "books"}`
+                  }
+                  onClose={() => setFiltersOpen(false)}
+                >
+                  {filterPanel}
+                </FiltersScreen>
+              ) : null}
             </>
           )}
         </main>
@@ -1265,9 +1208,8 @@ export function LibraryPage({
             if (kind === "genres") {
               // Genres are not in the search index: filter by the genre.
               setQ("");
-              setFacet("genre");
-              // The menu's values are concept ids; a raw label still filters.
-              setFacetValue(conceptId ?? value);
+              // The filter's values are concept ids; a raw label still filters.
+              setFilters({ genre: [conceptId ?? value] });
             } else {
               // A field query (`author:"…"`) is read by its words.
               setSearchMode("words");
@@ -1285,12 +1227,22 @@ export function LibraryPage({
           onChanged={() => void refreshMeta()}
         />
       ) : null}
-      <style>{`
-        @keyframes rowIn {
-          from { opacity: 0; transform: translateY(6px); }
-          to { opacity: 1; transform: translateY(0); }
-        }
-      `}</style>
+    </div>
+  );
+}
+
+/**
+ * A line over the Library's books about a part of them that did not load.
+ *
+ * @param props - The text and its button.
+ */
+function ListNotice({ children }: { children: ReactNode }) {
+  return (
+    <div
+      className="col-span-full flex flex-wrap items-center gap-2 border-b border-ink/10 pb-2 text-xs text-ink/70"
+      role="status"
+    >
+      {children}
     </div>
   );
 }
