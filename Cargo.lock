@@ -1532,6 +1532,7 @@ version = "0.1.0"
 dependencies = [
  "bookclerk-tls",
  "directories",
+ "gethostname",
  "getrandom 0.4.4",
  "log",
  "opentelemetry",

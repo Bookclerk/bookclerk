@@ -7,6 +7,17 @@ cd "$SRC/bookclerk/fuzz"
 # The repo's .cargo/config.toml points target-dir at the workspace root, so pin
 # it here to know where the binaries land.
 export CARGO_TARGET_DIR="$PWD/target"
+# One sanitized crate can take 5 GiB to compile, and with a job per CPU enough of
+# them overlap to run a 4-CPU, 15 GiB runner out of memory and lose it
+# (docs/contributing/fuzzing.md#build-memory-use). So allow one job per 5 GiB,
+# and never more than one per CPU.
+mem_kib=$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo)
+jobs=$((mem_kib / (5 * 1024 * 1024)))
+cpus=$(nproc)
+[ "$jobs" -le "$cpus" ] || jobs=$cpus
+[ "$jobs" -ge 1 ] || jobs=1
+export CARGO_BUILD_JOBS=$jobs
+echo "building with $jobs parallel jobs ($cpus CPUs, $((mem_kib / 1024)) MiB of memory)"
 # Keep overflow checks and debug assertions on: -O alone turns them off, and
 # integer overflow in the parsers is a bug class the targets must report.
 cargo fuzz build -O --debug-assertions

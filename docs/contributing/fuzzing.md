@@ -1495,7 +1495,8 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   keys and `v` the integer 1, and is `books` with `after` (a
   cursor string: empty, or up to 64 letters, digits and `-`) and no
   listing field, `copy.grant` with a well-formed `store`, `product_id`
-  and optional `marketplace` and no `after`, or `person.push` (a
+  and optional `marketplace`, at most 16 well-formed `languages` and no
+  `after`, or `person.push` (a
   `clerk` id of 1 to 64 letters, digits, `-` and `_` and at most 500
   `records`) or `person.pull` (a `clerk` id and an integer `cursor`). A library frame is refused when it is not one
   object, repeats a key, has another `v` or an unknown `type`, or carries
@@ -4349,6 +4350,19 @@ instead of fuzzing with the stock lookup. Bump the image as described in
 The build config lives in `.clusterfuzzlite/` (`Dockerfile`, `build.sh`,
 `project.yaml`). `build.sh` packages every target `cargo fuzz list`
 reports.
+
+### Build memory use
+
+The address sanitizer makes large crates expensive to compile: DataFusion's
+physical plan takes over 5 GiB, `bookclerk-library-schema` over 4 GiB and
+`bookclerk-library` nearly 4 GiB. A default build starts one job per CPU, and
+on four CPUs those crates overlap about halfway through. The build alone then
+used 12 GiB of a 16 GiB machine. A GitHub-hosted runner that runs out of memory
+is lost without a log and fails 45 minutes later.
+
+So `build.sh` allows one job per 5 GiB of memory, which is three on a
+GitHub-hosted runner. The same build then peaked under 10 GiB. It prints the
+number it chose at the start of the build.
 
 ### Build disk use
 
