@@ -177,6 +177,8 @@ const PAGES: AppPage[] = [
     },
   },
   { name: "status", viewer: "owner", path: "/library-status" },
+  { name: "activity", viewer: "owner", path: "/activity" },
+  { name: "activity-upkeep", viewer: "operator", path: "/activity?upkeep=1" },
   { name: "observability", viewer: "owner", path: "/observability" },
   {
     name: "observability-data-points",
@@ -750,7 +752,9 @@ test("attachment-only filters show local matches past the linked page boundary",
   await expect(page.locator("main p").getByText("1 book", { exact: true })).toBeVisible();
   await expect.poll(() => requests.includes("solo,zulu")).toBe(true);
   expect(requests).toContain("");
-  expect(requests).not.toContain(null);
+  // The unfiltered list may still ask for its next page until the filter is
+  // on; from the first filtered request on, every request is filtered.
+  expect(requests.slice(requests.findIndex((ids) => ids !== null))).not.toContain(null);
 });
 
 test("recording tabs move on every key press before the pages arrive", async ({ page }) => {
@@ -1983,45 +1987,63 @@ async function unroll(page: Page, steady: () => Promise<void>): Promise<boolean>
   }
   return true;
 }
+/**
+ * Opens a page with the samples behind it, runs its steps and waits until it
+ * looks settled.
+ *
+ * @param page - The browser page.
+ * @param p - The page to open.
+ * @param theme - The colour scheme to show it in.
+ * @returns The API problems seen so far, and the wait to repeat after a
+ *   change to the page.
+ */
+async function openSettled(
+  page: Page,
+  p: AppPage,
+  theme: (typeof THEMES)[number],
+): Promise<{ problems: string[]; steady: () => Promise<void> }> {
+  const { problems, settled } = await serveSamples(page, p.viewer, p.scenario);
+  await page.clock.setFixedTime(NOW_MS);
+  await page.emulateMedia({ colorScheme: theme });
+  await page.goto(APP_ORIGIN + p.path, { waitUntil: "networkidle" });
+  try {
+    await p.prepare?.(page);
+  } catch (err) {
+    // A step that found nothing often means a request went unanswered.
+    throw new Error(`${String(err)}\nAPI problems so far: ${problems.join("; ") || "none"}`);
+  }
+  const steady = async (): Promise<void> => {
+    if (p.idle !== false) {
+      await page.waitForLoadState("networkidle");
+      await settled();
+    }
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+      // Finish entrance animations (a dialog fading in) so axe and the
+      // screenshot see the settled page; endless ones (spinners) stay.
+      for (const animation of document.getAnimations()) {
+        if (animation.effect?.getComputedTiming().endTime !== Infinity) animation.finish();
+      }
+      await Promise.all(
+        [...document.images].map((img) =>
+          // A lazy cover past the edge of a sideways shelf never loads.
+          img.complete || img.getBoundingClientRect().left >= innerWidth
+            ? null
+            : img.decode().catch(() => null),
+        ),
+      );
+    });
+  };
+  await steady();
+  expect(problems, "API requests the samples answer as the OpenAPI document says").toEqual([]);
+  return { problems, steady };
+}
+
 for (const p of PAGES) {
   for (const theme of THEMES) {
     test(`app ${p.name} (${theme})`, async ({ page }, testInfo) => {
-      const { problems, settled } = await serveSamples(page, p.viewer, p.scenario);
       await startRecording(page);
-      await page.clock.setFixedTime(NOW_MS);
-      await page.emulateMedia({ colorScheme: theme });
-      await page.goto(APP_ORIGIN + p.path, { waitUntil: "networkidle" });
-      try {
-        await p.prepare?.(page);
-      } catch (err) {
-        // A step that found nothing often means a request went unanswered.
-        throw new Error(`${String(err)}\nAPI problems so far: ${problems.join("; ") || "none"}`);
-      }
-      const steady = async (): Promise<void> => {
-        if (p.idle !== false) {
-          await page.waitForLoadState("networkidle");
-          await settled();
-        }
-        await page.evaluate(async () => {
-          await document.fonts.ready;
-          // Finish entrance animations (a dialog fading in) so axe and the
-          // screenshot see the settled page; endless ones (spinners) stay.
-          for (const animation of document.getAnimations()) {
-            if (animation.effect?.getComputedTiming().endTime !== Infinity) animation.finish();
-          }
-          await Promise.all(
-            [...document.images].map((img) =>
-              // A lazy cover past the edge of a sideways shelf never loads.
-              img.complete || img.getBoundingClientRect().left >= innerWidth
-                ? null
-                : img.decode().catch(() => null),
-            ),
-          );
-        });
-      };
-      await steady();
-      expect(problems, "API requests the samples answer as the OpenAPI document says").toEqual([]);
-
+      const { problems, steady } = await openSettled(page, p, theme);
       await expectNoViolations(page);
 
       if (testInfo.project.name !== "phone") {
@@ -2047,6 +2069,65 @@ for (const p of PAGES) {
     });
   }
 }
+
+/**
+ * Pages also shot very wide and on a phone held sideways, in light only, to
+ * keep the check quick: the main pages, and one of each kind of layout.
+ */
+const SIZED_PAGES = new Set([
+  "sign-in",
+  "discover",
+  "discover-search",
+  "library",
+  "library-list",
+  "book-details",
+  "series-page",
+  "wishlist",
+  "my-taste",
+  "accounts",
+  "status",
+  "activity",
+  "observability",
+  "settings-account",
+  "settings-plugins",
+  "plugin-consent",
+  "player",
+  "now-playing",
+]);
+
+/**
+ * The extra sizes. Their screenshots carry the size in their name and sit in
+ * the desktop folder, since they are not projects of their own.
+ */
+const EXTRA_SIZES = [
+  { name: "wide", use: { viewport: { width: 3440, height: 1440 } } },
+  {
+    name: "sideways",
+    use: { viewport: { width: 844, height: 390 }, isMobile: true, hasTouch: true },
+  },
+];
+
+for (const size of EXTRA_SIZES) {
+  test.describe(`${size.name} window`, () => {
+    test.use(size.use);
+    for (const p of PAGES.filter(({ name }) => SIZED_PAGES.has(name))) {
+      test(`app ${p.name} (${size.name})`, async ({ page }, testInfo) => {
+        test.skip(testInfo.project.name !== "desktop", "sets its own size; runs once");
+        const { problems } = await openSettled(page, p, "light");
+        await expectNoViolations(page);
+        await expect(page).toHaveScreenshot(`app--${p.name}--${size.name}--light.png`);
+        expect(problems, "API requests the samples answer as the OpenAPI document says").toEqual(
+          [],
+        );
+      });
+    }
+  });
+}
+
+test("every page shot at the extra sizes exists", () => {
+  const names = new Set(PAGES.map(({ name }) => name));
+  expect([...SIZED_PAGES].filter((name) => !names.has(name))).toEqual([]);
+});
 
 test("the Library's shelves step aside for a filter, a search and See all, and come back", async ({
   page,
@@ -3069,4 +3150,99 @@ test("visible attachment failures retry without replacing linked pages", async (
   expect(reads).toBe(3);
   expect(pages).toEqual([null, "next"]);
   await expect(page.getByText("Second linked page", { exact: true })).toBeVisible();
+});
+
+test("Activity repeats a failed download, answers a delivery and opens what failed", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "the same at every size; runs once");
+  const { problems } = await serveSamples(page, "owner");
+  const sent: [string, unknown][] = [];
+  // Both routes only queue work, so the sample answers cover neither.
+  for (const url of ["**/api/library/acquire", "**/api/events/deliveries/*/acknowledge"]) {
+    await page.route(url, async (route) => {
+      sent.push([new URL(route.request().url()).pathname, route.request().postDataJSON()]);
+      await route.fulfill({ json: { ok: true, message: "accepted", job_id: "job-9" } });
+    });
+  }
+  await page.goto(APP_ORIGIN + "/library");
+  await page
+    .getByRole("link", {
+      name: "Activity: 1 in progress, 1 scan under way, 1 to try again, 1 did not download, 1 delivery stopped",
+    })
+    .click();
+  await expect(page).toHaveURL(/\/activity$/);
+  await page.getByRole("button", { name: "Try again: The Time Machine did not download" }).click();
+  await expect(page.getByText("Asked for again")).toBeAttached();
+  await page.getByRole("button", { name: "Dismiss: delivery to discord" }).click();
+  await expect(page.getByText("Dismiss: delivery to discord")).toBeAttached();
+  expect(sent).toEqual([
+    ["/api/library/acquire", { titles: ["B0SAMPLE04"], force: false, pdf_only: false }],
+    ["/api/events/deliveries/evt-discord%3Adiscord/acknowledge", {}],
+  ]);
+
+  await expect(page.getByText("Cleared out old pictures", { exact: true })).toHaveCount(0);
+  await page.getByRole("link", { name: "Show the library's own upkeep (1)" }).click();
+  await expect(page.getByText("Cleared out old pictures", { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\?upkeep=1$/);
+
+  await page.getByRole("link", { name: /^\d+ did not download$/ }).click();
+  await expect(page).toHaveURL(/\/library\?status=error$/);
+  await expect(page.locator("[data-work-id]")).toHaveCount(1);
+  expect(problems).toEqual([]);
+});
+
+/** Window sizes checked for the layout's edges, and the menu each one shows. */
+const OTHER_SIZES = [
+  { name: "very wide", width: 3440, height: 1440, tabBar: false },
+  { name: "a phone on its side", width: 844, height: 390, tabBar: false },
+  { name: "a small phone on its side", width: 667, height: 375, tabBar: false },
+  { name: "a narrow phone", width: 320, height: 640, tabBar: true },
+];
+
+for (const size of OTHER_SIZES) {
+  test(`pages use the whole window: ${size.name}`, async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== "desktop", "sets its own sizes; runs once");
+    await page.setViewportSize({ width: size.width, height: size.height });
+    const { problems } = await serveSamples(page, "owner");
+    for (const path of ["/discover", "/library", "/wishlist", "/accounts", "/library-status"]) {
+      await page.goto(APP_ORIGIN + path, { waitUntil: "networkidle" });
+      const menu = page.getByRole("navigation", { name: "Main" });
+      await expect(menu).toHaveCount(1);
+      // The tab bar is the page's last thing; the other menu is in its first.
+      const top = (await menu.boundingBox())!.y;
+      expect(top > size.height / 2, `${path}: tab bar along the bottom`).toBe(size.tabBar);
+      const main = (await page.locator("main").boundingBox())!;
+      // Only the page's own padding, which never passes 1.25rem, is left.
+      expect(main.x, `${path}: space at the left`).toBeLessThanOrEqual(25);
+      expect(size.width - main.x - main.width, `${path}: space at the right`).toBeLessThanOrEqual(
+        40,
+      );
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      );
+      expect(overflow, `${path}: scrolls sideways`).toBe(0);
+    }
+    expect(problems).toEqual([]);
+  });
+}
+
+test("text and covers grow with a very wide window", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "sets its own sizes; runs once");
+  await serveSamples(page, "owner");
+  const measured: Record<number, { text: number; cover: number }> = {};
+  for (const width of [1280, 1440, 3440, 5120]) {
+    await page.setViewportSize({ width, height: 1000 });
+    await page.goto(APP_ORIGIN + "/library", { waitUntil: "networkidle" });
+    const cover = page.getByRole("region", { name: "Recently added" }).getByRole("listitem");
+    measured[width] = {
+      text: await page.evaluate(() => Number.parseFloat(getComputedStyle(document.body).fontSize)),
+      cover: Math.round((await cover.first().boundingBox())!.width),
+    };
+  }
+  expect(measured[1280]).toEqual({ text: 16, cover: 160 });
+  expect(measured[1440]).toEqual({ text: 16, cover: 160 });
+  expect(measured[3440]).toEqual({ text: 18.88, cover: 236 });
+  // No further than that: a wider window has more of them instead.
+  expect(measured[5120]).toEqual(measured[3440]);
 });

@@ -211,10 +211,10 @@ like when it last sent it, in its own `LISTENING_STATE` database:
 - Until you approve that database in the plugin's consent, every sync
   sends all progress, as before.
 - One sync makes at most about 1,000 requests to Audiobookshelf. On a
-  large server a sync can stop there. Every sync starts again from the
-  first person, so later people may still be missed.
-  With the database approved, a later sync skips progress it already sent
-  and so may reach more of the rest.
+  large server a sync can stop there, and the next one goes on from that
+  point, so everybody has their turn after enough syncs. This needs the
+  database: until you approve it, every sync starts again from the first
+  person.
 
 ### Listening history
 

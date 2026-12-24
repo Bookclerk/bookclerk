@@ -22,7 +22,10 @@ export function PageHeading({
   return (
     <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
       <div className="min-w-0 flex-1 basis-72 space-y-1">
-        <h1 id={id} className="font-display text-2xl font-semibold tracking-tight text-ink">
+        <h1
+          id={id}
+          className="font-display text-2xl font-semibold tracking-tight text-ink short:text-xl"
+        >
           {title}
         </h1>
         {children}

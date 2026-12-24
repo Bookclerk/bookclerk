@@ -24,15 +24,12 @@ import { LibraryShelf } from "@/components/LibraryShelf";
 import { LibraryHeading, LibraryToolbar } from "@/components/LibraryToolbar";
 import { WorkListHeading, WorkRow } from "@/components/WorkRow";
 import { WorkTile } from "@/components/WorkTile";
-import { JobsStrip } from "@/components/JobsStrip";
 import { WaveformThrobber } from "@/components/WaveformThrobber";
 import { ElsewhereNote, RemoteWorkRow, RemoteWorkTile } from "@/components/OtherLibraryRows";
 import { Button } from "@/components/ui/button";
 import {
   ApiError,
   acquirableEditions,
-  fetchEventDeliveries,
-  fetchJobs,
   fetchMeaningStatus,
   fetchStatus,
   fetchWork,
@@ -42,8 +39,6 @@ import {
   triggerAcquire,
   triggerScan,
   type AuthRole,
-  type EventDeliveryInfo,
-  type JobInfo,
   type MeaningStatus,
   type LibraryLayout,
   type ListeningStage,
@@ -153,8 +148,6 @@ export function LibraryPage({
   // Cursor of the page after those shown; null once the last is shown.
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [status, setStatus] = useState<StatusResponse | null>(null);
-  const [jobs, setJobs] = useState<JobInfo[]>([]);
-  const [deliveries, setDeliveries] = useState<EventDeliveryInfo[]>([]);
   const [q, setQ] = useState(opened.q);
   const [debouncedQ, setDebouncedQ] = useState(opened.q.trim());
   const [meaning, setMeaning] = useState<MeaningStatus | null>(null);
@@ -537,14 +530,7 @@ export function LibraryPage({
   const refreshMeta = useCallback(async () => {
     if (!canAcquire) return;
     try {
-      const [statusRes, jobsRes, deliveriesRes] = await Promise.all([
-        fetchStatus(),
-        fetchJobs(),
-        fetchEventDeliveries(),
-      ]);
-      setStatus(statusRes);
-      setJobs(jobsRes);
-      setDeliveries(deliveriesRes);
+      setStatus(await fetchStatus());
     } catch {
       // operator-only endpoints; ignore for portal
     }
@@ -569,11 +555,11 @@ export function LibraryPage({
     };
   }, [refresh]);
 
-  // Job and delivery strips follow the live socket; while it is down they
-  // poll as before. While it is up a slow poll still runs, so a refresh
+  // The count of books to acquire follows the live socket; while it is down
+  // it is polled. While it is up a slow poll still runs, so a refresh
   // that failed once (it keeps the last snapshot) is retried even when no
   // watched topic changes again.
-  useLiveRefresh(["jobs", "deliveries", "library"], refreshMeta, {
+  useLiveRefresh(["jobs", "library"], refreshMeta, {
     pollMs: 4000,
     openPollMs: 30_000,
     enabled: canAcquire,
@@ -1047,7 +1033,11 @@ export function LibraryPage({
                         shownAs !== "list" &&
                           "grid grid-cols-[repeat(auto-fill,minmax(min(var(--cover),calc(50%-0.5rem)),1fr))] gap-x-4 gap-y-6 sm:gap-x-5",
                       )}
-                      style={{ "--cover": `${coverPx}px` } as CSSProperties}
+                      style={
+                        {
+                          "--cover": `calc(${coverPx / 16}rem + var(--cover-growth))`,
+                        } as CSSProperties
+                      }
                     >
                       {failure ? (
                         <ListNotice>
@@ -1210,15 +1200,6 @@ export function LibraryPage({
               setQ(metaSearchQuery(kind, value));
             }
           }}
-        />
-      ) : null}
-
-      {canAcquire ? (
-        <JobsStrip
-          status={status}
-          jobs={jobs}
-          deliveries={deliveries}
-          onChanged={() => void refreshMeta()}
         />
       ) : null}
     </div>
