@@ -47,6 +47,7 @@ plugin. The design is in the
 | `ol-import.ts`               | The Open Library import's steps: decode (editions, then authors and works), merge, partition, publish     |
 | `import-workflow.ts`         | The import as a Workflow, over the bucket and HTTP range reads                                            |
 | `scripts/measure-dump.ts`    | Measures decoding, parsing and the index on a dump sample                                                 |
+| `scripts/import-local.ts`     | Runs the Open Library import on a workstation, from downloaded dumps into a folder laid out like the bucket |
 | `scripts/export-texts.ts`    | Writes each work's embedding text from a generation's record files                                        |
 | `scripts/pack-vectors.ts`    | Packs an embedding job's vectors into files and prints the manifest entry                                 |
 | `scripts/filter-wikidata.ts` | Filters a Wikidata dump to books and the people, series, genres and awards they link to                   |
@@ -84,6 +85,21 @@ npx wrangler secret put B2_APPLICATION_KEY
 Give the bucket a lifecycle rule that keeps only the last version of each
 file: manifests are rewritten in place, and B2 otherwise keeps every
 version.
+
+The first generation is built on a workstation and copied to the bucket;
+later ones come from the Workflow. Put the editions, authors and works
+dumps of one date in a folder and run:
+
+```bash
+node scripts/import-local.ts ol-2026-11-30 <dump folder> <out folder>
+```
+
+It runs the Workflow's own steps and goes on where it stopped when run
+again. Upload `index/`, `names/`, `records/` and `claims/`, then
+`manifest.json` last, so readers never see a manifest whose files are
+missing. The November 2026 dumps need about 140 GB of free disk: 18 GB of
+dumps, 70 GB of scratch files and 50 GB of output (scaled up from a
+sample run).
 
 To measure a dump sample, download an editions dump (or its first tens of
 megabytes) from Open Library and run:

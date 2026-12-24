@@ -479,6 +479,11 @@ editions' runs. It runs in these phases:
 5. **Publish.** The manifest is rewritten to name the new generation and
    list its files, then the scratch objects are deleted.
 
+The first generation is built on a workstation instead, to seed the
+bucket: `scripts/import-local.ts` runs the same steps over downloaded
+dumps and a folder laid out like the bucket, whose files are then
+uploaded, the manifest last.
+
 A first step claims the generation for its Workflow instance through
 the `CatalogClaims` Durable Object, which records a claim only if none
 exists (`claims/<generation>.json`, kept after the import, with a copy in
