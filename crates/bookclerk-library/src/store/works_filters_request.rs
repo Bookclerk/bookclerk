@@ -1,11 +1,12 @@
 //! What a signed-in caller's `filters` on `GET /api/library/works` says,
-//! read sans IO.
+//! and what their `sort` and `min_match` on `GET /api/discover/search` say
+//! of their taste, read sans IO.
 //!
 //! The value is a caller's bytes: one JSON object naming, per facet, the
 //! values a work may have (`{"genre":["fantasy","horror"],
 //! "status":["acquired"]}`). A work passes when it has any value of every
 //! facet named. The `works_filters_request` fuzz target and its corpus
-//! replay drive [`parse_works_filters`] (`docs/contributing/fuzzing.md`).
+//! replay drive [`parse_works_filters`] and [`ByTaste::parse`] (`docs/contributing/fuzzing.md`).
 
 use std::marker::PhantomData;
 
@@ -131,6 +132,53 @@ impl MatchFloor {
     #[must_use]
     pub fn parse(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|floor| floor.as_str() == name)
+    }
+}
+
+/// What a page of store results is ordered or filtered by, of the
+/// searcher's taste.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ByTaste {
+    /// Order the page best match first, the unknown last.
+    pub order: bool,
+    /// Leave out results below this match, and those with none known.
+    pub floor: Option<MatchFloor>,
+}
+
+impl ByTaste {
+    /// The `sort` that orders a page by the caller's taste.
+    pub const SORT: &'static str = "for_you";
+
+    /// Reads the taste's part of a store search's query.
+    ///
+    /// # Arguments
+    ///
+    /// * `sort` - The `sort` value; every other name is one of the stores'
+    ///   own orders and is not judged here.
+    /// * `min_match` - The `min_match` value; absent and blank filter by
+    ///   nothing. White space around either value is dropped.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Invalid`] when `min_match` names no floor.
+    pub fn parse(sort: Option<&str>, min_match: Option<&str>) -> Result<Self> {
+        let floor = match min_match.map(str::trim) {
+            None | Some("") => None,
+            Some(name) => Some(MatchFloor::parse(name).ok_or_else(|| {
+                LibraryError::Invalid(String::from("min_match must be 60 or 80"))
+            })?),
+        };
+        Ok(Self {
+            order: sort.map(str::trim) == Some(Self::SORT),
+            floor,
+        })
+    }
+
+    /// Whether the page needs every result's match, so that the unknown
+    /// ones are worth asking the model for.
+    #[must_use]
+    pub const fn needs_all(self) -> bool {
+        self.order || self.floor.is_some()
     }
 }
 
@@ -475,6 +523,21 @@ mod tests {
         let one = parse_works_filters(r#"{"match":["80"]}"#).unwrap();
         assert_eq!(one.match_floor().map(MatchFloor::percent), Some(80));
         assert_eq!(WorksFilters::default().match_floor(), None);
+    }
+
+    #[test]
+    fn a_store_search_reads_its_order_and_floor_by_taste() {
+        let read = |sort, min_match| ByTaste::parse(sort, min_match).unwrap();
+        assert_eq!(read(None, None), ByTaste::default());
+        assert_eq!(read(Some("price"), Some(" ")), ByTaste::default());
+        assert!(!read(Some("For_You"), Some("")).needs_all());
+        let both = read(Some(" for_you "), Some(" 80 "));
+        assert!(both.order && both.needs_all());
+        assert_eq!(both.floor, Some(MatchFloor::Strong));
+        for name in ["70", "060", "60%", "6 0"] {
+            let refused = ByTaste::parse(None, Some(name));
+            assert!(matches!(refused, Err(LibraryError::Invalid(_))), "{name}");
+        }
     }
 
     #[test]

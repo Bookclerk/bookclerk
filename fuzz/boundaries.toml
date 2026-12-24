@@ -913,7 +913,7 @@ artifacts = ["bookclerk"]
 
 [targets.works_filters_request]
 crate = "bookclerk-library"
-boundary = "The filters a signed-in caller sends GET /api/library/works: a JSON object from facet to values"
+boundary = "The filters a signed-in caller sends GET /api/library/works: a JSON object from facet to values; and the sort and min_match of GET /api/discover/search, as far as they name the caller's taste"
 input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]

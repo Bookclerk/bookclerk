@@ -6859,10 +6859,6 @@ struct CatalogSearchQuery {
     rank: Option<CatalogRank>,
 }
 
-/// The `sort` of `GET /api/discover/search` that orders a page by the
-/// caller's taste.
-const SORT_FOR_YOU: &str = "for_you";
-
 /// How a page of store results sorted by relevance is ordered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -7642,16 +7638,8 @@ async fn discover_catalog_search(
         .unwrap_or_default();
     // The stores know nobody's taste: they answer in their own order, and
     // each page is put in the caller's.
-    let for_you = q.sort.as_deref().map(str::trim) == Some(SORT_FOR_YOU);
-    let floor = match q.min_match.as_deref().map(str::trim) {
-        None | Some("") => None,
-        Some(name) => Some(bookclerk_library::MatchFloor::parse(name).ok_or_else(|| {
-            (
-                StatusCode::BAD_REQUEST,
-                String::from("min_match must be 60 or 80"),
-            )
-        })?),
-    };
+    let by_taste = bookclerk_library::ByTaste::parse(q.sort.as_deref(), q.min_match.as_deref())
+        .map_err(|err| (StatusCode::BAD_REQUEST, err.to_string()))?;
     let sort_dir = q
         .sort_dir
         .as_deref()
@@ -7756,7 +7744,7 @@ async fn discover_catalog_search(
     // scoped search asks for a name, and every other sort is the caller's
     // choice of order: both stay as they are.
     if sort == bookclerk_discover::CatalogSearchSort::Relevance
-        && !for_you
+        && !by_taste.order
         && field.is_none()
         && q.rank.unwrap_or_default() == CatalogRank::Meaning
     {
@@ -7779,15 +7767,12 @@ async fn discover_catalog_search(
         taste.as_ref(),
         scope.as_ref(),
         &mut page.items,
-        crate::taste_match::ByTaste {
-            order: for_you,
-            floor,
-        },
+        by_taste,
         CATALOG_SEARCH_TIMEOUT.saturating_sub(started.elapsed()),
     )
     .await;
-    if for_you {
-        page.sort = String::from(SORT_FOR_YOU);
+    if by_taste.order {
+        page.sort = String::from(bookclerk_library::ByTaste::SORT);
     }
     for hit in &mut page.items {
         state

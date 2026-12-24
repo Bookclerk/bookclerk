@@ -397,8 +397,8 @@ pub use store::{
     TasteSettingsBody, MAX_MATCH_BOOKS, MAX_RADAR_TITLE_BYTES,
 };
 pub use store::{
-    parse_works_filters, ListeningStage, MatchFloor, WorkListening, WorkRowNames, WorksFilters,
-    MAX_WORKS_FILTER_VALUES, MAX_WORKS_FILTER_VALUE_BYTES,
+    parse_works_filters, ByTaste, ListeningStage, MatchFloor, WorkListening, WorkRowNames,
+    WorksFilters, MAX_WORKS_FILTER_VALUES, MAX_WORKS_FILTER_VALUE_BYTES,
 };
 pub use store::{
     passage_backoff, NewVector, PassageWork, SpaceCoverage, StampedVector, StoredPassage,

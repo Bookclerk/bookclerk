@@ -8170,8 +8170,8 @@ pub use work_passages::{
 };
 pub use work_row_extras::{WorkListening, WorkRowNames};
 pub use works_filters_request::{
-    parse_works_filters, ListeningStage, MatchFloor, WorksFilters, MAX_WORKS_FILTER_VALUES,
-    MAX_WORKS_FILTER_VALUE_BYTES,
+    parse_works_filters, ByTaste, ListeningStage, MatchFloor, WorksFilters,
+    MAX_WORKS_FILTER_VALUES, MAX_WORKS_FILTER_VALUE_BYTES,
 };
 
 mod lock_retry;

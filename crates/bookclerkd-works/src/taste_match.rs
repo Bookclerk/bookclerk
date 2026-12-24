@@ -34,8 +34,8 @@ use bookclerk_discover::{
     Recommendation,
 };
 use bookclerk_library::{
-    LibraryError, LibraryStore, MatchFloor, MatchPercent, MatchesRequest, RadarBook, RadarRequest,
-    TitleRequestRecord, WorkScope,
+    ByTaste, LibraryError, LibraryStore, MatchFloor, MatchPercent, MatchesRequest, RadarBook,
+    RadarRequest, TitleRequestRecord, WorkScope,
 };
 use serde::Serialize;
 
@@ -345,25 +345,6 @@ pub async fn match_queue(
         entry.taste_match = percent;
     })
     .await;
-}
-
-/// What a page of store results is ordered or filtered by, of the
-/// searcher's taste.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[doc(hidden)]
-pub struct ByTaste {
-    /// Order the page best match first, the unknown last.
-    pub order: bool,
-    /// Leave out results below this match, and those with none known.
-    pub floor: Option<MatchFloor>,
-}
-
-impl ByTaste {
-    /// Whether the page needs every result's match, so that the unknown
-    /// ones are worth asking the model for.
-    fn needs_all(self) -> bool {
-        self.order || self.floor.is_some()
-    }
 }
 
 /// Gives each store result its match with `taste`, then orders and filters
