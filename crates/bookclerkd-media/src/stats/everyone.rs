@@ -143,10 +143,14 @@ pub struct ListenEvent {
     /// The book.
     #[schema(example = "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b")]
     work_id: String,
-    /// When, to the quarter hour, or to the day for a book finished where
-    /// the library did not see it (RFC 3339).
+    /// When, to the quarter hour (RFC 3339); the start of `day` when only
+    /// that is known.
     #[schema(example = "2026-01-18T21:15:00Z")]
     at: DateTime<Utc>,
+    /// The day by the patron's own calendar, when no more than that is
+    /// known: they finished the book where the library did not see it.
+    #[schema(example = "2026-01-18")]
+    day: Option<NaiveDate>,
 }
 
 /// What an award is for.
@@ -218,6 +222,9 @@ pub struct SharedYear {
     /// The hours the library aims for in the year; absent with no goal.
     #[schema(example = 500)]
     goal_hours: Option<u32>,
+    /// Whether the caller may change that goal (`PUT /api/stats/goal`).
+    #[schema(example = false)]
+    may_set_goal: bool,
     /// The books the most patrons played, of those more than one did.
     most_played: Vec<MostPlayed>,
 }
@@ -549,6 +556,7 @@ impl Readings {
                     kind: ListenKind::Started,
                     work_id: (*work).to_string(),
                     at: slot_start(*first),
+                    day: None,
                 });
             }
         }
@@ -561,15 +569,15 @@ impl Readings {
                 .iter()
                 .find(|patron| patron.user_id == book.user_id)
                 .map_or(StatsZone::UTC, |patron| patron.zone);
-            let at = match (book.at, book.day) {
-                (Some(at), _) => bookclerk_library::slot_of(at),
+            let (at, day) = match (book.at, book.day) {
+                (Some(at), _) => (bookclerk_library::slot_of(at), None),
                 // Of a day they wrote down, the last they heard of the book
                 // when that was on it.
                 (None, Some(day)) => heard
                     .get(&(book.user_id, book.work_id.as_str()))
                     .map(|(_, last, _)| *last)
                     .filter(|last| zone.day(*last) == day)
-                    .unwrap_or_else(|| zone.day_start(day)),
+                    .map_or_else(|| (zone.day_start(day), Some(day)), |last| (last, None)),
                 (None, None) => continue,
             };
             events.push(ListenEvent {
@@ -577,6 +585,7 @@ impl Readings {
                 kind: ListenKind::Finished,
                 work_id: book.work_id.clone(),
                 at: slot_start(at),
+                day,
             });
         }
         for place in &self.places {
@@ -601,6 +610,7 @@ impl Readings {
                     kind: ListenKind::Halfway,
                     work_id: work.work_id.clone(),
                     at: place.heard_at,
+                    day: None,
                 });
             }
         }
@@ -679,7 +689,8 @@ impl Readings {
     /// # Arguments
     ///
     /// * `goal_hours` - The library's goal.
-    fn shared_year(&self, goal_hours: Option<u32>) -> SharedYear {
+    /// * `may_set_goal` - Whether the caller may change it.
+    fn shared_year(&self, goal_hours: Option<u32>, may_set_goal: bool) -> SharedYear {
         let mut listened_ms = 0u64;
         let mut players: BTreeMap<&str, BTreeMap<i64, u64>> = BTreeMap::new();
         for heard in &self.year {
@@ -705,6 +716,7 @@ impl Readings {
         SharedYear {
             listened_ms,
             goal_hours,
+            may_set_goal,
             most_played: most_played
                 .into_iter()
                 .take(MOST_PLAYED)
@@ -869,7 +881,12 @@ pub(crate) async fn patron_stats(
     answer.board = readings.board(ask.period, zone, span, &authors);
     answer.latest = readings.latest(&placed);
     answer.awards = readings.awards(&genres_heard(&library, &readings).await.map_err(failed)?);
-    answer.year = readings.shared_year(goal_hours);
+    // The check `PUT /api/stats/goal` makes, so nobody is offered what it
+    // would refuse.
+    let may_set_goal = super::settings::administrator(&state, &headers)
+        .await
+        .is_ok();
+    answer.year = readings.shared_year(goal_hours, may_set_goal);
     for session in &readings.playing {
         let Some(work) = readings.work(&session.edition_id) else {
             continue;

@@ -69,6 +69,7 @@ export function statsAnswers(
     comparable: true,
     chapter,
     chapters_heard: finished ? 27 : chapter === null ? null : chapter - 1,
+    position_ms: finished ? ms(18) : chapter === null ? null : ms(chapter * 0.66),
   });
   const settings = { time_zone: "UTC", goal: { kind: "books", target: 24 }, notice_seen: true };
   return {
@@ -135,11 +136,11 @@ export function statsAnswers(
           { user_id: 3, work_id: "w-treasure", chapter: null },
         ],
         latest: [
-          { user_id: 3, kind: "started", work_id: "w-treasure", at: at(1.5) },
-          { user_id: 1, kind: "finished", work_id: "w-hound", at: at(20) },
-          { user_id: 2, kind: "halfway", work_id: "w-dracula", at: at(47) },
-          { user_id: 2, kind: "finished", work_id: "w-pride", at: at(120) },
-          { user_id: 3, kind: "finished", work_id: "w-war", at: at(240) },
+          { user_id: 3, kind: "started", work_id: "w-treasure", at: at(1.5), day: null },
+          { user_id: 1, kind: "finished", work_id: "w-hound", at: at(20), day: null },
+          { user_id: 2, kind: "halfway", work_id: "w-dracula", at: at(47), day: null },
+          { user_id: 2, kind: "finished", work_id: "w-pride", at: at(120), day: null },
+          { user_id: 3, kind: "finished", work_id: "w-war", at: at(240), day: day(now - 10 * DAY) },
         ],
         awards: [
           { kind: "night_owl", user_id: 1, listened_ms: ms(9.2), count: null },
@@ -167,6 +168,7 @@ export function statsAnswers(
         year: {
           listened_ms: ms(63.9),
           goal_hours: 1200,
+          may_set_goal: true,
           most_played: [
             { work_id: "w-dracula", patrons: 3 },
             { work_id: "w-pride", patrons: 2 },

@@ -2659,7 +2659,7 @@ export const SCENARIOS = {
         latest: [],
         awards: [],
         together: [],
-        year: { listened_ms: 0, goal_hours: null, most_played: [] },
+        year: { listened_ms: 0, goal_hours: null, may_set_goal: false, most_played: [] },
         works: [],
       },
     }),

@@ -82129,8 +82129,15 @@
           "at": {
             "type": "string",
             "format": "date-time",
-            "description": "When, to the quarter hour, or to the day for a book finished where\nthe library did not see it (RFC 3339).",
+            "description": "When, to the quarter hour (RFC 3339); the start of `day` when only\nthat is known.",
             "example": "2026-01-18T21:15:00Z"
+          },
+          "day": {
+            "type": "string",
+            "format": "date",
+            "description": "The day by the patron's own calendar, when no more than that is\nknown: they finished the book where the library did not see it.",
+            "example": "2026-01-18",
+            "nullable": true
           }
         }
       },
@@ -97942,6 +97949,7 @@
         "description": "What the listed patrons add up to this calendar year.",
         "required": [
           "listened_ms",
+          "may_set_goal",
           "most_played"
         ],
         "properties": {
@@ -97959,6 +97967,11 @@
             "example": 500,
             "minimum": 0,
             "nullable": true
+          },
+          "may_set_goal": {
+            "type": "boolean",
+            "description": "Whether the caller may change that goal (`PUT /api/stats/goal`).",
+            "example": false
           },
           "most_played": {
             "type": "array",

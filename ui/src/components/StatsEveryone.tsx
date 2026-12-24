@@ -212,7 +212,7 @@ function LatestListens({ stats, readAt, patron, work, viewer, onOpen }: PartProp
         <p className={quietClass}>Nobody has started or finished a book in the last 30 days.</p>
       ) : (
         <ul>
-          {events.map(({ user_id, kind, at, book }) => (
+          {events.map(({ user_id, kind, at, day, book }) => (
             <li
               key={`${user_id}-${kind}-${book.id}`}
               className="flex items-center gap-3 border-b border-ink/10 py-2 first:pt-0 last:border-0 last:pb-0"
@@ -231,7 +231,7 @@ function LatestListens({ stats, readAt, patron, work, viewer, onOpen }: PartProp
                   </button>
                 </span>
                 <time dateTime={at} className={cn("block", quietClass)}>
-                  {whenText(at, readAt, kind === "finished")}
+                  {whenText(at, readAt, day)}
                 </time>
               </span>
               {/* The title beside it opens the same book. */}
@@ -324,12 +324,11 @@ function InTheSameBook({ stats, work, viewer, onOpen }: PartProps) {
 function Together({
   stats,
   work,
-  maySetGoal,
   onGoal,
   onOpen,
-}: PartProps & { maySetGoal: boolean; onGoal: (hours: number | null) => Promise<void> }) {
+}: PartProps & { onGoal: (hours: number | null) => Promise<void> }) {
   const [editing, setEditing] = useState(false);
-  const { listened_ms, goal_hours, most_played } = stats.year;
+  const { listened_ms, goal_hours, may_set_goal: maySetGoal, most_played } = stats.year;
   const hours = Math.floor(listened_ms / 3_600_000);
   const goal =
     goal_hours === null
@@ -396,26 +395,27 @@ function Together({
  * What the patrons listen to together, for a viewer who shows theirs. The
  * server leaves out who and what the viewer may not see.
  *
- * @param props - The days and order of the leaderboard, the viewer, whether
- *   they may set the library's goal, and handlers.
+ * @param props - The days and order of the leaderboard, the viewer, and
+ *   handlers.
  */
 export function StatsEveryone({
   period,
   order,
   viewer,
-  maySetGoal,
   onOrder,
   onOpen,
+  onLogout,
 }: {
   period: StatsPeriod;
   order: BoardOrder;
   viewer: number | undefined;
-  maySetGoal: boolean;
   onOrder: (order: BoardOrder) => void;
   onOpen: OpenWork;
+  onLogout: () => void;
 }) {
   const { answer, readAt, error, reload } = useStatsRead(
     useCallback(() => fetchPatronStats(period), [period]),
+    onLogout,
   );
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
@@ -523,7 +523,6 @@ export function StatsEveryone({
         <InTheSameBook {...part} />
         <Together
           {...part}
-          maySetGoal={maySetGoal}
           onGoal={async (hours) => {
             await saveSharedGoal(hours);
             await reload();

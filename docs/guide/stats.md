@@ -20,9 +20,11 @@ What the patrons who share their listening are up to:
 - **Awards** for the last 30 days: the night owl, the longest sitting, the
   explorer of the most genres, and the longest run of days.
 - **In the same book**: who is in a book you are in, and how many chapters
-  you can all talk about without giving anything away.
+  you can all talk about without giving anything away. When someone plays an
+  edition with other chapters, it says that their place is not known.
 - **Together**: the hours everyone listened this year, a goal for them, and
-  the books the most patrons played. Owners and Administrators set the goal.
+  the books the most patrons played. Owners set the goal, and so do
+  Administrators whom an Owner lets set patron limits.
 
 You never see a book here that your
 [patron scope](sharing.md#limit-what-a-patron-sees) hides from you.

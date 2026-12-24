@@ -1,4 +1,5 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { isApiError } from "@/lib/api";
 import { useLoad, useNewestRead } from "@/lib/hooks";
 
 /** A read of the Stats page: its latest answer, and why the last try failed. */
@@ -15,12 +16,18 @@ export interface StatsRead<T> {
 
 /**
  * Reads a part of the Stats page as it shows, and again whenever `read`
- * changes identity.
+ * changes identity. An ended session signs the viewer out instead of leaving
+ * the last answer on the screen.
  *
  * @param read - Fetches the answer (a `useCallback` over the period).
+ * @param onLogout - Shows the sign-in page.
  * @returns The read.
  */
-export function useStatsRead<T>(read: () => Promise<T>): StatsRead<T> {
+export function useStatsRead<T>(read: () => Promise<T>, onLogout: () => void): StatsRead<T> {
+  const logout = useRef(onLogout);
+  useEffect(() => {
+    logout.current = onLogout;
+  }, [onLogout]);
   const [answer, setAnswer] = useState<T | null>(null);
   const [readAt, setReadAt] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -34,7 +41,12 @@ export function useStatsRead<T>(read: () => Promise<T>): StatsRead<T> {
       setReadAt(Date.now());
       setError(null);
     } catch (err) {
-      if (isNewest()) setError(err instanceof Error ? err.message : "Could not load the stats");
+      if (!isNewest()) return;
+      if (isApiError(err) && err.status === 401) {
+        logout.current();
+        return;
+      }
+      setError(err instanceof Error ? err.message : "Could not load the stats");
     }
   }, [read, startRead]);
   useLoad(reload);

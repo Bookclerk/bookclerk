@@ -148,8 +148,10 @@ export interface ListenEvent {
   kind: ListenKind;
   /** The book. */
   work_id: string;
-  /** When (RFC 3339); only the day is sure for a finished book. */
+  /** When (RFC 3339). */
   at: string;
+  /** The day (`YYYY-MM-DD`) by their own calendar, when only that is known. */
+  day: string | null;
 }
 
 /** What an award is for. */
@@ -177,6 +179,8 @@ export interface PatronPlace {
   chapter: number | null;
   /** How many chapters they heard to the end. */
   chapters_heard: number | null;
+  /** The furthest they heard, in milliseconds on the viewer's edition. */
+  position_ms: number | null;
 }
 
 /** How far the patrons are in one book. */
@@ -217,6 +221,8 @@ export interface PatronStats {
     listened_ms: number;
     /** The hours the library aims for. */
     goal_hours: number | null;
+    /** Whether the viewer may change that goal. */
+    may_set_goal: boolean;
     /** The books the most patrons played. */
     most_played: { work_id: string; patrons: number }[];
   };
@@ -558,7 +564,7 @@ export function dayText(day: string, today: string): string {
  * @param at - The time.
  * @returns The day (`YYYY-MM-DD`).
  */
-function localDay(at: Date): string {
+export function localDay(at: Date): string {
   const two = (n: number) => String(n).padStart(2, "0");
   return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}`;
 }
@@ -569,25 +575,28 @@ function localDay(at: Date): string {
  *
  * @param at - The time (RFC 3339).
  * @param now - The time it is, in milliseconds.
- * @param dayOnly - Whether only the day is known.
+ * @param onDay - The day (`YYYY-MM-DD`), when no more than that is known; it
+ *   is told as written, whatever the reader's time zone.
  * @returns The text.
  */
-export function whenText(at: string, now: number, dayOnly = false): string {
+export function whenText(at: string, now: number, onDay: string | null = null): string {
   const then = new Date(at);
   const ago = now - then.getTime();
-  if (!dayOnly && ago < 6 * 60 * MINUTE_MS) {
+  if (onDay === null && ago < 6 * 60 * MINUTE_MS) {
     const minutes = Math.max(0, Math.floor(ago / MINUTE_MS));
     // Times are kept to the quarter hour, so a minute more says too much.
     if (minutes < 15) return "Just now";
     if (minutes < 60) return `${Math.floor(minutes / 15) * 15} minutes ago`;
     return `${counted(Math.floor(minutes / 60), "hour")} ago`;
   }
-  const day = localDay(then);
+  const day = onDay ?? localDay(then);
   const today = localDay(new Date(now));
   const days = Math.round((dayTime(today) - dayTime(day)) / DAY_MS);
   if (days <= 0) return "Today";
   if (days === 1) return "Yesterday";
-  if (days < 7) return then.toLocaleDateString("en", { weekday: "long" });
+  if (days < 7) {
+    return new Date(dayTime(day)).toLocaleDateString("en", { timeZone: "UTC", weekday: "long" });
+  }
   return dayText(day, today);
 }
 
@@ -704,16 +713,22 @@ export function calendarOf(
 }
 
 /**
- * Counts the days with listening in the twelve months that end today.
+ * Counts the days with a minute of listening or more in the twelve months
+ * that end today.
  *
  * @param heard - The days with listening.
  * @param today - The day it is.
  * @returns How many.
  */
-export function daysInYearTo(heard: readonly { day: string }[], today: string): number {
+export function daysInYearTo(
+  heard: readonly { day: string; listened_ms: number }[],
+  today: string,
+): number {
   const end = new Date(dayTime(today));
   const before = dayName(end.setUTCFullYear(end.getUTCFullYear() - 1));
-  return heard.filter(({ day }) => day > before && day <= today).length;
+  return heard.filter(
+    ({ day, listened_ms }) => listened_ms >= MINUTE_MS && day > before && day <= today,
+  ).length;
 }
 
 /** Books that came out in some years in a row. */
@@ -834,8 +849,10 @@ export function rankBoard(
 }
 
 /**
- * What the viewer and the others in a book can talk about: how far
- * everybody has heard, and with whom all the viewer has heard is safe.
+ * What the viewer and the others in a book can talk about: how far those
+ * whose place compares have all heard, and with whom all the viewer has
+ * heard is safe. Somebody whose place does not compare is named as unknown,
+ * so nothing here promises for them.
  *
  * @param places - How far everybody is.
  * @param name - A patron's name.
@@ -845,28 +862,37 @@ export function safeToDiscuss(
   places: EditionPlaces,
   name: (patron: QueueWisher) => string,
 ): string[] {
-  const { you, safe_chapters: safe } = places;
+  const { you, safe_chapters: safe, patrons } = places;
+  const mine = you?.position_ms ?? null;
+  const names = (rows: EditionPlaces["patrons"]) =>
+    joinNames(rows.map(({ patron }) => name(patron)));
+  const known = patrons.filter(({ place }) => place.finished || place.comparable);
+  if (!you || known.length === 0) return [];
+  // Part of a chapter gives as much away as a whole one, so this goes by the
+  // exact place.
+  const ahead =
+    mine === null || mine === 0
+      ? []
+      : known.filter(({ place }) => place.finished || (place.position_ms ?? -1) >= mine);
+  const unknown = patrons.filter((row) => !known.includes(row));
+  const everyone = unknown.length === 0 ? "everyone" : names(known);
   const lines: string[] = [];
-  if (safe === null || !you) return lines;
-  const heard = you.chapters_heard ?? 0;
-  const ahead = places.patrons.filter(
-    ({ place }) => place.finished || (place.chapters_heard ?? -1) >= heard,
-  );
-  const placed = places.patrons.filter(({ place }) => place.finished || place.comparable);
-  if (heard > 0 && ahead.length === placed.length) {
-    return [
-      placed.length === 1 ? "All you have heard is safe" : "All you have heard, with everyone",
-    ];
+  if (ahead.length > 0 && ahead.length === known.length) {
+    lines.push(
+      patrons.length === 1 ? "All you have heard is safe" : `All you have heard, with ${everyone}`,
+    );
+  } else if (safe !== null) {
+    lines.push(
+      safe === 0
+        ? `With ${everyone}: nothing yet`
+        : safe === 1
+          ? `With ${everyone}: chapter 1`
+          : `With ${everyone}: chapters 1 to ${safe}`,
+    );
+    if (ahead.length > 0) lines.push(`With ${names(ahead)}: all you have heard`);
   }
-  lines.push(
-    safe === 0
-      ? "With everyone: nothing yet"
-      : safe === 1
-        ? "With everyone: chapter 1"
-        : `With everyone: chapters 1 to ${safe}`,
-  );
-  if (heard > 0 && ahead.length > 0) {
-    lines.push(`With ${joinNames(ahead.map(({ patron }) => name(patron)))}: all you have heard`);
+  if (lines.length > 0 && unknown.length > 0) {
+    lines.push(`Not known how far ${names(unknown)} ${unknown.length === 1 ? "is" : "are"}`);
   }
   return lines;
 }

@@ -177,18 +177,19 @@ export function StatsPage({
                 period={address.period}
                 order={address.order}
                 viewer={viewer}
-                maySetGoal={role === "owner" || role === "administrator"}
                 onOrder={(order) => change({ order })}
                 onOpen={setOpened}
+                onLogout={onLogout}
               />
             ) : tab === "you" ? (
               <StatsYou
                 period={address.period}
                 onOpen={setOpened}
                 onTaste={() => nav.onNavigate("taste")}
+                onLogout={onLogout}
               />
             ) : (
-              <StatsLibrary onOpen={setOpened} />
+              <StatsLibrary onOpen={setOpened} onLogout={onLogout} />
             )}
           </div>
         </main>

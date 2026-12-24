@@ -413,25 +413,35 @@ function YearInBooks({
 /**
  * What the viewer listened to, over a period and over their whole history.
  *
- * @param props - The days, what opens a book, and what opens My taste.
+ * @param props - The days, and what opens a book, My taste and the sign-in
+ *   page.
  */
 export function StatsYou({
   period,
   onOpen,
   onTaste,
+  onLogout,
 }: {
   period: StatsPeriod;
   onOpen: OpenWork;
   onTaste: () => void;
+  onLogout: () => void;
 }) {
-  const { answer, error, reload } = useStatsRead(useCallback(() => fetchMyStats(period), [period]));
-  if (!answer) return <StatsNotice error={error} />;
+  const { answer, error, reload } = useStatsRead(
+    useCallback(() => fetchMyStats(period), [period]),
+    onLogout,
+  );
+  // The totals don't say which days they are for, so those of the period
+  // shown before are dimmed until the new ones come, and never stay after a
+  // read that failed.
+  const stale = answer !== null && answer.span.period !== period;
+  if (!answer || (stale && error)) return <StatsNotice error={error} />;
   const work = worksById(answer.works);
   const peak = peakHours(answer.hours);
   const inPeak = (hour: number) => peak !== null && (hour - peak + 24) % 24 < 3;
   const months = answer.months.slice(-12);
   return (
-    <div className="space-y-5 sm:space-y-6">
+    <div className={cn("space-y-5 sm:space-y-6", stale && "opacity-50")} aria-busy={stale}>
       {error ? <StatsNotice error={error} /> : null}
       <YearInBooks stats={answer} work={work} onOpen={onOpen} />
       <div className={statsGridClass}>

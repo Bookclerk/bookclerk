@@ -1,7 +1,7 @@
 //! The stats routes through the daemon's router: a patron's own listening,
 //! the patrons' together, the library's, and what may be set for them.
 
-use bookclerk_library::models::ReadingShelf;
+use bookclerk_library::models::{ReadingShelf, UserRole};
 use bookclerk_library::{FieldEdit, OutsideSession, PlaybackMs, UserStateEdit};
 use chrono::{DateTime, Datelike, Days, TimeDelta, Utc};
 
@@ -267,6 +267,17 @@ async fn patrons_share_their_stats_until_one_of_them_hides() {
     for kind in ["started", "finished"] {
         assert!(kinds.contains(&kind), "{kind}: {kinds:?}");
     }
+    let finished = body["latest"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|event| event["kind"] == "finished")
+        .unwrap();
+    assert_eq!(
+        finished["day"],
+        ago(1, 0).date_naive().to_string(),
+        "a day they wrote down, not a moment"
+    );
     assert!(!body.to_string().contains("rating"), "stars are private");
     assert_eq!(titles(&body), ["First", "Second"]);
 
@@ -475,6 +486,7 @@ async fn goals_are_set_by_who_they_belong_to() {
     assert_eq!(answer.json(), json!({"hours": 500}));
     let body = read(&world, "/api/stats/patrons", riley).await;
     assert_eq!(body["year"]["goal_hours"], 500);
+    assert_eq!(body["year"]["may_set_goal"], false, "a Member");
     assert_eq!(
         put(None, json!({"hours": 0})).await.status,
         StatusCode::BAD_REQUEST
@@ -486,4 +498,30 @@ async fn goals_are_set_by_who_they_belong_to() {
     put(None, json!({"hours": null})).await;
     let body = read(&world, "/api/stats/patrons", riley).await;
     assert_eq!(body["year"]["goal_hours"], Value::Null);
+
+    // An Administrator is offered the goal only while an Owner lets them
+    // set what applies to every patron.
+    world
+        .store
+        .set_user_role(world.riley_id, UserRole::Administrator)
+        .await
+        .unwrap();
+    let body = read(&world, "/api/stats/patrons", riley).await;
+    assert_eq!(body["year"]["may_set_goal"], true);
+    let switches = format!("/api/users/{}/admin-controls", world.riley_id);
+    let answer = set(
+        &world,
+        Method::PATCH,
+        &switches,
+        None,
+        json!({"changes": {"set_patron_limits": "off"}}),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+    let body = read(&world, "/api/stats/patrons", riley).await;
+    assert_eq!(body["year"]["may_set_goal"], false);
+    assert_eq!(
+        put(riley, json!({"hours": 5})).await.status,
+        StatusCode::FORBIDDEN
+    );
 }

@@ -2253,6 +2253,34 @@ test("a patron sets a goal, and sees every book of their year", async ({ page })
   expect(problems).toEqual([]);
 });
 
+test("a period that cannot be read never shows another period's totals", async ({ page }) => {
+  await serveSamples(page, "owner");
+  await page.route("**/api/stats/me?*period=week*", (route) =>
+    route.fulfill({ status: 500, json: { error: "the library could not be read" } }),
+  );
+  await page.goto(APP_ORIGIN + "/stats?tab=you");
+  const calendar = page.getByRole("region", { name: "Your calendar" });
+  await expect(calendar).toBeVisible();
+  await page.getByRole("button", { name: "Week" }).click();
+  await expect(page.getByRole("alert")).toHaveText("the library could not be read");
+  await expect(calendar).toHaveCount(0);
+  await page.getByRole("button", { name: "Year" }).click();
+  await expect(calendar).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("a session that ended leaves Stats for the sign-in page", async ({ page }) => {
+  await serveSamples(page, "owner");
+  await page.route("**/api/stats/me?*period=week*", (route) =>
+    route.fulfill({ status: 401, json: { error: "sign in again" } }),
+  );
+  await page.goto(APP_ORIGIN + "/stats?tab=you");
+  await expect(page.getByRole("region", { name: "Your calendar" })).toBeVisible();
+  await page.getByRole("button", { name: "Week" }).click();
+  await expect(page.getByRole("region", { name: "Your calendar" })).toHaveCount(0);
+  await expect(page.getByRole("tab")).toHaveCount(0);
+});
+
 test("the operator sees only the library's stats", async ({ page }) => {
   const { problems } = await serveSamples(page, "operator");
   await page.goto(APP_ORIGIN + "/stats");

@@ -20,6 +20,7 @@ import {
   fetchLibraryStats,
   heardText,
   monthText,
+  localDay,
   whenText,
   yearsGroups,
   type HeldName,
@@ -117,10 +118,10 @@ function PlayedAndWaiting({
 /**
  * What the library holds, of what the viewer may see of it.
  *
- * @param props - What opens a book.
+ * @param props - What opens a book, and the sign-in page.
  */
-export function StatsLibrary({ onOpen }: { onOpen: OpenWork }) {
-  const { answer, readAt, error } = useStatsRead(fetchLibraryStats);
+export function StatsLibrary({ onOpen, onLogout }: { onOpen: OpenWork; onLogout: () => void }) {
+  const { answer, readAt, error } = useStatsRead(fetchLibraryStats, onLogout);
   const openEntity = useOpenEntity();
   if (!answer) return <StatsNotice error={error} />;
   const work = worksById(answer.works);
@@ -225,7 +226,7 @@ export function StatsLibrary({ onOpen }: { onOpen: OpenWork }) {
         <BooksCard
           title="Newest books"
           books={booksOf(answer.newest)}
-          end={(book) => whenText(book.added_at, readAt, true)}
+          end={(book) => whenText(book.added_at, readAt, localDay(new Date(book.added_at)))}
           onOpen={onOpen}
         />
         <BooksCard

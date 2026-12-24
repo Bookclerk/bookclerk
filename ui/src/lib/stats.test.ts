@@ -60,7 +60,10 @@ describe("words", () => {
     expect(whenText(at(5 * MIN), now)).toBe("Just now");
     expect(whenText(at(50 * MIN), now)).toBe("45 minutes ago");
     expect(whenText(at(90 * MIN), now)).toBe("1 hour ago");
-    expect(whenText(at(90 * MIN), now, true)).toBe("Today");
+    // Only a day is known: it is that day everywhere.
+    expect(whenText(at(90 * MIN), now, "2026-01-15")).toBe("Today");
+    expect(whenText("2026-01-08T00:00:00Z", now, "2026-01-08")).toBe("January 8");
+    expect(whenText("2026-01-14T00:00:00Z", now, "2026-01-14")).toBe("Yesterday");
     expect(whenText(at(13 * HOUR), now)).toBe("Yesterday");
     expect(whenText(at(3 * 24 * HOUR), now)).toBe("Monday");
     expect(whenText(at(10 * 24 * HOUR), now)).toBe("January 5");
@@ -137,13 +140,12 @@ describe("shapes", () => {
   });
 
   it("counts the days of the last twelve months", () => {
-    const heard = ["2025-01-14", "2025-01-15", "2025-01-16", "2025-07-01", "2026-01-15"];
-    expect(
-      daysInYearTo(
-        heard.map((day) => ({ day })),
-        "2026-01-15",
-      ),
-    ).toBe(3);
+    const heard = ["2025-01-14", "2025-01-15", "2025-01-16", "2025-07-01", "2026-01-15"].map(
+      (day) => ({ day, listened_ms: MIN }),
+    );
+    // Seconds are not a day with a book.
+    heard.push({ day: "2025-08-01", listened_ms: 5_000 });
+    expect(daysInYearTo(heard, "2026-01-15")).toBe(3);
   });
 
   it("keeps empty decades as gaps, and groups a long stretch by more years", () => {
@@ -181,11 +183,13 @@ describe("shapes", () => {
 });
 
 describe("what is safe to discuss", () => {
-  const at = (heard: number | null, finished = false): PatronPlace => ({
+  // A place `into` the chapter after the last one heard whole; a chapter is 100 long.
+  const at = (heard: number | null, finished = false, into = 50): PatronPlace => ({
     finished,
     comparable: heard !== null,
     chapter: null,
     chapters_heard: heard,
+    position_ms: heard === null ? null : heard * 100 + into,
   });
   const places = (you: PatronPlace, safe: number | null, others: [string, PatronPlace][]) =>
     ({
@@ -218,6 +222,31 @@ describe("what is safe to discuss", () => {
         ]),
       ),
     ).toEqual(["All you have heard, with everyone"]);
+  });
+
+  it("goes by the exact place within a chapter", () => {
+    expect(say(places(at(10, false, 90), 10, [["Sam", at(10, false, 5)]]))).toEqual([
+      "With everyone: chapters 1 to 10",
+    ]);
+  });
+
+  it("promises nothing for somebody whose place is unknown", () => {
+    expect(
+      say(
+        places(at(3), 3, [
+          ["Sam", at(9)],
+          ["Kit", at(null)],
+        ]),
+      ),
+    ).toEqual(["All you have heard, with Sam", "Not known how far Kit is"]);
+    expect(
+      say(
+        places(at(3), 2, [
+          ["Sam", at(2)],
+          ["Kit", at(null)],
+        ]),
+      ),
+    ).toEqual(["With Sam: chapters 1 to 2", "Not known how far Kit is"]);
   });
 
   it("says nothing when places do not compare", () => {
