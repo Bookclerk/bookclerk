@@ -255,7 +255,7 @@ pub(crate) async fn get_edition_sample(
             key: Some(&track_key),
         };
         library
-            .playback_progress_on(user_id, &edition.edition_id, played)
+            .edition_progress_on(user_id, &edition.edition_id, played)
             .await
             .map_err(failed)?
     };
