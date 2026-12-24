@@ -4261,7 +4261,7 @@ async fn store_plain_fetch(
             })
             .collect();
         let out = work_dir.join(format!("{}.m4b", status_key(req)));
-        let (outcome, packaged_chapters) = package_m4b_from_mp3(PackageM4bRequest {
+        let packaged = package_m4b_from_mp3(PackageM4bRequest {
             parts: plain.parts.iter().map(|p| p.path.clone()).collect(),
             output: out,
             chapter_titles: titles,
@@ -4273,11 +4273,26 @@ async fn store_plain_fetch(
         .await?;
         if chapters.is_empty() {
             if multi {
-                evidence.part_names = Some(packaged_chapters.clone());
+                evidence.part_names = Some(packaged.chapters.clone());
             }
-            chapters = packaged_chapters;
+            chapters = packaged.chapters;
+            // One file's own chapters outlive its packaging, in place of the
+            // single chapter named after the part. They are recorded as the
+            // file's already.
+            if let [part] = plain.parts.as_slice() {
+                let own = crate::file_evidence::packaged_chapters_of(
+                    &part.path,
+                    packaged.track,
+                    played_duration_ms(&packaged.output),
+                )
+                .await;
+                if let Some(own) = own {
+                    chapters = own;
+                    replace_chapters = true;
+                }
+            }
         }
-        outcome.output
+        packaged.output
     };
     evidence.runtime_ms = probe_audio_duration_ms(&acquired_path).or(evidence.runtime_ms);
 
@@ -6057,6 +6072,20 @@ fn probe_audio_duration_ms(path: &Path) -> Option<u64> {
         }
     }
     None
+}
+
+/// How long the packaged M4B at `path` plays, in milliseconds: its samples
+/// without the start an edit list skips (an Opus pre-skip). `None` when it
+/// cannot be parsed.
+fn played_duration_ms(path: &Path) -> Option<u64> {
+    let samples_ms = probe_audio_duration_ms(path)?;
+    let movie = parse_mp4(path).ok()?;
+    let movie_ms = movie
+        .mvhd_duration
+        .saturating_mul(1000)
+        .checked_div(u64::from(movie.mvhd_timescale))
+        .filter(|ms| *ms > 0);
+    Some(movie_ms.map_or(samples_ms, |ms| ms.min(samples_ms)))
 }
 
 /// Builds a naming context from the request, filling gaps from the library row.
@@ -10667,6 +10696,125 @@ pub(crate) mod tests {
         acquire_book(&store, &destinations, req, &source)
             .await
             .expect("the split ran on the packaged audio");
+    }
+
+    /// The start an edit list skips (an Opus pre-skip) is not played, so
+    /// the movie's shorter length bounds the chapters.
+    #[test]
+    fn a_skipped_start_is_not_played() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.m4b");
+        let fixture = bookclerk_mp4::fixture::ProgressiveFixture::with_generated_samples(50);
+        fixture.write(&path).unwrap();
+        let samples_ms = probe_audio_duration_ms(&path).unwrap();
+        let set_movie_ms = |ms: u64| {
+            let mut bytes = std::fs::read(&path).unwrap();
+            let mvhd = bytes.windows(4).position(|w| w == b"mvhd").unwrap();
+            // After the name: version and flags, two times, the timescale.
+            let scale = u32::from_be_bytes(bytes[mvhd + 16..mvhd + 20].try_into().unwrap());
+            let duration = u32::try_from(ms * u64::from(scale) / 1000).unwrap();
+            bytes[mvhd + 20..mvhd + 24].copy_from_slice(&duration.to_be_bytes());
+            std::fs::write(&path, bytes).unwrap();
+        };
+        set_movie_ms(samples_ms / 2);
+        let played = played_duration_ms(&path).unwrap();
+        assert!(played.abs_diff(samples_ms / 2) <= 1, "{played} ms");
+        assert_eq!(probe_audio_duration_ms(&path), Some(samples_ms));
+        // A header without a length, or with too long a one, says nothing.
+        for ms in [0, samples_ms * 2] {
+            set_movie_ms(ms);
+            assert_eq!(played_duration_ms(&path), Some(samples_ms));
+        }
+    }
+
+    /// A single MP3 packaged into an M4B keeps the chapters embedded in it
+    /// when the store lists none, not one chapter named after the part.
+    #[tokio::test]
+    async fn a_packaged_files_own_chapters_are_kept() {
+        media_in_process();
+        let store = test_store().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let m4b = tmp.path().join("store.m4b");
+        real_m4b(&m4b);
+        let bare = tmp.path().join("bare.mp3");
+        let lame = bookclerk_config::LameConfig::default();
+        encode_to_mp3(&m4b, &bare, &lame, None, None).await.unwrap();
+        let part = tmp.path().join("store.mp3");
+        fixup_audiobook(FixupRequest {
+            chapters: vec![("Embedded one".into(), 0), ("Embedded two".into(), 2000)],
+            replace_chapters: true,
+            ..title_and_language_only(FixupRequest {
+                input: bare,
+                output: part.clone(),
+                title: "Packaged".into(),
+                author: None,
+                narrator: None,
+                cover: None,
+                chapters: Vec::new(),
+                replace_chapters: false,
+                subtitle: None,
+                publisher: None,
+                year: None,
+                genre: None,
+                series: None,
+                series_index: None,
+                asin: None,
+                isbn: None,
+                description: None,
+                language: None,
+                tool: None,
+                keep_album: false,
+            })
+        })
+        .await
+        .unwrap();
+
+        for (listed, expected) in [
+            (Vec::new(), vec!["Embedded one", "Embedded two"]),
+            (vec![("Listed".to_string(), 0)], vec!["Listed"]),
+        ] {
+            let run = tempfile::tempdir().unwrap();
+            // Outside the work folder, which a finished run empties.
+            let dest = tempfile::tempdir().unwrap();
+            let puts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let destinations = title_named_destinations(dest.path(), puts);
+            let mut req = dummy_req(run.path(), None, None);
+            req.options = destinations.primary_destination().options.clone();
+            req.options.format = bookclerk_config::OutputFormat::EnrichedM4b;
+            req.options.fixup_metadata = true;
+            let plain = PlainFetch {
+                parts: vec![bookclerk_source::PlainAudioPart {
+                    path: part.clone(),
+                    title: None,
+                    duration_ms: None,
+                }],
+                m4b_path: None,
+                cover_path: None,
+                chapters: listed,
+                chapter_kind: bookclerk_source::ChapterKind::Unknown,
+                pdf_url: None,
+                store_records: Default::default(),
+                timeline_cut: Default::default(),
+            };
+            let result = store_plain_fetch(
+                &store,
+                &destinations,
+                &req,
+                run.path(),
+                plain,
+                None,
+                None,
+                FetchedFiles::Kept,
+                AudioFrom::Store,
+            )
+            .await
+            .unwrap();
+            let stored = std::fs::read(dest.path().join(&result.storage_key)).unwrap();
+            let record = bookclerk_tags::read_all(&stored).unwrap();
+            assert_eq!(record.container, bookclerk_tags::Container::Mp4);
+            let titles: Vec<_> = record.chapters.iter().map(|c| c.title.as_str()).collect();
+            assert_eq!(titles, expected);
+        }
     }
 
     #[tokio::test]

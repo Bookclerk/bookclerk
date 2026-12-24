@@ -526,6 +526,13 @@ input_from = "store"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.chapter_write]
+crate = "bookclerk-media"
+boundary = "M4B files the media worker writes a chapter list into: track ids, chapter references and chunk offsets in moov, and the boxes around the media"
+input_from = "store"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.media_keep_codec]
 crate = "bookclerk-media"
 boundary = "Audio parts the media worker copies into an M4B without re-encoding (output.keep_codec_in_m4b): MP4 sample entries and tables, Ogg and FLAC headers and packets"

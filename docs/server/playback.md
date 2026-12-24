@@ -52,8 +52,9 @@ book may listen to it.
 | `PUT`, `DELETE /api/playback/bookmarks/{id}`        | Change or remove one                                                                                         |
 
 A book's **sample** (`GET /api/library/editions/{id}/sample`) follows
-the same rights check but is not playback: it opens no session, reads or
-writes no progress and publishes no event. See
+the same rights check but is not playback: it opens no session, changes
+no progress and publishes no event. A copy in several languages is sampled
+in the language the listener's position is in, else the edition's own. See
 [Book samples](../adr/book-samples.md).
 
 ## How a player uses them

@@ -45,8 +45,9 @@ pub use brand::{
 };
 pub use error::{Mp4Error, Result};
 pub use parser::{
-    extract_mp4a_config, parse_mp4, sample_entry_bytes, track_duration_ms, AudioTrack, Mp4File,
-    Mp4aConfig, SampleEntryKind, MAX_AUDIO_TRACKS,
+    extract_mp4a_config, parse_mp4, sample_entry_bytes, track_duration_ms, AudioTrack,
+    ChapterTrack, Mp4File, Mp4aConfig, SampleEntryKind, MAX_AUDIO_TRACKS, MAX_CHAPTER_SAMPLES,
+    MAX_CHAPTER_SAMPLE_BYTES,
 };
 pub use patch::{
     pad_moov_to, read_moov, shift_chunk_offsets, strip_trailing_free, top_level_boxes,
