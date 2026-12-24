@@ -392,9 +392,21 @@ out like the record files: sorted by work id as 32 hex digits, row groups
 of 256 rows, each row the key, the vector quantized to int8 (one byte a
 dimension) and a 32-bit scale that turns the bytes back into floats.
 
-- `scripts/export-texts.ts` writes each work's text (title, up to four
-  authors' names, up to eight subjects) in id order from a generation's
-  record files. The embedding job writes `{"id", "vector"}` lines in the
+- `scripts/export-texts.ts` writes each work's text in id order from a
+  generation's record files joined with the other sources' record files
+  (Wikidata's). The text is built as a library builds the text of its own
+  works (`embed_text` in `bookclerk-discover`, which `embedText` in
+  `work-texts.ts` must equal and whose test cases it replays): the title,
+  a genre line (the first eight resolved genres, Wikidata's before Open
+  Library's subjects), and the description in pieces of up to 1,600
+  characters, with the genre line again as the book's kind; authors and
+  series stand in only when a work has neither genres nor a description.
+  A work with no description takes its Wikipedia plot in that place. The
+  vectors are computed with a model nodes run (Bekko by default) from
+  these texts, so a catalog vector sits where a library's own vector of
+  the same book would and a library can use it instead of computing one.
+  The embedding job embeds each piece and the genre line, combines them
+  as `KindPlan` does and writes `{"id", "vector"}` lines in the
   same order, and `scripts/pack-vectors.ts` packs them into files of up
   to 60,000 rows and prints the model's manifest entry.
 - The vector set has its own manifest, `vectors/manifest.json` (each

@@ -48,7 +48,7 @@ plugin. The design is in the
 | `import-workflow.ts`         | The import as a Workflow, over the bucket and HTTP range reads                                            |
 | `scripts/measure-dump.ts`    | Measures decoding, parsing and the index on a dump sample                                                 |
 | `scripts/import-local.ts`     | Runs the Open Library import on a workstation, from downloaded dumps into a folder laid out like the bucket |
-| `scripts/export-texts.ts`    | Writes each work's embedding text from a generation's record files                                        |
+| `scripts/export-texts.ts`    | Writes each work's embedding text from the joined record files                                            |
 | `scripts/pack-vectors.ts`    | Packs an embedding job's vectors into files and prints the manifest entry                                 |
 | `scripts/filter-wikidata.ts` | Filters a Wikidata dump to books and the people, series, genres and awards they link to                   |
 | `wikidata-job-protocol.ts` | What the Wikidata import object and job say to each other, and the object's steps |
