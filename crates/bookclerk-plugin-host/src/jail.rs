@@ -1481,7 +1481,7 @@ fn resolve_launcher(config: &Config, isolation: Isolation) -> std::result::Resul
         return check_launcher(Path::new(&path), JAIL_BIN_ENV);
     }
 
-    let exe = std::env::current_exe()
+    let exe = bookclerk_sandbox::current_host_exe()
         .map_err(|err| format!("could not locate the current executable: {err}"))?;
     let dir = exe
         .parent()
@@ -1901,7 +1901,8 @@ entrypoints = ["{entrypoint}"]
         // Inspect the planned rules without launching a process or requiring
         // a particular kernel confinement backend.
         config.plugins.isolation = Isolation::BestEffort;
-        config.plugins.jail_bin = Some(std::env::current_exe().expect("test executable"));
+        config.plugins.jail_bin =
+            Some(bookclerk_sandbox::current_host_exe().expect("test executable"));
         let plugin = sqlite_plugin_at(files.path());
         let paths = sqlite_library_paths(&config);
         std::fs::write(&paths[0], b"existing source").expect("source");

@@ -184,12 +184,16 @@ pub struct ChangeFeedPage {
 ///   target is written with `IfNoneMatch`, so an object created at the
 ///   target after the probe is never replaced. Elsewhere the check runs
 ///   just before the copy, and the result's `atomic: false` says so.
-/// - The source is probed again after the copy and deleted only when it is
-///   provably still the object that was copied (same etag, else same size
-///   and modification time). A source replaced during the copy, or one whose
-///   probes cannot prove it, is kept and the move fails with `Conflict`. The
-///   ABI has no conditional delete, so a rewrite between that probe and the
-///   delete can still be lost.
+/// - With `if_source_match` the source is removed through
+///   [`StorageBackend::delete_if_match`], so one replaced at any point is
+///   kept. A backend that cannot enforce that identity refuses the move
+///   before it copies anything.
+/// - Without it the source is probed again after the copy and deleted only
+///   when it is provably still the object that was copied (same etag, else
+///   same size and modification time). A source replaced during the copy, or
+///   one whose probes cannot prove it, is kept and the move fails with
+///   `Conflict`; a rewrite between that probe and the delete can still be
+///   lost.
 ///
 /// # Errors
 ///

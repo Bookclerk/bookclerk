@@ -103,6 +103,7 @@ mod jobs;
 pub use bookclerk_plugin_abi_wire::json_bytes;
 pub mod kind;
 mod limits;
+pub mod listening_history;
 pub mod media;
 pub mod metadata_editions;
 pub mod metadata_files;
@@ -340,6 +341,11 @@ pub use limits::{
     MAX_WEBHOOK_PULL_BATCH, MAX_WEBHOOK_RESPONSE_BYTES, MAX_WEBHOOK_RESPONSE_MS,
     MAX_WEBHOOK_VISIBILITY_MS, MIN_SOCKET_HEARTBEAT_MS, OBSERVABILITY_CALL_DEADLINE_MS,
     PRODUCT_API_VERSION,
+};
+pub use listening_history::{
+    decode_listening_sessions_bytes, encode_listening_sessions_bytes, read_listening_history,
+    HeardPage, HeardSession, MAX_LISTENING_IDENTIFIER_BYTES, MAX_LISTENING_ID_BYTES,
+    MAX_LISTENING_TIME_MS,
 };
 pub use media::{
     check_record_kinds, decode_plain_fetch_bytes, encode_plain_fetch_bytes, media_support_is_empty,

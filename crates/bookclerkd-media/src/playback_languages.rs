@@ -155,6 +155,16 @@ impl CopyLanguages {
         file.stream_in(language)
     }
 
+    /// [`Self::stream_for`] when the file has a single-stream view to read
+    /// it through: only an MP4 does.
+    #[must_use]
+    pub fn view_for(&self, index: usize, language: Option<&str>) -> Option<&AudioStream> {
+        let probe = self.files.get(index)?.as_ref()?.probe.as_ref()?;
+        (probe.content_type == "audio/mp4")
+            .then(|| self.stream_for(index, language))
+            .flatten()
+    }
+
     /// The copy's running time in `language`: each file's stream in that
     /// language (its only stream, or its default when it has none in it),
     /// summed; `None` when a file states none.

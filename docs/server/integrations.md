@@ -116,6 +116,8 @@ as the sign-in issuer and in shareable invite links:
   (`oidc.authenticateUser`), when allowed.
 - Can sync listening progress (`supports_listening_sync`) into the shared
   `listening_progress` table. Discover uses it when it is there.
+- Hands over the listening sessions the server keeps, for the
+  [stats](stats.md). See [Listening history](#listening-history).
 - Reads and writes Audiobookshelf's sidecar files for a book: its
   `metadata.json`, the plain-text `.nfo`, `desc.txt` and `reader.txt`
   (the `metadataFiles` entrypoint). Bookclerk hands it one file at a
@@ -213,6 +215,23 @@ like when it last sent it, in its own `LISTENING_STATE` database:
   first person, so later people may still be missed.
   With the database approved, a later sync skips progress it already sent
   and so may reach more of the rest.
+
+### Listening history
+
+The same command also reads the listening sessions an integration keeps,
+into the hours the [stats](stats.md) count. The Audiobookshelf plugin does
+this; a plugin that keeps no sessions is not asked again.
+
+- A session is stored when its listener is linked to a patron and its
+  ASIN or ISBN names a book in the library. Others are passed over.
+- Bookclerk remembers how far it read, so a sync reads only what is new
+  or changed. It reads the whole history again when somebody is linked,
+  and once a week, to pick up what it passed over.
+- A session read again replaces what was stored, so nothing counts twice.
+- One sync reads at most 200 pages of 200 sessions. The next goes on from
+  there.
+- The Audiobookshelf API key must belong to an admin user, because only
+  admins may list everybody's sessions.
 
 API coverage notes:
 [`crates/bookclerk-plugins/optional/integration-audiobookshelf/openapi/PIN.md`](../../crates/bookclerk-plugins/optional/integration-audiobookshelf/openapi/PIN.md).

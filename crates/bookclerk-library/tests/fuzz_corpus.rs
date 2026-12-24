@@ -370,6 +370,29 @@ fn fuzz_corpus_preferences_request_replays() {
     assert!(refused > 0, "every preferences_request seed was accepted");
 }
 
+/// The `stats_request` oracle, shared with the fuzz target: a stats
+/// settings or shared goal body, a period and a zone are accepted exactly
+/// when they have the documented shape and bounds.
+#[path = "../../../fuzz/oracles/stats_request.rs"]
+mod stats_request_oracle;
+
+#[test]
+// A missing or unreadable seed is the test failing.
+#[allow(clippy::expect_used)]
+fn fuzz_corpus_stats_request_replays() {
+    let (mut accepted, mut refused) = (0, 0);
+    for path in corpus_files("stats_request") {
+        if stats_request_oracle::check(&std::fs::read(&path).expect("read")) {
+            accepted += 1;
+        } else {
+            refused += 1;
+        }
+    }
+    // The seeds reach both sides.
+    assert!(accepted > 0, "no stats_request seed was accepted");
+    assert!(refused > 0, "every stats_request seed was accepted");
+}
+
 /// The `taste_request` oracle, shared with the fuzz target: a radar, axis
 /// or taste settings body is accepted exactly when it has the documented
 /// shape and bounds, and an axis or work id exactly when it has the

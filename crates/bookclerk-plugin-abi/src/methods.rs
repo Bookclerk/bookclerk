@@ -32,6 +32,7 @@ pub const METHOD_NAMES: &[&str] = &[
     ack_events::NAME,
     scan_library::NAME,
     sync_listening::NAME,
+    listening_sessions::NAME,
     authenticate_user::NAME,
     clients::NAME,
     describe::NAME,
@@ -206,6 +207,15 @@ pub mod scan_library {
 pub mod sync_listening {
     /// Wire method name `"syncListening"`.
     pub const NAME: &str = "syncListening";
+}
+
+/// Read the listening sessions the remote library recorded, a page at a time.
+///
+/// Params: [`crate::ListeningSessionsParams`].
+/// Result: [`crate::ListeningSessionsResult`].
+pub mod listening_sessions {
+    /// Wire method name `"listeningSessions"`.
+    pub const NAME: &str = "listeningSessions";
 }
 
 /// Validate a username/password against a remote IdP (Cap'n Proto
@@ -697,6 +707,8 @@ pub mod names {
     pub use super::list_series::NAME as LIST_SERIES;
     /// Alias of [`super::list_wanted_titles::NAME`] (`"listWantedTitles"`).
     pub use super::list_wanted_titles::NAME as LIST_WANTED_TITLES;
+    /// Alias of [`super::listening_sessions::NAME`] (`"listeningSessions"`).
+    pub use super::listening_sessions::NAME as LISTENING_SESSIONS;
     /// Alias of [`super::login::NAME`] (`"login"`).
     pub use super::login::NAME as LOGIN;
     /// Alias of [`super::login_complete::NAME`] (`"loginComplete"`).

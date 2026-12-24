@@ -144,6 +144,8 @@ import type {
   ExtensibleConfig,
   EventAckParams,
   EventPollParams,
+  ListeningSessionsParams,
+  ListeningSessionsResult,
   ExternalUser,
   FetchTitleParams,
   HealthOk,
@@ -3631,6 +3633,7 @@ const REMOTE_LIBRARY_METHODS = Object.freeze([
   "syncListening",
   "pollEvents",
   "ackEvents",
+  "listeningSessions",
 ]);
 
 /**
@@ -3715,6 +3718,20 @@ export class RemoteLibraryEntrypoint<
    */
   ackEvents(_params: EventAckParams): Promise<void> {
     return Promise.resolve();
+  }
+  /**
+   * One page of the listening sessions the remote library recorded: what is
+   * new or changed since `params.cursor`, which the host stores and sends
+   * back. A session sent again under its id replaces the stored one. Leave
+   * this out when the remote library keeps no sessions.
+   *
+   * @param _params - The cursor of the last page the host stored; empty to
+   *   begin.
+   * @returns The sessions, the cursor after them, and whether to ask again
+   *   now.
+   */
+  listeningSessions(_params: ListeningSessionsParams): Promise<ListeningSessionsResult> {
+    return Promise.reject(unsupported("listeningSessions"));
   }
 }
 

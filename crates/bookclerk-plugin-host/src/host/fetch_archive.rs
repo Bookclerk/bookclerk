@@ -7,7 +7,8 @@
 //! uploads lowered to what is left of the fetch's byte budget. The worker's
 //! report is checked against the files on disk before any entry is used.
 //! The audio entries, in entry-name order, take the archive's place among
-//! the reply's parts; every other entry is ignored.
+//! the reply's parts; every other entry is ignored, and so is a video with
+//! no audio track (a trailer) in a container that usually holds audio.
 
 use std::path::{Path, PathBuf};
 
@@ -96,6 +97,8 @@ pub(crate) struct ArchiveJob {
 ///   so an expansion does not hold room other acquires could use.
 /// * `extract` - Runs one walk and returns its checked report: the confined
 ///   worker in production.
+/// * `silent` - Whether an expanded file with an audio name holds no audio
+///   track, as the tag reader sees it; such a file is left out.
 ///
 /// # Errors
 ///
@@ -103,17 +106,20 @@ pub(crate) struct ArchiveJob {
 /// emptied, the walk fails or
 /// stops early, an audio entry was refused (so the book would miss a part),
 /// or an archive holds no audio entry.
-pub(crate) async fn expand_archives<R, RoomFut, F, Fut>(
+pub(crate) async fn expand_archives<R, RoomFut, F, Fut, S, SilentFut>(
     fetch: &mut SourceFetch,
     jobs: Vec<ArchiveJob>,
     mut room: R,
     mut extract: F,
+    mut silent: S,
 ) -> Result<(), String>
 where
     R: FnMut(u64) -> RoomFut,
     RoomFut: std::future::Future<Output = Result<Option<u64>, String>>,
     F: FnMut(PathBuf, PathBuf, Limits) -> Fut,
     Fut: std::future::Future<Output = Result<ExtractReport, String>>,
+    S: FnMut(PathBuf) -> SilentFut,
+    SilentFut: std::future::Future<Output = bool>,
 {
     // Bytes the archives before this one were expanded to.
     let mut used = 0u64;
@@ -169,7 +175,18 @@ where
             .iter()
             .fold(0u64, |total, entry| total.saturating_add(entry.bytes));
         used = used.saturating_add(written);
-        let parts = audio_parts(&report, &job.output_dir);
+        let mut parts = Vec::new();
+        for part in audio_parts(&report, &job.output_dir) {
+            if silent(part.path.clone()).await {
+                tracing::info!(
+                    archive = %job.key,
+                    file = %part.path.display(),
+                    "an archive entry without an audio track is left out"
+                );
+            } else {
+                parts.push(part);
+            }
+        }
         if parts.is_empty() {
             return Err(format!("archive `{}` holds no audio", job.key));
         }
@@ -275,6 +292,11 @@ mod tests {
         Ok(report)
     }
 
+    /// Every file has audio.
+    fn heard(_path: PathBuf) -> std::future::Ready<bool> {
+        std::future::ready(false)
+    }
+
     /// No bound.
     async fn unbounded(_bytes: u64) -> Result<Option<u64>, String> {
         Ok(None)
@@ -318,6 +340,7 @@ mod tests {
                         }
                         Ok(report)
                     },
+                    heard,
                 )
                 .await
                 .unwrap_err()
@@ -431,7 +454,7 @@ mod tests {
                 output_dir: dir.path().join("zip-2.unpacked"),
             },
         ];
-        expand_archives(&mut fetch, jobs, unbounded, in_process)
+        expand_archives(&mut fetch, jobs, unbounded, in_process, heard)
             .await
             .unwrap();
         let names: Vec<_> = fetch
@@ -449,6 +472,41 @@ mod tests {
         assert_eq!(std::fs::read(one).unwrap(), b"one");
     }
 
+    /// A trailer beside the chapters is not a part, the book's one M4B is
+    /// still the whole book beside one, and a trailer alone is no audio.
+    #[tokio::test]
+    async fn a_video_without_audio_is_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let is_trailer =
+            |path: PathBuf| std::future::ready(path.extension().is_some_and(|ext| ext == "webm"));
+        let expand = |name: &'static str, entries: &[(&str, &[u8])]| {
+            let job = ArchiveJob {
+                key: name.into(),
+                parts_before: 0,
+                input: write_zip(dir.path(), name, entries),
+                output_dir: dir.path().join(format!("{name}.unpacked")),
+            };
+            async move {
+                let mut fetch = fetch_with(&[]);
+                expand_archives(&mut fetch, vec![job], unbounded, in_process, is_trailer)
+                    .await
+                    .map(|()| fetch)
+            }
+        };
+        let trailer: (&str, &[u8]) = ("00 Trailer.webm", b"video");
+        let fetch = expand("parts", &[trailer, ("01.mp3", b"1"), ("02.mp3", b"2")])
+            .await
+            .unwrap();
+        let titles: Vec<_> = fetch.parts.iter().map(|p| p.title.as_deref()).collect();
+        assert_eq!(titles, [Some("01"), Some("02")]);
+        let fetch = expand("whole", &[trailer, ("Book.m4b", b"m4b")])
+            .await
+            .unwrap();
+        assert!(fetch.m4b_path.is_some() && fetch.parts.is_empty());
+        let err = expand("only", &[trailer]).await.unwrap_err();
+        assert!(err.contains("holds no audio"), "{err}");
+    }
+
     #[tokio::test]
     async fn an_archive_without_audio_or_over_budget_fails_the_fetch() {
         let dir = tempfile::tempdir().unwrap();
@@ -459,9 +517,15 @@ mod tests {
             input,
             output_dir: dir.path().join("zip.unpacked"),
         };
-        let err = expand_archives(&mut fetch_with(&[]), vec![job(text)], unbounded, in_process)
-            .await
-            .unwrap_err();
+        let err = expand_archives(
+            &mut fetch_with(&[]),
+            vec![job(text)],
+            unbounded,
+            in_process,
+            heard,
+        )
+        .await
+        .unwrap_err();
         assert!(err.contains("holds no audio"), "{err}");
 
         let big = write_zip(dir.path(), "big", &[("01.mp3", &[7u8; 4096])]);
@@ -470,6 +534,7 @@ mod tests {
             vec![job(big)],
             room_of(100),
             in_process,
+            heard,
         )
         .await
         .unwrap_err();
@@ -502,6 +567,7 @@ mod tests {
             vec![job()],
             unbounded,
             refusing(&[("02.MP3", RefusalReason::Corrupt)]),
+            heard,
         )
         .await
         .unwrap_err();
@@ -519,6 +585,7 @@ mod tests {
                 ("__MACOSX/._02.mp3", RefusalReason::SystemFile),
                 ("notes.txt", RefusalReason::Corrupt),
             ]),
+            heard,
         )
         .await
         .unwrap();
@@ -540,7 +607,7 @@ mod tests {
             output_dir: dir.path().join(format!("{key}.unpacked")),
         };
         let mut fetch = fetch_with(&[]);
-        expand_archives(&mut fetch, vec![job("zip")], unbounded, in_process)
+        expand_archives(&mut fetch, vec![job("zip")], unbounded, in_process, heard)
             .await
             .unwrap();
         assert!(fetch.parts.is_empty());
@@ -549,7 +616,7 @@ mod tests {
 
         // Beside other parts it stays a part.
         let mut fetch = fetch_with(&["a.mp3"]);
-        expand_archives(&mut fetch, vec![job("zip-2")], unbounded, in_process)
+        expand_archives(&mut fetch, vec![job("zip-2")], unbounded, in_process, heard)
             .await
             .unwrap();
         assert_eq!(fetch.parts.len(), 2);
@@ -570,7 +637,7 @@ mod tests {
             input: zip,
             output_dir: out.clone(),
         };
-        expand_archives(&mut fetch, vec![job], unbounded, in_process)
+        expand_archives(&mut fetch, vec![job], unbounded, in_process, heard)
             .await
             .unwrap();
         assert_eq!(fetch.parts.len(), 1);

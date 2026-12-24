@@ -190,6 +190,7 @@ const INTERFACES: &[InterfaceEntry] = &[
             "syncListening",
             "pollEvents",
             "ackEvents",
+            "listeningSessions",
         ],
     },
     InterfaceEntry {

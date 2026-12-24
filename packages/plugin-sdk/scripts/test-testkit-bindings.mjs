@@ -1,14 +1,17 @@
 /**
- * The testkit's in-memory `KV` and `WEBHOOKS` bindings hold the host's
- * limits and error codes. The Python testkit's `TestKv` and `TestWebhooks`
- * are checked against the same cases.
+ * The testkit's in-memory `KV`, `WEBHOOKS` and bucket bindings hold the
+ * host's limits and error codes. The Python testkit's are checked against
+ * the same cases.
  */
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const dist = join(dirname(fileURLToPath(import.meta.url)), "../dist");
-const { createTestKv, createTestWebhooks } = await import(join(dist, "testkit.js"));
+const { createTestBucket, createTestBuckets, createTestKv, createTestWebhooks } = await import(
+  join(dist, "testkit.js")
+);
 const { PluginError } = await import(join(dist, "errors.js"));
 
 /**
@@ -124,6 +127,143 @@ async function rejectsWith(run, code) {
   await rejectsWith(
     () => hooks.ack("changes", { acks: ["l1"], retries: ["l1"] }),
     "invalid_params",
+  );
+}
+
+// Buckets: the cases the host's own binding and the other SDKs' fakes run.
+{
+  const cases = JSON.parse(
+    readFileSync(
+      join(dist, "../../../crates/bookclerk-plugin-abi/fixtures/bucket/cases.json"),
+      "utf8",
+    ),
+  );
+  const text = (value) =>
+    typeof value === "string" ? value : value.repeat.repeat(value.times) + (value.then ?? "");
+  const stream = (body) => new Blob([body]).stream();
+  const bucket = createTestBucket();
+  for (const key of cases.keys.accepted.map(text)) assert.equal(await bucket.head(key), null);
+  for (const key of cases.keys.refused.map(text)) {
+    await rejectsWith(() => bucket.head(key), "invalid_params");
+    await rejectsWith(() => bucket.get(key), "invalid_params");
+    await rejectsWith(() => bucket.put(key, stream("x")), "invalid_params");
+    await rejectsWith(() => bucket.delete(key), "invalid_params");
+  }
+  for (const prefix of cases.listPrefixes.accepted.map(text)) await bucket.list({ prefix });
+  for (const prefix of cases.listPrefixes.refused.map(text)) {
+    await rejectsWith(() => bucket.list({ prefix }), "invalid_params");
+  }
+  let cursor;
+  const run = {
+    async head({ key, missing, size, contentType }) {
+      const meta = await bucket.head(key);
+      if (missing) return assert.equal(meta, null);
+      assert.deepEqual([meta.key, meta.size, meta.contentType], [key, size, contentType]);
+      assert.ok(meta.etag && meta.modifiedAtMs);
+    },
+    async get({ key, range, size, contentType, body }) {
+      const read = await bucket.get(key, range && { range });
+      assert.equal(await new Response(read.body).text(), body);
+      assert.equal(read.meta.size, size);
+      if (contentType) assert.equal(read.meta.contentType, contentType);
+    },
+    async put({ key, body, contentType, contentLength }) {
+      const put = await bucket.put(key, stream(body), { contentType, contentLength });
+      assert.deepEqual([put.key, put.bytesWritten], [key, new Blob([body]).size]);
+    },
+    delete: ({ key }) => bucket.delete(key),
+    async list({ prefix, limit, cursor: resume, keys, more }) {
+      const page = await bucket.list({ prefix, limit, cursor: resume ? cursor : undefined });
+      assert.deepEqual(
+        page.objects.map((object) => object.key),
+        keys,
+      );
+      assert.equal(page.nextCursor !== undefined, more);
+      cursor = page.nextCursor;
+    },
+  };
+  for (const [index, step] of cases.steps.entries()) {
+    try {
+      if (step.error) await rejectsWith(() => run[step.op](step), step.error);
+      else await run[step.op](step);
+    } catch (err) {
+      throw new Error(`bucket step ${index} ${JSON.stringify(step)}`, { cause: err });
+    }
+  }
+}
+
+// Buckets: what only this binding's callers meet, and the test controls.
+{
+  const bucket = createTestBucket({ now: () => 42 });
+  const stream = (body) => new Blob([body]).stream();
+  for (const option of [
+    { ifMatch: "e" },
+    { ifNoneMatch: true },
+    { stageOnly: true },
+    { commitToken: "t" },
+    { sha256: new Uint8Array(32) },
+  ]) {
+    await rejectsWith(() => bucket.put("k", stream("x"), option), "unsupported");
+  }
+  assert.equal(bucket.copy, undefined, "a bucket binding has no copy");
+  const big = new Uint8Array(150_000).fill(7);
+  const put = await bucket.put("k", stream(big), { ifNoneMatch: false });
+  const head = await bucket.head("k");
+  assert.deepEqual(head, { key: "k", size: big.length, etag: put.etag, modifiedAtMs: 42 });
+  let chunks = 0;
+  for await (const chunk of (await bucket.get("k")).body) {
+    assert.ok(chunk.length <= 65_536);
+    chunks += 1;
+  }
+  assert.equal(chunks, 3, "a large object arrives in several chunks");
+  await rejectsWith(() => bucket.get("k", { range: { offset: 0, length: NaN } }), "invalid_params");
+  await rejectsWith(() => bucket.list({ limit: 1_000_000 }), "invalid_params");
+  await rejectsWith(() => bucket.list({ cursor: "c".repeat(4097) }), "invalid_params");
+  await rejectsWith(() => bucket.list({ cursor: "made up" }), "invalid_cursor");
+
+  const cut = new ReadableStream({
+    pull(controller) {
+      controller.error(new Error("cut"));
+    },
+  });
+  await assert.rejects(bucket.put("k", cut), /cut/);
+  assert.deepEqual([...bucket.snapshot()], [["k", big]], "a broken body changes nothing");
+
+  const calls = {
+    head: () => bucket.head("k"),
+    list: () => bucket.list(),
+    get: () => bucket.get("k"),
+    put: () => bucket.put("other", stream("x")),
+    delete: () => bucket.delete("other"),
+  };
+  for (const [op, call] of Object.entries(calls)) {
+    bucket.failNext(op, PluginError.fromWire("unavailable", "down"));
+    await rejectsWith(call, "unavailable");
+    await call();
+  }
+
+  const manifest = (rows) => `api_version = 3
+id = "bucket_probe"
+version = "0.1.0"
+runtime = "workerd"
+entrypoints = ["cli"]
+${rows}
+[workerd]
+compatibility_date = "2026-08-01"
+main_module = "index.js"
+[capabilities.network]
+mode = "deny"
+`;
+  const buckets = createTestBuckets(
+    manifest('[[buckets]]\nbinding = "FILES"\n[[buckets]]\nbinding = "CACHE"'),
+  );
+  assert.deepEqual(Object.keys(buckets), ["FILES", "CACHE"]);
+  await buckets.FILES.put("k", stream("x"));
+  assert.equal(buckets.CACHE.snapshot().size, 0, "each binding is its own bucket");
+  assert.deepEqual(createTestBuckets(manifest("")), {});
+  assert.throws(
+    () => createTestBuckets(manifest('[[buckets]]\nbinding = "files"')),
+    /binding must be/,
   );
 }
 

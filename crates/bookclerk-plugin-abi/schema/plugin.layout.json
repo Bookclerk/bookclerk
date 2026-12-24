@@ -11338,6 +11338,169 @@
         }
       ]
     },
+    "ListeningSession": {
+      "name": "ListeningSession",
+      "file": "plugin.capnp",
+      "dataWords": 3,
+      "pointerCount": 4,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "sessionId",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "externalUserId",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        },
+        {
+          "name": "asin",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 2
+        },
+        {
+          "name": "isbn",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 3
+        },
+        {
+          "name": "startedAtUnixMs",
+          "codeOrder": 4,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 0
+        },
+        {
+          "name": "endedAtUnixMs",
+          "codeOrder": 5,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 1
+        },
+        {
+          "name": "listenedSeconds",
+          "codeOrder": 6,
+          "discriminantValue": null,
+          "type": {
+            "kind": "float64"
+          },
+          "offset": 2
+        }
+      ]
+    },
+    "ListeningSessionsParams": {
+      "name": "ListeningSessionsParams",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "cursor",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ListeningSessionsReply": {
+      "name": "ListeningSessionsReply",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 2,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "ok",
+          "codeOrder": 0,
+          "discriminantValue": 0,
+          "type": {
+            "kind": "struct",
+            "name": "ListeningSessionsResult"
+          },
+          "offset": 0
+        },
+        {
+          "name": "err",
+          "codeOrder": 1,
+          "discriminantValue": 1,
+          "type": {
+            "kind": "struct",
+            "name": "PluginError"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ListeningSessionsResult": {
+      "name": "ListeningSessionsResult",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 2,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "items",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "ListeningSession"
+            }
+          },
+          "offset": 0
+        },
+        {
+          "name": "cursor",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        },
+        {
+          "name": "more",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 0
+        }
+      ]
+    },
     "LoginCompleteParams": {
       "name": "LoginCompleteParams",
       "file": "plugin.capnp",
@@ -20121,6 +20284,46 @@
         }
       ]
     },
+    "RemoteLibrary.listeningSessions$Params": {
+      "name": "RemoteLibrary.listeningSessions$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "params",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "ListeningSessionsParams"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "RemoteLibrary.listeningSessions$Results": {
+      "name": "RemoteLibrary.listeningSessions$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "ListeningSessionsReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
     "RemoteLibrary.pollEvents$Params": {
       "name": "RemoteLibrary.pollEvents$Params",
       "file": "plugin.capnp",
@@ -25523,6 +25726,12 @@
           "ordinal": 7,
           "params": "RemoteLibrary.ackEvents$Params",
           "results": "RemoteLibrary.ackEvents$Results"
+        },
+        {
+          "name": "listeningSessions",
+          "ordinal": 8,
+          "params": "RemoteLibrary.listeningSessions$Params",
+          "results": "RemoteLibrary.listeningSessions$Results"
         }
       ]
     },

@@ -533,6 +533,13 @@ input_from = "store"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.chapter_write]
+crate = "bookclerk-media"
+boundary = "M4B files the media worker writes a chapter list into: track ids, chapter references and chunk offsets in moov, and the boxes around the media"
+input_from = "store"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.media_keep_codec]
 crate = "bookclerk-media"
 boundary = "Audio parts the media worker copies into an M4B without re-encoding (output.keep_codec_in_m4b): MP4 sample entries and tables, Ogg and FLAC headers and packets"
@@ -936,6 +943,20 @@ artifacts = ["bookclerk"]
 crate = "bookclerk-library"
 boundary = "What a patron sends the follow routes: the bodies of PUT /api/follows/{kind}/{id} and POST /api/series/{id}/wish, and the id in their paths"
 input_from = "signed-in user"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.stats_request]
+crate = "bookclerk-library"
+boundary = "What a caller sends the stats routes: the bodies of PATCH /api/stats/settings and PUT /api/stats/goal, and the period and tz of the stats pages"
+input_from = "signed-in user"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.listening_history_reply]
+crate = "bookclerk-plugin-abi"
+boundary = "An integration plugin's answer to listeningSessions: the pages of listening sessions a library server kept"
+input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]
 

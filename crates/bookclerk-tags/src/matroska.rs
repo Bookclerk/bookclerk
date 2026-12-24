@@ -549,12 +549,13 @@ struct Track {
     languages: Vec<String>,
 }
 
-/// Reads a Matroska or WebM file.
+/// Reads a Matroska or WebM file. One whose tracks hold no audio reads as a
+/// record without streams, as an MP4 does.
 ///
 /// # Errors
 ///
 /// [`TagError::Unsupported`] when the EBML document is not Matroska or
-/// WebM, or holds no audio track; a malformed failure when its structure
+/// WebM, or has no track list; a malformed failure when its structure
 /// is broken; [`Miss::Need`] for bytes not supplied yet.
 pub(crate) fn read(src: &Source<'_>) -> Step<TagRecord> {
     let ebml = header_at(src, 0)?;
@@ -636,9 +637,6 @@ pub(crate) fn read(src: &Source<'_>) -> Step<TagRecord> {
     let (mut tracks, more) = audio_tracks(bodies[0], duration)?;
     if more {
         builder.mark_truncated();
-    }
-    if tracks.is_empty() {
-        return Err(Miss::Fail(TagError::Unsupported));
     }
     builder.duration = duration;
 
@@ -1797,14 +1795,24 @@ mod tests {
     }
 
     #[test]
-    fn other_documents_and_trackless_files_are_unsupported() {
+    fn other_documents_are_unsupported() {
         let file = matroska_audio(&plain("ebmlish", false));
         assert_eq!(read_all(&file), Err(TagError::Unsupported));
-        let file = matroska_audio(&MkaFile {
-            tracks: Vec::new(),
-            ..plain("matroska", false)
-        });
-        assert_eq!(read_all(&file), Err(TagError::Unsupported));
+    }
+
+    #[test]
+    fn a_file_with_no_audio_track_has_no_streams() {
+        assert!(read_all(&two_language_matroska()).unwrap().has_audio());
+        for doc_type in ["matroska", "webm"] {
+            let file = matroska_audio(&MkaFile {
+                tracks: Vec::new(),
+                ..plain(doc_type, false)
+            });
+            let record = read_all(&file).expect("reads");
+            assert!(!record.has_audio());
+            assert_eq!(record.codec(), None);
+            assert_eq!(record.validate(file.len() as u64), Ok(()));
+        }
     }
 
     #[test]

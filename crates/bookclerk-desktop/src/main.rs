@@ -23,6 +23,9 @@
 //! the computer (`login.rs`). Otherwise closing the window ends the app.
 //! Opening the app while it runs shows the window it already has.
 //!
+//! Started with `cli` first, the executable becomes the packaged `bookclerk`
+//! command instead of opening the window (`cli.rs`, not on Windows).
+//!
 //! The window needs the `window` feature, which needs the platform webview's
 //! development files to build; without it this binary only says so.
 
@@ -30,6 +33,8 @@
 mod alert;
 #[cfg(feature = "window")]
 mod background;
+#[cfg(all(feature = "window", unix))]
+mod cli;
 #[cfg(feature = "window")]
 mod controls;
 #[cfg(all(feature = "window", unix, not(target_os = "macos")))]
@@ -45,6 +50,8 @@ mod window;
 
 #[cfg(feature = "window")]
 fn main() -> anyhow::Result<()> {
+    #[cfg(unix)]
+    cli::exec_if_asked()?;
     window::run()
 }
 

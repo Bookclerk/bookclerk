@@ -440,6 +440,56 @@ impl ExternalIntegration {
     {
         Ok(self.session.remote_library(call).await?)
     }
+
+    /// The page of the plugin's listening history after `cursor`; `None`
+    /// when the plugin keeps none.
+    ///
+    /// # Errors
+    ///
+    /// Returns the guest's failure, and an error for a page larger than the
+    /// ABI allows.
+    async fn history_page(
+        &self,
+        cursor: String,
+    ) -> bookclerk_integrations::Result<Option<bookclerk_integrations::HistoryPage>> {
+        let page = self
+            .int_call(|stub| async move {
+                let params = bookclerk_plugin_abi::ListeningSessionsParams { cursor };
+                match stub.listening_sessions(params).await {
+                    Ok(page) => bookclerk_plugin_abi::read_listening_history(page).map(Some),
+                    Err(err) if err.code == bookclerk_plugin_abi::PluginErrorCode::Unsupported => {
+                        Ok(None)
+                    }
+                    Err(err) => Err(err),
+                }
+            })
+            .await?;
+        Ok(page.map(history_page_of))
+    }
+}
+
+/// One checked page of listening sessions, as the integrations import it.
+fn history_page_of(page: bookclerk_plugin_abi::HeardPage) -> bookclerk_integrations::HistoryPage {
+    let moment = chrono::DateTime::<chrono::Utc>::from_timestamp_millis;
+    bookclerk_integrations::HistoryPage {
+        sessions: page
+            .sessions
+            .into_iter()
+            .filter_map(|session| {
+                Some(bookclerk_integrations::HistorySession {
+                    session_id: session.session_id,
+                    external_user_id: session.external_user_id,
+                    asin: session.asin,
+                    isbn: session.isbn,
+                    started_at: moment(session.started_at_ms)?,
+                    ended_at: moment(session.ended_at_ms)?,
+                    listened: bookclerk_library::PlaybackMs::new(session.listened_ms)?,
+                })
+            })
+            .collect(),
+        cursor: page.cursor,
+        more: page.more,
+    }
 }
 
 /// Maps a guest `HealthOk` onto the integration health result.
@@ -925,7 +975,14 @@ impl Integration for ExternalIntegration {
                     .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis),
             })
             .collect();
-        bookclerk_integrations::upsert_listening_snapshots(library, self.id(), &items).await
+        let stored =
+            bookclerk_integrations::upsert_listening_snapshots(library, self.id(), &items).await?;
+        // The positions are stored whatever becomes of the history.
+        bookclerk_integrations::import_listening_history(library, self.id(), |cursor| {
+            self.history_page(cursor)
+        })
+        .await?;
+        Ok(stored)
     }
 
     async fn diagnose(&self) -> bookclerk_integrations::Result<Vec<String>> {

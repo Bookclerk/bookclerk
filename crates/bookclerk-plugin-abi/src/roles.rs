@@ -11,22 +11,23 @@ use crate::generated::{
     DownloadResult, EntityListing, EventAckParams, EventPollParams, ExpandCandidatesParams,
     ExternalUser, FeedList, FeedPage, FetchTitleParams, IngressHealth, Invocation,
     ListContributorParams, ListDealsParams, ListSeriesParams, ListWantedTitlesParams,
-    ListeningProgress, LoginCompleteParams, LoginParams, LoginResult, LoginStartResult,
-    MediaDownloadParams, MetadataChapters, MetadataChaptersParams, MetadataEditions,
-    MetadataEditionsParams, MetadataFileParseParams, MetadataFileParsed, MetadataFileRenderParams,
-    MetadataFileRendered, MetadataLookupParams, MetadataPassages, MetadataPassagesParams,
-    MetadataPerson, MetadataPersonParams, MetadataRecord, MetadataSearchParams, NotifyRaiseParams,
-    NotifyRaised, NotifySendParams, NotifySent, NotifyValidateParams, NotifyValidated,
-    ObservabilityBatch, ObservabilityHotReply, ObservabilityHotRequest, ObservabilityOutcome,
-    ObservabilityQuery, ObservabilityRows, OriginHeader, PluginEvent, ProvisionRequest,
-    Provisioned, PublishOk, PurchaseHint, PurchaseHintParams, PurchaseHintResult,
-    PurchaseHintsParams, QualityOffersParams, QualityOffersResult, ReadFeedParams,
-    ReadPersonalStateParams, ReadPersonalStateResult, RefreshCredentialsParams,
-    RefreshCredentialsResult, RevokeAccountParams, ScanLibraryParams, ScanPage, ScanParams,
-    SearchCatalogParams, SignInRequest, SignInResponse, SocketClosed, SocketConnectRequest,
-    SocketFrame, SocketHeartbeat, SocketInfo, SocketMessage, SocketMessageOk, SourceAccount,
-    WantedTitles, WebhookAckRequest, WebhookDelivered, WebhookPullPage, WebhookPullRequest,
-    WebhookRequest, WebhookResponse, WritePersonalStateParams, WritePersonalStateResult,
+    ListeningProgress, ListeningSessionsParams, ListeningSessionsResult, LoginCompleteParams,
+    LoginParams, LoginResult, LoginStartResult, MediaDownloadParams, MetadataChapters,
+    MetadataChaptersParams, MetadataEditions, MetadataEditionsParams, MetadataFileParseParams,
+    MetadataFileParsed, MetadataFileRenderParams, MetadataFileRendered, MetadataLookupParams,
+    MetadataPassages, MetadataPassagesParams, MetadataPerson, MetadataPersonParams, MetadataRecord,
+    MetadataSearchParams, NotifyRaiseParams, NotifyRaised, NotifySendParams, NotifySent,
+    NotifyValidateParams, NotifyValidated, ObservabilityBatch, ObservabilityHotReply,
+    ObservabilityHotRequest, ObservabilityOutcome, ObservabilityQuery, ObservabilityRows,
+    OriginHeader, PluginEvent, ProvisionRequest, Provisioned, PublishOk, PurchaseHint,
+    PurchaseHintParams, PurchaseHintResult, PurchaseHintsParams, QualityOffersParams,
+    QualityOffersResult, ReadFeedParams, ReadPersonalStateParams, ReadPersonalStateResult,
+    RefreshCredentialsParams, RefreshCredentialsResult, RevokeAccountParams, ScanLibraryParams,
+    ScanPage, ScanParams, SearchCatalogParams, SignInRequest, SignInResponse, SocketClosed,
+    SocketConnectRequest, SocketFrame, SocketHeartbeat, SocketInfo, SocketMessage, SocketMessageOk,
+    SourceAccount, WantedTitles, WebhookAckRequest, WebhookDelivered, WebhookPullPage,
+    WebhookPullRequest, WebhookRequest, WebhookResponse, WritePersonalStateParams,
+    WritePersonalStateResult,
 };
 use crate::rpc_types::{
     CopyResult, DomainEvent, EventResult, ExtensibleConfig, JobInvocation, JobOutcome, ListOptions,
@@ -1165,6 +1166,17 @@ pub trait RemoteLibrary {
     /// treats every returned user as delivered.
     async fn ack_events(&self, _params: EventAckParams) -> Result<()> {
         Ok(())
+    }
+
+    /// One page of the listening sessions the remote library recorded: what
+    /// is new or changed since `params.cursor`, which the host stores and
+    /// sends back. A session sent again under its id replaces the stored
+    /// one. Leave it out when the remote library keeps no sessions.
+    async fn listening_sessions(
+        &self,
+        _params: ListeningSessionsParams,
+    ) -> Result<ListeningSessionsResult> {
+        Err(PluginError::unsupported("listeningSessions"))
     }
 }
 

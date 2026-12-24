@@ -40,7 +40,7 @@ static ATTEMPTED: tokio::sync::Mutex<Vec<PathBuf>> = tokio::sync::Mutex::const_n
 ///   that already use a bundled plugin's name.
 pub async fn install_bundled_platform_plugins(config: &Config) {
     let files_dir = &config.paths().files_dir;
-    let Ok(exe) = std::env::current_exe() else {
+    let Ok(exe) = bookclerk_sandbox::current_host_exe() else {
         return;
     };
     let Some(bundle) = bundled_plugins_dir_for(&exe) else {

@@ -45,6 +45,7 @@ Listening taste is **optional** and **provider-agnostic**. Integrations that
 support listening sync (Audiobookshelf today; third-party plugins via capability
 `sync_listening`) write into the shared `listening_progress` table, one row
 per listener and work (see [Listening sync](../server/integrations.md#listening-sync)).
+The hours a patron listened are kept apart, for the [stats](../server/stats.md).
 Discover reads each row's authors and library title through its work. Ranking never
 calls those adapters — if no listening data is present, or you pass
 `--no-listening` to the CLI, discovery still runs on owned-library taste
