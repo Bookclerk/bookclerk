@@ -335,7 +335,7 @@ pub(crate) fn locate_launcher() -> Result<PathBuf> {
         )));
     }
     let mut searched = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
+    if let Ok(exe) = bookclerk_sandbox::current_host_exe() {
         // Beside the host; a test binary also looks in its Cargo profile
         // directory.
         for dir in bookclerk_sandbox::helper_search_dirs(&exe) {

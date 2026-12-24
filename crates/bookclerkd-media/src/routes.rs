@@ -87,6 +87,11 @@ fn shared_routes() -> OpenApiRouter<Arc<AppState>> {
             crate::up_next::get_queue,
             crate::up_next::put_queue
         ))
+        .routes(routes!(crate::stats::me::my_stats))
+        .routes(routes!(crate::stats::everyone::patron_stats))
+        .routes(routes!(crate::stats::shelves::library_stats))
+        .routes(routes!(crate::stats::settings::patch_stats_settings))
+        .routes(routes!(crate::stats::settings::put_shared_goal))
         .routes(routes!(crate::playback::post_session))
         .routes(routes!(crate::playback::post_session_sync))
         .routes(routes!(crate::playback::post_session_close))

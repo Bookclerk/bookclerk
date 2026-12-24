@@ -47,6 +47,10 @@ pub struct ListeningMatch {
     /// Edition carrying the identifier that decided the work, when exactly
     /// one edition carries it.
     pub edition_id: Option<String>,
+    /// [`Self::edition_id`], or one of the work's editions carrying the
+    /// identifier when several do: enough to say which book was played,
+    /// not which recording.
+    pub any_edition: Option<String>,
 }
 
 /// One stored listening row a batched write produced.
@@ -136,6 +140,7 @@ impl LibraryStore {
                     1 => editions.iter().next().cloned(),
                     _ => None,
                 },
+                any_edition: editions.iter().next().cloned(),
             })
         };
         Ok(normalised
@@ -585,10 +590,12 @@ mod tests {
             let want_dune = ListeningMatch {
                 work_id: dune_work.clone(),
                 edition_id: dune_edition.clone(),
+                any_edition: dune_edition.clone(),
             };
             let want_other = ListeningMatch {
                 work_id: other_work.clone(),
                 edition_id: other_edition.clone(),
+                any_edition: other_edition.clone(),
             };
             assert_eq!(
                 matches,

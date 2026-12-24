@@ -1545,6 +1545,8 @@ pub fn plan_delete_user(user_id: i64) -> AtomicPlan {
         "playback_furthest",
         "playback_queue",
         "playback_sessions",
+        "listening_slots",
+        "listening_settings",
         "bookmarks",
     ] {
         let mut p = vec![j_i64(user_id)];

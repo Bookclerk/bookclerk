@@ -427,6 +427,9 @@ struct Input {
 /// The audio track a [`Demuxer`] chose.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Track {
+    /// The container's own id for it: an MP4's `tkhd` id. 0 when it has
+    /// none that fits.
+    pub id: u32,
     /// What a [`Decoder`] needs for it.
     pub config: CodecConfig,
     /// Seconds per timestamp tick: `time_base.0 / time_base.1`, both
@@ -494,6 +497,7 @@ impl Demuxer {
             raw,
             _input: input,
             track: Track {
+                id: 0,
                 config: CodecConfig::bare(Codec::Ac3),
                 time_base: (1, 1),
                 duration: None,
@@ -525,6 +529,7 @@ impl Demuxer {
             time_base_den: 0,
             duration: -1,
             start: 0,
+            id: 0,
         };
         // SAFETY: valid handle and out-pointer.
         #[allow(unsafe_code)]
@@ -554,6 +559,7 @@ impl Demuxer {
             return Err(Error::Demux);
         };
         Ok(Track {
+            id: u32::try_from(raw.id).unwrap_or(0),
             config: CodecConfig {
                 codec,
                 sample_rate: u32::try_from(raw.config.sample_rate).unwrap_or(0),

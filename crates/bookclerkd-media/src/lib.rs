@@ -35,6 +35,7 @@ pub mod playback_languages;
 pub mod player;
 pub mod routes;
 pub mod samples;
+pub mod stats;
 pub mod stored_files;
 pub mod stream_views;
 pub mod up_next;

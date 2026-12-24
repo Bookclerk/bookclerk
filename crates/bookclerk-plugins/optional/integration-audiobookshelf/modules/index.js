@@ -147,6 +147,15 @@ export class RemoteLibrary extends RemoteLibraryEntrypoint {
     ackEvents(params) {
         return guarded(() => guest.ackEvents(STATE, contextOf(this.env), params.externalUserIds));
     }
+    /**
+     * The listening sessions Audiobookshelf recorded, a page at a time.
+     *
+     * @param params - The cursor of the last page the host stored.
+     * @returns What is new or changed since, and the next cursor.
+     */
+    listeningSessions(params) {
+        return guarded(() => guest.listeningSessions(contextOf(this.env), params.cursor));
+    }
 }
 /** `oidc` entrypoint: the relying-party template and credential sign-in. */
 export class Oidc extends OidcEntrypoint {

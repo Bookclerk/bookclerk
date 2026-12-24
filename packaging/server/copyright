@@ -1,0 +1,8 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: Bookclerk
+Source: https://github.com/Bookclerk/bookclerk
+
+Files: *
+Copyright: The Bookclerk contributors
+License: AGPL-3.0-or-later
+ The full text is in /usr/share/doc/bookclerk-server/LICENSE.

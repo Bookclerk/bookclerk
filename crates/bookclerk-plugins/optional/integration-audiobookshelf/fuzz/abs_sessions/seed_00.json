@@ -1,0 +1,60 @@
+{
+  "total": 3,
+  "numPages": 1,
+  "page": 0,
+  "itemsPerPage": 200,
+  "sessions": [
+    {
+      "id": "0f1c",
+      "userId": "ada",
+      "libraryItemId": "li1",
+      "episodeId": null,
+      "mediaType": "book",
+      "mediaMetadata": {
+        "title": "A Book",
+        "asin": "B00TEST001",
+        "isbn": null
+      },
+      "duration": 36000.5,
+      "timeListening": 1800.25,
+      "startTime": 0,
+      "currentTime": 1800.25,
+      "startedAt": 1798000000000,
+      "updatedAt": 1798003600000
+    },
+    {
+      "id": "0f1d",
+      "userId": "ada",
+      "libraryItemId": "li1",
+      "episodeId": "ep1",
+      "mediaType": "podcast",
+      "mediaMetadata": {
+        "title": "A Show"
+      },
+      "duration": 36000.5,
+      "timeListening": 1800.25,
+      "startTime": 0,
+      "currentTime": 1800.25,
+      "startedAt": 1798000000000,
+      "updatedAt": 1798003600000
+    },
+    {
+      "id": "0f1e",
+      "userId": "ada",
+      "libraryItemId": "li1",
+      "episodeId": null,
+      "mediaType": "book",
+      "mediaMetadata": {
+        "title": "A Book",
+        "asin": "B00TEST001",
+        "isbn": null
+      },
+      "duration": 36000.5,
+      "timeListening": 1800.25,
+      "startTime": 0,
+      "currentTime": 1800.25,
+      "startedAt": 1797000000000,
+      "updatedAt": 1797003600000
+    }
+  ]
+}

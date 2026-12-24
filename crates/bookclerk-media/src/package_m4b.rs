@@ -56,21 +56,32 @@ pub struct PackageM4bRequest {
     pub keep_codec: bool,
 }
 
+/// What packaging wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackagedM4b {
+    /// The M4B.
+    pub output: PathBuf,
+    /// One chapter per part, as `(title, start_ms)`.
+    pub chapters: Vec<(String, u64)>,
+    /// The audio track packaging read from a single part, by the id the
+    /// part's container gives it (an MP4's `tkhd` id, a Matroska track
+    /// number: the tag reader's `track_ref`). `None` for several parts, and
+    /// for a track without a readable id.
+    pub track: Option<u32>,
+}
+
 /// Decode/remux ordered parts → progressive M4B.
 ///
 /// Clear AAC MP4/M4A/M4B parts are remuxed without re-encoding. MP3 parts are
 /// decoded and encoded to AAC-LC via a streaming path.
 ///
-/// Returns the output path plus chapter list `(title, start_ms)`.
 /// Runs in a confined media worker; see the [crate] documentation.
 ///
 /// # Errors
 ///
 /// Returns [`MediaError::InputMissing`] when a part is missing, and propagates
 /// packaging and worker failures otherwise.
-pub async fn package_m4b_from_mp3(
-    req: PackageM4bRequest,
-) -> Result<(MediaOutcome, Vec<(String, u64)>)> {
+pub async fn package_m4b_from_mp3(req: PackageM4bRequest) -> Result<PackagedM4b> {
     if req.parts.is_empty() {
         return Err(MediaError::Native(
             "package_m4b_from_mp3 requires at least one audio part".into(),
@@ -89,11 +100,16 @@ pub async fn package_m4b_from_mp3(
         })
         .await?;
     let chapters = output.chapters().unwrap_or_default().to_vec();
+    let track = output.packaged_track();
     let path = output
         .output()
         .ok_or_else(|| MediaError::Native("m4b package returned no output path".into()))?
         .to_path_buf();
-    Ok((MediaOutcome { output: path }, chapters))
+    Ok(PackagedM4b {
+        output: path,
+        chapters,
+        track,
+    })
 }
 
 /// Encode interleaved PCM to AAC-LC and mux an M4B (test / internal helper).
@@ -230,11 +246,22 @@ fn package_m4b_from_pcm_at(
 }
 
 /// Remuxes AAC MP4 parts losslessly, otherwise transcodes through fdk-aac.
-pub(crate) fn package_m4b_from_parts_native(
-    req: &PackageM4bRequest,
-) -> Result<(MediaOutcome, Vec<(String, u64)>)> {
+pub(crate) fn package_m4b_from_parts_native(req: &PackageM4bRequest) -> Result<PackagedM4b> {
+    // Each way of packaging picks the audio track its own way, so each says
+    // which one it read.
+    let packaged = |chapters, track| PackagedM4b {
+        output: req.output.clone(),
+        chapters,
+        track,
+    };
+    let single = match req.parts.as_slice() {
+        [part] => Some(part.as_path()),
+        _ => None,
+    };
     if req.parts.iter().all(|p| is_clear_aac_mp4_part(p)) {
-        return package_m4b_remux_aac_parts(req);
+        let (_, chapters) = package_m4b_remux_aac_parts(req)?;
+        let track = single.and_then(|part| parse_mp4(part).ok()?.audio.track_id);
+        return Ok(packaged(chapters, track));
     }
     if req.keep_codec {
         tracing::info!(
@@ -245,15 +272,15 @@ pub(crate) fn package_m4b_from_parts_native(
         if let Some(chapters) =
             crate::mux_keep::package_keeping_codec(&req.parts, &req.output, &req.chapter_titles)?
         {
-            return Ok((
-                MediaOutcome {
-                    output: req.output.clone(),
-                },
-                chapters,
-            ));
+            let track = single.and_then(crate::mux_keep::kept_track);
+            return Ok(packaged(chapters, track));
         }
     }
-    package_m4b_transcode_parts(req)
+    let (_, chapters) = package_m4b_transcode_parts(req)?;
+    let track = single
+        .and_then(|part| open_audio_file(part, false).ok())
+        .map(|opened| opened.track_id);
+    Ok(packaged(chapters, track))
 }
 
 /// True when the part is an MP4 whose audio track is clear AAC (`mp4a`),
@@ -845,7 +872,7 @@ mod tests {
             let out = dir.path().join(format!("joined{}.m4b", parts.len()));
             let titles = (1..=parts.len()).map(|i| format!("Part {i}")).collect();
             let n = parts.len();
-            let (_outcome, chapters) = package_m4b_from_parts_native(&PackageM4bRequest {
+            let PackagedM4b { chapters, .. } = package_m4b_from_parts_native(&PackageM4bRequest {
                 parts,
                 output: out.clone(),
                 chapter_titles: titles,
@@ -878,7 +905,7 @@ mod tests {
             let part = dir.path().join(seed);
             std::fs::copy(corpus.join(seed), &part).unwrap();
             let out = dir.path().join(format!("{seed}.m4b"));
-            let (_outcome, chapters) = package_m4b_from_parts_native(&PackageM4bRequest {
+            let PackagedM4b { chapters, .. } = package_m4b_from_parts_native(&PackageM4bRequest {
                 parts: vec![part.clone(), part.clone()],
                 output: out.clone(),
                 chapter_titles: vec!["One".into(), "Two".into()],
@@ -937,5 +964,67 @@ mod tests {
             is_clear_aac_mp4_part(&out),
             "mixed parts are encoded to AAC"
         );
+    }
+
+    /// Packaging says which stream of a file it read, which is not always
+    /// the tag reader's default: a Matroska track whose default flag is left
+    /// out is a default track to the tag reader, not to the demuxer.
+    #[test]
+    fn packaging_names_the_track_it_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let track_of = |part: &Path, keep_codec| {
+            package_m4b_from_parts_native(&PackageM4bRequest {
+                parts: vec![part.to_path_buf()],
+                output: dir.path().join("out.m4b"),
+                chapter_titles: Vec::new(),
+                keep_codec,
+            })
+            .unwrap()
+            .track
+        };
+        let corpus = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fuzz/corpus/media_decode/tone_two_tracks.mka");
+        let mut bytes = std::fs::read(corpus).unwrap();
+        let find =
+            |bytes: &[u8], element: [u8; 3]| bytes.windows(3).position(|at| at == element).unwrap();
+        let default_of = |bytes: &[u8]| {
+            let record = bookclerk_tags::read_all(bytes).unwrap();
+            record
+                .default_stream()
+                .map(|stream| u32::try_from(stream.track_ref).unwrap())
+        };
+        let part = dir.path().join("two.mka");
+        let first = default_of(&bytes);
+        std::fs::write(&part, &bytes).unwrap();
+        assert_eq!([track_of(&part, false), track_of(&part, true)], [first; 2]);
+
+        // The second track's flag (no default) becomes a void element, so
+        // it says nothing, and the first says it is no default in place of
+        // its lacing flag.
+        let second = find(&bytes, [0x88, 0x81, 0]);
+        bytes[second] = 0xEC;
+        let lacing = find(&bytes, [0x9C, 0x81, 0]);
+        assert!(lacing < second);
+        bytes[lacing] = 0x88;
+        std::fs::write(&part, &bytes).unwrap();
+        assert_ne!(default_of(&bytes), first);
+        assert_eq!([track_of(&part, false), track_of(&part, true)], [first; 2]);
+
+        let m4b = dir.path().join("one.m4b");
+        package_m4b_from_pcm(&vec![0; 44_100], 44_100, 1, &m4b, &[]).unwrap();
+        let id = parse_mp4(&m4b).unwrap().audio.track_id;
+        assert!(id.is_some());
+        assert_eq!(track_of(&m4b, false), id);
+
+        // Reopened through the FFmpeg demuxer.
+        #[cfg(feature = "libav")]
+        {
+            let mut bytes = bookclerk_libav::fixtures::AMR_WB_3GP.to_vec();
+            let tkhd = bytes.windows(4).position(|w| w == b"tkhd").unwrap();
+            bytes[tkhd + 16..tkhd + 20].copy_from_slice(&7u32.to_be_bytes());
+            let phone = dir.path().join("one.3gp");
+            std::fs::write(&phone, &bytes).unwrap();
+            assert_eq!(track_of(&phone, false), Some(7));
+        }
     }
 }

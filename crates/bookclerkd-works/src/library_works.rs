@@ -47,7 +47,8 @@ pub const DEFAULT_LIMIT: u64 = 40;
 pub const MAX_LIMIT: u64 = 200;
 
 /// An error answer of these routes: status and JSON message.
-pub(crate) type WorksError = (StatusCode, Json<ErrorMessage>);
+#[doc(hidden)]
+pub type WorksError = (StatusCode, Json<ErrorMessage>);
 
 /// How `q` is matched against the library's works.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, utoipa::ToSchema)]

@@ -1478,6 +1478,16 @@ impl LibraryStore {
             .exec(txn)
             .await
             .map_err(LibraryError::Orm)?;
+        crate::entities::listening_slots::Entity::delete_many()
+            .filter(crate::entities::listening_slots::Column::UserId.eq(id))
+            .exec(txn)
+            .await
+            .map_err(LibraryError::Orm)?;
+        crate::entities::listening_settings::Entity::delete_many()
+            .filter(crate::entities::listening_settings::Column::UserId.eq(id))
+            .exec(txn)
+            .await
+            .map_err(LibraryError::Orm)?;
         crate::entities::bookmarks::Entity::delete_many()
             .filter(crate::entities::bookmarks::Column::UserId.eq(id))
             .exec(txn)
@@ -8028,7 +8038,10 @@ test_visible_mod! {
     mod stream_expressions;
     mod follow_request;
     mod follows;
+    mod library_stats;
     mod listening;
+    mod listening_history;
+    mod listening_stats;
     mod listing_ids;
     mod listing_reads;
     mod notifications;
@@ -8058,6 +8071,7 @@ test_visible_mod! {
     mod series_siblings;
     mod storage_scan;
     mod store_entities;
+    mod stats_request;
     mod store_feeds;
     mod store_personal;
     mod taste_choices;
@@ -8150,6 +8164,10 @@ pub use recovery_requests::{
     RECOVERY_NOTICE_INTERVAL,
 };
 pub use request_queue::{QueueRank, StoredQueueRank, MAX_QUEUE_REASONS};
+pub use stats_request::{
+    parse_shared_goal_request, parse_stats_query, parse_stats_settings_request, GoalBody,
+    SharedGoalBody, StatsAsk, StatsPeriod, StatsSettingsBody, MAX_SHARED_GOAL_HOURS,
+};
 pub use store_feeds::StoreFeed;
 pub use stream_expressions::{EditionLanguage, LinkedStreams, StreamCursor};
 pub use taste_choices::{

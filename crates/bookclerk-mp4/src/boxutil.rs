@@ -46,6 +46,10 @@ impl std::fmt::Display for FourCC {
 
 /// ISO-BMFF `ftyp` (file type) FourCC.
 pub const FTYP: FourCC = FourCC::new(b"ftyp");
+/// ISO-BMFF `tref` (track reference) FourCC.
+pub const TREF: FourCC = FourCC::new(b"tref");
+/// QuickTime `chap` (chapter track reference, inside `tref`) FourCC.
+pub const CHAP: FourCC = FourCC::new(b"chap");
 /// ISO-BMFF `moov` (movie metadata) FourCC.
 pub const MOOV: FourCC = FourCC::new(b"moov");
 /// ISO-BMFF `mdat` (media data) FourCC.
