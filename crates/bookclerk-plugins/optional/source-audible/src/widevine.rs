@@ -82,7 +82,7 @@ pub fn load_widevine_cdm(
     Err(last_err.unwrap_or_else(|| {
         AudibleError::Widevine(
             "no Widevine CDM (.wvd) found — set output.widevine_cdm in \
-             Settings → Output"
+             Settings → Files and names"
                 .into(),
         )
     }))

@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link2 } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
+import { Group, PageMessages, Row } from "@/components/settings/rows";
 import { Button } from "@/components/ui/button";
 import {
   fetchLinkedLibraries,
@@ -46,16 +45,17 @@ function stateLine(library: LinkedLibraryView): string {
 }
 
 /**
- * Account settings: link the patron's own account on each library this
+ * Other libraries: link the patron's own account on each library this
  * server is a branch of, so their listening positions, ratings, reviews, taste
- * and follows follow them between the two. Hidden when the server joined no
+ * and follows follow them between the two. Says so when the server joined no
  * library.
  *
  * Linking sends the browser to the library's sign-in page, where the
  * patron signs in with their account there and approves the link.
  */
-export function LinkedLibrariesSection() {
-  const [libraries, setLibraries] = useState<LinkedLibraryView[]>([]);
+export function LinkedLibrariesGroup() {
+  // None until the first read answers, so "no library" is never a guess.
+  const [libraries, setLibraries] = useState<LinkedLibraryView[] | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -114,57 +114,43 @@ export function LinkedLibrariesSection() {
     }
   }
 
-  if (libraries.length === 0 && !error) return null;
-
   return (
-    <section className="space-y-3">
-      <div className="space-y-1">
-        <h2 className="flex items-center gap-2 text-lg font-semibold text-ink">
-          <Link2 className="h-4 w-4 text-ink/70" />
-          Linked libraries
-        </h2>
-        <p className="text-sm text-ink/70">
-          This server is a branch of the libraries below. Link your account on one to keep your
-          listening positions, ratings, reviews, taste and follows in step between the two, and to
-          see its picks in Discover. It also says which books your store accounts hold, but no
-          files, sign-ins or store accounts cross. Whoever runs each server can read what is stored
-          on it. Unlinking deletes here what came from the library.
-        </p>
-      </div>
-      {notice ? (
-        <p className="text-sm text-ink/75" role="status">
-          {notice}
-        </p>
+    <Group
+      title="Linked to your account"
+      sub="Your place in each book, ratings, reviews, taste and follows stay the same in both, and that library's picks show in Discover. It also hears which books your store accounts hold. Files, sign-ins and store accounts never cross. Whoever runs a server can read what is stored on it. Unlinking deletes here what came from the library."
+    >
+      {error || notice ? (
+        <div className="py-3">
+          <PageMessages error={error} notice={notice} />
+        </div>
       ) : null}
-      {error ? (
-        <p className="text-sm font-medium text-brick-text" role="alert">
-          {error}
+      {libraries === null ? (
+        error ? null : (
+          <p className="py-4 text-ink/70">Loading…</p>
+        )
+      ) : libraries.length === 0 ? (
+        <p className="py-4 text-ink/70">
+          This server is not a branch of another library, so there is nothing to link.
         </p>
-      ) : null}
-      {libraries.length > 0 ? (
-        <ul className="divide-y divide-ink/10 rounded-md border border-ink/10">
-          {libraries.map((library) => (
-            <li
-              key={library.library_id}
-              className="flex flex-wrap items-center justify-between gap-3 p-3"
-            >
-              <div className="min-w-0">
-                <p className="flex items-center gap-2 truncate text-sm font-medium text-ink">
-                  {library.name}
-                  {library.state === "linked" ? (
-                    <Badge className="bg-teal/15 text-ink normal-case tracking-normal">
-                      Linked
-                    </Badge>
-                  ) : null}
-                </p>
-                <p className="text-xs text-ink/70">{stateLine(library)}</p>
-              </div>
-              {library.state === "this_branch" ? null : (
-                <div className="flex gap-2">
+      ) : (
+        libraries.map((library) => (
+          <Row
+            key={library.library_id}
+            label={library.name}
+            sub={stateLine(library)}
+            action={
+              library.state === "this_branch" ? null : (
+                <span className="flex flex-wrap gap-2">
                   {library.state === "linked" ? null : (
                     <Button
                       type="button"
+                      variant="secondary"
                       disabled={busy !== null}
+                      aria-label={
+                        library.state === "signed_out"
+                          ? `Link again to ${library.name}`
+                          : `Link my account on ${library.name}`
+                      }
                       onClick={() => void link(library)}
                     >
                       {library.state === "signed_out" ? "Link again" : "Link my account"}
@@ -173,19 +159,20 @@ export function LinkedLibrariesSection() {
                   {library.state === "not_linked" ? null : (
                     <Button
                       type="button"
-                      variant="secondary"
+                      variant="ghost"
                       disabled={busy !== null}
+                      aria-label={`Unlink ${library.name}`}
                       onClick={() => void unlink(library)}
                     >
                       Unlink
                     </Button>
                   )}
-                </div>
-              )}
-            </li>
-          ))}
-        </ul>
-      ) : null}
-    </section>
+                </span>
+              )
+            }
+          />
+        ))
+      )}
+    </Group>
   );
 }

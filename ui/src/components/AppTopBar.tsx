@@ -25,7 +25,7 @@ export function AppTopBar({
   const [signOutFailed, setSignOutFailed] = useState(false);
   const [addingBranch, setAddingBranch] = useState(false);
   // The operator token alone has no user account, so no inbox and no branch
-  // of its own: it adds one for a user in User management.
+  // of its own: it adds one for a patron on their page in Settings.
   const isUser = nav.role != null && nav.role !== "operator";
 
   /** Signs out, and says so when the browser may still be signed in. */

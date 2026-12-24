@@ -16,9 +16,8 @@ import {
   type OverrideChoice,
 } from "@/lib/memberControls";
 import { useKeyChanged, useLoad } from "@/lib/hooks";
-
-const selectClassName =
-  "h-8 rounded-md border border-ink/15 bg-card-strong px-2 text-sm text-ink outline-none focus:border-teal";
+import { ControlRows } from "@/components/settings/ControlRows";
+import { Group } from "@/components/settings/rows";
 
 /** Whose controls the editor changes. */
 export type MemberControlsTarget = { kind: "user"; userId: number } | { kind: "default" };
@@ -101,73 +100,38 @@ export function MemberControlsEditor({ target, disabled = false }: MemberControl
   }
 
   const locked = disabled || saving || !loaded;
-  const heading =
+  const sub =
     userId === null
-      ? "Default member controls"
-      : followsDefault
-        ? "What this patron may do"
-        : "What this Administrator may do";
+      ? "Members follow these unless you change one of them alone."
+      : !applies
+        ? "Owners may always do everything. What you set here applies if their role changes."
+        : !followsDefault
+          ? "Administrators don't follow what members can do. Only what is turned off here limits them, and only an Owner can change it."
+          : "Where one is set for this patron, the library's choice for members no longer changes it.";
 
   return (
-    <section className="space-y-2" aria-label={heading}>
-      <p className="text-xs font-semibold uppercase tracking-wide text-ink/70">{heading}</p>
-      {userId === null ? (
-        <p className="text-xs text-ink/70">
-          Members follow these unless a control is set for them alone.
-        </p>
-      ) : !applies ? (
-        <p className="text-xs text-ink/70">
-          Owners may always do everything. Controls set here apply if their role changes.
-        </p>
-      ) : !followsDefault ? (
-        <p className="text-xs text-ink/70">
-          Administrators don&apos;t follow the members&apos; default. Only controls turned off here
-          limit them, and only an Owner can change these.
-        </p>
-      ) : null}
-      <ul className="space-y-2">
-        {MEMBER_CONTROLS.map((info) => (
-          <li key={info.control} className="flex items-start justify-between gap-3 text-sm">
-            <span>
-              <span className="block text-ink">{info.label}</span>
-              <span className="block text-xs text-ink/70">{info.detail}</span>
-            </span>
-            {userId === null ? (
-              <input
-                type="checkbox"
-                className="mt-1"
-                aria-label={`${info.label} allowed by default`}
-                checked={defaults[info.control]}
-                disabled={locked}
-                onChange={(e) => void saveDefault(info.control, e.target.checked)}
-              />
-            ) : (
-              <select
-                className={selectClassName}
-                aria-label={`${info.label} for user ${userId}`}
-                value={overrideChoice(overrides, info.control)}
-                disabled={locked}
-                onChange={(e) =>
-                  void saveOverride(userId, info.control, e.target.value as OverrideChoice)
-                }
-              >
-                <option value="default">
-                  {followsDefault
-                    ? `Default (${defaults[info.control] ? "allowed" : "off"})`
-                    : "Not set (allowed)"}
-                </option>
-                <option value="on">Allowed</option>
-                <option value="off">Off</option>
-              </select>
-            )}
-          </li>
-        ))}
-      </ul>
+    <Group title={userId === null ? "Members" : "What they can do"} sub={sub}>
+      <ControlRows
+        controls={MEMBER_CONTROLS}
+        defaults={defaults}
+        disabled={locked}
+        patron={
+          userId === null
+            ? undefined
+            : {
+                choice: (control) => overrideChoice(overrides, control),
+                followLabel: (allowed) =>
+                  followsDefault ? `Same as members: ${allowed ? "Yes" : "No"}` : "Not set: Yes",
+                onChoose: (control, choice) => void saveOverride(userId, control, choice),
+              }
+        }
+        onDefault={(control, allowed) => void saveDefault(control, allowed)}
+      />
       {error ? (
-        <p role="alert" className="text-xs text-brick-text">
+        <p role="alert" className="py-3 font-semibold text-brick-text">
           {error}
         </p>
       ) : null}
-    </section>
+    </Group>
   );
 }

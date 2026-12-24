@@ -4046,6 +4046,20 @@ async fn spa_document_routes_mount_beside_the_legacy_api() {
         .await
         .unwrap();
     assert_eq!(observability.status(), StatusCode::OK);
+    // Settings pages and a patron's own page open the app by address.
+    for path in ["/settings", "/settings/signin", "/settings/patrons/3"] {
+        let page = app
+            .clone()
+            .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(page.status(), StatusCode::OK, "{path}");
+        assert_eq!(
+            page.headers()[axum::http::header::CONTENT_SECURITY_POLICY],
+            crate::api::SPA_CSP,
+            "{path}"
+        );
+    }
     // HTML straight from the build gets the policy; other files don't.
     std::fs::write(dist.path().join("theme-init.js"), "void 0;").unwrap();
     for (uri, html) in [("/index.html", true), ("/theme-init.js", false)] {

@@ -1,7 +1,6 @@
 import { useCallback, useState } from "react";
-import { Plus, X } from "lucide-react";
+import { Actions, Field, Fields, Group, PageMessages } from "@/components/settings/rows";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { getCollections, isApiError, putCollections } from "@/lib/api";
 import {
   MAX_COLLECTIONS,
@@ -79,82 +78,82 @@ export function CollectionsEditor({ disabled = false }: CollectionsEditorProps) 
   const editable = loaded && !disabled && !saving;
 
   return (
-    <section className="space-y-2" aria-label="Collections">
-      <p className="text-xs font-semibold uppercase tracking-wide text-ink/70">Collections</p>
-      <p className="text-xs text-ink/70">
-        A collection is a set of storage folders, such as kids/. A book with a file under one of
-        them is in the collection. Changing collections re-indexes the Library.
-      </p>
-      {!loaded && !error ? <p className="text-sm text-ink/70">Loading…</p> : null}
-      {loaded ? (
-        <div className="space-y-2">
-          {drafts.length === 0 ? (
-            <p className="text-sm text-ink/70">No collections.</p>
-          ) : (
-            <ul className="space-y-1.5">
-              {drafts.map((row, index) => (
-                <li key={index} className="flex flex-wrap items-center gap-1.5">
-                  <Input
-                    className="h-9 w-40"
-                    aria-label={`Collection ${index + 1} name`}
-                    placeholder="Name, such as Kids"
-                    value={row.name}
-                    disabled={!editable}
-                    onChange={(e) => setRow(index, { name: e.target.value })}
-                  />
-                  <Input
-                    className="h-9 min-w-[10rem] flex-1"
-                    aria-label={`Collection ${index + 1} folders`}
-                    placeholder="Folders, comma-separated"
-                    value={row.prefixes}
-                    disabled={!editable}
-                    onChange={(e) => setRow(index, { prefixes: e.target.value })}
-                  />
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    aria-label={`Remove collection ${index + 1}`}
-                    disabled={!editable}
-                    onClick={() => edit(drafts.filter((_, i) => i !== index))}
-                  >
-                    <X className="h-4 w-4" />
-                  </Button>
-                </li>
-              ))}
-            </ul>
+    <Group
+      title="Collections"
+      sub="A collection is every book stored in the folders you name, such as kids/. The Library can show one, and a rule above can show or hide it. Changing collections indexes the Library again."
+    >
+      {error ? (
+        <div className="space-y-2 py-3">
+          <PageMessages error={error} />
+          {loaded ? null : (
+            <Button type="button" variant="secondary" onClick={() => void load()}>
+              Try again
+            </Button>
           )}
-          <div className="flex flex-wrap items-center gap-2">
+        </div>
+      ) : null}
+      {!loaded && !error ? <p className="py-4 text-ink/70">Loading…</p> : null}
+      {loaded && drafts.length === 0 ? (
+        <p className="py-4 text-ink/70">No collections yet.</p>
+      ) : null}
+      {drafts.map((row, index) => (
+        <div key={index} className="flex flex-wrap items-end gap-x-2 gap-y-1.5 py-3">
+          <div className="min-w-0 flex-1 basis-72">
+            <Fields>
+              <Field
+                label="Name"
+                placeholder="Kids"
+                value={row.name}
+                disabled={!editable}
+                onChange={(e) => setRow(index, { name: e.target.value })}
+              />
+              <Field
+                label="Folders, separated by commas"
+                placeholder="kids/"
+                value={row.prefixes}
+                disabled={!editable}
+                onChange={(e) => setRow(index, { prefixes: e.target.value })}
+              />
+            </Fields>
+          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            className="min-h-10"
+            aria-label={`Remove ${row.name.trim() || `collection ${index + 1}`}`}
+            disabled={!editable}
+            onClick={() => edit(drafts.filter((_, i) => i !== index))}
+          >
+            Remove
+          </Button>
+        </div>
+      ))}
+      {loaded ? (
+        <div className="py-3">
+          <Actions>
             <Button
               type="button"
-              variant="secondary"
+              variant="ghost"
               disabled={!editable || drafts.length >= MAX_COLLECTIONS}
               onClick={() => edit([...drafts, { name: "", prefixes: "" }])}
             >
-              <Plus className="mr-1 inline h-4 w-4" />
-              Add collection
+              Add a collection
             </Button>
             <Button
               type="button"
+              variant="secondary"
               disabled={!editable || !dirty || problem !== null}
               onClick={() => void save()}
             >
               Save collections
             </Button>
-            {saved && !dirty ? <span className="text-xs text-ink/70">Saved</span> : null}
-          </div>
-          {dirty && problem ? <p className="text-xs text-brick-text">{problem}</p> : null}
+            <span className="text-ink/70" role="status">
+              {saved && !dirty ? "Saved" : dirty && !problem ? "Not saved yet" : ""}
+            </span>
+            {dirty && problem ? <span className="text-brick-text">{problem}</span> : null}
+          </Actions>
         </div>
       ) : null}
-      {error ? (
-        <p role="alert" className="text-xs text-brick-text">
-          {error}
-        </p>
-      ) : null}
-      {error && !loaded ? (
-        <Button type="button" variant="secondary" onClick={() => void load()}>
-          Try again
-        </Button>
-      ) : null}
-    </section>
+    </Group>
   );
 }

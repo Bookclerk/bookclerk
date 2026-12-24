@@ -760,7 +760,7 @@ export interface LibraryConsentsPanelProps {
 }
 
 /**
- * Settings → Library: this install as a branch of libraries (owner
+ * Settings → Branches: this install as a branch of libraries (owner
  * libraries). It lists the libraries joined, with Leave library, offers
  * Join a library (the sign-in wizard, or a pasted branch invite), and shows
  * each library plugin's request to run here. The operator approves a

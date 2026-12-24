@@ -9,7 +9,9 @@
   `chapter_align` job); 7 is built for the
   playback manifest, the web player and `/player`, and the Audiobookshelf
   integration's push is planned. Chapters from sidecar files wait for the
-  metadata file sync engine
+  metadata file sync engine. The cleanup job the consequences wait for is
+  built too: hourly maintenance deletes the lists nothing names
+  ([library maintenance](../internals/jobs.md#library-maintenance))
 - **Date:** 2026-11-20
 - **Related:** [Metadata claims and file sync](metadata-claims-and-file-sync.md),
   [Library data model](library-data-model.md),

@@ -1841,7 +1841,29 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         userinfo_endpoint: "https://books.example.org/oauth/userinfo",
         revocation_endpoint: "https://books.example.org/oauth/revoke",
         callback_url: "https://books.example.org/api/auth/oidc/callback",
-        providers: [],
+        providers: [
+          {
+            id: "google",
+            name: "Google",
+            preset: "google",
+            issuer: null,
+            client_id: "bookclerk-web",
+            scopes: ["openid", "profile", "email"],
+            provision: "invite_only",
+            default_role: "member",
+            role_claim: "groups",
+            role_map: {},
+            link_by_email: true,
+            allowed_email_domains: [],
+            allowed_emails: [],
+            allowed_subjects: [],
+            apple_team_id: null,
+            apple_key_id: null,
+            has_client_secret: true,
+            has_apple_private_key: false,
+            secret_source: "store",
+          },
+        ],
       },
     }),
     "GET /api/auth/mfa-policy": () => ({ json: { require_second_factor: false } }),
@@ -1865,7 +1887,75 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         next_after: null,
       },
     }),
-    "GET /api/auth/oidc/clients": () => ({ json: { clients: [] } }),
+    "GET /api/auth/oidc/clients": () => ({
+      json: {
+        clients: [
+          {
+            client_id: "audiobookshelf",
+            name: "Audiobookshelf",
+            redirect_uris: ["https://abs.example.org/auth/openid/callback"],
+            confidential: true,
+            issue_refresh_token: true,
+            allowed_scopes: ["openid", "profile", "email"],
+            has_secret: true,
+            enabled: true,
+            plugin_id: "audiobookshelf",
+          },
+        ],
+      },
+    }),
+    // Kit Patron's own page.
+    "GET /api/users/3/controls": () => ({
+      json: {
+        user_id: 3,
+        defaults: {
+          link_accounts: true,
+          download: false,
+          edit_metadata: false,
+          upload: true,
+          request_books: true,
+          see_prices: true,
+        },
+        overrides: { download: true },
+        effective: {
+          link_accounts: true,
+          download: true,
+          edit_metadata: false,
+          upload: true,
+          request_books: true,
+          see_prices: true,
+        },
+        applies: true,
+        follows_default: true,
+      },
+    }),
+    "GET /api/users/3/scope": () => ({
+      json: {
+        user_id: 3,
+        scope: { rules: [{ effect: "exclude", field: "genre", value: "Horror" }] },
+        own: true,
+        applies: true,
+        version: "0123456789abcdef0123456789abcdef",
+      },
+    }),
+    "POST /api/users": () => ({
+      json: {
+        ok: true,
+        user: {
+          id: 4,
+          role: "member",
+          status: "active",
+          display_name: "Ana Reader",
+          login_name: "ana",
+          email: null,
+          has_password: false,
+          email_verified: false,
+        },
+        claim_ticket: "sample-ticket",
+        invite_url: "https://books.example.org/invite?ticket=sample-ticket",
+        invite_emailed: false,
+      },
+    }),
     "GET /api/config/nodes": () => ({
       json: { node_id: "node-main", nodes: NODES, capabilities: NODE_CAPABILITIES },
     }),
@@ -2454,7 +2544,7 @@ export const SCENARIOS = {
       },
     }),
   },
-  /** Things Server Settings asks the operator to look at. */
+  /** Things Address and safety asks the operator to look at. */
   attention: {
     "GET /api/config/master-key": () => ({
       json: {
@@ -2594,6 +2684,25 @@ export const SCENARIOS = {
         user: OWNER,
         second_factor: null,
         see_prices: true,
+      },
+    }),
+    "GET /api/auth/sessions": () => ({
+      json: {
+        sessions: [
+          {
+            kind: "operator",
+            id: 13,
+            created_at: ago(1),
+            expires_at: ago(-14),
+            last_used_at: ago(0),
+            is_current: true,
+            elevated: true,
+            client_label: "Firefox on Linux",
+            device_type: "desktop",
+            user_agent: null,
+          },
+          { ...SESSIONS[1]! },
+        ],
       },
     }),
   },

@@ -43,8 +43,8 @@ The design record is
 A fresh install, with no Owner or Administrator yet and no library joined,
 opens a welcome screen for its operator with two choices:
 
-- **Start a new library**: the usual first run. Settings → User
-  management sets up the first Owner, and you carry on from there.
+- **Start a new library**: the usual first run. Settings → All
+  patrons adds the first Owner, and you carry on from there.
 - **Join a library**: the wizard [below](#on-the-branch-join-a-library).
   The install keeps its own operator, its own database and its own
   consent screen, and needs no local users first.
@@ -57,7 +57,7 @@ running when its window closes and starts when you sign in to the computer.
 
 The welcome screen is operator-only, reached the way Settings is (loopback,
 the tray, or the operator token). Choosing "Start a new library" closes it
-in that browser. Later, **Settings → Library → Join a library** opens the
+in that browser. Later, **Settings → Branches → Join a library** opens the
 same wizard.
 
 ## On the library: let branches in
@@ -103,7 +103,7 @@ A branch's node appears among the nodes (`bookclerk nodes list`,
   **Download for other members** for the library (see
   [Work settings on the branch](#work-settings-on-the-branch)).
 
-Revoke a branch at any time from **Settings → Nodes** or with
+Revoke a branch at any time from **Settings → Branches** or with
 `bookclerk nodes revoke <node_id>`. Its socket closes with 4403 and it
 stops dialing.
 
@@ -121,7 +121,7 @@ and shows it as the branch's `status.public_origin`:
 - The library's own daemons, shared branches included, are **shared
   branches** whatever they report.
 
-**Status**, **Settings → Nodes**, `GET /api/config/nodes` (`relationship`)
+**Status**, **Settings → Branches**, `GET /api/config/nodes` (`relationship`)
 and `bookclerk nodes list` show the label. It follows the latest heartbeat,
 so a branch that sets or clears its address changes label within one
 heartbeat, without joining again. A remote branch and a local branch are
@@ -134,7 +134,7 @@ for a branch whose operator can't sign in to the library themselves.
 
 To make one in the web app:
 
-1. Open **Settings → User management**, then a user's actions, then
+1. Open a patron in **Settings → All patrons**, then choose
    **Add a branch**. The operator or an Owner may make one for anyone.
    Every signed-in user also has **Add a branch** in their own menu, for
    a branch of their own.
@@ -169,7 +169,7 @@ single-use secret:
 
 ## On the branch: Join a library
 
-Open **Settings → Library → Join a library**, or the welcome screen.
+Open **Settings → Branches → Join a library**, or the welcome screen.
 
 1. **Address.** Enter the library's address: `https://library.example`,
    or `host:port`, which means `https://`. This daemon, not the browser,
@@ -255,7 +255,7 @@ with the same library id (409 `origin_mismatch`) and certificate (409
 `fingerprint_unconfirmed`). It can't be a shared branch join (400
 `invalid_request`), and a library with no such card answers 404
 `not_found`. In the web app this is **Make this server a branch** beside
-a card in Settings → Library → **Library cards**.
+a card in Settings → Other libraries → **Library cards**.
 
 A clerk's library card uses the same authorization server with a
 second built-in public client, `bookclerk-clerk` (scope
@@ -301,8 +301,8 @@ accounts and which of them would travel.
   was added, already there, taken, or not kept.
 - **The branch operator's rule.** Each operator decides whether members
   may connect store accounts there with the **Link store accounts**
-  member control, for every member or one (**Settings → User
-  Management**, `PATCH /api/users/default-controls` and
+  member control, for every member (**Settings → What patrons can do**) or
+  one (their page in **All patrons**; `PATCH /api/users/default-controls` and
   `PATCH /api/users/{id}/controls`; see
   [Sharing](../guide/sharing.md#limit-what-a-patron-may-do)). It is on
   by default and nobody can change their own. An Owner or the operator
@@ -638,7 +638,7 @@ start tries a few more times. Then it puts this server's own settings,
 node identity and key back and stops. To recover:
 
 1. Start it again to run as before.
-2. Remove the branch under **Settings → Shared branches** on the library before
+2. Remove the branch under **Settings → Branches** on the library before
    joining again.
 
 If a join or its undoing is cut short (a crash, a power cut), the next
@@ -655,7 +655,7 @@ bootstrap files and asks you to restart `bookclerkd`.
 
 ### Listing and removing
 
-**Settings → Shared branches** on the library (operator or Owner) lists every owner
+**Settings → Branches** on the library (operator or Owner) lists every owner
 node, this server first, and who approved it (`GET /api/config/shared-branches`).
 Another user sees only the ones they own.
 
@@ -707,7 +707,7 @@ bookclerk libraries approve <plugin_key> --request <request_digest> \
 bookclerk libraries revoke <plugin_key>
 ```
 
-The same is in the web UI under **Settings → Library** (operator only; an
+The same is in the web UI under **Settings → Branches** (operator only; an
 Owner sees only the [sharing settings](#branches-of-branches)). It lists
 pending requests with their domains, bindings and own-agent hosts, a deny
 checkbox on each,
@@ -896,7 +896,7 @@ For example, a branch of two libraries with four slots runs up to two
 jobs for each. While it runs one job of its own, the first library (by
 library id) keeps two slots and the second gets one.
 
-**Settings → Library → Work for <library> on this computer** caps one
+**Settings → Branches → Work for <library> on this computer** caps one
 library: **Equal share** (the default), **None** (no work for that
 library), or **Up to N jobs**. B's operator or an Owner of B may change
 it. The route is `POST /api/config/join/capacity`
@@ -1363,7 +1363,7 @@ C is B's.
 
 ### Sharing settings on the branch
 
-**Settings → Library** on B has these settings for each library joined,
+**Settings → Branches** on B has these settings for each library joined,
 all on by default:
 
 - **Share this branch's books with <library>.** Off: nothing new is sent,
@@ -1398,7 +1398,7 @@ which also takes the [work settings](#work-settings-on-the-branch).
 
 ### Work settings on the branch
 
-**Settings → Library** on B also has two work settings for each library
+**Settings → Branches** on B also has two work settings for each library
 joined, both off by default:
 
 - **Download for other members of <library>.** Off: B asks A only for
@@ -1493,7 +1493,7 @@ that branch.
 **What B lists.** B always lists its owner's books. It never lists books on a store account linked to no one, such as one a member disconnected. It lists its members'
 books too while **List my members' books to <library>** is on (the
 default, set per library in the sharing settings below). A member can keep
-their own books out with **Settings → Account → List my books to joined
+their own books out with **Settings → Other libraries → List my books to joined
 libraries** (`PUT /api/auth/profile/catalog-listing` `{"listed": false}`;
 `GET` also returns `libraries`, the number of libraries B is currently a
 branch of, and the app shows the setting only when it is above zero, and
@@ -1701,7 +1701,7 @@ stopping, or at once when it stops cleanly.
 
 ## Leaving
 
-Open **Settings → Library → Leave library**, or run
+Open **Settings → Branches → Leave library**, or run
 `bookclerk libraries leave [--library <id>]`.
 
 1. The branch tells the library first, with a `node.leaving` frame. The
@@ -1720,7 +1720,7 @@ A revoked branch deletes the library's plugin state the same way.
 > [!NOTE]
 > If the library can't be reached within 10 seconds, the branch leaves
 > anyway and says the library wasn't told. Revoke the node there
-> (**Settings → Nodes** or `bookclerk nodes revoke <node_id>`).
+> (**Settings → Branches** or `bookclerk nodes revoke <node_id>`).
 
 To keep a library card instead, choose **Use a library card instead**
 beside the library. The branch is left only once the library hands over
@@ -1733,7 +1733,7 @@ shared stay in the library, marked as from a branch that left (see
 
 ## Not built yet
 
-- The sharing settings and job caps are set in **Settings → Library**
+- The sharing settings and job caps are set in **Settings → Branches**
   (the operator or an Owner). There is no CLI command for them yet.
 - A branch answers only from its own library, not from other libraries it
   joined.
