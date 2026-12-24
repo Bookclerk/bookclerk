@@ -132,9 +132,13 @@ desktop/app--narrator-page--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
 desktop/app--narrator-page--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
-desktop/app--now-playing--dark.png 7f663a982d8247ab9b085fa3c489acf274e52376
+desktop/app--now-playing--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-desktop/app--now-playing--light.png 7f663a982d8247ab9b085fa3c489acf274e52376
+desktop/app--now-playing--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
+
+desktop/app--now-playing-patrons--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
+
+desktop/app--now-playing-patrons--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
 desktop/app--observability--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
@@ -156,9 +160,9 @@ desktop/app--patron-link-approve--dark.png 8ffd6fdf9c048b2aba4d888cba42a4bbcd8ce
 
 desktop/app--patron-link-approve--light.png 8ffd6fdf9c048b2aba4d888cba42a4bbcd8ce2da
 
-desktop/app--player--dark.png 7f663a982d8247ab9b085fa3c489acf274e52376
+desktop/app--player--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-desktop/app--player--light.png 7f663a982d8247ab9b085fa3c489acf274e52376
+desktop/app--player--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
 desktop/app--player-approve--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
@@ -520,69 +524,97 @@ desktop/pages-notfoundpage--default--dark.png 8d05420908dfd07e138cb0fc8cc825be24
 
 desktop/pages-notfoundpage--default--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
-desktop/player-nowplaying--finished--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
+desktop/player-fullplayer--bookmarks--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-desktop/player-nowplaying--finished--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
+desktop/player-fullplayer--bookmarks--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-desktop/player-nowplaying--in-two-languages--dark.png a96bf5fa3c9eceaff34d332a8e7a63eace0fa446
+desktop/player-fullplayer--chapter--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-desktop/player-nowplaying--in-two-languages--light.png a96bf5fa3c9eceaff34d332a8e7a63eace0fa446
+desktop/player-fullplayer--chapter--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-desktop/player-nowplaying--loading--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
+desktop/player-fullplayer--finished--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-desktop/player-nowplaying--loading--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
+desktop/player-fullplayer--finished--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-desktop/player-nowplaying--paused--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
+desktop/player-fullplayer--hidden--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-desktop/player-nowplaying--paused--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
+desktop/player-fullplayer--hidden--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-desktop/player-nowplaying--playing-with-bookmarks--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
+desktop/player-fullplayer--history--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-desktop/player-nowplaying--playing-with-bookmarks--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
+desktop/player-fullplayer--history--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-desktop/player-nowplaying--with-chapters--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
+desktop/player-fullplayer--patrons--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-desktop/player-nowplaying--with-chapters--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
+desktop/player-fullplayer--patrons--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-desktop/player-playerbar--failed--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/player-fullplayer--sample--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-desktop/player-playerbar--failed--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/player-fullplayer--sample--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-desktop/player-playerbar--fast-with-sleep-timer--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/player-fullplayer--up-next--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-desktop/player-playerbar--fast-with-sleep-timer--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/player-fullplayer--up-next--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-desktop/player-playerbar--loading--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/player-miniplayer--chapter--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-desktop/player-playerbar--loading--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/player-miniplayer--chapter--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-desktop/player-playerbar--long-title--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/player-miniplayer--failed--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-desktop/player-playerbar--long-title--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/player-miniplayer--failed--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-desktop/player-playerbar--paused--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/player-miniplayer--fast-with-sleep-timer--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-desktop/player-playerbar--paused--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/player-miniplayer--fast-with-sleep-timer--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-desktop/player-playerbar--playing--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/player-miniplayer--loading--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-desktop/player-playerbar--playing--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/player-miniplayer--loading--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-desktop/player-playerbar--unknown-length--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/player-miniplayer--paused--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-desktop/player-playerbar--unknown-length--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/player-miniplayer--paused--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-desktop/player-samplebar--failed--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/player-miniplayer--sample--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-desktop/player-samplebar--failed--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/player-miniplayer--sample--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-desktop/player-samplebar--playing--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/player-miniplayer--whole-book--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-desktop/player-samplebar--playing--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/player-miniplayer--whole-book--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-desktop/player-samplebar--still-cutting--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/player-playertools--more--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-desktop/player-samplebar--still-cutting--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/player-playertools--more--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
+
+desktop/player-playertools--new-bookmark--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
+
+desktop/player-playertools--new-bookmark--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
+
+desktop/player-playertools--sleep-after-chapters--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
+
+desktop/player-playertools--sleep-after-chapters--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
+
+desktop/player-playertools--sleep-in-minutes--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
+
+desktop/player-playertools--sleep-in-minutes--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
+
+desktop/player-playertools--sleep-timer--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
+
+desktop/player-playertools--sleep-timer--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
+
+desktop/player-playertools--speed--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
+
+desktop/player-playertools--speed--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
+
+desktop/player-playertools--tools--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
+
+desktop/player-playertools--tools--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
+
+desktop/player-playnextbutton--ready--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
+
+desktop/player-playnextbutton--ready--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
 desktop/primitives-badge--plain--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
@@ -818,17 +850,17 @@ phone/app--author-page--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
 phone/app--book-details--dark.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-phone/app--book-details--full--dark.png c38365da14f98f4f8748d28f916464b5b3239b3e
+phone/app--book-details--full--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-phone/app--book-details--full--light.png c38365da14f98f4f8748d28f916464b5b3239b3e
+phone/app--book-details--full--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
 phone/app--book-details--light.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
 phone/app--book-details-store-genres--dark.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-phone/app--book-details-store-genres--full--dark.png c38365da14f98f4f8748d28f916464b5b3239b3e
+phone/app--book-details-store-genres--full--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-phone/app--book-details-store-genres--full--light.png c38365da14f98f4f8748d28f916464b5b3239b3e
+phone/app--book-details-store-genres--full--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
 phone/app--book-details-store-genres--light.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
@@ -960,13 +992,21 @@ phone/app--narrator-page--full--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009
 
 phone/app--narrator-page--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
-phone/app--now-playing--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--now-playing--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-phone/app--now-playing--full--dark.png 7f663a982d8247ab9b085fa3c489acf274e52376
+phone/app--now-playing--full--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-phone/app--now-playing--full--light.png 7f663a982d8247ab9b085fa3c489acf274e52376
+phone/app--now-playing--full--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-phone/app--now-playing--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--now-playing--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
+
+phone/app--now-playing-patrons--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
+
+phone/app--now-playing-patrons--full--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
+
+phone/app--now-playing-patrons--full--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
+
+phone/app--now-playing-patrons--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
 phone/app--observability--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
@@ -1004,13 +1044,13 @@ phone/app--patron-link-approve--dark.png 8ffd6fdf9c048b2aba4d888cba42a4bbcd8ce2d
 
 phone/app--patron-link-approve--light.png 8ffd6fdf9c048b2aba4d888cba42a4bbcd8ce2da
 
-phone/app--player--dark.png 7f663a982d8247ab9b085fa3c489acf274e52376
+phone/app--player--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-phone/app--player--full--dark.png 7f663a982d8247ab9b085fa3c489acf274e52376
+phone/app--player--full--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-phone/app--player--full--light.png 7f663a982d8247ab9b085fa3c489acf274e52376
+phone/app--player--full--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-phone/app--player--light.png 7f663a982d8247ab9b085fa3c489acf274e52376
+phone/app--player--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
 phone/app--player-approve--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
@@ -1460,69 +1500,97 @@ phone/pages-notfoundpage--default--dark.png 8d05420908dfd07e138cb0fc8cc825be243b
 
 phone/pages-notfoundpage--default--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
-phone/player-nowplaying--finished--dark.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
+phone/player-fullplayer--bookmarks--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-phone/player-nowplaying--finished--light.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
+phone/player-fullplayer--bookmarks--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-phone/player-nowplaying--in-two-languages--dark.png a96bf5fa3c9eceaff34d332a8e7a63eace0fa446
+phone/player-fullplayer--chapter--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-phone/player-nowplaying--in-two-languages--light.png a96bf5fa3c9eceaff34d332a8e7a63eace0fa446
+phone/player-fullplayer--chapter--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-phone/player-nowplaying--loading--dark.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
+phone/player-fullplayer--finished--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-phone/player-nowplaying--loading--light.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
+phone/player-fullplayer--finished--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-phone/player-nowplaying--paused--dark.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
+phone/player-fullplayer--hidden--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-phone/player-nowplaying--paused--light.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
+phone/player-fullplayer--hidden--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-phone/player-nowplaying--playing-with-bookmarks--dark.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
+phone/player-fullplayer--history--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-phone/player-nowplaying--playing-with-bookmarks--light.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
+phone/player-fullplayer--history--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-phone/player-nowplaying--with-chapters--dark.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
+phone/player-fullplayer--patrons--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-phone/player-nowplaying--with-chapters--light.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
+phone/player-fullplayer--patrons--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-phone/player-playerbar--failed--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/player-fullplayer--sample--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-phone/player-playerbar--failed--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/player-fullplayer--sample--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-phone/player-playerbar--fast-with-sleep-timer--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/player-fullplayer--up-next--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-phone/player-playerbar--fast-with-sleep-timer--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/player-fullplayer--up-next--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-phone/player-playerbar--loading--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/player-miniplayer--chapter--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-phone/player-playerbar--loading--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/player-miniplayer--chapter--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-phone/player-playerbar--long-title--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/player-miniplayer--failed--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-phone/player-playerbar--long-title--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/player-miniplayer--failed--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-phone/player-playerbar--paused--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/player-miniplayer--fast-with-sleep-timer--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-phone/player-playerbar--paused--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/player-miniplayer--fast-with-sleep-timer--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-phone/player-playerbar--playing--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/player-miniplayer--loading--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-phone/player-playerbar--playing--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/player-miniplayer--loading--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-phone/player-playerbar--unknown-length--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/player-miniplayer--paused--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-phone/player-playerbar--unknown-length--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/player-miniplayer--paused--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-phone/player-samplebar--failed--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/player-miniplayer--sample--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-phone/player-samplebar--failed--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/player-miniplayer--sample--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-phone/player-samplebar--playing--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/player-miniplayer--whole-book--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-phone/player-samplebar--playing--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/player-miniplayer--whole-book--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-phone/player-samplebar--still-cutting--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/player-playertools--more--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-phone/player-samplebar--still-cutting--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/player-playertools--more--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
+
+phone/player-playertools--new-bookmark--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
+
+phone/player-playertools--new-bookmark--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
+
+phone/player-playertools--sleep-after-chapters--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
+
+phone/player-playertools--sleep-after-chapters--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
+
+phone/player-playertools--sleep-in-minutes--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
+
+phone/player-playertools--sleep-in-minutes--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
+
+phone/player-playertools--sleep-timer--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
+
+phone/player-playertools--sleep-timer--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
+
+phone/player-playertools--speed--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
+
+phone/player-playertools--speed--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
+
+phone/player-playertools--tools--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
+
+phone/player-playertools--tools--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
+
+phone/player-playnextbutton--ready--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
+
+phone/player-playnextbutton--ready--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
 phone/primitives-badge--plain--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
