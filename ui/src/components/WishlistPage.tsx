@@ -52,6 +52,7 @@ export function WishlistPage({ onLogout, nav }: { onLogout: () => void; nav: App
   function openTitle(title: CatalogTitle) {
     const book = bookRouteFor(title);
     if (book) openBookPage(book, { title, commerce: true });
+    else setError(`“${title.title}” has no page: nothing says which book it is.`);
   }
 
   async function enrichTitles(titles: CatalogTitle[]): Promise<CatalogTitle[]> {

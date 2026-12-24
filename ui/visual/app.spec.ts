@@ -2949,6 +2949,23 @@ test("a book's address opens it, and its links go on from there", async ({ page 
   await expect(page).toHaveURL(/\/library$/);
 });
 
+test("Back twice from a book returns to the Library as it was searched", async ({ page }) => {
+  await serveSamples(page, "owner");
+  await page.goto(APP_ORIGIN + "/library?progress=not_finished&show=all");
+  await page
+    .getByRole("button", { name: /^Treasure Island/ })
+    .last()
+    .click();
+  await page.getByRole("link", { name: "Wishlist", exact: true }).first().click();
+  await expect(page).toHaveURL(/\/wishlist$/);
+  await page.goBack();
+  await expect(page.getByRole("heading", { name: "Treasure Island", level: 1 })).toBeVisible();
+  const read = page.waitForRequest((r) => /\/library\/works\?.*not_finished/.test(r.url()));
+  await page.goBack();
+  await expect(page).toHaveURL(/\/library\?progress=not_finished&show=all$/);
+  await read;
+});
+
 test("a wish made on a book's page shows on the page behind it", async ({ page }) => {
   await serveSamples(page, "owner");
   const mine = answer("owner", "GET", "/api/wishlist")!.json as object[];
@@ -3052,11 +3069,16 @@ test("the ratings can be narrowed to one site", async ({ page }) => {
 
 test("the review form says when nobody else reads it", async ({ page }) => {
   await serveSamples(page, "owner");
+  let sharing = false;
+  await page.route("**/api/sharing/me", (route) => {
+    sharing = (route.request().postDataJSON() as { reviews: boolean }).reviews;
+    return route.fulfill({ json: {} });
+  });
   await page.route("**/api/works/w-hound/reviews?*", (route) =>
     route.fulfill({
       json: {
         enabled: true,
-        sharing: false,
+        sharing,
         reviews: [],
         total: 0,
         rating: { overall: null, performance: null, story: null, rating_count: 0 },
@@ -3070,6 +3092,11 @@ test("the review form says when nobody else reads it", async ({ page }) => {
   await ratings.getByRole("button", { name: /^(Rate|Write|Edit)/ }).click();
   await expect(ratings.getByText(/you chose not to share your reviews/)).toBeVisible();
   await expect(ratings.getByText("From patrons of this library")).toHaveCount(0);
+  // The choice is the patron's to change right there.
+  await ratings.getByRole("button", { name: "Share my reviews" }).click();
+  await expect(ratings.getByText(/Patrons of this library can read/)).toBeVisible();
+  await ratings.getByRole("button", { name: /share any of my reviews/ }).click();
+  await expect(ratings.getByText(/you chose not to share your reviews/)).toBeVisible();
 });
 
 test("a book nobody knows, and one that did not load, say so", async ({ page }) => {

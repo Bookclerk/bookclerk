@@ -398,7 +398,12 @@ export default function App() {
       const opened = bookAtAddress();
       setBook(opened);
       if (opened) {
-        setView(bookHomeView());
+        const home = bookHomeView();
+        // Only from another book over the same page is the page behind it
+        // known to be the one this book was opened from. Any other is let
+        // go, and Back loads the right one from its own address.
+        if (!book || home !== view) setBehindBook(false);
+        setView(home);
         return;
       }
       setBehindBook(true);
@@ -420,7 +425,7 @@ export default function App() {
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, [knownPath, auth, session?.default_view]);
+  }, [knownPath, auth, session?.default_view, book, view]);
 
   // Back/forward and other view changes leave Settings on its default
   // section next time.

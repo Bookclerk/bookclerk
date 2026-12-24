@@ -266,7 +266,8 @@ shared the way places are:
 - the library's switch, `PATCH /api/sharing/library` with
   `{"reviews": false}`, hides everybody's;
 - a patron's own choice, `PATCH /api/sharing/me` with `{"reviews": false}`,
-  hides theirs from the others and the others' from them.
+  hides theirs from the others and the others' from them. The review form
+  on a book's page offers it.
 
 Both start on, so reviews written earlier are shown too. The server leaves
 the reviews out itself, and the page says who can read what you write. The

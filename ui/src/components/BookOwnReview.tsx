@@ -5,6 +5,8 @@ import { StarRating } from "@/components/StarRating";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { OwnState } from "@/components/useOwnState";
+import type { PatronReviews } from "@/components/useBookRatings";
+import { reviewReaders } from "@/lib/bookRatings";
 import { utf8Bytes } from "@/lib/ownShelf";
 
 /** Longest review headline the server keeps, in UTF-8 bytes. */
@@ -20,16 +22,52 @@ const RATINGS = [
   ["rating_performance", "Narration"],
 ] as const;
 
+/** Who else reads what the patron writes, and their own choice about it. */
+function Readers({ patrons }: { patrons: PatronReviews }) {
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const page = patrons.read;
+  if (!page) return null;
+  return (
+    <div className="text-sm text-ink/70">
+      <p>{reviewReaders(page)}</p>
+      {page.enabled ? (
+        // The library's own switch is not the patron's to turn.
+        <button
+          type="button"
+          disabled={saving}
+          className="-mx-1 min-h-10 rounded px-1 font-semibold text-teal-text underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-teal disabled:opacity-50"
+          onClick={() => {
+            setSaving(true);
+            setFailed(false);
+            void patrons
+              .share(!page.sharing)
+              .catch(() => setFailed(true))
+              .finally(() => setSaving(false));
+          }}
+        >
+          {page.sharing ? "Don’t share any of my reviews" : "Share my reviews"}
+        </button>
+      ) : null}
+      {failed ? (
+        <p role="alert" className="text-brick-text">
+          Couldn’t change who reads your reviews. Try again.
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 /** The form that rates and reviews, on a copy of what is stored until Save. */
 function ReviewForm({
   own,
   store,
-  readers,
+  patrons,
   onClose,
 }: {
   own: OwnState;
   store: string | null;
-  readers: string | null;
+  patrons: PatronReviews;
   onClose: () => void;
 }) {
   const { stored } = own;
@@ -124,7 +162,7 @@ function ReviewForm({
             disabled={own.saving}
             className="w-full rounded-md border border-ink/15 bg-card-strong px-3 py-2 text-sm text-ink shadow-sm placeholder:text-ink/70 focus:border-teal focus:outline-none focus:ring-2 focus:ring-teal/30 disabled:opacity-50"
           />
-          {readers ? <p className="text-sm text-ink/70">{readers}</p> : null}
+          <Readers patrons={patrons} />
         </div>
       </div>
       {limit || headlineAlone ? (
@@ -157,31 +195,31 @@ function ReviewForm({
  * "Edit".
  *
  * @param props - The patron's state, and the one store a ticked review is
- *   also posted on, when the book is held on one, and who else reads what
- *   is written, when known.
+ *   also posted on, when the book is held on one, and the other patrons'
+ *   reviews, whose answer says who reads what is written.
  */
 export function BookOwnReview({
   own,
   store,
-  readers,
+  patrons,
 }: {
   own: OwnState;
   store: string | null;
-  readers: string | null;
+  patrons: PatronReviews;
 }) {
   const [open, setOpen] = useState(false);
   const { stored } = own;
   const given = RATINGS.filter(([field]) => stored[field] != null);
   const review = stored.review ?? null;
   const note = [
-    readers,
+    reviewReaders(patrons.read),
     review?.post_to_store ? `Also posted on ${store ?? "your store account"}.` : null,
   ]
     .filter(Boolean)
     .join(" ");
   let body;
   if (open) {
-    body = <ReviewForm own={own} store={store} readers={readers} onClose={() => setOpen(false)} />;
+    body = <ReviewForm own={own} store={store} patrons={patrons} onClose={() => setOpen(false)} />;
   } else if (given.length === 0 && !review) {
     body = (
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">

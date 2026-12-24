@@ -156,11 +156,18 @@ async function readProduct(
     title = freshen(seed, catalogTitleFromRec(card, null));
     if (held) heldWork = card.work_id ?? "";
   } catch (err) {
-    // A shelf's card outlives its store's answer: it still shows.
     if (!isMissing(err) || !seed) throw err;
+    // A shelf's card outlives its store's answer, and a linked library's
+    // names a store that may not be here: the work it names still reads.
+    const named = seed.catalog_work_id?.trim() || seed.wish_work_id?.trim();
+    if (named) return readWork(named, seed);
   }
   const work = heldWork
-    ? await fetchWork(heldWork).catch(() => null)
+    ? await fetchWork(heldWork).catch((err: unknown) => {
+        // Gone since; any other failure must not pass for "not held".
+        if (isMissing(err)) return null;
+        throw err;
+      })
     : title
       ? await heldCopy(title)
       : null;
@@ -176,7 +183,7 @@ async function readProduct(
  */
 async function heldCopy(title: CatalogTitle): Promise<WorkDetail | null> {
   const search = librarySearchFor(title);
-  if (!search || descriptionLooksComplete(title.description)) return null;
+  if (!search) return null;
   try {
     const { works } = await fetchWorks({ q: search.q, limit: 8 });
     const plain = (text: string | null | undefined) => (text ?? "").trim().toLowerCase();

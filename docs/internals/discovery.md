@@ -2741,7 +2741,8 @@ Library current in the navigation.
 - **Combined ratings.** `POST /api/discover/title-ratings` takes the
   title-meta body and answers one rating for each source: Audible by ASIN,
   the listing stores, and the metadata providers by ASIN and ISBN, asked
-  together for at most 6 s. A source counts only when it says how many
+  together for at most 6 s each, so a slow one is missing without holding up
+  the others. A source counts only when it says how many
   people rated, because the page weighs each by that number. An answer is
   cached six hours, or one minute when a source failed.
 - **Patrons' reviews.** `GET /api/works/{work_id}/reviews` lists what other

@@ -13,7 +13,6 @@ import {
   countsLine,
   formatCount,
   PATRONS,
-  reviewReaders,
   type CombinedRating,
   type Rater,
 } from "@/lib/bookRatings";
@@ -159,7 +158,7 @@ export function BookRatings({ raters, patrons, audible, own, store }: BookRating
           ))}
         </div>
       ) : null}
-      {own ? <BookOwnReview own={own} store={store} readers={reviewReaders(patrons.read)} /> : null}
+      {own ? <BookOwnReview own={own} store={store} patrons={patrons} /> : null}
       {showPatrons && written.length > 0 ? (
         <div className="space-y-3">
           <h3 className="font-display text-lg font-semibold">From patrons of this library</h3>

@@ -64,7 +64,7 @@ import {
   type ShownFeed,
 } from "@/lib/discoverShelves";
 import { useBookChanges, useOpenBook } from "@/lib/bookNav";
-import { bookRouteFor } from "@/lib/bookRoute";
+import { bookFromPath, bookRouteFor } from "@/lib/bookRoute";
 import { myWishFor } from "@/lib/myWish";
 import { LatestRead } from "@/lib/latestRead";
 import { useLiveRefresh } from "@/lib/live";
@@ -824,7 +824,11 @@ export function DiscoverPage({ onLogout, nav }: { onLogout: () => void; nav: App
     document.querySelector("[data-page-scroll]")?.scrollTo({ top: 0 });
   }
   useEffect(() => {
-    const onPop = () => setSeeAll(seeAllShelfFromSearch(window.location.search));
+    const onPop = () => {
+      // A book opened over this page says nothing of the shelf behind it.
+      if (bookFromPath(window.location.pathname)) return;
+      setSeeAll(seeAllShelfFromSearch(window.location.search));
+    };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, []);

@@ -80,18 +80,19 @@ function audibleAsin(detail: TitleDetail | null): string {
 
 /**
  * The ratings to combine: every site's answer, or while there is none, the
- * one the book's record came with.
+ * one the book's record came with. One that does not say how many people
+ * gave it cannot be weighed, and is left out as the server leaves it out.
  */
 function ratingsOf(detail: TitleDetail | null, read: SourceRating[] | null): SourceRating[] {
   if (read?.length) return read;
-  if (detail?.rating_overall == null) return [];
+  if (detail?.rating_overall == null || !detail.rating_count) return [];
   return [
     {
-      source: "audible",
+      source: detail.source?.trim().toLowerCase() || "audible",
       overall: detail.rating_overall,
       performance: detail.rating_performance ?? undefined,
       story: detail.rating_story ?? undefined,
-      rating_count: detail.rating_count ?? 1,
+      rating_count: detail.rating_count,
       review_count: detail.review_count ?? undefined,
     },
   ];

@@ -74,7 +74,7 @@ The page's address keeps your search, filters and order, so you can reload
 or bookmark a view, or send it to someone else who uses the library.
 
 Genres are Bookclerk's own list, so every store's books share one menu. It
-lists genres, audiences (such as *Teen*), forms and themes, with each
+lists genres, audiences (such as _Teen_), forms and themes, with each
 genre's narrower ones under it, and choosing one includes the narrower ones.
 
 In **Covers** and **List** you can sort by title, author, series, purchase
@@ -130,9 +130,10 @@ three of them gave stars with a review.
 > [!IMPORTANT]
 > A review you write is shown, with your name and its stars, to the other
 > patrons who can see the book, unless you or the library turned that off
-> (see [Sharing reviews](../server/playback.md#sharing-reviews)). Stars without
-> a review stay yours alone, as do
-> your shelves, dates and tags.
+> (see [Sharing reviews](../server/playback.md#sharing-reviews)). To turn it
+> off, open your review and choose **Don’t share any of my reviews**; you then
+> no longer see the other patrons' either. Stars without a review stay yours
+> alone, as do your shelves, dates and tags.
 
 Tick **Also post on** the store to send the review to your store account too
 (see [Keep your place in step with the store](stores.md#keep-your-place-in-step-with-the-store)).
@@ -148,11 +149,11 @@ book downloads that one. Everyone else sees **Refresh**.
 
 Everyone in a library has a role. It decides what they can do:
 
-| Role | Can |
-| --- | --- |
-| Member | Browse the library, use Discover and the wishlist, connect their own stores, and look after the branches they own |
-| Administrator | Everything a Member can, plus scan, download books and add people |
-| Owner | Everything an Administrator can, plus manage sign-in options and other Administrators |
+| Role          | Can                                                                                                               |
+| ------------- | ----------------------------------------------------------------------------------------------------------------- |
+| Member        | Browse the library, use Discover and the wishlist, connect their own stores, and look after the branches they own |
+| Administrator | Everything a Member can, plus scan, download books and add people                                                 |
+| Owner         | Everything an Administrator can, plus manage sign-in options and other Administrators                             |
 
 An Owner or Administrator can limit which books a Member sees; see
 [Limit what a patron sees](sharing.md#limit-what-a-patron-sees).

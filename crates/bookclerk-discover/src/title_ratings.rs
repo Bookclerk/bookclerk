@@ -21,6 +21,7 @@ use bookclerk_plugin_sdk::{IdentifierScheme, MetadataLookupParams};
 use bookclerk_source::SourceRegistry;
 use futures::StreamExt as _;
 
+use crate::edition_lookups::isbn13;
 use crate::title_meta::{
     fill_isbn, isbn_like, store_fill_plan, title_meta_region, FillLookup, Settlement,
     TitleMetaQuery, TITLE_META_RETRY_TTL,
@@ -187,7 +188,8 @@ async fn audible_rating(asin: Option<&str>, region: &str) -> (Vec<SourceRating>,
 }
 
 /// The ratings of the storefronts that list the title, from their catalog
-/// details.
+/// details. Each lookup has [`RATINGS_TIMEOUT`] to itself, so a slow store
+/// loses only its own rating.
 async fn store_ratings(
     query: &TitleMetaQuery,
     sources: Option<&SourceRegistry>,
@@ -200,16 +202,19 @@ async fn store_ratings(
     let mut lookups: futures::stream::FuturesOrdered<_> = store_fill_plan(query, sources)
         .into_iter()
         .map(|(store, lookup)| async move {
-            let answer = match &lookup {
-                FillLookup::Product(product_id) => store.catalog_detail(product_id).await,
-                FillLookup::Isbn(isbn) => store.catalog_detail_by_isbn(isbn).await,
+            let asked = async {
+                match &lookup {
+                    FillLookup::Product(product_id) => store.catalog_detail(product_id).await,
+                    FillLookup::Isbn(isbn) => store.catalog_detail_by_isbn(isbn).await,
+                }
             };
+            let answer = tokio::time::timeout(RATINGS_TIMEOUT, asked).await;
             (store.id().to_string(), answer)
         })
         .collect();
     while let Some((source, answer)) = lookups.next().await {
         match answer {
-            Ok(Some(hit)) => {
+            Ok(Ok(Some(hit))) => {
                 if let (Some(overall), Some(rating_count)) = (hit.rating_overall, hit.rating_count)
                 {
                     found.push(SourceRating {
@@ -223,14 +228,27 @@ async fn store_ratings(
                     });
                 }
             }
-            Ok(None) => {}
-            Err(err) => {
+            Ok(Ok(None)) => {}
+            Ok(Err(err)) => {
                 settlement = Settlement::Unsettled;
                 tracing::debug!(source = %source, error = %err, "title-ratings store lookup failed");
+            }
+            Err(_) => {
+                settlement = Settlement::Unsettled;
+                tracing::debug!(source = %source, "title-ratings store lookup timed out");
             }
         }
     }
     (found, settlement)
+}
+
+/// Whether two ISBNs name the same book, however each is written (ten or
+/// thirteen digits, with or without hyphens).
+fn same_isbn(a: &str, b: &str) -> bool {
+    match (isbn13(a), isbn13(b)) {
+        (Some(a), Some(b)) => a == b,
+        _ => a.trim().eq_ignore_ascii_case(b.trim()),
+    }
 }
 
 /// Whether a provider's record describes the title asked about: it names
@@ -242,7 +260,7 @@ fn describes(record: &ProvidedRecord, asin: Option<&str>, isbn: Option<&str>) ->
         (None, None) => true,
         (a, i) => {
             a.zip(asin).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
-                || i.zip(isbn).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+                || i.zip(isbn).is_some_and(|(a, b)| same_isbn(a, b))
         }
     }
 }
@@ -255,18 +273,15 @@ async fn provider_ratings(
     isbn: Option<&str>,
     region: &str,
 ) -> (Vec<SourceRating>, Settlement) {
+    // ISBN-13 without separators, the form providers key their records by.
+    let isbn = isbn.map(|raw| isbn13(raw).unwrap_or_else(|| raw.to_string()));
+    let isbn = isbn.as_deref();
     let mut identifiers = Vec::with_capacity(2);
     identifiers.extend(asin.map(|a| asin_identifier(a, region)));
     identifiers.extend(isbn.map(isbn_identifier));
     if identifiers.is_empty() || providers.provider_keys().is_empty() {
         return (Vec::new(), Settlement::Settled);
     }
-    // The normalized ISBN, so an ISBN-10 the title carries compares equal to
-    // what a provider that normalizes answers.
-    let isbn = identifiers
-        .iter()
-        .find(|id| id.scheme == IdentifierScheme::Isbn)
-        .map(|id| id.value.clone());
     let answer = providers
         .lookup(&MetadataLookupParams {
             identifiers,
@@ -279,7 +294,7 @@ async fn provider_ratings(
     let found = answer
         .records
         .into_iter()
-        .filter(|r| describes(r, asin, isbn.as_deref()))
+        .filter(|r| describes(r, asin, isbn))
         .filter_map(|r| {
             Some(SourceRating {
                 source: r.provider,
@@ -325,9 +340,18 @@ pub async fn resolve_title_ratings(
         .iter()
         .map(|ed| format!("{}:{}", ed.source.trim(), ed.product_id.trim()))
         .collect();
+    // A store enabled or removed since changes who is asked.
+    let mut stores: Vec<String> = sources
+        .map(|s| s.all())
+        .unwrap_or_default()
+        .iter()
+        .map(|s| s.plugin_key().to_string())
+        .collect();
+    stores.sort_unstable();
     let key = cache_key(&[
         "title-ratings-v1",
         &providers.provider_keys().join(","),
+        &stores.join(","),
         region,
         asin.as_deref().unwrap_or(""),
         isbn.unwrap_or(""),
@@ -344,7 +368,7 @@ pub async fn resolve_title_ratings(
     let late = |_| (Vec::new(), Settlement::Unsettled);
     let (audible, stores, books) = tokio::join!(
         tokio::time::timeout(RATINGS_TIMEOUT, audible_rating(asin.as_deref(), region)),
-        tokio::time::timeout(RATINGS_TIMEOUT, store_ratings(query, sources)),
+        store_ratings(query, sources),
         tokio::time::timeout(
             RATINGS_TIMEOUT,
             provider_ratings(providers.as_ref(), asin.as_deref(), isbn, region)
@@ -353,7 +377,7 @@ pub async fn resolve_title_ratings(
     let (mut found, mut settlement) = (Vec::new(), Settlement::Settled);
     for (ratings, settled) in [
         audible.unwrap_or_else(late),
-        stores.unwrap_or_else(late),
+        stores,
         books.unwrap_or_else(late),
     ] {
         found.extend(ratings);
@@ -448,6 +472,125 @@ mod tests {
                 identifiers: vec![isbn_identifier(isbn)],
                 ..MetadataRecord::default()
             },
+        }
+    }
+
+    /// A store that rates every product after a wait.
+    struct RatingStore {
+        /// Its id and plugin key.
+        id: &'static str,
+        /// How long an answer takes.
+        wait: Duration,
+    }
+
+    #[async_trait::async_trait]
+    impl bookclerk_source::ContentSource for RatingStore {
+        fn id(&self) -> &str {
+            self.id
+        }
+
+        fn plugin_key(&self) -> &str {
+            self.id
+        }
+
+        fn portal_auth_mode(&self) -> bookclerk_source::PortalAuthMode {
+            bookclerk_source::PortalAuthMode::Password
+        }
+
+        fn portal_brand(&self) -> bookclerk_source::SourceBrand {
+            bookclerk_source::SourceBrand {
+                id: "fake",
+                name: "Fake",
+                bg: "#000000",
+                fg: "#ffffff",
+                accent: "#000000",
+                icon_url: "",
+            }
+        }
+
+        async fn login(
+            &self,
+            _scope: &bookclerk_library::SourceScope,
+            _opts: bookclerk_source::LoginOptions,
+        ) -> bookclerk_source::Result<bookclerk_source::SourceAccount> {
+            Err(bookclerk_source::SourceError::api("unused"))
+        }
+
+        async fn list_accounts(
+            &self,
+            _scope: &bookclerk_library::SourceScope,
+        ) -> bookclerk_source::Result<Vec<bookclerk_source::SourceAccount>> {
+            Ok(Vec::new())
+        }
+
+        async fn scan(
+            &self,
+            _scope: &bookclerk_library::SourceScope,
+            _opts: bookclerk_source::ScanOptions,
+        ) -> bookclerk_source::Result<bookclerk_source::ScanSummary> {
+            Ok(bookclerk_source::ScanSummary::default())
+        }
+
+        async fn fetch_title(
+            &self,
+            _scope: &bookclerk_library::SourceScope,
+            _account_id: &str,
+            _title_id: &str,
+            _opts: &bookclerk_source::FetchOptions,
+        ) -> bookclerk_source::Result<bookclerk_source::SourceFetch> {
+            Err(bookclerk_source::SourceError::api("unused"))
+        }
+
+        fn answers_catalog_detail_by_product_id(&self) -> bool {
+            true
+        }
+
+        async fn catalog_detail(
+            &self,
+            product_id: &str,
+        ) -> bookclerk_source::Result<Option<bookclerk_source::CatalogHit>> {
+            tokio::time::sleep(self.wait).await;
+            Ok(Some(bookclerk_source::CatalogHit {
+                product_id: product_id.into(),
+                title: "Any".into(),
+                rating_overall: Some(4.0),
+                rating_count: Some(7),
+                ..bookclerk_source::CatalogHit::default()
+            }))
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_store_loses_only_its_own_rating() {
+        let mut sources = SourceRegistry::new();
+        for (id, wait) in [("quick", 1), ("stuck", 600)] {
+            sources.register(Arc::new(RatingStore {
+                id,
+                wait: Duration::from_secs(wait),
+            }));
+        }
+        let mut query = isbn_query("");
+        query.isbn = None;
+        query.store_editions = ["stuck", "quick"]
+            .map(|s| crate::StoreEdition::new(s, "p-slow-store"))
+            .to_vec();
+        let (found, settlement) = store_ratings(&query, Some(&sources)).await;
+        assert_eq!(found, [rating("quick", 4.0, 7)]);
+        assert!(matches!(settlement, Settlement::Unsettled));
+    }
+
+    #[tokio::test]
+    async fn an_isbn_matches_however_it_is_written() {
+        let providers = Arc::new(Fixed {
+            answer: MetadataAnswer {
+                records: vec![record("hardcover", "9780306406157", Some(10))],
+                failures: Vec::new(),
+            },
+            asked: std::sync::Mutex::new(0),
+        });
+        for isbn in ["0306406152", "0-306-40615-2", "978-0-306-40615-7"] {
+            let found = resolve_title_ratings(&isbn_query(isbn), providers.clone(), None).await;
+            assert_eq!(found.sources, [rating("hardcover", 4.5, 10)], "{isbn}");
         }
     }
 

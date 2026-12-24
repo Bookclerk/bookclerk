@@ -8,6 +8,7 @@ import {
 import {
   fetchPatronReviews,
   fetchTitleRatings,
+  saveReviewSharing,
   type PatronReviewsPage,
   type SourceRating,
 } from "@/lib/bookPage";
@@ -60,6 +61,8 @@ export interface PatronReviews {
   loading: boolean;
   /** Reads the next page. */
   more: () => Promise<void>;
+  /** Shares the patron's own reviews with the others, or stops sharing them. */
+  share: (on: boolean) => Promise<void>;
 }
 
 /**
@@ -103,6 +106,14 @@ export function usePatronReviews(workId: string | null): PatronReviews {
         // The button stays, to try again.
       } finally {
         setLoading(false);
+      }
+    },
+    share: async (on) => {
+      await saveReviewSharing(on);
+      // Who hides theirs reads nobody's: the list changes with the choice.
+      if (workId) {
+        const page = await fetchPatronReviews(workId);
+        setRead({ workId, page });
       }
     },
   };
@@ -155,14 +166,20 @@ export function useAudibleReviews(asin: string): AudibleReviews {
   const read = useCallback(
     async (mine: number, sort_by: TitleReviewsSort, page: number) => {
       try {
-        const next = await fetchTitleReviews({ asin, page, page_size: PAGE, sort_by });
+        let list = sort_by;
+        let next = await fetchTitleReviews({ asin, page, page_size: PAGE, sort_by: list });
+        if (list === "MostHelpful" && next.reviews.length === 0 && mine === run.current) {
+          // Nobody found one helpful yet: the recent ones are all there is.
+          list = "MostRecent";
+          next = await fetchTitleReviews({ asin, page: 1, page_size: PAGE, sort_by: list });
+        }
         if (mine !== run.current) return;
         setReviews((was) => {
           const seen = new Set(was.map(reviewKey));
           return [...was, ...next.reviews.filter((r) => !seen.has(reviewKey(r)))];
         });
-        if (sort_by === "MostRecent") recent.current = page + 1;
-        setHasMore(sort_by === "MostHelpful" ? next.reviews.length > 0 : next.has_more);
+        if (list === "MostRecent") recent.current = page + 1;
+        setHasMore(list === "MostHelpful" || next.has_more);
       } catch {
         if (mine === run.current) setHasMore(false);
       } finally {

@@ -146,3 +146,20 @@ export async function fetchPatronReviews(workId: string, page = 1): Promise<Patr
     }),
   );
 }
+
+/**
+ * Saves whether the patron's own reviews are shown to the other patrons.
+ *
+ * @param on - True to share them; false hides them, and the others' from
+ *   the patron.
+ */
+export async function saveReviewSharing(on: boolean): Promise<void> {
+  await parseJson(
+    await fetch("/api/sharing/me", {
+      method: "PATCH",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reviews: on }),
+    }),
+  );
+}
