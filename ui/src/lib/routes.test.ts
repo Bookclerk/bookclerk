@@ -39,6 +39,7 @@ describe("syncUrlToView", () => {
 
   it("keeps an open trace on its Observability entry only", () => {
     expect(syncFrom("/observability", "?trace=abc&q=1", "library")).toBe("/library?q=1");
+    expect(syncFrom("/activity", "?upkeep=1", "library")).toBe("/library");
     expect(syncFrom("/library", "?trace=abc", "observability")).toBe("/observability?trace=abc");
   });
 
@@ -81,6 +82,8 @@ describe("routes", () => {
   });
 
   it("maps the Observability page to its own path", () => {
+    expect(viewFromPath("/activity")).toBe("activity");
+    expect(pathForView("activity")).toBe("/activity");
     expect(viewFromPath("/observability")).toBe("observability");
     expect(pathForView("observability")).toBe("/observability");
     expect(isAppPath("/observability")).toBe(true);

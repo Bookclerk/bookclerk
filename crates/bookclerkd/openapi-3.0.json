@@ -6410,7 +6410,7 @@
         "tags": [
           "Jobs"
         ],
-        "summary": "Returns durable scan/acquire/listen_sync jobs, newest first.",
+        "summary": "Returns the library's jobs, newest first: the newest 100, older ones still\nwaiting or running (at most 500 of each), and older failures nothing has\nrepeated since (at most 200).",
         "operationId": "list_jobs",
         "responses": {
           "200": {
@@ -6843,7 +6843,7 @@
         "tags": [
           "Events"
         ],
-        "summary": "Returns event deliveries, optionally filtered by `state`.",
+        "summary": "Returns event deliveries: the newest 200, the newest 200 in one `state`,\nor the `open` ones.",
         "operationId": "list_event_deliveries",
         "parameters": [
           {
@@ -6854,11 +6854,20 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "open",
+            "in": "query",
+            "description": "`true` for deliveries that are not finished: the newest 200\ndead-lettered ones, then the newest 200 pending or running ones;\n`state` is then ignored.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "Deliveries, newest first.",
+            "description": "Deliveries, newest first; with `open`, the dead-lettered ones come before the others.",
             "content": {
               "application/json": {
                 "schema": {
@@ -80675,6 +80684,26 @@
           }
         }
       },
+      "JobBookInfo": {
+        "type": "object",
+        "description": "The library's book a job is about.",
+        "required": [
+          "work_id",
+          "title"
+        ],
+        "properties": {
+          "work_id": {
+            "type": "string",
+            "description": "The work's id.",
+            "example": "wrk-the-hound-of-the-baskervilles"
+          },
+          "title": {
+            "type": "string",
+            "description": "The work's title.",
+            "example": "The Hound of the Baskervilles"
+          }
+        }
+      },
       "JobInfo": {
         "type": "object",
         "description": "Snapshot of one queued or running control-plane job.",
@@ -80746,6 +80775,117 @@
             "description": "RFC 3339 timestamp when the row reached a terminal state.",
             "example": "2026-10-29T10:14:22Z",
             "nullable": true
+          },
+          "error": {
+            "type": "string",
+            "description": "Why the last attempt failed, also when `detail` shows progress.",
+            "example": "the store stopped answering",
+            "nullable": true
+          },
+          "account": {
+            "type": "string",
+            "description": "Store account the job is limited to: its id or its label.",
+            "example": "reader@example.com",
+            "nullable": true
+          },
+          "title_id": {
+            "type": "string",
+            "description": "The title the job was asked for, as it was asked: a store's product\nid, an ASIN, an ISBN, a holding id or an edition id.",
+            "example": "B0C8HVKW7X",
+            "nullable": true
+          },
+          "book": {
+            "description": "The library's book the job is about, when it names exactly one.",
+            "type": "object",
+            "required": [
+              "work_id",
+              "title"
+            ],
+            "properties": {
+              "work_id": {
+                "type": "string",
+                "description": "The work's id.",
+                "example": "wrk-the-hound-of-the-baskervilles"
+              },
+              "title": {
+                "type": "string",
+                "description": "The work's title.",
+                "example": "The Hound of the Baskervilles"
+              }
+            },
+            "nullable": true
+          },
+          "plugin": {
+            "type": "string",
+            "description": "Plugin the job runs or fills from.",
+            "example": "audiobookshelf",
+            "nullable": true
+          },
+          "convert": {
+            "type": "string",
+            "description": "The copy an acquire job makes from the stored book instead of\ndownloading it: a format and a quality.",
+            "example": "mp3:128k",
+            "nullable": true
+          },
+          "pdf_only": {
+            "type": "boolean",
+            "description": "True for an acquire job that fetches only the companion PDF.",
+            "example": false
+          },
+          "superseded": {
+            "type": "boolean",
+            "description": "True for a failed job whose work was asked for again later, so this\nfailure needs nobody any more.",
+            "example": false
+          },
+          "retry": {
+            "description": "How to ask for a failed scan or acquire again; absent for a job that\ncannot be repeated this way.",
+            "type": "object",
+            "required": [
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/JobRetryAction"
+                  }
+                ],
+                "description": "Which route to send it to."
+              },
+              "account": {
+                "type": "string",
+                "description": "Limit to this store account.",
+                "example": "reader@example.com",
+                "nullable": true
+              },
+              "plugin_instance_id": {
+                "type": "string",
+                "description": "The deployed plugin instance the job was pinned to.",
+                "example": "3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b",
+                "nullable": true
+              },
+              "titles": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Title ids to acquire; empty for a scan or an acquire of everything.",
+                "example": [
+                  "B0C8HVKW7X"
+                ]
+              },
+              "force": {
+                "type": "boolean",
+                "description": "Re-download titles already acquired.",
+                "example": false
+              },
+              "pdf_only": {
+                "type": "boolean",
+                "description": "Fetch only the companion PDF.",
+                "example": false
+              }
+            },
+            "nullable": true
           }
         }
       },
@@ -80779,6 +80919,63 @@
           "person_lookup",
           "personal_sync",
           "invalid"
+        ]
+      },
+      "JobRetry": {
+        "type": "object",
+        "description": "What to send to repeat a failed job. The fields besides `action` are the\nroute's own request fields.",
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/JobRetryAction"
+              }
+            ],
+            "description": "Which route to send it to."
+          },
+          "account": {
+            "type": "string",
+            "description": "Limit to this store account.",
+            "example": "reader@example.com",
+            "nullable": true
+          },
+          "plugin_instance_id": {
+            "type": "string",
+            "description": "The deployed plugin instance the job was pinned to.",
+            "example": "3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b",
+            "nullable": true
+          },
+          "titles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Title ids to acquire; empty for a scan or an acquire of everything.",
+            "example": [
+              "B0C8HVKW7X"
+            ]
+          },
+          "force": {
+            "type": "boolean",
+            "description": "Re-download titles already acquired.",
+            "example": false
+          },
+          "pdf_only": {
+            "type": "boolean",
+            "description": "Fetch only the companion PDF.",
+            "example": false
+          }
+        }
+      },
+      "JobRetryAction": {
+        "type": "string",
+        "description": "The route that repeats a failed job.",
+        "enum": [
+          "scan",
+          "acquire"
         ]
       },
       "JobState": {
@@ -99580,6 +99777,8 @@
           "pending",
           "error",
           "in_progress",
+          "failed_jobs",
+          "active_scans",
           "listen",
           "storage_backend",
           "auth_enabled",
@@ -99621,6 +99820,19 @@
             "format": "int64",
             "description": "Held works currently `queued` or `downloading`.",
             "example": 4
+          },
+          "failed_jobs": {
+            "type": "integer",
+            "description": "Failed scans and downloads nothing has made up for since: the jobs\n`GET /api/jobs` lists with a `retry` and without `superseded`.",
+            "example": 0,
+            "minimum": 0
+          },
+          "active_scans": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Store scans waiting or running.",
+            "example": 1,
+            "minimum": 0
           },
           "listen": {
             "type": "string",

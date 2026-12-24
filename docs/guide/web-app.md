@@ -7,7 +7,7 @@ gives you.
 ## Screens
 
 **Discover**, **Library** and **Wishlist** are across the top of every page,
-or along the bottom on a phone. Everything else is in the account menu: press
+or along the bottom on a phone held upright. Everything else is in the account menu: press
 your picture at the top right. It also holds **Preferences**, the light and
 dark switch, **Add a branch** and **Sign out**.
 
@@ -21,6 +21,9 @@ dark switch, **Add a branch** and **Sign out**.
 - **Wishlist**: your wishlist and the Global queue everyone shares.
 - **Accounts**: connect and disconnect your store accounts. See
   [Stores](stores.md).
+- **Activity**: for Administrators, Owners and the operator, what the
+  library is doing now. Press the pulse icon at the top right. See
+  [See what the library is doing](#see-what-the-library-is-doing).
 - **Status**: for Administrators, Owners, the operator, and Members who
   own a branch, the health of the server and of the branches they look
   after.
@@ -158,6 +161,36 @@ People allowed to download books also see **Scan stores**, which looks for
 new books in every connected account, and **Acquire pending**, which
 downloads every book that waits and says how many there are. **Acquire** on a
 book downloads that one. Everyone else sees **Refresh**.
+
+## See what the library is doing
+
+Administrators, Owners and the operator have a pulse icon at the top right
+of every page. A dot on it means that books are on their way or a store is
+being checked for new ones; a red dot means that something needs you: a book
+or a scan that failed, or a plugin delivery that stopped. It opens
+**Activity**:
+
+- At the top, how many books the library has, wait to be downloaded, are on
+  their way and did not download, and where books are stored. Choose
+  **did not download** to see those books in the Library.
+- **Needs you**: downloads and scans that failed for good, and why. **Try
+  again** asks for the same once more. A row leaves this list once the same
+  thing has been asked for again, or its book is in the library after all.
+- **Running** and **Waiting**: what the library is at now and what comes
+  next. **Cancel** stops it.
+- **Done today** and **Earlier**: what ended, well or not. The library also
+  looks after itself, such as clearing out old pictures; choose **Show the
+  library's own upkeep** to list that too.
+- **Plugin deliveries**: what the library is telling its plugins, such as a
+  new book to announce. **Retry** or **Dismiss** one that stopped, and
+  **Resume** or **Cancel** one that paused.
+
+A very long queue is cut short: the page lists the 500 newest waiting jobs,
+the 200 newest open failures, the 200 newest deliveries still being made and
+the 200 newest that stopped.
+
+**Details** on any row has what a report about it needs. **Scan stores** and
+**Acquire** are here as well as in the Library.
 
 ## Settings
 

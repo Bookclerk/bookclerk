@@ -57,6 +57,17 @@ export function showObservabilityNav(role?: AuthRole): boolean {
 }
 
 /**
+ * Whether the Activity page is available: to the operator, Owners and
+ * Administrators, whom the library tells about everyone's jobs.
+ *
+ * @param role - Effective session role.
+ * @returns True when Activity appears in the top bar and may be opened.
+ */
+export function showActivityNav(role?: AuthRole): boolean {
+  return role === "operator" || role === "owner" || role === "administrator";
+}
+
+/**
  * The account menu's pages for an effective role. Everyone signed in gets
  * My taste, Accounts and Settings, whose own sections depend on the role.
  *

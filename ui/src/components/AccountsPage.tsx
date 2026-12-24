@@ -2,6 +2,7 @@ import { useRef, useState, type FormEvent } from "react";
 import { Link2, RefreshCw, Share2, Unlink } from "lucide-react";
 import type { AppNavProps } from "@/components/AppNav";
 import { AppTopBar } from "@/components/AppTopBar";
+import { LogoTile } from "@/components/LogoTile";
 import { PageHeading } from "@/components/PageHeading";
 import { ConnectionPace } from "@/components/ConnectionPace";
 import { ConnectionPersonalSync } from "@/components/ConnectionPersonalSync";
@@ -430,17 +431,12 @@ export function AccountsPage({
                       <li key={s.id} className="px-3 py-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex items-center gap-3">
-                            {s.brand.logo ? (
-                              <img
-                                src={s.brand.logo}
-                                alt=""
-                                className="h-8 w-8 rounded bg-white object-contain p-0.5"
-                              />
-                            ) : (
-                              <div className="flex h-8 w-8 items-center justify-center rounded bg-fold text-xs font-semibold">
-                                {s.name.slice(0, 2)}
-                              </div>
-                            )}
+                            <LogoTile
+                              sources={[s.brand.logo]}
+                              name={s.name}
+                              brand={s.brand}
+                              className="h-8 w-8"
+                            />
                             <div>
                               <p className="font-medium text-ink">{s.name}</p>
                               <p className="text-xs text-ink/70">
@@ -530,13 +526,12 @@ export function AccountsPage({
                       className="flex flex-wrap items-center justify-between gap-2 px-3 py-3"
                     >
                       <div className="flex items-center gap-3">
-                        {c.brand?.logo ? (
-                          <img
-                            src={c.brand.logo}
-                            alt=""
-                            className="h-7 w-7 rounded bg-white object-contain p-0.5"
-                          />
-                        ) : null}
+                        <LogoTile
+                          sources={[c.brand?.logo]}
+                          name={c.source}
+                          brand={c.brand}
+                          className="h-8 w-8"
+                        />
                         <div>
                           <p className="font-medium text-ink">{c.label || c.account_id}</p>
                           <p className="text-xs text-ink/70">
