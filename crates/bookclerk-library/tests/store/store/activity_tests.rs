@@ -357,7 +357,7 @@ async fn an_id_two_books_share_needs_both_downloaded() {
             )
             .await
             .unwrap();
-        assert_eq!(open(&store).await.len(), left, "{account}");
+        assert_eq!(open(&store).await.len(), left);
     }
 }
 
