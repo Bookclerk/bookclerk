@@ -115,6 +115,7 @@ the system or to another program, so it keeps its own name.
 | `HOME` | The home folder: your own one, which the host keeps plugins out of, and the private one a plugin gets in its jail |
 | `TMPDIR`, `TEMP`, `TMP` | The scratch folder, a plugin gets in its jail |
 | `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`, `DISPLAY`, `WAYLAND_DISPLAY` | Whether a desktop session is there to show the tray icon or a browser |
+| `APPDIR`, `OWD` | Set by an AppImage: where it is mounted and the folder you ran it in, so `bookclerk` commands find relative paths |
 | `SystemRoot`, `ProgramFiles`, `ProgramFiles(x86)`, `ProgramData` | Windows system folders the host keeps plugins out of |
 | `PATHEXT`, `SystemDrive`, `windir`, `ComSpec`, `LOCALAPPDATA`, `USERPROFILE` | Passed on to plugins and media workers, which Windows cannot start without them |
 | `USER`, `USERNAME`, `LOGNAME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ` | Passed on to plugins, and some to media workers: the account's name, language and time zone |
