@@ -43,6 +43,9 @@ const RANKING_CACHE_BYTES: usize = 4 * 1024 * 1024;
 /// few kilobytes at most, so this stays within a few megabytes.
 const HIT_CACHE_ENTRIES: usize = 4096;
 
+/// Fewest works a library's mean vector is taken of ([`WorkMatrix::mean`]).
+const MEAN_LEAST_WORKS: usize = 20;
+
 /// How many standard deviations above the library's mean similarity a
 /// work must stand to be a match of a search by meaning. A model's
 /// cosines sit in a narrow band, so a fixed cosine would admit everything
@@ -220,6 +223,42 @@ impl WorkMatrix {
     /// How many works have a vector.
     pub(crate) fn len(&self) -> usize {
         self.ids.len()
+    }
+
+    /// The works that have a vector, in no particular order.
+    pub fn work_ids(&self) -> impl Iterator<Item = &str> {
+        self.ids.iter().map(String::as_str)
+    }
+
+    /// The mean of the vectors of the works `counts` names: what all of
+    /// those books share. With it taken out of two vectors, how alike they are says
+    /// what sets both apart, not that both are books.
+    ///
+    /// # Returns
+    ///
+    /// `None` with fewer than `MEAN_LEAST_WORKS` such works, whose mean is
+    /// mostly the works compared themselves.
+    pub fn mean(&self, counts: impl Fn(&str) -> bool) -> Option<Vec<f32>> {
+        if self.dims == 0 {
+            return None;
+        }
+        let mut sum = vec![0.0_f64; self.dims];
+        let mut works = 0_usize;
+        let mut rows = 0.0_f64;
+        let vectors = self.ids.iter().zip(self.data.chunks_exact(self.dims));
+        for (_, row) in vectors.filter(|(id, _)| counts(id)) {
+            works += 1;
+            rows += 1.0;
+            for (into, x) in sum.iter_mut().zip(row) {
+                *into += f64::from(*x);
+            }
+        }
+        if works < MEAN_LEAST_WORKS {
+            return None;
+        }
+        // A mean of numbers within -1..=1.
+        #[allow(clippy::cast_possible_truncation)]
+        Some(sum.into_iter().map(|x| (x / rows) as f32).collect())
     }
 
     /// The vector of `work_id`, when it has one.
@@ -435,6 +474,10 @@ pub struct WorkVectors {
     /// wait for an embedding that failed lately
     /// (`embedding::ranking_waits_for_embedding`).
     pub embed_failed_at: std::sync::atomic::AtomicI64,
+    /// When the model last failed to embed store books behind a page, in
+    /// Unix seconds; 0 before the first failure. It is left alone for a
+    /// while after, whoever asks (`listing_vectors::embed_texts`).
+    pub listings_failed_at: std::sync::atomic::AtomicI64,
     /// Set when works were added while a `discover_embed` walk was already
     /// queued, running or parked: that walk goes by work id from where it
     /// was, so works added behind it would wait for the next one. The walk
@@ -678,6 +721,20 @@ mod tests {
         assert!(WorkMatrix::build(space("m"), Vec::new())
             .ranked(&[1.0], None)
             .is_empty());
+    }
+
+    #[test]
+    fn a_mean_is_of_the_works_counted_alone() {
+        let east = (0..MEAN_LEAST_WORKS).map(|n| stored(&format!("e{n}"), &[2.0, 0.0]));
+        let north = (0..MEAN_LEAST_WORKS).map(|n| stored(&format!("n{n}"), &[0.0, 5.0]));
+        let matrix = WorkMatrix::build(space("m"), east.chain(north).collect());
+        let all = matrix.mean(|_| true).unwrap();
+        assert!((all[0] - 0.5).abs() < 1e-6 && (all[1] - 0.5).abs() < 1e-6);
+        let some = matrix.mean(|id| id.starts_with('e')).unwrap();
+        assert!((some[0] - 1.0).abs() < 1e-6 && some[1].abs() < 1e-6);
+        assert!(matrix
+            .mean(|id| id != "e0" && id.starts_with('e'))
+            .is_none());
     }
 
     #[tokio::test]

@@ -3047,7 +3047,7 @@ fn shared_branch_actor(caller: NodeAdminCaller) -> bookclerk_control_plane::Enro
 }
 
 /// `GET /api/config/shared-branches`: the shared nodes (this one and its shared branches) for
-/// Settings → Shared branches, shaped like `GET /api/config/nodes`. The operator or
+/// Settings → Branches, shaped like `GET /api/config/nodes`. The operator or
 /// an Owner sees every one (only the operator may remove one, with
 /// `DELETE /api/config/nodes/{node_id}`); another user only the ones they
 /// own, which the nodes listing already shows them. Branches are not listed.

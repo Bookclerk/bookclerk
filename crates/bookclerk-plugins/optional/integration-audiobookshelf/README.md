@@ -132,7 +132,7 @@ OpenID with:
 
 - Issuer: Bookclerk `integrations.public_origin` (or the daemon base URL)
 - Client id: `audiobookshelf` (plugin-provided public PKCE client; enable it
-  under Settings → Sign-in). Redirect URIs are derived from this plugin’s
+  under Settings → Signing in). Redirect URIs are derived from this plugin’s
   `base_url` plus `/auth/openid/callback` (ABS’s own UI, default port 13378 —
   not Bookclerk’s 8787 listen port) and are not edited by hand.
 - Auth method: none / PKCE S256

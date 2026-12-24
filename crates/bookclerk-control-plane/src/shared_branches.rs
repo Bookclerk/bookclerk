@@ -6,7 +6,7 @@
 //!   so the install must hold no library data of its own (no users, store
 //!   accounts, books, or libraries it is a branch of).
 //! - [`shared_nodes_visible_to`] lists the shared nodes a caller may see
-//!   (Settings → Shared branches), by the same rule [`remove_shared_node`] removes
+//!   (Settings → Branches), by the same rule [`remove_shared_node`] removes
 //!   them.
 //! - [`remove_shared_node`] removes a shared node that is no longer running
 //!   from the library's node list, the way any shared node leaves.

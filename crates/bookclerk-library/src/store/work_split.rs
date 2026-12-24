@@ -5,8 +5,10 @@
 //! A split moves some of a work's expressions, with their editions,
 //! listings and holdings, to a new work in one atomic batch. The new work
 //! copies the old one's title, match key, description, work-level credits
-//! and series, its library tags, and each person's own state and tags for
-//! it. The batch also
+//! and series, its library tags, and each person's own state, tags and
+//! review for it. A copied review is not posted to a store: the original
+//! keeps its "Also post on" choice and the copy starts without it, so one
+//! text is never posted twice. The batch also
 //! records an `isolate` override on the new work, so the work matcher keeps
 //! joining new listings with the same title to the original work, and
 //! publishes `edition_updated` for one edition on each side so the library
@@ -423,9 +425,24 @@ pub fn split_statements(p: &SplitWrite<'_>) -> Vec<TypedDbStatement> {
         copy(
             "INSERT OR IGNORE INTO user_title_state \
              (user_id, work_id, is_finished, rating_overall, rating_performance, rating_story, \
-              tags, finished_changed_at, ratings_changed_at, updated_at) \
+              tags, finished_changed_at, ratings_changed_at, reading_status, \
+              reading_status_changed_at, started_on, finished_on, reading_dates_changed_at, \
+              updated_at) \
              SELECT user_id, ?, is_finished, rating_overall, rating_performance, rating_story, \
-              tags, finished_changed_at, ratings_changed_at, ? FROM user_title_state \
+              tags, finished_changed_at, ratings_changed_at, reading_status, \
+              reading_status_changed_at, started_on, finished_on, reading_dates_changed_at, \
+              ? FROM user_title_state \
+             WHERE work_id = ?",
+        ),
+        // `post_to_store` starts at 0: the original keeps the choice, and
+        // two ticked copies would post the same text twice. A row from
+        // before `changed_at` was kept is dated by its last write, which
+        // the split's own write time must not replace.
+        copy(
+            "INSERT OR IGNORE INTO user_reviews \
+             (user_id, work_id, title, body, post_to_store, updated_at, changed_at) \
+             SELECT user_id, ?, title, body, 0, ?, COALESCE(changed_at, updated_at) \
+              FROM user_reviews \
              WHERE work_id = ?",
         ),
         batch::exec(

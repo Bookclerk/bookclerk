@@ -5,7 +5,7 @@
 //! second factor and sets how long they wait.
 //!
 //! Reads and writes the library database directly, like `nodes`. The web
-//! app's Settings → Users, `GET`/`PUT /api/users/{id}/scope` and
+//! app's Settings → All patrons, `GET`/`PUT /api/users/{id}/scope` and
 //! `GET`/`PATCH /api/users/{id}/controls` and
 //! `GET`/`PATCH /api/users/{id}/admin-controls` change the same records,
 //! as do `GET /api/users/recoveries`, `POST /api/users/{id}/recovery/approve`,

@@ -6324,7 +6324,7 @@ async fn check_edition_paths(
         )
         .map_err(|err| {
             AcquireError::Other(anyhow::anyhow!(
-                "{err} (the {} destination); fix it in Settings → Output",
+                "{err} (the {} destination); fix it in Settings → Files and names",
                 item.id
             ))
         })?;

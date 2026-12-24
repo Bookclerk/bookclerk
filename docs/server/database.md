@@ -789,10 +789,10 @@ The operator can also save a recovery copy from the web app:
   `bookclerk-recovery-key.bck`, wrapped with it. The step can be skipped
   after a warning.
 - **Settings reminds.** While the key is in the keychain or sealed with
-  `systemd-creds` and no copy is recorded as saved, Settings → Server
-  Settings shows a reminder with the same form, for the desktop window and
-  for a server with `key_store = "keychain"` or `"systemd-creds"`. An Owner sees the reminder under Account,
-  with a pointer to **Elevate to Operator**.
+  `systemd-creds` and no copy is recorded as saved, Settings → Address and
+  safety shows a reminder with the same form, for the desktop window and
+  for a server with `key_store = "keychain"` or `"systemd-creds"`. An Owner sees the
+  reminder in Your account, with a pointer to **Operator access**.
 - **The answer is per key.** It is kept in `master-key-recovery.json`
   beside `master.key`, with the key's fingerprint, so a restored or
   replaced key asks again. The file holds no secret.
@@ -1368,7 +1368,12 @@ library holds as works, expressions and editions:
   in the same batch (see [Chapters](playback.md#chapters)). Claims and
   resolved lists carry a `locale`: empty for the edition's own language,
   else the language of a delivered stream whose own chapters were
-  measured on another timeline, and each language resolves on its own;
+  measured on another timeline, and each language resolves on its own.
+  A list no claim and no resolved row names any more is deleted, head row
+  and chapters in one batch, by hourly maintenance; a claim is written
+  only while its list is whole, and both batches lock the head row first,
+  so a claim that takes a list up again at that moment never finds it
+  half gone;
 - `edition_files`: every key an acquire wrote, per
   destination, with the edition it belongs to (a branch's delivered
   title's included), its role (`audio`, `part`,

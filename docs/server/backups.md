@@ -96,8 +96,8 @@ the database (cargo reset --yes)`, rather than reshape the library. See
    `systemd-creds` (`bookclerk config master-key status` says
    `store=keychain` or `store=systemd-creds`), `master.key` only names
    the item: save a recovery copy with
-   `bookclerk config master-key export --out <file>` (or from Settings →
-   Server Settings in the web app) instead, and restore
+   `bookclerk config master-key export --out <file>` (or from
+   Settings → Address and safety in the web app) instead, and restore
    it with `bookclerk config master-key import --from <file>`. Import only
    writes a new `master.key`: if the item was lost but its
    `master.key` pointer is still there, stop every host and move that

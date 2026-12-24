@@ -4,7 +4,7 @@
  *
  * A key kept in the OS keychain is not in any file a backup picks up. The
  * desktop window's first run asks its operator to save a recovery copy, or
- * skip it after a warning, and Settings → Server Settings reminds them until
+ * skip it after a warning, and Settings → Address and safety reminds them until
  * one is saved. All three routes are operator-only.
  */
 

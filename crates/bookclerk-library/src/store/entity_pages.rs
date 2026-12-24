@@ -838,6 +838,248 @@ impl LibraryStore {
         Ok(named_groups(works_of, &names))
     }
 
+    /// Every work of each of `series_ids`, held or not, in reading order.
+    ///
+    /// # Returns
+    ///
+    /// The works by series id; a series with none, or no such series, is
+    /// left out.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn works_of_series(
+        &self,
+        series_ids: &[String],
+    ) -> Result<BTreeMap<String, Vec<String>>> {
+        let mut entries: BTreeMap<String, Vec<SeriesEntryRow>> = BTreeMap::new();
+        for entry in find_chunked_paged(
+            self,
+            series_ids,
+            &[
+                series_entries::Column::SeriesId,
+                series_entries::Column::WorkId,
+            ],
+            |chunk| {
+                series_entries::Entity::find()
+                    .filter(series_entries::Column::SeriesId.is_in(chunk.iter().cloned()))
+            },
+        )
+        .await?
+        {
+            entries
+                .entry(entry.series_id)
+                .or_default()
+                .push(SeriesEntryRow {
+                    work_id: entry.work_id,
+                    position: entry.position,
+                    sort_position: entry.sort_position,
+                });
+        }
+        Ok(entries
+            .into_iter()
+            .map(|(id, mut entries)| {
+                entries.sort_by(reading_order);
+                let mut seen = BTreeSet::new();
+                let works = entries
+                    .into_iter()
+                    .map(|entry| entry.work_id)
+                    .filter(|work| seen.insert(work.clone()))
+                    .collect();
+                (id, works)
+            })
+            .collect())
+    }
+
+    /// Every work each of `person_ids` is credited on in `role` (on the
+    /// work, a recording or an edition), held or not, in id order.
+    ///
+    /// # Returns
+    ///
+    /// The works by contributor id; a person with none is left out.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn works_of_people(
+        &self,
+        person_ids: &[String],
+        role: PersonRole,
+    ) -> Result<BTreeMap<String, Vec<String>>> {
+        let credited = find_chunked_paged(
+            self,
+            person_ids,
+            &[
+                credits::Column::TargetKind,
+                credits::Column::TargetId,
+                credits::Column::ContributorId,
+                credits::Column::Role,
+            ],
+            |chunk| {
+                credits::Entity::find()
+                    .filter(credits::Column::ContributorId.is_in(chunk.iter().cloned()))
+                    .filter(credits::Column::Role.is_in(role.credit_roles().iter().copied()))
+                    .filter(credits::Column::TargetKind.is_in(CREDIT_LEVELS))
+            },
+        )
+        .await?;
+        let targets = |level: &str| -> Vec<String> {
+            credited
+                .iter()
+                .filter(|credit| credit.target_kind == level)
+                .map(|credit| credit.target_id.clone())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect()
+        };
+        let editions_of = self.editions_by_id(&targets("edition")).await?;
+        let mut expression_ids: BTreeSet<String> = targets("expression").into_iter().collect();
+        expression_ids.extend(editions_of.values().map(|e| e.expression_id.clone()));
+        let expression_ids: Vec<String> = expression_ids.into_iter().collect();
+        let expressions_of = self.expressions_by_id(&expression_ids).await?;
+        let mut works_of: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for credit in credited {
+            let work = match credit.target_kind.as_str() {
+                "work" => Some(credit.target_id),
+                "expression" => expressions_of
+                    .get(&credit.target_id)
+                    .map(|x| x.work_id.clone()),
+                _ => editions_of
+                    .get(&credit.target_id)
+                    .and_then(|e| expressions_of.get(&e.expression_id))
+                    .map(|x| x.work_id.clone()),
+            };
+            if let Some(work) = work {
+                works_of
+                    .entry(credit.contributor_id)
+                    .or_default()
+                    .insert(work);
+            }
+        }
+        Ok(works_of
+            .into_iter()
+            .map(|(id, works)| (id, works.into_iter().collect()))
+            .collect())
+    }
+
+    /// The work each of `listing_ids` (`store_listings.id`) is a listing
+    /// of, by listing id; one the pool no longer holds is left out.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn work_by_listing(
+        &self,
+        listing_ids: &[String],
+    ) -> Result<BTreeMap<String, String>> {
+        let edition_of: BTreeMap<String, String> =
+            find_chunked_paged(self, listing_ids, &[store_listings::Column::Id], |chunk| {
+                store_listings::Entity::find()
+                    .filter(store_listings::Column::Id.is_in(chunk.iter().cloned()))
+            })
+            .await?
+            .into_iter()
+            .map(|listing| (listing.id, listing.edition_id))
+            .collect();
+        let distinct = |ids: BTreeSet<String>| ids.into_iter().collect::<Vec<_>>();
+        let editions_of = self
+            .editions_by_id(&distinct(edition_of.values().cloned().collect()))
+            .await?;
+        let expressions_of = self
+            .expressions_by_id(&distinct(
+                editions_of
+                    .values()
+                    .map(|e| e.expression_id.clone())
+                    .collect(),
+            ))
+            .await?;
+        Ok(edition_of
+            .into_iter()
+            .filter_map(|(listing, edition)| {
+                let expression = &editions_of.get(&edition)?.expression_id;
+                Some((listing, expressions_of.get(expression)?.work_id.clone()))
+            })
+            .collect())
+    }
+
+    /// The picture a store gave each of `person_ids`, as its page shows
+    /// it: the one beside a biography first.
+    ///
+    /// # Returns
+    ///
+    /// Image URLs by contributor id; a person no store pictured is left
+    /// out.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn people_images(&self, person_ids: &[String]) -> Result<BTreeMap<String, String>> {
+        let mut person_of: BTreeMap<(String, String, String), String> = BTreeMap::new();
+        for identifier in find_chunked_paged(
+            self,
+            person_ids,
+            &[
+                contributor_identifiers::Column::Scheme,
+                contributor_identifiers::Column::Marketplace,
+                contributor_identifiers::Column::Value,
+            ],
+            |chunk| {
+                contributor_identifiers::Entity::find().filter(
+                    contributor_identifiers::Column::ContributorId.is_in(chunk.iter().cloned()),
+                )
+            },
+        )
+        .await?
+        {
+            person_of.insert(
+                (identifier.scheme, identifier.marketplace, identifier.value),
+                identifier.contributor_id,
+            );
+        }
+        let values: Vec<String> = person_of
+            .keys()
+            .map(|(_, _, value)| value.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let rows = find_chunked_paged(
+            self,
+            &values,
+            &[
+                store_entities::Column::Kind,
+                store_entities::Column::Scheme,
+                store_entities::Column::Marketplace,
+                store_entities::Column::Value,
+            ],
+            |chunk| {
+                store_entities::Entity::find()
+                    .filter(
+                        store_entities::Column::Kind.eq(StoreEntityKindKey::Contributor.as_str()),
+                    )
+                    .filter(store_entities::Column::Value.is_in(chunk.iter().cloned()))
+            },
+        )
+        .await?;
+        let mut images: BTreeMap<String, (bool, String)> = BTreeMap::new();
+        for row in rows.into_iter().filter(|row| row.found != 0) {
+            let key = (row.scheme, row.marketplace, row.value);
+            let (Some(person), Some(image)) = (person_of.get(&key), row.image_url) else {
+                continue;
+            };
+            let told = row.description.is_some();
+            let better = images
+                .get(person)
+                .is_none_or(|(kept_told, _)| told && !kept_told);
+            if better {
+                images.insert(person.clone(), (told, image));
+            }
+        }
+        Ok(images
+            .into_iter()
+            .map(|(person, (_, image))| (person, image))
+            .collect())
+    }
+
     /// Which of `work_ids` an open wish of one wisher names, in one kind of
     /// recording.
     ///

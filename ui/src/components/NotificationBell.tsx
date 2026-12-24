@@ -1,23 +1,10 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Bell, BellOff, BellRing, CheckCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { useDeviceAlerts } from "@/components/useDeviceAlerts";
 import { fetchInbox, markInboxRead, type AppView } from "@/lib/api";
-import { isDesktopWindow } from "@/lib/desktop";
-import { tauriBridge } from "@/lib/desktopLive";
 import { useLiveRefresh } from "@/lib/live";
-import {
-  ALERTS_STORAGE_KEY,
-  AlertTracker,
-  alertState,
-  browserPermission,
-  safeLinkPath,
-  showAlert,
-  storeAlerts,
-  storedAlerts,
-  type AlertSink,
-  type AlertState,
-  type InboxEntryView,
-} from "@/lib/notifications";
+import { AlertTracker, safeLinkPath, showAlert, type InboxEntryView } from "@/lib/notifications";
 import { viewFromPath } from "@/lib/routes";
 import { cn } from "@/lib/utils";
 
@@ -26,18 +13,6 @@ const BELL_PAGE = 20;
 
 /** Inbox re-read while the live socket is down. */
 const POLL_MS = 60_000;
-
-/**
- * Where this page's alerts go: the desktop shell, the browser, or nowhere.
- *
- * @returns The sink.
- */
-function pageSink(): AlertSink {
-  const bridge = isDesktopWindow() ? tauriBridge() : null;
-  if (bridge) return { kind: "desktop", bridge };
-  if (browserPermission() !== null) return { kind: "browser" };
-  return { kind: "none" };
-}
 
 /**
  * When an entry arrived, for its row.
@@ -66,24 +41,11 @@ export function NotificationBell({ onNavigate }: { onNavigate: (view: AppView) =
   const panelId = useId();
   const root = useRef<HTMLDivElement>(null);
   const tracker = useRef(new AlertTracker());
-  const sink = useMemo(() => pageSink(), []);
-  const [alerts, setAlerts] = useState<AlertState>(() =>
-    alertState({ sink, permission: browserPermission, stored: storedAlerts }),
-  );
+  const { sink, state: alerts, turnOn: turnAlertsOn, turnOff: turnAlertsOff } = useDeviceAlerts();
   const alertsRef = useRef(alerts);
   useEffect(() => {
     alertsRef.current = alerts;
   }, [alerts]);
-
-  // Another tab of the app turning alerts on or off for this device.
-  useEffect(() => {
-    const onStorage = (e: StorageEvent) => {
-      if (e.key !== ALERTS_STORAGE_KEY && e.key !== null) return;
-      setAlerts(alertState({ sink, permission: browserPermission, stored: storedAlerts }));
-    };
-    window.addEventListener("storage", onStorage);
-    return () => window.removeEventListener("storage", onStorage);
-  }, [sink]);
 
   // The bell lives only while someone is signed in: a read that finishes
   // after it unmounts (a sign-out) must not alert the next person. Only the
@@ -154,23 +116,6 @@ export function NotificationBell({ onNavigate }: { onNavigate: (view: AppView) =
       // The next refresh shows what stuck.
     }
     await refresh();
-  }
-
-  async function turnAlertsOn() {
-    if (sink.kind === "browser") {
-      const permission = await Notification.requestPermission().catch(() => "default" as const);
-      if (permission !== "granted") {
-        setAlerts(permission === "denied" ? "blocked" : "off");
-        return;
-      }
-    }
-    storeAlerts(true);
-    setAlerts("on");
-  }
-
-  function turnAlertsOff() {
-    storeAlerts(false);
-    setAlerts(alertState({ sink, permission: browserPermission, stored: () => false }));
   }
 
   const label = unread > 0 ? `Notifications, ${unread} unread` : "Notifications";

@@ -719,7 +719,8 @@ Discovery document: `GET /.well-known/openid-configuration`.
 
 ### Register an app
 
-Add each app as an OIDC client in **Settings → Sign-in → OIDC clients**,
+Add each app as an OIDC client in **Settings → Signing in → Apps that sign
+in with Bookclerk**,
 or with `GET`/`POST`/`PUT`/`DELETE /api/auth/oidc/clients`. Changing
 clients needs the operator: an Owner elevates first, since a client can
 sign people in elsewhere. Without elevation an Owner sees them read-only.
@@ -806,8 +807,8 @@ allowed_email_domains = ["family.example"]
 link_by_email = true
 ```
 
-The operator can manage the same settings in **Settings → Sign-in**, and an
-Owner can once they choose **Elevate to Operator**; without elevating, an
+The operator can manage the same settings in **Settings → Signing in**, and an
+Owner can once they turn on **Operator access**; without elevating, an
 Owner sees them read-only. The page writes `[auth.oidc]` and
 `integrations.public_origin` to `config.toml`, and keeps client secrets in
 `encrypted_secrets` instead of TOML. Administrators can't see or change them.

@@ -20,7 +20,7 @@ type Phase =
 
 /** Props for {@link LinkCallbackPage}. */
 export interface LinkCallbackPageProps {
-  /** Opens Settings → Account (where the linked libraries are listed). */
+  /** Opens Settings → Other libraries (where the linked libraries are listed). */
   onOpenAccount: () => void;
 }
 
@@ -42,8 +42,7 @@ export function LinkCallbackPage({ onOpenAccount }: LinkCallbackPageProps) {
       ? { kind: "working" }
       : {
           kind: "failed",
-          message:
-            "This page has nothing to finish. Start again from Linked libraries in Settings → Account.",
+          message: "This page has nothing to finish. Start again from Settings → Other libraries.",
           retry: false,
         },
   );
@@ -61,9 +60,9 @@ export function LinkCallbackPage({ onOpenAccount }: LinkCallbackPageProps) {
         setPhase({
           kind: "failed",
           message: lost
-            ? "No answer came, so the library may already be linked. Check Linked libraries in Settings → Account, or try again."
+            ? "No answer came, so the library may already be linked. Check Settings → Other libraries, or try again."
             : unknown
-              ? "The library may already be linked: an earlier try got no answer. Check Linked libraries in Settings → Account before starting again."
+              ? "The library may already be linked: an earlier try got no answer. Check Settings → Other libraries before starting again."
               : linkErrorMessage(err, "Could not link the library."),
           retry,
           unknown,
@@ -111,7 +110,7 @@ export function LinkCallbackPage({ onOpenAccount }: LinkCallbackPageProps) {
             variant={phase.retry ? "secondary" : "primary"}
             onClick={onOpenAccount}
           >
-            Back to Settings → Account
+            Back to Settings → Other libraries
           </Button>
         </div>
       </JoinShell>
@@ -133,7 +132,7 @@ export function LinkCallbackPage({ onOpenAccount }: LinkCallbackPageProps) {
           Open your books
         </Button>
         <Button type="button" variant="secondary" onClick={onOpenAccount}>
-          Settings → Account
+          Settings → Other libraries
         </Button>
       </div>
     </JoinShell>
