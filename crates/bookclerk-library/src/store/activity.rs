@@ -64,6 +64,69 @@ struct NewestOfKey {
     newest: String,
 }
 
+/// How a later job may name the same account and still reach every account
+/// `job` does.
+fn covering_matches(job: &JobRecord, plain_ids: &BTreeSet<String>) -> &'static [AccountMatch] {
+    let account = job.payload.account.as_ref();
+    let exact_covers = job.payload.account_match == AccountMatch::ExactId
+        || account.is_none_or(|account| plain_ids.contains(account));
+    if exact_covers {
+        &[AccountMatch::IdOrLabel, AccountMatch::ExactId]
+    } else {
+        &[AccountMatch::IdOrLabel]
+    }
+}
+
+/// Which copies of an edition a plain download reaches.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct AskedEdition {
+    /// The edition asked for.
+    edition: String,
+    /// The account it is limited to, and how that is matched; none for any.
+    account: Option<(String, AccountMatch)>,
+    /// The plugin instance it is pinned to; none for any.
+    instance: Option<String>,
+}
+
+impl AskedEdition {
+    /// What `job` asks for, when it asks for `edition`.
+    fn by(job: &JobRecord, edition: &str) -> Self {
+        let account = job.payload.account.clone();
+        Self {
+            edition: edition.to_string(),
+            account: account.map(|account| (account, job.payload.account_match)),
+            instance: job.payload.plugin_instance_id.clone(),
+        }
+    }
+
+    /// Every way to ask for `edition` that reaches all the copies `job` does.
+    fn covering(job: &JobRecord, edition: &str, plain_ids: &BTreeSet<String>) -> Vec<Self> {
+        let mut accounts = vec![None];
+        if let Some(account) = &job.payload.account {
+            let matches = covering_matches(job, plain_ids);
+            accounts.extend(matches.iter().map(|how| Some((account.clone(), *how))));
+        }
+        let mut instances = vec![None];
+        if job.payload.plugin_instance_id.is_some() {
+            instances.push(job.payload.plugin_instance_id.clone());
+        }
+        let mut asks = Vec::new();
+        for account in accounts {
+            for instance in &instances {
+                asks.push(Self {
+                    edition: edition.to_string(),
+                    account: account.clone(),
+                    instance: instance.clone(),
+                });
+            }
+        }
+        asks
+    }
+}
+
+/// When a plain download of each edition was last asked for.
+type AskedAt = HashMap<AskedEdition, DateTime<Utc>>;
+
 /// The dedup keys a later run of `job`'s work may carry.
 ///
 /// A download is the same work whether the library paced it or someone asked
@@ -81,17 +144,7 @@ fn repeat_keys(job: &JobRecord, plain_ids: &BTreeSet<String>) -> BTreeSet<String
     } else {
         &[job.payload.paced]
     };
-    let exact_covers = job.payload.account_match == AccountMatch::ExactId
-        || job
-            .payload
-            .account
-            .as_ref()
-            .is_none_or(|account| plain_ids.contains(account));
-    let matches: &[AccountMatch] = if exact_covers {
-        &[AccountMatch::IdOrLabel, AccountMatch::ExactId]
-    } else {
-        &[AccountMatch::IdOrLabel]
-    };
+    let matches = covering_matches(job, plain_ids);
     for paced in paces {
         for account_match in matches {
             let mut again = job.payload.clone();
@@ -125,7 +178,7 @@ struct Repeats<'a> {
     acquired: BTreeSet<String>,
     /// When a plain download of each edition was last asked for, among the
     /// jobs listed.
-    asked: &'a HashMap<String, DateTime<Utc>>,
+    asked: &'a AskedAt,
 }
 
 impl Repeats<'_> {
@@ -150,7 +203,10 @@ impl Repeats<'_> {
                 .and_then(|title| editions_of.get(title))
                 .is_some_and(|editions| {
                     editions.iter().all(|edition| {
-                        self.acquired.contains(edition) || later(self.asked.get(edition))
+                        self.acquired.contains(edition)
+                            || AskedEdition::covering(job, edition, &self.plain_ids)
+                                .iter()
+                                .any(|ask| later(self.asked.get(ask)))
                     })
                 })
     }
@@ -357,7 +413,7 @@ impl LibraryStore {
     async fn activity_rows(
         &self,
         jobs: Vec<JobRecord>,
-        asked: &mut HashMap<String, DateTime<Utc>>,
+        asked: &mut AskedAt,
     ) -> Result<Vec<ActivityJob>> {
         let titles = jobs.iter().filter_map(|job| job.payload.title.clone());
         let editions_of = self.editions_of_job_titles(&titles.collect()).await?;
@@ -371,7 +427,9 @@ impl LibraryStore {
         for job in jobs.iter().filter(|job| is_plain_download(job)) {
             let title = job.payload.title.as_ref();
             for edition in title.and_then(|id| editions_of.get(id)).into_iter().flatten() {
-                let newest = asked.entry(edition.clone()).or_insert(job.created_at);
+                let newest = asked
+                    .entry(AskedEdition::by(job, edition))
+                    .or_insert(job.created_at);
                 *newest = (*newest).max(job.created_at);
                 if job.state == JobState::Failed {
                     failed_editions.insert(edition.clone());

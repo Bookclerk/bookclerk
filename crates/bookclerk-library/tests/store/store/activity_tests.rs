@@ -8,11 +8,22 @@ use crate::store::{LibraryStore, NewBook};
 
 /// Queues one acquire of `title`; `paced` as the library starts them itself.
 async fn queue(store: &LibraryStore, title: &str, paced: bool) -> String {
+    queue_for(store, title, None, paced).await
+}
+
+/// [`queue`], limited to `account` when that is given.
+async fn queue_for(
+    store: &LibraryStore,
+    title: &str,
+    account: Option<&str>,
+    paced: bool,
+) -> String {
     let queued = store
         .enqueue_job(EnqueueJobSpec {
             kind: JobKind::Acquire,
             payload: JobPayload {
                 title: Some(title.to_string()),
+                account: account.map(str::to_string),
                 paced,
                 ..Default::default()
             },
@@ -347,5 +358,24 @@ async fn an_id_two_books_share_needs_both_downloaded() {
             .await
             .unwrap();
         assert_eq!(open(&store).await.len(), left, "{account}");
+    }
+}
+
+#[tokio::test]
+async fn a_download_for_another_account_makes_up_for_nothing() {
+    for profile in crate::test_support::Profile::ALL {
+        let store = library(profile).await;
+        let name = profile.name();
+        let hound = store
+            .upsert_book(&NewBook::minimal("B0HOUND001", "acct", "us", "The Hound"))
+            .await
+            .unwrap();
+        let failed = queue_for(&store, "B0HOUND001", Some("acct"), false).await;
+        assert_eq!(fail_next(&store).await, failed, "{name}");
+        // Asked by the copy's own id, so only the edition can match them.
+        queue_for(&store, &hound.holding_id, Some("other"), false).await;
+        assert_eq!(open(&store).await, [failed.as_str()], "{name}");
+        queue_for(&store, &hound.holding_id, Some("acct"), false).await;
+        assert!(open(&store).await.is_empty(), "{name}");
     }
 }
