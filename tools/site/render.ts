@@ -237,6 +237,7 @@ export const NAV: NavSpec[] = [
       "adr/web-api-contract-checks",
       "adr/licensing",
       "adr/fdk-aac-exception",
+      "adr/rust-audio-decoders",
       "adr/event-delivery-model",
       "adr/host-event-names",
       "adr/library-catalog-network",

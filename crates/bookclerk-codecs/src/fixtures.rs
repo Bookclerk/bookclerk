@@ -49,3 +49,15 @@ fn amr(magic: &[u8], payload: usize) -> Vec<u8> {
     }
     out
 }
+
+/// WMA 2 (mono, 22.05 kHz) in ASF: six seconds of a tone that rises 200 Hz
+/// every second, so no two moments of it are alike.
+pub const WMA_SWEEP: &[u8] = include_bytes!("../fixtures/sweep-wmav2.wma");
+/// The same rising tone as E-AC-3 (mono, 48 kHz) in an MP4 whose index comes
+/// first.
+pub const EAC3_SWEEP_MP4: &[u8] = include_bytes!("../fixtures/sweep-eac3.m4a");
+/// A raw AC-3 stream in 5.1: 500 Hz front left, 1500 Hz front right, the
+/// other channels silent.
+pub const AC3_SURROUND: &[u8] = include_bytes!("../fixtures/tone-5.1.ac3");
+/// Two AC-3 tracks in Matroska: 440 Hz, then 1760 Hz, which is the default.
+pub const AC3_TWO_TRACKS: &[u8] = include_bytes!("../fixtures/two-tracks-ac3.mka");

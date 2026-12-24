@@ -40,13 +40,6 @@ with = ["bookclerk-genres"]
 texts = ["packaging/notices/texts/editeur.txt"]
 
 [[component]]
-name = "FFmpeg (decoders only; crates/bookclerk-libav/build.rs names the exact source and how it is built)"
-license = "LGPL-2.1-or-later"
-url = "https://ffmpeg.org/releases/"
-with = ["bookclerk-libav"]
-texts = ["packaging/notices/texts/lgpl-2.1.txt"]
-
-[[component]]
 name = "SentencePiece Lite"
 license = "Apache-2.0"
 url = "https://github.com/google/sentencepiece"

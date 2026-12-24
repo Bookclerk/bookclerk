@@ -3,7 +3,8 @@ name = "bookclerk-media-worker"
 description = "Confined child process that runs one Bookclerk media job, or serves cover images"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+# karbon-audio needs it.
+rust-version = "1.95"
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
@@ -11,11 +12,6 @@ authors.workspace = true
 [[bin]]
 name = "bookclerk-media-worker"
 path = "src/main.rs"
-
-[features]
-# FFmpeg decoders for AC-3, E-AC-3, WMA and AMR (see bookclerk-codecs). On
-# in every release and Docker build.
-libav = ["bookclerk-codecs/libav"]
 
 [dependencies]
 bookclerk-cover.workspace = true

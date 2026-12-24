@@ -1173,16 +1173,6 @@ fn links_daemon_last(release: bool, packages: &[String], lto: Option<&str>) -> b
         && builds("bookclerk-media-worker")
 }
 
-/// Cargo features a release build of `packages` turns on: the media
-/// worker's FFmpeg decoders (`bookclerk-media-worker/libav`) on Unix and
-/// Windows (MSVC). Debug builds leave them off.
-pub(crate) fn release_features(release: bool, packages: &[String]) -> Option<&'static str> {
-    (release
-        && cfg!(any(unix, all(windows, target_env = "msvc")))
-        && packages.iter().any(|p| p == "bookclerk-media-worker"))
-    .then_some("bookclerk-media-worker/libav")
-}
-
 /// `cargo build` command for the selected packages, before stdio is set.
 ///
 /// # Arguments
@@ -1211,9 +1201,6 @@ fn build_command(
     }
     for pkg in packages {
         cmd.args(["-p", pkg]);
-    }
-    if let Some(features) = release_features(release, packages) {
-        cmd.args(["--features", features]);
     }
     if let Some(format) = message_format.filter(|f| !f.is_empty()) {
         cmd.arg("--message-format").arg(format);
@@ -1625,19 +1612,6 @@ mode = "deny"
     }
 
     #[test]
-    fn release_builds_of_the_media_worker_turn_on_ffmpeg() {
-        let worker = vec![
-            "bookclerkd".to_string(),
-            "bookclerk-media-worker".to_string(),
-        ];
-        let want = cfg!(any(unix, all(windows, target_env = "msvc")))
-            .then_some("bookclerk-media-worker/libav");
-        assert_eq!(release_features(true, &worker), want);
-        assert_eq!(release_features(false, &worker), None);
-        assert_eq!(release_features(true, &["bookclerkd".to_string()]), None);
-    }
-
-    #[test]
     fn only_fat_lto_builds_of_the_platform_link_the_daemon_last() {
         let platform = ["bookclerk-cli", "bookclerkd", "bookclerk-media-worker"].map(String::from);
         assert!(links_daemon_last(true, &platform, None));
@@ -1726,10 +1700,7 @@ mode = "deny"
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
-        let mut want = vec!["build", "--release", "-p", "bookclerk-media-worker"];
-        if let Some(features) = release_features(true, &worker) {
-            want.extend(["--features", features]);
-        }
+        let want = ["build", "--release", "-p", "bookclerk-media-worker"];
         assert_eq!(release, want);
     }
 

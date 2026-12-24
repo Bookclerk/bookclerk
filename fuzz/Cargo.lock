@@ -928,13 +928,13 @@ version = "0.1.0"
 dependencies = [
  "bookclerk-archive",
  "bookclerk-config",
- "bookclerk-libav",
  "bookclerk-media",
  "bookclerk-mp4",
  "bookclerk-tags",
  "fdk-aac",
  "fdk-aac-sys",
  "id3",
+ "karbon-audio",
  "lofty",
  "mp3lame-encoder",
  "mp4ameta",
@@ -1200,15 +1200,6 @@ dependencies = [
 [[package]]
 name = "bookclerk-language"
 version = "0.1.0"
-
-[[package]]
-name = "bookclerk-libav"
-version = "0.1.0"
-dependencies = [
- "cc",
- "sha2 0.11.0",
- "thiserror 2.0.21",
-]
 
 [[package]]
 name = "bookclerk-library"
@@ -4702,6 +4693,21 @@ dependencies = [
  "futures-util",
  "wasm-bindgen",
 ]
+
+[[package]]
+name = "karbon-audio"
+version = "0.3.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f1c05b82741031bc46cf4461d3e9a109fe682df49b9b2b0a76441c67521e714e"
+dependencies = [
+ "karbon-audio-lgpl",
+]
+
+[[package]]
+name = "karbon-audio-lgpl"
+version = "0.3.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "886a5530f641c981c301c6dcdd90696a1a37189c2bce13ae705493626de13380"
 
 [[package]]
 name = "keyboard-types"

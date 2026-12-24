@@ -27,12 +27,11 @@ pub struct OutputEncodingJson {
 #[doc(hidden)]
 pub struct MediaCapabilitiesJson {
     /// Audio codecs the worker decodes (`aac`, `alac`, `flac`, `mp3`,
-    /// `opus`, `vorbis`, and `eac3` in builds with the FFmpeg decoders).
-    #[schema(example = json!(["aac", "alac", "flac", "mp3", "opus", "vorbis"]))]
+    /// `opus`, `vorbis` and `eac3`).
+    #[schema(example = json!(["aac", "alac", "flac", "mp3", "opus", "vorbis", "eac3"]))]
     pub decodes: Vec<&'static str>,
     /// Media types of files the worker opens, compared without case or
-    /// parameters. Builds with the FFmpeg decoders add WMA, raw AC-3 and
-    /// E-AC-3, and AMR types.
+    /// parameters.
     #[schema(example = json!(["audio/mp4", "audio/mpeg", "audio/flac", "audio/ogg"]))]
     pub reads: Vec<&'static str>,
     /// Encodings the worker writes.

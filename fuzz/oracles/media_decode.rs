@@ -16,9 +16,11 @@
 //!   whether a file is audio;
 //! - a plain 16-bit PCM WAV (one `fmt ` chunk, then one `data` chunk that
 //!   runs exactly to the end) decodes to exactly the samples it holds, as
-//!   read by the independent parser [`plain_wav`].
+//!   read by the independent parser [`plain_wav`];
+//! - decoding from the middle, as a player resumes, gives whole frames in
+//!   the same layout.
 
-use bookclerk_codecs::{decode_pcm_bytes, OutChannels, PcmFormat};
+use bookclerk_codecs::{decode_pcm_bytes, decode_pcm_bytes_from, OutChannels, PcmFormat};
 use bookclerk_media::MAX_SAMPLE_RATE_HZ;
 
 /// Largest input worth checking.
@@ -140,6 +142,24 @@ fn hash_samples_from(mut hash: u64, samples: &[i16]) -> u64 {
     hash
 }
 
+/// Decodes `data`, which decodes to `source` from its start, from its
+/// middle. A damaged file may refuse the seek.
+fn resume(data: &[u8], source: &Decoded) {
+    let middle_ms = source.frames * 500 / u64::from(source.format.sample_rate);
+    let out = OutChannels::SourceUpToStereo;
+    let resumed = decode_pcm_bytes_from(data.to_vec(), out, middle_ms, |format, pcm| {
+        assert_eq!(
+            pcm.len() % usize::from(format.channels),
+            0,
+            "not whole frames"
+        );
+        Ok(())
+    });
+    if let Ok((format, _)) = resumed {
+        assert_eq!(format, source.format, "the layout changed after a seek");
+    }
+}
+
 /// Runs the oracle on one input.
 ///
 /// # Panics
@@ -163,6 +183,9 @@ pub fn check(data: &[u8]) {
         }
         (None, None) => {}
         _ => panic!("mono and source decodes disagree on whether this is audio"),
+    }
+    if let Some(source) = &source {
+        resume(data, source);
     }
     if let Some((format, samples)) = plain_wav(data) {
         let frames = u64::try_from(samples.len() / usize::from(format.channels)).expect("fits");

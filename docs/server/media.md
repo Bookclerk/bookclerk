@@ -13,9 +13,8 @@ On Linux and macOS the worker confines itself; on Windows `bookclerk-jail`
 confines it at spawn.
 
 Acquire feeds audio from outside sources through C libraries: LAME
-(`mp3lame-sys`), FDK-AAC (`fdk-aac-sys`), libopus (`opusic-sys`), the
-FFmpeg decoders in release builds (`bookclerk-libav`) and Symphonia's
-native dependencies. Before the pool, those parsers ran on tokio's blocking
+(`mp3lame-sys`), FDK-AAC (`fdk-aac-sys`) and libopus (`opusic-sys`), and
+through decoders in Rust. Before the pool, those parsers ran on tokio's blocking
 threads, inside the process that holds the master encryption key and an
 open `library.db`. A parser bug there would have disclosed the key, not
 just failed a book.
@@ -50,16 +49,16 @@ It reads these files:
 
 | Container | Codecs |
 | --- | --- |
-| MP4 (`.m4a`, `.m4b`) | AAC, ALAC, FLAC, Opus, and E-AC-3 and AC-3 in release builds |
+| MP4 (`.m4a`, `.m4b`) | AAC, ALAC, FLAC, Opus, E-AC-3, AC-3 |
 | MPEG audio (`.mp3`, `.mp2`) | MP3, MP2, MP1 |
 | ADTS (`.aac`) | AAC |
 | FLAC | FLAC |
 | Ogg (`.opus`, `.ogg`, `.oga`) | Opus, Vorbis |
-| Matroska (`.mka`, `.mkv`), WebM (`.webm`) | AAC, ALAC, FLAC, MP3, Opus, Vorbis |
+| Matroska (`.mka`, `.mkv`), WebM (`.webm`) | AAC, AC-3, ALAC, E-AC-3, FLAC, MP3, Opus, Vorbis |
 | WAV, AIFF, CAF | PCM, IMA ADPCM |
-| ASF (`.wma`), release builds | WMA 1, WMA 2, WMA 9 Pro, WMA 9 Lossless |
-| Raw Dolby (`.ac3`, `.eac3`), release builds | AC-3, E-AC-3 |
-| AMR (`.amr`, `.awb`, `.3gp`), release builds | AMR-NB, AMR-WB |
+| ASF (`.wma`) | WMA 1, WMA 2, WMA 9 Pro, WMA 9 Lossless |
+| Raw Dolby (`.ac3`, `.eac3`) | AC-3, E-AC-3 |
+| AMR (`.amr`, `.awb`, `.3gp`) | AMR-NB, AMR-WB |
 
 Every AAC profile decodes through FDK: AAC-LC, HE-AAC, HE-AAC v2 and
 xHE-AAC (USAC). An HE-AAC book is reported and converted at the rate it
@@ -69,9 +68,8 @@ than one stream in the file) fails to open. AC-4 isn't read by any build.
 A Matroska or WebM file with several audio tracks decodes its default
 track, as a player without a track picker would.
 
-The rows marked release builds decode through FFmpeg's decoders. Every
-release archive and the Docker image carry them; a plain `cargo build`
-doesn't (see [FFmpeg decoders](#ffmpeg-decoders)).
+WMA, AC-3, E-AC-3 and AMR decode through the `karbon-audio` crate (see
+[WMA, Dolby and AMR decoders](#wma-dolby-and-amr-decoders)).
 
 Surround is folded to stereo by speaker position: left speakers go left,
 right speakers go right, centre and rear-centre speakers go to both sides
@@ -101,8 +99,8 @@ cover and chapters, so adding them later never moves the audio.
 When an output re-encodes or repackages audio, the acquire takes another
 store's copy from a library only if the worker reads its kind of file and
 the tag reader names its codec. That means AAC or ALAC in MP4, MP3,
-FLAC, Opus or Vorbis in Ogg, those codecs in Matroska or WebM, and in
-release builds E-AC-3 in MP4. WAV,
+FLAC, Opus or Vorbis in Ogg, those codecs in Matroska or WebM, and E-AC-3
+in MP4. WAV,
 AIFF, CAF, ADTS, WMA, raw AC-3 and AMR files decode, but a copy in one of
 them isn't taken, because its codec isn't recorded.
 The lists the acquire checks are in `bookclerk_media::capabilities`. The
@@ -497,9 +495,6 @@ launcher (found the same way):
 cargo build --release -p bookclerk-cli -p bookclerkd -p bookclerk-media-worker -p bookclerk-jail
 ```
 
-Add `--features bookclerk-media-worker/libav` for the FFmpeg decoders, as
-`cargo build-app --release` and `cargo package-platform` do.
-
 The Docker image ships it in the read-only bundle under `/opt/bookclerk`,
 next to `bookclerk` and `bookclerkd` (see
 [Running Bookclerk → Docker](operations.md#docker)).
@@ -515,37 +510,29 @@ The hosts have no codecs of their own: only the worker links
 `bookclerk-codecs`, so without it media jobs are refused in every
 isolation mode.
 
-### FFmpeg decoders
+### WMA, Dolby and AMR decoders
 
-WMA, AC-3, E-AC-3 and AMR decode through FFmpeg, built from source by the
-`bookclerk-libav` crate behind the worker's `libav` feature:
+WMA, AC-3, E-AC-3 and AMR decode through
+[`karbon-audio`](https://crates.io/crates/karbon-audio), a Rust crate, in
+every build ([ADR](../adr/rust-audio-decoders.md)):
 
-- The build script downloads one pinned FFmpeg release from `ffmpeg.org`,
-  falling back to two source mirrors (Buildroot's and OSU Open Source
-  Lab's) when that host is down, checks its SHA-256, and builds only those decoders, their demuxers (ASF,
-  raw AC-3/E-AC-3, raw AMR and MP4/3GP) and the AC-3 parser. It builds no
-  encoders, filters, protocols, devices, hardware decoders or programs,
-  and none of FFmpeg's GPL or nonfree parts.
-- On Linux and macOS it needs `curl`, `tar` with xz support, a POSIX
-  shell and `make`.
-- On Windows it builds with MSVC (x64 and arm64): FFmpeg's `configure`
-  runs under [MSYS2](https://www.msys2.org/)'s shell, which needs its
-  `make` package (`pacman -S make`). MSYS2 is found at `C:\msys64`, or
-  at `MSYS2_ROOT` when that is set.
-- FFmpeg decodes single-threaded inside the worker's confinement, like
-  every other codec. It never opens a file or a network connection: the
-  worker hands it the bytes.
-- The worker tries Symphonia first. A file that starts like ASF, raw AMR
-  or a raw AC-3 stream goes straight to FFmpeg, and so does a file
-  Symphonia can't read or whose audio it has no decoder for, such as AMR
-  in a 3GP file.
+- A file that starts like ASF, raw AMR or a raw AC-3 stream goes straight to
+  it. Symphonia reads every other file and picks the track. An AC-3 or
+  E-AC-3 track it picks is decoded from its packets, and a file whose only
+  audio it can't name, such as AMR in a 3GP file, is opened again through
+  `karbon-audio`.
+- Seeking in a WMA file searches the packets' own times, so resuming a long
+  book on remote storage reads a few packets instead of the whole file.
+- Dolby's dynamic range compression isn't applied: the audio keeps the
+  range it was mixed with.
+- The version is pinned exactly, because the crate is young and reads
+  untrusted files.
 
-The release builds of the repository's `cargo` aliases turn the feature on
-by themselves: `cargo build-app --release`, `cargo package-platform` and
-`cargo install-platform --release`. A plain `cargo build --release` needs
-the `--features` flag shown in [Install the worker](#install-the-worker).
-Tests run with it too, so the first test build downloads FFmpeg and takes
-about half a minute longer (a few minutes on Windows).
+On Linux, a test compares the output with FFmpeg's. The `bookclerk-libav`
+crate downloads one pinned FFmpeg release, checks its SHA-256 and builds
+only those decoders, so the first test build takes about half a minute
+longer and needs `curl`, `tar` with xz support, a POSIX shell and `make`. No
+package contains it.
 
 ## Configure it
 

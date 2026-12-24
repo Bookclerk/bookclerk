@@ -24,11 +24,15 @@
 mod aac_enc;
 mod aac_fdk;
 mod archive;
+mod asf;
 mod chapter_align;
 mod chapters_mp4;
 mod decode;
-#[cfg(feature = "libav")]
-mod libav;
+#[cfg(all(test, target_os = "linux"))]
+mod ffmpeg_comparison;
+#[cfg(test)]
+mod fixtures;
+mod karbon;
 mod metadata;
 mod moov;
 mod mp3;
@@ -47,7 +51,7 @@ mod vorbis_tags;
 pub use chapter_align::align_chapter_starts;
 #[doc(hidden)] // For the fuzz target and its replay test.
 pub use chapters_mp4::{main_stream_has_chapters, write_audiobook_chapters};
-pub use decode::{decode_pcm_bytes, OutChannels, PcmFormat};
+pub use decode::{decode_pcm_bytes, decode_pcm_bytes_from, OutChannels, PcmFormat};
 pub use mp3::write_output_within_budget;
 pub use mux_keep::package_keeping_codec;
 pub use native::remux_trimmed;

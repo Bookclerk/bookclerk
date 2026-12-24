@@ -81995,14 +81995,15 @@
             "items": {
               "type": "string"
             },
-            "description": "Audio codecs the worker decodes (`aac`, `alac`, `flac`, `mp3`,\n`opus`, `vorbis`, and `eac3` in builds with the FFmpeg decoders).",
+            "description": "Audio codecs the worker decodes (`aac`, `alac`, `flac`, `mp3`,\n`opus`, `vorbis` and `eac3`).",
             "example": [
               "aac",
               "alac",
               "flac",
               "mp3",
               "opus",
-              "vorbis"
+              "vorbis",
+              "eac3"
             ]
           },
           "reads": {
@@ -82010,7 +82011,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Media types of files the worker opens, compared without case or\nparameters. Builds with the FFmpeg decoders add WMA, raw AC-3 and\nE-AC-3, and AMR types.",
+            "description": "Media types of files the worker opens, compared without case or\nparameters.",
             "example": [
               "audio/mp4",
               "audio/mpeg",
