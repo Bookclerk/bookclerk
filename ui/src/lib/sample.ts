@@ -191,11 +191,14 @@ export async function storeSampleFallback(
 /**
  * Pauses the book player before a sample starts, so two recordings never
  * play over each other. Pausing reports the book's own position as usual
- * and records nothing about the sample.
+ * and records nothing about the sample. A book still being looked up to
+ * play, by a press or as the next in Up next, gives way as well: the
+ * sample is the later choice.
  *
  * @param player - The page's book player.
  */
-export function pauseBookFor(player: Pick<Player, "pause" | "state">): void {
+export function pauseBookFor(player: Pick<Player, "pause" | "state" | "claim" | "drop">): void {
+  player.drop(player.claim());
   const status = player.state.status;
   if (status === "playing" || status === "loading") player.pause();
 }

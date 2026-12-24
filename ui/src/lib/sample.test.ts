@@ -162,6 +162,16 @@ describe("pauseBookFor", () => {
   const player = (status: PlayerState["status"]) => ({
     state: { status } as PlayerState,
     pause: vi.fn(),
+    claim: vi.fn(() => () => true),
+    drop: vi.fn(),
+  });
+
+  it("overtakes a book still being looked up", () => {
+    const p = player("paused");
+    pauseBookFor(p);
+    expect(p.claim).toHaveBeenCalledOnce();
+    // The sample itself is no request that is still reading.
+    expect(p.drop).toHaveBeenCalledOnce();
   });
 
   it("pauses a book that is playing or about to", () => {
