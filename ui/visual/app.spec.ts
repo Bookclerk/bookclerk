@@ -3177,6 +3177,38 @@ test("a held book opened at its address shows the patron's wish for it", async (
   await expect(page.getByRole("button", { name: "Remove from wishlist" })).toBeVisible();
 });
 
+test("a book's chapters are those of the edition that plays", async ({ page }) => {
+  await serveSamples(page, "owner");
+  type Detail = { editions: { id: string }[] };
+  type Played = { edition_id: string; chapters: object[] };
+  const work = answer("owner", "GET", "/api/library/works/w-dracula")!.json as Detail;
+  const [first] = work.editions;
+  // A second narration, which the history names as the one heard last.
+  await page.route("**/api/library/works/w-dracula", (route) =>
+    route.fulfill({ json: { ...work, editions: [first, { ...first, id: "e-second" }] } }),
+  );
+  let asked = 0;
+  await page.route("**/api/library/editions/e-second/playback", (route) => {
+    asked += 1;
+    const sample = answer("owner", "GET", `/api/library/editions/${first!.id}/playback`)!
+      .json as Played;
+    const chapters = sample.chapters.map((chapter) => ({ ...chapter, title: "Second reading" }));
+    return route.fulfill({ json: { ...sample, edition_id: "e-second", chapters } });
+  });
+  await page.goto(APP_ORIGIN + "/library");
+  await startPlaying(page);
+  await page.route(/\/api\/playback\/progress(\?|$)/, (route) => {
+    const sample = answer("owner", "GET", "/api/playback/progress")!.json as { items: object[] };
+    const items = [{ ...sample.items[0], edition_id: "e-second" }];
+    return route.fulfill({ json: { items, next_cursor: null } });
+  });
+  await page.getByRole("button", { name: "Open details for Dracula" }).first().click();
+  const chapters = page.getByRole("region", { name: "Chapters" });
+  await expect(chapters.getByText("The Castle")).toBeVisible();
+  await expect(chapters.getByText("Second reading")).toHaveCount(0);
+  expect(asked).toBeGreaterThan(0);
+});
+
 test("a dramatised edition can be wished for beside a held narration", async ({ page }) => {
   await serveSamples(page, "owner");
   const sample = answer("owner", "GET", "/api/store-books/echo/p-sign")!.json as { card: object };

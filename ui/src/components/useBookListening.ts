@@ -71,6 +71,23 @@ export function useBookListening(
   // read did, also when it started before the read was in.
   const loaded = useLoadedEdition();
   const mine = loaded !== null && editions.includes(loaded) ? loaded : null;
+  const readEdition = read && read.key === key ? read.manifest.edition_id : null;
+  // The history can name another edition than the one that plays: the page
+  // follows the player.
+  useEffect(() => {
+    if (mine === null || readEdition === null || readEdition === mine) return;
+    let cancelled = false;
+    void fetchPlaybackManifest(mine)
+      .then((manifest) => {
+        if (!cancelled) setRead({ key, manifest });
+      })
+      .catch(() => {
+        // The edition read first stands.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [mine, key, readEdition]);
   useEffect(() => {
     if (mine === null) return;
     const player = webPlayer();
