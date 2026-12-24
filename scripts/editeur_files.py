@@ -23,6 +23,7 @@ import hashlib
 import json
 import re
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -157,6 +158,9 @@ class _SameHost(urllib.request.HTTPRedirectHandler):
         parts = urlsplit(newurl)
         if parts.scheme != "https" or parts.netloc != HOST:
             raise EditeurError(f"{req.full_url} redirects away from {HOST}")
+        # The caller reads the redirect's own body next, whatever its length.
+        # A closed answer has none.
+        fp.close()
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
@@ -199,16 +203,25 @@ def compare(bundled: list[dict[str, str]], published: list[tuple[Link, bytes]]) 
 
 
 def update(sources: dict[str, object], published: list[tuple[Link, bytes]]) -> None:
-    """Replaces the bundled files and rewrites ``sources.json``."""
-    for old in BUNDLE.iterdir():
-        if old.suffix == ".xlsx" or old.name.endswith("_en.json"):
-            old.unlink()
-    files = []
-    for link, body in published:
-        (BUNDLE / link.name).write_bytes(body)
-        files.append({"name": link.name, "url": link.url, "sha256": hashlib.sha256(body).hexdigest()})
+    """Replaces the bundled files and rewrites ``sources.json``.
+
+    Everything is written beside the bundle first, so a write that fails
+    leaves the old files as they were.
+    """
+    files = [
+        {"name": link.name, "url": link.url, "sha256": hashlib.sha256(body).hexdigest()}
+        for link, body in published
+    ]
     text = json.dumps({**sources, "files": files}, indent=2) + "\n"
-    (BUNDLE / "sources.json").write_text(text, encoding="utf-8")
+    new = {link.name: body for link, body in published} | {"sources.json": text.encode()}
+    with tempfile.TemporaryDirectory(dir=BUNDLE.parent) as staging:
+        for name, body in new.items():
+            (Path(staging) / name).write_bytes(body)
+        for name in new:
+            (Path(staging) / name).replace(BUNDLE / name)
+    for old in BUNDLE.iterdir():
+        if old.name not in new and (old.suffix == ".xlsx" or old.name.endswith("_en.json")):
+            old.unlink()
 
 
 def main(argv: list[str]) -> int:

@@ -11,6 +11,7 @@ the script's expressions.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import importlib.util
 import io
 import json
@@ -262,6 +263,33 @@ class CompareTests(unittest.TestCase):
             with mock.patch.object(ef, "fetch", side_effect=OSError("down")), mock.patch("builtins.print"):
                 self.assertEqual(ef.main([]), 1)
 
+    def test_a_failed_update_keeps_the_old_files(self) -> None:
+        old = {"old_en.json": b"scheme", "old.xlsx": b"mapping", "sources.json": b"{}"}
+
+        def files(bundle: Path) -> dict[str, bytes]:
+            return {path.name: path.read_bytes() for path in bundle.iterdir()}
+
+        with tempfile.TemporaryDirectory() as folder:
+            bundle = Path(folder) / "editeur"
+            bundle.mkdir()
+            for name, body in old.items():
+                (bundle / name).write_bytes(body)
+            published = [(link, b"new") for link in self.LINKS]
+            write = Path.write_bytes
+
+            def full_disk(path: Path, body: bytes) -> int:
+                if path.name == "b.xlsx":
+                    raise OSError("disk full")
+                return write(path, body)
+
+            with mock.patch.object(ef, "BUNDLE", bundle):
+                with mock.patch.object(Path, "write_bytes", full_disk), self.assertRaises(OSError):
+                    ef.update({}, published)
+                self.assertEqual(files(bundle), old)
+                ef.update({}, published)
+            self.assertEqual(set(files(bundle)), {"a_en.json", "b.xlsx", "sources.json"})
+            self.assertEqual([path.name for path in Path(folder).iterdir()], ["editeur"])
+
 
 class FetchTests(unittest.TestCase):
     """What a download may answer."""
@@ -298,6 +326,24 @@ class FetchTests(unittest.TestCase):
         ):
             with self.assertRaises(ef.EditeurError, msg=url):
                 follow(url)
+
+
+class RedirectBodyTests(unittest.TestCase):
+    """The body of a redirect, which the standard library would read whole."""
+
+    def test_a_redirects_body_is_not_read(self) -> None:
+        raw = b"HTTP/1.1 302 Found\r\nLocation: /new\r\nContent-Length: 1000000\r\n\r\n" + b"x" * 1_000_000
+        sent = io.BytesIO(raw)
+        kept = mock.Mock(makefile=lambda _mode: io.BufferedReader(sent, 1024))
+        response = http.client.HTTPResponse(kept)
+        response.begin()
+        handler = ef._SameHost()
+        handler.parent = mock.Mock()
+        request = ef.urllib.request.Request(PAGE)
+        request.timeout = 1
+        with mock.patch.object(response, "_safe_read", side_effect=AssertionError("body read")):
+            handler.http_error_302(request, response, 302, "Found", response.headers)
+        self.assertEqual(handler.parent.open.call_args.args[0].full_url, "https://www.editeur.org/new")
 
 
 class BundleTests(unittest.TestCase):
