@@ -770,6 +770,27 @@ mode = "deny"
     }
 
     #[tokio::test]
+    async fn a_lease_that_cannot_be_read_calls_with_the_stored_sign_in() {
+        use sea_orm::ConnectionTrait as _;
+
+        let (_dek, store) = store().await;
+        store
+            .db()
+            .execute_unprepared("DROP TABLE library_leases")
+            .await
+            .expect("dropped");
+        let (lookup, source) = lookup(
+            &store,
+            "[metadata]\naccount = \"lookup\"\n",
+            "reader",
+            Refresh::Renewed,
+        );
+        let credential = lookup.credential(MetadataMethod::Lookup).await.expect("ok");
+        assert_eq!(credential.account_id, "reader", "calls as stored");
+        assert_eq!(source.refreshes.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
     async fn no_storefront_still_calls_with_the_stored_sign_in() {
         let (_dek, store) = store().await;
         let lookup = LookupAccount::for_instance(

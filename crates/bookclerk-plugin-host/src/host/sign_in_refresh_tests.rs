@@ -253,3 +253,57 @@ fn a_ready_sign_in_says_when_it_is_due() {
     assert!(!renewed.is_due());
     assert!(!format!("{renewed:?}").contains("secret"));
 }
+
+/// Makes every lease of the library unreadable.
+async fn break_leases(library: &LibraryStore) {
+    use sea_orm::ConnectionTrait as _;
+    library
+        .db()
+        .execute_unprepared("DROP TABLE library_leases")
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_sign_in_is_sent_as_stored_when_its_lease_cannot_be_read() {
+    let (_dek, scope) = scope().await;
+    break_leases(scope.store()).await;
+    let store = Arc::new(RotatingStore::default());
+    let ready = take(&Arc::default(), &scope, &store).await;
+    assert_eq!(token(&ready), "t-0");
+    assert_eq!(store.issued.load(Ordering::SeqCst), 0);
+    // Tried again soon, not before every call.
+    assert!(!ready.is_due());
+}
+
+#[tokio::test]
+async fn a_lease_that_can_no_longer_be_given_back_still_frees_this_process() {
+    let (_dek, scope) = scope().await;
+    let lease = RefreshLease::take(scope.store(), KEY, "a")
+        .await
+        .unwrap()
+        .unwrap();
+    break_leases(scope.store()).await;
+    lease.release().await;
+    assert!(bookclerk_source::account_refresh_lock(KEY, "a")
+        .try_lock_owned()
+        .is_ok());
+}
+
+#[tokio::test]
+async fn an_account_signed_out_during_its_refresh_has_nothing_to_send() {
+    let (_dek, scope) = scope().await;
+    let refresh_scope = scope.clone();
+    let ready = ready_sign_in(&Arc::default(), &scope, "a", move |_| async move {
+        bookclerk_source::revoke_credentials_default(&refresh_scope, "a")
+            .await
+            .unwrap();
+        Ok(Some(CredentialRefresh {
+            refreshed: false,
+            valid_until_unix_ms: None,
+        }))
+    })
+    .await
+    .unwrap();
+    assert!(ready.is_none());
+}
