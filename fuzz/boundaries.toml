@@ -394,7 +394,7 @@ artifacts = ["bookclerk"]
 
 [targets.entity_browse_cursor]
 crate = "bookclerk-library"
-boundary = "The cursor query parameter of the Library's series, authors and narrators lists: a token the caller sends back"
+boundary = "The cursor query parameter of the Library's series, authors and narrators lists, and of its works ordered or filtered by taste: a token the caller sends back"
 input_from = "signed-in patron"
 side = "host"
 artifacts = ["bookclerk"]
