@@ -291,17 +291,24 @@ export function shareOf(stretch: TimelineStretch, positionMs: number): number {
  *
  * @param shares - Where each marker belongs, from 0 to 1, in order.
  * @param gap - The room a marker needs, as a share of the line.
+ * @param kept - What to keep free before the first and after the last, as
+ *   shares of the line.
  * @returns Where to draw each.
  */
-export function spreadMarkers(shares: readonly number[], gap: number): number[] {
+export function spreadMarkers(
+  shares: readonly number[],
+  gap: number,
+  kept: { before: number; after: number } = { before: 0, after: 0 },
+): number[] {
   if (shares.length === 0) return [];
-  const room = Math.min(gap, 1 / shares.length);
+  const { before, after } = kept;
+  const room = Math.min(gap, Math.max(0, 1 - before - after) / shares.length);
   const placed: number[] = [];
   for (const [index, share] of shares.entries()) {
-    placed.push(Math.max(share, index === 0 ? room / 2 : placed[index - 1] + room));
+    placed.push(Math.max(share, index === 0 ? before + room / 2 : placed[index - 1] + room));
   }
   for (let index = placed.length - 1; index >= 0; index -= 1) {
-    const limit = index === placed.length - 1 ? 1 - room / 2 : placed[index + 1] - room;
+    const limit = index === placed.length - 1 ? 1 - after - room / 2 : placed[index + 1] - room;
     placed[index] = Math.min(placed[index], limit);
   }
   return placed;

@@ -183,4 +183,14 @@ describe("spreadMarkers", () => {
       }
     }
   });
+
+  it("keeps the ends free when asked", () => {
+    const placed = spreadMarkers([0, 0.5, 1], 0.1, { before: 0.05, after: 0.1 });
+    expect(placed[0]).toBeCloseTo(0.1);
+    expect(placed[1]).toBe(0.5);
+    expect(placed[2]).toBeCloseTo(0.85);
+    const full = spreadMarkers(Array(40).fill(1), 0.1, { before: 0.1, after: 0.1 });
+    expect(full[0]).toBeGreaterThanOrEqual(0.1);
+    expect(full.at(-1)).toBeLessThanOrEqual(0.9);
+  });
 });

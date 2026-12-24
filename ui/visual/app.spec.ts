@@ -370,7 +370,13 @@ const PAGES: AppPage[] = [
     viewer: "owner",
     path: "/library",
     idle: false,
-    prepare: startPlaying,
+    prepare: async (page) => {
+      await startPlaying(page);
+      // The faces under the bar's line stay in the window, arrows included.
+      await expect(page.getByRole("button", { name: /Dana/ }).first()).toBeVisible();
+      const wide = await page.evaluate(() => document.documentElement.scrollWidth);
+      expect(wide).toBe(page.viewportSize()?.width);
+    },
   },
   {
     name: "now-playing",

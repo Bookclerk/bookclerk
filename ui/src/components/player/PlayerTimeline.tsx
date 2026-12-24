@@ -15,6 +15,12 @@ const MOST_FACES = 8;
 /** The room one face needs, in rem. */
 const FACE_ROOM = 1.625;
 
+/**
+ * The room the arrow beside a face off the line needs, in rem, where the
+ * line runs from one edge of the window to the other.
+ */
+const ARROW_ROOM = 1;
+
 /** The timeline's width in rem before it is measured. */
 const WIDTH_GUESS = 24;
 
@@ -90,6 +96,10 @@ export function PlayerTimeline({
   const places = spreadMarkers(
     faces.map((face) => face.share),
     FACE_ROOM / width,
+    {
+      before: edge && faces[0]?.off === "before" ? ARROW_ROOM / width : 0,
+      after: edge && faces.at(-1)?.off === "after" ? ARROW_ROOM / width : 0,
+    },
   );
   return (
     <div className={cn("relative", edge ? "h-4.5" : "mx-2 h-11", faces.length > 0 && "mb-4.5")}>
