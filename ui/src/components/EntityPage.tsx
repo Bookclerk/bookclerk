@@ -3,6 +3,7 @@ import { ArrowLeft, Bell, BellOff, Check, ExternalLink, Plus } from "lucide-reac
 import type { AppNavProps } from "@/components/AppNav";
 import { AppTopBar } from "@/components/AppTopBar";
 import { CoverThumb } from "@/components/CoverThumb";
+import { PersonAboutSection } from "@/components/PersonAbout";
 import { WaveformThrobber } from "@/components/WaveformThrobber";
 import { Button } from "@/components/ui/button";
 import {
@@ -137,6 +138,7 @@ function priceOf(card: Recommendation): string | null {
 
 /** The store's text about the series or person, with its image. */
 function StoreIntro({ store }: { store: EntityStoreText }) {
+  if (!store.image_path && !store.description && !store.page_url && !store.filling) return null;
   return (
     <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
       {store.image_path ? (
@@ -329,8 +331,10 @@ export function EntityPage({
   // first or a change of track; the shown page stays until the new one reads.
   useLoad(load);
 
-  // While a catalog fill for this page runs, read again when jobs change.
-  const filling = loaded?.page.store.filling ?? false;
+  // While a catalog fill or a person lookup for this page runs, read again when jobs change.
+  const filling =
+    loaded != null &&
+    (loaded.page.store.filling || (loaded.kind !== "series" && loaded.page.about.filling));
   // Only staff see the jobs topic, so the page also polls while the live
   // socket is up: a patron's page still learns when the fill ends.
   useLiveRefresh(["jobs"], load, {
@@ -619,7 +623,14 @@ export function EntityPage({
           </p>
           <div className="flex flex-wrap items-center gap-2">{followControls}</div>
         </div>
-        <StoreIntro store={page.store} />
+        <PersonAboutSection
+          personId={page.id}
+          name={page.name}
+          about={page.about}
+          onChanged={() => latestLoad.current()}
+        />
+        {/* The store's text and image are among the sources above. */}
+        <StoreIntro store={{ ...page.store, description: undefined, image_path: undefined }} />
         <Shelf heading="In your library">{page.held.map((w) => heldTile(w))}</Shelf>
         {page.series.length > 0 ? (
           <section className="flex flex-col gap-3">

@@ -1844,6 +1844,12 @@ pub enum JobKind {
     /// node serves, so only the node named by [`JobPayload::node_id`]
     /// claims it.
     PassageLookup,
+    /// Read the biographies and pictures of authors and narrators from the
+    /// metadata providers' `MetadataProvider.person` (`person_lookup`), a
+    /// batch at a time, the people whose page is open first. It asks the
+    /// providers of the node named by [`JobPayload::node_id`], which alone
+    /// claims it.
+    PersonLookup,
     /// Sync one patron's reading state for one work with one store account
     /// (`personal_sync`), after the patron changed it: the account's id is
     /// in [`JobPayload::account`], the work's in [`JobPayload::title`].
@@ -1857,7 +1863,7 @@ pub enum JobKind {
 impl JobKind {
     /// Every kind, in declaration order; the SQL plans derive their kind
     /// lists from it so a new kind cannot be left unclaimable.
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 26] = [
         Self::Scan,
         Self::Acquire,
         Self::ListenSync,
@@ -1881,6 +1887,7 @@ impl JobKind {
         Self::FileProbe,
         Self::EditionLookup,
         Self::PassageLookup,
+        Self::PersonLookup,
         Self::PersonalSync,
         Self::Invalid,
     ];
@@ -1912,6 +1919,7 @@ impl JobKind {
             Self::FileProbe => "file_probe",
             Self::EditionLookup => "edition_lookup",
             Self::PassageLookup => "passage_lookup",
+            Self::PersonLookup => "person_lookup",
             Self::PersonalSync => "personal_sync",
             Self::Invalid => "invalid",
         }
@@ -1944,6 +1952,7 @@ impl JobKind {
             "file_probe" => Some(Self::FileProbe),
             "edition_lookup" => Some(Self::EditionLookup),
             "passage_lookup" => Some(Self::PassageLookup),
+            "person_lookup" => Some(Self::PersonLookup),
             "personal_sync" => Some(Self::PersonalSync),
             "invalid" => Some(Self::Invalid),
             _ => None,
@@ -2070,6 +2079,12 @@ impl JobKind {
             // One waiting lookup for the library: ISBNs queued while one
             // waits are read by it.
             Self::EditionLookup => "edition_lookup".into(),
+            // One waiting lookup per node, whose providers it asks: people
+            // whose page opens while one waits are read by it.
+            Self::PersonLookup => format!(
+                "person_lookup:node={}",
+                payload.node_id.as_deref().unwrap_or("-")
+            ),
             // One queued or running lookup per node: works that come due
             // while one waits are read by it.
             Self::PassageLookup => format!(

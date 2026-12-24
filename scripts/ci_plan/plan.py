@@ -328,6 +328,7 @@ JOB_CHECKS: dict[str, tuple[str, ...]] = {
         "api_docs",
         "doctest",
         "store_free",
+        "license_notices",
     ),
     # Unit + integration tests and the staged installation suite each get a
     # runner, so the slowest check no longer waits behind lints and docs.
@@ -1600,6 +1601,10 @@ def _select_checks(
     store_free = compiled & STORE_FREE_PACKAGES
     if store_free:
         _select(plan, "store_free", _why(sel, store_free, "compiled"))
+
+    # Nearly every crate ends up in some package, and the check is quick.
+    if compiled:
+        _select(plan, "license_notices", [f"{len(compiled)} compiled package(s)"])
 
     benches = sorted(n for n, s in sel.items() if s.benches and index.by_name[n].has_benches)
     examples = sorted(n for n, s in sel.items() if s.examples and index.by_name[n].has_examples)

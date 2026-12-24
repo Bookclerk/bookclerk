@@ -10,16 +10,21 @@ import type {
   MetadataChapters,
   MetadataChaptersParams,
   MetadataLookupParams,
+  MetadataPerson,
+  MetadataPersonParams,
   MetadataRecord,
 } from "@bookclerk/plugin-sdk/workerd";
 import {
   ProviderFailure,
   asinRequests,
+  authorRequest,
+  authorUrl,
   bookUrl,
   chaptersFromBody,
   chaptersUrl,
   clampLimit,
   notFound,
+  personFromAuthor,
   recordFromBook,
 } from "./audnexus.ts";
 
@@ -167,4 +172,23 @@ export async function chapters(
   if (request === undefined) return notFound();
   const body = await getJson(options, chaptersUrl(request));
   return body === undefined ? notFound() : chaptersFromBody(body);
+}
+
+/**
+ * Answers `MetadataProvider.person` for a person with an Audible author
+ * ASIN: one request for their author page.
+ *
+ * @param options - How to reach Audnexus.
+ * @param params - The person's ids and the wanted languages.
+ * @returns The biography and picture on the page; both lists are empty when
+ *   the person has no author ASIN or Audnexus does not know it.
+ * @throws {ProviderFailure} When the request fails.
+ */
+export async function person(
+  options: ClientOptions,
+  params: MetadataPersonParams,
+): Promise<MetadataPerson> {
+  const request = authorRequest(params);
+  if (request === undefined) return { biographies: [], pictures: [] };
+  return personFromAuthor(await getJson(options, authorUrl(request)), request, params.languages);
 }

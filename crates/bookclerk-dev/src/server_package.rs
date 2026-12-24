@@ -115,7 +115,7 @@ fn build_package(
 
 /// The files the package installs outside the bundle: `(source in the
 /// repository, path in the package, Unix mode)`.
-const PACKAGE_FILES: [(&str, &str, u32); 5] = [
+const PACKAGE_FILES: [(&str, &str, u32); 4] = [
     ("packaging/server/bookclerk.sh", "usr/bin/bookclerk", 0o755),
     (
         "packaging/systemd/bookclerkd.service",
@@ -127,7 +127,6 @@ const PACKAGE_FILES: [(&str, &str, u32); 5] = [
         "usr/share/doc/bookclerk-server/copyright",
         0o644,
     ),
-    ("LICENSE", "usr/share/doc/bookclerk-server/LICENSE", 0o644),
     (
         "config/config.example.toml",
         "usr/share/doc/bookclerk-server/config.example.toml",
@@ -485,6 +484,9 @@ mod tests {
         ] {
             fs::write(bundle.join(helper), b"#!/bin/sh\n").unwrap();
         }
+        for file in ["LICENSE", "TRADEMARK.md", "THIRD-PARTY-NOTICES.txt"] {
+            fs::write(bundle.join(file), b"THIRD-PARTY NOTICES").unwrap();
+        }
         fs::copy(std::env::current_exe().unwrap(), bundle.join("bookclerkd")).unwrap();
         let ui = dir.path().join("dist");
         fs::create_dir_all(&ui).unwrap();
@@ -513,6 +515,7 @@ mod tests {
         for path in [
             "./usr/bin/bookclerk",
             "./usr/lib/bookclerk/bookclerkd",
+            "./usr/lib/bookclerk/THIRD-PARTY-NOTICES.txt",
             "./usr/lib/bookclerk/ui/dist/index.html",
             "./usr/lib/systemd/system/bookclerkd.service",
         ] {

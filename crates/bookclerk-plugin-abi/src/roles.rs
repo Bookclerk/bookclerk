@@ -15,18 +15,19 @@ use crate::generated::{
     LoginParams, LoginResult, LoginStartResult, MediaDownloadParams, MetadataChapters,
     MetadataChaptersParams, MetadataEditions, MetadataEditionsParams, MetadataFileParseParams,
     MetadataFileParsed, MetadataFileRenderParams, MetadataFileRendered, MetadataLookupParams,
-    MetadataPassages, MetadataPassagesParams, MetadataRecord, MetadataSearchParams,
-    NotifyRaiseParams, NotifyRaised, NotifySendParams, NotifySent, NotifyValidateParams,
-    NotifyValidated, ObservabilityBatch, ObservabilityHotReply, ObservabilityHotRequest,
-    ObservabilityOutcome, ObservabilityQuery, ObservabilityRows, OriginHeader, PluginEvent,
-    ProvisionRequest, Provisioned, PublishOk, PurchaseHint, PurchaseHintParams, PurchaseHintResult,
-    PurchaseHintsParams, QualityOffersParams, QualityOffersResult, ReadFeedParams,
-    ReadPersonalStateParams, ReadPersonalStateResult, RefreshCredentialsParams,
-    RefreshCredentialsResult, RevokeAccountParams, ScanLibraryParams, ScanPage, ScanParams,
-    SearchCatalogParams, SignInRequest, SignInResponse, SocketClosed, SocketConnectRequest,
-    SocketFrame, SocketHeartbeat, SocketInfo, SocketMessage, SocketMessageOk, SourceAccount,
-    WantedTitles, WebhookAckRequest, WebhookDelivered, WebhookPullPage, WebhookPullRequest,
-    WebhookRequest, WebhookResponse, WritePersonalStateParams, WritePersonalStateResult,
+    MetadataPassages, MetadataPassagesParams, MetadataPerson, MetadataPersonParams, MetadataRecord,
+    MetadataSearchParams, NotifyRaiseParams, NotifyRaised, NotifySendParams, NotifySent,
+    NotifyValidateParams, NotifyValidated, ObservabilityBatch, ObservabilityHotReply,
+    ObservabilityHotRequest, ObservabilityOutcome, ObservabilityQuery, ObservabilityRows,
+    OriginHeader, PluginEvent, ProvisionRequest, Provisioned, PublishOk, PurchaseHint,
+    PurchaseHintParams, PurchaseHintResult, PurchaseHintsParams, QualityOffersParams,
+    QualityOffersResult, ReadFeedParams, ReadPersonalStateParams, ReadPersonalStateResult,
+    RefreshCredentialsParams, RefreshCredentialsResult, RevokeAccountParams, ScanLibraryParams,
+    ScanPage, ScanParams, SearchCatalogParams, SignInRequest, SignInResponse, SocketClosed,
+    SocketConnectRequest, SocketFrame, SocketHeartbeat, SocketInfo, SocketMessage, SocketMessageOk,
+    SourceAccount, WantedTitles, WebhookAckRequest, WebhookDelivered, WebhookPullPage,
+    WebhookPullRequest, WebhookRequest, WebhookResponse, WritePersonalStateParams,
+    WritePersonalStateResult,
 };
 use crate::rpc_types::{
     CopyResult, DomainEvent, EventResult, ExtensibleConfig, JobInvocation, JobOutcome, ListOptions,
@@ -1249,6 +1250,18 @@ pub trait MetadataProvider {
     /// The default answers `unsupported`; the host then asks no further.
     async fn passages(&self, _params: MetadataPassagesParams) -> Result<MetadataPassages> {
         Err(PluginError::unsupported("passages"))
+    }
+
+    /// Biographies and pictures of the author or narrator `params` names,
+    /// found by the person's own ids or through their works, each with the
+    /// source and licence its credit line needs.
+    ///
+    /// # Errors
+    ///
+    /// The default answers `unsupported`; the host then treats the provider
+    /// as knowing no people.
+    async fn person(&self, _params: MetadataPersonParams) -> Result<MetadataPerson> {
+        Err(PluginError::unsupported("person"))
     }
 }
 

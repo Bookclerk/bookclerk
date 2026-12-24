@@ -1,0 +1,19 @@
+{
+  "batchcomplete": true,
+  "query": {
+    "pages": [
+      {
+        "pageid": 5,
+        "ns": 0,
+        "title": "Scott Brick",
+        "extract": "Scott Brick is an American actor and narrator.\n\n\nHe has recorded hundreds of audiobooks.",
+        "revisions": [
+          {
+            "revid": 1300000001,
+            "parentid": 1
+          }
+        ]
+      }
+    ]
+  }
+}

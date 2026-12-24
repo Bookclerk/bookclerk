@@ -19,11 +19,12 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use bookclerk_enrich::{
     ChaptersAnswer, EditionsAnswer, MetadataAnswer, MetadataProviders, PassagesAnswer,
-    ProvidedChapters, ProvidedEditionGroup, ProvidedPassage, ProvidedRecord, ProviderFailure,
+    PersonAnswer, ProvidedChapters, ProvidedEditionGroup, ProvidedPassage, ProvidedPerson,
+    ProvidedRecord, ProviderFailure,
 };
 use bookclerk_plugin_abi::{
     MetadataChaptersParams, MetadataEditionsParams, MetadataLookupParams, MetadataPassagesParams,
-    MetadataSearchParams,
+    MetadataPersonParams, MetadataSearchParams,
 };
 use tracing::warn;
 
@@ -326,6 +327,30 @@ impl MetadataProviders for IntegrationRegistry {
                     answer.answered = true;
                     failed(&mut answer.failures, integration.as_ref(), &err, "passages");
                 }
+            }
+        }
+        answer
+    }
+
+    async fn person(&self, providers: &[String], params: &MetadataPersonParams) -> PersonAnswer {
+        let mut answer = PersonAnswer::default();
+        let asked = self
+            .metadata_providers()
+            .into_iter()
+            .filter(|integration| providers.iter().any(|p| p == integration.plugin_key()));
+        for integration in asked {
+            match ask(
+                integration.as_ref(),
+                integration.metadata_person(params.clone()),
+            )
+            .await
+            {
+                Ok(Some(person)) => answer.people.push(ProvidedPerson {
+                    provider: integration.plugin_key().to_string(),
+                    person,
+                }),
+                Ok(None) => {}
+                Err(err) => failed(&mut answer.failures, integration.as_ref(), &err, "person"),
             }
         }
         answer

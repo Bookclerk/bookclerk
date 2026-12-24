@@ -8090,6 +8090,7 @@ test_visible_mod! {
     mod job_queue;
     mod feed_works;
     mod work_passages;
+    mod person_profiles;
 }
 #[doc(hidden)]
 pub use bookclerk_library_schema::acquire_state_sql;
@@ -8147,6 +8148,10 @@ pub use follows::{
 };
 pub use holdings::{HoldingSelection, NodeHoldingSelection};
 pub use notifications::{FollowSeen, NotifyCursor, NotifyPage, NotifyQueueLimits, MAX_NOTIFY_PAGE};
+pub use person_profiles::{
+    parse_biography_request, BiographyBody, BiographyText, PersonProfile, PersonStoreId,
+    PersonToLookUp, WrittenBiography, MAX_WRITTEN_BIOGRAPHY_BYTES, PERSON_REFRESH,
+};
 pub use person_records::{
     linked_source, linked_store_key, parse_linked_store_key, LinkedRow, PersonLink,
     PersonOutboxPage, PersonReceipt, LINKED_CARD_TTL, LINKED_FEED_EVERY, LINKED_SOURCE_PREFIX,

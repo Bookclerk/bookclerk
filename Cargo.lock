@@ -1753,6 +1753,7 @@ dependencies = [
  "clap",
  "flate2",
  "hex",
+ "serde",
  "serde_json",
  "sha2 0.11.3",
  "tar",

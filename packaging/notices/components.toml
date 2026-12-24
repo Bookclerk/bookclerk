@@ -1,0 +1,148 @@
+# Third-party software in Bookclerk's packages that no Cargo or npm lockfile
+# names: programs and libraries downloaded or vendored by a build, and code
+# or data copied from other projects. `cargo package-notices` lists each one
+# beside the crates and npm packages it reads from the lockfiles
+# (docs/contributing/licensing.md#license-files-in-packages).
+#
+# A component is listed in a package that contains any crate in `with`, or in
+# every package without `with`. `texts` are paths from the repository root.
+# `target_os` limits it to one system (`linux`, `macos`, `windows`), in the
+# words of a Rust target. `pin` names a JSON file and its key that holds the
+# version a build uses; `version` states it here.
+
+[[component]]
+name = "Rust standard library"
+license = "MIT OR Apache-2.0"
+url = "https://github.com/rust-lang/rust"
+copyright = "Copyright (c) The Rust Project Contributors"
+texts = ["packaging/notices/texts/mit.txt"]
+
+[[component]]
+name = "Libation (its naming templates, ported to bookclerk-naming)"
+license = "GPL-3.0-only"
+url = "https://github.com/rmcrackan/Libation"
+with = ["bookclerk-naming"]
+texts = ["packaging/notices/texts/gpl-3.0.txt"]
+
+[[component]]
+name = "audiobookshelf (its match scoring, ported to bookclerk-enrich and bookclerk-resolve)"
+license = "GPL-3.0-only"
+url = "https://github.com/advplyr/audiobookshelf"
+with = ["bookclerk-enrich", "bookclerk-resolve"]
+texts = ["packaging/notices/texts/gpl-3.0.txt"]
+
+[[component]]
+name = "Thema subject categories, and the BISAC to Thema mapping"
+license = "Licence to use EDItEUR standards (https://doi.org/10.4400/nwgj)"
+url = "https://www.editeur.org/151/Thema/"
+copyright = "Copyright (c) EDItEUR Limited"
+with = ["bookclerk-genres"]
+texts = ["packaging/notices/texts/editeur.txt"]
+
+[[component]]
+name = "FFmpeg (decoders only; crates/bookclerk-libav/build.rs names the exact source and how it is built)"
+license = "LGPL-2.1-or-later"
+url = "https://ffmpeg.org/releases/"
+with = ["bookclerk-libav"]
+texts = ["packaging/notices/texts/lgpl-2.1.txt"]
+
+[[component]]
+name = "SentencePiece Lite"
+license = "Apache-2.0"
+url = "https://github.com/google/sentencepiece"
+with = ["bookclerk-sentencepiece"]
+texts = ["third_party/sentencepiece-lite/lite/LICENSE"]
+
+[[component]]
+name = "FlatBuffers (C++ headers)"
+license = "Apache-2.0"
+url = "https://github.com/google/flatbuffers"
+with = ["bookclerk-sentencepiece"]
+texts = ["third_party/sentencepiece-lite/flatbuffers/LICENSE"]
+
+# A new pin needs the new release's texts: LICENSE and ThirdPartyNotices.txt
+# from its wheel, one after the other.
+[[component]]
+name = "ONNX Runtime"
+license = "MIT"
+url = "https://github.com/microsoft/onnxruntime"
+version = "1.32.0"
+with = ["bookclerk-plugin-ai-embedder"]
+texts = ["packaging/notices/texts/onnxruntime.txt"]
+
+[[component]]
+name = "Cloudflare workerd, with V8 and the other libraries built into it"
+license = "Apache-2.0 and others"
+url = "https://github.com/cloudflare/workerd"
+pin = { file = "crates/bookclerk-workerd/workerd-pin.json", key = "release_tag" }
+with = ["bookclerk-workerd"]
+texts = ["packaging/notices/texts/workerd.txt"]
+
+[[component]]
+name = "Pyodide"
+license = "MPL-2.0"
+url = "https://github.com/pyodide/pyodide"
+with = ["bookclerk-workerd"]
+texts = ["packaging/notices/texts/pyodide.txt"]
+
+[[component]]
+name = "CPython (in the Pyodide bundle)"
+license = "PSF-2.0"
+url = "https://github.com/python/cpython"
+with = ["bookclerk-workerd"]
+texts = ["packaging/notices/texts/cpython.txt"]
+
+[[component]]
+name = "Emscripten and musl (in the Pyodide bundle)"
+license = "MIT and others"
+url = "https://github.com/emscripten-core/emscripten"
+with = ["bookclerk-workerd"]
+texts = ["packaging/notices/texts/emscripten-musl.txt"]
+
+[[component]]
+name = "Microsoft WebView2 loader"
+license = "BSD-3-Clause"
+url = "https://www.nuget.org/packages/Microsoft.Web.WebView2"
+with = ["webview2-com-sys"]
+target_os = "windows"
+texts = ["packaging/notices/texts/webview2-loader.txt"]
+
+# The web app, which bookclerkd serves. The npm packages in its scripts come
+# from the build itself (ui/dist/third-party-licenses.json).
+[[component]]
+name = "Tailwind CSS (in the web app's style sheet)"
+license = "MIT"
+url = "https://github.com/tailwindlabs/tailwindcss"
+copyright = "Copyright (c) Tailwind Labs, Inc."
+with = ["bookclerkd"]
+texts = ["packaging/notices/texts/mit.txt"]
+
+[[component]]
+name = "Source Sans 3 (font)"
+license = "OFL-1.1"
+url = "https://github.com/adobe-fonts/source-sans"
+with = ["bookclerkd"]
+texts = ["ui/public/fonts/OFL-sourcesans3.txt"]
+
+[[component]]
+name = "Literata (font)"
+license = "OFL-1.1"
+url = "https://github.com/googlefonts/literata"
+with = ["bookclerkd"]
+texts = ["ui/public/fonts/OFL-literata.txt"]
+
+[[component]]
+name = "Google Sans (font)"
+license = "OFL-1.1"
+url = "https://fonts.google.com/specimen/Google+Sans"
+with = ["bookclerkd"]
+texts = ["ui/public/fonts/OFL-googlesans.txt"]
+
+# Only the hosted demo's image carries a model; other installs download it.
+[[component]]
+name = "bekko-embedding-v1-a8m (embedding model)"
+license = "MIT"
+url = "https://huggingface.co/hotchpotch/bekko-embedding-v1-a8m"
+copyright = "Copyright (c) hotchpotch"
+with = ["bookclerk-demo-seed"]
+texts = ["packaging/notices/texts/mit.txt"]

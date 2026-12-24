@@ -17,8 +17,9 @@ pub struct Model {
     /// The review's text.
     pub body: String,
     /// `1` when the store personal-state sync may post it on the patron's
-    /// linked store account, else `0`.
-    pub post_to_store: i64,
+    /// linked store account, `0` when they said no, `None` (not posted
+    /// either) while they never chose for this work.
+    pub post_to_store: Option<i64>,
     /// RFC 3339 time of the last write.
     pub updated_at: String,
     /// RFC 3339 time the text last changed: the write's time, or the

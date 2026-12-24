@@ -1004,7 +1004,7 @@ impl LibraryStore {
                         }),
                         changed_at_ms: dates_at,
                     },
-                    post_review: review.is_some_and(|r| r.post_to_store != 0),
+                    post_review: review.is_some_and(|r| r.post_to_store == Some(1)),
                     runtime_ms,
                     store_runtime_ms: h.runtime_ms.filter(|listed| {
                         played_ms.is_some_and(|ms| ms.abs_diff(*listed) > ECHOED_RUNTIME_MS)
@@ -1502,7 +1502,7 @@ impl LibraryStore {
                         title: row.title,
                         text: row.body,
                     },
-                    post_to_store: row.post_to_store != 0,
+                    post_to_store: row.post_to_store == Some(1),
                     updated_at: parse_dt(&row.updated_at),
                 }),
         )
@@ -1584,7 +1584,7 @@ impl LibraryStore {
     /// * `work_id` - The work.
     /// * `review` - The review, `None` to remove it.
     /// * `post_to_store` - Whether the store sync may post it; `None` keeps
-    ///   the stored choice (off for a new review).
+    ///   the stored choice (none made, so not posted, for a new review).
     ///
     /// # Errors
     ///
@@ -1620,7 +1620,7 @@ impl LibraryStore {
 /// * `work_id` - The work.
 /// * `review` - The review, `None` to remove it.
 /// * `post_to_store` - Whether the store sync may post it; `None` keeps the
-///   stored choice (off for a new review).
+///   stored choice (none made, so not posted, for a new review).
 /// * `now` - The write time to store (`updated_at`).
 /// * `changed_at` - When the text changed: `now`, or the store's change
 ///   time for a review the store sync pulled.
@@ -1665,7 +1665,7 @@ pub(crate) fn review_statements(
                 batch::exec(
                     "INSERT OR IGNORE INTO user_reviews \
                      (user_id, work_id, title, body, post_to_store, changed_at, updated_at) \
-                     SELECT ?, ?, ?, ?, COALESCE(?, 0), ?, ? FROM works WHERE id = ?",
+                     SELECT ?, ?, ?, ?, ?, ?, ? FROM works WHERE id = ?",
                     vec![
                         batch::int(user_id),
                         batch::text(work_id),

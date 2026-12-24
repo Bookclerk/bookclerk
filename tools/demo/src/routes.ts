@@ -255,6 +255,8 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["GET", "/api/series/{id}", "allow"],
   ["GET", "/api/series/{id}/similar", "allow"],
   ["GET", "/api/contributors/{id}", "allow"],
+  ["PUT", "/api/contributors/{id}/biography", "allow"],
+  ["DELETE", "/api/contributors/{id}/biography", "allow"],
   ["GET", "/api/contributors/{id}/similar", "allow"],
   ["GET", "/api/works/{work_id}/entities", "allow"],
   // A book's own page: how the stores list it, and patrons' reviews.

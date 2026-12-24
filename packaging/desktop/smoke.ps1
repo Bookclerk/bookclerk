@@ -5,7 +5,8 @@
 #
 # Installing puts the command on the user's PATH without touching the other
 # entries, the command opens a new library through the packaged, jailed
-# database plugin, and uninstalling takes it off the PATH again.
+# database plugin, and uninstalling takes it off the PATH again. The license
+# files are installed too.
 param([Parameter(Mandatory = $true)] [string] $Installer)
 $ErrorActionPreference = 'Stop'
 
@@ -29,6 +30,11 @@ $runtime = Join-Path $install 'runtime'
 $run = Start-Process -FilePath $Installer -ArgumentList '/S' -Wait -PassThru
 Assert-Equal 'the installer exit code' $run.ExitCode 0
 Assert-Equal 'PATH after installing' (Get-UserPath) "$before;$runtime"
+
+foreach ($file in 'LICENSE', 'TRADEMARK.md', 'THIRD-PARTY-NOTICES.txt') {
+    $item = Get-Item (Join-Path $runtime $file) -ErrorAction SilentlyContinue
+    if (-not $item -or $item.Length -eq 0) { throw "the package has no $file in $runtime" }
+}
 
 # A new terminal: this user's PATH as it is now, after the computer's.
 $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' +

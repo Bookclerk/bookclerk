@@ -108,6 +108,7 @@ pub mod media;
 pub mod metadata_editions;
 pub mod metadata_files;
 pub mod metadata_passages;
+pub mod metadata_person;
 pub mod methods;
 pub mod metrics_datasets;
 pub mod network_grant;
@@ -366,6 +367,12 @@ pub use metadata_passages::{
     decode_metadata_passages_bytes, encode_metadata_passages_bytes, primary_language,
     validate_metadata_passages, PassagesField, PassagesReplyError, MAX_PASSAGES, MAX_PASSAGE_BYTES,
     MAX_PASSAGE_FIELD_BYTES, MAX_PASSAGE_IDS, MAX_PASSAGE_LANGUAGES,
+};
+pub use metadata_person::{
+    decode_metadata_person_bytes, encode_metadata_person_bytes, validate_metadata_person,
+    validate_metadata_person_params, PersonField, PersonList, PersonReplyError,
+    MAX_BIOGRAPHY_BYTES, MAX_PERSON_ENTRIES, MAX_PERSON_FIELD_BYTES, MAX_PERSON_IDS,
+    MAX_PERSON_LABEL_BYTES, MAX_PERSON_LANGUAGES, MAX_PERSON_WORK_IDS,
 };
 pub use network_grant::{
     NetworkGrant, SettingGrantState, SettingNetworkGrant, MAX_NETWORK_GRANT_ENTRIES,

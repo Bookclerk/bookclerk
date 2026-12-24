@@ -30,6 +30,17 @@ import {
   passageOf,
 } from "../src/wikipedia.ts";
 
+import {
+  COMMONS_IMAGES,
+  MAX_BIOGRAPHY_BYTES,
+  MAX_LABEL_BYTES,
+  MAX_PERSON_FIELD_BYTES,
+  biographyOf,
+  personFacts,
+  personFromQuery,
+  pictureFromQuery,
+} from "../src/people.ts";
+
 /**
  * Every seed of one corpus directory, by file name, as JSON text.
  *
@@ -115,8 +126,9 @@ function mutateTree(value: unknown, rand: () => number): unknown {
   const record = value as Record<string, unknown>;
   const keys = Object.keys(record);
   if (keys.length === 0 || rand() < 0.1) {
-    record[["missing", "error", "Q3", "enwiki", "P629", "invalid"][Math.floor(rand() * 6)] ?? "x"] =
-      mutateTree(null, rand);
+    record[
+      ["missing", "error", "Q3", "enwiki", "P629", "invalid", "P18"][Math.floor(rand() * 7)] ?? "x"
+    ] = mutateTree(null, rand);
     return record;
   }
   const key = keys[Math.floor(rand() * keys.length)] ?? "";
@@ -277,6 +289,84 @@ test("article reads give passages the host accepts, or none", () => {
     for (const lang of ["en", "de"]) {
       const passage = passageOf(lang, article);
       if (passage !== undefined) assertPassageKept(passage, lang);
+    }
+  });
+});
+
+test("person queries name one person the answer holds, or nobody", () => {
+  fuzz("person_query_response", (input) => {
+    const id = personFromQuery(input);
+    if (id === undefined) return;
+    assert.match(id, /^Q\d{1,12}$/);
+    const rows = (input as { results: { bindings: unknown[] } }).results.bindings;
+    // Restated on the rows' text: whoever is named was found, and no other
+    // row found someone else the same certain way.
+    const found = (how: string): Set<string> =>
+      new Set(
+        rows
+          .map((row) => row as { how?: { value?: unknown }; p?: { value?: unknown } } | null)
+          .filter((row) => row?.how?.value === how && typeof row.p?.value === "string")
+          .map((row) => String(row?.p?.value))
+          .filter((uri) => /^http:\/\/www\.wikidata\.org\/entity\/Q\d{1,12}$/.test(uri)),
+      );
+    const uri = `http://www.wikidata.org/entity/${id}`;
+    const [ids, works, names] = [found("id"), found("work"), found("name")];
+    if (ids.size > 0) assert.deepEqual([...ids], [uri]);
+    else if (works.size > 0) assert.deepEqual([...works], [uri]);
+    else assert.ok(names.has(uri));
+  });
+});
+
+test("person reads map to safe titles", () => {
+  fuzz("person_entities_response", (input) => {
+    const facts = allowingApiError(input, () => personFacts(input, "Q12053543", ["en", "de"]));
+    if (facts === undefined) return;
+    assert.ok(facts.articles.length <= 2);
+    for (const title of [...facts.articles.map((a) => a.title), facts.picture ?? "x"]) {
+      assert.ok(title.trim().length > 0 && title.length <= 255);
+      assert.doesNotMatch(title, /[\p{Cc}#<>[\]{}|]/u);
+    }
+  });
+});
+
+test("introductions give biographies the host accepts, or none", () => {
+  const size = (s: string): number => new TextEncoder().encode(s).length;
+  fuzz("article_response", (input) => {
+    const article = allowingApiError(input, () => articleFromQuery(input));
+    if (article === undefined) return;
+    const biography = biographyOf("en", article);
+    if (biography === undefined) return;
+    assert.ok(biography.text.trim() !== "" && size(biography.text) <= MAX_BIOGRAPHY_BYTES);
+    assert.doesNotMatch(biography.text.replace(/[\n\r\t]/g, ""), /\p{Cc}/u);
+    assert.equal(
+      new TextDecoder().decode(new TextEncoder().encode(biography.text)),
+      biography.text,
+    );
+    assert.ok(biography.sourceUrl?.startsWith("https://en.wikipedia.org/"));
+    assert.ok(size(biography.sourceUrl ?? "") <= MAX_PERSON_FIELD_BYTES);
+    assert.match(biography.revision ?? "", /^[1-9]\d*$/);
+  });
+});
+
+test("picture reads give pictures the host accepts, or none", () => {
+  const size = (s: string): number => new TextEncoder().encode(s).length;
+  fuzz("picture_response", (input) => {
+    const picture = allowingApiError(input, () => pictureFromQuery(input));
+    if (picture === undefined) return;
+    assert.ok(picture.imageUrl.startsWith(`https://${COMMONS_IMAGES}/`));
+    assert.ok(size(picture.imageUrl) <= MAX_PERSON_FIELD_BYTES);
+    if (picture.sourceUrl !== undefined) {
+      assert.ok(picture.sourceUrl.startsWith("https://commons.wikimedia.org/"));
+      assert.doesNotMatch(picture.sourceUrl, /[\s\p{Cc}]/u);
+    }
+    for (const [line, max] of [
+      [picture.credit, MAX_PERSON_FIELD_BYTES],
+      [picture.licence, MAX_LABEL_BYTES],
+    ] as const) {
+      if (line === undefined) continue;
+      assert.ok(line.trim() === line && line !== "" && size(line) <= max);
+      assert.doesNotMatch(line, /\p{Cc}/u);
+      assert.equal(new TextDecoder().decode(new TextEncoder().encode(line)), line);
     }
   });
 });

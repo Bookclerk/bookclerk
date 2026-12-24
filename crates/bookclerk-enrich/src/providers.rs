@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use bookclerk_plugin_sdk::{
     Identifier, IdentifierScheme, MetadataChapters, MetadataChaptersParams, MetadataEditionGroup,
     MetadataEditionsParams, MetadataLookupParams, MetadataPassage, MetadataPassagesParams,
-    MetadataRecord, MetadataSearchParams,
+    MetadataPerson, MetadataPersonParams, MetadataRecord, MetadataSearchParams,
 };
 use serde_json::{Map, Value};
 
@@ -164,6 +164,27 @@ pub struct PassagesAnswer {
     pub failures: Vec<ProviderFailure>,
 }
 
+/// What one provider plugin knows about an author or narrator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProvidedPerson {
+    /// PluginKey of the provider that answered.
+    pub provider: String,
+    /// Its biographies and pictures, already checked against the request;
+    /// both lists are empty when it does not know the person.
+    pub person: MetadataPerson,
+}
+
+/// What every deployed provider answered for one `person` call.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PersonAnswer {
+    /// One entry per provider that answered, in provider order, "not
+    /// known" included. A provider that does not answer the method at all
+    /// has neither an entry here nor a failure.
+    pub people: Vec<ProvidedPerson>,
+    /// Providers whose call failed; what they know is still open.
+    pub failures: Vec<ProviderFailure>,
+}
+
 /// Deployed metadata providers the host asks for bibliographic records.
 ///
 /// Implementations ask every provider in a stable order. A provider that
@@ -276,6 +297,23 @@ pub trait MetadataProviders: Send + Sync {
     /// The default answers nothing, for host views with no providers.
     async fn passages(&self, _params: &MetadataPassagesParams) -> PassagesAnswer {
         PassagesAnswer::default()
+    }
+
+    /// Biographies and pictures of one author or narrator.
+    ///
+    /// # Arguments
+    ///
+    /// * `providers` - PluginKeys of the providers to ask; the others are
+    ///   left alone.
+    /// * `params` - The person's name, roles, ids and works, and the
+    ///   languages wanted.
+    ///
+    /// # Returns
+    ///
+    /// What each answering provider knows plus the providers that failed.
+    /// The default answers nothing, for host views with no providers.
+    async fn person(&self, _providers: &[String], _params: &MetadataPersonParams) -> PersonAnswer {
+        PersonAnswer::default()
     }
 }
 

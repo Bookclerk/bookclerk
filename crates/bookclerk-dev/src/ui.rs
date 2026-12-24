@@ -7,7 +7,10 @@ use std::time::SystemTime;
 use anyhow::{bail, Context, Result};
 use walkdir::WalkDir;
 
-/// Rebuilds `ui/dist` when `index.html` is missing or older than SPA sources.
+use crate::notices::WEB_LICENSES;
+
+/// Rebuilds `ui/dist` when `index.html` is missing or older than SPA sources,
+/// or the build came without its list of licenses.
 ///
 /// `cargo dev` previously compiled only Rust crates, so a `git pull` that
 /// changed `ui/src` still served the previous Vite output from `ui/dist`.
@@ -55,8 +58,12 @@ fn npm_install_needed(ui: &Path) -> bool {
     file_is_newer(&ui.join("package-lock.json"), installed_mtime)
 }
 
-/// True when `ui/dist/index.html` is missing or older than watched SPA inputs.
+/// True when `ui/dist/index.html` is missing or older than watched SPA inputs,
+/// or the list of licenses that packages need is missing.
 fn ui_dist_is_stale(ui: &Path) -> bool {
+    if !ui.join("dist").join(WEB_LICENSES).is_file() {
+        return true;
+    }
     let dist_index = ui.join("dist").join("index.html");
     let Ok(dist_mtime) = dist_index.metadata().and_then(|meta| meta.modified()) else {
         return true;
@@ -154,6 +161,7 @@ mod tests {
         fs::create_dir_all(ui.join("dist")).unwrap();
         fs::write(ui.join("package.json"), "{}").unwrap();
         fs::write(ui.join("dist").join("index.html"), "<html></html>").unwrap();
+        fs::write(ui.join("dist").join(WEB_LICENSES), "[]").unwrap();
         std::thread::sleep(Duration::from_millis(20));
         fs::write(ui.join("src").join("main.tsx"), "export {}").unwrap();
         assert!(ui_dist_is_stale(&ui));
@@ -169,6 +177,9 @@ mod tests {
         fs::write(ui.join("src").join("main.tsx"), "export {}").unwrap();
         std::thread::sleep(Duration::from_millis(20));
         fs::write(ui.join("dist").join("index.html"), "<html></html>").unwrap();
+        // A build from before packages needed the list of licenses.
+        assert!(ui_dist_is_stale(&ui));
+        fs::write(ui.join("dist").join(WEB_LICENSES), "[]").unwrap();
         assert!(!ui_dist_is_stale(&ui));
     }
 

@@ -625,7 +625,9 @@ The image holds the same bundle as a platform release
 `bookclerkd`, `bookclerk-media-worker`, `bookclerk-jail`,
 `bookclerk-workerd`, the pinned `workerd`, the web app, and the `sqlite`,
 `local`, `embedder`, `media_download` and `metadata_files` platform plugins
-in `/opt/bookclerk/plugins/`.
+in `/opt/bookclerk/plugins/`. `LICENSE` and `THIRD-PARTY-NOTICES.txt` there
+give the license of Bookclerk and of the software it bundles; Debian's own
+packages keep theirs in `/usr/share/doc/`.
 
 ### Published images
 
