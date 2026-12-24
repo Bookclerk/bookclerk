@@ -145,13 +145,21 @@ plugin is a database adapter.
 
 ### Staged packages
 
-Platform guests (`local`, `sqlite`, `embedder`) ship with the node, and
-`cargo stage-plugins` stages development trees under `plugins/<fs-id>`.
+Platform guests (`local`, `sqlite`, `embedder`, `media_download`,
+`metadata_files`) ship with the node, and `cargo stage-plugins` stages
+development trees under `plugins/<fs-id>`.
 `embedder` ships without its model: each node downloads the chosen one
 on first start (see [Model downloads](configuration.md#model-downloads)).
 Those are staged on one machine, not installed into the library. Their
 provenance is `platform_bundled`, `verified_staged` or
 `local_development`, while an installed version is `installed`.
+
+> [!NOTE]
+> `media_download` and `metadata_files` were optional plugins once. If you
+> installed one with `bookclerk plugins install`, uninstall that copy by the
+> plugin key `bookclerk plugins versions` shows (`bookclerk plugins uninstall
+> <key>`): the shipped plugin replaces it, and until then the name stands
+> for two plugins and commands ask for a key.
 
 ### Install API
 
@@ -212,8 +220,9 @@ running, and records observations (`materialized`, `running`, `healthy`,
 
 - Third-party plugins enroll `absent` until an operator approves their
   grant and enables them.
-- Platform guests (`local`, `sqlite`, `embedder`) grant themselves (the reconciler
-  persists that grant before the first spawn) and come up enabled.
+- Platform guests (`local`, `sqlite`, `embedder`, `media_download`, `metadata_files`) grant
+  themselves (the reconciler persists that grant before the first spawn)
+  and come up enabled.
 
 ```sh
 bookclerk plugins list                                  # instances + deployments
@@ -250,6 +259,9 @@ The daemon offers the same operations to an operator session:
 
 **Settings → Plugins** shows each instance from its pinned schema:
 
+- A line under the name says what the plugin is for, from the
+  [`description`](../plugins/manifest.md#description) of the package
+  installed on this node.
 - The Deployed switch writes this node's deployment (after consent, when
   needed).
 - Secret fields are write-only.
@@ -288,6 +300,8 @@ existing `plugin-grants.json` approval carried onto it.
 
 - The reconciler respawns a guest that has exited, even when the last
   observation was healthy.
+- A guest that failed to start is tried again after 30 seconds. A restarted
+  daemon doesn't wait: it tries every present deployment on its first pass.
 - The daemon keeps one guest map for the process.
 - A config reload enrolls the node again and keeps its running guests.
   To switch the library database, stop the nodes and restart them on the
@@ -659,8 +673,10 @@ A platform plugin is approved automatically only when all of these hold:
 - the host's own provenance check finds its install of that key
   platform-bundled;
 - that bundled payload's digest equals the owner's artifact digest;
-- the request stays inside the platform envelope (no network, only
-  `config` and `work_fs`);
+- the request stays inside the
+  [platform envelope](../plugins/capabilities.md#platform-guests) (only
+  `config` and `work_fs`, and no network except public websites for
+  `media_download`);
 - the host's operator has neither revoked it nor approved it by hand. An
   operator's approval, which may narrow the request, is never replaced
   automatically.
@@ -703,7 +719,8 @@ $FILES_DIR/
 
 Host-local trees remain for three cases:
 
-- platform guests that ship with the host (`sqlite`, `local`, `embedder`);
+- platform guests that ship with the host (`sqlite`, `local`, `embedder`,
+  `media_download`, `metadata_files`);
 - development trees staged by `cargo stage-plugins` or `cargo dev`;
 - installs committed before library installs existed.
 

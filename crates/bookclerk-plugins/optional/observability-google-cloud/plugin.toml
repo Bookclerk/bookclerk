@@ -1,6 +1,7 @@
 api_version = 3
 id = "google_cloud"
 name = "Google Cloud Observability"
+description = "Sends the library's logs, traces and metrics to Google Cloud Observability."
 version = "0.1.0"
 logo = "https://www.google.com/s2/favicons?domain=cloud.google.com&sz=128"
 runtime = "workerd"

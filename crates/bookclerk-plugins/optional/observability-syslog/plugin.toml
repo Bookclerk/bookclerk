@@ -1,6 +1,7 @@
 api_version = 3
 id = "syslog"
 name = "Syslog"
+description = "Sends the library's logs to a syslog receiver."
 version = "0.1.0"
 runtime = "workerd"
 entrypoints = ["observabilityDestination"]

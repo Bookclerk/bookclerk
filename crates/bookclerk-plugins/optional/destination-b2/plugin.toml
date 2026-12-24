@@ -1,6 +1,7 @@
 api_version = 3
 id = "b2"
 name = "Backblaze B2"
+description = "Stores your audiobooks in a Backblaze B2 bucket."
 version = "0.2.0"
 logo = "https://www.google.com/s2/favicons?domain=backblaze.com&sz=128"
 runtime = "workerd"

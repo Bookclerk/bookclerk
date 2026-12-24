@@ -2634,6 +2634,8 @@ export interface PluginSettingsGroup {
   provenance?: string;
   /** Same-origin logo for Settings list rows (embedded, or a copy of the remote logo). */
   logo?: string;
+  /** What the plugin is for, from its installed manifest. */
+  description?: string;
   settings: PluginSettingOption[];
   /** Instance this group edits; absent for a `config.toml`-backed database adapter. */
   plugin_instance_id?: string;

@@ -1,6 +1,7 @@
 api_version = 3
 id = "loki"
 name = "Grafana Loki"
+description = "Sends the library's logs to Grafana Loki or Grafana Cloud Logs."
 version = "0.1.0"
 logo = "https://www.google.com/s2/favicons?domain=grafana.com&sz=128"
 runtime = "workerd"
