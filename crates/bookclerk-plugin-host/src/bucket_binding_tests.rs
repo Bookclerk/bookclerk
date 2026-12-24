@@ -1,18 +1,17 @@
 //! Tests for the `[[buckets]]` host binding over a local storage backend.
 
 use std::collections::BTreeMap;
-use std::pin::Pin;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use bookclerk_plugin_abi::bucket::BucketPrefix;
 use bookclerk_plugin_abi::{
-    ByteRange, CopyResult, Destination, ListOptions, ListPage, ObjectMetadata, PluginError,
-    PluginErrorCode, PutResult, ReadResult, WriteOptions, MAX_LIST_PAGE,
+    ByteRange, Destination, ListOptions, ListPage, PluginError, PluginErrorCode, WriteOptions,
+    MAX_LIST_PAGE,
 };
 use bookclerk_plugin_manifest::PluginManifest;
 use bookclerk_storage::{LocalFsBackend, StorageBackend};
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::io::AsyncReadExt;
 
 use super::{bucket_cycle, BucketBackends, BucketDestination, BucketInstance, HostBuckets};
 use crate::consent::{bucket_grant, BucketTarget, PluginGrant, PluginGrantStore};
@@ -757,73 +756,104 @@ async fn run_shared_cases(name: &str, bucket: &dyn Destination) {
     }
 }
 
-/// A bucket on the local backend without the metadata files that backend
-/// writes beside objects. The binding still lists them (issue #2056), and an
-/// object store has none.
-struct WithoutSidecars(BucketDestination);
+/// Keys of a page, in the order listed.
+fn page_keys(page: &ListPage) -> Vec<&str> {
+    page.objects.iter().map(|o| o.key.as_str()).collect()
+}
 
-#[async_trait(?Send)]
-impl Destination for WithoutSidecars {
-    async fn head(&self, key: &str) -> Result<Option<ObjectMetadata>, PluginError> {
-        self.0.head(key).await
+/// The host and the storage backend agree on the name of a record.
+#[test]
+fn the_reserved_ending_is_the_storage_backends() {
+    assert_eq!(
+        bookclerk_storage::bookclerk_meta_sidecar_key("a"),
+        format!("a{}", bookclerk_plugin_abi::bucket::RESERVED_KEY_SUFFIX)
+    );
+}
+
+#[tokio::test]
+async fn a_local_destinations_records_are_neither_listed_nor_reachable() {
+    let (_dir, backend, bucket) = bucket("p");
+    for key in ["a", "b", "c"] {
+        bucket
+            .put(key, body(b"x"), WriteOptions::default())
+            .await
+            .expect("put");
     }
+    let record = "p/a.bookclerk-meta.json";
+    assert!(backend.exists(record).await.expect("exists"));
 
-    /// Reads one object at a time, so a page still fills up to its limit and
-    /// its cursor stands on the last object kept.
-    async fn list(&self, options: ListOptions) -> Result<ListPage, PluginError> {
-        let limit = match options.limit {
-            0 => MAX_LIST_PAGE,
-            limit => limit.min(MAX_LIST_PAGE),
-        };
-        let limit = usize::try_from(limit).expect("limit");
-        let mut kept = ListPage::default();
-        let mut last = None;
-        let mut cursor = options.cursor.clone();
-        loop {
-            let one = ListOptions {
-                limit: 1,
-                cursor: cursor.take(),
-                ..options.clone()
-            };
-            let page = self.0.list(one).await?;
-            cursor = page.next_cursor;
-            for object in page.objects {
-                if object.key.ends_with(".bookclerk-meta.json") {
-                    continue;
-                }
-                if kept.objects.len() == limit {
-                    kept.next_cursor = last;
-                    return Ok(kept);
-                }
-                kept.objects.push(object);
-                last.clone_from(&cursor);
-            }
-            if cursor.is_none() {
-                return Ok(kept);
-            }
+    // Every page is full, and the last one says it is the last.
+    let mut options = ListOptions {
+        limit: 2,
+        ..ListOptions::default()
+    };
+    let first = bucket.list(options.clone()).await.expect("first page");
+    assert_eq!(page_keys(&first), ["a", "b"]);
+    options.cursor = first.next_cursor;
+    assert!(options.cursor.is_some());
+    let last = bucket.list(options).await.expect("last page");
+    assert_eq!(page_keys(&last), ["c"]);
+    assert_eq!(last.next_cursor, None);
+
+    let hidden = bucket
+        .list(ListOptions {
+            prefix: "a.bookclerk".into(),
+            ..ListOptions::default()
+        })
+        .await
+        .expect("list a record's name");
+    assert!(hidden.objects.is_empty() && hidden.next_cursor.is_none());
+
+    for key in ["a.bookclerk-meta.json", "a.BOOKCLERK-META.JSON"] {
+        let failures = [
+            bucket.head(key).await.map(drop),
+            bucket.get(key, None).await.map(drop),
+            bucket
+                .put(key, body(b"forged"), WriteOptions::default())
+                .await
+                .map(drop),
+            bucket.delete(key).await,
+        ];
+        for failure in failures {
+            assert_eq!(
+                failure.expect_err("reserved").code,
+                PluginErrorCode::InvalidParams
+            );
         }
     }
+    assert!(backend.exists(record).await.expect("record kept"));
+}
 
-    async fn get(&self, key: &str, range: Option<ByteRange>) -> Result<ReadResult, PluginError> {
-        self.0.get(key, range).await
+/// Records whose objects are gone fill whole pages of the destination: a
+/// `list` reads on past them, but not without end.
+#[tokio::test]
+async fn a_long_run_of_records_ends_a_page_early_and_the_listing_goes_on() {
+    let (_dir, backend, bucket) = bucket("p");
+    for n in 0..50 {
+        backend
+            .put(
+                &format!("p/m{n:02}.bookclerk-meta.json"),
+                bytes::Bytes::from_static(b"{}"),
+                Default::default(),
+            )
+            .await
+            .expect("seed record");
     }
-
-    async fn put(
-        &self,
-        key: &str,
-        body: Pin<Box<dyn AsyncRead + Send>>,
-        options: WriteOptions,
-    ) -> Result<PutResult, PluginError> {
-        self.0.put(key, body, options).await
-    }
-
-    async fn copy(&self, from: &str, to: &str) -> Result<CopyResult, PluginError> {
-        self.0.copy(from, to).await
-    }
-
-    async fn delete(&self, key: &str) -> Result<(), PluginError> {
-        self.0.delete(key).await
-    }
+    backend
+        .put("p/z", bytes::Bytes::from_static(b"x"), Default::default())
+        .await
+        .expect("seed object");
+    let mut options = ListOptions {
+        limit: 1,
+        ..ListOptions::default()
+    };
+    let early = bucket.list(options.clone()).await.expect("early page");
+    assert!(early.objects.is_empty());
+    options.cursor = early.next_cursor;
+    assert!(options.cursor.is_some());
+    let last = bucket.list(options).await.expect("last page");
+    assert_eq!(page_keys(&last), ["z"]);
+    assert_eq!(last.next_cursor, None);
 }
 
 /// The testkit's bucket is held to the answers the host's binding gives, so
@@ -832,6 +862,6 @@ impl Destination for WithoutSidecars {
 #[tokio::test]
 async fn the_sdk_testkit_bucket_answers_as_the_host_does() {
     let (_dir, _backend, host) = bucket("plugins/store");
-    run_shared_cases("host", &WithoutSidecars(host)).await;
+    run_shared_cases("host", &host).await;
     run_shared_cases("testkit", &bookclerk_plugin_sdk::testkit::TestBucket::new()).await;
 }

@@ -18,8 +18,9 @@
 //! - parsing never panics;
 //! - a key is accepted exactly when the independent scan below finds 1 to
 //!   1024 bytes of segments joined by `/`, none empty, `.` or `..`, none
-//!   holding a backslash or a control character; a list prefix and an
-//!   operator prefix by the matching rules;
+//!   holding a backslash or a control character, and none ending in
+//!   `.bookclerk-meta.json` in any ASCII case; a list prefix and an
+//!   operator prefix by the matching rules, without the reserved ending;
 //! - every accepted key, joined to an accepted operator prefix, starts with
 //!   that prefix, has no dot segment, and strips back to the key, so no key
 //!   a guest sends can name an object outside its prefix;
@@ -185,8 +186,17 @@ fn bad_char(c: char) -> bool {
     c == '\\' || c.is_control()
 }
 
-/// The key rules, restated as one pass over the characters.
+/// The key rules: whole segments, none of them a name the destination
+/// keeps for itself.
 fn valid_key(text: &str) -> bool {
+    let folded = text.to_ascii_lowercase();
+    valid_segments(text)
+        && !folded.ends_with(".bookclerk-meta.json")
+        && !folded.contains(".bookclerk-meta.json/")
+}
+
+/// The segment rules, restated as one pass over the characters.
+fn valid_segments(text: &str) -> bool {
     if text.is_empty() || text.len() > KEY {
         return false;
     }
@@ -217,7 +227,7 @@ fn valid_list_prefix(text: &str) -> bool {
     }
     match text.rfind('/') {
         None => valid_partial(text),
-        Some(at) => valid_key(&text[..at]) && valid_partial(&text[at + 1..]),
+        Some(at) => valid_segments(&text[..at]) && valid_partial(&text[at + 1..]),
     }
 }
 
@@ -226,9 +236,9 @@ fn valid_partial(text: &str) -> bool {
     text != "." && text != ".." && !text.chars().any(bad_char)
 }
 
-/// The operator prefix rules: a valid key of at most 511 bytes, with one
+/// The operator prefix rules: whole segments of at most 511 bytes, with one
 /// optional trailing `/`.
 fn valid_operator_prefix(text: &str) -> bool {
     let body = text.strip_suffix('/').unwrap_or(text);
-    body.len() < PREFIX && valid_key(body)
+    body.len() < PREFIX && valid_segments(body)
 }

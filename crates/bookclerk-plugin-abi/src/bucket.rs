@@ -21,6 +21,10 @@
 //! joined by `/`, none empty, `.` or `..`, none holding `\` or a control
 //! character. So no key the guest sends can name an object outside its
 //! prefix, whatever the destination does with the joined key.
+//!
+//! A key also may not have a segment ending in [`RESERVED_KEY_SUFFIX`]: a
+//! local destination keeps its own record of an object under such a name,
+//! so the guest can neither write one nor see it listed.
 
 use crate::PluginError;
 
@@ -30,6 +34,22 @@ pub const MAX_BUCKET_KEY_BYTES: usize = 1024;
 /// Longest prefix an operator may set, in UTF-8 bytes, trailing `/`
 /// included.
 pub const MAX_BUCKET_PREFIX_BYTES: usize = 512;
+
+/// End of the names a destination keeps for itself: a local one writes the
+/// digest and dates of `<key>` to `<key>.bookclerk-meta.json` beside it.
+///
+/// Compared without regard to ASCII case, since the file systems of macOS
+/// and Windows take both spellings for one file.
+pub const RESERVED_KEY_SUFFIX: &str = ".bookclerk-meta.json";
+
+/// Whether `segment` ends in [`RESERVED_KEY_SUFFIX`], in any ASCII case.
+fn is_reserved(segment: &str) -> bool {
+    let bytes = segment.as_bytes();
+    bytes
+        .len()
+        .checked_sub(RESERVED_KEY_SUFFIX.len())
+        .is_some_and(|at| bytes[at..].eq_ignore_ascii_case(RESERVED_KEY_SUFFIX.as_bytes()))
+}
 
 /// Checks one segment of a key or prefix.
 ///
@@ -119,9 +139,10 @@ impl BucketPrefix {
     /// # Returns
     ///
     /// The key relative to this prefix, or `None` when `stored` is not under
-    /// the prefix or what follows it is not a valid guest key. The host
-    /// leaves such an object out rather than show the guest a name outside
-    /// its prefix.
+    /// the prefix or what follows it is not a valid guest key, such as a
+    /// record the destination keeps ([`RESERVED_KEY_SUFFIX`]). The host
+    /// leaves such an object out rather than show the guest a name it could
+    /// not use.
     #[must_use]
     pub fn strip(&self, stored: &str) -> Option<String> {
         let rest = stored.strip_prefix(self.0.as_str())?;
@@ -137,8 +158,8 @@ impl std::fmt::Display for BucketPrefix {
 
 /// A key a guest names inside its bucket, checked.
 ///
-/// One or more valid segments joined by `/`, at most
-/// [`MAX_BUCKET_KEY_BYTES`] bytes.
+/// One or more valid segments joined by `/`, none reserved
+/// ([`RESERVED_KEY_SUFFIX`]), at most [`MAX_BUCKET_KEY_BYTES`] bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct BucketKey(String);
 
@@ -150,7 +171,8 @@ impl BucketKey {
     /// Returns `invalid_params` when the key is empty, longer than
     /// [`MAX_BUCKET_KEY_BYTES`], or has an empty or dot segment or one
     /// holding a backslash or a control character (so a leading or trailing
-    /// `/` and `//` are refused too).
+    /// `/` and `//` are refused too), or one ending in
+    /// [`RESERVED_KEY_SUFFIX`].
     pub fn parse(text: &str) -> Result<Self, PluginError> {
         if text.is_empty() {
             return Err(PluginError::invalid_params("bucket key is empty"));
@@ -162,6 +184,11 @@ impl BucketKey {
         }
         for segment in text.split('/') {
             check_segment("key", segment)?;
+            if is_reserved(segment) {
+                return Err(PluginError::invalid_params(format!(
+                    "bucket key has a segment ending in the reserved {RESERVED_KEY_SUFFIX}"
+                )));
+            }
         }
         Ok(Self(text.to_string()))
     }
@@ -277,6 +304,29 @@ mod tests {
         assert_eq!(prefix.strip("p/"), None);
         assert_eq!(prefix.strip("p//a"), None);
         assert_eq!(prefix.strip("p/../a"), None);
+    }
+
+    #[test]
+    fn a_destinations_own_records_are_out_of_reach() {
+        for bad in [
+            "a.bookclerk-meta.json",
+            ".bookclerk-meta.json",
+            "logs/a.BookClerk-Meta.JSON",
+            "a.bookclerk-meta.json/b",
+        ] {
+            assert!(BucketKey::parse(bad).is_err(), "{bad:?}");
+        }
+        for good in [
+            "bookclerk-meta.json",
+            "a.bookclerk-meta.json5",
+            "\u{e9}.json",
+        ] {
+            assert!(BucketKey::parse(good).is_ok(), "{good:?}");
+        }
+        let prefix = BucketPrefix::parse("p").unwrap();
+        assert_eq!(prefix.strip("p/a.bookclerk-meta.json"), None);
+        // Listing under such a name is allowed and finds nothing.
+        assert!(list_prefix("a.bookclerk-meta.json").is_ok());
     }
 
     #[test]

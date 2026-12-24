@@ -9,6 +9,9 @@
       "with space",
       "\u00fcn\u00ef/c\u00f3de",
       "percent%2F..",
+      "bookclerk-meta.json",
+      "a.bookclerk-meta.json5",
+      "a.boo\u212aclerk-meta.json",
       {
         "repeat": "k/",
         "times": 511,
@@ -31,6 +34,9 @@
       "a\nb",
       "a\u007fb",
       "a\u0085b",
+      "a.bookclerk-meta.json",
+      "logs/a.BookClerk-Meta.JSON",
+      "a.bookclerk-meta.json/b",
       {
         "repeat": "k",
         "times": 1025
@@ -49,6 +55,8 @@
       "a/b/c",
       "...",
       "a/.h",
+      "a.bookclerk-meta.json",
+      "a.bookclerk-meta.json/",
       {
         "repeat": "k/",
         "times": 512

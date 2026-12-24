@@ -32,6 +32,9 @@ import { validateManifest } from "./tools/validate.js";
 /** Longest key or list prefix, in UTF-8 bytes (R2's object-key limit). */
 const MAX_BUCKET_KEY_BYTES = 1024;
 
+/** End of the names a destination keeps for itself, in any ASCII case. */
+const RESERVED_KEY_SEGMENT = /\.bookclerk-meta\.json$/i;
+
 /** Longest list cursor the host's bucket route forwards, in bytes. */
 const MAX_BUCKET_CURSOR_BYTES = 4096;
 
@@ -111,7 +114,8 @@ function hasForbiddenCharacter(text: string): boolean {
  *   end part way through a segment.
  * @param text - The text the plugin sent.
  * @throws {PluginError} `invalid_params` when it is too long, or has an
- *   empty or dot segment, a backslash or a control character.
+ *   empty or dot segment, a backslash or a control character, or is a key
+ *   with a segment a destination keeps for itself.
  */
 function checkName(what: "key" | "list prefix", text: string): void {
   if (typeof text !== "string") throw invalid(`bucket ${what} must be a string`);
@@ -128,6 +132,9 @@ function checkName(what: "key" | "list prefix", text: string): void {
     const partial = !isKey && index === segments.length - 1;
     if ((segment === "" && !partial) || segment === "." || segment === "..") {
       throw invalid(`bucket ${what} has an empty or dot segment`);
+    }
+    if (isKey && RESERVED_KEY_SEGMENT.test(segment)) {
+      throw invalid("bucket key has a segment ending in the reserved .bookclerk-meta.json");
     }
   }
 }
