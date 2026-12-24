@@ -1,5 +1,6 @@
 //! Dev workflow helpers for building and staging first-party plugin guests.
 
+pub mod notices;
 pub mod package;
 pub mod plugins;
 pub mod server_package;

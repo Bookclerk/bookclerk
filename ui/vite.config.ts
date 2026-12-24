@@ -5,6 +5,11 @@ import tailwindcss from "@tailwindcss/vite";
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  build: {
+    // The npm packages in the bundle with their license texts, which
+    // `cargo package-notices` puts into the packages' notices.
+    license: { fileName: "third-party-licenses.json" },
+  },
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),

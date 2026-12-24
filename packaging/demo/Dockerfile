@@ -87,6 +87,13 @@ RUN set -eu; \
     && test "$(find /out -mindepth 2 -maxdepth 2 -name plugin.toml | wc -l)" -eq 5 \
     && install -m 0755 target/release/bookclerk-demo-seed /bookclerk-demo-seed
 
+# The notices of the production image, plus what the demo adds to it.
+ARG BUILD_COMMIT=
+RUN BOOKCLERK_BUILD_COMMIT="$BUILD_COMMIT" cargo package-notices --out /notices \
+      -p bookclerk-demo-seed \
+      -p bookclerk-plugin-source-audible \
+      -p bookclerk-plugin-observability-store
+
 FROM ${RUNTIME} AS demo-base
 USER root
 RUN test -x /opt/bookclerk/bookclerk-media-worker \
@@ -98,6 +105,10 @@ RUN test -x /opt/bookclerk/bookclerk-media-worker \
     && grep -rqx 'id = "media_download"' /opt/bookclerk/plugins
 COPY --from=storefronts /out/ /opt/bookclerk/storefronts/
 COPY --from=storefronts /bookclerk-demo-seed /opt/bookclerk/bookclerk-demo-seed
+COPY --from=storefronts /notices/ /opt/bookclerk/
+RUN test -s /opt/bookclerk/LICENSE \
+    && test -s /opt/bookclerk/TRADEMARK.md \
+    && grep -q bekko-embedding /opt/bookclerk/THIRD-PARTY-NOTICES.txt
 COPY version.txt /opt/bookclerk/DEMO_VERSION
 ENV BOOKCLERK_PLUGIN_DIRS=/opt/bookclerk/storefronts \
     BOOKCLERK_PLUGIN_ISOLATION=best-effort \

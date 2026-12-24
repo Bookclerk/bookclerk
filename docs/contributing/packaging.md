@@ -34,7 +34,9 @@ or a Rust toolchain:
 - `bookclerk-jail`, `bookclerk-workerd` and `bookclerk-media-worker`;
 - the pinned Cloudflare `workerd` binary;
 - the platform plugins (sqlite, local, embedder, media_download and metadata_files) under
-  `plugins/<plugin-key-fs-id>/`, recorded in `install-ledger.json`.
+  `plugins/<plugin-key-fs-id>/`, recorded in `install-ledger.json`;
+- `LICENSE`, `TRADEMARK.md` and `THIRD-PARTY-NOTICES.txt` (see
+  [License files in packages](licensing.md#license-files-in-packages)).
 
 On startup the host installs those bundled plugins from the `plugins/`
 folder beside its executable into `$BOOKCLERK_FILES_DIR/plugins/`, and
@@ -193,6 +195,7 @@ cargo package-hosts        # hosts + jail + media-worker + bookclerk-workerd + w
 cargo package-platform     # hosts + helpers + pinned workerd + platform plugins → target/dist/
 cargo package-desktop      # the desktop app's installers → target/release/bundle/
 cargo package-server       # the Linux server's .deb → target/release/bundle/server/
+cargo package-notices --check   # every package can carry its license notices; builds none
 ```
 
 Archive names follow the [Plugin registry](../plugins/registry.md):
@@ -250,7 +253,10 @@ publish that pushed no demo image stops (see
 Each architecture builds on a native runner and is checked before it is
 pushed, then the architectures are joined into one index:
 
-- The production image boots twice through `packaging/docker/smoke.sh`.
+- The production image boots twice through `packaging/docker/smoke.sh`,
+  which also looks for the
+  [license files](licensing.md#license-files-in-packages) in it. The demo's
+  build checks for them itself.
 - The Dev Container's tools run as the dev user.
 
 A fat-LTO release build links `bookclerkd` last, on its own
@@ -398,8 +404,9 @@ The images workflow calls it, so it runs on the images' schedule (see
 
 A pull request runs it only when it changes the workflow or the packaging
 configuration (`tauri.packaging*.json`, `packaging/desktop/`,
-`packaging/server/`, `packaging/systemd/`, and `package.rs` and
-`server_package.rs` in `crates/bookclerk-dev/src/`).
+`packaging/server/`, `packaging/systemd/`, `packaging/notices/`, and
+`package.rs`, `server_package.rs` and `notices.rs` in
+`crates/bookclerk-dev/src/`).
 CI's [desktop job](ci.md#desktop-job) covers the window's code on every pull
 request. A change that breaks how the packaged app finds its runtime shows
 up in the next nightly build.
@@ -414,6 +421,9 @@ on its runner and checks what it gives a person:
   `PATH` as it was. No window opens, since the runners have no screen.
 - `packaging/server/smoke.sh` installs the server package and checks the
   service, as described [below](#server-package).
+- Each script also looks for the
+  [license files](licensing.md#license-files-in-packages) in what was
+  installed.
 
 It then uploads the packages as a workflow artifact named for the operating system and full commit SHA,
 kept for 14 days. Nightly and manual main builds can reuse an unexpired
@@ -453,7 +463,7 @@ needs `dpkg-dev`, runs on 64-bit Linux only, and holds:
 | `/usr/lib/bookclerk/`                       | The `cargo package-platform` bundle plus `ui/dist`                                                       |
 | `/usr/bin/bookclerk`                        | The command on the service's library, run as the service's user (`packaging/server/bookclerk.sh`)        |
 | `/usr/lib/systemd/system/bookclerkd.service` | The unit in `packaging/systemd/`                                                                        |
-| `/usr/share/doc/bookclerk-server/`          | The license and `config.example.toml`                                                                    |
+| `/usr/share/doc/bookclerk-server/`          | `copyright`, which names the license files in `/usr/lib/bookclerk/`, and `config.example.toml`           |
 
 - **Installing** creates the `bookclerk` user and `/var/lib/bookclerk`, then
   enables and starts the service. The daemon's default address is loopback,

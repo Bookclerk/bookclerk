@@ -5,8 +5,8 @@ use std::process::{Command, ExitCode, Stdio};
 
 use anyhow::{bail, Context, Result};
 use bookclerk_dev::{
-    default_artifacts, default_files_dir, ensure_ui_dist, ensure_workerd_for_profile, package,
-    plugins, reset_files_dir, server_package, workspace_root, workspace_version,
+    default_artifacts, default_files_dir, ensure_ui_dist, ensure_workerd_for_profile, notices,
+    package, plugins, reset_files_dir, server_package, workspace_root, workspace_version,
 };
 use clap::{Parser, Subcommand};
 
@@ -177,6 +177,25 @@ enum Commands {
         #[arg(long)]
         /// Version of the package and the platform plugins (default: workspace version).
         version: Option<String>,
+    },
+    /// Write a package's license files: `LICENSE`, `TRADEMARK.md` and the
+    /// generated `THIRD-PARTY-NOTICES.txt`.
+    ///
+    /// The other `package-*` commands do this themselves. Needs `ui/dist`.
+    PackageNotices {
+        #[arg(long, required_unless_present = "check")]
+        /// Folder to write them to.
+        out: Option<PathBuf>,
+        #[arg(long = "package", short = 'p', value_name = "CARGO_PACKAGE")]
+        /// Cargo package the bundle carries besides the platform (repeatable).
+        packages: Vec<String>,
+        #[arg(long)]
+        /// Version named in the notices (default: workspace version).
+        version: Option<String>,
+        #[arg(long, conflicts_with_all = ["out", "packages", "version"])]
+        /// Write nothing: check that everything in every shipped package, on
+        /// every shipped target, has a license text.
+        check: bool,
     },
     /// Download/update the pinned Cloudflare `workerd` binary into `target/<profile>/`.
     EnsureWorkerd,
@@ -390,6 +409,20 @@ fn run() -> Result<()> {
             )?;
             Ok(())
         }
+        Commands::PackageNotices {
+            out,
+            packages,
+            version,
+            check: _,
+        } => match out {
+            Some(out) => notices::write_license_files(
+                &root,
+                &out,
+                &notices::Contents::platform(&root, &packages)?,
+                version.as_deref().unwrap_or(workspace_version()),
+            ),
+            None => notices::check_notices(&root),
+        },
         Commands::Reset {
             yes,
             artifacts,
