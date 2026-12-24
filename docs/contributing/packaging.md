@@ -421,12 +421,15 @@ archive with a SHA-256 digest from a scheduled or manual image publish on
 that revision. A failed macOS job can therefore be retried independently
 of the Linux and Windows jobs and the container images.
 
-The macOS packaging job uses ThinLTO and 16 codegen units for its Rust
-release builds. In the sampled cold build, the first release build took
-152 minutes and the Tauri build was still compiling Rust when the
-210-minute allowance expired. The job samples processes every minute,
-checks the DMG and uploads the archive for the tested commit.
-[Cold build log](https://github.com/Bookclerk/bookclerk/actions/runs/46623939059/job/142560594717)
+The macOS and Windows packaging jobs use ThinLTO and 16 codegen units for
+their Rust release builds; Linux keeps the release profile's fat LTO. With
+fat LTO, a cold macOS build was still compiling the Tauri app when its
+210-minute allowance expired
+([log](https://github.com/Bookclerk/bookclerk/actions/runs/46623939059/job/142560594717)),
+and so was a Windows build at 150 minutes
+([log](https://github.com/Bookclerk/bookclerk/actions/runs/51471187792/job/159060586634)).
+The macOS job also samples processes every minute, checks the DMG and
+uploads the archive for the tested commit.
 
 For a release, the `publish` job attaches them to the GitHub release with a
 build-provenance attestation each. To check a downloaded package, replace
