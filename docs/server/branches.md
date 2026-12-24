@@ -430,8 +430,10 @@ account itself.
   to refresh any kept sign-in whose access token expires within 30 minutes
   (`refreshCredentials`) and pushes the result, so the library gets it
   before the old one lapses. The refresh holds the account's refresh lease
-  until its result is stored, so the branch's own scans and downloads never
-  renew the same sign-in at the same moment. A storefront that says when its token
+  until its result is stored, so no other refresh Bookclerk asks for, such
+  as one before a scan or download, renews the same sign-in at the same
+  moment. A storefront that renews a sign-in on its own inside a scan or
+  download is outside that lease. A storefront that says when its token
   expires is asked again 30 minutes before that, and otherwise every 15
   minutes.
 - **When the keeper was away.** If the branch was offline and the token

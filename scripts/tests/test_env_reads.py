@@ -79,8 +79,28 @@ DYNAMIC: dict[tuple[str, str], tuple[str, ...]] = {
     ("crates/bookclerk-workerd/src/python_snapshot.rs", "name"): (),
 }
 
+# Files that go through the whole environment, to the file whose `ALLOW` list
+# picks what a child process gets; `None` for a copy of what was picked before.
+ENUMERATED: dict[str, str | None] = {
+    "crates/bookclerk-media/src/cover_worker.rs": "crates/bookclerk-media/src/pool.rs",
+    "crates/bookclerk-media/src/pcm_stream.rs": "crates/bookclerk-media/src/pool.rs",
+    "crates/bookclerk-media/src/pool.rs": "crates/bookclerk-media/src/pool.rs",
+    "crates/bookclerk-media/src/tag_worker.rs": "crates/bookclerk-media/src/pool.rs",
+    "crates/bookclerk-plugin-host/src/spawn_stdio.rs": "crates/bookclerk-plugin-host/src/rpc.rs",
+    # The jail hands on the environment the plugin host gave it.
+    "crates/bookclerk-sandbox/src/platform/windows_spawn.rs": None,
+}
+
 READ = re.compile(r"(?<![\w.])(?:std::)?env::(?:var|var_os)\(\s*((?:[^()]|\([^()]*\))*?)\s*,?\s*\)")
-IMPORTED = re.compile(r"\buse std::env::(?:var\b|var_os\b|\{[^}]*\bvar(?:_os)?\b)")
+ENUMERATION = re.compile(r"(?<![\w.])(?:std::)?env::vars(?:_os)?\(\)")
+ALLOW_LIST = re.compile(r"\bconst ALLOW: &\[&str\] = &\[(.*?)\];", re.DOTALL)
+# A string that looks like a variable's name, except one the compiler reads.
+NAME_LIKE = re.compile(r"(?<!env!\()\"([A-Z]+(?:_[A-Z0-9]+)*)\"")
+# Imports that let a read be written without `env::` in front, or renamed.
+IMPORTED = re.compile(
+    r"\buse (?:std::)?env(?:::(?:vars?(?:_os)?\b|\*|\{[^;]*\b(?:vars?(?:_os)?\b|\*))|\s+as\b)"
+    r"|\buse std::\{[^;]*\benv(?:::(?:vars?(?:_os)?\b|\*|\{[^}]*(?:\bvars?(?:_os)?\b|\*))|\s+as\b)"
+)
 CONSTANT = re.compile(r"\b(?:const|static) (\w+): &(?:'static )?str =\s*\"([^\"]*)\"")
 TEST_MODULE = re.compile(
     r"#\[cfg\((?:test|all\(test\b[^\n]*)\)\]\s*(?:#\[path = \"([^\"]+)\"\]\s*)?(?:pub(?:\([^)]*\))? )?mod (\w+);"
@@ -144,6 +164,18 @@ def reads(source: str, constants: dict[str, set[str]]) -> tuple[set[str], set[st
         else:
             unknown.add(argument)
     return names, unknown
+
+
+def allow_list(source: str) -> set[str]:
+    """Lists the names in a file's `ALLOW` list.
+
+    Args:
+        source: The file, without its tests.
+
+    Returns:
+        The variable names a child process may get.
+    """
+    return {name for body in ALLOW_LIST.findall(source) for name in re.findall(r'"([^"]+)"', body)}
 
 
 def shipped_sources() -> dict[str, str]:
@@ -215,6 +247,25 @@ class ParserTest(unittest.TestCase):
     def test_an_unknown_constant_is_an_expression(self) -> None:
         self.assertEqual(reads("env::var(OTHER)", {}), (set(), {"OTHER"}))
 
+    def test_imports_that_hide_a_read_are_seen(self) -> None:
+        for hidden in (
+            "use std::env::var;",
+            "use std::env::{temp_dir, var_os};",
+            "use std::env::*;",
+            "use std::env as process_env;",
+            "use std::{env::var};",
+            "use std::{\n    env::{self, vars},\n    fs,\n};",
+            "use std::{fs, env as e};",
+        ):
+            self.assertRegex(hidden, IMPORTED)
+        for plain in ("use std::env;", "use std::{env, fs};", "use std::env::temp_dir;", "use std::env::{self, args};"):
+            self.assertNotRegex(plain, IMPORTED)
+
+    def test_names_behind_an_expression_are_seen(self) -> None:
+        source = 'env_nonempty("UNPREFIXED") || env!("CARGO_PKG_NAME") == "Bookclerk"'
+        self.assertEqual(NAME_LIKE.findall(source), ["UNPREFIXED"])
+        self.assertEqual(allow_list('const ALLOW: &[&str] = &[\n    "TZ",\n    "windir",\n];'), {"TZ", "windir"})
+
     def test_test_items_and_comments_are_skipped(self) -> None:
         source = (
             '// env::var("C")\n#[cfg(test)]\nmod tests {\n    fn a() {\n        env::var("T");\n'
@@ -248,6 +299,9 @@ class EnvironmentReadsTest(unittest.TestCase):
                 cls.dynamic.add((path, argument))
                 for name in DYNAMIC.get((path, argument), ()):
                     cls.names.setdefault(name, set()).add(path)
+        for filtered_in in filter(None, set(ENUMERATED.values())):
+            for name in allow_list(cls.sources[filtered_in]):
+                cls.names.setdefault(name, set()).add(filtered_in)
 
     def test_every_read_is_prefixed_or_documented(self) -> None:
         self.assertIn("BOOKCLERK_FILES_DIR", self.names)
@@ -261,6 +315,24 @@ class EnvironmentReadsTest(unittest.TestCase):
     def test_every_expression_is_known(self) -> None:
         self.assertEqual(self.dynamic - set(DYNAMIC), set(), "add its names to DYNAMIC")
         self.assertEqual(set(DYNAMIC) - self.dynamic, set(), "no longer read; drop it from DYNAMIC")
+
+    def test_no_name_joins_a_known_expression_unseen(self) -> None:
+        # An expression in DYNAMIC stands for the names read so far. Another
+        # one passed to the same helper or loop shows up as a string here.
+        known = documented()
+        bad = {
+            (path, name)
+            for path in {path for path, _ in DYNAMIC}
+            for name in NAME_LIKE.findall(self.sources[path])
+            if not name.startswith(PREFIX) and name not in known
+        }
+        self.assertEqual(bad, set(), f"use a {PREFIX} name, or list it under {HEADING!r} in {DOC}")
+
+    def test_every_pass_over_the_environment_is_filtered(self) -> None:
+        found = {path for path, text in self.sources.items() if ENUMERATION.search(text)}
+        self.assertEqual(found, set(ENUMERATED), "keep ENUMERATED current")
+        for filtered_in in filter(None, ENUMERATED.values()):
+            self.assertTrue(allow_list(self.sources[filtered_in]), f"no ALLOW list in {filtered_in}")
 
     def test_reads_are_spelled_so_the_scan_sees_them(self) -> None:
         bad = [path for path, text in self.sources.items() if IMPORTED.search(text)]

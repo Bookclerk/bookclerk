@@ -1521,6 +1521,33 @@ async fn a_grant_is_answered_in_order_and_a_copy_of_another_edition_ends_the_ses
 /// old card: it is not used, and the session dialed with that card ends.
 #[tokio::test]
 async fn a_grant_answered_after_a_new_sign_in_is_not_used() {
+    answered_after_a_new_sign_in("fake-late-grant", || {
+        bookclerk_node_proto::LibraryFrame::CopyGranted(Box::new(granted_copy(
+            "B0LATE0001",
+            "audible",
+        )))
+    })
+    .await;
+}
+
+/// A refusal that arrives after the clerk signed in again is not followed by
+/// another ask, without the languages, on the old card's socket.
+#[tokio::test]
+async fn a_grant_refused_after_a_new_sign_in_is_not_asked_again() {
+    answered_after_a_new_sign_in("fake-late-refusal", || {
+        bookclerk_node_proto::LibraryFrame::Error {
+            code: bookclerk_node_proto::ClerkSocketError::Invalid,
+        }
+    })
+    .await;
+}
+
+/// Asks the library `library_id` for a copy, signs in again, and only then
+/// has it answer with `reply`: the acquire gets no copy and the session ends.
+async fn answered_after_a_new_sign_in(
+    library_id: &'static str,
+    reply: fn() -> bookclerk_node_proto::LibraryFrame,
+) {
     use bookclerk_acquire::LibraryCopies as _;
     use bookclerk_node_proto::{ClerkFrame, LibraryFrame};
 
@@ -1554,18 +1581,14 @@ async fn a_grant_answered_after_a_new_sign_in_is_not_used() {
                 asked.notify_one();
                 // Held until the clerk has signed in again.
                 answer.notified().await;
-                say(
-                    &mut socket,
-                    LibraryFrame::CopyGranted(Box::new(granted_copy("B0LATE0001", "audible"))),
-                )
-                .await;
+                say(&mut socket, reply()).await;
                 while heard(&mut socket).await.is_some() {}
             }
         })
         .await
     };
     let files = tempfile::tempdir().unwrap();
-    let store = clerk_with_card_of(&files, &origin, "fake-late-grant").await;
+    let store = clerk_with_card_of(&files, &origin, library_id).await;
 
     let (_stop, mut shutdown) = watch::channel(false);
     let session = {
@@ -1574,7 +1597,7 @@ async fn a_grant_answered_after_a_new_sign_in_is_not_used() {
             ClerkReader {
                 holder: super::CardHolder::Install,
                 library: store,
-                library_id: "fake-late-grant".into(),
+                library_id: library_id.into(),
                 daemon: None,
             }
             .session(&mut shutdown)
@@ -1582,7 +1605,7 @@ async fn a_grant_answered_after_a_new_sign_in_is_not_used() {
         })
     };
     eventually("the reader to connect", 20, || async {
-        reader_of("fake-late-grant").is_some()
+        reader_of(library_id).is_some()
     })
     .await;
 
@@ -1594,10 +1617,7 @@ async fn a_grant_answered_after_a_new_sign_in_is_not_used() {
     };
     asked.notified().await;
     // Signed in again while the grant is on its way.
-    let link = load_clerk_link(&store, "fake-late-grant")
-        .await
-        .unwrap()
-        .unwrap();
+    let link = load_clerk_link(&store, library_id).await.unwrap().unwrap();
     bookclerk_control_plane::record_clerk_link(
         &store,
         &bookclerk_control_plane::NewClerkLink {

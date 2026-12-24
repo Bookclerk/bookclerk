@@ -284,7 +284,10 @@ fn settle(
                 account_id,
                 "refreshing a kept store sign-in is taking long; its result is stored when it finishes"
             );
-            (now + REFRESH_RECHECK, None)
+            // Looked at again once it ends (`still_running` holds it back
+            // until then): it may have found the lease taken and done
+            // nothing, and a stored sign-in says when it expires.
+            (now, None)
         }
     }
 }
@@ -773,7 +776,7 @@ mod tests {
             (now + REFRESH_RECHECK, Some(Some(now + REFRESH_RECHECK)))
         );
         let (next, outcome) = settle("lib", &key, false, now, now_ms, RefreshWait::StillRunning);
-        assert_eq!((next, outcome), (now + REFRESH_RECHECK, None));
+        assert_eq!((next, outcome), (now, None));
     }
 
     #[test]

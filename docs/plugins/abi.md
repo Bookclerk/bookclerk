@@ -1810,9 +1810,11 @@ up another one's refresh.
 4. Expect it while another call, such as a scan page or a download, is
    still running: it does not wait for its turn.
 
-A plugin that leaves the default (`unsupported`) is not asked again. It
-may still renew the sign-in inside a call and hand it back as above, but
-nothing then stops two calls from renewing at the same moment.
+A plugin that leaves the default (`unsupported`) is not asked again before
+calls while it runs. A branch that keeps the account still asks every 15
+minutes. The plugin may still renew the sign-in inside a call and hand it
+back as above, but nothing then stops two calls from renewing at the same
+moment.
 
 A single-keeper storefront (see
 [`credentials`](manifest.md#credentials-storefronts)) has two differences:

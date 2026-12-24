@@ -884,6 +884,10 @@ impl ClerkReader {
                     Some(Asked::Grant(mut ask))
                         if code == ClerkSocketError::Invalid && !ask.languages.is_empty() =>
                     {
+                        if !self.same_card(signed_in_at).await? {
+                            let _ = socket.close(None).await;
+                            return Ok(SessionEnd::Lost);
+                        }
                         ask.languages.clear();
                         send(&mut socket, ask.frame()).await?;
                         waiting.push_back(Asked::Grant(ask));

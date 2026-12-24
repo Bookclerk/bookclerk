@@ -104,7 +104,7 @@ enrollment; see [Output (shared)](#output-shared).
 ### Platform variables
 
 Everything Bookclerk reads for itself starts with `BOOKCLERK_`. These are
-the only other variables its own code reads by name. Each one belongs to
+the only other variables its own code reads or passes on by name. Each one belongs to
 the system or to another program, so it keeps its own name.
 
 | Variable | Why it is read |
@@ -116,6 +116,9 @@ the system or to another program, so it keeps its own name.
 | `TMPDIR`, `TEMP`, `TMP` | The scratch folder, a plugin gets in its jail |
 | `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`, `DISPLAY`, `WAYLAND_DISPLAY` | Whether a desktop session is there to show the tray icon or a browser |
 | `SystemRoot`, `ProgramFiles`, `ProgramFiles(x86)`, `ProgramData` | Windows system folders the host keeps plugins out of |
+| `PATHEXT`, `SystemDrive`, `windir`, `ComSpec`, `LOCALAPPDATA`, `USERPROFILE` | Passed on to plugins and media workers, which Windows cannot start without them |
+| `USER`, `USERNAME`, `LOGNAME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ` | Passed on to plugins, and some to media workers: the account's name, language and time zone |
+| `TERM`, `COLORTERM`, `NO_COLOR`, `FORCE_COLOR`, `RUST_BACKTRACE` | Passed on to plugins, for how they print; media workers get only `RUST_BACKTRACE` |
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `GITHUB_TOKEN`, `CLOUDFLARE_API_TOKEN` | Never used. Read only to keep their values out of logs and diagnostics |
 
 System libraries also use the system's usual variables, such as the
