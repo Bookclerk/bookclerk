@@ -659,8 +659,9 @@ impl LibraryStore {
     }
 
     /// Replaces what is stored of each session, as far as `replaces` lets
-    /// it. The database compares and writes in one batch, so two reports of
-    /// a session at once cannot shorten it either.
+    /// it. Each session is compared and written in one batch, so two reports
+    /// of it at once cannot shorten it either, and a failed write leaves
+    /// what was stored.
     ///
     /// # Returns
     ///
@@ -723,11 +724,10 @@ impl LibraryStore {
                     params,
                 ));
             }
-            for statement in statements {
-                if let Some(done) = batches.push(statement)? {
-                    full.push(done);
-                }
-            }
+            // One batch per session, so a failure or another report of it
+            // never leaves half of it. A day is 97 slots at most, which
+            // with the delete is within what every database takes.
+            full.extend(batches.push_group(statements)?);
         }
         full.extend(batches.finish());
         for statements in full {

@@ -571,6 +571,34 @@ async fn an_unset_start_is_no_start_under_every_profile() {
     }
 }
 
+/// The longest session there can be, a day with the longest id, is replaced
+/// in one batch within every profile's limits.
+#[tokio::test]
+async fn a_day_long_session_is_one_write_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let (user, edition) = listener(&store, "Riley", "B0STATS011").await;
+        let id = "x".repeat(MAX_OUTSIDE_SESSION_ID_BYTES - "app:".len());
+        let session = OutsideSession {
+            source: "app",
+            id: &id,
+            user_id: user,
+            edition_id: &edition,
+            started_at: Some(at("2026-03-01T10:07:00Z")),
+            ended_at: at("2026-03-02T10:07:00Z"),
+            listened: minutes(24 * 60),
+        };
+        for _ in 0..2 {
+            assert!(store.record_outside_listening(&session).await.unwrap());
+            let heard = store.listening_slots(&[user], ALL).await.unwrap();
+            assert_eq!(heard.len(), 97, "{name}");
+            let total: u64 = heard.iter().map(|h| h.listened_ms).sum();
+            assert_eq!(total, minutes(24 * 60).get(), "{name}");
+        }
+    }
+}
+
 /// A finish the library saw is on the day its patron's clocks showed; a day
 /// they chose is that day everywhere.
 #[test]
