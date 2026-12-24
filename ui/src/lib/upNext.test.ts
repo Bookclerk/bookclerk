@@ -84,6 +84,22 @@ describe("UpNext", () => {
     expect(held.ids).toEqual(["c", "a"]);
   });
 
+  it("never stores a change after a sign-out it was asked for before", async () => {
+    const { list, read, write } = server("a", "b");
+    let answer: (works: WorkSummary[]) => void = () => {};
+    read.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    const sent = list.playNext("c");
+    const waiting = list.remove("a");
+    await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+    list.forget();
+    answer([{ id: "a" } as WorkSummary]);
+    await Promise.all([sent, waiting]);
+    expect(write).not.toHaveBeenCalled();
+    expect(list.works).toBeNull();
+    await list.playNext("d");
+    expect(write).toHaveBeenCalledWith(["d", "a", "b"]);
+  });
+
   it("stores nothing for a change that leaves the list as it is", async () => {
     const { list, write } = server("a", "b");
     await list.remove("c");

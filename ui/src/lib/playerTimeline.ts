@@ -251,6 +251,29 @@ export function chapterEnd(
 }
 
 /**
+ * The chapters there are to hear from a position on. A part's heading that
+ * starts where its first chapter does has no length and is not one of them.
+ *
+ * @param chapters - The chapters, starts non-decreasing.
+ * @param positionMs - Where the listener is.
+ * @param durationMs - The book's length; `null` until known.
+ * @returns Their indexes, the one playing first; empty without chapters.
+ */
+export function chaptersAhead(
+  chapters: readonly ChapterRange[],
+  positionMs: number,
+  durationMs: number | null,
+): number[] {
+  if (chapters.length === 0) return [];
+  const current = Math.max(0, chapterAt(chapters, positionMs));
+  const ahead = [...chapters.keys()].filter(
+    (index) =>
+      index >= current && chapterEnd(chapters, index, durationMs) > chapters[index].start_ms,
+  );
+  return ahead.length > 0 ? ahead : [current];
+}
+
+/**
  * Where a position falls on a stretch.
  *
  * @param stretch - The stretch.

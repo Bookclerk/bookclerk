@@ -737,6 +737,22 @@ describe("Player", () => {
     });
   });
 
+  it("counts only chapters with something to hear for the sleep timer", async () => {
+    const chapters = [
+      { title: "Chapter 1", start_ms: 0, end_ms: 60_000, depth: 0 },
+      { title: "Part 2", start_ms: 60_000, end_ms: 60_000, depth: 0 },
+      { title: "Chapter 2", start_ms: 60_000, end_ms: 120_000, depth: 1 },
+    ];
+    const w = world({ chapters });
+    await w.player.play(TARGET);
+    w.audio.ready(120);
+    await settle();
+    w.player.setSleepAfterChapters(2);
+    expect(w.player.state.sleepChapter).toBe(2);
+    w.player.setSleepAfterChapters(1);
+    expect(w.player.state.sleepChapter).toBe(0);
+  });
+
   it("has no chapter to sleep after in a book without any", async () => {
     const w = world();
     await w.player.play(TARGET);

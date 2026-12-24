@@ -59,6 +59,8 @@ export class UpNext {
   private underway = 0;
   /** Counts reads, changes and sign-outs, so an older answer never replaces a newer list. */
   private asked = 0;
+  /** Counts sign-outs, so a change asked for before one is never stored after it. */
+  private listener = 0;
 
   /**
    * An empty list that reads nothing until asked.
@@ -118,26 +120,34 @@ export class UpNext {
     return works;
   }
 
-  /** Forgets the list, when somebody else signs in. */
+  /**
+   * Forgets the list, when somebody else signs in, and drops the changes
+   * not yet sent: they were made to this listener's list.
+   */
   forget(): void {
+    this.listener += 1;
     this.asked += 1;
     this.show(null);
   }
 
   /**
    * Changes the list, from the one stored now. A change that leaves it as
-   * it is stores nothing.
+   * it is stores nothing, and so does one overtaken by a sign-out.
    *
    * @param change - Gives the new work ids for the current ones.
    * @returns Resolves once stored; rejects with what the route threw.
    */
   private change(change: (ids: string[]) => string[]): Promise<void> {
     this.underway += 1;
+    const { listener } = this;
     const run = async () => {
+      if (listener !== this.listener) return;
       this.asked += 1;
       const mine = this.asked;
       // Another device may have changed the list since it was read here.
       const now = await this.deps.read();
+      // The write would go out as whoever is signed in by now.
+      if (listener !== this.listener) return;
       const before = now.map((work) => work.id);
       const after = change(before);
       const same = after.length === before.length && after.every((id, at) => id === before[at]);

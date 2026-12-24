@@ -31,6 +31,7 @@ import { Player, type PlayTarget, type PlayerState } from "@/lib/player";
 import { audioEditions, playableEdition, targetFor } from "@/lib/playTarget";
 import { pauseBookFor } from "@/lib/sample";
 import { SamplePlayer, type SampleState } from "@/lib/samplePlayer";
+import { upNext } from "@/lib/upNext";
 
 /** Where the chosen speed is kept between visits. */
 const SPEED_KEY = "bookclerk.player.speed";
@@ -238,9 +239,14 @@ export function webPlayer(): Player {
   beforeSignOut(
     () => {
       sample.stop();
+      upNext.forget();
       return player.retire();
     },
-    () => player.readmit(),
+    () => {
+      // Whatever was pressed while the identity changed.
+      upNext.forget();
+      player.readmit();
+    },
   );
   shared = player;
   sharedSample = sample;

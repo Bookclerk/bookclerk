@@ -17,7 +17,14 @@ import type {
   PlaybackSession,
   PlaybackSynced,
 } from "@/lib/playback";
-import { chapterAt, chapterEnd, locate, nearestSpeed, trackStarts } from "@/lib/playerTimeline";
+import {
+  chapterAt,
+  chapterEnd,
+  chaptersAhead,
+  locate,
+  nearestSpeed,
+  trackStarts,
+} from "@/lib/playerTimeline";
 
 /** What the engine needs of an audio element (an `HTMLAudioElement` has it). */
 export interface AudioLike {
@@ -1386,11 +1393,11 @@ export class Player {
    *   kept within the ones left.
    */
   setSleepAfterChapters(count: number): void {
-    const { chapters, positionMs } = this.state;
-    if (chapters.length === 0) return;
-    const current = Math.max(0, chapterAt(chapters, positionMs));
-    const last = Math.min(chapters.length - 1, current + Math.max(1, Math.round(count)) - 1);
-    this.set({ ...AWAKE, sleepChapter: last });
+    const { chapters, positionMs, durationMs } = this.state;
+    const ahead = chaptersAhead(chapters, positionMs, durationMs);
+    if (ahead.length === 0) return;
+    const wanted = Math.min(ahead.length, Math.max(1, Math.round(count)));
+    this.set({ ...AWAKE, sleepChapter: ahead[wanted - 1] });
   }
 
   /**

@@ -38,6 +38,7 @@ import {
   SPEED_STEP,
   chapterAt,
   chapterEnd,
+  chaptersAhead,
   formatClock,
   formatRemaining,
   speedLabel,
@@ -146,12 +147,11 @@ export function SleepTool({
 }) {
   const { chapters, positionMs, durationMs, speed, sleepAt, sleepChapter } = state;
   const left = player.sleepRemainingMs();
-  const current = Math.max(0, chapterAt(chapters, positionMs));
-  const most = chapters.length - current;
+  const ahead = chaptersAhead(chapters, positionMs, durationMs);
   const byChapter = sleepChapter !== null;
   // The chapters it stops after; one, the chapter playing, until chosen.
-  const count = byChapter ? Math.max(1, sleepChapter - current + 1) : 1;
-  const stop = current + count - 1;
+  const count = byChapter ? Math.max(1, ahead.filter((index) => index <= sleepChapter).length) : 1;
+  const stop = ahead[count - 1] ?? 0;
   const until = Math.max(0, chapterEnd(chapters, stop, durationMs) - positionMs) / speed;
   const name = chapters[stop]?.title ?? "";
   const after = byChapter
@@ -200,7 +200,7 @@ export function SleepTool({
           <PlayerIconButton
             label="One chapter more"
             className={step}
-            disabled={count >= most}
+            disabled={count >= ahead.length}
             onClick={() => player.setSleepAfterChapters(count + 1)}
           >
             <Plus className="h-5 w-5" />
