@@ -156,7 +156,7 @@ pub fn person_change_if(
     [
         batch::exec(
             &format!(
-                "UPDATE person_changes SET token = ?, changed_at = ? \
+                "UPDATE person_changes SET token = ?, changed_at = ?, split_with = '' \
                  WHERE user_id = ? AND kind = ? AND local_ref = ? AND {condition}"
             ),
             update,
@@ -171,6 +171,50 @@ pub fn person_change_if(
             insert,
         ),
     ]
+}
+
+/// The markers a work split adds for each linked person's row of `kind` on
+/// the split work: one for the copy on `new_id`, and one for the original,
+/// whose strongest identifier may have moved to the new work, so that no
+/// library knows its state under the name it has now.
+///
+/// Each names the other work in `split_with`, for
+/// [`LibraryStore::split_record`]. A local write still waiting on the
+/// original keeps its own marker.
+///
+/// # Arguments
+///
+/// * `kind` - [`PersonKind::TitleState`] or [`PersonKind::Review`].
+/// * `table` - The kind's table, keyed `(user_id, work_id)`, with an
+///   `updated_at`.
+/// * `work_id` - The work split.
+/// * `new_id` - The new work; nothing is marked when it does not exist.
+pub(super) fn split_change_markers(
+    kind: PersonKind,
+    table: &'static str,
+    work_id: &str,
+    new_id: &str,
+) -> [TypedDbStatement; 2] {
+    [(new_id, work_id), (work_id, new_id)].map(|(local_ref, other)| {
+        batch::exec(
+            &format!(
+                "INSERT OR IGNORE INTO person_changes \
+                 (user_id, kind, local_ref, changed_at, token, split_with) \
+                 SELECT s.user_id, ?, ?, s.updated_at, ?, ? FROM {table} s \
+                 WHERE s.work_id = ? \
+                 AND EXISTS (SELECT 1 FROM person_links l WHERE l.user_id = s.user_id) \
+                 AND EXISTS (SELECT 1 FROM works w WHERE w.id = ?)"
+            ),
+            vec![
+                batch::text(kind.as_str()),
+                batch::text(local_ref),
+                batch::text(&uuid::Uuid::new_v4().to_string()),
+                batch::text(other),
+                batch::text(work_id),
+                batch::text(new_id),
+            ],
+        )
+    })
 }
 
 /// The marker for a Discover subject's write: only a first-party user's
@@ -1088,12 +1132,252 @@ impl LibraryStore {
         Ok(held)
     }
 
+    /// The records that speak for a title state or review row, newest first:
+    /// of `held` (the ones last written from or onto it), those whose key
+    /// still names this work, and the one held under the key the row has
+    /// now.
+    ///
+    /// A work split can move the identifier a record is keyed by to the
+    /// other work. The record then speaks for that work, whichever row it
+    /// was last written from.
+    ///
+    /// # Arguments
+    ///
+    /// * `user_id` - The person.
+    /// * `kind` - The row's kind; for any but these two `held` is answered
+    ///   as it is.
+    /// * `work_id` - The local work.
+    /// * `named` - The row's key now, when it has one.
+    /// * `held` - Its records by [`Self::records_for_target`].
+    async fn records_of_work(
+        &self,
+        user_id: i64,
+        kind: PersonKind,
+        work_id: &str,
+        named: Option<&str>,
+        held: Vec<StoredRecord>,
+    ) -> Result<Vec<StoredRecord>> {
+        if !matches!(kind, PersonKind::TitleState | PersonKind::Review) {
+            return Ok(held);
+        }
+        let mut own = Vec::with_capacity(held.len());
+        for record in held {
+            let moved = named != Some(record.record_key.as_str())
+                && match keyed_ref(&record) {
+                    Some(item) => self
+                        .resolve_work(&item)
+                        .await?
+                        .is_some_and(|found| found != work_id),
+                    None => false,
+                };
+            if !moved {
+                own.push(record);
+            }
+        }
+        let Some(key) = named else {
+            return Ok(own);
+        };
+        if own.iter().any(|record| record.record_key == key) {
+            return Ok(own);
+        }
+        let rows = bookclerk_db_exec::query_canonical(
+            self.db(),
+            "SELECT record_key, version, body, target, applied FROM person_records \
+             WHERE user_id = ? AND kind = ? AND record_key = ?",
+            [
+                Value::from(user_id),
+                Value::from(kind.as_str()),
+                Value::from(key),
+            ],
+        )
+        .await
+        .map_err(orm)?;
+        if let Some(row) = rows.first() {
+            own.extend(stored_record(row)?);
+            own.sort_by(|a, b| b.hlc.cmp(&a.hlc));
+        }
+        Ok(own)
+    }
+
+    /// The writes that settle one row a work split wrote or renamed (a
+    /// marker with `split_with`). The person never said anything about this
+    /// book apart from the other, so what they did say comes first:
+    ///
+    /// - A record held under the row's key moves to this row with its book.
+    ///   When it says something else than the row (the person's word from
+    ///   before the titles were joined, on another library), it waits
+    ///   again, and the next apply pass writes it here.
+    /// - Otherwise the row becomes a record that repeats the one the joined
+    ///   work was last written from: the same version, so any change made
+    ///   since wins, and the same link, so a library is never sent back its
+    ///   own words and leaving it takes them all away. A review carries no
+    ///   choice about posting: it was made once, for the original.
+    ///
+    /// # Arguments
+    ///
+    /// * `user_id` - The person.
+    /// * `marker` - The marker.
+    /// * `current` - The row as a record; `None` when it cannot be named.
+    /// * `newest` - The newest record that speaks for the row
+    ///   ([`Self::records_of_work`]).
+    /// * `fallback` - The version when the joined work has no record.
+    ///
+    /// # Returns
+    ///
+    /// The writes, and true when they store a new record (their first two
+    /// statements then say whether it was taken).
+    async fn split_record(
+        &self,
+        user_id: i64,
+        marker: &SplitMarker<'_>,
+        current: Option<PersonState>,
+        newest: Option<&StoredRecord>,
+        fallback: Hlc,
+    ) -> Result<(Vec<TypedDbStatement>, bool)> {
+        let Some(mut current) = current else {
+            return Ok((Vec::new(), false));
+        };
+        let kind = current.kind().as_str();
+        let key = |record_key: &str| {
+            vec![
+                batch::int(user_id),
+                batch::text(kind),
+                batch::text(record_key),
+            ]
+        };
+        // The record of the joined work's last write is on either row by
+        // now, whichever marker came first.
+        let source = bookclerk_db_exec::query_canonical(
+            self.db(),
+            "SELECT record_key, applied_version, applied_via FROM person_records \
+             WHERE user_id = ? AND kind = ? AND applied_target IN (?, ?) \
+             ORDER BY applied_version DESC LIMIT 1",
+            [
+                Value::from(user_id),
+                Value::from(kind),
+                Value::from(marker.local_ref),
+                Value::from(marker.split_with),
+            ],
+        )
+        .await
+        .map_err(orm)?;
+        if let Some(newest) = newest {
+            let mut statements: Vec<TypedDbStatement> = ["target", "applied_target"]
+                .into_iter()
+                .map(|column| {
+                    let mut params = vec![batch::text(marker.local_ref)];
+                    params.extend(key(&newest.record_key));
+                    params.push(batch::text(marker.split_with));
+                    batch::exec(
+                        &format!(
+                            "UPDATE person_records SET {column} = ? WHERE user_id = ? \
+                             AND kind = ? AND record_key = ? AND {column} = ?"
+                        ),
+                        params,
+                    )
+                })
+                .collect();
+            // The joined work's last record stands even where the row moved
+            // on without one (a finish that came with a position).
+            let last_written = match source.first() {
+                Some(row) => text_col(row, "record_key")? == newest.record_key,
+                None => false,
+            };
+            if !last_written && !same_said(&current, &newest.state) {
+                let mut params = key(&newest.record_key);
+                params.push(batch::text(&newest.hlc.encode()));
+                statements.push(batch::exec(
+                    &format!(
+                        "UPDATE person_records SET applied = {APPLY_PENDING}, waited_at = '' \
+                         WHERE user_id = ? AND kind = ? AND record_key = ? AND version = ?"
+                    ),
+                    params,
+                ));
+            }
+            return Ok((statements, false));
+        }
+        let Some(record_key) = current.key().filter(|_| !current.is_tombstone()) else {
+            return Ok((Vec::new(), false));
+        };
+        let (hlc, via) = match source.first() {
+            Some(row) => (
+                text_opt_col(row, "applied_version")?
+                    .and_then(|version| Hlc::decode(&version))
+                    .unwrap_or(fallback),
+                text_opt_col(row, "applied_via")?.unwrap_or_default(),
+            ),
+            None => (fallback, String::new()),
+        };
+        current.cap_change_times(hlc.ms);
+        if let PersonState::Review {
+            state: Some(review), ..
+        } = &mut current
+        {
+            review.post_to_store = None;
+        }
+        let statements = record_write(
+            user_id,
+            &record_key,
+            &hlc,
+            &current,
+            Some(marker.local_ref),
+            &via,
+            APPLY_DONE,
+            &now_str(),
+            &WriteGuard::Marker {
+                local_ref: marker.local_ref,
+                token: marker.token,
+            },
+        )?;
+        Ok((statements, true))
+    }
+
+    /// Whether a removal of the title state or review at `target` names a
+    /// record that was never written there, while another record the person
+    /// has not removed was: one of two books kept as one work here, whose
+    /// copy was removed where they are two. The row stays.
+    async fn removes_another(
+        &self,
+        user_id: i64,
+        record: &StoredRecord,
+        target: &str,
+        on_target: &[StoredRecord],
+    ) -> Result<bool> {
+        let kind = record.state.kind();
+        let another = on_target.iter().any(|held| {
+            held.applied == APPLY_DONE
+                && held.record_key != record.record_key
+                && !held.state.is_tombstone()
+        });
+        if !record.state.is_tombstone()
+            || !matches!(kind, PersonKind::TitleState | PersonKind::Review)
+            || !another
+        {
+            return Ok(false);
+        }
+        let wrote = bookclerk_db_exec::query_canonical(
+            self.db(),
+            "SELECT 1 AS present FROM person_records \
+             WHERE user_id = ? AND kind = ? AND record_key = ? AND applied_target = ?",
+            [
+                Value::from(user_id),
+                Value::from(kind.as_str()),
+                Value::from(record.record_key.as_str()),
+                Value::from(target),
+            ],
+        )
+        .await
+        .map_err(orm)?;
+        Ok(wrote.is_empty())
+    }
+
     /// Turns local writes into records: for each change marker, reads the
     /// person's row as it stands, and when it differs from the newest
     /// record held for that row, stores a record versioned by the write's
     /// time (and later than the record the row was last written from) and
     /// queues it on every link of the person. A received record that is
-    /// newer still and waits to be written keeps its place. Markers of a
+    /// newer still and waits to be written keeps its place. A row a work
+    /// split wrote is settled by [`Self::split_record`]. Markers of a
     /// person with no link are dropped.
     ///
     /// # Arguments
@@ -1112,7 +1396,7 @@ impl LibraryStore {
         let markers = bookclerk_db_exec::query_canonical(
             self.db(),
             &format!(
-                "SELECT user_id, kind, local_ref, changed_at, token FROM person_changes \
+                "SELECT user_id, kind, local_ref, changed_at, token, split_with FROM person_changes \
                  ORDER BY changed_at, user_id, kind, local_ref LIMIT {PERSON_CHANGES_PAGE}"
             ),
             [],
@@ -1125,6 +1409,7 @@ impl LibraryStore {
             let kind_text = text_col(marker, "kind")?;
             let local_ref = text_col(marker, "local_ref")?;
             let token = text_col(marker, "token")?;
+            let split_with = text_col(marker, "split_with")?;
             // The write's own time versions it, so the newer of a local
             // write and a record that crossed meanwhile wins.
             let written_ms = chrono::DateTime::parse_from_rfc3339(&text_col(marker, "changed_at")?)
@@ -1132,15 +1417,28 @@ impl LibraryStore {
                 .and_then(|at| u64::try_from(at.timestamp_millis()).ok())
                 .map_or(now_ms, |at| at.min(now_ms));
             let mut statements = Vec::new();
+            let mut wrote = false;
             if let Some(kind) = PersonKind::parse(&kind_text) {
                 let held = self.records_for_target(user_id, kind, &local_ref).await?;
+                let mut current = self.local_state(user_id, kind, &local_ref, None).await?;
+                let named = current.as_ref().and_then(PersonState::key);
+                let held = self
+                    .records_of_work(user_id, kind, &local_ref, named.as_deref(), held)
+                    .await?;
                 let newest = held.first();
-                let mut current = self.local_state(user_id, kind, &local_ref, newest).await?;
+                if current.is_none() && newest.is_some() {
+                    // Named by the held record once its own names are gone.
+                    current = self.local_state(user_id, kind, &local_ref, newest).await?;
+                }
                 // A removal names what the held record named, so the
                 // other side drops that record (a follow held under an id
-                // merged since keeps its old key).
+                // merged since keeps its old key). Under the same key the
+                // row's own names stand: the held record may also name a
+                // book split off since, whose state stays.
                 if let (Some(state), Some(newest)) = (&current, newest) {
-                    if state.is_tombstone() {
+                    if state.is_tombstone()
+                        && state.key().as_deref() != Some(newest.record_key.as_str())
+                    {
                         current = Some(tombstone_of(&newest.state));
                     }
                 }
@@ -1161,7 +1459,21 @@ impl LibraryStore {
                         "a person's row cannot cross a link"
                     );
                 }
-                if let (true, None, Some(mut current)) = (changed, refused, current) {
+                if !split_with.is_empty() {
+                    (statements, wrote) = self
+                        .split_record(
+                            user_id,
+                            &SplitMarker {
+                                local_ref: &local_ref,
+                                token: &token,
+                                split_with: &split_with,
+                            },
+                            current.filter(|_| refused.is_none()),
+                            newest,
+                            Hlc::next(None, written_ms, origin),
+                        )
+                        .await?;
+                } else if let (true, None, Some(mut current)) = (changed, refused, current) {
                     if let Some(record_key) = current.key() {
                         // Later than the record the row was last written
                         // from (the write follows it), but not forced past
@@ -1187,10 +1499,10 @@ impl LibraryStore {
                                 token: &token,
                             },
                         )?);
+                        wrote = true;
                     }
                 }
             }
-            let wrote = !statements.is_empty();
             // Only the marker this pass read: a write since gave it a new
             // token, and its state is turned into a record next pass.
             statements.push(batch::exec(
@@ -1454,12 +1766,17 @@ impl LibraryStore {
                 waiting.push(wait(row)?);
                 continue;
             }
-            let newer = self
+            let on_target = self
                 .records_for_target(user, record.state.kind(), &target)
-                .await?
-                .into_iter()
-                .any(|held| held.applied == APPLY_DONE && held.hlc > record.hlc);
-            if newer {
+                .await?;
+            // Newer, or the same words under this book's other name: a
+            // work split repeats a record's version for the other work.
+            let newer = on_target.iter().any(|held| {
+                held.applied == APPLY_DONE
+                    && (held.hlc > record.hlc
+                        || (held.hlc == record.hlc && same_said(&record.state, &held.state)))
+            });
+            if newer || self.removes_another(user, &record, &target, &on_target).await? {
                 self.settle_record(user, &record, APPLY_SKIPPED, Some(&target))
                     .await?;
                 continue;
@@ -2565,6 +2882,53 @@ impl LibraryStore {
             }
         }
     }
+}
+
+/// A change marker a work split wrote.
+struct SplitMarker<'a> {
+    /// The row: one of the split's two works.
+    local_ref: &'a str,
+    /// The token read with the marker.
+    token: &'a str,
+    /// The other work.
+    split_with: &'a str,
+}
+
+/// True when `copy` says nothing that `held` does not: the same state,
+/// where a review with no choice about posting agrees with any.
+fn same_said(copy: &PersonState, held: &PersonState) -> bool {
+    match (copy, held) {
+        (
+            PersonState::Review { state: Some(x), .. },
+            PersonState::Review { state: Some(y), .. },
+        ) => {
+            x.title == y.title
+                && x.text == y.text
+                && (x.post_to_store.is_none() || x.post_to_store == y.post_to_store)
+        }
+        _ => same_state(copy, held),
+    }
+}
+
+/// The one name in a title state or review record that its key was made
+/// from: its catalog id, else the strongest identifier. `None` for another
+/// kind, or a key none of its names make.
+fn keyed_ref(record: &StoredRecord) -> Option<ItemRef> {
+    let (PersonState::TitleState { work, .. } | PersonState::Review { work, .. }) = &record.state
+    else {
+        return None;
+    };
+    let catalog = work.catalog.iter().map(|catalog| ItemRef {
+        catalog: Some(catalog.clone()),
+        ids: Vec::new(),
+    });
+    let ids = work.ids.iter().map(|id| ItemRef {
+        catalog: None,
+        ids: vec![id.clone()],
+    });
+    catalog
+        .chain(ids)
+        .find(|item| item.key().as_deref() == Some(record.record_key.as_str()))
 }
 
 /// Where a received record lands.

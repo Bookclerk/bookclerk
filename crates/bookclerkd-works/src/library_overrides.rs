@@ -344,6 +344,19 @@ pub(crate) async fn post_work_split(
         Err(err) => return Err(failed("post_work_split", &err)),
     };
     let library = state.library_snapshot().await;
+    // What people changed just before the split becomes records while the
+    // work is still one, so each change crosses under the name it was made
+    // for. A person with no link has nothing waiting.
+    let settle = async {
+        let origin = bookclerk_control_plane::load_library_row(&library)
+            .await?
+            .map_or_else(|| "library".to_string(), |row| row.library_id);
+        let now_ms = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or(0);
+        library.materialize_person_changes(&origin, now_ms).await
+    };
+    if let Err(err) = settle.await {
+        return Err(failed("post_work_split", &err));
+    }
     let outcome = match library
         .split_work(&id, request.expression_ids(), user_id)
         .await

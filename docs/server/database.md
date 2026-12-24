@@ -1534,7 +1534,8 @@ library holds as works, expressions and editions:
   `PUT /api/library/works/{id}/state`. Discover reads its taste from here.
 - `user_reviews`: one user's review of a work (headline and text),
   keyed `(user_id, work_id)`, with whether the user asked to post it on
-  their store (`post_to_store`). Written with
+  their store (`post_to_store`, null while they never chose, which posts
+  nothing). Written with
   `PUT /api/library/works/{id}/state` and by store sync. Removed with its
   user or work.
 - `store_personal_sync`: per store account (`plugin_key`, `account_id`),

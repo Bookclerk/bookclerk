@@ -693,6 +693,9 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         r"CREATE INDEX IF NOT EXISTS idx_person_outbox_link ON person_outbox(link_id, id)",
     ),
     // Local writes to a linked person's state not yet turned into records.
+    // `split_with` is set for a row a work split wrote or renamed, to the
+    // other of its two works: the row fills in for a record no library has
+    // yet, and never replaces one. Empty for the person's own write.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS person_changes (
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -700,6 +703,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         local_ref TEXT NOT NULL,
         changed_at TEXT NOT NULL,
         token TEXT NOT NULL DEFAULT '',
+        split_with TEXT NOT NULL DEFAULT '',
         PRIMARY KEY (user_id, kind, local_ref)
     )",
     ),
@@ -3625,7 +3629,9 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     // One patron's own review of a work: a title and its text, and whether
     // the store personal-state sync may post it on the store account the
     // patron is linked to (docs/adr/store-personal-state.md). Off until
-    // the patron ticks it. `changed_at` is when the text was last written,
+    // the patron ticks it; NULL (also off) while they never chose for this
+    // work, so the row says nothing about it to their other libraries
+    // (docs/adr/person-state.md). `changed_at` is when the text was last written,
     // or the store's own change time for a review the sync pulled.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS user_reviews (
@@ -3633,7 +3639,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         work_id TEXT NOT NULL REFERENCES works(id) ON DELETE CASCADE,
         title TEXT,
         body TEXT NOT NULL,
-        post_to_store INTEGER NOT NULL DEFAULT 0,
+        post_to_store INTEGER,
         updated_at TEXT NOT NULL,
         changed_at TEXT,
         PRIMARY KEY (user_id, work_id)

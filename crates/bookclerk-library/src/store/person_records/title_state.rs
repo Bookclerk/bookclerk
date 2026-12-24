@@ -111,8 +111,9 @@ pub(super) fn same_title_state(a: &TitleState, b: &TitleState) -> bool {
     values(a) == values(b)
 }
 
-/// True when two reviews say the same and may be posted alike, whenever
-/// they changed.
+/// True when two reviews say the same and carry the same choice about
+/// posting, whenever they changed. No choice is not a "no": a receiver
+/// keeps its own for the first and turns it off for the second.
 pub(super) fn same_review(a: &ReviewState, b: &ReviewState) -> bool {
     a.title == b.title && a.text == b.text && a.post_to_store == b.post_to_store
 }
@@ -175,7 +176,7 @@ impl LibraryStore {
                     .map(|title| wire_text(&title, MAX_REVIEW_TITLE_BYTES))
                     .filter(|title| !title.is_empty()),
                 text,
-                post_to_store: row.post_to_store != 0,
+                post_to_store: row.post_to_store.map(|post| post != 0),
                 changed_at_ms: change_ms(row.changed_at.as_deref()),
             })
         }))
@@ -263,7 +264,8 @@ fn set_or_clear<T>(value: Option<T>) -> FieldEdit<T> {
 
 /// The writes that put a review record from another library into
 /// `user_reviews`, without change markers; `None` removes the review. The
-/// person's choice about posting it to a store crosses with it.
+/// person's choice about posting it to a store crosses with it; a record
+/// without one leaves the choice stored here alone.
 ///
 /// # Arguments
 ///
@@ -288,7 +290,7 @@ pub(super) fn imported_review(
         user_id,
         work_id,
         review.as_ref(),
-        state.map(|state| state.post_to_store),
+        state.and_then(|state| state.post_to_store),
         now,
         &store_time(state.and_then(|s| s.changed_at_ms).unwrap_or(0), written),
     )
