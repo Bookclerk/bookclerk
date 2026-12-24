@@ -2150,6 +2150,19 @@ value holds (signed 64-bit in `[vars]`, up to unsigned 64-bit in an event
     three dot-separated ASCII numbers of one to nine digits without
     leading zeros.
 
+### EDItEUR files (Python)
+
+- **Thema page reader** (`newest_links` in `scripts/editeur_files.py`).
+  `editeur-files.yml` reads EDItEUR's Thema page each month to find the newest
+  Thema scheme and BISAC mapping, then downloads both to compare them with the
+  bundled copies.
+  - Test and corpus: `scripts/tests/test_editeur_files.py`,
+    `scripts/tests/editeur_files_corpus/`.
+  - Oracle: a refusal, or the newest file of each kind among links whose
+    paths are taken apart by hand. Every address is `https` on EDItEUR's own
+    host, and every name is plain letters, digits, dots, spaces and
+    underscores.
+
 ### Desktop installers (Python)
 
 - **Desktop installer eligibility** (`trusted_runs` and `has_package` in
