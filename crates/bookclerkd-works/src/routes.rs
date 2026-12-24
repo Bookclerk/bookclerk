@@ -85,6 +85,7 @@ fn shared_routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(crate::my_taste::reset_taste_choices))
         .routes(routes!(crate::library_works::get_work))
         .routes(routes!(crate::entity_pages::get_series_page))
+        .routes(routes!(crate::similar_entities::get_similar_series))
         .routes(routes!(crate::follows::list_follows))
         .routes(routes!(
             crate::follows::put_follow,
@@ -92,6 +93,7 @@ fn shared_routes() -> OpenApiRouter<Arc<AppState>> {
         ))
         .routes(routes!(crate::follows::wish_series))
         .routes(routes!(crate::entity_pages::get_person_page))
+        .routes(routes!(crate::similar_entities::get_similar_people))
         .routes(routes!(crate::entity_pages::get_work_entities))
         .routes(routes!(crate::book_pages::get_work_card))
         .routes(routes!(crate::book_pages::get_store_book))

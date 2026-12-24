@@ -1526,7 +1526,7 @@ fn operator_only_routes() -> OpenApiRouter<Arc<AppState>> {
 fn node_admin_routes() -> OpenApiRouter<Arc<AppState>> {
     OpenApiRouter::new()
         .routes(routes!(crate::config_authority::get_nodes))
-        // Settings → Shared branches: every shared node for the operator or an Owner.
+        // Settings → Branches: every shared node for the operator or an Owner.
         .routes(routes!(crate::config_authority::get_shared_branches))
         .routes(routes!(crate::config_authority::put_node_runtime))
         .routes(routes!(crate::config_authority::get_library_status))
@@ -1868,6 +1868,9 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
                 // The Observability page (logs, traces and metrics).
                 "/observability",
                 "/settings",
+                // One Settings page, and one patron's page under it.
+                "/settings/{page}",
+                "/settings/{page}/{id}",
                 // Join a library: the owner's consent page and the
                 // joining install's callback.
                 "/join/approve",

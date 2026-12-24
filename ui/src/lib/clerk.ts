@@ -3,7 +3,7 @@
  * a **clerk** (a client app that shows the person's books there, not a
  * branch).
  *
- * - Settings → Library → Library cards lists the cards this install holds
+ * - Settings → Other libraries → Library cards lists the cards this install holds
  *   and signs one out. "Sign in with a library card" reads the library
  *   (`/api/config/clerk/inspect`), asks for the fingerprint of a
  *   self-signed library and a name for this computer, then starts the

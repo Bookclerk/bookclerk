@@ -54,7 +54,7 @@ function ChoiceCard({ title, children, onChoose }: ChoiceCardProps) {
  * Starting a library in the desktop window then asks for a recovery copy
  * of the library key, which the window keeps in the OS keychain where no
  * backup of the library folder reaches it. The step can be skipped after a
- * warning; Settings → Server Settings reminds the operator until a copy is
+ * warning; Settings → Address and safety reminds the operator until a copy is
  * saved.
  *
  * The desktop window first asks what this computer is, since only there is
@@ -125,12 +125,12 @@ export function WelcomeScreen({
         lead={
           <>
             This {here} is now a branch of <strong>{joinedTo}</strong>. The library's plugins ask
-            before they run here; approve them under Settings → Library.
+            before they run here; approve them under Settings → Branches.
           </>
         }
       >
         <Button type="button" onClick={onJoined}>
-          Open Settings → Library
+          Open Settings → Branches
         </Button>
       </JoinShell>
     );

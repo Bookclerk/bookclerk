@@ -1,8 +1,8 @@
 //! On a clerk: the libraries this install holds a library card for, and
 //! the books it reads from them for its person.
 //!
-//! A clerk signs in to a library as a person ([`api`]: Settings → Library
-//! → Library cards) and is not a node of it: it claims no work, runs none
+//! A clerk signs in to a library as a person ([`api`]: Settings → Other libraries → Library
+//! cards) and is not a node of it: it claims no work, runs none
 //! of that library's plugins, and holds a card instead of node keys
 //! (`bookclerk_control_plane::record_clerk_link`).
 //!

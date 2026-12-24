@@ -50,7 +50,7 @@ someone already runs. See [Join a library as a branch](branches.md).
 The operator runs the server, but cannot connect stores or own books. So
 next you create an account for yourself, as the first **Owner**.
 
-1. Open **Settings → User Management** and create the Owner.
+1. Open **Settings → All patrons** and add the Owner.
 2. Open the invite link Bookclerk gives you.
 3. Choose a password or a passkey.
 
@@ -66,8 +66,8 @@ Each store is a plugin, and a plugin runs only once the operator allows it.
 Once an Owner exists, the operator token no longer signs in to the web app,
 so you unlock the operator settings from your own account:
 
-1. As the Owner, open **Settings → Account** and choose **Operator
-   elevation**. Confirm with your password or passkey.
+1. As the Owner, open **Settings → Your account** and turn on **Operator
+   access**. Confirm with your password or passkey.
 2. Open **Settings → Plugins**.
 3. Enable each store you buy from. Bookclerk first shows what the plugin
    asks for, such as the store web addresses it needs to reach.
@@ -99,7 +99,7 @@ inside `BookclerkFiles`. To save them somewhere else, see
 
 > [!IMPORTANT]
 > Bookclerk downloads nothing on its own until you turn on **Auto acquire**
-> in **Settings → Server Settings**. Leave it off until you are happy with
+> in **Settings → Getting books**. Leave it off until you are happy with
 > where files land.
 
 ## Next steps

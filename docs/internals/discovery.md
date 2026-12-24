@@ -2837,6 +2837,65 @@ stored.
   the grid keeps reading. The Library's
   **Series**, **Authors** and **Narrators** views show them as tiles.
 
+### Similar series and people
+
+`GET /api/series/{id}/similar` and `GET /api/contributors/{id}/similar`
+(`role` as on the page) answer what a page's books are known for and which
+series, authors or narrators are most like it. They take longer than the
+page, so a client asks for them once the page is shown.
+
+A series or person points where its books point: the mean of the books'
+vectors in the [space being read](#which-space-serves), each first at
+length 1 and with the mean of the library's own books taken out (from 20
+books on). Without that step every pair looks alike, because all books
+are: on the 441 books of the [taste evaluation](taste-evaluation.md), a
+history writer stands at 0.43 from an epic fantasy one before it and at
+about 0 after it, while two fantasy writers stand at 0.53. Two are alike
+from 0.2 on (`LEAST_ALIKE`), or from 0.65 on in a library of fewer than 20
+books, where nothing is taken out. A page with more than 200 books is
+measured, and known for its genres and themes, by 200 of them, the
+library's own first.
+
+1. **Who to measure.** The 16 whose books come nearest among the 300 books
+   of the library nearest to the page's mean, and the 16 that come first
+   among up to 200 store books: those a store
+   [relates](#edges-from-the-pool) to the page's own, then, when these are
+   fewer than 40, the most rated of the page's first genre at the stores,
+   in the marketplaces and in the languages its own books are sold in. No
+   store is asked.
+2. **What is left out.** The page's own series or person, one that shares
+   half of its books or more with the page (a second listing of a series, a
+   co-author), `Full Cast`, and whatever the caller's scope hides, by name
+   or book by book. The scope is applied before anything is measured
+   and before the limits above and below are, to the library's mean too, so
+   a hidden book moves no order and takes no other book's place.
+3. **How alike.** Each is measured by up to 30 of its books. A library book
+   is read by its own vector, a store book by that of the text Discover
+   embeds it from. A store book never embedded has none: when that leaves
+   someone without a single vector, one of their books is embedded in the
+   background (24 at most for one answer), and a later read counts it
+   if the model made its vector.
+   `pending` is true while the model works on them, and when it is too busy
+   to start, so that asking again may start it. It is false when nothing will
+   come: no model of this space is here, or it failed within the last
+   minute, when it is left alone. The books then stay out of the list.
+
+The closest 12 are listed, each with how many of its books the caller may
+see and how many the library holds, up to five covers, and `shared`: up to
+three genres and themes both are known for. A series names its authors, a
+person has the picture a store gave.
+
+**Known for** (`known_for`) needs no model. A genre or theme is a concept of
+the [genre vocabulary](#precomputed-shelves), with the id the Library's
+`genre` filter takes. A genre is listed when a third of the page's books
+with a genre carry it or one below it, a theme when a quarter do, and at
+least two books when there are more than one; those that 200 other books of
+the library lack come first, and a genre gives way to a narrower one that
+half of its books carry. Themes the vocabulary has no concept for are
+phrases of the descriptions, found as [axis names](#taste-axes) are: in a
+third of the books, clearly rarer elsewhere, and without a word of the
+series' or person's name. They carry no id. Every one lists its works.
+
 ### Recording tracks
 
 A work can be recorded more than once: narrated, dramatised by a full
