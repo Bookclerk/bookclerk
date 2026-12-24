@@ -78,12 +78,21 @@ fn dune(product: &str, abridged: bool) -> resolve::Listing {
 /// The work, unabridged expression and abridged expression of two
 /// recorded Dune listings.
 async fn merged(store: &LibraryStore) -> (String, String, String) {
+    merged_as(store, "FULL", "SHORT").await
+}
+
+/// [`merged`] with the two listings' ASINs.
+async fn merged_as(
+    store: &LibraryStore,
+    full_asin: &str,
+    short_asin: &str,
+) -> (String, String, String) {
     let full = store
-        .record_catalog_listing(&dune("FULL", false))
+        .record_catalog_listing(&dune(full_asin, false))
         .await
         .unwrap();
     let short = store
-        .record_catalog_listing(&dune("SHORT", true))
+        .record_catalog_listing(&dune(short_asin, true))
         .await
         .unwrap();
     let full_edition = editions::Entity::find_by_id(full.listing.edition_id.clone())
@@ -308,12 +317,15 @@ async fn a_split_copies_reading_state_and_reviews_without_posting_them() {
             "{name}: every field and change time is copied"
         );
 
-        for (user, post) in [(ana.id, 1), (ben.id, 0)] {
+        for (user, post) in [(ana.id, Some(1)), (ben.id, Some(0))] {
             let review = |work: &str| user_reviews::Entity::find_by_id((user, work.to_string()));
             let old = review(&work).one(store.db()).await.unwrap().unwrap();
             let copy = review(&new).one(store.db()).await.unwrap().unwrap();
             assert_eq!(old.post_to_store, post, "{name}: the original keeps it");
-            assert_eq!(copy.post_to_store, 0, "{name}: the copy is not posted");
+            assert_eq!(
+                copy.post_to_store, None,
+                "{name}: no choice made for the copy"
+            );
             assert_eq!(copy.title, old.title, "{name}");
             assert_eq!(copy.body, old.body, "{name}");
             assert_eq!(
@@ -446,4 +458,566 @@ async fn the_most_expressions_a_split_names_move_in_one_batch_under_every_profil
         assert_eq!(left, 1, "{name}: only the unabridged expression stays");
         assert_eq!(work_of(store, &full).await, work, "{name}");
     }
+}
+
+/// The ASIN of the unabridged Dune, the one the merged work's records are
+/// keyed by.
+const FULL_ASIN: &str = "B0SPLIT001";
+/// The ASIN of the abridged Dune.
+const SHORT_ASIN: &str = "B0SPLIT002";
+
+/// One linked library of the split tests.
+struct Linked {
+    /// Its store.
+    store: LibraryStore,
+    /// The person's user id there.
+    user: i64,
+    /// Its library id, the origin of its records.
+    origin: &'static str,
+    /// The link it exchanges the person's state over.
+    link: &'static str,
+    /// The unabridged expression.
+    full: String,
+    /// The abridged expression.
+    short: String,
+}
+
+impl Linked {
+    /// A library that holds both Dunes as one work.
+    async fn new(profile: Profile, origin: &'static str, link: &'static str) -> Self {
+        let store = sqlite::memory(profile).await.into_store();
+        let user = store
+            .create_user(UserRole::Member, Some("Riley"), None)
+            .await
+            .unwrap()
+            .id;
+        let (_, full, short) = merged_as(&store, FULL_ASIN, SHORT_ASIN).await;
+        store.bind_person_link(link, user).await.unwrap();
+        Self {
+            store,
+            user,
+            origin,
+            link,
+            full,
+            short,
+        }
+    }
+
+    /// Splits `moved` off its work.
+    async fn split(&self, moved: &str) {
+        let work = work_of(&self.store, moved).await;
+        let outcome = self
+            .store
+            .split_work(&work, &[moved.to_string()], None)
+            .await
+            .unwrap();
+        assert!(matches!(outcome, SplitOutcome::Split { .. }), "{outcome:?}");
+    }
+
+    /// Saves the person's shelf, rating and review, posted or not, on the
+    /// work of `expression`.
+    async fn record(&self, expression: &str, text: &str, post: bool) {
+        let work = work_of(&self.store, expression).await;
+        self.store
+            .edit_title_state_and_review(
+                self.user,
+                &work,
+                &UserStateEdit {
+                    reading_status: FieldEdit::Set(crate::models::ReadingShelf::Read),
+                    finished_on: FieldEdit::Set("2026-01-09".into()),
+                    rating_overall: FieldEdit::Set(4.5),
+                    ..UserStateEdit::default()
+                },
+                Some((
+                    Some(&crate::store::personal_merge::Review {
+                        title: None,
+                        text: text.into(),
+                    }),
+                    Some(post),
+                )),
+            )
+            .await
+            .unwrap();
+    }
+
+    /// The review on the work of `expression`: its text and whether it may
+    /// be posted.
+    async fn review(&self, expression: &str) -> Option<(String, bool)> {
+        let work = work_of(&self.store, expression).await;
+        self.store
+            .user_review(self.user, &work)
+            .await
+            .unwrap()
+            .map(|r| (r.review.text, r.post_to_store))
+    }
+
+    /// The title-state row on the work of `expression`.
+    async fn state(&self, expression: &str) -> Option<crate::entities::user_title_state::Model> {
+        let work = work_of(&self.store, expression).await;
+        crate::entities::user_title_state::Entity::find_by_id((self.user, work))
+            .one(self.store.db())
+            .await
+            .unwrap()
+    }
+
+    /// Turns local writes into records and answers what waits on the link,
+    /// taking it off.
+    async fn outgoing(&self) -> Vec<bookclerk_node_proto::PersonRecord> {
+        self.store
+            .materialize_person_changes(self.origin, wall_ms())
+            .await
+            .unwrap();
+        let page = self.store.person_outbox_page(self.link, 0).await.unwrap();
+        self.store
+            .person_outbox_page(self.link, page.next)
+            .await
+            .unwrap();
+        assert_eq!(
+            bookclerk_node_proto::person_records_problem(&page.records, wall_ms()),
+            None
+        );
+        page.records
+    }
+
+    /// Sends what waits here to `other`, which writes it.
+    async fn send(&self, other: &Self) -> usize {
+        let records = self.outgoing().await;
+        other
+            .store
+            .materialize_person_changes(other.origin, wall_ms())
+            .await
+            .unwrap();
+        other
+            .store
+            .receive_person_records(other.link, other.user, &records)
+            .await
+            .unwrap();
+        other.apply().await;
+        records.len()
+    }
+
+    /// Writes the records that wait here.
+    async fn apply(&self) {
+        self.store.apply_pending_person_records(None).await.unwrap();
+    }
+}
+
+/// Wall-clock milliseconds.
+fn wall_ms() -> u64 {
+    u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap()
+}
+
+/// A review's text and posting choice as [`Linked::review`] answers them.
+fn said(text: &str, post: bool) -> Option<(String, bool)> {
+    Some((text.to_string(), post))
+}
+
+/// Whichever title moves, a library with two works hears of the one it had
+/// nothing for, with the original change times, and only the review it had
+/// may be posted.
+#[tokio::test]
+async fn a_split_reaches_a_library_with_separate_works_under_every_profile() {
+    for profile in Profile::ALL {
+        for move_full in [false, true] {
+            let name = format!("{}, full moved: {move_full}", profile.name());
+            let branch = Linked::new(profile, "lib-b", "library:lib-l").await;
+            let lib = Linked::new(profile, "lib-l", "node:n1").await;
+            lib.split(&lib.short).await;
+            branch.record(&branch.full, "Sand.", true).await;
+            assert_eq!(branch.send(&lib).await, 2, "{name}");
+            assert_eq!(lib.review(&lib.full).await, said("Sand.", true), "{name}");
+            assert_eq!(lib.review(&lib.short).await, None, "{name}");
+
+            let moved = if move_full {
+                &branch.full
+            } else {
+                &branch.short
+            };
+            branch.split(moved).await;
+            assert_eq!(branch.send(&lib).await, 2, "{name}: one state, one review");
+
+            assert_eq!(lib.review(&lib.full).await, said("Sand.", true), "{name}");
+            assert_eq!(lib.review(&lib.short).await, said("Sand.", false), "{name}");
+            let (from, to) = (
+                branch.state(&branch.short).await.unwrap(),
+                lib.state(&lib.short).await.expect("state crossed"),
+            );
+            assert_eq!(to.reading_status.as_deref(), Some("read"), "{name}");
+            assert_eq!(to.finished_on.as_deref(), Some("2026-01-09"), "{name}");
+            assert_eq!(to.rating_overall, Some(4.5), "{name}");
+            let ms = |at: Option<String>| {
+                chrono::DateTime::parse_from_rfc3339(&at.unwrap())
+                    .unwrap()
+                    .timestamp_millis()
+            };
+            assert_eq!(
+                ms(to.reading_status_changed_at),
+                ms(from.reading_status_changed_at),
+                "{name}"
+            );
+            assert!(lib.outgoing().await.is_empty(), "{name}: no echo");
+            assert!(branch.outgoing().await.is_empty(), "{name}: sent once");
+
+            // From here each work's own changes reach its own book.
+            let old = branch.full.clone();
+            let work = work_of(&branch.store, &branch.short).await;
+            branch
+                .store
+                .write_user_review(branch.user, &work, None, None)
+                .await
+                .unwrap();
+            branch.send(&lib).await;
+            assert_eq!(lib.review(&lib.short).await, None, "{name}");
+            assert_eq!(lib.review(&lib.full).await, said("Sand.", true), "{name}");
+            let work = work_of(&branch.store, &old).await;
+            branch
+                .store
+                .write_user_review(branch.user, &work, None, None)
+                .await
+                .unwrap();
+            branch.send(&lib).await;
+            assert_eq!(lib.review(&lib.full).await, None, "{name}");
+        }
+    }
+}
+
+/// A library that still holds both titles as one work keeps the choice to
+/// post, also when it is linked only after the split.
+#[tokio::test]
+async fn a_split_keeps_the_posting_choice_where_the_titles_are_one_work_under_every_profile() {
+    for profile in Profile::ALL {
+        for move_full in [false, true] {
+            let name = format!("{}, full moved: {move_full}", profile.name());
+            let branch = Linked::new(profile, "lib-b", "library:lib-l").await;
+            let lib = Linked::new(profile, "lib-l", "node:n1").await;
+            branch.record(&branch.full, "Sand.", true).await;
+            branch.send(&lib).await;
+            let moved = if move_full {
+                &branch.full
+            } else {
+                &branch.short
+            };
+            branch.split(moved).await;
+            branch.send(&lib).await;
+            assert_eq!(lib.review(&lib.full).await, said("Sand.", true), "{name}");
+
+            // Unticking there still crosses back.
+            lib.record(&lib.full, "Sand.", false).await;
+            lib.send(&branch).await;
+            assert_eq!(
+                branch.review(&branch.full).await,
+                said("Sand.", false),
+                "{name}"
+            );
+
+            // Bound for the first time after the split: every row is new.
+            let mut late = Linked::new(profile, "lib-b", "library:lib-l").await;
+            late.store.forget_person_link(late.link).await.unwrap();
+            late.record(&late.full, "Sand.", true).await;
+            let moved = if move_full { &late.full } else { &late.short };
+            late.split(moved).await;
+            late.link = "library:lib-m";
+            late.store
+                .bind_person_link(late.link, late.user)
+                .await
+                .unwrap();
+            let other = Linked::new(profile, "lib-m", "node:n2").await;
+            late.send(&other).await;
+            assert_eq!(
+                other.review(&other.full).await,
+                said("Sand.", true),
+                "{name}"
+            );
+        }
+    }
+}
+
+/// What the person said about the split-off book on another library, or
+/// changed there since, is not replaced by the copy.
+#[tokio::test]
+async fn a_split_copy_never_replaces_what_the_person_said_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let branch = Linked::new(profile, "lib-b", "library:lib-l").await;
+        let lib = Linked::new(profile, "lib-l", "node:n1").await;
+        lib.split(&lib.short).await;
+        lib.record(&lib.short, "The short one drags.", false).await;
+        lib.send(&branch).await;
+        branch.record(&branch.full, "Sand.", true).await;
+        branch.send(&lib).await;
+        branch.split(&branch.short).await;
+        // The shelf and rating are the library's own words about the short
+        // one, which the branch only repeated: they are not sent back.
+        assert_eq!(branch.send(&lib).await, 0, "{name}");
+        assert!(lib.state(&lib.full).await.is_none(), "{name}");
+        // The branch has them back too, instead of the copy.
+        branch.apply().await;
+        assert_eq!(
+            branch.review(&branch.short).await,
+            said("The short one drags.", false),
+            "{name}"
+        );
+        assert_eq!(
+            branch.review(&branch.full).await,
+            said("Sand.", true),
+            "{name}"
+        );
+        assert!(branch.outgoing().await.is_empty(), "{name}");
+        assert_eq!(
+            lib.review(&lib.short).await,
+            said("The short one drags.", false),
+            "{name}"
+        );
+        assert_eq!(lib.review(&lib.full).await, said("Sand.", true), "{name}");
+
+        // Changed there after the original was last written, not yet sent
+        // when the split happened: the copy is the older one.
+        let branch = Linked::new(profile, "lib-b", "library:lib-l").await;
+        let lib = Linked::new(profile, "lib-l", "node:n1").await;
+        lib.split(&lib.short).await;
+        branch.record(&branch.full, "Sand.", true).await;
+        branch.send(&lib).await;
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        lib.record(&lib.short, "Better than the long one.", false)
+            .await;
+        branch.split(&branch.short).await;
+        branch.send(&lib).await;
+        assert_eq!(
+            lib.review(&lib.short).await,
+            said("Better than the long one.", false),
+            "{name}"
+        );
+    }
+}
+
+/// Removing the copy leaves the review on a library that holds both titles
+/// as one work; removing the original's still removes it.
+#[tokio::test]
+async fn removing_a_split_copy_keeps_the_review_of_a_joined_work_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let branch = Linked::new(profile, "lib-b", "library:lib-l").await;
+        let lib = Linked::new(profile, "lib-l", "node:n1").await;
+        branch.record(&branch.full, "Sand.", true).await;
+        branch.send(&lib).await;
+        branch.split(&branch.short).await;
+        branch.send(&lib).await;
+        for (expression, left) in [(&branch.short, said("Sand.", true)), (&branch.full, None)] {
+            let work = work_of(&branch.store, expression).await;
+            branch
+                .store
+                .write_user_review(branch.user, &work, None, None)
+                .await
+                .unwrap();
+            assert_eq!(branch.send(&lib).await, 1, "{name}");
+            assert_eq!(lib.review(&lib.full).await, left, "{name}");
+        }
+    }
+}
+
+/// Removing the review where both titles are one work removes the split's
+/// copy of it too, whichever title moved.
+#[tokio::test]
+async fn removing_the_review_of_a_joined_work_removes_both_copies_under_every_profile() {
+    for profile in Profile::ALL {
+        for move_full in [false, true] {
+            let name = format!("{}, full moved: {move_full}", profile.name());
+            let branch = Linked::new(profile, "lib-b", "library:lib-l").await;
+            let lib = Linked::new(profile, "lib-l", "node:n1").await;
+            branch.record(&branch.full, "Sand.", true).await;
+            branch.send(&lib).await;
+            let moved = if move_full {
+                &branch.full
+            } else {
+                &branch.short
+            };
+            branch.split(moved).await;
+            branch.send(&lib).await;
+            let work = work_of(&lib.store, &lib.full).await;
+            lib.store
+                .write_user_review(lib.user, &work, None, None)
+                .await
+                .unwrap();
+            lib.send(&branch).await;
+            assert_eq!(branch.review(&branch.full).await, None, "{name}");
+            assert_eq!(branch.review(&branch.short).await, None, "{name}");
+        }
+    }
+}
+
+/// Two works that share their only name (an ISBN) share a record: removing
+/// the copy says nothing about the original.
+#[tokio::test]
+async fn removing_a_copy_that_shares_its_name_keeps_the_original_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let mut branch = Linked::new(profile, "lib-b", "library:lib-l").await;
+        crate::entities::edition_identifiers::Entity::delete_many()
+            .exec(branch.store.db())
+            .await
+            .unwrap();
+        for expression in [&branch.full, &branch.short] {
+            let edition = editions::Entity::find()
+                .filter(editions::Column::ExpressionId.eq(expression.as_str()))
+                .one(branch.store.db())
+                .await
+                .unwrap()
+                .unwrap();
+            branch
+                .store
+                .execute_host_batch(batch::request(
+                    &format!("isbn-{expression}"),
+                    vec![batch::exec(
+                        "INSERT INTO edition_identifiers \
+                         (edition_id, scheme, value, marketplace, strength, created_at) \
+                         VALUES (?, 'isbn', '9780000000002', '', 'weak', ?)",
+                        vec![batch::text(&edition.id), batch::text(&now_str())],
+                    )],
+                ))
+                .await
+                .unwrap();
+        }
+        branch.record(&branch.full, "Sand.", true).await;
+        assert_eq!(branch.outgoing().await.len(), 2, "{name}");
+        let short = std::mem::take(&mut branch.short);
+        branch.split(&short).await;
+        assert!(branch.outgoing().await.is_empty(), "{name}: one name");
+        let work = work_of(&branch.store, &short).await;
+        branch
+            .store
+            .write_user_review(branch.user, &work, None, None)
+            .await
+            .unwrap();
+        assert!(branch.outgoing().await.is_empty(), "{name}");
+        assert_eq!(
+            branch.review(&branch.full).await,
+            said("Sand.", true),
+            "{name}"
+        );
+    }
+}
+
+/// Settling one work's changes leaves the others waiting.
+#[tokio::test]
+async fn one_works_changes_settle_ahead_of_the_rest() {
+    use crate::entities::person_changes;
+    use sea_orm::PaginatorTrait as _;
+    let side = Linked::new(Profile::FirstParty, "lib-b", "library:lib-l").await;
+    side.split(&side.short).await;
+    side.record(&side.short, "Short.", false).await;
+    side.record(&side.full, "Full.", false).await;
+    let work = work_of(&side.store, &side.full).await;
+    let stored = side
+        .store
+        .settle_work_changes(&work, side.origin, wall_ms())
+        .await
+        .unwrap();
+    assert_eq!(stored, 2);
+    let left = person_changes::Entity::find()
+        .filter(person_changes::Column::LocalRef.ne(work.as_str()))
+        .count(side.store.db())
+        .await
+        .unwrap();
+    assert_eq!(left, 2, "the short one's still wait");
+}
+
+/// State that came over a link stays that link's after a split: an edit
+/// made there meanwhile wins, a later one lands on its own book, and
+/// leaving takes both copies back.
+#[tokio::test]
+async fn a_split_of_state_from_a_link_stays_with_the_link_under_every_profile() {
+    for profile in Profile::ALL {
+        for move_full in [false, true] {
+            let name = format!("{}, full moved: {move_full}", profile.name());
+            let branch = Linked::new(profile, "lib-b", "library:lib-l").await;
+            let lib = Linked::new(profile, "lib-l", "node:n1").await;
+            lib.record(&lib.full, "Sand.", true).await;
+            lib.send(&branch).await;
+            lib.record(&lib.full, "More sand.", true).await;
+            let moved = if move_full {
+                &branch.full
+            } else {
+                &branch.short
+            };
+            branch.split(moved).await;
+            assert_eq!(branch.send(&lib).await, 0, "{name}: nothing to tell");
+            assert_eq!(
+                lib.review(&lib.full).await,
+                said("More sand.", true),
+                "{name}"
+            );
+
+            lib.send(&branch).await;
+            assert_eq!(
+                branch.review(&branch.full).await,
+                said("More sand.", true),
+                "{name}"
+            );
+            // The original keeps the tick, whichever title that is.
+            assert_eq!(
+                branch.review(&branch.short).await,
+                said("Sand.", move_full),
+                "{name}"
+            );
+
+            branch.store.forget_person_link(branch.link).await.unwrap();
+            assert_eq!(branch.review(&branch.full).await, None, "{name}");
+            assert_eq!(branch.review(&branch.short).await, None, "{name}");
+        }
+    }
+}
+
+/// A split whose person has no link marks nothing, and a change made after
+/// the split is the person's own.
+#[tokio::test]
+async fn a_split_marks_only_linked_people_and_a_later_change_is_theirs() {
+    use crate::entities::person_changes;
+    let side = Linked::new(Profile::FirstParty, "lib-b", "library:lib-l").await;
+    let ben = side
+        .store
+        .create_user(UserRole::Member, Some("Ben"), None)
+        .await
+        .unwrap()
+        .id;
+    side.record(&side.full, "Sand.", true).await;
+    side.outgoing().await;
+    let work = work_of(&side.store, &side.full).await;
+    side.store
+        .edit_user_title_state(
+            ben,
+            &work,
+            &UserStateEdit {
+                is_finished: Some(true),
+                ..UserStateEdit::default()
+            },
+        )
+        .await
+        .unwrap();
+    side.split(&side.short).await;
+    let markers = person_changes::Entity::find()
+        .all(side.store.db())
+        .await
+        .unwrap();
+    assert_eq!(markers.len(), 4, "both works, both kinds: {markers:?}");
+    assert!(markers
+        .iter()
+        .all(|m| m.user_id == side.user && !m.split_with.is_empty()));
+
+    side.record(&side.short, "Own words.", true).await;
+    let new = work_of(&side.store, &side.short).await;
+    let own = person_changes::Entity::find()
+        .filter(person_changes::Column::LocalRef.eq(new.as_str()))
+        .all(side.store.db())
+        .await
+        .unwrap();
+    assert!(own.iter().all(|m| m.split_with.is_empty()), "{own:?}");
+    let sent = side.outgoing().await;
+    let ticked = sent.iter().any(|r| {
+        matches!(
+            &r.record,
+            bookclerk_node_proto::PersonState::Review { state: Some(review), .. }
+                if review.text == "Own words." && review.post_to_store == Some(true)
+        )
+    });
+    assert!(ticked, "{sent:?}");
 }

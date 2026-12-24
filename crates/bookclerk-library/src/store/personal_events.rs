@@ -75,7 +75,7 @@ pub struct PersonalState {
 impl PersonalState {
     /// The state two stored rows describe.
     fn of(state: Option<user_title_state::Model>, review: Option<user_reviews::Model>) -> Self {
-        let review = review.map(|r| (r.title, r.body, r.post_to_store != 0));
+        let review = review.map(|r| (r.title, r.body, r.post_to_store == Some(1)));
         match state {
             Some(s) => Self {
                 finished: s.is_finished != 0,
