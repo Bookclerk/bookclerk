@@ -189,6 +189,32 @@ export async function storeSampleFallback(
 }
 
 /**
+ * Finds a sample the listener pressed, as a choice among the others: a
+ * book or sample they start meanwhile, or a sign-out, comes first.
+ *
+ * @param player - The page's book player.
+ * @param find - Looks the sample up.
+ * @returns The sample, `null` when there is none, and `"overtaken"` when it
+ *   is no longer what the listener asked for last.
+ * @throws When the lookup fails while it is still wanted.
+ */
+export async function findPressedSample(
+  player: Pick<Player, "claim" | "drop">,
+  find: () => Promise<FoundSample | null>,
+): Promise<FoundSample | null | "overtaken"> {
+  const latest = player.claim();
+  try {
+    const sample = await find();
+    return latest() ? sample : "overtaken";
+  } catch (err) {
+    if (!latest()) return "overtaken";
+    throw err;
+  } finally {
+    player.drop(latest);
+  }
+}
+
+/**
  * Pauses the book player before a sample starts, so two recordings never
  * play over each other. Pausing reports the book's own position as usual
  * and records nothing about the sample. A book still being looked up to

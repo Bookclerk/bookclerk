@@ -29,9 +29,9 @@ import {
   type PlayerActions,
   type PlayerExtras,
 } from "@/lib/playerExtras";
-import { findSample } from "@/lib/sample";
+import { findPressedSample, findSample } from "@/lib/sample";
 import { upNext, useUpNext } from "@/lib/upNext";
-import { playWork, webSamplePlayer } from "@/lib/webPlayer";
+import { playWork, webPlayer, webSamplePlayer } from "@/lib/webPlayer";
 
 /**
  * Milliseconds between two reads that a change elsewhere asked for: every
@@ -193,7 +193,8 @@ export function usePlayerExtras(
           isbn: card?.isbn,
           store_editions: card?.store_editions ?? [],
         };
-        const sample = await findSample(null, query);
+        const sample = await findPressedSample(webPlayer(), () => findSample(null, query));
+        if (sample === "overtaken") return;
         if (!sample) throw new Error(`There is no sample of ${next.title}.`);
         webSamplePlayer().play({
           key: `player-next:${next.workId}`,
