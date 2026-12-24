@@ -608,6 +608,19 @@ fn code_name(code: PluginErrorCode) -> String {
     value.as_str().expect("text").to_string()
 }
 
+/// Asserts that the key rules let `text` through. The longest key they allow
+/// can still be a longer path than the disk under a local destination takes
+/// (1,024 bytes on macOS), which answers `unavailable`.
+fn assert_key_accepted(answer: Result<(), PluginError>, name: &str, text: &str) {
+    if let Err(err) = answer {
+        let too_long_a_path = name == "host" && text.len() > 1000;
+        assert!(
+            too_long_a_path && err.code == PluginErrorCode::Unavailable,
+            "{name}: {text:?}: {err}"
+        );
+    }
+}
+
 /// Runs the cases the SDK testkits' bucket fakes share on `bucket`, which
 /// starts empty.
 async fn run_shared_cases(name: &str, bucket: &dyn Destination) {
@@ -620,7 +633,7 @@ async fn run_shared_cases(name: &str, bucket: &dyn Destination) {
         rows.iter().map(case_text).collect()
     };
     for key in rows("keys", "accepted") {
-        assert!(bucket.head(&key).await.is_ok(), "{name}: {key:?}");
+        assert_key_accepted(bucket.head(&key).await.map(drop), name, &key);
     }
     for key in rows("keys", "refused") {
         let put = bucket.put(&key, body(b"x"), WriteOptions::default()).await;
@@ -644,7 +657,7 @@ async fn run_shared_cases(name: &str, bucket: &dyn Destination) {
     };
     for prefix in rows("listPrefixes", "accepted") {
         let page = bucket.list(listing(prefix.clone())).await;
-        assert!(page.is_ok(), "{name}: {prefix:?}");
+        assert_key_accepted(page.map(drop), name, &prefix);
     }
     for prefix in rows("listPrefixes", "refused") {
         let code = bucket.list(listing(prefix.clone())).await.err();

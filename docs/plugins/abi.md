@@ -508,9 +508,11 @@ on its own in a fake: queue one with `failNext` (`fail_next`).
 
 > [!NOTE]
 > A fake accepts both `a` and `a/b` as keys. A local-disk destination can't
-> hold both, because `a` would be a file and a folder at once. Its listing
-> also names the `<key>.bookclerk-meta.json` file it keeps beside an object,
-> which a fake and an object store never list.
+> hold both, because `a` would be a file and a folder at once. It answers
+> `unavailable` for a key that makes a longer path than its disk takes, such
+> as one near 1,024 bytes on macOS. Its listing also names the
+> `<key>.bookclerk-meta.json` file it keeps beside an object, which a fake
+> and an object store never list.
 
 ## Metrics datasets
 
