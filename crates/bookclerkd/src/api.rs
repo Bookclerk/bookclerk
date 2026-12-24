@@ -21,8 +21,8 @@ use bookclerk_integrations::{
     clerk_store_routes, portal_spa_routes, PortalState, SignInBrowser, CLERK_STORES_MOUNT,
 };
 use bookclerk_library::{
-    hash_token, ClaimTicketRecord, JobRecord, JobTrigger, LibraryError, LibraryStore, QueueWisher,
-    RequestStatus, TitleRequestRecord,
+    hash_token, ActivityJob, ClaimTicketRecord, JobTrigger, LibraryError, LibraryStore,
+    QueueWisher, RequestStatus, TitleRequestRecord,
 };
 use bookclerk_plugin_host::{
     consent_request, consent_summary, cores_to_percent, effective_cpu_cores, format_cpu_cores,
@@ -230,6 +230,93 @@ pub struct JobInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = "2026-10-29T10:14:22Z")]
     pub finished_at: Option<String>,
+    /// Why the last attempt failed, also when `detail` shows progress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = "the store stopped answering")]
+    pub error: Option<String>,
+    /// Store account the job is limited to: its id or its label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = "reader@example.com")]
+    pub account: Option<String>,
+    /// The title the job was asked for, as it was asked: a store's product
+    /// id, an ASIN, an ISBN, a holding id or an edition id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = "B0C8HVKW7X")]
+    pub title_id: Option<String>,
+    /// The library's book the job is about, when it names exactly one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub book: Option<JobBookInfo>,
+    /// Plugin the job runs or fills from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = "audiobookshelf")]
+    pub plugin: Option<String>,
+    /// The copy an acquire job makes from the stored book instead of
+    /// downloading it: a format and a quality.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = "mp3:128k")]
+    pub convert: Option<String>,
+    /// True for an acquire job that fetches only the companion PDF.
+    #[serde(default)]
+    #[schema(example = false)]
+    pub pdf_only: bool,
+    /// True for a failed job whose work was asked for again later, so this
+    /// failure needs nobody any more.
+    #[serde(default)]
+    #[schema(example = false)]
+    pub superseded: bool,
+    /// How to ask for a failed scan or acquire again; absent for a job that
+    /// cannot be repeated this way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<JobRetry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+/// The library's book a job is about.
+pub struct JobBookInfo {
+    /// The work's id.
+    #[schema(example = "wrk-the-hound-of-the-baskervilles")]
+    pub work_id: String,
+    /// The work's title.
+    #[schema(example = "The Hound of the Baskervilles")]
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+/// The route that repeats a failed job.
+pub enum JobRetryAction {
+    /// `POST /api/library/scan`.
+    Scan,
+    /// `POST /api/library/acquire`.
+    Acquire,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+/// What to send to repeat a failed job. The fields besides `action` are the
+/// route's own request fields.
+pub struct JobRetry {
+    /// Which route to send it to.
+    pub action: JobRetryAction,
+    /// Limit to this store account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = "reader@example.com")]
+    pub account: Option<String>,
+    /// The deployed plugin instance the job was pinned to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = "3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b")]
+    pub plugin_instance_id: Option<String>,
+    /// Title ids to acquire; empty for a scan or an acquire of everything.
+    #[serde(default)]
+    #[schema(example = json!(["B0C8HVKW7X"]))]
+    pub titles: Vec<String>,
+    /// Re-download titles already acquired.
+    #[serde(default)]
+    #[schema(example = false)]
+    pub force: bool,
+    /// Fetch only the companion PDF.
+    #[serde(default)]
+    #[schema(example = false)]
+    pub pdf_only: bool,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -261,6 +348,13 @@ struct StatusResponse {
     /// Held works currently `queued` or `downloading`.
     #[schema(example = 4)]
     in_progress: i64,
+    /// Failed scans and downloads nothing has made up for since: the jobs
+    /// `GET /api/jobs` lists with a `retry` and without `superseded`.
+    #[schema(example = 0)]
+    failed_jobs: usize,
+    /// Store scans waiting or running.
+    #[schema(example = 1)]
+    active_scans: u64,
     /// Comma-joined `daemon.listen` addresses from live config.
     #[schema(example = "127.0.0.1:8787,[::1]:8787")]
     listen: String,
@@ -1862,6 +1956,7 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
                 "/library-status",
                 // The Observability page (logs, traces and metrics).
                 "/observability",
+                "/activity",
                 "/settings",
                 // One Settings page, and one patron's page under it.
                 "/settings/{page}",
@@ -5419,6 +5514,17 @@ async fn status(State(state): State<Arc<AppState>>) -> Result<Json<StatusRespons
     let pending = counts.not_acquired;
     let error = counts.error;
     let in_progress = counts.queued + counts.downloading;
+    let failed_jobs = library
+        .open_failures()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .iter()
+        .filter(|row| job_retry(row).is_some())
+        .count();
+    let active_scans = library
+        .count_active_jobs_of(bookclerk_library::JobKind::Scan)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let (listen, storage_backend) = {
         let cfg = state.config.read().await;
         let destinations = state.destinations.read().await;
@@ -5448,6 +5554,8 @@ async fn status(State(state): State<Arc<AppState>>) -> Result<Json<StatusRespons
         pending,
         error,
         in_progress,
+        failed_jobs,
+        active_scans,
         listen,
         storage_backend,
         auth_enabled,
@@ -5908,21 +6016,71 @@ fn planner_error_response(status: Option<StatusCode>, message: &str) -> Response
         .into_response()
 }
 
-/// Maps a durable job row onto the control-plane `JobInfo` JSON.
-fn job_info_from_record(job: JobRecord) -> JobInfo {
-    let detail = job.progress.clone().or(job.error_message.clone());
+/// Maps one listed job onto the control-plane `JobInfo` JSON.
+fn job_info(row: ActivityJob) -> JobInfo {
+    let retry = job_retry(&row);
+    let ActivityJob {
+        job,
+        book,
+        superseded,
+        ..
+    } = row;
     JobInfo {
         id: job.id,
         kind: job.kind,
         status: job.state,
-        detail,
+        detail: job.progress.clone().or_else(|| job.error_message.clone()),
         progress: job.progress,
         attempt_count: job.attempt_count,
         max_attempts: job.max_attempts,
         error_kind: job.error_kind,
         created_at: Some(job.created_at.to_rfc3339()),
         finished_at: job.finished_at.map(|t| t.to_rfc3339()),
+        error: job.error_message,
+        account: job.payload.account,
+        title_id: job.payload.title,
+        book: book.map(|book| JobBookInfo {
+            work_id: book.work_id,
+            title: book.title,
+        }),
+        plugin: job.payload.integration_id.or(job.payload.plugin_id),
+        convert: job.payload.convert.map(|copy| copy.to_string()),
+        pdf_only: job.payload.pdf_only,
+        superseded,
+        retry,
     }
+}
+
+/// How to ask for a failed scan or acquire again.
+///
+/// # Returns
+///
+/// `None` for a job that did not fail, another kind of job, a convert, which
+/// its book's page asks for with a copy to make, or a job for one account
+/// that its name alone would not reach.
+fn job_retry(row: &ActivityJob) -> Option<JobRetry> {
+    if row.account_unclear {
+        return None;
+    }
+    let job = &row.job;
+    if job.state != bookclerk_library::JobState::Failed || job.payload.convert.is_some() {
+        return None;
+    }
+    let action = if job.kind == bookclerk_library::JobKind::Scan {
+        JobRetryAction::Scan
+    } else if job.kind == bookclerk_library::JobKind::Acquire {
+        JobRetryAction::Acquire
+    } else {
+        return None;
+    };
+    Some(JobRetry {
+        action,
+        account: job.payload.account.clone(),
+        plugin_instance_id: job.payload.plugin_instance_id.clone(),
+        titles: job.payload.title.iter().cloned().collect(),
+        force: job.payload.force,
+        pdf_only: job.payload.pdf_only,
+    })
 }
 
 /// Maps an admission outcome onto HTTP 200, 409, or 429 with `ActionResponse`.
@@ -5989,7 +6147,9 @@ pub fn enqueue_error_response(err: anyhow::Error) -> Response {
         .into_response()
 }
 
-/// Returns durable scan/acquire/listen_sync jobs, newest first.
+/// Returns the library's jobs, newest first: the newest 100, older ones still
+/// waiting or running (at most 500 of each), and older failures nothing has
+/// repeated since (at most 200).
 #[utoipa::path(
     get,
     path = "/api/jobs",
@@ -6003,10 +6163,10 @@ pub async fn list_jobs(
 ) -> Result<Json<Vec<JobInfo>>, StatusCode> {
     let library = state.library_snapshot().await;
     let jobs = library
-        .list_jobs(100)
+        .activity_jobs(100)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok(Json(jobs.into_iter().map(job_info_from_record).collect()))
+    Ok(Json(jobs.into_iter().map(job_info).collect()))
 }
 
 /// Operator JSON for one `domain_events` row.
@@ -6142,12 +6302,18 @@ struct EventDeliveryInfo {
     queue_name: String,
 }
 
-/// Optional `state=` filter for `GET /api/events/deliveries`.
+/// Optional filters for `GET /api/events/deliveries`.
 #[derive(Debug, Deserialize, utoipa::ToSchema, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 struct EventDeliveryQuery {
     /// Delivery state (`dead_letter`, `pending`, …).
     state: Option<String>,
+    /// `true` for deliveries that are not finished: the newest 200
+    /// dead-lettered ones, then the newest 200 pending or running ones;
+    /// `state` is then ignored.
+    #[serde(default)]
+    #[param(required = false)]
+    open: bool,
 }
 
 /// Operator projection of one outbox row.
@@ -6456,13 +6622,14 @@ fn event_delivery_info(d: bookclerk_library::EventDeliveryRecord) -> EventDelive
     }
 }
 
-/// Returns event deliveries, optionally filtered by `state`.
+/// Returns event deliveries: the newest 200, the newest 200 in one `state`,
+/// or the `open` ones.
 #[utoipa::path(
     get,
     path = "/api/events/deliveries",
     params(EventDeliveryQuery),
     responses(
-        (status = 200, description = "Deliveries, newest first.", body = Vec<EventDeliveryInfo>),
+        (status = 200, description = "Deliveries, newest first; with `open`, the dead-lettered ones come before the others.", body = Vec<EventDeliveryInfo>),
         (status = 500, description = "The outbox could not be read.", body = crate::http_error::ErrorJson),
     ),
 )]
@@ -6471,10 +6638,12 @@ async fn list_event_deliveries(
     Query(q): Query<EventDeliveryQuery>,
 ) -> Result<Json<Vec<EventDeliveryInfo>>, StatusCode> {
     let library = state.library_snapshot().await;
-    let rows = library
-        .list_event_deliveries(q.state.as_deref(), 200)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let rows = if q.open {
+        library.list_open_event_deliveries(200).await
+    } else {
+        library.list_event_deliveries(q.state.as_deref(), 200).await
+    }
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(rows.into_iter().map(event_delivery_info).collect()))
 }
 
