@@ -748,14 +748,17 @@ test("recording tabs move on every key press before the pages arrive", async ({ 
   const held = new Promise<void>((resolve) => (release = resolve));
   const asked: (string | null)[] = [];
   const answered: (string | null)[] = [];
-  await page.route(`**${path}**`, async (route) => {
-    const track = new URL(route.request().url()).searchParams.get("track");
-    // The first load answers at once; every track switch waits until all
-    // the key presses are in.
-    if (asked.push(track) > 1) await held;
-    await route.fulfill({ json: { ...sample, track: track ?? sample.track } });
-    answered.push(track);
-  });
+  await page.route(
+    (url) => url.pathname === path,
+    async (route) => {
+      const track = new URL(route.request().url()).searchParams.get("track");
+      // The first load answers at once; every track switch waits until all
+      // the key presses are in.
+      if (asked.push(track) > 1) await held;
+      await route.fulfill({ json: { ...sample, track: track ?? sample.track } });
+      answered.push(track);
+    },
+  );
 
   await page.goto(APP_ORIGIN + "/series/ser-sherlock-holmes?from=library");
   const tab = (i: number) => page.locator(`#series-track-tab-${i}`);
@@ -775,6 +778,64 @@ test("recording tabs move on every key press before the pages arrive", async ({ 
   // The last press wins: the dramatisation, which the page did not open on.
   await expect(tab(0)).toHaveAttribute("aria-selected", "true");
   await expect(page.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", "series-track-tab-0");
+});
+
+test("a genre keeps a page's books to its own, and the address keeps the genre", async ({
+  page,
+}) => {
+  await serveSamples(page, "owner");
+  await page.goto(APP_ORIGIN + "/series/ser-sherlock-holmes?from=library");
+  const books = page.getByRole("tabpanel").getByRole("listitem");
+  await expect(books).toHaveCount(3);
+  const mystery = page.getByRole("group", { name: "Genres" }).getByRole("button", {
+    name: "Mystery",
+  });
+  await mystery.click();
+  await expect(mystery).toHaveAttribute("aria-pressed", "true");
+  await expect(books).toHaveCount(1);
+  await expect(page).toHaveURL(/\?from=library&genre=mystery$/);
+  await page.reload();
+  await expect(books).toHaveCount(1);
+  await expect(page.getByRole("link", { name: "All Mystery in the Library" })).toHaveAttribute(
+    "href",
+    "/library?genre=mystery",
+  );
+  // A theme takes the genre's place.
+  await page.getByRole("button", { name: "brilliant amateurs" }).click();
+  await expect(books).toContainText(["The Sign of the Four"]);
+  await page.getByRole("button", { name: "Show all" }).click();
+  await expect(books).toHaveCount(3);
+  await expect(page).toHaveURL(/\?from=library$/);
+});
+
+test("similar authors come from the server again while it still reads books", async ({ page }) => {
+  await page.clock.install();
+  await serveSamples(page, "owner");
+  const path = "/api/contributors/ctb-h-g-wells/similar";
+  const sample = answer("owner", "GET", path, null, undefined, "role=author")!.json as {
+    similar: object[];
+  };
+  let reads = 0;
+  await page.route(`**${path}?role=author`, (route) => {
+    reads += 1;
+    return route.fulfill({
+      json: { ...sample, pending: true, similar: sample.similar.slice(0, reads) },
+    });
+  });
+  await page.goto(APP_ORIGIN + "/authors/ctb-h-g-wells");
+  const similar = page.getByRole("region", { name: "Similar authors" });
+  await expect(similar.getByRole("listitem")).toHaveCount(1);
+  await page.clock.fastForward(5_000);
+  await expect(similar.getByRole("listitem")).toHaveCount(2);
+  // It stops asking after a few reads, though the server is never done.
+  for (const n of [3, 4]) {
+    await page.clock.fastForward(5_000);
+    await expect.poll(() => reads).toBe(n);
+  }
+  await page.clock.fastForward(60_000);
+  expect(reads).toBe(4);
+  await similar.getByRole("link", { name: /Jules Verne/ }).click();
+  await expect(page).toHaveURL(/\/authors\/ctb-jules-verne$/);
 });
 
 test("an administrator writes and removes this library's biography", async ({ page }) => {
@@ -3175,6 +3236,32 @@ test("a held book opened at its address shows the patron's wish for it", async (
   await page.goto(APP_ORIGIN + "/books/w-hound?from=library");
   await expect(page.getByRole("main").getByText("On your wishlist")).toBeVisible();
   await expect(page.getByRole("button", { name: "Remove from wishlist" })).toBeVisible();
+});
+
+test("a wish made on a book's page shows on the narrator's page behind it", async ({ page }) => {
+  await serveSamples(page, "owner");
+  const [mine] = answer("owner", "GET", "/api/wishlist")!.json as object[];
+  let wish: object | null = null;
+  await page.route("**/api/wishlist", (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ json: wish ? [wish] : [] });
+    const sent = route.request().postDataJSON() as { store_editions?: unknown };
+    wish = { ...mine, work_id: "", work_key: "", store_editions: sent.store_editions };
+    return route.fulfill({ status: 201, json: wish });
+  });
+  await page.goto(APP_ORIGIN + "/narrators/ctb-theo-marsh");
+  const main = page.getByRole("main");
+  const card = main.getByRole("listitem").filter({ hasText: "Kidnapped" });
+  await expect(card).toBeVisible();
+  await expect(card).not.toContainText("On your wishlist");
+  await card
+    .getByRole("button", { name: /Kidnapped/ })
+    .first()
+    .click();
+  await expect(page).toHaveURL(/\/books\//);
+  await page.getByRole("button", { name: "Wishlist", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Remove from wishlist" })).toBeVisible();
+  await page.goBack();
+  await expect(card).toContainText("On your wishlist");
 });
 
 test("a book's chapters are those of the edition that plays", async ({ page }) => {

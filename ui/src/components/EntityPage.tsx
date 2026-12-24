@@ -1,38 +1,65 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, Bell, BellOff, Check, ExternalLink, Plus } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { ArrowLeft } from "lucide-react";
 import type { AppNavProps } from "@/components/AppNav";
 import { AppTopBar } from "@/components/AppTopBar";
-import { CoverThumb } from "@/components/CoverThumb";
-import { PersonAboutSection } from "@/components/PersonAbout";
+import type { LibraryActions } from "@/components/BookPage";
+import {
+  EntityBookCard,
+  PlayIconButton,
+  SampleIconButton,
+  WishIconButton,
+} from "@/components/EntityBookCard";
+import {
+  FollowControls,
+  PersonHead,
+  SeriesHead,
+  SharedLabels,
+  type ChangeFollow,
+} from "@/components/EntityHead";
+import { SimilarEntities } from "@/components/SimilarEntities";
 import { WaveformThrobber } from "@/components/WaveformThrobber";
 import { Button } from "@/components/ui/button";
 import {
   ApiError,
+  createWishlistItem,
   fetchPersonPage,
   fetchSeriesPage,
+  fetchWishlist,
   removeFollow,
   setFollow,
   signOut,
-  wishForSeries,
   type EntityKind,
-  type EntityStoreText,
-  type Follow,
   type FollowKind,
-  type MissingPrice,
   type PersonPage,
   type Recommendation,
   type SeriesPage,
+  type SeriesTrack,
+  type SharedLabel,
+  type TitleRequest,
   type WorkSummary,
 } from "@/lib/api";
-import { catalogTitleFromRec, storeLabel } from "@/lib/catalogTitle";
+import { wishOn } from "@/lib/bookDetail";
 import { titleFromWork, useBookChanges, useOpenBook } from "@/lib/bookNav";
 import { bookRouteFor } from "@/lib/bookRoute";
-import { useOpenEntity } from "@/lib/entityNav";
+import { catalogTitleFromRec } from "@/lib/catalogTitle";
+import {
+  labelValue,
+  readEntityAddress,
+  writeEntityAddress,
+  type EntityAddress,
+} from "@/lib/entityAddress";
+import { ENTITY_NOUN, storeNote } from "@/lib/entityText";
+import { useLoad, useNewestRead } from "@/lib/hooks";
+import { formatDuration } from "@/lib/libraryFilters";
 import { useLiveRefresh } from "@/lib/live";
+import { rowOffersPlay } from "@/lib/playTarget";
 import { recordingLabel } from "@/lib/recording";
-import { pathForEntity, type EntityRoute } from "@/lib/routes";
+import type { EntityRoute } from "@/lib/routes";
+import { useSimilarEntities } from "@/lib/similarEntities";
+import { titleDetailFromCatalog, type TitleDetail } from "@/lib/titleDetail";
 import { cn, pageHeaderClass, pageWidthClass } from "@/lib/utils";
-import { useLoad } from "@/lib/hooks";
+import { playWork, usePlayerState } from "@/lib/webPlayer";
+import { workSeries, workStatus } from "@/lib/workStatus";
 
 /** A page as read, by kind. */
 type Loaded =
@@ -41,136 +68,9 @@ type Loaded =
 /** What the page shows while it reads, or why it shows nothing. */
 type LoadState = "loading" | "ready" | "missing" | "failed";
 
-/** The singular noun for a page kind, for headings and messages. */
-const NOUN: Record<EntityKind, string> = {
-  series: "Series",
-  authors: "Author",
-  narrators: "Narrator",
-};
-
-/**
- * Formats minor units of a currency for display.
- *
- * @param cents - Amount in minor units.
- * @param currency - ISO 4217 code.
- * @returns Text such as `$44.97`.
- */
-function formatMoney(cents: number, currency: string): string {
-  try {
-    const format = new Intl.NumberFormat(undefined, { style: "currency", currency });
-    // Minor units follow the currency: none for JPY, three for KWD.
-    const digits = format.resolvedOptions().maximumFractionDigits ?? 2;
-    return format.format(cents / 10 ** digits);
-  } catch {
-    return `${(cents / 100).toFixed(2)} ${currency}`;
-  }
-}
-
-/**
- * The line that sums what the library lacks of a series.
- *
- * @param missing - The sum, from the page.
- * @returns Text such as "The 3 you don't have: $44.97 on Audible".
- */
-function missingLine(missing: MissingPrice): string {
-  const count = missing.priced + missing.unpriced;
-  const books = count === 1 ? "The 1 you don't have" : `The ${count} you don't have`;
-  const where = missing.source ? ` on ${storeLabel(missing.source)}` : "";
-  const unpriced = missing.unpriced > 0 ? ` (${missing.unpriced} not included in this total)` : "";
-  return `${books}: ${formatMoney(missing.total_cents, missing.currency)}${where}${unpriced}`;
-}
-
-/** One book on a page: a held work or a store card. */
-function BookTile({
-  title,
-  coverPath,
-  caption,
-  badge,
-  onOpen,
-}: {
-  title: string;
-  coverPath?: string | null;
-  caption?: string | null;
-  badge?: string | null;
-  onOpen: () => void;
-}) {
-  return (
-    <li className="min-w-0">
-      <button
-        type="button"
-        onClick={onOpen}
-        className="group flex w-full flex-col gap-1.5 rounded-md text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-teal/50"
-      >
-        <span className="relative block aspect-square w-full overflow-hidden rounded-md bg-fold shadow-sm">
-          <CoverThumb path={coverPath} size={360} className="h-full w-full" />
-          {badge ? (
-            <span className="absolute left-1.5 top-1.5 rounded bg-paper/90 px-1.5 py-0.5 text-[11px] font-semibold text-ink shadow-sm">
-              {badge}
-            </span>
-          ) : null}
-        </span>
-        <span className="line-clamp-2 text-sm font-medium text-ink group-hover:underline">
-          {title}
-        </span>
-        {caption ? <span className="text-xs text-ink/70">{caption}</span> : null}
-      </button>
-    </li>
-  );
-}
-
-/** A grid of book tiles under a heading; nothing when it is empty. */
-function Shelf({ heading, children }: { heading: string; children: ReactNode[] }) {
-  if (children.length === 0) return null;
-  return (
-    <section className="flex flex-col gap-3">
-      <h2 className="font-display text-lg font-semibold text-ink">{heading}</h2>
-      <ul className="grid grid-cols-2 gap-4 sm:grid-cols-4 lg:grid-cols-6">{children}</ul>
-    </section>
-  );
-}
-
-/** The cheapest price a card shows, as its label. */
-function priceOf(card: Recommendation): string | null {
-  const priced = card.purchase_hints.filter((h) => h.price_cents != null);
-  priced.sort((a, b) => (a.price_cents ?? 0) - (b.price_cents ?? 0));
-  return priced[0]?.price_label ?? null;
-}
-
-/** The store's text about the series or person, with its image. */
-function StoreIntro({ store }: { store: EntityStoreText }) {
-  if (!store.image_path && !store.description && !store.page_url && !store.filling) return null;
-  return (
-    <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
-      {store.image_path ? (
-        <CoverThumb
-          path={store.image_path}
-          size={360}
-          className="h-32 w-32 shrink-0 rounded-md shadow-sm"
-        />
-      ) : null}
-      <div className="flex min-w-0 flex-col gap-2">
-        {store.description ? (
-          <p className="whitespace-pre-line text-sm text-ink/80">{store.description}</p>
-        ) : null}
-        {store.page_url ? (
-          <a
-            href={store.page_url}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 text-sm font-medium text-teal-text hover:underline"
-          >
-            At the store <ExternalLink className="h-3.5 w-3.5" aria-hidden />
-          </a>
-        ) : null}
-        {store.filling ? (
-          <p className="text-xs text-ink/70" role="status">
-            Looking up the rest at the stores…
-          </p>
-        ) : null}
-      </div>
-    </div>
-  );
-}
+/** The grid books lie in: at most three across, however wide the page. */
+const booksGridClass =
+  "grid grid-cols-[repeat(auto-fill,minmax(max(min(100%,21rem),calc((100%-2.5rem)/3)),1fr))] gap-x-5 gap-y-3.5";
 
 /** The id of the series page's recording tab panel. */
 const TRACK_PANEL_ID = "series-track-panel";
@@ -185,6 +85,130 @@ function trackTabId(index: number): string {
   return `series-track-tab-${index}`;
 }
 
+/**
+ * The kinds of recording a series is sold as, as tabs over its books. The
+ * arrow keys, Home and End move between them.
+ *
+ * @param props - The recordings, the key of the one shown, and `onPick`.
+ */
+function RecordingTabs({
+  tracks,
+  shown,
+  onPick,
+}: {
+  tracks: readonly SeriesTrack[];
+  shown?: string;
+  onPick: (key: string) => void;
+}) {
+  // The language only tells recordings apart when they differ in it.
+  const oneLanguage = new Set(tracks.map((t) => t.recording.language)).size < 2;
+  return (
+    <div
+      role="tablist"
+      aria-label="Recordings"
+      className="flex overflow-x-auto border-b border-ink/15"
+      onKeyDown={(e) => {
+        const keys = tracks.map((t) => t.key);
+        // Move from the focused tab, not the loaded track: a second key
+        // press can come before the first track's page arrives.
+        const focused = (e.target as HTMLElement).closest('[role="tab"]')?.id;
+        const fromFocus = keys.findIndex((_, i) => trackTabId(i) === focused);
+        const at = fromFocus >= 0 ? fromFocus : keys.indexOf(shown ?? "");
+        const next =
+          e.key === "ArrowRight" || e.key === "ArrowDown"
+            ? (at + 1) % keys.length
+            : e.key === "ArrowLeft" || e.key === "ArrowUp"
+              ? (at - 1 + keys.length) % keys.length
+              : e.key === "Home"
+                ? 0
+                : e.key === "End"
+                  ? keys.length - 1
+                  : -1;
+        const key = keys[next];
+        if (key === undefined) return;
+        e.preventDefault();
+        onPick(key);
+        document.getElementById(trackTabId(next))?.focus();
+      }}
+    >
+      {tracks.map((t, i) => {
+        const selected = t.key === shown;
+        return (
+          <button
+            key={t.key}
+            id={trackTabId(i)}
+            type="button"
+            role="tab"
+            aria-selected={selected}
+            aria-controls={TRACK_PANEL_ID}
+            tabIndex={selected ? 0 : -1}
+            onClick={() => onPick(t.key)}
+            className={cn(
+              "min-h-11 shrink-0 border-b-3 px-3 font-semibold focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-teal",
+              selected ? "border-teal text-ink" : "border-transparent text-ink/70 hover:text-ink",
+            )}
+          >
+            {recordingLabel(oneLanguage ? { ...t.recording, language: null } : t.recording)}{" "}
+            <span className="font-normal tabular-nums">
+              ({t.held} of {t.entries})
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** A card of the page's list, with the work a genre or theme names it by. */
+interface ListedBook {
+  /** The book's work; `null` for a store card without one. */
+  workId: string | null;
+  /** The card. */
+  card: ReactNode;
+}
+
+/**
+ * A page's books in the order it lists them: a series in reading order, a
+ * person's own library first, by title, then the stores', newest first.
+ *
+ * @param loaded - The page.
+ * @param heldCard - Makes the card of a book the library has.
+ * @param storeCard - Makes the card of one it lacks.
+ * @returns The cards.
+ */
+function booksOf(
+  loaded: Loaded,
+  heldCard: (work: WorkSummary, eyebrow: string | null) => ReactNode,
+  storeCard: (card: Recommendation, eyebrow: string | null, wished?: boolean) => ReactNode,
+): ListedBook[] {
+  if (loaded.kind === "series") {
+    return loaded.page.entries.flatMap((entry) => {
+      const eyebrow = entry.position ? `Book ${entry.position}` : null;
+      const card = entry.held
+        ? heldCard(entry.held, eyebrow)
+        : entry.card
+          ? storeCard(entry.card, eyebrow, entry.wished)
+          : null;
+      return card ? [{ workId: entry.work_id, card }] : [];
+    });
+  }
+  return [
+    ...loaded.page.held.map((work) => ({
+      workId: work.id,
+      card: heldCard(work, workSeries(work)),
+    })),
+    ...loaded.page.others.map((card) => ({
+      workId: card.work_id,
+      card: storeCard(
+        card,
+        workSeries({ series: card.series, series_position: card.series_index }) ??
+          card.published_at?.slice(0, 4) ??
+          null,
+      ),
+    })),
+  ];
+}
+
 /** What a page kind is followed as. */
 const FOLLOW_KIND: Record<EntityKind, FollowKind> = {
   series: "series",
@@ -193,79 +217,16 @@ const FOLLOW_KIND: Record<EntityKind, FollowKind> = {
 };
 
 /**
- * Follow, unfollow and the new-title notification switch for a page.
+ * Follows a link to another view without loading the app again, so a book
+ * that plays goes on.
  *
- * @param props - The follow as the page read it, whether a change is under
- *   way, and the handlers.
+ * @param e - The press on the link.
  */
-function FollowControls({
-  follow,
-  busy,
-  onFollow,
-  onUnfollow,
-  onNotify,
-}: {
-  follow?: Follow;
-  busy: boolean;
-  onFollow: () => void;
-  onUnfollow: () => void;
-  onNotify: (notify: boolean) => void;
-}) {
-  if (!follow) {
-    return (
-      <Button variant="secondary" className="h-8 px-3" disabled={busy} onClick={onFollow}>
-        <Plus className="h-4 w-4" aria-hidden />
-        Follow
-      </Button>
-    );
-  }
-  return (
-    <>
-      <Button
-        variant="secondary"
-        className="h-8 px-3"
-        disabled={busy}
-        onClick={onUnfollow}
-        aria-label="Following; select to stop following"
-      >
-        <Check className="h-4 w-4" aria-hidden />
-        Following
-      </Button>
-      <Button
-        variant="secondary"
-        className="h-8 px-2"
-        disabled={busy}
-        aria-pressed={follow.notify}
-        onClick={() => onNotify(!follow.notify)}
-        title={follow.notify ? "Notifying you about new titles" : "Not notifying you"}
-      >
-        {follow.notify ? (
-          <Bell className="h-4 w-4" aria-hidden />
-        ) : (
-          <BellOff className="h-4 w-4" aria-hidden />
-        )}
-        <span className="sr-only">Notify me about new titles</span>
-      </Button>
-    </>
-  );
-}
-
-/** A link to another series or person page, kept inside the app. */
-function EntityLinkButton({ route, children }: { route: EntityRoute; children: ReactNode }) {
-  const open = useOpenEntity();
-  return (
-    <a
-      href={pathForEntity(route)}
-      onClick={(e) => {
-        if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
-        e.preventDefault();
-        open(route);
-      }}
-      className="font-medium text-teal-text hover:underline"
-    >
-      {children}
-    </a>
-  );
+function openInApp(e: MouseEvent<HTMLAnchorElement>) {
+  if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+  e.preventDefault();
+  window.history.pushState(null, "", e.currentTarget.href);
+  window.dispatchEvent(new PopStateEvent("popstate"));
 }
 
 /**
@@ -279,21 +240,41 @@ function EntityLinkButton({ route, children }: { route: EntityRoute; children: R
 export function EntityPage({
   route,
   nav,
+  library,
   onLogout,
 }: {
   route: EntityRoute;
   nav: AppNavProps;
+  library: LibraryActions;
   onLogout: () => void;
 }) {
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [state, setState] = useState<LoadState>("loading");
   const openBook = useOpenBook();
   const [busy, setBusy] = useState(false);
+  // The patron's wishes, read once one changes while a person's page is open:
+  // its answer does not say which books are wished for. A series says it
+  // itself, for each recording.
+  const [wishes, setWishes] = useState<readonly TitleRequest[]>([]);
   const [note, setNote] = useState<string | null>(null);
   // A confirmation after a follow or series wish.
   const [done, setDone] = useState<string | null>(null);
-  // The series track the patron picked; undefined lets the server choose.
-  const [track, setTrack] = useState<string | undefined>(undefined);
+  // What the address says to show: the series track the patron picked
+  // (undefined lets the server choose) and the genre or theme.
+  const [address, setAddress] = useState(() => readEntityAddress(window.location.search));
+  const track = address.recording;
+  const { speed } = usePlayerState();
+
+  /** Shows another recording or label, and says so in the page's address. */
+  function show(next: EntityAddress) {
+    setAddress(next);
+    const { pathname, search, hash } = window.location;
+    window.history.replaceState(
+      window.history.state,
+      "",
+      `${pathname}${writeEntityAddress(search, next)}${hash}`,
+    );
+  }
 
   // Each load takes a number; only the newest may write, so a slow read
   // started before a refresh cannot overwrite the refresh's answer.
@@ -320,6 +301,19 @@ export function EntityPage({
     }
   }, [route.kind, route.id, track]);
 
+  const kind = route.kind;
+  const newestWishes = useNewestRead();
+  const readWishes = useCallback(async () => {
+    if (kind === "series") return;
+    const current = newestWishes();
+    try {
+      const next = await fetchWishlist();
+      if (current()) setWishes(next);
+    } catch {
+      // The page works without them: a wished book only lacks its mark.
+    }
+  }, [kind, newestWishes]);
+
   // The newest `load`, for work that finishes after the patron may have
   // picked another track (a change still saving).
   const latestLoad = useRef(load);
@@ -343,20 +337,48 @@ export function EntityPage({
     enabled: filling,
   });
 
-  useBookChanges(() => void latestLoad.current());
+  const similar = useSimilarEntities(route, state === "ready");
 
-  /**
-   * Runs a follow change, then reads the page again.
-   *
-   * @param change - The request to send.
-   * @param failed - What to say when it fails.
-   * @param confirm - What to say when it succeeds, if anything.
-   */
-  async function changeFollow<T>(
-    change: () => Promise<T>,
-    failed: string,
-    confirm?: (result: T) => string | null,
-  ) {
+  /** Wishes for a book from its card. */
+  async function onWishlist(detail: TitleDetail) {
+    if (detail.wishlist_uuid) return;
+    setBusy(true);
+    setNote(null);
+    try {
+      await createWishlistItem({
+        title: detail.title,
+        authors: detail.authors ?? undefined,
+        asin: detail.asin ?? undefined,
+        isbn: detail.isbn ?? undefined,
+        store_editions: detail.store_editions ?? undefined,
+        purchase_hints: detail.purchase_hints ?? undefined,
+        cover_url: detail.cover_url ?? undefined,
+        description: detail.description ?? undefined,
+        subtitle: detail.subtitle ?? undefined,
+        narrators: detail.narrators ?? undefined,
+        series: detail.series ?? undefined,
+        series_index: detail.series_index ?? undefined,
+        publisher: detail.publisher ?? undefined,
+        length_minutes: detail.length_minutes ?? undefined,
+        published_at: detail.published_at ?? undefined,
+        genres: detail.categories ?? undefined,
+        language: detail.language ?? undefined,
+        notes: `Wishlisted from a ${ENTITY_NOUN[route.kind].toLowerCase()} page`,
+      });
+      await Promise.all([latestLoad.current(), readWishes()]);
+    } catch {
+      setNote("Couldn't add that title to your wishlist.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  useBookChanges((change) => {
+    void latestLoad.current();
+    if (change === "wish") void readWishes();
+  });
+
+  const changeFollow: ChangeFollow = async (change, failed, confirm) => {
     setBusy(true);
     setNote(null);
     setDone(null);
@@ -370,7 +392,7 @@ export function EntityPage({
     } finally {
       setBusy(false);
     }
-  }
+  };
 
   const followKind = FOLLOW_KIND[route.kind];
   const follow = loaded?.page.follow;
@@ -402,31 +424,74 @@ export function EntityPage({
     onLogout();
   }
 
-  const openCard = (card: Recommendation) => {
+  /** Plays a held book, and says so when this server has no audio of it. */
+  async function play(work: WorkSummary) {
+    setNote(null);
+    try {
+      setNote(await playWork(work.id));
+    } catch {
+      setNote("Couldn't play that book.");
+    }
+  }
+
+  const heldCard = (work: WorkSummary, eyebrow: string | null) => {
+    const status = workStatus(work, work.listening, { personal: library.canListen, speed });
+    const untouched = status.label === "Not started" || status.label === "Acquired";
+    const rest =
+      untouched && work.length_minutes ? formatDuration(work.length_minutes) : status.label;
+    return (
+      <EntityBookCard
+        key={work.id}
+        title={work.title}
+        coverPath={work.cover_path}
+        eyebrow={eyebrow}
+        note={`In your library, ${/^\d/.test(rest) ? rest : rest.toLowerCase()}`}
+        match={work.taste_match}
+        listening={work.listening}
+        onOpen={() => openBook({ work: work.id }, { title: titleFromWork(work) })}
+      >
+        {library.canListen && rowOffersPlay(work) ? (
+          <PlayIconButton title={work.title} onPlay={() => void play(work)} />
+        ) : null}
+      </EntityBookCard>
+    );
+  };
+  const storeCard = (card: Recommendation, eyebrow: string | null, isWished = false) => {
     const title = catalogTitleFromRec(card, null);
     const book = bookRouteFor(title);
-    if (book) openBook(book, { title });
+    const wished = isWished || wishOn(wishes, title, true) !== undefined;
+    return (
+      <EntityBookCard
+        key={card.work_id ?? card.title}
+        title={card.title}
+        coverPath={card.cover_path}
+        eyebrow={eyebrow}
+        note={storeNote(card, wished)}
+        match={card.taste_match}
+        onOpen={() => {
+          if (book) openBook(book, { title });
+        }}
+      >
+        <SampleIconButton
+          query={{
+            title: card.title,
+            authors: card.authors,
+            asin: card.asin,
+            isbn: card.isbn,
+            store_editions: card.store_editions ?? [],
+          }}
+          coverPath={card.cover_path}
+          onNote={setNote}
+        />
+        <WishIconButton
+          title={card.title}
+          wished={wished}
+          busy={busy}
+          onWish={() => void onWishlist(titleDetailFromCatalog(title))}
+        />
+      </EntityBookCard>
+    );
   };
-  const heldTile = (work: WorkSummary, caption?: string | null) => (
-    <BookTile
-      key={work.id}
-      title={work.title}
-      coverPath={work.cover_path}
-      caption={caption}
-      badge="In your library"
-      onOpen={() => openBook({ work: work.id }, { title: titleFromWork(work) })}
-    />
-  );
-  const cardTile = (card: Recommendation, caption?: string | null, wished = false) => (
-    <BookTile
-      key={card.work_id ?? card.title}
-      title={card.title}
-      coverPath={card.cover_path}
-      caption={caption ?? priceOf(card)}
-      badge={wished ? "On your wishlist" : null}
-      onOpen={() => openCard(card)}
-    />
-  );
 
   let body: ReactNode;
   if (state === "loading") {
@@ -441,7 +506,7 @@ export function EntityPage({
       <div className="flex flex-col items-start gap-3 px-4 py-16">
         <p className="text-sm text-ink/70" role="alert">
           {state === "missing"
-            ? `This ${NOUN[route.kind].toLowerCase()} isn't in the library.`
+            ? `This ${ENTITY_NOUN[route.kind].toLowerCase()} isn't in the library.`
             : "Couldn't load this page."}
         </p>
         {state === "failed" ? (
@@ -451,236 +516,107 @@ export function EntityPage({
         ) : null}
       </div>
     );
-  } else if (loaded.kind === "series") {
-    const page = loaded.page;
-    const shown = page.tracks.find((t) => t.key === page.track);
-    // A series already wished for in this track still offers the entries
-    // shown without a wish: a wish for the series stopped part way, or
-    // past its first 100 entries, or the listener dropped some and wants
-    // them back.
-    const wishingTrack = page.follow?.wish_track === page.track;
-    const unwishedEntries = page.entries.filter((e) => e.card && !e.wished).length;
-    // The store's count is for the series as a whole, so it only stands in
-    // for the total when the series has a single recording.
-    const total =
-      page.tracks.length > 1
-        ? (shown?.entries ?? page.entries.length)
-        : Math.max(page.store.book_count ?? 0, page.entries.length);
-    const trackLabel = page.tracks.length > 1 && shown ? recordingLabel(shown.recording) : null;
-    body = (
-      <div className="flex flex-col gap-6 px-4 py-6">
-        <div className="flex flex-col gap-2">
-          <p className="text-xs font-semibold uppercase tracking-wider text-ink/70">Series</p>
-          <h1 className="font-display text-3xl font-bold tracking-tight text-ink">
-            {page.name}
-            {trackLabel ? <span className="font-normal text-ink/70"> ({trackLabel})</span> : null}
-          </h1>
-          {page.authors.length > 0 ? (
-            <p className="text-sm text-ink/80">
-              By{" "}
-              {page.authors.map((a, i) => (
-                <span key={a.id}>
-                  {i > 0 ? ", " : null}
-                  <EntityLinkButton route={{ kind: "authors", id: a.id }}>
-                    {a.name}
-                  </EntityLinkButton>
-                </span>
-              ))}
-            </p>
-          ) : null}
-          <p className="text-sm text-ink/80">
-            {page.held} of {total} in your library
-          </p>
-          {page.missing ? <p className="text-sm text-ink/80">{missingLine(page.missing)}</p> : null}
-          <div className="flex flex-wrap items-center gap-2">
-            {followControls}
-            {page.track ? (
-              <Button
-                variant="secondary"
-                className="h-8 px-3"
-                disabled={busy || (wishingTrack && unwishedEntries === 0)}
-                onClick={() =>
-                  void changeFollow(
-                    () => wishForSeries(page.id, page.track),
-                    "Couldn't wish for this series.",
-                    ({ wished }) => {
-                      const books = wished === 1 ? "1 book" : `${wished} books`;
-                      return `Wished for ${books}. New ones will be wished for too.`;
-                    },
-                  )
-                }
-              >
-                {!wishingTrack
-                  ? "Wish for the series"
-                  : unwishedEntries > 0
-                    ? "Wish for the rest"
-                    : "Wishing for new entries"}
-              </Button>
-            ) : null}
-          </div>
-        </div>
-        <StoreIntro store={page.store} />
-        {page.tracks.length > 1 ? (
-          <div
-            role="tablist"
-            aria-label="Recordings"
-            className="flex flex-wrap gap-2"
-            onKeyDown={(e) => {
-              const keys = page.tracks.map((t) => t.key);
-              // Move from the focused tab, not the loaded track: a second
-              // key press can come before the first track's page arrives.
-              const focused = (e.target as HTMLElement).closest('[role="tab"]')?.id;
-              const fromFocus = keys.findIndex((_, i) => trackTabId(i) === focused);
-              const at = fromFocus >= 0 ? fromFocus : keys.indexOf(page.track ?? "");
-              const next =
-                e.key === "ArrowRight" || e.key === "ArrowDown"
-                  ? (at + 1) % keys.length
-                  : e.key === "ArrowLeft" || e.key === "ArrowUp"
-                    ? (at - 1 + keys.length) % keys.length
-                    : e.key === "Home"
-                      ? 0
-                      : e.key === "End"
-                        ? keys.length - 1
-                        : -1;
-              if (next < 0) return;
-              e.preventDefault();
-              setTrack(keys[next]);
-              document.getElementById(trackTabId(next))?.focus();
-            }}
-          >
-            {page.tracks.map((t, i) => {
-              const selected = t.key === page.track;
-              return (
-                <button
-                  key={t.key}
-                  id={trackTabId(i)}
-                  type="button"
-                  role="tab"
-                  aria-selected={selected}
-                  aria-controls={TRACK_PANEL_ID}
-                  tabIndex={selected ? 0 : -1}
-                  onClick={() => setTrack(t.key)}
-                  className={cn(
-                    "rounded-full border px-3 py-1 text-sm font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-teal/50",
-                    selected
-                      ? "border-ink bg-ink text-paper"
-                      : "border-ink/20 text-ink hover:border-ink/40",
-                  )}
-                >
-                  {recordingLabel(t.recording)}
-                  <span className={cn("ml-1.5 tabular-nums", selected ? "" : "text-ink/70")}>
-                    {t.held}/{t.entries}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        ) : null}
-        <div
-          {...(page.tracks.length > 1
-            ? {
-                role: "tabpanel",
-                id: TRACK_PANEL_ID,
-                "aria-labelledby": trackTabId(
-                  Math.max(
-                    0,
-                    page.tracks.findIndex((t) => t.key === page.track),
-                  ),
-                ),
-              }
-            : {})}
-        >
-          <Shelf heading="Reading order">
-            {page.entries.map((entry) => {
-              const position = entry.position ? `#${entry.position}` : null;
-              if (entry.held) return heldTile(entry.held, position);
-              if (!entry.card) return null;
-              const price = priceOf(entry.card);
-              return cardTile(
-                entry.card,
-                [position, price].filter(Boolean).join(" · ") || null,
-                entry.wished,
-              );
-            })}
-          </Shelf>
-        </div>
-      </div>
-    );
   } else {
-    const page = loaded.page;
-    const byWork = new Map(page.others.map((c) => [c.work_id ?? "", c]));
-    const inGenreRow = new Set(page.genres.flatMap((g) => g.work_ids));
+    // Until the slower answer comes, a narrator's own genre rows stand in.
+    const genres: readonly SharedLabel[] =
+      similar?.known_for.genres ??
+      (loaded.kind === "series"
+        ? []
+        : loaded.page.genres.map((g) => ({ label: g.name, work_ids: g.work_ids })));
+    const themes = similar?.known_for.themes ?? [];
+    const labels = address.label?.kind === "theme" ? themes : genres;
+    const chosen = labels.find((l) => labelValue(l) === address.label?.value);
+    const books = booksOf(loaded, heldCard, storeCard).filter(
+      ({ workId }) => !chosen || (workId !== null && chosen.work_ids.includes(workId)),
+    );
+    const labelButtons = (
+      <SharedLabels
+        genres={genres}
+        themes={themes}
+        chosen={address.label}
+        onChoose={(label) => show({ ...address, label })}
+      />
+    );
+    const list = (
+      <>
+        {chosen ? (
+          <p className="flex flex-wrap items-center gap-x-4 gap-y-1" role="status">
+            <span>
+              {books.length === 1 ? "1 book" : `${books.length} books`} here with{" "}
+              <b className="font-semibold">{chosen.label}</b>
+            </span>
+            <button
+              type="button"
+              onClick={() => show({ ...address, label: undefined })}
+              className="font-semibold text-teal-text hover:underline"
+            >
+              Show all
+            </button>
+            {chosen.id ? (
+              <a
+                href={`/library?genre=${encodeURIComponent(chosen.id)}`}
+                onClick={openInApp}
+                className="font-semibold text-teal-text hover:underline"
+              >
+                All {chosen.label} in the Library
+              </a>
+            ) : null}
+          </p>
+        ) : null}
+        <ol className={booksGridClass}>{books.map(({ card }) => card)}</ol>
+      </>
+    );
     body = (
-      <div className="flex flex-col gap-6 px-4 py-6">
-        <div className="flex flex-col gap-2">
-          <p className="text-xs font-semibold uppercase tracking-wider text-ink/70">
-            {NOUN[loaded.kind]}
-          </p>
-          <h1 className="font-display text-3xl font-bold tracking-tight text-ink">{page.name}</h1>
-          <p className="text-sm text-ink/80">
-            {page.held.length} in your library
-            {page.others.length > 0 ? ` · ${page.others.length} more at the stores` : ""}
-          </p>
-          <div className="flex flex-wrap items-center gap-2">{followControls}</div>
-        </div>
-        <PersonAboutSection
-          personId={page.id}
-          name={page.name}
-          about={page.about}
-          onChanged={() => latestLoad.current()}
-        />
-        {/* The store's text and image are among the sources above. */}
-        <StoreIntro store={{ ...page.store, description: undefined, image_path: undefined }} />
-        <Shelf heading="In your library">{page.held.map((w) => heldTile(w))}</Shelf>
-        {page.series.length > 0 ? (
-          <section className="flex flex-col gap-3">
-            <h2 className="font-display text-lg font-semibold text-ink">Series</h2>
-            <ul className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
-              {page.series.map((s) => (
-                <li key={s.id}>
-                  <EntityLinkButton route={{ kind: "series", id: s.id }}>{s.name}</EntityLinkButton>
-                  <span className="text-ink/70">
-                    {" "}
-                    · {s.held} of {s.books} held
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </section>
-        ) : null}
-        {page.genres.map((g) => (
-          <Shelf key={g.name} heading={g.name}>
-            {g.work_ids.flatMap((id) => {
-              const card = byWork.get(id);
-              return card ? [cardTile(card)] : [];
-            })}
-          </Shelf>
-        ))}
-        <Shelf heading={page.genres.length > 0 ? "More books" : "Other books"}>
-          {page.others
-            .filter((c) => !c.work_id || !inGenreRow.has(c.work_id))
-            .map((c) => cardTile(c))}
-        </Shelf>
-        {page.collaborators.length > 0 ? (
-          <section className="flex flex-col gap-3">
-            <h2 className="font-display text-lg font-semibold text-ink">
-              Narrators they work with
+      <div className="flex flex-col gap-8 px-3 py-5 sm:px-5 short:gap-5 short:py-3">
+        <div className="grid items-start gap-x-10 gap-y-7 min-[152rem]:grid-cols-[minmax(0,1fr)_minmax(0,1.35fr)] min-[187rem]:grid-cols-[minmax(0,1fr)_minmax(0,2.4fr)] short:gap-y-4">
+          {loaded.kind === "series" ? (
+            <SeriesHead
+              series={loaded.page}
+              busy={busy}
+              onChange={changeFollow}
+              controls={followControls}
+              labels={labelButtons}
+            />
+          ) : (
+            <PersonHead
+              kind={loaded.kind}
+              person={loaded.page}
+              onChanged={() => latestLoad.current()}
+              controls={followControls}
+              labels={labelButtons}
+            />
+          )}
+          <section aria-labelledby="entity-books" className="flex min-w-0 flex-col gap-4">
+            <h2 id="entity-books" className="sr-only">
+              Books
             </h2>
-            <ul className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
-              {page.collaborators.map((p) => (
-                <li key={p.id}>
-                  <EntityLinkButton route={{ kind: "narrators", id: p.id }}>
-                    {p.name}
-                  </EntityLinkButton>
-                  <span className="text-ink/70">
-                    {" "}
-                    · {p.works} {p.works === 1 ? "book" : "books"}
-                  </span>
-                </li>
-              ))}
-            </ul>
+            {loaded.kind === "series" && loaded.page.tracks.length > 1 ? (
+              <>
+                <RecordingTabs
+                  tracks={loaded.page.tracks}
+                  shown={loaded.page.track}
+                  onPick={(recording) => show({ recording })}
+                />
+                <div
+                  role="tabpanel"
+                  id={TRACK_PANEL_ID}
+                  aria-labelledby={trackTabId(
+                    Math.max(
+                      0,
+                      loaded.page.tracks.findIndex((t) => t.key === loaded.page.track),
+                    ),
+                  )}
+                  className="flex flex-col gap-4"
+                >
+                  {list}
+                </div>
+              </>
+            ) : (
+              list
+            )}
           </section>
-        ) : null}
+        </div>
+        <SimilarEntities kind={loaded.kind} similar={similar?.similar ?? []} />
       </div>
     );
   }
@@ -690,12 +626,6 @@ export function EntityPage({
       <header className={pageHeaderClass}>
         <div className={cn("flex flex-col gap-3", pageWidthClass)}>
           <AppTopBar nav={nav} onSignOut={onSignOut} />
-          <div>
-            <Button variant="secondary" className="h-8 px-2" onClick={() => window.history.back()}>
-              <ArrowLeft className="h-4 w-4" />
-              Back
-            </Button>
-          </div>
           {note ? (
             <p className="text-sm font-medium text-brick-text" role="alert">
               {note}
@@ -709,7 +639,19 @@ export function EntityPage({
         </div>
       </header>
       <div className="min-h-0 flex-1 overflow-auto">
-        <main className={cn("w-full", pageWidthClass)}>{body}</main>
+        <main className={cn("w-full", pageWidthClass)}>
+          <div className="px-3 pt-4 sm:px-5 short:pt-2">
+            <Button
+              variant="secondary"
+              className="min-h-10 px-3"
+              onClick={() => window.history.back()}
+            >
+              <ArrowLeft className="h-4 w-4" aria-hidden />
+              Back
+            </Button>
+          </div>
+          {body}
+        </main>
       </div>
     </div>
   );

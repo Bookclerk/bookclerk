@@ -869,6 +869,7 @@ export default function App() {
         route={entity}
         onLogout={onLogout}
         nav={nav}
+        library={library}
       />
     );
   }
