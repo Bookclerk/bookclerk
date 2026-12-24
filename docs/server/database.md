@@ -789,10 +789,10 @@ The operator can also save a recovery copy from the web app:
   `bookclerk-recovery-key.bck`, wrapped with it. The step can be skipped
   after a warning.
 - **Settings reminds.** While the key is in the keychain or sealed with
-  `systemd-creds` and no copy is recorded as saved, Settings → Server
-  Settings shows a reminder with the same form, for the desktop window and
-  for a server with `key_store = "keychain"` or `"systemd-creds"`. An Owner sees the reminder under Account,
-  with a pointer to **Elevate to Operator**.
+  `systemd-creds` and no copy is recorded as saved, Settings → Address and
+  safety shows a reminder with the same form, for the desktop window and
+  for a server with `key_store = "keychain"` or `"systemd-creds"`. An Owner sees the
+  reminder in Your account, with a pointer to **Operator access**.
 - **The answer is per key.** It is kept in `master-key-recovery.json`
   beside `master.key`, with the key's fingerprint, so a restored or
   replaced key asks again. The file holds no secret.

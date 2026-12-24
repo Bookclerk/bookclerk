@@ -270,6 +270,13 @@ describe("banner", () => {
     const js = file("../public/_demo/banner.js").toString("utf8");
     assert.ok(js.includes(`const PASSWORD = ${JSON.stringify(VISITOR_PASSWORD)};`));
   });
+
+  it("finds the app's Operator access form", () => {
+    const js = file("../public/_demo/banner.js").toString("utf8");
+    const app = file("../../../ui/src/components/settings/AccountPage.tsx").toString("utf8");
+    assert.ok(js.includes('form[data-form="operator-access"]'));
+    assert.ok(app.includes('data-form="operator-access"'));
+  });
 });
 
 describe("public/_headers", () => {

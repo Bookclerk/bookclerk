@@ -35,7 +35,7 @@ store sign-ins, the operator token and plugin secrets.
 > [!WARNING]
 > Back up the key together with the database: a copy of `master.key`, or
 > for a key in the keychain or sealed with `systemd-creds` a recovery copy from
-> `bookclerk config master-key export` or Settings → Server Settings.
+> `bookclerk config master-key export` or Settings → Address and safety.
 > Without the key, sealed values cannot be read.
 
 Details: [Database](database.md) and
@@ -148,7 +148,7 @@ integrations that call the API from their own servers are unaffected.
 
 ## Sign-in
 
-- **Ask for a second factor** on password sign-ins: **Settings → Sign-in**,
+- **Ask for a second factor** on password sign-ins: **Settings → Signing in**,
   the `require_second_factor` policy. Passkeys and single sign-on are
   other strong options. Details: [Sign-in](sign-in.md).
 - **Give people the lowest role that works.** Only Owners and the operator

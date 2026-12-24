@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Group, PageMessages, PickRow, Row } from "@/components/settings/rows";
 import { Button } from "@/components/ui/button";
 import { useLoad } from "@/lib/hooks";
 import {
@@ -12,26 +13,26 @@ import {
   type NotifierOption,
 } from "@/lib/api";
 
-/** What each reason account mail is off means, in the panel's words. */
+/** What each reason account mail is off means, in the page's words. */
 const NOT_READY: Record<AccountMailNotReady, string> = {
-  not_configured: "Off. Choose a notifier to mail invites and verification links.",
-  notifier_missing: "The chosen notifier is not installed any more. Choose another.",
+  not_configured: "Off. Invitations and reset links are for you to send.",
+  notifier_missing: "The chosen plugin is not installed any more. Choose another.",
   no_public_origin:
     "Set the library's public address first; every link in account mail is built from it.",
 };
 
-/** How often the panel re-reads the status while a test is on its way. */
+/** How often the page re-reads the status while a test is on its way. */
 const TEST_POLL_MS = 3_000;
 
 /** How long it keeps re-reading before it stops waiting for the test. */
 const TEST_POLL_LIMIT_MS = 60_000;
 
 /**
- * Settings → User Management → Account mail: which notifier sends invites
+ * Settings, Signing in, Mail to patrons: which notifier sends invites
  * and verification links, whether it is ready, and a test to the
  * signed-in administrator's own address.
  */
-export function AccountMailPanel() {
+export function AccountMailGroup() {
   const [status, setStatus] = useState<AccountMailStatus | null>(null);
   const [notifiers, setNotifiers] = useState<NotifierOption[]>([]);
   const [busy, setBusy] = useState(false);
@@ -50,7 +51,7 @@ export function AccountMailPanel() {
       setStatus(next);
       setNotifiers(all.filter((n) => n.account_mail));
     } catch (err) {
-      setError(isApiError(err) ? err.message : "Could not read account mail settings");
+      setError(isApiError(err) ? err.message : "Could not read the mail settings");
     }
   }, []);
 
@@ -94,7 +95,7 @@ export function AccountMailPanel() {
       if (done || !mounted.current) return;
       done = true;
       setWaitingPast(undefined);
-      setNotice("The test has not arrived yet. Check the notifier, then try again.");
+      setNotice("The test has not arrived yet. Check the plugin, then try again.");
     }, TEST_POLL_LIMIT_MS);
     return () => {
       done = true;
@@ -137,64 +138,63 @@ export function AccountMailPanel() {
   const testedAt = status?.tested_at ? new Date(status.tested_at).toLocaleString() : null;
 
   return (
-    <section className="space-y-3" aria-labelledby="account-mail-heading">
-      <div className="space-y-1">
-        <h2 id="account-mail-heading" className="text-lg font-semibold text-ink">
-          Account mail
-        </h2>
-        <p className="text-sm text-ink/70">
-          Invites and links that verify a patron's email address go through this notifier.
-        </p>
-      </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <label className="text-sm text-ink" htmlFor="account-mail-notifier">
-          Notifier
-        </label>
-        <select
-          id="account-mail-notifier"
-          className="rounded-md border border-ink/15 bg-card-strong px-3 py-2 text-sm text-ink shadow-sm focus:border-teal focus:outline-none focus:ring-2 focus:ring-teal/30"
-          value={chosen}
-          disabled={busy || status === null}
-          onChange={(e) => void choose(e.target.value)}
-        >
-          <option value="">Off</option>
-          {notifiers.map((n) => (
-            <option key={n.plugin_instance_id} value={n.plugin_instance_id}>
-              {n.name}
-            </option>
-          ))}
-          {chosen && !notifiers.some((n) => n.plugin_instance_id === chosen) ? (
-            <option value={chosen}>Missing notifier</option>
-          ) : null}
-        </select>
-        <Button
-          type="button"
-          variant="secondary"
-          disabled={
-            busy || waitingPast !== undefined || !chosen || status?.not_ready === "notifier_missing"
-          }
-          onClick={() => void test()}
-        >
-          Send a test
-        </Button>
-      </div>
+    <Group title="Mail to patrons" sub="Invitations, reset links and email checks go through it.">
+      {error || notice ? (
+        <div className="py-3">
+          <PageMessages error={error} notice={notice} />
+        </div>
+      ) : null}
+      <PickRow
+        label="Send through"
+        sub={
+          notifiers.length === 0 && status
+            ? "Install a plugin that can send mail, such as Email, to turn this on"
+            : undefined
+        }
+        value={chosen}
+        disabled={busy || status === null}
+        onChange={(e) => void choose(e.target.value)}
+      >
+        <option value="">None</option>
+        {notifiers.map((n) => (
+          <option key={n.plugin_instance_id} value={n.plugin_instance_id}>
+            {n.name}
+          </option>
+        ))}
+        {chosen && !notifiers.some((n) => n.plugin_instance_id === chosen) ? (
+          <option value={chosen}>Missing plugin</option>
+        ) : null}
+      </PickRow>
       {status ? (
-        <p className="text-sm text-ink/70" role="status">
-          {status.ready ? "Ready." : NOT_READY[status.not_ready ?? "not_configured"]}
-          {testedAt ? ` Last test arrived ${testedAt}.` : chosen ? " No test has arrived yet." : ""}
-        </p>
+        <Row
+          label={status.ready ? "Mail is on" : "Mail is not sent"}
+          sub={
+            <span role="status">
+              {status.ready ? "" : NOT_READY[status.not_ready ?? "not_configured"]}
+              {testedAt
+                ? ` The last test arrived ${testedAt}.`
+                : chosen
+                  ? " No test has arrived yet."
+                  : ""}
+            </span>
+          }
+          action={
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={
+                busy ||
+                waitingPast !== undefined ||
+                !chosen ||
+                status.not_ready === "notifier_missing"
+              }
+              onClick={() => void test()}
+            >
+              Send a test
+            </Button>
+          }
+        />
       ) : null}
-      {notifiers.length === 0 && status ? (
-        <p className="text-sm text-ink/70">
-          Install a notifier that can send account mail, such as the email plugin, to turn this on.
-        </p>
-      ) : null}
-      {notice ? <p className="text-sm text-ink/80">{notice}</p> : null}
-      {error ? (
-        <p className="text-sm font-medium text-brick-text" role="alert">
-          {error}
-        </p>
-      ) : null}
-    </section>
+    </Group>
   );
 }

@@ -18709,7 +18709,7 @@
         "tags": [
           "Library"
         ],
-        "summary": "`GET /api/config/shared-branches`: the shared nodes (this one and its shared branches) for\nSettings → Shared branches, shaped like `GET /api/config/nodes`. The operator or\nan Owner sees every one (only the operator may remove one, with\n`DELETE /api/config/nodes/{node_id}`); another user only the ones they\nown, which the nodes listing already shows them. Branches are not listed.",
+        "summary": "`GET /api/config/shared-branches`: the shared nodes (this one and its shared branches) for\nSettings → Branches, shaped like `GET /api/config/nodes`. The operator or\nan Owner sees every one (only the operator may remove one, with\n`DELETE /api/config/nodes/{node_id}`); another user only the ones they\nown, which the nodes listing already shows them. Branches are not listed.",
         "operationId": "get_shared_branches",
         "responses": {
           "200": {
@@ -27238,7 +27238,7 @@
         "tags": [
           "Library"
         ],
-        "summary": "`GET /api/config/join/sharing`: Settings → Library for the operator or\nan Owner: every library this install is a branch of, with its two\nsharing settings (`{libraries: [...]}`).",
+        "summary": "`GET /api/config/join/sharing`: Settings → Branches for the operator or\nan Owner: every library this install is a branch of, with its two\nsharing settings (`{libraries: [...]}`).",
         "operationId": "get_join_sharing",
         "responses": {
           "200": {
@@ -27372,7 +27372,7 @@
         "tags": [
           "Library"
         ],
-        "summary": "`POST /api/config/join/sharing`: Settings → Library's sharing and work\nsettings for one library this install is a branch of (the two\nbook-sharing settings, the two work settings, and optionally \"List my\nmembers' books\"). The operator or\nan Owner (verified from the stored role); anyone else gets 403.",
+        "summary": "`POST /api/config/join/sharing`: Settings → Branches' sharing and work\nsettings for one library this install is a branch of (the two\nbook-sharing settings, the two work settings, and optionally \"List my\nmembers' books\"). The operator or\nan Owner (verified from the stored role); anyone else gets 403.",
         "operationId": "post_join_sharing",
         "requestBody": {
           "content": {
@@ -31033,7 +31033,7 @@
         "tags": [
           "Library"
         ],
-        "summary": "`POST /api/config/join/capacity`: Settings → Library's job cap for one\nlibrary this install is a branch of. The operator or an Owner (verified\nfrom the stored role); anyone else gets 403. The running link's share\nchanges at once: its claims stop at the new share and its next\nheartbeat reports the library the new part of the machine. Jobs it\nalready runs finish.",
+        "summary": "`POST /api/config/join/capacity`: Settings → Branches' job cap for one\nlibrary this install is a branch of. The operator or an Owner (verified\nfrom the stored role); anyone else gets 403. The running link's share\nchanges at once: its claims stop at the new share and its next\nheartbeat reports the library the new part of the machine. Jobs it\nalready runs finish.",
         "operationId": "post_join_capacity",
         "requestBody": {
           "content": {
@@ -69025,7 +69025,7 @@
               "null"
             ],
             "description": "A note under the sign-in form: where to get a player password.",
-            "example": "Sign in with a player password from Settings, Account, Player apps."
+            "example": "Sign in with a player password from Settings, Devices and apps, Player apps."
           },
           "authOpenIDButtonText": {
             "type": "string",
@@ -90948,7 +90948,7 @@
               "null"
             ],
             "description": "The sign-in screen's note.",
-            "example": "Sign in with a player password from Settings, Account, Player apps."
+            "example": "Sign in with a player password from Settings, Devices and apps, Player apps."
           },
           "timeZone": {
             "type": "string",

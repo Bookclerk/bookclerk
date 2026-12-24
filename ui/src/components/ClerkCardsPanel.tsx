@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { Actions, Group, PageMessages, Row } from "@/components/settings/rows";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { isApiError } from "@/lib/api";
@@ -33,7 +34,7 @@ export interface ClerkCardsPanelProps {
 }
 
 /**
- * Settings → Library → Library cards: the libraries this server is signed
+ * Settings → Other libraries → Library cards: the libraries this server is signed
  * in to as a clerk, each with Sign out (and, for the operator, "Make this
  * server a branch"), and "Sign in with a library card".
  *
@@ -48,7 +49,6 @@ export function ClerkCardsPanel({ onSessionExpired, canJoin = false }: ClerkCard
   const [cards, setCards] = useState<ClerkCardView[] | null>(null);
   const [defaultName, setDefaultName] = useState("");
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [signingIn, setSigningIn] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const expired = useRef(onSessionExpired);
   useEffect(() => {
@@ -75,65 +75,38 @@ export function ClerkCardsPanel({ onSessionExpired, canJoin = false }: ClerkCard
   useLiveRefresh(["libraries"], refresh, { pollMs: 60_000, openPollMs: 300_000 });
 
   return (
-    <section className="space-y-4" aria-labelledby="library-cards-heading">
-      <div className="space-y-1">
-        <h3 id="library-cards-heading" className="text-base font-semibold text-ink">
-          Library cards
-        </h3>
-        <p className="text-sm text-ink/70">
-          Sign in to another library with your account there to see your books in it beside the
-          books here. This server downloads nothing from it and runs none of its work.
-        </p>
-      </div>
-      {notice ? (
-        <p className="text-sm font-medium text-ink" role="status">
-          {notice}
-        </p>
-      ) : null}
-      {signingIn ? (
-        <div className="space-y-3 rounded-md border border-ink/10 bg-card p-4">
-          <h4 className="text-sm font-semibold text-ink">Sign in with a library card</h4>
-          <ClerkSignInForm defaultName={defaultName} onCancel={() => setSigningIn(false)} />
+    <Group
+      title="Library cards"
+      sub="Sign in to another library with your account there to see your books in it beside the books here. This server downloads nothing from it and runs none of its work."
+    >
+      {notice || loadError ? (
+        <div className="py-3">
+          <PageMessages error={loadError} notice={notice} />
         </div>
-      ) : (
-        <Button
-          type="button"
-          variant="secondary"
-          onClick={() => {
-            setNotice(null);
-            setSigningIn(true);
-          }}
-        >
-          Sign in with a library card
-        </Button>
-      )}
-      {loadError ? (
-        <p className="text-sm font-medium text-brick-text" role="alert">
-          {loadError}
-        </p>
       ) : null}
       {cards == null ? (
         loadError ? null : (
-          <p className="text-sm text-ink/70">Loading…</p>
+          <p className="py-4 text-ink/70">Loading…</p>
         )
       ) : cards.length === 0 ? (
-        <p className="text-sm text-ink/70">This server holds no library cards.</p>
+        <p className="py-4 text-ink/70">This server holds no library cards.</p>
       ) : (
-        <ul className="divide-y divide-ink/10 bg-card">
-          {cards.map((card) => (
-            <CardRow
-              key={card.library_id}
-              card={card}
-              canJoin={canJoin}
-              onSignedOut={(message) => {
-                setNotice(message);
-                void refresh();
-              }}
-            />
-          ))}
-        </ul>
+        cards.map((card) => (
+          <CardRow
+            key={card.library_id}
+            card={card}
+            canJoin={canJoin}
+            onSignedOut={(message) => {
+              setNotice(message);
+              void refresh();
+            }}
+          />
+        ))
       )}
-    </section>
+      <Row label="Use a card from another library" id="library-card">
+        <ClerkSignInForm key={defaultName} defaultName={defaultName} />
+      </Row>
+    </Group>
   );
 }
 
@@ -198,19 +171,13 @@ function CardRow({
   }
 
   return (
-    <li className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-      <div className="min-w-0 space-y-0.5">
-        <p className="text-sm font-medium text-ink">
-          {library} <span className="font-normal text-ink/70">({card.origin})</span>
+    <Row label={library} sub={`${card.origin}. ${clerkCardSummary(card)}`}>
+      {error ? (
+        <p className="font-semibold text-brick-text" role="alert">
+          {error}
         </p>
-        <p className="text-xs text-ink/70">{clerkCardSummary(card)}</p>
-        {error ? (
-          <p className="text-xs font-medium text-brick-text" role="alert">
-            {error}
-          </p>
-        ) : null}
-      </div>
-      <div className="flex flex-wrap gap-2">
+      ) : null}
+      <Actions>
         {canJoin && card.state === "active" ? (
           <Button
             type="button"
@@ -221,11 +188,11 @@ function CardRow({
             Make this server a branch
           </Button>
         ) : null}
-        <Button type="button" variant="secondary" disabled={busy} onClick={() => void onSignOut()}>
+        <Button type="button" variant="ghost" disabled={busy} onClick={() => void onSignOut()}>
           {card.state === "signed_out" ? "Remove" : "Sign out"}
         </Button>
-      </div>
-    </li>
+      </Actions>
+    </Row>
   );
 }
 

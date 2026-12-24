@@ -35,7 +35,7 @@ On a server, the operator must set the library's public address.
 ### An invite link says it is invalid or expired
 
 Invite links work once and expire. Ask whoever invited you to send a new
-one from **Settings → User Management**.
+one from **Settings → All patrons**.
 
 ## Stores
 

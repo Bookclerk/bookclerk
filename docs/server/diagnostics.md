@@ -9,8 +9,8 @@ that receives them, for the people who run it.
 
 Reporting is off until you turn it on. The first-install setup asks,
 after you start a new library or join one as a branch (by invite or by
-signing in to the library), and the operator can change it any time under **Settings → Server Settings →
-Diagnostics** in the web app, or in `config.toml`:
+signing in to the library), and the operator can change it any time under
+**Settings → Problem reports** in the web app, or in `config.toml`:
 
 ```toml
 [diagnostics]
@@ -78,8 +78,8 @@ the issue the dashboard files for it, and its summary comment, name the
 IDs it tracks. Or give the ID to a maintainer, who can open the report
 itself.
 
-The operator sees the history under **Settings → Server Settings →
-Diagnostics**, where each ID has a copy button and a link that searches
+The operator sees the history under
+**Settings → Problem reports**, where each ID has a copy button and a link that searches
 the issues for it. From the command line:
 
 ```sh
@@ -469,8 +469,8 @@ bookclerk config set diagnostics.share_usage true
 ```
 
 The first-install setup asks about it too, next to report sharing, and
-the operator can change it under **Settings → Server Settings →
-Diagnostics**. A change from Settings applies without a restart: within
+the operator can change it under
+**Settings → Problem reports**. A change from Settings applies without a restart: within
 a minute of the switch turning on, the daemon loads (or makes) the
 install ID and sends a check-in if one is due. A report sent before then
 loads the ID itself. A report goes without one when the ID cannot be

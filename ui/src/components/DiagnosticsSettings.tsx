@@ -487,7 +487,7 @@ export function DiagnosticsSetupStep({ continueLabel, onDone }: DiagnosticsSetup
         />
       </div>
       <p className="text-xs text-ink/70">
-        You can change these later under Settings → Server Settings.
+        You can change these later under Settings → Problem reports.
       </p>
       {load === "failed" ? (
         <p className="text-sm font-medium text-brick-text" role="alert">
