@@ -5,6 +5,7 @@ import { AppTopBar } from "@/components/AppTopBar";
 import { CoverThumb } from "@/components/CoverThumb";
 import { CatalogTitleDetailModal, type TitleMetaSearchKind } from "@/components/TitleDetailModal";
 import { PageHeading } from "@/components/PageHeading";
+import { TasteMatch } from "@/components/TasteMatch";
 import { WisherAvatars } from "@/components/WisherAvatars";
 import { type TitleDetail, titleDetailFromCatalog } from "@/lib/titleDetail";
 import { Button } from "@/components/ui/button";
@@ -38,6 +39,7 @@ import {
   openBookKey,
   priceLines,
   wishArrival,
+  wishBody,
 } from "@/lib/wishlist";
 import { cn, pageHeaderClass, pageWidthClass } from "@/lib/utils";
 import { formatDuration } from "@/lib/libraryFilters";
@@ -141,12 +143,14 @@ function ReadyCard({
 function WishTile({
   title,
   lines,
+  match,
   busy,
   onOpen,
   onRemove,
 }: {
   title: CatalogTitle;
   lines: (string | null)[];
+  match?: number;
   busy: boolean;
   onOpen: () => void;
   onRemove: () => void;
@@ -178,6 +182,7 @@ function WishTile({
               </p>
             ) : null,
           )}
+          <TasteMatch match={match} className="text-sm" />
         </div>
         <Button
           variant="ghost"
@@ -371,26 +376,7 @@ export function WishlistPage({
     setBusy(true);
     setError(null);
     try {
-      const created = await createWishlistItem({
-        title: title.title,
-        authors: title.authors ?? undefined,
-        asin: title.asin ?? undefined,
-        isbn: title.isbn ?? undefined,
-        store_editions: title.store_editions ?? undefined,
-        purchase_hints: title.purchase_hints ?? undefined,
-        cover_url: title.cover_url ?? undefined,
-        description: title.description ?? undefined,
-        subtitle: title.subtitle ?? undefined,
-        narrators: title.narrators ?? undefined,
-        series: title.series ?? undefined,
-        series_index: title.series_index ?? undefined,
-        publisher: title.publisher ?? undefined,
-        length_minutes: title.length_minutes ?? undefined,
-        published_at: title.published_at ?? undefined,
-        genres: title.categories ?? undefined,
-        language: title.language ?? undefined,
-        notes: "Wishlisted from global queue",
-      });
+      const created = await createWishlistItem(wishBody(title, "Wishlisted from global queue"));
       setSelected((prev) =>
         prev && (prev.work_key === title.work_key || prev.title === title.title)
           ? { ...prev, wishlist_uuid: created.uuid }
@@ -507,6 +493,7 @@ export function WishlistPage({
                         .join(" · "),
                       wishArrival(wish) ?? prices.get(openBookKey(title) ?? "") ?? null,
                     ]}
+                    match={wish?.taste_match}
                     busy={busy}
                     onOpen={() => open(title)}
                     onRemove={() => remove(title)}
@@ -572,6 +559,7 @@ export function WishlistPage({
                           {title.reasons?.[0] ? (
                             <span className="block text-sm text-ink/70">{title.reasons[0]}</span>
                           ) : null}
+                          <TasteMatch match={entry?.taste_match} className="text-sm" />
                         </span>
                         <Wishers title={title} />
                       </button>

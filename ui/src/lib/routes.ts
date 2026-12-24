@@ -367,8 +367,9 @@ export function invitationAddress(pasted: string): string | null {
  *
  * Drops `ticket` and `sso_error` so a claimed invite URL is not kept on
  * `/discover?ticket=…` (a refresh of that path would skip the 410 invite page),
- * and `trace` on any page but Observability, so an opened trace stays with its
- * own history entry instead of reopening from the next Observability link.
+ * `trace` on any page but Observability, so an opened trace stays with its
+ * own history entry instead of reopening from the next Observability link, and
+ * the open book when the page changes.
  *
  * @param view - View to reflect in the path.
  * @param mode - History `push` (default) or `replace`.
@@ -389,7 +390,8 @@ export function syncUrlToView(
   params.delete("sso_error");
   if (view !== "observability") params.delete("trace");
   if (view !== "activity") params.delete(UPKEEP_PARAM);
-  if (view !== "wishlist") params.delete(OPEN_BOOK_PARAM);
+  // Wishlist and My taste each name a book of their own list there.
+  if (viewFromPath(window.location.pathname) !== view) params.delete(OPEN_BOOK_PARAM);
   if (view !== "library") for (const name of LIBRARY_PARAMS) params.delete(name);
   const search = params.toString();
   const url = `${next}${search ? `?${search}` : ""}${window.location.hash}`;

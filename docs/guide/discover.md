@@ -222,6 +222,11 @@ it is a settled interest or still taking shape. There you can:
 A group keeps your name and weight while it is made of mostly the same
 books. A group that goes away keeps them in case it comes back.
 
+**Closest to your taste at the stores**, at the bottom, shows the books in
+your Discover rows that match your taste best, whichever row they are in.
+Open one to see where to buy it or to wish for it. The row is missing while
+Discover knows no such book.
+
 ## Search every store
 
 The search box at the top searches every store's catalog at once. Each

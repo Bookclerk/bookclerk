@@ -4,6 +4,7 @@ import type { AppNavProps } from "@/components/AppNav";
 import { AppTopBar } from "@/components/AppTopBar";
 import { PageHeading } from "@/components/PageHeading";
 import { PreferencesContext } from "@/components/preferencesContext";
+import { StoreTasteShelf } from "@/components/StoreTasteShelf";
 import { TasteChart } from "@/components/TasteChart";
 import { useTasteChartState } from "@/components/tasteChartState";
 import { Badge } from "@/components/ui/badge";
@@ -427,6 +428,7 @@ export function TastePage({ onLogout, nav }: { onLogout: () => void; nav: AppNav
               </section>
             </div>
           </div>
+          {ready ? <StoreTasteShelf nav={nav} /> : null}
         </main>
       </div>
     </div>

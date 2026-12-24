@@ -5,8 +5,15 @@
  *
  * @module
  */
-import type { PurchaseHint, PurchaseHintsQuery, PurchaseHintsResponse, Wish } from "@/lib/api";
+import type {
+  createWishlistItem,
+  PurchaseHint,
+  PurchaseHintsQuery,
+  PurchaseHintsResponse,
+  Wish,
+} from "@/lib/api";
 import { type CatalogTitle, formatShelfBestPrice, storeLabel } from "@/lib/catalogTitle";
+import type { TitleDetail } from "@/lib/titleDetail";
 
 /** The address parameter that names the open book. */
 export const OPEN_BOOK_PARAM = "book";
@@ -148,4 +155,37 @@ export function openBookAddress(
   else params.delete(OPEN_BOOK_PARAM);
   const search = params.toString();
   return `${location.pathname}${search ? `?${search}` : ""}`;
+}
+
+/**
+ * What a new wish says about the book a details window shows.
+ *
+ * @param detail - The book.
+ * @param notes - Where the wish was made.
+ * @returns The body of the request that makes the wish.
+ */
+export function wishBody(
+  detail: TitleDetail,
+  notes: string,
+): Parameters<typeof createWishlistItem>[0] {
+  return {
+    title: detail.title,
+    authors: detail.authors ?? undefined,
+    asin: detail.asin ?? undefined,
+    isbn: detail.isbn ?? undefined,
+    store_editions: detail.store_editions ?? undefined,
+    purchase_hints: detail.purchase_hints ?? undefined,
+    cover_url: detail.cover_url ?? undefined,
+    description: detail.description ?? undefined,
+    subtitle: detail.subtitle ?? undefined,
+    narrators: detail.narrators ?? undefined,
+    series: detail.series ?? undefined,
+    series_index: detail.series_index ?? undefined,
+    publisher: detail.publisher ?? undefined,
+    length_minutes: detail.length_minutes ?? undefined,
+    published_at: detail.published_at ?? undefined,
+    genres: detail.categories ?? undefined,
+    language: detail.language ?? undefined,
+    notes,
+  };
 }

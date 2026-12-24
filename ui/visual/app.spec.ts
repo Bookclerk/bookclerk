@@ -164,6 +164,16 @@ const PAGES: AppPage[] = [
   { name: "narrator-page", viewer: "owner", path: "/narrators/ctb-theo-marsh" },
   { name: "wishlist", viewer: "owner", path: "/wishlist" },
   { name: "my-taste", viewer: "owner", path: "/taste" },
+  {
+    name: "my-taste-stores",
+    viewer: "owner",
+    path: "/taste",
+    prepare: async (page) => {
+      const shelf = page.getByRole("region", { name: "Closest to your taste at the stores" });
+      await shelf.evaluate((el) => el.scrollIntoView({ block: "end", behavior: "instant" }));
+      await expect(shelf.getByText("91%")).toBeVisible();
+    },
+  },
   { name: "accounts", viewer: "owner", path: "/accounts" },
   // A clerk's Accounts page: the stores of the library it holds a card for.
   {
@@ -3291,6 +3301,38 @@ test("My taste leaves a book out from under its part, and asks before a reset", 
   await page.getByRole("button", { name: "Forget my choices" }).click();
   await expect.poll(() => sent).toHaveLength(2);
   expect(sent[1]).toMatch(/\/taste\/choices$/);
+  expect(problems).toEqual([]);
+});
+
+test("My taste shows the stores' closest books, and wishes for one from its details", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "the same at every size; runs once");
+  const { problems } = await serveSamples(page, "owner");
+  const wished: string[] = [];
+  await page.route("**/api/wishlist", (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    wished.push((route.request().postDataJSON() as { title: string }).title);
+    return route.fulfill({ json: { uuid: "00000000-0000-4000-8000-000000000999" } });
+  });
+  await page.goto(APP_ORIGIN + "/taste");
+  const shelf = page.getByRole("region", { name: "Closest to your taste at the stores" });
+  await expect(shelf.getByText(/\d+% match with your taste$/)).toHaveText(
+    ["91%", "83%", "77%", "72%", "64%", "58%"].map((match) => `${match} match with your taste`),
+  );
+
+  const unwished = shelf.getByRole("listitem").filter({ hasNotText: "Wished for" });
+  const title = (await unwished.first().getByRole("heading").textContent())!;
+  await shelf.getByRole("button", { name: `Open details for ${title}` }).click();
+  await expect(page).toHaveURL(/\/taste\?book=/);
+  // The address alone opens it again.
+  await page.reload();
+  await expect(page).toHaveURL(/\/taste\?book=/);
+  await expect(page.getByRole("dialog")).toContainText(title);
+  await page.getByRole("dialog").getByRole("button", { name: "Wishlist", exact: true }).click();
+  await expect.poll(() => wished).toEqual([title]);
+  await page.goBack();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   expect(problems).toEqual([]);
 });
 

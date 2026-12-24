@@ -34,7 +34,8 @@ describe("syncUrlToView", () => {
       history: { pushState, replaceState: vi.fn() },
     });
     syncUrlToView(view);
-    return String(pushState.mock.calls[0]?.[2]);
+    // Nothing is pushed while the address already fits.
+    return String(pushState.mock.calls[0]?.[2] ?? pathname + search);
   }
 
   it("keeps an open trace on its Observability entry only", () => {
@@ -42,6 +43,12 @@ describe("syncUrlToView", () => {
     expect(syncFrom("/activity", "?upkeep=1", "library")).toBe("/library");
     expect(syncFrom("/wishlist", "?book=w1", "discover")).toBe("/discover");
     expect(syncFrom("/library", "?trace=abc", "observability")).toBe("/observability?trace=abc");
+  });
+
+  it("keeps an open book while the page stays the same", () => {
+    expect(syncFrom("/taste", "?book=w1", "taste")).toBe("/taste?book=w1");
+    expect(syncFrom("/wishlist", "?book=w1", "wishlist")).toBe("/wishlist?book=w1");
+    expect(syncFrom("/wishlist", "?book=w1", "taste")).toBe("/taste");
   });
 
   it("leaves the Library's filters behind on another page", () => {

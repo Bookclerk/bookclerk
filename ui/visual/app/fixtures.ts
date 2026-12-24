@@ -215,6 +215,15 @@ const SUGGESTIONS = [
   { title: "The Invisible Man", authors: "H. G. Wells", narrators: "Iris Vale", minutes: 300 },
 ].map((s, i) => ({ ...s, id: `w-s${i}`, key: `s${i}` }));
 
+/** How well each of {@link SUGGESTIONS} matches the owner's taste, by its key. */
+const STORE_MATCHES: Record<string, number> = { s0: 72, s1: 91, s2: 58, s4: 83, s5: 77, s6: 64 };
+
+/** The match a sample title carries; nothing for one that is not known. */
+function storeMatch(key: string): { taste_match?: number } {
+  const match = STORE_MATCHES[key];
+  return match === undefined ? {} : { taste_match: match };
+}
+
 /** Cover colors, picked by a stable hash of the cover's key. */
 const PALETTE = [
   ["#1f3a5f", "#f3e5c6"],
@@ -486,6 +495,7 @@ function suggestion(s: (typeof SUGGESTIONS)[number], i: number) {
     cover_path: `/api/covers/${s.key}`,
     length_minutes: s.minutes,
     language: "en",
+    ...storeMatch(s.key),
     wishers: [],
     wish_count: 0,
     // Kit's branch has the first suggestion: its details offer to ask for it.
@@ -1484,6 +1494,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         length_minutes: s.minutes,
         language: "en",
         sources: [],
+        ...storeMatch(s.key),
         store_editions: [{ source: "echo", product_id: `p-${s.key}` }],
         purchase_hints: [
           {
@@ -1516,6 +1527,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         authors: s.authors,
         cover_path: `/api/covers/${s.key}`,
         wish_count: 3 - i,
+        ...storeMatch(s.key),
         wishers: USERS.slice(0, 3 - i).map((u) => ({
           user_id: u.id,
           display_name: u.display_name,
