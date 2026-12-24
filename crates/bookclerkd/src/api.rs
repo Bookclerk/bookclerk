@@ -7726,9 +7726,12 @@ async fn discover_catalog_search(
     })
     .await
     .map_err(internal_err)?;
-    bookclerk_discover::join_search_library_copies(&library, &mut page.items, |id| {
-        plugin_keys.get(id).cloned()
-    })
+    bookclerk_discover::join_search_library_copies(
+        &library,
+        scope.as_ref(),
+        &mut page.items,
+        |id| plugin_keys.get(id).cloned(),
+    )
     .await
     .map_err(internal_err)?;
     let taste = crate::taste_radar::taste_in_scope(

@@ -24,13 +24,17 @@
 //! stored audio reads in, since one file can carry readings in several
 //! ([`LibraryStore::held_work_languages`]).
 //!
+//! A patron who may not see a held book is told nothing of it: for a caller
+//! with a scope, a hit whose work the scope hides, or whose work cannot be
+//! told, is marked as one the library does not have.
+//!
 //! The mark is filled when a search page is read, never stored, so a book
 //! the library gains or loses shows on the next search.
 
 use std::collections::{BTreeSet, HashMap};
 
 use bookclerk_control_plane::works_of_listings;
-use bookclerk_library::{LibraryStore, TitleQuery};
+use bookclerk_library::{LibraryStore, TitleQuery, WorkScope};
 
 use crate::catalog_search::CatalogSearchHit;
 use crate::error::Result;
@@ -99,6 +103,8 @@ fn holds_this_edition(hit: &CatalogSearchHit, held: &bookclerk_library::HeldIden
 /// # Arguments
 ///
 /// * `library` - The library whose holdings, pool and resolver are read.
+/// * `scope` - What the caller may see, or `None` for everything. A held book
+///   it hides is marked as one the library does not have.
 /// * `hits` - The page's hits.
 /// * `plugin_key_of` - The PluginKey a storefront id's listings are pooled
 ///   under, or `None` for a source that is not deployed.
@@ -108,6 +114,7 @@ fn holds_this_edition(hit: &CatalogSearchHit, held: &bookclerk_library::HeldIden
 /// Returns the library read error.
 pub async fn join_search_library_copies(
     library: &LibraryStore,
+    scope: Option<&WorkScope>,
     hits: &mut [CatalogSearchHit],
     plugin_key_of: impl Fn(&str) -> Option<String>,
 ) -> Result<()> {
@@ -179,11 +186,21 @@ pub async fn join_search_library_copies(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    let held_works = library.held_work_languages(&works).await?;
+    let mut held_works = library.held_work_languages(&works).await?;
+    if let Some(scope) = scope {
+        let hidden = library
+            .works_hidden_by(scope, held_works.keys().cloned().collect::<Vec<_>>())
+            .await?;
+        held_works.retain(|work, _| !hidden.contains(work));
+    }
     for ((hit, c), work) in hits.iter_mut().zip(copy.iter_mut()).zip(work_of_hit) {
         let held = work.filter(|w| held_works.contains_key(w));
         if c.is_none() && held.is_some() {
             *c = Some(LibraryCopy::OtherEdition);
+        }
+        // Held by its identifiers, but not by a work the caller may see.
+        if scope.is_some() && held.is_none() {
+            *c = None;
         }
         hit.in_library = *c;
         hit.library_languages = held
@@ -246,7 +263,7 @@ mod tests {
         let plugin_key = |id: &str| Some(id.to_string());
 
         let mut hits = page();
-        join_search_library_copies(&store, &mut hits, plugin_key)
+        join_search_library_copies(&store, None, &mut hits, plugin_key)
             .await
             .unwrap();
         assert_eq!(marks(&hits), [None; 5], "a new library holds nothing");
@@ -263,7 +280,7 @@ mod tests {
         store.upsert_book(&dune).await.unwrap();
 
         let mut hits = page();
-        join_search_library_copies(&store, &mut hits, plugin_key)
+        join_search_library_copies(&store, None, &mut hits, plugin_key)
             .await
             .unwrap();
         assert_eq!(
@@ -280,7 +297,7 @@ mod tests {
         // A hit whose ASIN is only in its store editions' product id is
         // still the held edition.
         let mut hits = vec![hit("audible", "B002V1OF70", "Dune: Book One")];
-        join_search_library_copies(&store, &mut hits, plugin_key)
+        join_search_library_copies(&store, None, &mut hits, plugin_key)
             .await
             .unwrap();
         assert_eq!(marks(&hits), [Some(LibraryCopy::ThisEdition)]);
@@ -330,15 +347,45 @@ mod tests {
             .await
             .unwrap());
         let mut hits = page();
-        join_search_library_copies(&store, &mut hits, plugin_key)
+        join_search_library_copies(&store, None, &mut hits, plugin_key)
             .await
             .unwrap();
         assert_eq!(hits[1].in_library, Some(LibraryCopy::OtherEdition));
         assert_eq!(hits[1].library_languages, ["de", "en"]);
         assert!(hits[2].library_languages.is_empty());
+        let work = hits[1].library_work_id.clone().unwrap();
+
+        // A patron the book is hidden from by a library tag, which no store
+        // listing carries, hears nothing of it; one whose scope hides other
+        // books is told as before.
+        store
+            .set_work_tags(&work, &["Private".to_string()])
+            .await
+            .unwrap();
+        let hides = |tag: &str| WorkScope {
+            exclude: vec![(
+                bookclerk_library::WorkFacet::Tag,
+                bookclerk_library::facet_key(tag),
+            )],
+            ..WorkScope::default()
+        };
+        let mut hidden = page();
+        join_search_library_copies(&store, Some(&hides("Private")), &mut hidden, plugin_key)
+            .await
+            .unwrap();
+        assert_eq!(marks(&hidden), [None; 5]);
+        assert!(hidden
+            .iter()
+            .all(|h| h.library_work_id.is_none() && h.library_languages.is_empty()));
+        let mut seen = page();
+        join_search_library_copies(&store, Some(&hides("Other")), &mut seen, plugin_key)
+            .await
+            .unwrap();
+        assert_eq!(marks(&seen), marks(&hits));
+        assert_eq!(seen[1].library_work_id, Some(work));
 
         let mut none: Vec<CatalogSearchHit> = Vec::new();
-        join_search_library_copies(&store, &mut none, plugin_key)
+        join_search_library_copies(&store, None, &mut none, plugin_key)
             .await
             .unwrap();
     }

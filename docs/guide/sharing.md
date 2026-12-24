@@ -91,6 +91,8 @@ are judged by what the store says about them (authors, narrators,
 series, genres and the explicit mark), because the library doesn't hold
 them. A title can't carry a library tag or a collection, so a scope that
 only includes certain tags or collections shows no store titles at all.
+A store title can still be the store's copy of a book you hid with a tag or
+a collection; the search then doesn't say that the library has it.
 
 The scope also decides what a patron can take with them. Playing a book,
 downloading a copy to a branch or a clerk, and a player app signed in

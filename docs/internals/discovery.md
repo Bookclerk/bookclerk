@@ -3218,6 +3218,12 @@ book (normalized genres, language, the stored cover, the patron's state),
 with the Library's Play and Acquire when the viewer may use them, so a
 book looks and acts the same from Search as from the Library.
 
+For a patron with a scope, a hit whose held work the scope hides is marked
+as one the library does not have: `in_library`, `library_languages` and
+`library_work_id` stay empty. The scope can hide a book by a library tag or
+a collection, which the store's own listing never carries, so the hit itself
+may still be in the results.
+
 Stores give ISBNs where they can: Audible's catalog `isbn` attribute and
 Libro.fm's product ids are ISBNs, and Chirp, which lists none, names a
 publisher's cover image after the edition's ISBN-13, which the Chirp plugin
