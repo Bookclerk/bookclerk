@@ -279,7 +279,7 @@ async fn sweep_dir(root: &Path, keep: &HashSet<PathBuf>, min_age: Duration) -> u
 /// Spawns one `network` resource-class worker (claim / run / idle).
 fn spawn_network_worker(state: Arc<AppState>, index: u32) {
     bookclerk_config::task::spawn_service("job_worker", async move {
-        let owner = format!("network-{index}-{}", Uuid::new_v4());
+        let worker = format!("network-{index}-{}", Uuid::new_v4());
         let mut idle = crate::idle_wait::IdleWait::new(
             bookclerk_library::commit_signal::CommitTopic::Jobs,
             crate::idle_wait::WORKER_BACKSTOP,
@@ -309,6 +309,7 @@ fn spawn_network_worker(state: Arc<AppState>, index: u32) {
                 .as_ref()
                 .and_then(|paths| crate::node_queue::node_id(&paths.files_dir))
                 .unwrap_or_default();
+            let owner = bookclerk_control_plane::local_lease_owner(&node_id, &worker);
             let claim = JobClaimRequest {
                 resource_class: JobResourceClass::Network,
                 node_id: &node_id,

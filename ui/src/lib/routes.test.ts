@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { LIBRARY_PARAMS } from "./libraryAddress";
 import {
+  OBSERVABILITY_PARAMS,
   bookHomeView,
   entityFromPath,
   entityHomeView,
@@ -48,6 +50,12 @@ describe("syncUrlToView", () => {
     expect(syncFrom("/library", filtered, "wishlist")).toBe("/wishlist");
     expect(syncFrom("/library", `${filtered}&host=a`, "discover")).toBe("/discover?host=a");
     expect(syncFrom("/", filtered, "library")).toBe(`/library${filtered}`);
+  });
+
+  it("names nothing on two pages, so each keeps all of its own address", () => {
+    expect(OBSERVABILITY_PARAMS.filter((name) => LIBRARY_PARAMS.includes(name))).toEqual([]);
+    expect(syncFrom("/", "?show=all", "library")).toBe("/library?show=all");
+    expect(syncFrom("/", "?signal=spans", "observability")).toBe("/observability?signal=spans");
   });
 });
 

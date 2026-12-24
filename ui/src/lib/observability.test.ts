@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   attributeField,
+  attributeRows,
   axisFraction,
   axisGrid,
   chartSql,
@@ -478,5 +479,21 @@ describe("formatting", () => {
     expect(formatValue(-0.0042, "value")).toBe("-0.0042");
     expect(formatValue(3e-7, "value")).toBe("3.0e-7");
     expect(formatValue(12.4, "ms")).toBe("12 ms");
+  });
+});
+
+describe("attributeRows", () => {
+  it("lists a span's attributes and keeps what it cannot read", () => {
+    expect(attributeRows('{"http.route":"/api/x","tries":2,"tags":["a"],"ok":null}')).toEqual([
+      ["http.route", "/api/x"],
+      ["tries", "2"],
+      ["tags", '["a"]'],
+      ["ok", "null"],
+    ]);
+    expect(attributeRows("{}")).toEqual([]);
+    expect(attributeRows("")).toEqual([]);
+    expect(attributeRows("{cut")).toEqual([["", "{cut"]]);
+    expect(attributeRows('{"id":9007199254740993}')).toEqual([["", '{"id":9007199254740993}']]);
+    expect(attributeRows("[1]")).toEqual([["", "[1]"]]);
   });
 });

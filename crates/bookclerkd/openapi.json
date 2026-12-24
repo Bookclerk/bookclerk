@@ -81052,6 +81052,14 @@
               }
             ]
           },
+          "node_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The node running the job; absent for a job that is not running.",
+            "example": "node-7f3a9c"
+          },
           "plugin": {
             "type": [
               "string",

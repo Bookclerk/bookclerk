@@ -196,6 +196,14 @@ const PAGES: AppPage[] = [
       await page.getByRole("button", { name: /plugin call libro\.lookup/ }).click();
     },
   },
+  {
+    name: "observability-sql",
+    viewer: "owner",
+    path: "/observability?view=sql&sql=SELECT+*+FROM+logs",
+    prepare: async (page) => {
+      await expect(page.getByRole("region", { name: "Your query's rows" })).toBeVisible();
+    },
+  },
   // A phone lists the pages here; a wider screen shows Your account.
   { name: "settings", viewer: "owner", path: "/settings" },
   { name: "settings-account", viewer: "owner", path: "/settings/account" },
@@ -3785,4 +3793,47 @@ test("text and covers grow with a very wide window", async ({ page }, testInfo) 
   expect(measured[3440]).toEqual({ text: 18.88, cover: 236 });
   // No further than that: a wider window has more of them instead.
   expect(measured[5120]).toEqual(measured[3440]);
+});
+
+test("Observability keeps each view in its address", async ({ page }) => {
+  await serveSamples(page, "owner");
+  await page.goto(APP_ORIGIN + "/observability");
+  const address = () => new URL(page.url()).search;
+  await page.getByLabel("Show", { exact: true }).selectOption({ label: "Traces (spans)" });
+  // A choice is only in the address once it runs.
+  expect(address()).toBe("");
+  await page.getByRole("button", { name: "Run", exact: true }).click();
+  await expect.poll(address).toBe("?signal=spans");
+  await page.getByRole("button", { name: "24 hours" }).click();
+  await expect.poll(address).toBe("?range=24h&signal=spans");
+
+  await page.getByTitle("Open this trace").first().click();
+  await expect.poll(address).toBe(`?range=24h&trace=${SAMPLE_TRACE}`);
+  await expect(page.getByRole("list", { name: "Spans" })).toBeVisible();
+  // The arrow keys only move between the tabs; Enter opens one.
+  await page.getByRole("tab", { name: "Trace" }).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByRole("tab", { name: "SQL" })).toBeFocused();
+  await expect(page.getByRole("tabpanel", { name: "Trace" })).toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect.poll(address).toBe("?view=sql&range=24h");
+  await expect(page.getByRole("textbox", { name: "SQL" })).toHaveValue(/FROM spans/);
+
+  await page.getByRole("textbox", { name: "SQL" }).fill("SELECT level FROM logs");
+  await page.getByRole("button", { name: "Run SQL" }).click();
+  await expect(page.getByRole("region", { name: "Your query's rows" })).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole("region", { name: "Your query's rows" })).toHaveCount(0);
+
+  await page.goBack();
+  await expect(page.getByRole("list", { name: "Spans" })).toBeVisible();
+  await page.goBack();
+  await expect(page.getByLabel("Show", { exact: true })).toHaveValue("spans");
+  await expect(page.getByRole("button", { name: "24 hours" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  // Leaving the page leaves its address behind.
+  await page.getByRole("link", { name: "Library", exact: true }).first().click();
+  await expect.poll(address).toBe("");
 });

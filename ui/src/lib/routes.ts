@@ -30,6 +30,25 @@ export const RESET_PASSWORD_PATH = "/reset-password";
 /** The page the link in a recovery notice opens, which cancels the recovery. */
 export const CANCEL_RECOVERY_PATH = "/cancel-recovery";
 
+/**
+ * Every address parameter of the Observability page, which no other page keeps
+ * (`observabilityAddress.ts` reads and writes them).
+ */
+export const OBSERVABILITY_PARAMS = [
+  "view",
+  "range",
+  "trace",
+  "sql",
+  "signal",
+  "dataset",
+  "measure",
+  "of",
+  "split",
+  "where",
+  "op",
+  "value",
+] as const;
+
 /** Document paths the React app owns (served as `index.html` by bookclerkd). */
 const APP_PATHS = new Set([
   "/",
@@ -380,7 +399,9 @@ export function syncUrlToView(
   params.delete("ticket");
   params.delete("sso_error");
   params.delete("from");
-  if (view !== "observability") params.delete("trace");
+  if (view !== "observability") {
+    for (const name of OBSERVABILITY_PARAMS) params.delete(name);
+  }
   if (view !== "activity") params.delete(UPKEEP_PARAM);
   if (view !== "library") for (const name of LIBRARY_PARAMS) params.delete(name);
   const search = params.toString();

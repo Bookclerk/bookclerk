@@ -1,4 +1,5 @@
 import { useId, type FormEvent } from "react";
+import { BranchDetails, BranchMeters, KindTag, LiveState } from "@/components/BranchHealth";
 import {
   Actions,
   Field,
@@ -19,15 +20,12 @@ import {
   type ListedUser,
 } from "@/lib/api";
 import {
-  branchDetails,
   branchFacts,
   branchKind,
-  branchMeters,
   branchName,
   budgetProblem,
   budgetSummary,
   type Branch,
-  type BranchMeter,
 } from "@/lib/branches";
 import { useStoredDraft } from "@/lib/hooks";
 import {
@@ -38,70 +36,12 @@ import {
   removeSharedBranch,
   type BranchRowView,
 } from "@/lib/join";
-import { age, ownerName } from "@/lib/nodeFormat";
+import { ownerName } from "@/lib/nodeFormat";
 import { parseConstraints } from "@/lib/placement";
-import { cn } from "@/lib/utils";
 
 /** Asked before a branch's leftover entries go. */
 export const REMOVE_ENTRIES_QUESTION =
   "Remove these entries from the library? Files that already arrived stay where they are.";
-
-/**
- * What running plugins have set aside on a branch, with a line where the
- * whole machine is now.
- *
- * @param props - See {@link BranchMeter}; `stale` for one that no longer
- *   answers, whose bar is only its last.
- */
-function Meter({ label, text, fill, mark, over, stale }: BranchMeter & { stale: boolean }) {
-  return (
-    <div className="flex min-w-0 flex-col gap-1.5">
-      <div className="flex flex-wrap items-baseline justify-between gap-x-3">
-        <span className="font-semibold text-ink">{label}</span>
-        <span className={cn("text-[0.9375rem]/5", over ? "text-brick-text" : "text-ink/70")}>
-          {text}
-        </span>
-      </div>
-      {/* The words above say the same as the bar. */}
-      <div className={cn("relative h-2.5", stale && "opacity-50")} aria-hidden>
-        <div className="absolute inset-0 overflow-hidden rounded-full bg-ink/10">
-          <div
-            className={cn("h-full", over ? "bg-brick" : "bg-teal")}
-            style={{ width: `${fill}%` }}
-          />
-        </div>
-        {mark === null ? null : (
-          <div
-            className="absolute -inset-y-0.5 w-0.75 -translate-x-1/2 rounded-full bg-ink ring-1 ring-card"
-            style={{ left: `${mark}%` }}
-          />
-        )}
-      </div>
-    </div>
-  );
-}
-
-/**
- * Whether a branch answers and takes work, with a dot to find it by.
- *
- * @param props - The branch's node.
- */
-function LiveState({ node }: { node: ConfigNodeView }) {
-  const resting = node.live && !node.runtime.schedulable;
-  return (
-    <span className="inline-flex items-center gap-2 text-ink">
-      <span
-        className={cn("h-2.5 w-2.5 rounded-full", node.live && !resting ? "bg-teal" : "bg-brick")}
-        aria-hidden
-      />
-      {!node.live
-        ? `Offline${node.status ? `, last heard from ${age(node.status.heartbeat_at)}` : ""}`
-        : resting
-          ? "Takes no new work"
-          : "Live"}
-    </span>
-  );
-}
 
 /**
  * The books a branch brings to the library.
@@ -379,22 +319,14 @@ export function BranchCard({
               >
                 {name}
               </h2>
-              {kind ? (
-                <span className="rounded-full bg-ink/5 px-2.5 py-0.5 text-sm font-semibold text-ink/80">
-                  {kind}
-                </span>
-              ) : null}
+              {kind ? <KindTag>{kind}</KindTag> : null}
             </div>
             {facts ? <p className="text-ink/70">{facts}</p> : null}
           </div>
           {node ? <LiveState node={node} /> : null}
         </div>
         {node?.status ? (
-          <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,16rem),1fr))] gap-x-8 gap-y-3.5">
-            {branchMeters(node.status).map((meter) => (
-              <Meter key={meter.label} {...meter} stale={!node.live} />
-            ))}
-          </div>
+          <BranchMeters status={node.status} live={node.live} />
         ) : node ? (
           <p className="text-ink/70">It has not reported how it does yet.</p>
         ) : null}
@@ -437,14 +369,7 @@ export function BranchCard({
       ) : null}
       {node ? (
         <Row label="About this branch">
-          <dl className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,14rem),1fr))] gap-x-6 gap-y-2.5">
-            {branchDetails(node).map(([term, value]) => (
-              <div key={term}>
-                <dt className="text-[0.9375rem]/5 text-ink/70">{term}</dt>
-                <dd className="text-ink [overflow-wrap:anywhere]">{value}</dd>
-              </div>
-            ))}
-          </dl>
+          <BranchDetails node={node} />
         </Row>
       ) : null}
       {node && node.kind === "shared" && !node.this_node ? (

@@ -78,6 +78,46 @@ pub fn remote_lease_owner(node_id: &str) -> String {
     format!("{REMOTE_LEASE_OWNER_PREFIX}{node_id}")
 }
 
+/// Prefix of the lease owner of a job a node holding the database runs.
+const LOCAL_LEASE_OWNER_PREFIX: &str = "node:";
+
+/// Lease owner of the jobs one worker of `node_id` runs on the library's
+/// own database.
+///
+/// # Arguments
+///
+/// * `node_id` - The worker's node; empty when it has no identity yet, and
+///   then [`lease_owner_node`] names none.
+/// * `worker` - Names the worker within its process, without a `/`.
+#[must_use]
+pub fn local_lease_owner(node_id: &str, worker: &str) -> String {
+    format!("{LOCAL_LEASE_OWNER_PREFIX}{node_id}/{worker}")
+}
+
+/// The node whose worker holds a job lease.
+///
+/// # Arguments
+///
+/// * `owner` - The lease owner, as [`remote_lease_owner`] or
+///   [`local_lease_owner`] wrote it.
+///
+/// # Returns
+///
+/// The node's id, or `None` for an owner that names no node.
+#[must_use]
+pub fn lease_owner_node(owner: &str) -> Option<&str> {
+    let node_id = match owner.strip_prefix(REMOTE_LEASE_OWNER_PREFIX) {
+        Some(node_id) => node_id,
+        None => {
+            owner
+                .strip_prefix(LOCAL_LEASE_OWNER_PREFIX)?
+                .rsplit_once('/')?
+                .0
+        }
+    };
+    (!node_id.is_empty()).then_some(node_id)
+}
+
 /// The fence a Host holds for `job_id` at lease generation `generation`.
 #[must_use]
 pub fn remote_job_fence(node_id: &str, job_id: &str, generation: i64) -> JobFence {

@@ -25,8 +25,14 @@ dark switch, **Add a branch** and **Sign out**.
   library is doing now. Press the pulse icon at the top right. See
   [See what the library is doing](#see-what-the-library-is-doing).
 - **Status**: for Administrators, Owners, the operator, and Members who
-  own a branch, the health of the server and of the branches they look
-  after.
+  own a branch, how the library does: how many branches are live, how much
+  of their processor and memory running plugins have set aside, the jobs
+  and messages waiting, and a card for each branch they look after. Those
+  who see Activity also see there what each branch is working on.
+  **Branch settings** leads to where a branch is changed.
+- **Observability**: for Administrators, Owners and the operator, the
+  library's own logs, traces and charts, when a store keeps them. See
+  [The Observability page](../server/observability.md#the-observability-page).
 - **Settings**: your account and the devices you are signed in on; and, for
   the people who run the library, patrons, what they can do, signing in,
   branches, plugins and the server. See [Settings](#settings).

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { AddBranchDialog } from "@/components/AddBranchDialog";
+import { MetersNote } from "@/components/BranchHealth";
 import { LibraryConsentsPanel } from "@/components/LibraryConsentsPanel";
 import { BranchCard, REMOVE_ENTRIES_QUESTION } from "@/components/settings/BranchCard";
 import {
@@ -112,11 +113,7 @@ export function BranchesPage({
           <BranchCard key={branch.id} branch={branch} state={state} canRemove={access.operator} />
         ))
       )}
-      {branches?.some((branch) => branch.node?.status) ? (
-        <p className="text-ink/70">
-          The bar is what running plugins have set aside. The line is what the branch uses now.
-        </p>
-      ) : null}
+      {branches?.some((branch) => branch.node?.status) ? <MetersNote /> : null}
       {leftBehind > 1 ? (
         <Actions>
           <Button

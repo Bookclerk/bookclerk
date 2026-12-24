@@ -625,7 +625,10 @@ fewer rows: an hour's small files are merged like the others, and
 The **Observability** page in the web app runs the same queries. The
 operator, the Owner and Administrators see it in the navigation; nobody
 else can open it. A picker at the top chooses how far back it reads: 15
-minutes, an hour (the default), 6 hours, a day or 7 days.
+minutes, an hour (the default), 6 hours, a day or 7 days. The address holds
+the tab, the range and the query, SQL or trace that is open, so you can
+bookmark or share a view, and the browser's Back button returns to the one
+before.
 
 - **Explore** is the Query Builder. Pick logs, spans, metrics or
   [custom data points](#datasets), what to
@@ -639,8 +642,7 @@ minutes, an hour (the default), 6 hours, a day or 7 days.
   newest 200 matching records. For custom data points, also pick one
   dataset or every dataset; blobs and doubles are fields to filter,
   measure and split by, and counts, sums and averages are weighted by
-  `_sample_interval`. **Write your own SQL** runs any query of
-  your own over the range.
+  `_sample_interval`.
 - **Dashboards** charts the [built-in metrics](#what-is-sent): units of
   work by outcome, how long they took by kind, web requests by status
   class, how long jobs took, and records destinations dropped. The
@@ -654,6 +656,8 @@ minutes, an hour (the default), 6 hours, a day or 7 days.
   span to see its status and attributes; the log lines written inside the
   trace are listed below. A trace id in any table opens it, and so does
   `/observability?trace=<trace id>`.
+- **SQL** runs a query of your own over the range and shows its first 200
+  rows. It starts with the query behind Explore's list.
 
 Each chart names its lines in a legend, shows every value at a time
 when you point at it or use the arrow keys, and offers its numbers as a
@@ -664,7 +668,7 @@ chart, from the same palette as the rest: errors (`ERROR`, `exception`,
 `INFO` blue, `DEBUG` and `canceled` lavender, and `TRACE` slate. Other names, such as
 plugins or job kinds, take colours none of those use (pink, green, plum,
 lime, cyan and raspberry), so they never read as an error or a level. When other
-nodes didn't hand over their last minutes, the page says which, as
+branches didn't hand over their last minutes, the page says which, as
 `partial` does.
 
 ### More than one node

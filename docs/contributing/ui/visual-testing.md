@@ -100,7 +100,7 @@ viewports and in light and dark. No daemon runs behind it:
 - The live-updates socket is held open without messages.
 
 The pages are `PAGES` in `app.spec.ts`: sign-in, Discover, Library,
-Wishlist, Accounts, Status, the three Observability tabs (Explore with custom data points too) and every Settings
+Wishlist, Accounts, Status, the four Observability tabs (Explore with custom data points too) and every Settings
 page, plus dialogs and states
 that open from a page (book details, the player, plugin consent, adding a
 branch) or appear only in some states (a fresh install's welcome screen, a

@@ -855,7 +855,13 @@ export default function App() {
   } else if (view === "discover") {
     page = <DiscoverPage onLogout={onLogout} nav={nav} />;
   } else if (view === "status" && showStatusNav(role, session.administers_nodes)) {
-    page = <StatusPage onLogout={onLogout} nav={nav} />;
+    page = (
+      <StatusPage
+        onLogout={onLogout}
+        nav={nav}
+        onOpenBranches={() => navigate("settings", { page: "branches" })}
+      />
+    );
   } else if (view === "observability" && showObservabilityNav(role)) {
     page = <ObservabilityPage onLogout={onLogout} nav={nav} />;
   } else if (view === "activity" && showActivityNav(role)) {
