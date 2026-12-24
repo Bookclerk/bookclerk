@@ -30,8 +30,8 @@ use bookclerk_control_plane::{
     RemotePluginConsent,
 };
 use bookclerk_plugin_host::{
-    approve_remote_request, remote_consent_view, remote_row_changes, remote_row_consent_state,
-    RemoteNarrowing,
+    approve_remote_request, remembered_scope_denials, remote_consent_view, remote_row_changes,
+    remote_row_consent_state, RemoteNarrowing, Scope,
 };
 use clap::Subcommand;
 use serde_json::json;
@@ -130,9 +130,17 @@ pub enum LibrariesCommand {
         /// requests there carry Bookclerk's agent. Repeatable.
         #[arg(long = "deny-own-user-agent", value_name = "HOST")]
         deny_own_user_agent_hosts: Vec<String>,
+        /// Refuse a scope the plugin asks for, such as
+        /// `activity.progress.identity:read`. Repeatable.
+        #[arg(long = "deny-scope", value_name = "SCOPE")]
+        deny_scopes: Vec<Scope>,
         /// Deny all network access.
         #[arg(long)]
         deny_network: bool,
+        /// Forget the scopes refused in the last approval of this plugin
+        /// instead of refusing them again.
+        #[arg(long)]
+        reset: bool,
     },
     /// Ask a library to scan its library for this node's owner.
     ///
@@ -464,9 +472,21 @@ pub async fn run(
             deny_domains,
             deny_bindings,
             deny_own_user_agent_hosts,
+            deny_scopes,
             deny_network,
+            reset,
         } => {
             let library = library_id(store, library).await?;
+            let kept: BTreeSet<Scope> = if reset {
+                BTreeSet::new()
+            } else {
+                list_remote_plugin_consents(store, Some(&library))
+                    .await?
+                    .iter()
+                    .find(|row| row.plugin_key == plugin.trim())
+                    .map(remembered_scope_denials)
+                    .unwrap_or_default()
+            };
             let row = approve_remote_request(
                 store,
                 &library,
@@ -478,6 +498,7 @@ pub async fn run(
                     deny_own_user_agent_hosts: deny_own_user_agent_hosts
                         .into_iter()
                         .collect::<BTreeSet<_>>(),
+                    deny_scopes: deny_scopes.into_iter().chain(kept.clone()).collect(),
                     deny_network,
                 },
                 RemoteApprover::Operator(CLI_APPROVER),
@@ -491,6 +512,9 @@ pub async fn run(
                     printable(&row.parent_library_id),
                     state(&row)
                 );
+                for scope in &kept {
+                    println!("  still refused: {scope} (--reset asks for it again)");
+                }
             })
         }
         LibrariesCommand::Scan {

@@ -1735,6 +1735,23 @@ pub struct EventConsumer {
     /// [`MIN_MESSAGE_RETENTION_SECS`]`..=`[`MAX_MESSAGE_RETENTION_SECS`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_retention_period: Option<u32>,
+    /// Whether the plugin cannot be enabled when an Administrator refuses
+    /// the event's scope. Needs a [`Self::reason`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub required: bool,
+    /// Whether the plugin asks to learn who the event is about: the patron,
+    /// the store account or the holder. Without it the host leaves those
+    /// fields out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<crate::IdentityRequest>,
+    /// Why the plugin wants the event, shown on the consent screen: one line
+    /// of at most [`MAX_OWN_USER_AGENT_REASON_CHARS`] characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Plugin keys (`platform:bookclerk/source-chirp`) to accept the event
+    /// from; empty accepts any publisher. Only for events plugins publish.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub from: Vec<String>,
 }
 
 impl Eq for EventConsumer {}
@@ -1750,6 +1767,14 @@ pub struct EventProducer {
     /// Publisher binding name on `env` (default `EVENTS`).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub binding: String,
+    /// Whether the plugin cannot be enabled when an Administrator refuses to
+    /// let it publish the event. Needs a [`Self::reason`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub required: bool,
+    /// Why the plugin publishes the event, shown on the consent screen: one
+    /// line of at most [`MAX_OWN_USER_AGENT_REASON_CHARS`] characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 impl EventProducer {
@@ -4309,6 +4334,7 @@ impl PluginManifest {
                 &format!("events.consumers[{i}]"),
                 sub.message_retention_period,
             )?;
+            validate_event_scope_fields(i, sub)?;
         }
         {
             let mut seen = std::collections::HashSet::new();
@@ -4334,6 +4360,11 @@ impl PluginManifest {
                         producer.event_type
                     )));
                 }
+                validate_scope_reason(
+                    &format!("plugin.toml: events.producers[{i}]"),
+                    producer.required,
+                    producer.reason.as_deref(),
+                )?;
             }
         }
         self.validate_queues()?;
@@ -4432,6 +4463,88 @@ fn validate_consent_reason(field: &str, reason: &str) -> Result<()> {
     Ok(())
 }
 
+/// Most publishers one `[[events.consumers]]` row may name in `from`.
+pub const MAX_EVENT_PUBLISHERS: usize = 16;
+
+/// Checks a row's consent `reason` at `field`, which a required row must
+/// give.
+///
+/// # Errors
+///
+/// Returns an error when a required row has no reason, or the reason is
+/// empty, too long or holds control characters.
+fn validate_scope_reason(field: &str, required: bool, reason: Option<&str>) -> Result<()> {
+    match reason {
+        Some(reason) => validate_consent_reason(field, reason),
+        None if required => Err(Error::message(format!(
+            "{field} is required, so it needs a reason"
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// Checks the consent fields of the `[[events.consumers]]` row `index`.
+///
+/// # Errors
+///
+/// Returns an error for a required row with no reason, an invalid reason,
+/// `identity` on an event that never names anyone, or a `from` that is on a
+/// host event, too long, repeats a plugin or holds an invalid plugin key.
+fn validate_event_scope_fields(index: usize, row: &EventConsumer) -> Result<()> {
+    let field = format!("plugin.toml: events.consumers[{index}]");
+    validate_scope_reason(&field, row.required, row.reason.as_deref())?;
+    if let Some(identity) = &row.identity {
+        validate_scope_reason(
+            &format!("{field}.identity"),
+            identity.required,
+            identity.reason.as_deref(),
+        )?;
+    }
+    let host_area = crate::ScopeArea::of_host_event(&row.event_type);
+    if row.identity.is_some() && host_area.as_ref().is_some_and(|area| !area.has_identity()) {
+        return Err(Error::message(format!(
+            "{field}.identity: `{}` never names anyone",
+            row.event_type
+        )));
+    }
+    if row.identity.is_none() {
+        let filter = row.filter.as_ref().and_then(serde_json::Value::as_object);
+        let named = crate::event_identity_fields(&row.event_type)
+            .iter()
+            .find(|key| filter.is_some_and(|filter| filter.contains_key(**key)));
+        if let Some(key) = named {
+            return Err(Error::message(format!(
+                "{field}.filter: `{key}` says who the event is about, so the row needs `identity`"
+            )));
+        }
+    }
+    if row.from.is_empty() {
+        return Ok(());
+    }
+    if host_area.is_some() {
+        return Err(Error::message(format!(
+            "{field}.from is only for events plugins publish; the host publishes `{}`",
+            row.event_type
+        )));
+    }
+    if row.from.len() > MAX_EVENT_PUBLISHERS {
+        return Err(Error::message(format!(
+            "{field}.from must list at most {MAX_EVENT_PUBLISHERS} plugins"
+        )));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for plugin in &row.from {
+        crate::validate_publisher_key(plugin)
+            .map_err(|err| Error::message(format!("{field}.from: {err}")))?;
+        if !seen.insert(plugin.as_str()) {
+            return Err(Error::message(format!(
+                "{field}.from lists `{plugin}` more than once"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Checks `[capabilities.host_env]`.
 ///
 /// # Errors
@@ -4516,7 +4629,7 @@ fn validate_queue_name(field: &str, name: &str) -> Result<()> {
 }
 
 /// True for `[a-z][a-z0-9_]*` event / command type names.
-fn is_snake_case_type(name: &str) -> bool {
+pub(crate) fn is_snake_case_type(name: &str) -> bool {
     !name.is_empty()
         && name.chars().enumerate().all(|(j, c)| {
             if j == 0 {

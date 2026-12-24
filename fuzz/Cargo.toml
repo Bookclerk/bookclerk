@@ -1230,3 +1230,10 @@ path = "fuzz_targets/personal_request.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "event_consent"
+path = "fuzz_targets/event_consent.rs"
+test = false
+doc = false
+bench = false

@@ -940,6 +940,10 @@ class Bindings(TypedDict):
             metrics data points into one dataset (Workers Analytics Engine's
             `writeDataPoint`). Empty when the manifest declares none or the operator did
             not grant the binding.
+        scopes: Consent scopes the operator approved, each as plugin.toml's rows ask for
+            it (`activity.progress.identity:read`), so a guest can turn a feature off
+            when the scope it needs was refused (`env.EVENTS.granted(scope)`). The host
+            enforces them either way. Sorted; empty when none is approved.
     """
 
     config: ExtensibleConfig
@@ -961,6 +965,7 @@ class Bindings(TypedDict):
     hostFiles: list[HostValue]
     buckets: list[NamedBucket]
     metricsDatasets: list[NamedMetricsDataset]
+    scopes: list[str]
 
 
 class HostValue(TypedDict):
