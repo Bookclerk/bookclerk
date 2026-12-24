@@ -32,6 +32,10 @@ healthy() {
 sudo apt-get install -y "$package"
 systemctl is-enabled --quiet bookclerkd || fail "the service is not enabled"
 healthy "install"
+for file in /usr/lib/bookclerk/{LICENSE,TRADEMARK.md,THIRD-PARTY-NOTICES.txt} \
+  /usr/share/doc/bookclerk-server/copyright; do
+  [[ -s "$file" ]] || fail "the package has no $file"
+done
 curl -fsS "$url/" | grep -qi "<!doctype html>" || fail "the web app is not served"
 
 # Every address the service listens on is loopback.

@@ -60,6 +60,7 @@ paths = [
     "crates/bookclerk-desktop/Cargo.toml",
     "crates/bookclerk-desktop/tauri.packaging.json",
     "packaging/desktop/**",
+    "packaging/notices/**",
     "packaging/server/**",
     "packaging/systemd/**",
 ]
@@ -899,6 +900,18 @@ checks = ["workerd_guests"]
 # guests' suites (and the others' entrypoint tests).
 paths = ["packages/cloud-telemetry/**"]
 checks = ["workerd_guests"]
+
+[[check_input]]
+# `cargo package-notices --check` matches what packages contain with the
+# hand-kept components and license texts, and with the pins they describe.
+paths = [
+    "packaging/notices/**",
+    "ui/public/fonts/OFL-*",
+    "third_party/sentencepiece-lite/**/LICENSE",
+    "crates/bookclerk-workerd/workerd-pin.json",
+    "crates/bookclerk-onnxruntime/onnxruntime-pin.json",
+]
+checks = ["license_notices"]
 
 [[check_input]]
 # `bookclerk-plugin test` runs each database example's suite per profile.

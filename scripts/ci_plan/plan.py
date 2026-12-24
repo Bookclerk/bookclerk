@@ -89,6 +89,9 @@ PUBLISH_CRATES = frozenset(
 E2E_PACKAGE = "bookclerk-plugin-e2e"
 SDK_PACKAGE = "bookclerk-plugin-sdk"
 STORE_FREE_PACKAGES = frozenset({"bookclerk-cli", "bookclerkd", "bookclerk-plugin-host"})
+# The generator of the notices, and the hosts that link nearly every crate
+# whose license they carry.
+NOTICES_PACKAGES = STORE_FREE_PACKAGES | {"bookclerk-dev"}
 UI_HOST_PACKAGE = "bookclerkd"
 
 # Non-Cargo surfaces.
@@ -328,6 +331,7 @@ JOB_CHECKS: dict[str, tuple[str, ...]] = {
         "api_docs",
         "doctest",
         "store_free",
+        "license_notices",
     ),
     # Unit + integration tests and the staged installation suite each get a
     # runner, so the slowest check no longer waits behind lints and docs.
@@ -1600,6 +1604,10 @@ def _select_checks(
     store_free = compiled & STORE_FREE_PACKAGES
     if store_free:
         _select(plan, "store_free", _why(sel, store_free, "compiled"))
+
+    noticed = compiled & NOTICES_PACKAGES
+    if noticed:
+        _select(plan, "license_notices", _why(sel, noticed, "compiled"))
 
     benches = sorted(n for n, s in sel.items() if s.benches and index.by_name[n].has_benches)
     examples = sorted(n for n, s in sel.items() if s.examples and index.by_name[n].has_examples)

@@ -58,6 +58,60 @@ AGPL-licensed crates such as `bookclerk-storefront`,
 `bookclerk-scan-delta` and `bookclerk-audible-catalog`; those crates are not
 plugin-facing, and third-party plugins link only the SDK crates above.
 
+## License files in packages
+
+Every package holds three files at the top of its bundle: the desktop
+installers, the server package, the release archives and the `bookclerk` and
+`bookclerk-demo` images. The `bookclerk-dev` image holds only build tools, not
+Bookclerk, so it has none.
+
+| File | What |
+| --- | --- |
+| `LICENSE` | The project's license |
+| `TRADEMARK.md` | The trademark policy |
+| `THIRD-PARTY-NOTICES.txt` | Each third-party component in the package, its license and copyright, and the license texts |
+
+`crates/bookclerk-dev/src/notices.rs` writes the notices while a package is
+built, from what that package contains:
+
+- **Rust crates** linked for the package's target and features, from
+  `cargo tree`, with every license file in the crate's source. That includes
+  the C libraries a crate carries. A crate without a license file gets the
+  standard text of its license and a line with its authors.
+- **npm packages** in the web app, from the list Vite writes to
+  `ui/dist/third-party-licenses.json`.
+- **Everything no lockfile names**, such as `workerd`, ONNX Runtime, FFmpeg
+  and the fonts, from
+  [`packaging/notices/components.toml`](../../packaging/notices/components.toml).
+  Each entry names the workspace crates that bring the component into a
+  package.
+
+Packaging fails when a component has no license text or a bundle lacks one of
+the files. The checks of the finished packages and images look for the files
+again. CI also runs this, which builds no package:
+
+```sh
+cargo package-notices --check      # every target and package
+cargo package-notices --out <folder>   # write the files to read them
+```
+
+The second command needs the built web app (`npm run build` in `ui/`).
+
+### When the check fails
+
+- **A crate has no license text.** Add the standard text to
+  `packaging/notices/texts/` and to `STANDARD_TEXTS` in `notices.rs`. First
+  check that the license can be combined with the AGPL.
+- **You add a downloaded library, a font or ported code.** Add an entry to
+  `components.toml`.
+- **ONNX Runtime moves to another version.** Replace
+  `packaging/notices/texts/onnxruntime.txt` with the `LICENSE` and
+  `ThirdPartyNotices.txt` of that release, and set the entry's `version`. A
+  test fails until the version equals the pin.
+- **`workerd` moves to another version.** Its version follows the pin by
+  itself. Its texts, in `workerd.txt`, change only when `workerd` takes on
+  another library, so compare its dependencies from time to time.
+
 ## What the AGPL asks of people who run Bookclerk
 
 You can use, change, share and sell Bookclerk. If you distribute it, or let

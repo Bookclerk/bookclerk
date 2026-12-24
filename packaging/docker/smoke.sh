@@ -34,6 +34,18 @@ if docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$i
   exit 1
 fi
 
+# The license, the trademark policy and the third-party notices are in the
+# image, readable by the user it runs as.
+docker run --rm --entrypoint sh "$image" -euc '
+  cd /opt/bookclerk
+  for file in LICENSE TRADEMARK.md THIRD-PARTY-NOTICES.txt; do
+    if ! [ -s "$file" ] || ! [ -r "$file" ]; then
+      echo "::error::the image has no readable /opt/bookclerk/$file" >&2
+      exit 1
+    fi
+  done
+'
+
 # boot <label>: start the daemon, wait for /health, keep its log in $logs.
 boot() {
   docker run -d --name "$name" \

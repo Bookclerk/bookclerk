@@ -73,6 +73,7 @@ runs:
         case "$IMAGE" in
           bookclerk)
             docker build "${labels[@]}" --build-arg "BUILD_COMMIT=$SHA" \
+              --label "org.opencontainers.image.licenses=AGPL-3.0-or-later" \
               -f packaging/docker/Dockerfile -t local/image .
             ;;
           bookclerk-dev)
@@ -90,6 +91,7 @@ runs:
               --set "demo.tags=local/image" \
               --set "demo.labels.org.opencontainers.image.source=$SOURCE" \
               --set "demo.labels.org.opencontainers.image.revision=$SHA" \
+              --set "demo.labels.org.opencontainers.image.licenses=AGPL-3.0-or-later" \
               demo
             ;;
           *)

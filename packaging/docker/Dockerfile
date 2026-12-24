@@ -80,6 +80,9 @@ RUN CARGO_PROFILE_RELEASE_LTO="$RELEASE_LTO" \
     && test -x /opt/bookclerk/bookclerk-workerd \
     && test -x /opt/bookclerk/bookclerk-media-worker \
     && test -x /opt/bookclerk/workerd \
+    && test -s /opt/bookclerk/LICENSE \
+    && test -s /opt/bookclerk/TRADEMARK.md \
+    && test -s /opt/bookclerk/THIRD-PARTY-NOTICES.txt \
     && test "$(find /opt/bookclerk/plugins -mindepth 2 -maxdepth 2 -name plugin.toml | wc -l)" -ge 5
 
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime

@@ -6,7 +6,8 @@
 #
 # The command starts the way the docs say, finds its helpers where the
 # package keeps them, and opens a new library through the packaged, jailed
-# database plugin. The window itself needs a screen and is not opened.
+# database plugin. The window itself needs a screen and is not opened. The
+# license files are in the package too.
 set -euo pipefail
 
 package=${1:?usage: smoke.sh <package>}
@@ -32,14 +33,37 @@ check() {
   fi
 }
 
+# licensed <runtime folder>: the license files are in the installed package.
+licensed() {
+  for file in LICENSE TRADEMARK.md THIRD-PARTY-NOTICES.txt; do
+    if [[ ! -s "$1/$file" ]]; then
+      echo "::error::the package has no $file in $1" >&2
+      exit 1
+    fi
+  done
+}
+
 case "$package" in
   *.deb)
     sudo apt-get install -y "$package"
+    licensed /usr/lib/Bookclerk/runtime
+    if [[ ! -s /usr/share/doc/bookclerk/copyright ]]; then
+      echo "::error::the package has no /usr/share/doc/bookclerk/copyright" >&2
+      exit 1
+    fi
     check bookclerk
     check bookclerk-desktop cli
     ;;
   *.AppImage)
     chmod +x "$package"
+    (cd "$work" && "$package" --appimage-extract >/dev/null)
+    licensed "$work/squashfs-root/usr/lib/Bookclerk/runtime"
+    # The system libraries it carries keep their own copyright files.
+    webkit=("$work"/squashfs-root/usr/share/doc/libwebkit2gtk-4.1-0*/copyright)
+    if [[ ! -s "${webkit[0]}" ]]; then
+      echo "::error::the AppImage has no copyright file for WebKitGTK" >&2
+      exit 1
+    fi
     check "$package" cli
     ;;
   *.dmg)
@@ -47,6 +71,7 @@ case "$package" in
     hdiutil attach -nobrowse -readonly -mountpoint "$mounted" "$package" >/dev/null
     cp -R "$mounted/Bookclerk.app" "$work/"
     contents="$work/Bookclerk.app/Contents"
+    licensed "$contents/Resources/runtime"
     check "$contents/MacOS/bookclerk-desktop" cli
     # Through a link, as the docs put it on the PATH.
     mkdir "$work/bin"

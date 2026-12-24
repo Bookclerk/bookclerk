@@ -113,6 +113,7 @@ jobs:
       check_api_docs: ${{ steps.resolve.outputs.check_api_docs }}
       check_doctest: ${{ steps.resolve.outputs.check_doctest }}
       check_store_free: ${{ steps.resolve.outputs.check_store_free }}
+      check_license_notices: ${{ steps.resolve.outputs.check_license_notices }}
       check_site_test: ${{ steps.resolve.outputs.check_site_test }}
       check_site_audit: ${{ steps.resolve.outputs.check_site_audit }}
       check_collector_test: ${{ steps.resolve.outputs.check_collector_test }}
@@ -601,6 +602,10 @@ jobs:
       - name: Hosts build store-free, and stay cipher-free
         if: needs.plan.outputs.check_store_free == 'true'
         run: python3 scripts/ci-exec.py run store_free
+
+      - name: Every package can carry its license notices
+        if: needs.plan.outputs.check_license_notices == 'true'
+        run: python3 scripts/ci-exec.py run license_notices
 
       # Last: prune the dependency cache to what this job's builds reported,
       # then save it (docs/contributing/ci.md#caches).

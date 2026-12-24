@@ -562,6 +562,20 @@ class ScenarioTests(unittest.TestCase):
         self.assertTrue(p.selected("python_sdk"))
         self.assertFalse(p.selected("e2e"))
 
+    def test_license_notices_follow_what_packages_contain(self) -> None:
+        # A linked crate, the generator, a hand-kept text and a pinned
+        # download each change what the notices must cover.
+        for path in (
+            "crates/bookclerk-library/src/lib.rs",
+            "crates/bookclerk-dev/src/notices.rs",
+            "packaging/notices/components.toml",
+            "ui/public/fonts/OFL-literata.txt",
+            "crates/bookclerk-onnxruntime/onnxruntime-pin.json",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(plan(path).selected("license_notices"))
+        self.assertFalse(plan("docs/contributing/licensing.md").selected("license_notices"))
+
     def test_check_input_selects_its_checks_on_top_of_the_owner(self) -> None:
         # The SDK test wrappers spawn the kit executable: a change to the kit
         # re-runs both wrapper checks and the kit's own tests.

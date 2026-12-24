@@ -1,0 +1,10 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: Bookclerk
+Source: https://github.com/Bookclerk/bookclerk
+
+Files: *
+Copyright: The Bookclerk contributors
+License: AGPL-3.0-or-later
+ The full text is in /usr/lib/Bookclerk/runtime/LICENSE, and the third-party
+ software in this package, with its licenses, in
+ /usr/lib/Bookclerk/runtime/THIRD-PARTY-NOTICES.txt.

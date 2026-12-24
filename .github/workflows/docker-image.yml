@@ -14,6 +14,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "packaging/docker/**"
+      - "packaging/notices/**"
       - ".dockerignore"
       - ".github/workflows/docker-image.yml"
       - "crates/bookclerk-dev/src/**"
