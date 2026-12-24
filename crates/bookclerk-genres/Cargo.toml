@@ -9,9 +9,13 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+# Reads the BISAC-to-Thema workbook (with `zip`).
+quick-xml = { version = "0.42", default-features = false }
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 toml.workspace = true
+zip.workspace = true
 
 [dev-dependencies]
 # The `genre_labels` fuzz oracle, replayed by tests/fuzz_corpus.rs, also

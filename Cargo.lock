@@ -1823,9 +1823,12 @@ version = "0.1.0"
 dependencies = [
  "bookclerk-plugin-abi",
  "html-escape",
+ "quick-xml",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "toml",
+ "zip",
 ]
 
 [[package]]
