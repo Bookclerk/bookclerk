@@ -98,7 +98,10 @@ function Screen({
       // Tab goes round the player and never to the page under it.
       const screen = ref.current;
       if (!screen) return;
-      const stops = [...screen.querySelectorAll<HTMLElement>(TAB_STOPS)];
+      // A control a small screen leaves out has no box and takes no focus.
+      const stops = [...screen.querySelectorAll<HTMLElement>(TAB_STOPS)].filter(
+        (stop) => stop.getClientRects().length > 0,
+      );
       const first = stops[0];
       const last = stops[stops.length - 1];
       const active = document.activeElement;

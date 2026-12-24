@@ -400,7 +400,7 @@ const PAGES: AppPage[] = [
     },
   },
   {
-    // The player's own address: a reload opens it on the book heard last.
+    // The player's own address: a reload opens it on the last unfinished book.
     name: "now-playing-patrons",
     viewer: "owner",
     path: "/library",
@@ -786,6 +786,27 @@ test("attachment-only filters show local matches past the linked page boundary",
   // The unfiltered list may still ask for its next page until the filter is
   // on; from the first filtered request on, every request is filtered.
   expect(requests.slice(requests.findIndex((ids) => ids !== null))).not.toContain(null);
+});
+
+test("the full player keeps the keyboard inside where it leaves the volume out", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 800, height: 768 });
+  await serveSamples(page, "owner");
+  await page.goto(`${APP_ORIGIN}/library`, { waitUntil: "networkidle" });
+  await startPlaying(page);
+  await page.getByRole("button", { name: "Open the player" }).first().click();
+  const player = page.getByRole("dialog", { name: /^Now playing/ });
+  await expect(player).toBeVisible();
+  await expect(player.getByRole("slider", { name: "Volume", includeHidden: true })).toBeHidden();
+  const close = player.getByRole("button", { name: "Close the player" });
+  await close.focus();
+  await page.keyboard.press("Shift+Tab");
+  // The last control on the screen, not the one that is left out.
+  await expect(close).not.toBeFocused();
+  await expect(player.locator(":focus")).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(close).toBeFocused();
 });
 
 test("recording tabs move on every key press before the pages arrive", async ({ page }) => {
