@@ -13,6 +13,7 @@ use bookclerk_resolve as resolve;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, Value};
 
 use super::library_model::find_chunked_by;
+use super::personal_events::ChangeOrigin;
 use super::write_batches::WriteBatches;
 use super::{now_str, LibraryStore, NewTitleRequest, WishWork};
 use crate::entities::{
@@ -423,6 +424,7 @@ impl LibraryStore {
     /// * `uuid` - The wish the title stood for.
     /// * `seen` - The patron's wishes when the sync began
     ///   ([`Self::open_wish_uuids`]).
+    /// * `plugin_key` - The store whose list the title left.
     ///
     /// # Returns
     ///
@@ -436,6 +438,7 @@ impl LibraryStore {
         user_id: i64,
         uuid: &str,
         seen: &BTreeSet<String>,
+        plugin_key: &str,
     ) -> Result<bool> {
         let Some(wish) = self.get_title_request_by_uuid(uuid).await? else {
             return Ok(false);
@@ -449,7 +452,12 @@ impl LibraryStore {
             if !seen.contains(&open) {
                 continue;
             }
-            self.update_title_request_status(&open, RequestStatus::Cancelled, None)
+            self.update_title_request_status(
+                &open,
+                RequestStatus::Cancelled,
+                None,
+                ChangeOrigin::Store(plugin_key),
+            )
                 .await?;
             cancelled = true;
         }
@@ -597,6 +605,7 @@ impl LibraryStore {
     /// * `user_id` - The patron (`users.id`).
     /// * `title` - The title, already validated
     ///   ([`bookclerk_plugin_abi::validate_wanted_titles`]).
+    /// * `plugin_key` - The store whose list has the title.
     ///
     /// # Errors
     ///
@@ -606,6 +615,7 @@ impl LibraryStore {
         &self,
         user_id: i64,
         title: &WantedTitle,
+        plugin_key: &str,
     ) -> Result<WantedTitleOutcome> {
         use bookclerk_plugin_abi::IdentifierScheme as Abi;
         let Some(identity) = self.first_portal_identity_for_user(user_id).await? else {
@@ -653,6 +663,7 @@ impl LibraryStore {
                     cover_url: title.cover_url.clone(),
                 },
                 Some(&work),
+                ChangeOrigin::Store(plugin_key),
             )
             .await?;
         // The intake drain's payload (`wish_intake` in the daemon): the

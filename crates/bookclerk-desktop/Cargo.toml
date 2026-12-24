@@ -21,8 +21,8 @@ default = []
 window = [
     "dep:bookclerk-config",
     "dep:bookclerkd",
-    "dep:bookclerk-window-policy",
     "dep:bookclerk-player-engine",
+    "dep:bookclerk-window-policy",
     "dep:cpal",
     "dep:serde",
     "dep:serde_json",
@@ -33,6 +33,7 @@ window = [
     "dep:tauri",
     "dep:tauri-build",
     "dep:notify-rust",
+    "dep:open",
     "dep:tauri-plugin-dialog",
     "dep:tauri-plugin-autostart",
     "dep:tauri-plugin-single-instance",
@@ -46,6 +47,8 @@ anyhow.workspace = true
 # window runs.
 bookclerk-config = { workspace = true, optional = true }
 bookclerkd = { path = "../bookclerkd", optional = true }
+# Which requests to the window, and to the system's media controls, get in.
+bookclerk-window-policy = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
 # Default features minus `compression` (the window embeds no assets: the
@@ -63,6 +66,9 @@ tauri = { workspace = true, features = ["wry", "common-controls-v6"], optional =
 # Windows. On Linux it runs over zbus 6, like the media controls, so the
 # window carries one D-Bus stack.
 notify-rust = { version = "4.19", optional = true }
+# Hands a web page's address to the system's default browser (a clerk's
+# store sign-in, the library's own pages).
+open = { version = "5", optional = true }
 # The system's own file and folder picker, which the consent form opens to
 # point a plugin's requested host file somewhere else (GTK 3 on Linux, the
 # same toolkit the webview already brings).
@@ -77,8 +83,6 @@ bookclerk-tray = { path = "../bookclerk-tray", optional = true }
 # The system's media controls: MPRIS on Linux, served over zbus...
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 mpris-server = { version = "0.11", features = ["tokio"], optional = true }
-# Which requests to the controls reach the player.
-bookclerk-window-policy = { workspace = true, optional = true }
 # Opening the app again shows the one already running, over the same zbus;
 # the plugin that Windows and macOS use for it is still on zbus 5 on Linux.
 zbus = { version = "6", default-features = false, features = ["proxy", "service", "tokio"], optional = true }

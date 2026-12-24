@@ -1,8 +1,10 @@
 //! Discover's host consumer of taste events.
 //!
-//! Stored shelves go stale when someone's taste changes: a wish is added or
-//! dropped (`wishlist_changed`), a listening sync shows someone started or
-//! finished a book (`listening_synced`), or the household acquires a book
+//! Stored shelves go stale when someone's taste changes: a wish is added,
+//! refined or dropped (`wishlist_*`), a patron follows a series or person
+//! (`follow_*`), finishes a book (`progress_finished`) or rates one
+//! (`rating_*`), a listening sync shows someone started or finished a book
+//! (`progress_synced`), or the household acquires a book
 //! (`book_acquired`). The daemon registers one library-wide consumer,
 //! [`DISCOVER_CONSUMER_ID`], on the durable outbox for those types, and each
 //! delivery queues the Discover jobs the change affects, each claimable only
@@ -15,8 +17,9 @@ use std::time::Duration;
 
 use bookclerk_library::{
     DiscoverSubject, DomainEventRecord, EventCatalogSubscription, EventDeliveryRecord, JobKind,
-    JobPayload, JobState, JobTrigger, LibraryStore, FOLLOW_CHANGED, LISTENING_SYNCED,
-    WISHLIST_CHANGED,
+    JobPayload, JobTrigger, LibraryStore, BOOK_ACQUIRED, FOLLOW_ADDED, FOLLOW_REMOVED,
+    FOLLOW_UPDATED, HOLDING_ADDED, HOLDING_REMOVED, PROGRESS_FINISHED, PROGRESS_SYNCED,
+    RATING_REMOVED, RATING_SAVED, WISHLIST_ADDED, WISHLIST_REMOVED, WISHLIST_UPDATED,
 };
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
@@ -24,7 +27,7 @@ use tracing::{debug, warn};
 
 use crate::api::AppState;
 use crate::discover_jobs::{enqueue_discover_candidates, enqueue_discover_feed};
-use crate::jobs::AdmitJob;
+use crate::jobs::starts_too_soon;
 use crate::request_queue_job::{enqueue_request_queue_rank, request_queue_ranked_since};
 
 /// Catalog id of Discover's consumer. The `host:` scheme is not a plugin
@@ -61,14 +64,22 @@ const MAX_RETRIES: u32 = 20;
 /// so it moves seeds and owned titles like an acquire does.
 ///
 /// A follow changes only the follower's seeds and their "From what you
-/// follow" row.
-pub const TASTE_EVENT_TYPES: [&str; 6] = [
-    WISHLIST_CHANGED,
-    FOLLOW_CHANGED,
-    LISTENING_SYNCED,
-    "book_acquired",
-    "holding_added",
-    "holding_removed",
+/// follow" row, and a finished or rated book only the seeds of the patron
+/// who read it.
+pub const TASTE_EVENT_TYPES: [&str; 13] = [
+    WISHLIST_ADDED,
+    WISHLIST_UPDATED,
+    WISHLIST_REMOVED,
+    FOLLOW_ADDED,
+    FOLLOW_UPDATED,
+    FOLLOW_REMOVED,
+    PROGRESS_FINISHED,
+    RATING_SAVED,
+    RATING_REMOVED,
+    PROGRESS_SYNCED,
+    BOOK_ACQUIRED,
+    HOLDING_ADDED,
+    HOLDING_REMOVED,
 ];
 
 /// True when `plugin_id` is Discover's consumer.
@@ -113,16 +124,20 @@ pub async fn upsert_catalog_row(library: &LibraryStore, node_id: &str) {
 /// What a taste event changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Taste {
-    /// One person's wishlist (`wishlist_changed`): their seeds, and the
+    /// One person's wishlist (`wishlist_*`): their seeds, and the
     /// household wish counts everyone's ranking reads.
     Wishlist {
         /// Portal identity that wished, or `None` for an operator wish
         /// (which seeds no one's storefront fetch).
         identity_id: Option<i64>,
     },
-    /// One person's follows (`follow_changed`): their seeds only.
+    /// One person's follows (`follow_*`): their seeds only.
     Follow(Follower),
-    /// Something the whole household reads (`listening_synced`,
+    /// A book one patron finished or rated (`progress_finished`,
+    /// `rating_*`), by user id: their seeds, and the household taste the
+    /// request queue is ranked by.
+    Reader(i64),
+    /// Something the whole household reads (`progress_synced`,
     /// `book_acquired`, `holding_added`, `holding_removed`): seeds and
     /// owned books for anyone, including the household fallback.
     Household,
@@ -159,7 +174,7 @@ impl Follower {
     }
 }
 
-/// The part of a `follow_changed` payload the consumer reads.
+/// The part of a `follow_*` payload the consumer reads.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct FollowPayload {
@@ -167,7 +182,15 @@ struct FollowPayload {
     subject_key: String,
 }
 
-/// The part of a `wishlist_changed` payload the consumer reads.
+/// The part of a reading event's payload the consumer reads.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReaderPayload {
+    /// The patron (`users.id`).
+    user_id: i64,
+}
+
+/// The part of a `wishlist_*` payload the consumer reads.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WishlistPayload {
@@ -184,24 +207,33 @@ struct WishlistPayload {
 /// # Errors
 ///
 /// Returns why the event cannot be handled: a type this consumer does not
-/// subscribe to, or a `wishlist_changed` body that is not the host's.
+/// subscribe to, or a body that is not the host's.
 fn parse_taste(event: &DomainEventRecord) -> Result<Taste, String> {
-    match event.event_type.as_str() {
-        WISHLIST_CHANGED => serde_json::from_str::<WishlistPayload>(&event.payload)
-            .map(|p| Taste::Wishlist {
-                identity_id: p.identity_id,
-            })
-            .map_err(|err| format!("bad wishlist_changed payload: {err}")),
-        FOLLOW_CHANGED => serde_json::from_str::<FollowPayload>(&event.payload)
-            .map_err(|err| format!("bad follow_changed payload: {err}"))
-            .and_then(|p| {
-                Follower::parse(&p.subject_key)
-                    .map(Taste::Follow)
-                    .ok_or_else(|| format!("follow_changed names no subject: {}", p.subject_key))
-            }),
-        LISTENING_SYNCED | "book_acquired" | "holding_added" | "holding_removed" => {
-            Ok(Taste::Household)
+    let kind = event.event_type.as_str();
+    let bad = |err: serde_json::Error| format!("bad {kind} payload: {err}");
+    match kind {
+        WISHLIST_ADDED | WISHLIST_UPDATED | WISHLIST_REMOVED => {
+            serde_json::from_str::<WishlistPayload>(&event.payload)
+                .map(|p| Taste::Wishlist {
+                    identity_id: p.identity_id,
+                })
+                .map_err(bad)
         }
+        FOLLOW_ADDED | FOLLOW_UPDATED | FOLLOW_REMOVED => {
+            serde_json::from_str::<FollowPayload>(&event.payload)
+                .map_err(bad)
+                .and_then(|p| {
+                    Follower::parse(&p.subject_key)
+                        .map(Taste::Follow)
+                        .ok_or_else(|| format!("{kind} names no subject: {}", p.subject_key))
+                })
+        }
+        PROGRESS_FINISHED | RATING_SAVED | RATING_REMOVED => {
+            serde_json::from_str::<ReaderPayload>(&event.payload)
+                .map(|p| Taste::Reader(p.user_id))
+                .map_err(bad)
+        }
+        PROGRESS_SYNCED | BOOK_ACQUIRED | HOLDING_ADDED | HOLDING_REMOVED => Ok(Taste::Household),
         other => Err(format!("not a taste event: {other}")),
     }
 }
@@ -220,7 +252,8 @@ struct RefreshPlan {
 ///
 /// A wish changes its owner's seeds, so the owner's candidates are fetched
 /// again; everyone else's shelves read household wish counts, so they are
-/// re-ranked. A household change can move anyone's seeds, so every subject
+/// re-ranked. A finished or rated book moves only its reader's seeds. A
+/// household change can move anyone's seeds, so every subject
 /// with stored shelves fetches again; the shared store-call cache answers
 /// the calls that did not change. Apart from the wish owner, a subject with
 /// no stored shelves is left to its first read.
@@ -248,6 +281,13 @@ fn plan_refresh(
         }
         Taste::Follow(_) => RefreshPlan {
             fetch: owner.into_iter().collect(),
+            rank: Vec::new(),
+        },
+        Taste::Reader(user_id) => RefreshPlan {
+            fetch: with_feeds
+                .into_iter()
+                .filter(|subject| *subject == DiscoverSubject::User(user_id))
+                .collect(),
             rank: Vec::new(),
         },
         Taste::Household => RefreshPlan {
@@ -303,7 +343,7 @@ async fn queue_for(
             identity_id: Some(id),
         } => identity_subject(library, id).await?,
         Taste::Follow(follower) => Some(follower.subject()),
-        Taste::Wishlist { identity_id: None } | Taste::Household => None,
+        Taste::Wishlist { identity_id: None } | Taste::Reader(_) | Taste::Household => None,
     };
     let with_feeds = library.list_discover_feed_subjects().await?;
     let plan = plan_refresh(taste, owner.clone(), with_feeds);
@@ -326,7 +366,7 @@ async fn queue_for(
         };
         let admitted =
             enqueue_discover_candidates(state, subject, JobTrigger::Scheduler, delay).await?;
-        if needs_retry(library, &admitted).await? {
+        if starts_too_soon(library, &admitted).await? {
             outcome = Queued::Later;
         }
     }
@@ -336,7 +376,7 @@ async fn queue_for(
         }
         let admitted =
             enqueue_discover_feed(state, subject, JobTrigger::Scheduler, EVENT_DEBOUNCE).await?;
-        if needs_retry(library, &admitted).await? {
+        if starts_too_soon(library, &admitted).await? {
             outcome = Queued::Later;
         }
     }
@@ -347,7 +387,7 @@ async fn queue_for(
     if moves_queue && !request_queue_ranked_since(library, since).await? {
         let admitted =
             enqueue_request_queue_rank(state, JobTrigger::Scheduler, EVENT_DEBOUNCE).await?;
-        if needs_retry(library, &admitted).await? {
+        if starts_too_soon(library, &admitted).await? {
             outcome = Queued::Later;
         }
     }
@@ -379,25 +419,6 @@ async fn covered_since(
     Ok(library
         .job_admitted_since(&kind.dedup_key(&payload), since)
         .await?)
-}
-
-/// True when an admission did not leave a job that will see this change:
-/// the queue was full, or the duplicate it folded into is no longer
-/// pending (running, finished between admission and this read, or gone),
-/// so it may have read its inputs before the change.
-///
-/// # Errors
-///
-/// Returns the library error.
-async fn needs_retry(library: &LibraryStore, admitted: &AdmitJob) -> anyhow::Result<bool> {
-    match admitted {
-        AdmitJob::Created(_) => Ok(false),
-        AdmitJob::QueueFull => Ok(true),
-        AdmitJob::Duplicate(id) => Ok(!library
-            .get_job(id)
-            .await?
-            .is_some_and(|job| job.state == JobState::Pending)),
-    }
 }
 
 /// Handles one claimed delivery for Discover's consumer: queue the
@@ -436,7 +457,9 @@ pub async fn run_discover_delivery(
                     identity_id: Some(_),
                 } => OWNER_RETRY,
                 Taste::Follow(_) => OWNER_RETRY,
-                Taste::Wishlist { identity_id: None } | Taste::Household => EVENT_DEBOUNCE,
+                Taste::Wishlist { identity_id: None } | Taste::Reader(_) | Taste::Household => {
+                    EVENT_DEBOUNCE
+                }
             };
             let run_after = chrono::Duration::from_std(wait)
                 .map(|d| Utc::now() + d)
@@ -464,11 +487,12 @@ pub async fn run_discover_delivery(
 #[cfg(test)]
 mod tests {
     use bookclerk_library::{
-        catalog_subscribers_for_event, JobKind, JobRecord, NewTitleRequest, PublishDomainEventSpec,
-        RequestStatus, SeedScope,
+        catalog_subscribers_for_event, JobKind, JobRecord, JobState, NewTitleRequest,
+        PublishDomainEventSpec, RequestStatus, SeedScope,
     };
 
     use super::*;
+    use crate::jobs::AdmitJob;
 
     /// An outbox record with `event_type` and `payload`, for the parser.
     fn event(event_type: &str, payload: &str) -> DomainEventRecord {
@@ -493,20 +517,28 @@ mod tests {
     fn events_parse_into_the_taste_they_changed() {
         assert_eq!(
             parse_taste(&event(
-                WISHLIST_CHANGED,
-                r#"{"requestId":"r","identityId":4,"status":"open"}"#
+                WISHLIST_ADDED,
+                r#"{"requestId":"r","identityId":4,"workId":"w"}"#
             )),
             Ok(Taste::Wishlist {
                 identity_id: Some(4)
             })
         );
         assert_eq!(
-            parse_taste(&event(WISHLIST_CHANGED, r#"{"requestId":"r"}"#)),
+            parse_taste(&event(WISHLIST_REMOVED, r#"{"requestId":"r"}"#)),
             Ok(Taste::Wishlist { identity_id: None })
         );
-        assert!(parse_taste(&event(WISHLIST_CHANGED, "{}")).is_err());
+        assert!(parse_taste(&event(WISHLIST_UPDATED, "{}")).is_err());
+        for reading in [PROGRESS_FINISHED, RATING_SAVED, RATING_REMOVED] {
+            assert_eq!(
+                parse_taste(&event(reading, r#"{"userId":7,"workId":"w"}"#)),
+                Ok(Taste::Reader(7)),
+                "{reading}"
+            );
+            assert!(parse_taste(&event(reading, "{}")).is_err(), "{reading}");
+        }
         assert_eq!(
-            parse_taste(&event(LISTENING_SYNCED, "not json")),
+            parse_taste(&event(PROGRESS_SYNCED, "not json")),
             Ok(Taste::Household)
         );
         for household in ["book_acquired", "holding_added", "holding_removed"] {
@@ -526,16 +558,16 @@ mod tests {
             ("user:7", Follower::User(7)),
             ("portal:3", Follower::Portal(3)),
         ] {
-            let body = serde_json::json!({ "subjectKey": key, "following": true }).to_string();
+            let body = serde_json::json!({ "subjectKey": key }).to_string();
             assert_eq!(
-                parse_taste(&event(FOLLOW_CHANGED, &body)),
+                parse_taste(&event(FOLLOW_ADDED, &body)),
                 Ok(Taste::Follow(follower)),
                 "{key}"
             );
             assert_eq!(follower.subject().key(), key);
         }
-        assert!(parse_taste(&event(FOLLOW_CHANGED, "{}")).is_err());
-        assert!(parse_taste(&event(FOLLOW_CHANGED, r#"{"subjectKey":"nobody"}"#)).is_err());
+        assert!(parse_taste(&event(FOLLOW_UPDATED, "{}")).is_err());
+        assert!(parse_taste(&event(FOLLOW_REMOVED, r#"{"subjectKey":"nobody"}"#)).is_err());
 
         let owner = DiscoverSubject::User(7);
         let plan = plan_refresh(
@@ -570,6 +602,16 @@ mod tests {
             plan_refresh(Taste::Wishlist { identity_id: None }, None, others.clone()).fetch,
             Vec::new()
         );
+        // A book someone finished moves only their own shelves, and none
+        // when they have none stored.
+        assert_eq!(
+            plan_refresh(Taste::Reader(2), None, others.clone()).fetch,
+            vec![DiscoverSubject::User(2)]
+        );
+        assert_eq!(
+            plan_refresh(Taste::Reader(3), None, others.clone()),
+            RefreshPlan::default()
+        );
         assert_eq!(
             plan_refresh(Taste::Household, None, others.clone()),
             RefreshPlan {
@@ -599,17 +641,17 @@ mod tests {
         let files = tempfile::tempdir().expect("tempdir");
         let (state, library) = crate::node_api::tests::test_state(&files).await;
         assert!(
-            !needs_retry(&library, &AdmitJob::Created(String::from("j")))
+            !starts_too_soon(&library, &AdmitJob::Created(String::from("j")))
                 .await
                 .expect("check")
         );
-        assert!(needs_retry(&library, &AdmitJob::QueueFull)
+        assert!(starts_too_soon(&library, &AdmitJob::QueueFull)
             .await
             .expect("check"));
         // A duplicate that finished (or vanished) before the read may have
         // read its inputs before the change.
         assert!(
-            needs_retry(&library, &AdmitJob::Duplicate(String::from("gone")))
+            starts_too_soon(&library, &AdmitJob::Duplicate(String::from("gone")))
                 .await
                 .expect("check")
         );
@@ -624,7 +666,7 @@ mod tests {
         let AdmitJob::Created(id) = admitted else {
             panic!("expected a new job, got {admitted:?}");
         };
-        assert!(!needs_retry(&library, &AdmitJob::Duplicate(id))
+        assert!(!starts_too_soon(&library, &AdmitJob::Duplicate(id))
             .await
             .expect("check"));
     }
@@ -765,7 +807,7 @@ mod tests {
             })
             .await
             .expect("wish");
-        let (event, delivery) = claim(&library, WISHLIST_CHANGED).await;
+        let (event, delivery) = claim(&library, WISHLIST_ADDED).await;
         run_discover_delivery(&state, &library, &event, &delivery).await;
         let jobs = discover_jobs(&library).await;
         let mut queued: Vec<(JobKind, String)> = jobs
@@ -839,10 +881,15 @@ mod tests {
             .expect("claim job")
             .expect("claimed");
         library
-            .update_title_request_status(&wish.uuid, RequestStatus::Cancelled, None)
+            .update_title_request_status(
+                &wish.uuid,
+                RequestStatus::Cancelled,
+                None,
+                bookclerk_library::ChangeOrigin::Patron,
+            )
             .await
             .expect("cancel");
-        let (event, delivery) = claim(&library, WISHLIST_CHANGED).await;
+        let (event, delivery) = claim(&library, WISHLIST_REMOVED).await;
         run_discover_delivery(&state, &library, &event, &delivery).await;
         let retried = library
             .get_event_delivery(&delivery.id)
@@ -855,16 +902,16 @@ mod tests {
         // A household change fetches again for everyone with shelves.
         library
             .publish_domain_event(PublishDomainEventSpec {
-                event_type: LISTENING_SYNCED.into(),
+                event_type: PROGRESS_SYNCED.into(),
                 schema_version: 1,
                 source: String::from("audiobookshelf"),
-                dedup_key: String::from("listening_synced:test"),
+                dedup_key: String::from("progress_synced:test"),
                 payload: String::from(r#"{"provider":"audiobookshelf","identityIds":[]}"#),
                 ..PublishDomainEventSpec::default()
             })
             .await
             .expect("publish");
-        let (event, delivery) = claim(&library, LISTENING_SYNCED).await;
+        let (event, delivery) = claim(&library, PROGRESS_SYNCED).await;
         run_discover_delivery(&state, &library, &event, &delivery).await;
         let fetches: Vec<String> = discover_jobs(&library)
             .await
@@ -885,16 +932,16 @@ mod tests {
         // A wishlist body that is not the host's is parked, not retried.
         library
             .publish_domain_event(PublishDomainEventSpec {
-                event_type: WISHLIST_CHANGED.into(),
+                event_type: WISHLIST_UPDATED.into(),
                 schema_version: 1,
-                dedup_key: String::from("wishlist_changed:bogus"),
+                dedup_key: String::from("wishlist_updated:bogus"),
                 payload: String::from("{}"),
                 ..PublishDomainEventSpec::default()
             })
             .await
             .expect("publish");
-        let (event, delivery) = claim(&library, WISHLIST_CHANGED).await;
-        assert_eq!(event.dedup_key, "wishlist_changed:bogus");
+        let (event, delivery) = claim(&library, WISHLIST_UPDATED).await;
+        assert_eq!(event.dedup_key, "wishlist_updated:bogus");
         run_discover_delivery(&state, &library, &event, &delivery).await;
         let parked = library
             .get_event_delivery(&delivery.id)

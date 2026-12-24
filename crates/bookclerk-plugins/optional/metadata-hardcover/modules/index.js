@@ -196,6 +196,7 @@ export class Storefront extends StorefrontEntrypoint {
                 { name: "cache-control", value: "no-store" },
             ],
             body: answer.body,
+            finished: answer.finished,
         });
     }
     /**

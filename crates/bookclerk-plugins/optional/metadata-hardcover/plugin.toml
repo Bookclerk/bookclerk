@@ -1,6 +1,7 @@
 api_version = 3
 id = "hardcover"
 name = "Hardcover"
+description = "Looks up book details on Hardcover, through a Hardcover account you link."
 version = "0.1.0"
 logo = "https://www.google.com/s2/favicons?domain=hardcover.app&sz=128"
 runtime = "workerd"

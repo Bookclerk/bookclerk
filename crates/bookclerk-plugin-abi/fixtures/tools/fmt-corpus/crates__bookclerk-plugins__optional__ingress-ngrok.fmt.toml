@@ -1,6 +1,7 @@
 api_version = 3
 id = "ngrok"
 name = "ngrok"
+description = "Gives the library a public address through your ngrok account, with nothing opened on your network."
 version = "0.1.0"
 runtime = "workerd"
 entrypoints = ["ingress"]

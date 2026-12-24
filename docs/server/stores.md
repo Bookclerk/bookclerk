@@ -120,9 +120,14 @@ reading dates in step with their store account. The design is in the
   playback starts where the store says the patron stopped; a slower store
   finishes in the background and the book opens at Bookclerk's place.
   That late run no longer pulls the store's position (the session's own
-  reports would overwrite it); it merges again on the next run. A
-  pending sync is kept in memory, so a restart drops it and the next scan
-  carries it.
+  reports would overwrite it); it merges again on the next run.
+- What a patron changes is sent by a [job](../internals/jobs.md#job-kinds),
+  so it survives a restart and runs on whichever server runs the store's
+  plugin. A failed run is tried again a few times over about three
+  minutes, and the next scan carries what is still unsent. A store that
+  asks to be left alone is asked again after the time it names, for up to
+  six hours. Only the syncs while a book plays are kept in memory, and the
+  one at the end of the session covers them.
 - One account syncs one run at a time. A run stops without writing on
   either side when the account's switch is turned off, or its patron
   changes, while the store is read, and a review is sent only if the
@@ -246,7 +251,9 @@ Amazon's sign-in opens in a new tab at an address under the library's own
 (`/api/portal/sign-in/...`), so it works however you reach the library: a
 domain name, a local address, a branch, or the hosted demo. It needs no
 extra port and no `public_origin`. Finish within five minutes; after that,
-start again from **Accounts**.
+start again from **Accounts**. A clerk's **Accounts** page starts the same
+sign-in on its library (see [Connecting stores from a
+clerk](sign-in.md#connecting-stores-from-a-clerk)).
 
 The first page asks only which Audible store you buy from, preselected
 from your browser's language; then Amazon's own sign-in follows. The

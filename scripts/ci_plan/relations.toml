@@ -331,6 +331,8 @@ paths = [
 [[test_input]]
 package = "bookclerk-control-plane"
 paths = [
+    "packages/plugin-sdk/src/tools/validate.ts",
+    "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/tools.py",
     "fuzz/corpus/plan_authz/**",
     "fuzz/oracles/plan_authz.rs",
     "fuzz/corpus/instance_config/**",
@@ -384,6 +386,8 @@ paths = [
   "fuzz/oracles/shelf_request.rs",
   "fuzz/corpus/embed_text/**",
   "fuzz/oracles/embed_text.rs",
+  "fuzz/corpus/genre_ladders/**",
+  "fuzz/oracles/genre_ladders.rs",
 ]
 
 # The mux peer oracle is shared the same way with the plugin-sdk replay test.
@@ -579,6 +583,11 @@ paths = [
 ]
 
 [[test_input]]
+package = "bookclerk-plugin-host"
+# The platform consent tests install the shipped media_download package.
+paths = ["crates/bookclerk-plugins/platform/media-download/modules/*.js"]
+
+[[test_input]]
 package = "bookclerk-plugin-catalog"
 # The model fetch oracle is shared with the replay test through `#[path]`;
 # the same test holds the embedder's model list to the pins the pack
@@ -691,6 +700,22 @@ package = "bookclerk-node-proto"
 paths = [
   "fuzz/corpus/clerk_token_answer/**",
   "fuzz/oracles/clerk_token_answer.rs",
+]
+
+[[test_input]]
+package = "bookclerk-node-proto"
+# The store sign-in answer oracle is shared with the replay test through `#[path]`.
+paths = [
+  "fuzz/corpus/clerk_stores_answer/**",
+  "fuzz/oracles/clerk_stores_answer.rs",
+]
+
+[[test_input]]
+package = "bookclerk-node-proto"
+# The store sign-in request oracle is shared with the replay test through `#[path]`.
+paths = [
+  "fuzz/corpus/clerk_store_request/**",
+  "fuzz/oracles/clerk_store_request.rs",
 ]
 
 [[test_input]]

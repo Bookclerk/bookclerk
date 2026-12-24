@@ -25,7 +25,7 @@ use bookclerk_demo_seed::{
     best_match, committed_records, configure_store, covers, deploy_on_node, distinct_records,
     finish_install_files, lookups, merge_records, parse_mode, queue_visitor_fetch, records_json,
     search_query, seed, seed_visitor, JobLimits, Lookup, Mode, Seeded, StoreRecords, VisitorSeeded,
-    EXTRA_PLUGINS, OBSERVABILITY_STORE, STOREFRONTS, VISITOR_PASSWORD_ENV,
+    OBSERVABILITY_STORE, STOREFRONTS, VISITOR_PASSWORD_ENV,
 };
 use bookclerk_plugin_host::{consent_request, HostControlPlane, PluginGrantStore, SessionServices};
 use bookclerk_source::{CatalogHit, CatalogSearchOpts};
@@ -247,8 +247,8 @@ async fn store_records(host: &HostControlPlane) -> StoreRecords {
     )
 }
 
-/// Approves the requested grant of each enrolled storefront, each of
-/// [`EXTRA_PLUGINS`] and the [`OBSERVABILITY_STORE`] (then gives it its
+/// Approves the requested grant of each enrolled storefront and the
+/// [`OBSERVABILITY_STORE`] (then gives it its
 /// demo settings and turns observability on, [`configure_store`]), and
 /// deploys its default instance on this node: what
 /// the Worker does through bookclerkd's operator API once the daemon is up
@@ -259,7 +259,8 @@ async fn store_records(host: &HostControlPlane) -> StoreRecords {
 /// # Errors
 ///
 /// Returns an error when the grants file or a storefront's deployment cannot
-/// be written. An extra plugin that cannot be deployed is logged instead.
+/// be written. An observability store that cannot be deployed is logged
+/// instead.
 async fn enable_demo_plugins(host: &HostControlPlane) -> anyhow::Result<()> {
     let files_dir = &host.config.paths().files_dir;
     let mut grants = PluginGrantStore::load(files_dir)?;
@@ -267,7 +268,6 @@ async fn enable_demo_plugins(host: &HostControlPlane) -> anyhow::Result<()> {
     let ids = STOREFRONTS
         .iter()
         .map(|front| (front.id, true))
-        .chain(EXTRA_PLUGINS.iter().map(|id| (*id, false)))
         .chain(std::iter::once((OBSERVABILITY_STORE, false)));
     for (id, required) in ids {
         if let Some(enrolled) = host.enrolled.iter().find(|e| e.plugin.alias() == id) {
@@ -281,7 +281,7 @@ async fn enable_demo_plugins(host: &HostControlPlane) -> anyhow::Result<()> {
         match deploy_on_node(&host.store, host.node_id(), key).await {
             Ok(()) => {}
             Err(err) if required => return Err(err),
-            // An optional plugin (covers) must not cost the storefronts their
+            // The observability store must not cost the storefronts their
             // live records; the demo runs without it.
             Err(err) => eprintln!("bookclerk-demo-seed: {key} not deployed: {err:#}"),
         }

@@ -73,8 +73,8 @@ pub use catalog_search::{
 };
 pub use edition_lookups::{isbn13, look_up_due_editions, LookupBatch};
 pub use embed::{
-    bytes_to_vector, embed_dirty_works, embed_dirty_works_from, embed_text, is_stand_in,
-    open_embedder, prune_vectors, serving_space, stand_in_space, text_for_wished_work,
+    bytes_to_vector, embed_dirty_works, embed_dirty_works_from, embed_text, fill_from_listings,
+    is_stand_in, open_embedder, prune_vectors, serving_space, stand_in_space, text_for_wished_work,
     text_for_work, text_hash, text_vectors, vector_to_bytes, EmbedFields, EmbedPass, Embedder,
     HashEmbedder, KindPlan, SharedEmbedder, VectorSource, WishText, EMBED_PAGE_WORKS,
     EMBED_TEXT_FORMAT, LOCAL_HASH_DIMENSIONS, MODEL_LOCAL_HASH_V1, NARRATIVE_WEIGHT,
@@ -128,8 +128,9 @@ pub use shelves::{
 };
 pub use stored_feed::ScoringContext;
 pub use taste_axes::{
-    axis_centroid, cluster, name_axes, taste_fit, AxisBook, AxisScale, AxisSeed, AXIS_MIN_WORKS,
-    MAX_AXIS_SEEDS, MAX_TASTE_AXES, MIN_TASTE_AXES, RADAR_MIN_AXES, WISH_SEED_WEIGHT,
+    axis_centroid, cluster, genre_paths, genre_rungs, name_axes, narrowest_genres, taste_fit,
+    AxisBook, AxisScale, AxisSeed, GenreRung, AXIS_MIN_WORKS, MAX_AXIS_SEEDS, MAX_TASTE_AXES,
+    MIN_TASTE_AXES, RADAR_MIN_AXES, WISH_SEED_WEIGHT,
 };
 pub use taste_interests::{broad_split, interests, MAX_FINE_INTERESTS};
 pub use taste_profile::{

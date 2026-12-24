@@ -1,6 +1,7 @@
 api_version = 3
 id = "cloudflare_tunnel"
 name = "Cloudflare Tunnel"
+description = "Gives the library a public address through a Cloudflare Tunnel, with nothing opened on your network."
 version = "0.1.0"
 runtime = "workerd"
 entrypoints = ["ingress", "provisioning"]

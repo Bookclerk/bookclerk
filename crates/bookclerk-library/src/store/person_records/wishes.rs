@@ -10,6 +10,8 @@ use super::{
     int_col, orm, text_col, wire_text, AfterWrite, ImportedWrite, LibraryStore, PersonKind,
 };
 use crate::error::Result;
+use crate::store::personal_events::ChangeOrigin;
+use crate::store::wish_events::WishChange;
 use crate::store_support::batch;
 use bookclerk_node_proto::{MAX_WISH_AUTHOR_BYTES, MAX_WISH_TITLE_BYTES};
 
@@ -23,8 +25,8 @@ const OPEN_WISH: &str = "SELECT 1 FROM title_requests r \
 pub(super) struct WishLanded {
     /// Index of the statement whose affected rows say the wish changed.
     pub(super) statement: usize,
-    /// The wishes that changed: uuid, identity and their status now.
-    pub(super) changed: Vec<(String, Option<i64>, &'static str)>,
+    /// The wishes that changed: uuid, identity and what happened.
+    pub(super) changed: Vec<(String, Option<i64>, WishChange)>,
     /// For a new wish, the store lookups to queue: its uuid and the
     /// intake payload.
     pub(super) intake: Option<(String, String)>,
@@ -195,7 +197,7 @@ impl LibraryStore {
                     landed: landed_open(),
                     after: AfterWrite::Wish(WishLanded {
                         statement: 0,
-                        changed: vec![(uuid.clone(), Some(identity.id), "open")],
+                        changed: vec![(uuid.clone(), Some(identity.id), WishChange::Added)],
                         intake: Some((uuid, payload)),
                     }),
                 })
@@ -213,7 +215,7 @@ impl LibraryStore {
                 let mut changed = Vec::new();
                 for row in &open {
                     let identity: Option<i64> = row.try_get("", "identity_id").map_err(orm)?;
-                    changed.push((text_col(row, "uuid")?, identity, "cancelled"));
+                    changed.push((text_col(row, "uuid")?, identity, WishChange::Removed));
                 }
                 Ok(ImportedWrite {
                     statements: vec![batch::exec(
@@ -243,8 +245,9 @@ impl LibraryStore {
         if batch::rows_affected(reply, landed.statement) == 0 {
             return;
         }
-        for (uuid, identity, status) in &landed.changed {
-            self.publish_wishlist_changed(uuid, *identity, status).await;
+        for (uuid, identity, change) in &landed.changed {
+            self.after_wish_change(uuid, *identity, Some(change.clone()), ChangeOrigin::Library)
+                .await;
         }
         if let Some((uuid, payload)) = landed.intake {
             if let Err(err) = self

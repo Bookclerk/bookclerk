@@ -140,7 +140,7 @@ struct Watermarks {
 async fn watermarks(patron: &Patron) -> Watermarks {
     let progress_ms = patron
         .library
-        .list_playback_progress(patron.user_id(), true, None, 1)
+        .list_edition_progress(patron.user_id(), true, None, 1)
         .await
         .ok()
         .and_then(|(rows, _)| rows.first().map(|p| p.updated_at.timestamp_millis()))
@@ -183,7 +183,7 @@ async fn changes(patron: &Patron, topics: &[LiveTopic], marks: &mut Watermarks) 
     if topics.contains(&LiveTopic::Playback) {
         if let Ok((rows, _)) = patron
             .library
-            .list_playback_progress(patron.user_id(), true, None, PROGRESS_ROWS)
+            .list_edition_progress(patron.user_id(), true, None, PROGRESS_ROWS)
             .await
         {
             let mut newest = marks.progress_ms;

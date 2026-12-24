@@ -267,20 +267,11 @@ The host `EventPublisher` writes straight into the library outbox
   `book_acquired` is one: a source plugin's acquire handler returns the
   book, then the host's acquire pipeline records it and publishes
   `book_acquired` in the same transaction as the edition's acquire state.
-  Its payload names the edition (`editionId`), `source`, `asin`, `isbn`,
-  `accountId` and the written `pathKeys`.
-  `edition_linked`, `edition_updated`, `holding_added` and
-  `holding_access_changed` are written by the library model resolver in
-  the same batch as the store listing they describe, `holding_removed` in the batch that deletes the holding,
-  `edition_acquire_changed` with an acquire state change other than
-  becoming acquired, `ingest_batch_finished` when an upload or storage
-  intake batch ends, `wishlist_changed` and `listening_synced` by the
-  library after a wishlist or listening write, and `playback_started`,
-  `playback_progress` and `playback_finished` by the built-in player after
-  a listening write. A plugin can consume them under
-  `[[events.consumers]]`, but can't declare them under
-  `[[events.producers]]` (`check` and load fail), and the host publisher
-  refuses them even from an older grant.
+  The library writes the other host events the same way, after or with the
+  change they report. [Host events](#host-events) lists them all. A plugin
+  can consume them under `[[events.consumers]]`, but can't declare them
+  under `[[events.producers]]` (`check` and load fail), and the host
+  publisher refuses them even from an older grant.
 - **Producer grant.** Publishing needs the manifest to declare
   `[[events.producers]]` *and* the operator grant to cover those types
   (the consent request lists them). Publishing a type outside that
@@ -1352,40 +1343,59 @@ piling up work.
   `IN (…)` and the fenced sleeper UPDATE stay under the bind cap. The
   UPDATE includes `EXISTS (wake_pending ∧ lease owner)`.
 
-**`book_acquired`.** A successful acquire writes `book_acquired` into
-`domain_events` in the same transaction as the edition's acquire state
-(the edition, storage key, product ids and store account; never media
-bytes). The edition is also the event's correlation and ordering key. No
-acquire event names the holding, the copy of an account, patron or branch
-that acquired the edition. It sets the envelope `source` to the book's
-storefront plugin id. A write that only repeats an acquire already announced (no
-`edition_acquire_changed` for the edition since, through any of its
-holdings) publishes nothing, while a title acquired again after it was
-reset or failed publishes a new `book_acquired`. The host decides this
-inside the write, in the order writers take the edition's lock, so two
-concurrent writes of the same acquire publish one event. Delivery is
-still at least once, so a consumer must tolerate seeing an event again.
+#### Host events
 
-**`edition_acquire_changed`.** Any other acquire state change of a title
-(queued, downloading, failed, or reset to not acquired) writes
-`edition_acquire_changed` (`editionId`, and `status`, one of
-`not_acquired`, `queued`, `downloading` or `error`) in the same transaction. Its `source` is the book's storefront plugin id
-too.
+Only the host publishes these events. Each one states a single fact, and
+its name says which: a consumer that wants failed downloads subscribes to
+`book_acquire_failed` and never filters on a status field. The reasons are
+in the [event names ADR](../adr/host-event-names.md). Fields in a payload
+that can be unknown are `null` rather than left out.
+
+##### Acquire events
+
+These follow the acquire state of an edition. Each is written in the same
+transaction as the state.
+
+| Event | Published when |
+| --- | --- |
+| `book_queued` | A book waits for its download. |
+| `book_download_started` | Its download began. |
+| `book_acquired` | Its files are in the library: downloaded from a store, uploaded, imported from storage, or taken from another library. |
+| `book_acquire_failed` | The last attempt failed. `reason` says why, with secrets redacted, in at most 1,024 bytes. |
+| `book_acquire_reset` | The book is back to not acquired, for example because its files are gone. |
+
+The payload names the book by its edition (`editionId`), `source`, `asin`,
+`isbn` and `accountId`. `book_acquired` adds the written `pathKeys`, never
+media bytes. The edition is also the event's correlation and ordering key,
+and the envelope's `source` is the plugin key of the book's storefront. No
+acquire event names the holding, the copy of an account, patron or branch
+that acquired the edition.
+
+A write that only repeats an acquire already announced publishes nothing.
+A book acquired again after it was queued, reset or failed publishes a new
+`book_acquired`. The host decides this inside the write, in the order
+writers take the edition's lock, so two concurrent writes of the same
+acquire publish one event. Delivery is still at least once, so a consumer
+must tolerate seeing an event again.
 
 A write is recorded only while its holding still holds the edition: one
 read before a revoke or rescan removed the holding changes nothing and
 publishes no event.
 
-**`ingest_batch_finished`.** When an [upload](../server/uploads.md) or a
-storage intake batch reaches a final state, the host writes
-`ingest_batch_finished` (`batchId`; `state`, one of `done`, `failed` or
-`cancelled`; `source`, `upload` or `intake`; `intakeInstance`, the storage
-instance an intake batch read, else `null`; `detail`, why it failed, else
-`null`) in the same transaction. Its `source` is `core.import`. Each file's
-outcome stays with the batch: read `GET /api/uploads/{id}`.
+##### Upload and intake events
 
-**Library model events.** Recording a store listing publishes, in the same
-batch as its rows:
+When an [upload](../server/uploads.md) or a storage intake batch reaches a
+final state, the host writes `ingest_batch_finished` in the same
+transaction: `batchId`; `state`, one of `done`, `failed` or `cancelled`;
+`source`, `upload` or `intake`; `intakeInstance`, the storage instance an
+intake batch read, else `null`; and `detail`, why it failed, else `null`.
+The envelope's `source` is `core.import`. Each file's outcome stays with
+the batch: read `GET /api/uploads/{id}`. Every book the batch stored also
+publishes `book_acquired`.
+
+##### Edition events
+
+Recording a store listing publishes these in the same batch as its rows:
 
 - `edition_linked` (`editionId`, `listingId`) when a listing is first
   stored or now sells another edition (an Administrator's pin publishes it
@@ -1401,58 +1411,104 @@ batch as its rows:
 - `edition_updated` (`editionId`, `fields: ["chapters"]`) when the
   chapters an edition plays change: a new chapter claim from an acquire,
   or an Administrator's edit or pin (see
-  [Chapters](../server/playback.md#chapters));
-- `holding_added` (`listingId`, `holder`, `holdingId`) when an account or
-  branch library holds the listing (a title a branch shares, with holder
-  `node:<node id>`), or holds it again after it was removed;
-  `account_id` is the account for an account holder and empty for a
-  branch;
-- `holding_access_changed` (`listingId`, `holder`, `access`) when a scan
-  reports that the store started or ended the holder's access to a listing
-  it still holds (`access` is `available` or `ended`), such as a
-  membership title leaving the catalog.
+  [Chapters](../server/playback.md#chapters)).
 
-The host publishes `holding_removed` (`listingId`, `holder`, `holdingId`)
-in the batch that deletes a holding: a scan no longer lists the title (see
-[Paged scans](#paged-scans)), the account is revoked, its id is remapped
-(the holding moves, with `holding_removed` for the old account and
-`holding_added` for the new one), or a branch no longer shares the title
-(its full catalog pass no longer names it, it stopped sharing, or it
-left).
+##### Holding events
 
-Their `source` is the plugin key of the listing's store.
-Each daemon's search index consumes them, with `book_acquired`, to keep its
+| Event | Published when |
+| --- | --- |
+| `holding_added` | An account, a patron or a branch library holds a listing it did not hold before, or holds it again after it was removed. |
+| `holding_removed` | A holder no longer holds the listing: a scan no longer lists it (see [Paged scans](#paged-scans)), the account was revoked or remapped to another id, or a branch no longer shares the title. |
+| `holding_access_ended` | A scan reports that the store ended the holder's access to a listing it still holds, such as a membership title leaving the catalog. |
+| `holding_access_restored` | The store gave that access back. |
+
+The payload has `listingId`, `holder` and `holdingId` (the two access
+events leave `holdingId` out), and names the book by ids a plugin can look
+up: `editionId`, `marketplace`, `productId` (the store's own id), `asin`
+and `isbn`. A branch's holder is `node:<node id>`. The envelope's
+`account_id` is the account for an account holder and empty otherwise, and
+its `source` is the plugin key of the listing's store.
+
+Each daemon's search index consumes these with `book_acquired` to keep its
 node-local index current (see
 [Search index](../internals/jobs.md#search-index)).
 
-**Taste events.** The library publishes these after the write they
-describe, best effort (a failed publish is logged, and the write stands):
+##### Wishlist and follow events
 
-- `wishlist_changed` (`requestId`, `identityId`, `status`) when a wishlist
-  entry is added or changes status (`open` or `cancelled`), or an open entry
-  is removed with its user (`deleted`); `identityId` is the portal identity
-  that wished, or null;
-- `follow_changed` (`subjectKey`, `entityKind`, `entityId`, `following`)
-  when someone follows a series, author or narrator, changes a follow, or
-  stops following (`following` false); `subjectKey` is `operator`,
-  `user:{id}` or `portal:{id}`, and `entityKind` is `series`, `author` or
-  `narrator`;
-- `listening_synced` (`provider`, `identityIds`) when a listening sync
-  changed a stored row's owner, matched book or work, authors, start,
-  quarter or finish; its
-  `source` is the integration that synced, and `identityIds` names the
-  portal identities whose rows changed. A sync that changes none of these
-  publishes nothing;
-- `playback_started`, `playback_progress` and `playback_finished`
-  (`userId`, `editionId`, `workId`, `sessionId`, `positionMs`,
-  `durationMs`) from the built-in player: when someone opens a play
-  session, when a session closes or progress is set outright (then with a
-  null `sessionId`), and when a listener reaches the end of an edition.
-  `workId` and `durationMs` can be null. The position reports of a playing
-  session publish nothing.
+The library publishes these, and the reading events below, after the write
+they describe. They are best effort: a failed publish is logged and the
+write stands.
 
-Discover's host consumer reads them to refresh shelves (see
-[Discovery design](../internals/discovery.md#taste-events)).
+- `wishlist_added` when someone wishes for a book, or wishes again for one
+  they had removed;
+- `wishlist_updated` when an open wish changes: it names another recording
+  or work, or the stores that sell it and their prices were looked up;
+- `wishlist_removed` when a wish is withdrawn, is folded into another wish
+  for the same book, or is deleted with its user.
+
+Their payload is `requestId`, `identityId` (the portal identity that
+wished), `userId` (that identity's patron, null when it has none), `origin`,
+`originPlugin`, `workId`, `previousWorkId`, `editionId`, `title`, `authors`,
+`asin` and `isbn`. A removed wish still names its book. `previousWorkId` is
+set on a `wishlist_updated` whose wish now stands for another work, or took
+over a wish for one.
+
+`origin` and `originPlugin` say who made the change, as on the
+[reading events](#reading-events): `store` is a patron's want-to-read list
+there. Wishes have one more origin, `host`: Bookclerk made the wish from a
+follow, looked it up in the stores, or removed it with its user.
+
+- `follow_added`, `follow_updated` and `follow_removed` when someone
+  follows a series, author or narrator, changes how they follow it, or
+  stops.
+
+Their payload is `subjectKey` (`operator`, `user:{id}` or `portal:{id}`),
+`entityKind` (`series`, `author` or `narrator`), `entityId` and `name`.
+
+##### Reading events
+
+What a patron does with a book, whether they listen to it or read it.
+
+| Event | Published when | Fields of its own |
+| --- | --- | --- |
+| `progress_started` | A play session opens. | The progress fields below. |
+| `progress_updated` | A session closes, progress is set outright, or a finished book is marked unfinished. | The progress fields below. |
+| `progress_finished` | A patron reaches the end of an edition or marks the work finished. | The progress fields below. |
+| `reading_status_changed` | A book moves to another reading shelf or off its shelf, or the days it was started or finished change. | `status` (`want_to_read`, `reading`, `read` or `did_not_finish`), `startedOn`, `finishedOn` |
+| `rating_saved` | A rating is given or changed. | `overall`, `performance`, `story`, in stars from 0.5 to 5 |
+| `rating_removed` | Every rating of the book is cleared. | None |
+| `review_saved` | A review is written or edited. | None: a review's words are never in an event. |
+| `review_removed` | A review is deleted. | None |
+
+Every reading event has `userId`, `workId`, `origin` and `originPlugin`.
+`origin` says who made the change:
+
+- `patron`: the patron, in Bookclerk or in a player app signed in to it;
+- `store`: a [store sync](../server/stores.md#store-sync) read it from the
+  patron's store account, and `originPlugin` is that store's plugin key;
+- `library`: a library the patron is linked to sent it;
+- `import`: an import of another program's library, or the command line.
+
+A plugin that also writes reading state reads `origin` and `originPlugin`
+to leave its own changes alone.
+
+The progress fields are `editionId`, `mediaKind` (`audio`, `ebook` or
+`print`), `sessionId`, `fraction` (0 to 1), `positionMs` and `durationMs`.
+`fraction` means the same for every kind of book, while `positionMs` and
+`durationMs` are for audio. A mark on the work as a whole names no
+edition, session or place. The position reports of a session that goes on
+publish nothing.
+
+`progress_synced` (`provider`, `identityIds`) reports a listening sync from
+another server that changed a stored row's owner, matched book or work,
+authors, start, quarter or finish. The envelope's `source` is the
+integration that synced, and `identityIds` names the portal identities
+whose rows changed. A sync that changes none of these publishes nothing.
+
+Two host consumers read these events: Discover refreshes shelves (see
+[Discovery design](../internals/discovery.md#taste-events)), and store
+sync sends a patron's own changes to their stores (see
+[Store sync](../server/stores.md#store-sync)).
 
 **Leasing.**
 
@@ -1534,8 +1590,10 @@ demo).
    back to `origin` + `path` + something. The host refuses any other URL.
 3. The host forwards every browser request under `path` to
    `loginRequest({ sessionId, method, target, headers, body })` and serves
-   the answer `{ status, headers, body }`, in the manner of a Workers
-   `fetch` handler. The request never carries the library's cookies,
+   the answer `{ status, headers, body, finished }`, in the manner of a
+   Workers `fetch` handler. Set `finished` on the answer that ends the
+   browser's part: the host then drops its body and shows the library's own
+   last page, which leads the person back to where they started. The request never carries the library's cookies,
    `authorization`, `host` or forwarding fields, and is at most
    `maxSignInRequestBodyBytes` (1 MiB). Of the answer the host keeps only
    `content-type` and `location` (under `path`, or `https://`), at most
@@ -2507,7 +2565,7 @@ export class MediaDownload extends MediaDownloadEntrypoint<Env> {
 ```
 
 The first-party `media_download` plugin
-(`crates/bookclerk-plugins/optional/media-download`) is the complete
+(`crates/bookclerk-plugins/platform/media-download`) is the complete
 downloader. It holds the `*`
 [any public website](capabilities.md#network-rules) grant, because cover
 art and samples live on every store's and catalog's own CDN.
@@ -2588,7 +2646,7 @@ export class MetadataFiles extends MetadataFilesEntrypoint<Env> {
 ```
 
 The first-party `metadata_files` plugin
-(`crates/bookclerk-plugins/optional/metadata-files`) reads and writes OPF
+(`crates/bookclerk-plugins/platform/metadata-files`) reads and writes OPF
 package documents, Kodi `album.nfo` files and CUE sheets, and reads Libation's catalog record without writing it. A format that belongs to one tool
 lives in that tool's plugin. The plugin's README lists what each record
 maps to.

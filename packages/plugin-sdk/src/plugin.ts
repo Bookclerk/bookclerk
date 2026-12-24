@@ -3144,7 +3144,8 @@ export class StorefrontEntrypoint<
    * The host serves `params.signIn.path` (from `loginStart`'s
    * {@link LoginParams}) on the library's own origin and hands every request
    * under it here; answer with the page, a redirect under that path or to
-   * the provider's `https://` page, or the "you can close this tab" page.
+   * the provider's `https://` page, or the "you can close this tab" page
+   * with `finished` set, which the host replaces with its own.
    *
    * @param _params - Session id plus the browser request.
    * @returns The answer the host serves (it keeps only `content-type` and
