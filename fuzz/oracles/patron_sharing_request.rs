@@ -8,9 +8,9 @@
 //!
 //! The invariant, checked against this file's own reading of the bytes as
 //! a list of the object's entries in the order written rather than the
-//! typed body: the body is one JSON object with at most the keys `places`
-//! and `reviews`, each once, with a boolean (the new value) or `null` (no
-//! change).
+//! typed body: the body is one JSON object that holds at most the keys
+//! `places`, `reviews` and `stats`, each once, with a boolean (the new
+//! value) or `null` (no change).
 //! An accepted body yields exactly that; a refused one is `Invalid`, never
 //! another error.
 
@@ -39,7 +39,7 @@ pub fn check(data: &[u8]) -> bool {
     if data.len() > MAX_INPUT_BYTES {
         return false;
     }
-    let got = parse_patron_sharing_patch(data).map(|body| (body.places, body.reviews));
+    let got = parse_patron_sharing_patch(data).map(|body| [body.places, body.reviews, body.stats]);
     match expected(data) {
         None => {
             assert!(
@@ -49,36 +49,34 @@ pub fn check(data: &[u8]) -> bool {
             );
             false
         }
-        Some(change) => {
+        Some(want) => {
             let got = got.unwrap_or_else(|err| {
                 panic!("{:?} refused: {err:?}", String::from_utf8_lossy(data))
             });
-            assert_eq!(got, change, "{:?}", String::from_utf8_lossy(data));
+            assert_eq!(got, want, "{:?}", String::from_utf8_lossy(data));
             true
         }
     }
 }
 
-/// The change a body asks for, as the places and reviews it sets, or `None`
+/// The changes a body asks for, to `places`, `reviews` and `stats`, or `None`
 /// when it is refused.
-fn expected(data: &[u8]) -> Option<(Option<bool>, Option<bool>)> {
-    let (mut places, mut reviews) = (None, None);
+fn expected(data: &[u8]) -> Option<[Option<bool>; 3]> {
+    let keys = ["places", "reviews", "stats"];
+    let mut seen = [false; 3];
+    let mut want = [None; 3];
     for (key, value) in entries(data)? {
-        let slot = match key.as_str() {
-            "places" => &mut places,
-            "reviews" => &mut reviews,
-            _ => return None,
-        };
-        if slot.is_some() {
+        let at = keys.iter().position(|known| *known == key)?;
+        if std::mem::replace(&mut seen[at], true) {
             return None;
         }
-        *slot = Some(match value {
-            Value::Bool(shown) => Some(shown),
-            Value::Null => None,
+        match value {
+            Value::Bool(shown) => want[at] = Some(shown),
+            Value::Null => {}
             _ => return None,
-        });
+        }
     }
-    Some((places.flatten(), reviews.flatten()))
+    Some(want)
 }
 
 /// The entries of `data` when it is one JSON object and nothing else, in

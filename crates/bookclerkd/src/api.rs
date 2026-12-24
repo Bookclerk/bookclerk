@@ -2356,7 +2356,7 @@ pub fn resolve_ui_dist() -> Option<PathBuf> {
     }
 
     let mut candidates = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
+    if let Ok(exe) = bookclerk_sandbox::current_host_exe() {
         if let Some(dir) = exe.parent() {
             candidates.extend([
                 dir.join("ui-dist"),

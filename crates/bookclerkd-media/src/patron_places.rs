@@ -13,7 +13,7 @@
 //! and cut it into as many chapters; without that the patron is listed with
 //! no place.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -116,11 +116,11 @@ pub struct EditionPatronsJson {
     patrons: Vec<PatronPlaceJson>,
 }
 
-/// Whether one thing patrons may show each other is shown.
+/// Whether one thing patrons may see of each other is shown.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 #[doc(hidden)]
-pub struct SharedKindJson {
-    /// Whether the library lets patrons see each other's.
+pub struct SharedJson {
+    /// Whether the library lets patrons see it of each other.
     #[schema(example = true)]
     library: bool,
     /// Whether the caller shows theirs; null for an operator, who has
@@ -134,9 +134,25 @@ pub struct SharedKindJson {
 #[doc(hidden)]
 pub struct SharingJson {
     /// Each other's place in a book.
-    places: SharedKindJson,
+    places: SharedJson,
     /// The reviews they wrote.
-    reviews: SharedKindJson,
+    reviews: SharedJson,
+    /// Each other's listening on the Stats page.
+    stats: SharedJson,
+}
+
+impl PatronPlaceJson {
+    /// Whether the patron has finished the book.
+    pub(crate) fn finished(&self) -> bool {
+        self.place.finished
+    }
+}
+
+impl EditionPatronsJson {
+    /// Whether anybody else is part way through the book.
+    pub(crate) fn has_company(&self) -> bool {
+        self.patrons.iter().any(|patron| !patron.finished())
+    }
 }
 
 /// How far a place on a timeline is, in its chapters.
@@ -354,20 +370,34 @@ impl Comparison<'_> {
                     .1,
             );
         }
-        let Some(edition) = self.library.playback_edition(edition_id).await? else {
-            return Ok(Vec::new());
-        };
-        // As in `position_here`: its chapters may be in another language.
-        if language.is_some() && edition.language.is_none() {
-            return Ok(Vec::new());
-        }
-        let languages = CopyLanguages::default();
-        Ok(
-            timeline(self.library, &edition, None, &languages, language, None)
-                .await?
-                .1,
-        )
+        chapters_of(self.library, edition_id, language).await
     }
+}
+
+/// The chapters an edition plays in a language, as the library resolved
+/// them; empty when it has none, or none known to be in that language.
+///
+/// # Errors
+///
+/// Returns the read error.
+pub(crate) async fn chapters_of(
+    library: &LibraryStore,
+    edition_id: &str,
+    language: Option<&str>,
+) -> bookclerk_library::Result<Vec<ChapterSpan>> {
+    let Some(edition) = library.playback_edition(edition_id).await? else {
+        return Ok(Vec::new());
+    };
+    // As in `position_here`: its chapters may be in another language.
+    if language.is_some() && edition.language.is_none() {
+        return Ok(Vec::new());
+    }
+    let languages = CopyLanguages::default();
+    Ok(
+        timeline(library, &edition, None, &languages, language, None)
+            .await?
+            .1,
+    )
 }
 
 /// A patron's name and what their picture is made from, as the web app's
@@ -378,7 +408,7 @@ impl Comparison<'_> {
 /// * `patron` - The patron.
 /// * `files` - The files folder, where uploaded pictures are.
 /// * `covers` - Signs the same-origin copy of an identity picture.
-fn face(
+pub(crate) fn face(
     patron: PatronFace,
     files: Option<&Path>,
     covers: &crate::covers::CoverService,
@@ -425,12 +455,49 @@ pub(crate) async fn get_edition_patrons(
     Query(query): Query<PatronsQuery>,
 ) -> Result<Json<EditionPatronsJson>, PlaybackError> {
     const ROUTE: &str = "GET /api/library/editions/{id}/patrons";
-    let failed = |err: &bookclerk_library::LibraryError| read_failed(ROUTE, err);
     let asked = language_param(query.language)?;
     let user_id = listener(&state, &headers).await?;
     let library = state.library_snapshot().await;
     let edition = edition_in_scope(&state, &library, &headers, &id, ROUTE).await?;
-    let enabled = patron_sharing(&library)
+    edition_patrons(
+        &state,
+        &library,
+        user_id,
+        &edition,
+        asked.as_deref(),
+        None,
+        ROUTE,
+    )
+    .await
+    .map(Json)
+}
+
+/// Where the patrons are in the book an edition releases, on that edition's
+/// timeline.
+///
+/// # Arguments
+///
+/// * `user_id` - Who asks.
+/// * `edition` - The edition, already checked against their scope.
+/// * `asked` - The language they asked for (a normalized code).
+/// * `among` - List only these patrons; `None` for everyone who shows
+///   their place.
+/// * `route` - The route, for the log.
+///
+/// # Errors
+///
+/// A 500 when the library cannot be read.
+pub(crate) async fn edition_patrons(
+    state: &AppState,
+    library: &LibraryStore,
+    user_id: i64,
+    edition: &PlaybackEdition,
+    asked: Option<&str>,
+    among: Option<&BTreeSet<i64>>,
+    route: &'static str,
+) -> Result<EditionPatronsJson, PlaybackError> {
+    let failed = |err: &bookclerk_library::LibraryError| read_failed(route, err);
+    let enabled = patron_sharing(library)
         .await
         .map_err(|err| failed(&err))?
         .places;
@@ -447,24 +514,28 @@ pub(crate) async fn get_edition_patrons(
         patrons: Vec::new(),
     };
     let Some(work_id) = edition.work_id.as_deref().filter(|_| enabled && sharing) else {
-        return Ok(Json(answer));
+        return Ok(answer);
     };
-    let here = played_here(&state, &library, user_id, &edition, asked.as_deref(), ROUTE).await?;
+    let here = played_here(state, library, user_id, edition, asked, route).await?;
     let places = library
         .patron_places(user_id, work_id)
         .await
         .map_err(|err| failed(&err))?;
     let mut comparison = Comparison {
-        library: &library,
-        edition: &edition,
+        library,
+        edition,
         here: &here,
         places: &places,
         read: HashMap::new(),
     };
-    let files = profile::files_dir(&state).await;
+    let files = profile::files_dir(state).await;
     for patron in &places.patrons {
+        let id = patron.face.user_id;
+        if id != user_id && among.is_some_and(|among| !among.contains(&id)) {
+            continue;
+        }
         let place = comparison.place(patron).await.map_err(|err| failed(&err))?;
-        if patron.face.user_id == user_id {
+        if id == user_id {
             answer.you = Some(place);
         } else {
             answer.patrons.push(PatronPlaceJson {
@@ -479,14 +550,14 @@ pub(crate) async fn get_edition_patrons(
     let count = here.chapters.len();
     answer.chapters = (count > 0).then_some(count);
     answer.safe_chapters = safe_chapters(count, answer.you.as_ref(), &answer.patrons);
-    Ok(Json(answer))
+    Ok(answer)
 }
 
 /// Whose choices the sharing routes read and write.
 #[derive(Debug, Clone, Copy)]
 struct Sharer {
-    /// The patron whose place is shared: the [`listener`].
-    places: i64,
+    /// The patron whose place and listening are shared: the [`listener`].
+    listening: i64,
     /// The patron whose reviews are shared. A review is written as the
     /// person impersonated, also in the desktop window, where the listener
     /// stays the window's own patron.
@@ -499,9 +570,9 @@ struct Sharer {
 ///
 /// As [`listener`] and [`caller_user_id`].
 async fn sharer(state: &AppState, headers: &HeaderMap) -> Result<Sharer, PlaybackError> {
-    let places = listener(state, headers).await?;
-    let reviews = caller_user_id(state, headers).await?.unwrap_or(places);
-    Ok(Sharer { places, reviews })
+    let listening = listener(state, headers).await?;
+    let reviews = caller_user_id(state, headers).await?.unwrap_or(listening);
+    Ok(Sharer { listening, reviews })
 }
 
 /// The library's switches and the caller's choices, as the sharing routes
@@ -520,19 +591,24 @@ async fn sharing_json(
     me: Option<Sharer>,
 ) -> Result<Json<SharingJson>, bookclerk_library::LibraryError> {
     let switches = patron_sharing(library).await?;
-    let (mut places, mut reviews) = (None, None);
+    let (mut places, mut reviews, mut stats) = (None, None, None);
     if let Some(me) = me {
-        places = Some(library.shares(me.places, PatronShare::Places).await?);
+        places = Some(library.shares(me.listening, PatronShare::Places).await?);
         reviews = Some(library.shares(me.reviews, PatronShare::Reviews).await?);
+        stats = Some(library.shares(me.listening, PatronShare::Stats).await?);
     }
     Ok(Json(SharingJson {
-        places: SharedKindJson {
+        places: SharedJson {
             library: switches.places,
             me: places,
         },
-        reviews: SharedKindJson {
+        reviews: SharedJson {
             library: switches.reviews,
             me: reviews,
+        },
+        stats: SharedJson {
+            library: switches.stats,
+            me: stats,
         },
     }))
 }
@@ -567,8 +643,9 @@ pub(crate) async fn get_sharing(
 /// Changes what the caller lets the other patrons see of them. Hiding is
 /// mutual: with `places` false the others do not see where the caller is
 /// in a book, and the caller does not see where they are; with `reviews`
-/// false the same goes for written reviews. A choice left out keeps its
-/// value.
+/// false the same goes for written reviews; with `stats` false neither sees
+/// the other's listening, and the caller's is left out of what the patrons
+/// add up to. A choice left out keeps its value.
 #[utoipa::path(
     patch,
     path = "/api/sharing/me",
@@ -591,31 +668,21 @@ pub(crate) async fn patch_my_sharing(
     let choices: Vec<(PatronShare, bool)> = [
         (PatronShare::Places, body.places),
         (PatronShare::Reviews, body.reviews),
+        (PatronShare::Stats, body.stats),
     ]
     .into_iter()
     .filter_map(|(share, choice)| Some((share, choice?)))
     .collect();
     // One write when both are the same person's, which is all but the
     // desktop window's impersonation.
-    let written = if me.places == me.reviews {
-        library.set_shares(me.places, &choices).await
+    let written = if me.listening == me.reviews {
+        library.set_shares(me.listening, &choices).await
     } else {
-        let of = |share| -> Vec<(PatronShare, bool)> {
-            choices
-                .iter()
-                .copied()
-                .filter(|(s, _)| *s == share)
-                .collect()
-        };
-        match library
-            .set_shares(me.places, &of(PatronShare::Places))
-            .await
-        {
-            Ok(()) => {
-                library
-                    .set_shares(me.reviews, &of(PatronShare::Reviews))
-                    .await
-            }
+        let (reviews, listening): (Vec<_>, Vec<_>) = choices
+            .into_iter()
+            .partition(|(share, _)| *share == PatronShare::Reviews);
+        match library.set_shares(me.listening, &listening).await {
+            Ok(()) => library.set_shares(me.reviews, &reviews).await,
             Err(err) => Err(err),
         }
     };

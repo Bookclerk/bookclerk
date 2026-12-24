@@ -466,6 +466,16 @@ async fn only_active_patrons_who_started_and_show_their_place_are_seen_under_eve
             "{name}"
         );
         assert_eq!(shown(&store, sam, &work).await, vec![], "{name}");
+        // Hiding their place leaves their listening shown.
+        assert!(
+            store.shares(sam, PatronShare::Stats).await.unwrap(),
+            "{name}"
+        );
+        let heard = store
+            .patrons_shown_to(sam, PatronShare::Stats, &[riley, sam])
+            .await
+            .unwrap();
+        assert_eq!(heard.len(), 2, "{name}");
         // Asked for directly, too.
         let direct = store
             .patrons_shown_to(riley, PatronShare::Places, &[sam, kim, kim])

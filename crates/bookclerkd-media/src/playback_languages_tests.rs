@@ -70,6 +70,9 @@ fn only_a_file_with_several_readings_offers_a_choice() {
     let plain = CopyLanguages::of(&one, "local", &["a.m4b".into()]);
     assert!(plain.languages().is_empty());
     assert!(plain.stream_for(0, Some("en")).is_none(), "served whole");
+    assert!(plain.view_for(0, Some("en")).is_none());
+    let viewed = |language| copy.view_for(0, language).map(|s| s.track_ref);
+    assert_eq!([viewed(None), viewed(Some("es"))], [Some(1), Some(2)]);
     assert_eq!(plain.choose(Some("en"), None, &[], None), None);
     let same = [file(
         "a.m4b",
@@ -94,6 +97,8 @@ fn only_a_file_with_several_readings_offers_a_choice() {
         probe.content_type = "audio/x-matroska".into();
     }
     let whole = CopyLanguages::of(&[matroska], "local", &["a.mka".into()]);
+    assert!(whole.stream_for(0, None).is_some());
+    assert!(whole.view_for(0, None).is_none(), "no view of a Matroska");
     assert!(whole.languages().is_empty());
     // It plays its English default stream, so a Spanish edition plays the
     // English chapters with it.

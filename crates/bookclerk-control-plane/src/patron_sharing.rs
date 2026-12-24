@@ -1,14 +1,16 @@
-//! What the patrons of a library may see of each other: how far the others
-//! are in the same book (`docs/server/playback.md`), and the reviews they
-//! wrote.
+//! What the patrons of a library may see of each other: whether the player
+//! shows how far the others are in the same book
+//! (`docs/server/playback.md`), whether a book's page shows the reviews they
+//! wrote, and whether the Stats page shows their listening
+//! (`docs/server/stats.md`).
 //!
 //! The library-wide switches are the `core.patron_sharing` library document,
 //! each on until an Owner or Administrator turns it off. Each patron's own
 //! choice, which hides them from the others and the others from them, is a
 //! row the library store keeps
-//! ([`LibraryStore::set_shares`]). A thing is shown only while both allow it,
-//! and what may be shown is worked out on the server
-//! ([`LibraryStore::patron_places`], [`LibraryStore::patron_reviews`]).
+//! ([`LibraryStore::set_shares`]). A thing is shown only while both allow
+//! it, and what may be shown is worked out on the server
+//! ([`LibraryStore::patrons_shown_to`], [`LibraryStore::patron_reviews`]).
 
 use std::marker::PhantomData;
 
@@ -39,6 +41,10 @@ pub struct PatronSharing {
     #[serde(default = "shared")]
     #[schema(example = true)]
     pub reviews: bool,
+    /// Whether the Stats page shows the patrons' listening to each other.
+    #[serde(default = "shared")]
+    #[schema(example = true)]
+    pub stats: bool,
 }
 
 /// The value of a switch nobody has set: on.
@@ -51,6 +57,7 @@ impl Default for PatronSharing {
         Self {
             places: shared(),
             reviews: shared(),
+            stats: shared(),
         }
     }
 }
@@ -69,6 +76,10 @@ pub struct PatchPatronSharing {
     /// value.
     #[schema(example = true)]
     pub reviews: Option<bool>,
+    /// Whether listening is shown on the Stats page; left out or `null`,
+    /// it keeps its value.
+    #[schema(example = true)]
+    pub stats: Option<bool>,
 }
 
 /// [`PatchPatronSharing`] as the derived reader takes it from an object.
@@ -81,6 +92,9 @@ struct RawPatch {
     /// See [`PatchPatronSharing::reviews`].
     #[serde(default)]
     reviews: Option<bool>,
+    /// See [`PatchPatronSharing::stats`].
+    #[serde(default)]
+    stats: Option<bool>,
 }
 
 impl<'de> Deserialize<'de> for PatchPatronSharing {
@@ -90,6 +104,7 @@ impl<'de> Deserialize<'de> for PatchPatronSharing {
         Ok(Self {
             places: raw.places,
             reviews: raw.reviews,
+            stats: raw.stats,
         })
     }
 }
@@ -100,7 +115,7 @@ impl<'de> Deserialize<'de> for PatchPatronSharing {
 /// # Errors
 ///
 /// Returns [`LibraryError::Invalid`] for bytes that are not one JSON object
-/// with at most the keys `places` and `reviews`, each written once and
+/// with at most the keys `places`, `reviews` and `stats`, each written once and
 /// holding a boolean or `null`.
 pub fn parse_patron_sharing_patch(body: &[u8]) -> Result<PatchPatronSharing> {
     serde_json::from_slice(body).map_err(|err| invalid(&err.to_string()))
@@ -160,6 +175,7 @@ pub async fn change_patron_sharing(
         let next = PatronSharing {
             places: change.places.unwrap_or(was.places),
             reviews: change.reviews.unwrap_or(was.reviews),
+            stats: change.stats.unwrap_or(was.stats),
         };
         if next == was {
             return Ok(was);

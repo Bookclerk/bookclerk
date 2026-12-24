@@ -39,6 +39,12 @@ pub mod evidence_checks;
 pub mod follows;
 /// The library's `library_index` module, re-exported with its tests beside it.
 pub mod library_index;
+/// The tests of the library's `library_stats` module.
+pub mod library_stats;
+/// The tests of the library's `listening_history` module.
+pub mod listening_history;
+/// The library's `listening_stats` module, re-exported with its tests beside it.
+pub mod listening_stats;
 /// The tests of the library's `patron_places` module.
 pub mod patron_places;
 /// The library's `patron_reviews` module, re-exported with its tests beside it.

@@ -60,6 +60,8 @@ pub(crate) struct BcTrack {
     pub(crate) duration: i64,
     /// First timestamp in time-base units.
     pub(crate) start: i64,
+    /// The container's own id for the track.
+    pub(crate) id: i64,
 }
 
 /// One decoded frame (`bc_frame`).

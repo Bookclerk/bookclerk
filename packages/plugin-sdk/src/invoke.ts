@@ -47,6 +47,8 @@ import type {
   JobController as WireJobController,
   JobOutcome,
   ListeningProgress,
+  ListeningSession,
+  ListeningSessionsResult,
   DownloadResult,
   MetadataFileRecord,
   MetadataRecord,
@@ -275,6 +277,14 @@ function hintResult(value: unknown): PurchaseHintResult {
   return { found: value != null, hint: (value ?? undefined) as PurchaseHint, records: [] };
 }
 
+const okListeningSessions = (value: unknown) => {
+  const page = (value ?? {}) as Partial<ListeningSessionsResult>;
+  return okValue({
+    items: asList<ListeningSession>(page.items),
+    cursor: page.cursor ?? "",
+    more: page.more === true,
+  });
+};
 const okHits = (value: unknown) => okValue({ hits: asList<CatalogHit>(value) });
 /**
  * Wraps a metadata provider's `lookup` / `search` return as `MetadataRecords`.
@@ -1476,6 +1486,13 @@ const METHODS: Readonly<Record<string, Readonly<Record<string, AnySpec>>>> = {
       W.RemoteLibraryAckEventsParamsCodec,
       W.RemoteLibraryAckEventsResultsCodec,
       okEmpty,
+    ),
+    listeningSessions: withParams(
+      "remoteLibrary",
+      "listeningSessions",
+      W.RemoteLibraryListeningSessionsParamsCodec,
+      W.RemoteLibraryListeningSessionsResultsCodec,
+      okListeningSessions,
     ),
   },
   EventConsumer: {

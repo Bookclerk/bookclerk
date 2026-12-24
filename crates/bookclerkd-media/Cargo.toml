@@ -29,6 +29,7 @@ bookclerk-config.workspace = true
 bookclerk-control-plane.workspace = true
 bookclerk-cover.workspace = true
 bookclerk-discover.workspace = true
+bookclerk-genres.workspace = true
 bookclerk-intake.workspace = true
 bookclerk-integrations.workspace = true
 bookclerk-library.workspace = true

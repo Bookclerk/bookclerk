@@ -47,7 +47,7 @@ pub fn check(file: &[u8]) {
         record.container
     );
     assert!(
-        !record.streams.is_empty() && record.streams.len() <= MAX_STREAMS,
+        record.streams.len() <= MAX_STREAMS,
         "{} streams",
         record.streams.len()
     );

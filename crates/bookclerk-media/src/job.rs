@@ -128,6 +128,10 @@ pub enum MediaJobOutput {
         output: PathBuf,
         /// Chapter titles paired with start offsets in milliseconds.
         chapters: Vec<(String, u64)>,
+        /// The audio track read from a single input, by its container's id
+        /// ([`crate::PackagedM4b::track`]).
+        #[serde(default)]
+        track: Option<u32>,
     },
     /// Adjusted chapter starts; writes nothing.
     Chapters {
@@ -160,6 +164,18 @@ impl MediaJobOutput {
             | Self::FileWithChapters { output, .. }
             | Self::StreamView { output, .. } => Some(output),
             Self::Chapters { .. } | Self::Extracted { .. } => None,
+        }
+    }
+
+    /// The audio track packaging read from a single part, when it said.
+    #[must_use]
+    pub fn packaged_track(&self) -> Option<u32> {
+        match self {
+            Self::FileWithChapters { track, .. } => *track,
+            Self::File { .. }
+            | Self::Chapters { .. }
+            | Self::StreamView { .. }
+            | Self::Extracted { .. } => None,
         }
     }
 
@@ -353,11 +369,11 @@ impl MediaJob {
                 Ok(MediaJobOutput::File { output })
             }
             Self::PackageM4b { request } => {
-                let (outcome, chapters) =
-                    crate::package_m4b::package_m4b_from_parts_native(&request)?;
+                let done = crate::package_m4b::package_m4b_from_parts_native(&request)?;
                 Ok(MediaJobOutput::FileWithChapters {
-                    output: outcome.output,
-                    chapters,
+                    output: done.output,
+                    chapters: done.chapters,
+                    track: done.track,
                 })
             }
             Self::AlignChapters {
@@ -610,6 +626,7 @@ mod tests {
         let reply = MediaJobReply::Ok(MediaJobOutput::FileWithChapters {
             output: PathBuf::from("/out/book.m4b"),
             chapters: vec![("One".into(), 0), ("Two".into(), 1_000)],
+            track: Some(2),
         });
         let encoded = serde_json::to_string(&reply).expect("serialize");
         let decoded: MediaJobReply = serde_json::from_str(&encoded).expect("deserialize");

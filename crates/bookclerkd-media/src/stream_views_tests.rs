@@ -91,6 +91,27 @@ async fn a_view_is_built_once_kept_and_served_in_ranges() {
     let refused = serve_view(&backend, "book.m4b", &view, Some(&past), content.clone()).await;
     assert_eq!(refused.status(), StatusCode::RANGE_NOT_SATISFIABLE);
 
+    // The media worker reads the same bytes, in ranges of its own.
+    let source = ViewFile {
+        view: view.clone(),
+        stored: StoredFile {
+            backend: Box::new(
+                bookclerk_storage::LocalFsBackend::new(root.path().to_path_buf()).expect("local"),
+            ),
+            key: "book.m4b".into(),
+        },
+    };
+    let read = |offset: u64, len: u64| source.read_range(ByteSpan { offset, len });
+    assert_eq!(read(0, view.len()).await.expect("whole"), full);
+    let across = view.header_len - 3;
+    let at = usize::try_from(across).expect("at");
+    assert_eq!(read(across, 10).await.expect("across"), full[at..at + 10]);
+    assert_eq!(read(0, 4).await.expect("header"), full[..4]);
+    let last = read(view.len() - 4, 4).await.expect("media");
+    assert_eq!(last, full[full.len() - 4..]);
+    assert!(read(view.len() - 4, 5).await.is_err(), "past the end");
+    assert!(read(u64::MAX, 2).await.is_err(), "an offset that overflows");
+
     // A view found before the cache was trimmed still serves its header
     // (on Windows, the entry cannot be removed while it is open).
     let _ = std::fs::remove_file(&view.path);

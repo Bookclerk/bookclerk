@@ -166,7 +166,7 @@ fn fuzz_corpus_members_books_request_replays() {
 
 /// The `patron_sharing_request` oracle, shared with the fuzz target: a
 /// sharing body is accepted exactly when it is an object with at most the
-/// keys `places` and `reviews`, each once, a boolean or `null`.
+/// keys `places`, `reviews` and `stats`, each once, a boolean or `null`.
 #[path = "../../../fuzz/oracles/patron_sharing_request.rs"]
 mod patron_sharing_request_oracle;
 

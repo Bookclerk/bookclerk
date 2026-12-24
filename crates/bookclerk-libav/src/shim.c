@@ -77,6 +77,8 @@ typedef struct bc_track {
     /* In time_base units; -1 when unknown. */
     int64_t duration;
     int64_t start;
+    /* The container's own id for the track (an MP4's tkhd id). */
+    int64_t id;
 } bc_track;
 
 /* One decoded frame, interleaved 32-bit float clamped to -1..1, valid until
@@ -401,6 +403,7 @@ int bc_fmt_open(void *opaque, bc_read_fn read, bc_seek_fn seek, bc_fmt **out) {
     fmt->track.time_base_den = st->time_base.den;
     fmt->track.duration = st->duration == AV_NOPTS_VALUE ? -1 : st->duration;
     fmt->track.start = st->start_time == AV_NOPTS_VALUE ? 0 : st->start_time;
+    fmt->track.id = st->id;
     *out = fmt;
     return BC_OK;
 }

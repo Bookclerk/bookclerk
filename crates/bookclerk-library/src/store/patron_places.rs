@@ -73,6 +73,8 @@ pub enum PatronShare {
     Places,
     /// The reviews they wrote.
     Reviews,
+    /// Their listening: how much, when and what.
+    Stats,
 }
 
 impl PatronShare {
@@ -81,6 +83,7 @@ impl PatronShare {
         match self {
             Self::Places => patron_sharing::Column::Places,
             Self::Reviews => patron_sharing::Column::Reviews,
+            Self::Stats => patron_sharing::Column::Stats,
         }
     }
 
@@ -93,6 +96,9 @@ impl PatronShare {
             }
             Self::Reviews => {
                 "UPDATE patron_sharing SET reviews = ?, updated_at = ? WHERE user_id = ?"
+            }
+            Self::Stats => {
+                "UPDATE patron_sharing SET stats = ?, updated_at = ? WHERE user_id = ?"
             }
         }
     }
@@ -141,6 +147,11 @@ impl LibraryStore {
     /// Whether a patron shows one thing to the other patrons, and so sees
     /// theirs. A patron who never chose does.
     ///
+    /// # Arguments
+    ///
+    /// * `user_id` - The patron.
+    /// * `share` - What would be shown.
+    ///
     /// # Errors
     ///
     /// Returns the read error; callers show nobody then.
@@ -149,7 +160,7 @@ impl LibraryStore {
     }
 
     /// Stores what a patron shows the others, all of it or none, and tells
-    /// open players to read again.
+    /// open pages to read again.
     ///
     /// # Arguments
     ///

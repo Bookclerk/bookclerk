@@ -205,6 +205,7 @@ async fn a_books_page_reads_its_card_and_reviews_within_the_scope() {
     // The library's switch hides everybody's, whatever each patron chose.
     let switch = |reviews| PatchPatronSharing {
         places: None,
+        stats: None,
         reviews: Some(reviews),
     };
     let actor = ConfigActor::Operator {

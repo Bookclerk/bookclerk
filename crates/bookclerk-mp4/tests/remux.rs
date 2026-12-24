@@ -784,3 +784,203 @@ fn a_clear_sample_entry_yields_a_readable_decoder_config() {
     assert_eq!(config.channels, 2);
     assert_eq!(config.asc, vec![0x12, 0x10]);
 }
+
+/// A chapter track of a file: its id, and each title with its start and
+/// length in the track's ticks.
+type ListedChapters = (u32, Vec<(String, u64, u32)>);
+
+/// Each chapter track of `path`: its id, and its titles with their start and
+/// length in milliseconds.
+fn chapter_lists(path: &Path) -> Vec<ListedChapters> {
+    let bytes = std::fs::read(path).expect("read");
+    parse_mp4(path)
+        .expect("parse")
+        .chapter_tracks
+        .iter()
+        .map(|track| {
+            assert_eq!(track.timescale, 1000);
+            let titles = track
+                .samples
+                .iter()
+                .map(|sample| {
+                    let at = sample.offset as usize;
+                    let body = &bytes[at + 2..at + sample.size as usize];
+                    let title = String::from_utf8(body.to_vec()).expect("a title");
+                    (title, sample.start_cts, sample.duration)
+                })
+                .collect();
+            (track.track_id, titles)
+        })
+        .collect()
+}
+
+/// The chapter track each audio track of `path` names.
+fn chapter_links(path: &Path) -> Vec<Option<u32>> {
+    let mp4 = parse_mp4(path).expect("parse");
+    std::iter::once(&mp4.audio)
+        .chain(&mp4.more_audio)
+        .map(|track| track.chapter_track)
+        .collect()
+}
+
+/// Two streams of 1000 ms, each with a chapter track of its own.
+fn two_timelines() -> ProgressiveFixture {
+    ProgressiveFixture {
+        timescale: 1000,
+        sample_duration: 100,
+        ..ProgressiveFixture::with_generated_samples(10)
+    }
+    .with_more_audio((0..10).map(|i| vec![i as u8; 12]).collect())
+    .with_own_chapters(&[0], &[("Opening", 500), ("One", 500)])
+    .with_own_chapters(&[1], &[("Anfang", 300), ("Eins", 700)])
+}
+
+/// The main stream's chapters are written again by the caller; a dub's own
+/// timeline has nobody else to keep it, so it comes out beside its stream.
+#[test]
+fn another_streams_own_chapter_track_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in.m4b");
+    let output = dir.path().join("out.m4b");
+    let fixture = two_timelines();
+    fixture.write(&input).unwrap();
+    assert_eq!(chapter_links(&input), vec![Some(1001), Some(1002)]);
+
+    // A transform is never handed a title.
+    struct Audio(usize);
+    impl SampleTransform for Audio {
+        fn sample(&mut self, track: usize, _: usize, _: &mut [u8]) -> bookclerk_mp4::Result<()> {
+            assert!(track < 2);
+            self.0 += 1;
+            Ok(())
+        }
+    }
+    let mut seen = Audio(0);
+    remux_progressive(&input, &output, &RemuxOptions::default(), &mut seen).unwrap();
+    assert_eq!(seen.0, 20);
+
+    let german = |start: [u64; 2], length: [u32; 2]| {
+        vec![(
+            1002,
+            vec![
+                ("Anfang".to_owned(), start[0], length[0]),
+                ("Eins".to_owned(), start[1], length[1]),
+            ],
+        )]
+    };
+    assert_eq!(chapter_lists(&output), german([0, 300], [300, 700]));
+    assert_eq!(chapter_links(&output), vec![None, Some(1002)]);
+    assert_eq!(payloads(&output), fixture.samples);
+    assert_eq!(track_payloads(&output, 1), fixture.more_audio[0]);
+
+    // A trim cuts and rebases the list with the audio.
+    let trim = RemuxOptions {
+        trim: Some(TrimRange {
+            start_ms: 200,
+            end_ms: Some(600),
+        }),
+        track: None,
+    };
+    remux_progressive(&input, &output, &trim, &mut CopySamples).unwrap();
+    assert_eq!(chapter_lists(&output), german([0, 100], [100, 300]));
+
+    // Whole samples are kept, so this window keeps 200 to 700 ms, and the
+    // list stays beside the words it names.
+    let between = RemuxOptions {
+        trim: Some(TrimRange {
+            start_ms: 250,
+            end_ms: Some(650),
+        }),
+        track: None,
+    };
+    remux_progressive(&input, &output, &between, &mut CopySamples).unwrap();
+    assert_eq!(chapter_lists(&output), german([0, 100], [100, 400]));
+
+    // One stream alone gets its chapters from the caller, as before.
+    let one = RemuxOptions {
+        trim: None,
+        track: Some(2),
+    };
+    remux_progressive(&input, &output, &one, &mut CopySamples).unwrap();
+    assert_eq!(chapter_links(&output), vec![None]);
+    let (_, moov) = read_moov(&output).unwrap();
+    assert!(!moov.windows(4).any(|w| w == b"text" || w == b"tref"));
+}
+
+/// A track whose `tkhd` comes last keeps its list: the reference goes into
+/// the track, not after it.
+#[test]
+fn a_reference_goes_into_a_track_that_ends_with_its_header() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in.m4b");
+    let output = dir.path().join("out.m4b");
+    two_timelines().write(&input).unwrap();
+    let mut bytes = std::fs::read(&input).unwrap();
+    let size_at = |bytes: &[u8], at: usize| {
+        usize::try_from(u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap())).unwrap()
+    };
+    // The second audio track: its header moves behind its other boxes.
+    let trak = bytes
+        .windows(4)
+        .enumerate()
+        .filter(|(_, w)| w == b"trak")
+        .nth(1)
+        .unwrap()
+        .0
+        - 4;
+    let end = trak + size_at(&bytes, trak);
+    assert_eq!(&bytes[trak + 12..trak + 16], b"tkhd");
+    let header = size_at(&bytes, trak + 8);
+    bytes[trak + 8..end].rotate_left(header);
+    std::fs::write(&input, &bytes).unwrap();
+    assert_eq!(chapter_links(&input), vec![Some(1001), Some(1002)]);
+
+    remux_progressive(&input, &output, &RemuxOptions::default(), &mut CopySamples).unwrap();
+    assert_eq!(chapter_links(&output), vec![None, Some(1002)]);
+    assert_eq!(parse_mp4(&output).unwrap().more_audio.len(), 1);
+}
+
+/// The `mp4_parse` seed whose remux keeps a chapter track is the file
+/// [`two_timelines`] writes; `UPDATE_FUZZ_SEEDS=1` rewrites it.
+#[test]
+fn the_two_timelines_seed_is_current() {
+    let seed = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fuzz/corpus/mp4_parse/mp4a_two_timelines.m4b");
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("in.m4b");
+    two_timelines().write(&file).unwrap();
+    let bytes = std::fs::read(&file).unwrap();
+    if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
+        std::fs::write(&seed, &bytes).unwrap();
+    }
+    assert_eq!(std::fs::read(&seed).unwrap(), bytes);
+}
+
+/// Streams that share the main stream's chapter track lose it together, and
+/// a broken chapter track is dropped without failing the remux.
+#[test]
+fn a_shared_or_broken_chapter_track_is_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in.m4b");
+    let output = dir.path().join("out.m4b");
+    let shared = ProgressiveFixture {
+        own_chapters: Vec::new(),
+        ..two_timelines()
+    }
+    .with_own_chapters(&[0, 1], &[("Opening", 1000)]);
+    shared.write(&input).unwrap();
+    assert_eq!(chapter_links(&input), vec![Some(1001), Some(1001)]);
+    remux_progressive(&input, &output, &RemuxOptions::default(), &mut CopySamples).unwrap();
+    assert_eq!(chapter_links(&output), vec![None, None]);
+
+    two_timelines().write(&input).unwrap();
+    let mut bytes = std::fs::read(&input).unwrap();
+    // The last `stco` is the second list's: point it past the end.
+    let stco = bytes.windows(4).rposition(|w| w == b"stco").unwrap();
+    bytes[stco + 12..stco + 16].copy_from_slice(&u32::MAX.to_be_bytes());
+    std::fs::write(&input, &bytes).unwrap();
+    assert_eq!(chapter_links(&input), vec![Some(1001), None]);
+    remux_progressive(&input, &output, &RemuxOptions::default(), &mut CopySamples).unwrap();
+    assert_eq!(chapter_links(&output), vec![None, None]);
+    assert_eq!(parse_mp4(&output).unwrap().more_audio.len(), 1);
+}

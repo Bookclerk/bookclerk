@@ -636,6 +636,7 @@ test("every manifest row has a corpus and a dialect", () => {
   assert.deepEqual(ROWS.map((r) => r.id).sort(), [...DIALECTS.keys()].sort());
   assert.deepEqual(
     readdirSync(new URL("../fuzz/", import.meta.url)).sort(),
-    ROWS.map((r) => r.id).sort(),
+    // `abs_sessions` holds the server's own answers; history.test.ts reads them.
+    [...ROWS.map((r) => r.id), "abs_sessions"].sort(),
   );
 });

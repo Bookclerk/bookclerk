@@ -419,6 +419,11 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["GET", "/api/sharing", "allow"],
   ["PATCH", "/api/sharing/me", "allow"],
   ["PATCH", "/api/sharing/library", "deny"],
+  ["GET", "/api/stats/me", "allow"],
+  ["GET", "/api/stats/patrons", "allow"],
+  ["GET", "/api/stats/library", "allow"],
+  ["PATCH", "/api/stats/settings", "allow"],
+  ["PUT", "/api/stats/goal", "deny"],
 
   // Uploads: readable, never started; the demo stores no files.
   ["GET", "/api/uploads", "allow"],
