@@ -796,7 +796,7 @@ impl DatabaseRegistry {
 /// Returns an error when the operation fails.
 pub async fn load_external_database(config: &Config) -> PluginResult<DatabaseRegistry> {
     // A release's bundled sqlite/local must be installed before discovery.
-    crate::install_bundled_platform_plugins(&config.paths().files_dir).await;
+    crate::install_bundled_platform_plugins(config).await;
     let mut registry = DatabaseRegistry::default();
     let spec = config.database.plugin.trim();
     let plugins = crate::discover_plugins(config)?;
@@ -2244,7 +2244,7 @@ pub async fn migrate_database_plugin(
     if !opts.dry_run {
         return Err(MigrationPreviewError::RequiresExclusivity);
     }
-    crate::install_bundled_platform_plugins(&config.paths().files_dir).await;
+    crate::install_bundled_platform_plugins(config).await;
     let discovered = crate::discover_plugins(config).map_err(|err| {
         MigrationPreviewError::InvalidAdapter(format!("could not list installed plugins: {err}"))
     })?;

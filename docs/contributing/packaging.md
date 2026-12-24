@@ -12,7 +12,7 @@ artifact layout (see [Plugin registry](../plugins/registry.md)).
 | Artifact | crates.io role | Installed automatically? |
 | --- | --- | --- |
 | **Host** (`bookclerk`, `bookclerkd`) | Not on crates.io today | No: an OS installer or GitHub Release |
-| **Platform plugins** (`sqlite`, `local`, `embedder`) | May publish metadata crates later | **Bundled** in the platform install (`cargo package-platform`) |
+| **Platform plugins** (`sqlite`, `local`, `embedder`, `media_download`, `metadata_files`) | May publish metadata crates later | **Bundled** in the platform install (`cargo package-platform`) |
 | **Storefront plugins** (Audible, Libro, …) | A discovery index, when published | **Opt-in**, through `bookclerk plugins install` (which records a library install) |
 
 crates.io is a **catalog**, not a runtime dependency resolver. Nothing is
@@ -33,7 +33,7 @@ or a Rust toolchain:
 - the hosts;
 - `bookclerk-jail`, `bookclerk-workerd` and `bookclerk-media-worker`;
 - the pinned Cloudflare `workerd` binary;
-- the platform plugins (sqlite, local and embedder) under
+- the platform plugins (sqlite, local, embedder, media_download and metadata_files) under
   `plugins/<plugin-key-fs-id>/`, recorded in `install-ledger.json`.
 
 On startup the host installs those bundled plugins from the `plugins/`
@@ -93,6 +93,8 @@ and SHA-256 for each platform in
   `target/onnxruntime-<version>/` and checks the digest. Staging,
   `cargo install-platform` and `cargo package-platform` do the same and
   copy it into the plugin's folder, so platform packages carry it.
+  Several commands or tests may download it at once: a copy another one
+  finished is accepted when its digest matches.
 - Upstream publishes no build for Intel macOS. There the plugin is still
   packaged, reports itself unhealthy and serves no model.
 - The library and the plugin need the C++ runtime (`libstdc++` on Linux),
@@ -188,7 +190,7 @@ SPA sources are stale, or run `cd ui && npm ci && npm run build`.
 ```sh
 cargo package-plugins      # product plugin archives (no examples) → target/dist/plugins/
 cargo package-hosts        # hosts + jail + media-worker + bookclerk-workerd + workerd → target/dist/
-cargo package-platform     # hosts + helpers + pinned workerd + sqlite + local → target/dist/
+cargo package-platform     # hosts + helpers + pinned workerd + platform plugins → target/dist/
 ```
 
 Archive names follow the [Plugin registry](../plugins/registry.md):

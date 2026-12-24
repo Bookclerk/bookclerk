@@ -4392,9 +4392,10 @@ pub(crate) fn seed_ages(newest: &HashMap<String, DateTime<Utc>>) -> HashMap<Stri
 /// Version of the rules a ranking scores by beside the profile: how
 /// evidence becomes seed weights, the library's share, what a low rating
 /// does, what a candidate's genres add, which languages the reader listens
-/// in and how a dramatisation counts. Part of a taste's input digest, so a
+/// in, how a dramatisation counts and how a shelf's row is shared between
+/// interests. Part of a taste's input digest, so a
 /// release that weighs evidence another way builds every taste again.
-pub const RANKING_POLICY_VERSION: u32 = 5;
+pub const RANKING_POLICY_VERSION: u32 = 6;
 
 /// How often a taste is built before its store gives up: once, and again
 /// each time its inputs changed or another builder published while it

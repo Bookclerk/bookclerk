@@ -1,6 +1,7 @@
 api_version = 3
 id = "echo_workerd_python"
 name = "Echo Integration (workerd Python)"
+description = "Example plugin that answers with what it is sent."
 version = "1.0.0"
 runtime = "workerd"
 entrypoints = ["cli"]

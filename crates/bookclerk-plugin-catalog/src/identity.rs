@@ -48,18 +48,36 @@ pub const PLATFORM_ARTIFACTS: &[PlatformArtifact] = &[
         manifest_id: "sqlite",
         allowed_entrypoints: &["databaseAdapter"],
         allowed_bindings: &["config", "work_fs"],
+        network: PlatformNetwork::Denied,
     },
     PlatformArtifact {
         package_name: "bookclerk-plugin-destination-local",
         manifest_id: "local",
         allowed_entrypoints: &["storage"],
         allowed_bindings: &["config", "work_fs"],
+        network: PlatformNetwork::Denied,
     },
     PlatformArtifact {
         package_name: "bookclerk-plugin-ai-embedder",
         manifest_id: "embedder",
         allowed_entrypoints: &["ai"],
         allowed_bindings: &["config"],
+        network: PlatformNetwork::Denied,
+    },
+    PlatformArtifact {
+        package_name: "bookclerk-plugin-media-download",
+        manifest_id: "media_download",
+        allowed_entrypoints: &["mediaDownload"],
+        allowed_bindings: &["config"],
+        // Cover art and samples live on every store's and catalog's own CDN.
+        network: PlatformNetwork::AnyPublicWebsite,
+    },
+    PlatformArtifact {
+        package_name: "bookclerk-plugin-metadata-files",
+        manifest_id: "metadata_files",
+        allowed_entrypoints: &["metadataFiles"],
+        allowed_bindings: &["config"],
+        network: PlatformNetwork::Denied,
     },
 ];
 
@@ -75,26 +93,44 @@ pub const FIRST_PARTY_DATABASE_ADAPTERS: &[PlatformArtifact] = &[
         manifest_id: "sqlite",
         allowed_entrypoints: &["databaseAdapter"],
         allowed_bindings: &["config", "work_fs"],
+        network: PlatformNetwork::Denied,
     },
     PlatformArtifact {
         package_name: "bookclerk-plugin-database-postgres",
         manifest_id: "postgres",
         allowed_entrypoints: &["databaseAdapter"],
         allowed_bindings: &["config", "work_fs"],
+        network: PlatformNetwork::Denied,
     },
 ];
+
+/// Network access a platform package may receive without the operator being
+/// asked. Host-controlled: a package that asks for more than its row allows
+/// is refused, whatever its manifest says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlatformNetwork {
+    /// No network at all.
+    Denied,
+    /// HTTP(S) to any public website (the `*` domain grant), and nothing
+    /// else: no raw TCP and no address ranges, so IP literals and private,
+    /// loopback and metadata addresses stay refused.
+    AnyPublicWebsite,
+}
 
 /// One Bookclerk-shipped platform package.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlatformArtifact {
-    /// Cargo package name staged by `install-platform`.
+    /// Package name staged by `install-platform`: the Cargo package, or the
+    /// `package.json` name of a TypeScript guest.
     pub package_name: &'static str,
-    /// Manifest alias (`sqlite`, `local`).
+    /// Manifest alias (`sqlite`, `local`, `embedder`, `media_download`, `metadata_files`).
     pub manifest_id: &'static str,
     /// Entrypoints the installer envelope permits.
     pub allowed_entrypoints: &'static [&'static str],
     /// Host bindings the installer envelope permits.
     pub allowed_bindings: &'static [&'static str],
+    /// Network access the installer envelope permits.
+    pub network: PlatformNetwork,
 }
 
 impl PlatformArtifact {
@@ -122,10 +158,17 @@ pub fn platform_artifact(
         .find(|a| a.package_name == package_name && a.manifest_id == manifest_id)
 }
 
+/// The platform artifact `key` names, if it is a known Bookclerk platform
+/// [`PluginKey`].
+#[must_use]
+pub fn platform_artifact_for_key(key: &PluginKey) -> Option<&'static PlatformArtifact> {
+    PLATFORM_ARTIFACTS.iter().find(|a| a.plugin_key() == *key)
+}
+
 /// True when `key` is a known Bookclerk platform [`PluginKey`].
 #[must_use]
 pub fn is_platform_plugin_key(key: &PluginKey) -> bool {
-    PLATFORM_ARTIFACTS.iter().any(|a| a.plugin_key() == *key)
+    platform_artifact_for_key(key).is_some()
 }
 
 /// Host-controlled first-party destination identities (`local`).
@@ -140,6 +183,7 @@ pub const FIRST_PARTY_DESTINATIONS: &[PlatformArtifact] = &[PlatformArtifact {
     manifest_id: "local",
     allowed_entrypoints: &["storage"],
     allowed_bindings: &["config", "work_fs"],
+    network: PlatformNetwork::Denied,
 }];
 
 /// True when `key` is a host-controlled first-party package on `platform:` or

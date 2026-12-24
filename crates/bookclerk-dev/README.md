@@ -7,7 +7,7 @@ invoked via [`.cargo/config.toml`](../../.cargo/config.toml) aliases.
 
 | Tier | What | Where |
 | --- | --- | --- |
-| **Platform** | Hosts + jail/workerd/media-worker + `sqlite` + `local` | `default-members` + `crates/bookclerk-plugins/platform/*` → install into `$BOOKCLERK_FILES_DIR/plugins/` |
+| **Platform** | Hosts + jail/workerd/media-worker + `sqlite`, `local`, `embedder`, `media_download`, `metadata_files` | `default-members` + `crates/bookclerk-plugins/platform/*` → install into `$BOOKCLERK_FILES_DIR/plugins/` |
 | **Optional** | Storefronts, ABS, s3, postgres | `crates/bookclerk-plugins/optional/*` → `cargo stage-plugins --optional` |
 | **Examples** | Echo under `examples/` | `cargo stage-plugins --examples` — **never packaged** |
 
@@ -62,6 +62,6 @@ cargo dev --optional --examples
 | --- | --- |
 | `cargo package-plugins` | **Optional** guest archives → `target/dist/plugins/` |
 | `cargo package-hosts` | Hosts + helpers → `target/dist/` |
-| `cargo package-platform` | Hosts + helpers + sqlite + local → `target/dist/` |
+| `cargo package-platform` | Hosts + helpers + platform guests → `target/dist/` |
 
 Implementation: [`src/plugins.rs`](src/plugins.rs) (directory discovery), [`src/package.rs`](src/package.rs).

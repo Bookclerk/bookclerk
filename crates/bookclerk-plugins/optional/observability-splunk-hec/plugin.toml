@@ -1,6 +1,7 @@
 api_version = 3
 id = "splunk_hec"
 name = "Splunk HTTP Event Collector"
+description = "Sends the library's logs to Splunk through its HTTP Event Collector."
 version = "0.1.0"
 logo = "https://www.google.com/s2/favicons?domain=splunk.com&sz=128"
 runtime = "workerd"

@@ -23,7 +23,13 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// Platform guests installed into `$BOOKCLERK_FILES_DIR/plugins/`; always checked.
-pub const PLATFORM_PLUGINS: &[&str] = &["embedder", "local", "sqlite"];
+pub const PLATFORM_PLUGINS: &[&str] = &[
+    "embedder",
+    "local",
+    "media_download",
+    "metadata_files",
+    "sqlite",
+];
 
 /// Optional first-party guests staged under `$BOOKCLERK_PLUGIN_ARTIFACTS`.
 pub const OPTIONAL_PLUGINS: &[&str] = &[
@@ -36,8 +42,6 @@ pub const OPTIONAL_PLUGINS: &[&str] = &[
     "r2",
     "b2",
     "postgres",
-    "metadata_files",
-    "media_download",
     "audnexus",
     "openlibrary",
     "wikipedia",
@@ -261,7 +265,15 @@ mod tests {
         assert!(!scope.includes("audible"));
         assert_eq!(
             scope.required_ids(),
-            vec!["embedder", "local", "sqlite", "echo_workerd_ts", "libro"]
+            vec![
+                "embedder",
+                "local",
+                "media_download",
+                "metadata_files",
+                "sqlite",
+                "echo_workerd_ts",
+                "libro"
+            ]
         );
     }
 

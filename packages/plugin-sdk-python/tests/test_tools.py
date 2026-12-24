@@ -1509,7 +1509,12 @@ def test_compatibility_date_rejects_shared_invalid(date_text: str) -> None:
 MANIFEST_CASES = json.loads((FIXTURES / "manifest-cases.json").read_text(encoding="utf-8"))
 
 
-@pytest.mark.parametrize("case", MANIFEST_CASES["cases"], ids=lambda c: c["name"])
+# The host refuses `decode_cases` too, with its TOML parser's own message.
+@pytest.mark.parametrize(
+    "case",
+    MANIFEST_CASES["decode_cases"] + MANIFEST_CASES["cases"],
+    ids=lambda c: c["name"],
+)
 def test_validate_manifest_matches_shared_cases(case: dict[str, Any]) -> None:
     import tomllib
 

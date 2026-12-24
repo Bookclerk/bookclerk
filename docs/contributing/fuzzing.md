@@ -3761,7 +3761,7 @@ server's caching headers back in its answer, and it decides from an answer's
 pick another run.
 
 - **Cover URL policy** (`checkUrl` in
-  `crates/bookclerk-plugins/optional/media_download/src/fetcher.ts`). Oracle,
+  `crates/bookclerk-plugins/platform/media-download/src/fetcher.ts`). Oracle,
   written from the policy and the WHATWG URL rules: accept exactly an
   `https` URL with the default port, no credentials, no control characters
   or spaces, at most 4096 code units, and a hostname whose labels are
@@ -4107,7 +4107,7 @@ across every corpus, in `npm test` (the `workerd_guests` check);
 `FUZZ_SEED` and `FUZZ_ITERATIONS` pick another run.
 
 - **Parsing** (`parseFile` in each guest's `src/dialects.ts`, under
-  `crates/bookclerk-plugins/optional/metadata-files` (`libation_json`,
+  `crates/bookclerk-plugins/platform/metadata-files` (`libation_json`,
   `opf`, `kodi_album_nfo` and `cue`) and `integration-audiobookshelf`).
   Oracle, written from the ABI's record rules (`validate_metadata_file_record` and
   `check_record_against_dialect`) and the dialect's manifest row: a file
