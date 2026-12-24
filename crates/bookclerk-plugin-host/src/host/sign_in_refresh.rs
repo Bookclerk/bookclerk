@@ -33,19 +33,23 @@ pub(crate) const REFRESH_AHEAD: Duration = Duration::from_secs(30 * 60);
 /// guest is asked again.
 const RECHECK: Duration = Duration::from_secs(15 * 60);
 
-/// The refresh ends before an idle guest does.
-const _: () = assert!(
-    REFRESH_START.as_secs() + REFRESH_LIMIT.as_secs() + SAVE_LIMIT.as_secs()
-        < crate::STOREFRONT_IDLE_TIMEOUT.as_secs()
-);
+/// The refresh ends before an idle guest does, and before its lease would
+/// lapse unrenewed.
+const _: () = {
+    let longest = REFRESH_START.as_secs() + REFRESH_LIMIT.as_secs() + SAVE_LIMIT.as_secs();
+    assert!(longest < crate::STOREFRONT_IDLE_TIMEOUT.as_secs());
+    assert!(longest < LEASE_TTL.as_secs());
+};
 
 /// How long a sign-in is used as stored after a refresh failed, and the
 /// least time between two refreshes of one sign-in.
 const RETRY: Duration = Duration::from_secs(60);
 
-/// How long a node holds an account's lease without renewing it, so a node
-/// that dies during a refresh frees it soon after.
-const LEASE_TTL: Duration = Duration::from_secs(90);
+/// How long a node holds an account's lease without renewing it. It covers a
+/// whole refresh, so a node that cannot reach the library to renew the lease
+/// still has the account to itself until its guest has answered. A node that
+/// dies during a refresh leaves the stored sign-in in use for that long.
+const LEASE_TTL: Duration = Duration::from_secs(5 * 60);
 
 /// How often a held lease is renewed.
 const LEASE_RENEW: Duration = Duration::from_secs(30);
@@ -67,9 +71,8 @@ pub(crate) const REFRESH_LIMIT: Duration = Duration::from_secs(3 * 60);
 pub(crate) const SAVE_LIMIT: Duration = Duration::from_secs(60);
 
 /// Longest a call waits for its sign-in, and [`RefreshLease::take`] for
-/// other refreshes of it: past [`LEASE_TTL`], after which a dead node loses
-/// the lease. The call then goes ahead with the stored sign-in, while a
-/// refresh already running finishes and stores its answer.
+/// other refreshes of it. The call then goes ahead with the stored sign-in,
+/// while a refresh already running finishes and stores its answer.
 const READY_WAIT: Duration = Duration::from_secs(150);
 
 /// Pause between two attempts to take a lease another node holds.
