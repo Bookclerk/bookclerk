@@ -26,8 +26,10 @@ import sys
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
+from email.message import Message
 from html.parser import HTMLParser
 from pathlib import Path
+from typing import IO
 from urllib.parse import quote, unquote, urljoin, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -48,7 +50,7 @@ THEMA = re.compile(
 #: and a ``_Public`` suffix only on some of them.
 MAPPING = re.compile(
     r"/files/Thema/(?:[0-9]{1,3}\.[0-9]{1,3}/)?"
-    r"((?:[0-9]{8}_)?(?:Public_)?BISAC ([0-9]{4}) to Thema ([0-9]{1,3}\.[0-9]{1,3}) Mapping(?:_Public)?\.xlsx)",
+    r"((?:([0-9]{8})_)?(?:Public_)?BISAC ([0-9]{4}) to Thema ([0-9]{1,3}\.[0-9]{1,3}) Mapping(?:_Public)?\.xlsx)",
     re.ASCII,
 )
 
@@ -126,7 +128,11 @@ def newest_links(raw: bytes, base: str) -> tuple[Link, Link]:
         if match := THEMA.fullmatch(path):
             schemes.append(((_version(match[1]), match[3]), Link(match[2], url)))
         elif match := MAPPING.fullmatch(path):
-            mappings.append(((int(match[2]), _version(match[3]), match[1]), Link(match[1], url)))
+            # For one pair of versions the latest date wins, and a dated name
+            # beats an undated one: a wrong guess then reports a file that is
+            # not newer, which a person sees, instead of hiding one that is.
+            rank = (int(match[3]), _version(match[4]), match[2] or "", match[1])
+            mappings.append((rank, Link(match[1], url)))
     if not schemes:
         raise EditeurError("the page links to no English Thema JSON file")
     if not mappings:
@@ -135,18 +141,41 @@ def newest_links(raw: bytes, base: str) -> tuple[Link, Link]:
     return newest[0], newest[1]
 
 
+class _SameHost(urllib.request.HTTPRedirectHandler):
+    """Follows redirects only to ``https`` addresses on EDItEUR's host."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: IO[bytes],
+        code: int,
+        msg: str,
+        headers: Message,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        """Refuses any other target with ``EditeurError``."""
+        parts = urlsplit(newurl)
+        if parts.scheme != "https" or parts.netloc != HOST:
+            raise EditeurError(f"{req.full_url} redirects away from {HOST}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def fetch(url: str, limit: int) -> bytes:
     """Downloads ``url``, refusing more than ``limit`` bytes.
 
     # Errors
-    ``EditeurError`` when the answer is empty or too long, and ``OSError``
-    when the request fails.
+    ``EditeurError`` when the answer is empty, too long, shorter than the
+    server announced or redirected to another host, and ``OSError`` when the
+    request fails.
     """
     request = urllib.request.Request(url, headers={"User-Agent": "bookclerk-editeur-check"})
-    with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310 (https only)
+    with urllib.request.build_opener(_SameHost).open(request, timeout=60) as response:
         body: bytes = response.read(limit + 1)
+        announced = response.headers.get("Content-Length")
     if not body or len(body) > limit:
         raise EditeurError(f"{url} answered {len(body)} bytes")
+    if announced is not None and announced != str(len(body)):
+        raise EditeurError(f"{url} answered {len(body)} of {announced} bytes")
     return body
 
 

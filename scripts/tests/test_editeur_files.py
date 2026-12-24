@@ -12,12 +12,15 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import io
 import json
 import random
 import re
 import sys
 import tempfile
 import unittest
+import urllib.response
+from email.message import Message
 from html import unescape
 from pathlib import Path
 from unittest import mock
@@ -51,6 +54,8 @@ HREFS = [
     "/files/Thema/x/en/20261020_Thema_v1.7_en.json",
     "/files/Thema/٣.7/en/20261020_Thema_v1.7_en.json",
     "/files/Thema/BISAC 2025 to Thema 1.6 Mapping_Public.xlsx",
+    "/files/Thema/1.6/20260105_BISAC 2025 to Thema 1.6 Mapping.xlsx",
+    "/files/Thema/20251101_Public_BISAC 2025 to Thema 1.6 Mapping.xlsx",
     "/files/Thema/BISAC%202025%20to%20Thema%201.6%20Mapping.xlsx",
     "/files/Thema/1.10/20270401_BISAC 2026 to Thema 1.10 Mapping.xlsx",
     "/files/Thema/20220706_Public_BISAC 2021 to Thema 1.5 Mapping.xlsx",
@@ -102,9 +107,9 @@ def oracle_rank(path: str) -> tuple[str, tuple[object, ...]] | None:
     if len(rest) == 2 and dotted(rest[0]) is None or not 1 <= len(rest) <= 2:
         return None
     name = rest[-1]
-    words = name
+    words, date = name, 0
     if words[8:9] == "_" and dated(words[:8]):
-        words = words[9:]
+        words, date = words[9:], 1 + int(words[:8])
     split = words.removeprefix("Public_").split(" ")
     if len(split) != 6 or [split[0], split[2], split[3]] != ["BISAC", "to", "Thema"]:
         return None
@@ -112,7 +117,7 @@ def oracle_rank(path: str) -> tuple[str, tuple[object, ...]] | None:
     version = dotted(split[4])
     if year is None or version is None or split[5] not in ("Mapping.xlsx", "Mapping_Public.xlsx"):
         return None
-    return "mapping", (year, version, name)
+    return "mapping", (year, version, date, name)
 
 
 def expected(hrefs: list[str]) -> list[str] | None:
@@ -173,6 +178,9 @@ class CorpusTests(unittest.TestCase):
         self.assertEqual(self.names("newer_version.html"), ["20271020_Thema_v1.10_en.json", mapping])
         self.assertEqual(
             self.names("newer_mapping.html"), [scheme, "20270401_BISAC 2026 to Thema 1.7 Mapping.xlsx"]
+        )
+        self.assertEqual(
+            self.names("reissued_mapping.html"), [scheme, "20260105_BISAC 2025 to Thema 1.6 Mapping.xlsx"]
         )
         for page in ("no_mapping.html", "no_scheme.html", "empty", "invalid_utf8.html", "commented_out.html"):
             self.assertIsNone(self.names(page), page)
@@ -253,6 +261,43 @@ class CompareTests(unittest.TestCase):
                 self.assertEqual(ef.main([]), 0)
             with mock.patch.object(ef, "fetch", side_effect=OSError("down")), mock.patch("builtins.print"):
                 self.assertEqual(ef.main([]), 1)
+
+
+class FetchTests(unittest.TestCase):
+    """What a download may answer."""
+
+    def fetch(self, body: bytes, length: str | None) -> bytes:
+        """Fetches a file whose server sends ``body`` and announces ``length``."""
+        headers = Message()
+        if length is not None:
+            headers["Content-Length"] = length
+        response = urllib.response.addinfourl(io.BytesIO(body), headers, PAGE, 200)
+        opener = mock.Mock(open=lambda _request, timeout: response)
+        with mock.patch.object(ef.urllib.request, "build_opener", lambda _handler: opener):
+            return ef.fetch(PAGE, 8)
+
+    def test_only_whole_answers_within_the_limit(self) -> None:
+        self.assertEqual(self.fetch(b"12345678", "8"), b"12345678")
+        self.assertEqual(self.fetch(b"1234", None), b"1234")
+        for body, length in ((b"1234", "8"), (b"", "0"), (b"123456789", "9"), (b"1234", "x")):
+            with self.assertRaises(ef.EditeurError, msg=f"{body!r} {length}"):
+                self.fetch(body, length)
+
+    def test_redirects_stay_on_the_host(self) -> None:
+        request = ef.urllib.request.Request(PAGE)
+
+        def follow(url: str) -> object:
+            return ef._SameHost().redirect_request(request, io.BytesIO(), 302, "Found", Message(), url)
+
+        self.assertEqual(follow("https://www.editeur.org/new").full_url, "https://www.editeur.org/new")
+        for url in (
+            "http://www.editeur.org/new",
+            "https://www.editeur.org.example/",
+            "https://www.editeur.org@example.org/",
+            "file:///etc/passwd",
+        ):
+            with self.assertRaises(ef.EditeurError, msg=url):
+                follow(url)
 
 
 class BundleTests(unittest.TestCase):
