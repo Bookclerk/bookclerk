@@ -225,6 +225,33 @@ export function isHeld(work: WorkDetail): boolean {
 }
 
 /**
+ * A held book as a title, for a page opened with none: the patron's wishes
+ * are matched to a title.
+ *
+ * @param work - The library's record.
+ * @returns The title, naming the held work.
+ */
+export function titleOfWork(work: WorkDetail): CatalogTitle {
+  const held = titleDetailFromWork(work, workAcquireStatus(work));
+  const store_editions = held.store_editions ?? [];
+  return {
+    work_key: "",
+    title: held.title,
+    authors: held.authors ?? null,
+    narrators: null,
+    series: held.series ?? null,
+    series_index: held.series_index ?? null,
+    asin: held.asin ?? null,
+    isbn: held.isbn ?? null,
+    cover_url: null,
+    cover_path: held.cover_path ?? null,
+    store_editions,
+    sources: [...new Set(store_editions.map((e) => e.source))],
+    library_work_id: work.id,
+  };
+}
+
+/**
  * The title a page was opened with, brought up to date by the stores'
  * card: the card leads, and the title fills what the card lacks. Why the
  * book was recommended stays as the shelf said it.

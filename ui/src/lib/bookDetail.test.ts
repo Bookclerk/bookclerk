@@ -10,6 +10,7 @@ import {
   librarySearchFor,
   storeLinksOf,
   storeOffers,
+  titleOfWork,
   wishOn,
   withWish,
 } from "@/lib/bookDetail";
@@ -108,6 +109,21 @@ function wish(more: Partial<TitleRequest> = {}): TitleRequest {
 }
 
 afterEach(() => setPricesVisible(true));
+
+describe("titleOfWork", () => {
+  it("names the held work, so the patron's wish for it is found", () => {
+    const held = titleOfWork(work());
+    expect(held).toMatchObject({
+      title: "Emma (library)",
+      authors: "Jane Austen",
+      asin: "B01",
+      library_work_id: "w1",
+    });
+    expect(held.store_editions).toContainEqual({ source: "echo", product_id: "7" });
+    expect(wishOn([wish()], held, true)?.uuid).toBe("u1");
+    expect(wishOn([wish({ work_id: "w2" })], held, true)).toBeUndefined();
+  });
+});
 
 describe("bookDetail", () => {
   const nothing = { title: null, work: null, meta: null, recording: false, commerce: false };

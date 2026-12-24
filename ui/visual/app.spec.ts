@@ -2920,6 +2920,26 @@ test("Back from a book finds the Library as it was", async ({ page }) => {
   await expect(page).toHaveURL(/\/library\?progress=not_finished&show=all$/);
   await expect(opener).toBeFocused();
   expect(await opener.evaluate((el) => el.getBoundingClientRect().y)).toBeCloseTo(place, 0);
+  // Forward to the book and Back again: still the same page, not read anew.
+  await opener.evaluate((el) => (el.dataset.kept = "yes"));
+  await page.goForward();
+  await expect(page.getByRole("heading", { name: "Treasure Island", level: 1 })).toBeVisible();
+  await page.goBack();
+  await expect(opener).toBeFocused();
+  await expect(opener).toHaveAttribute("data-kept", "yes");
+  expect(await opener.evaluate((el) => el.getBoundingClientRect().y)).toBeCloseTo(place, 0);
+});
+
+test("a held book opened at its address shows the patron's wish for it", async ({ page }) => {
+  await serveSamples(page, "owner");
+  const [mine] = answer("owner", "GET", "/api/wishlist")!.json as object[];
+  const wish = { ...mine, title: "The Hound", work_key: "h", work_id: "w-hound" };
+  await page.route("**/api/wishlist", (route) =>
+    route.fulfill({ json: [{ ...wish, store_editions: [] }] }),
+  );
+  await page.goto(APP_ORIGIN + "/books/w-hound?from=library");
+  await expect(page.getByRole("main").getByText("On your wishlist")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Remove from wishlist" })).toBeVisible();
 });
 
 test("a book's address opens it, and its links go on from there", async ({ page }) => {

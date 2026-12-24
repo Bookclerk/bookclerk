@@ -22,7 +22,15 @@ import {
   type WorkEntities,
   type WorkState,
 } from "@/lib/api";
-import { bookDetail, freshen, isHeld, librarySearchFor, wishOn, withWish } from "@/lib/bookDetail";
+import {
+  bookDetail,
+  freshen,
+  isHeld,
+  librarySearchFor,
+  titleOfWork,
+  wishOn,
+  withWish,
+} from "@/lib/bookDetail";
 import { announceBookChange } from "@/lib/bookNav";
 import { fetchStoreBook, fetchWorkCard } from "@/lib/bookPage";
 import type { BookRoute, BookSeed } from "@/lib/bookRoute";
@@ -99,7 +107,7 @@ async function readWork(workId: string, seed: CatalogTitle | null): Promise<Foun
   let known: WorkDetail | null = null;
   try {
     known = await fetchWork(workId);
-    if (isHeld(known)) return { title: seed, work: known };
+    if (isHeld(known)) return { title: seed ?? titleOfWork(known), work: known };
   } catch (err) {
     if (!isMissing(err)) throw err;
   }

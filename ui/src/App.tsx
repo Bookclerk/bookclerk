@@ -142,6 +142,8 @@ interface BookEntry {
   bookSeed?: BookSeed | null;
   /** Who it was listed for; see {@link OpenedBook.seenBy}. */
   seenBy?: string | null;
+  /** The page it was opened over; see {@link OpenedBook.over}. */
+  over?: string | null;
 }
 
 /** A book's page as the address names it. */
@@ -155,6 +157,11 @@ interface OpenedBook {
    * the browser keeps it past a sign-out, so nobody else is shown it.
    */
   seenBy: string | null;
+  /**
+   * The path and query of the page it was opened over, passed on to a book
+   * opened from this one; null when the app was opened at the book.
+   */
+  over: string | null;
 }
 
 /** The book the current address is the page of, or null on any other page. */
@@ -162,7 +169,12 @@ function bookAtAddress(): OpenedBook | null {
   const route = bookFromPath(window.location.pathname);
   if (!route) return null;
   const entry = window.history.state as BookEntry | null;
-  return { route, seed: entry?.bookSeed ?? null, seenBy: entry?.seenBy ?? null };
+  return {
+    route,
+    seed: entry?.bookSeed ?? null,
+    seenBy: entry?.seenBy ?? null,
+    over: entry?.over ?? null,
+  };
 }
 
 type AuthState = "loading" | "anon" | "authed";
@@ -234,6 +246,9 @@ export default function App() {
   // Whether a page is loaded behind the book: not when the app was opened
   // at the book's own address.
   const [behindBook, setBehindBook] = useState(() => book === null);
+  // The page a book was just left for, as that book's entry names it: going
+  // forward to the book finds the same page behind it.
+  const returnedTo = useRef<string | null>(null);
   // Bumped to load the current view's page anew.
   const [pageRun, setPageRun] = useState(0);
   const [view, setView] = useState<AppView>(() =>
@@ -407,14 +422,21 @@ export default function App() {
       setBook(opened);
       if (opened) {
         const home = bookHomeView();
-        // Only from another book over the same page is the page behind it
-        // known to be the one this book was opened from. Any other is let
-        // go, and Back loads the right one from its own address.
-        if (!book || home !== view) setBehindBook(false);
+        // Only from another book over the same page, or from the page the
+        // book was just left for, is the page behind it known to be the one
+        // this book was opened from. Any other is let go, and Back loads the
+        // right one from its own address.
+        const same = book || (opened.over !== null && opened.over === returnedTo.current);
+        if (!same || home !== view) setBehindBook(false);
+        else if (!book && document.activeElement instanceof HTMLElement) {
+          opener.current = document.activeElement;
+        }
         setView(home);
         return;
       }
       setBehindBook(true);
+      const address = `${window.location.pathname}${window.location.search}`;
+      returnedTo.current = book?.over === address ? address : null;
       const page = entityFromPath(window.location.pathname);
       setEntity(page);
       if (page) {
@@ -460,9 +482,10 @@ export default function App() {
       opener.current = document.activeElement;
     }
     const from = view === "discover" ? "" : `?from=${view}`;
-    const entry: BookEntry = { bookSeed: seed ?? null, seenBy: viewer };
+    const over = book ? book.over : `${window.location.pathname}${window.location.search}`;
+    const entry: BookEntry = { bookSeed: seed ?? null, seenBy: viewer, over };
     window.history.pushState(entry, "", `${pathForBook(route)}${from}`);
-    setBook({ route, seed: seed ?? null, seenBy: viewer });
+    setBook({ route, seed: seed ?? null, seenBy: viewer, over });
   }
 
   /** Back to the page the book was opened from, or to its view on a direct visit. */
