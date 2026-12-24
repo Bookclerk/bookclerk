@@ -23,7 +23,7 @@ use futures::StreamExt as _;
 
 use crate::edition_lookups::isbn13;
 use crate::title_meta::{
-    fill_isbn, isbn_like, store_fill_plan, title_meta_region, FillLookup, Settlement,
+    fill_isbn, isbn_like, store_ratings_plan, title_meta_region, FillLookup, Settlement,
     TitleMetaQuery, TITLE_META_RETRY_TTL,
 };
 use crate::ttl_cache::{cache_key, TtlCache};
@@ -199,7 +199,7 @@ async fn store_ratings(
     };
     let mut settlement = Settlement::Settled;
     let mut found = Vec::new();
-    let mut lookups: futures::stream::FuturesOrdered<_> = store_fill_plan(query, sources)
+    let mut lookups: futures::stream::FuturesOrdered<_> = store_ratings_plan(query, sources)
         .into_iter()
         .map(|(store, lookup)| async move {
             let asked = async {
@@ -573,6 +573,26 @@ mod tests {
         let (found, settlement) = store_ratings(&query, Some(&sources)).await;
         assert_eq!(found, [rating("quick", 4.0, 7)]);
         assert!(matches!(settlement, Settlement::Unsettled));
+    }
+
+    #[tokio::test]
+    async fn every_listing_store_is_asked() {
+        const STORES: [&str; 5] = ["one", "two", "three", "four", "five"];
+        let mut sources = SourceRegistry::new();
+        for id in STORES {
+            sources.register(Arc::new(RatingStore {
+                id,
+                wait: Duration::ZERO,
+            }));
+        }
+        let mut query = isbn_query("");
+        query.isbn = None;
+        query.store_editions = STORES
+            .map(|s| crate::StoreEdition::new(s, "p-every-store"))
+            .to_vec();
+        let (found, settlement) = store_ratings(&query, Some(&sources)).await;
+        assert_eq!(found, STORES.map(|s| rating(s, 4.0, 7)));
+        assert!(matches!(settlement, Settlement::Settled));
     }
 
     #[tokio::test]

@@ -2740,7 +2740,7 @@ Library current in the navigation.
   outside the caller's scope is not found, like an unknown one.
 - **Combined ratings.** `POST /api/discover/title-ratings` takes the
   title-meta body and answers one rating for each source: Audible by ASIN,
-  the listing stores, and the metadata providers by ASIN and ISBN, asked
+  every listing store, and the metadata providers by ASIN and ISBN, asked
   together for at most 6 s each, so a slow one is missing without holding up
   the others. A source counts only when it says how many
   people rated, because the page weighs each by that number. An answer is
