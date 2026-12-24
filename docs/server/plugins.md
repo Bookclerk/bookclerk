@@ -273,6 +273,9 @@ The daemon offers the same operations to an operator session:
   installed on this node.
 - The Deployed switch writes this node's deployment (after consent, when
   needed).
+- For a plugin with an active installed version, the consent dialog shows
+  and changes that version's grant, as `plugins approve` does. It applies on
+  every node, and a running guest restarts under it.
 - Secret fields are write-only.
 - Save writes the document with compare-and-swap.
 

@@ -14883,7 +14883,7 @@
         "tags": [
           "Plugins"
         ],
-        "summary": "Loads the consent dialog for one plugin, including coverage against the stored grant.",
+        "summary": "Loads the consent dialog for one plugin, including coverage against the\ngrant its guests run under.",
         "operationId": "get_plugin_consent",
         "parameters": [
           {
@@ -15032,7 +15032,7 @@
         "tags": [
           "Plugins"
         ],
-        "summary": "Persists an approved plugin grant after validating operator overrides.",
+        "summary": "Persists an approved plugin grant after validating operator overrides.\nFor a library-installed plugin, that is the active version's grant, which\napplies on every node.",
         "operationId": "post_plugin_consent",
         "parameters": [
           {
