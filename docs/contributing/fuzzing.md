@@ -782,8 +782,9 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   exactly a page over the ABI's limits on sessions and cursor length, or
   with a NUL in the cursor. Of a page it accepts, it keeps the sessions the
   oracle's own reading keeps, in the reply's order: ids of 1 to 200 bytes
-  without a NUL, times in order and within
-  the calendar, and some time heard, never more than passed between them.
+  without a NUL, times in order and within the calendar, and some time
+  heard. A finite length over the time that passed between them, however
+  large, counts as that time.
   The shared oracle is `fuzz/oracles/listening_history_reply.rs`, replayed
   from `bookclerk-plugin-abi`.
 - **`notifier_reply`**: byte 0 modulo 3 picks a `NotifySendReply` message

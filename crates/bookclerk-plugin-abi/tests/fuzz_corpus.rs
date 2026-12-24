@@ -4370,8 +4370,9 @@ fn fuzz_corpus_listening_history_reply_holds_invariants() {
 }
 
 /// Seeds for `listening_history_reply`: an ordinary page, the empty last
-/// one, one session for each rule that leaves it out, and a page over the
-/// limit. Refresh with `UPDATE_FUZZ_SEEDS=1`.
+/// one, one session for each rule that leaves it out, a length no
+/// `Duration` holds, an id repeated after a session too short to count, and
+/// a page over the limit. Refresh with `UPDATE_FUZZ_SEEDS=1`.
 // Test code: failed I/O or encoding is the test failing.
 #[allow(clippy::expect_used)]
 #[test]
@@ -4407,6 +4408,17 @@ fn listening_history_reply_seeds_are_current() {
     odd.extend([longer, nobody, nul]);
     let mut lost = page(vec![session("a")], false);
     lost.cursor = "1\0".into();
+    let mut overflowing = session("d");
+    overflowing.listened_seconds = 3.0e304;
+    let mut moment = session("again");
+    moment.listened_seconds = 0.0005;
+    let mut two = session("again");
+    two.listened_seconds = 0.002;
+    // The longest length that rounds to nothing, then the shortest that counts.
+    let mut under = session("again");
+    under.listened_seconds = f64::from_bits(0.000_999_999_5_f64.to_bits() - 1);
+    let mut one = session("again");
+    one.listened_seconds = 0.000_999_999_5;
     let seeds = [
         (
             "page.bin",
@@ -4416,6 +4428,16 @@ fn listening_history_reply_seeds_are_current() {
         ("last.bin", page(Vec::new(), false), Some(0)),
         ("unusable.bin", page(odd, false), Some(2)),
         ("nul_cursor.bin", lost, None),
+        (
+            "regression_overflowing_seconds.bin",
+            page(vec![overflowing, session("a")], false),
+            Some(2),
+        ),
+        (
+            "same_id_after_a_moment.bin",
+            page(vec![moment, two, under, one, session("a")], false),
+            Some(3),
+        ),
         (
             "too_many.bin",
             page((0..257).map(|n| session(&n.to_string())).collect(), true),
