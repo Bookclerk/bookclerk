@@ -1787,7 +1787,8 @@ describe("Player", () => {
     const w = world();
     await w.player.play(TARGET);
     w.audio.ready(600);
-    await w.player.markFinished();
+    void w.player.markFinished();
+    await w.player.settled();
     expect(w.finished).toEqual(["ed1"]);
     expect(w.closed).toHaveLength(1);
     expect(w.player.state.status).toBe("idle");

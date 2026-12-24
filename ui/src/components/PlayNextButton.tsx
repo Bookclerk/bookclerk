@@ -41,13 +41,14 @@ export function PlayNextButton({
       <Button
         type="button"
         variant="secondary"
+        className="min-h-11"
         disabled={status === "busy"}
         onClick={() => void put()}
       >
         {status === "done" ? <Check className="h-4 w-4" /> : <ListPlus className="h-4 w-4" />}
         Play next
       </Button>
-      <p role="status" className="text-sm text-ink/70">
+      <p role="status" className="text-sm text-ink/70 empty:-ml-2">
         {status === "done" ? `${title} is up next.` : ""}
       </p>
       {failure ? (

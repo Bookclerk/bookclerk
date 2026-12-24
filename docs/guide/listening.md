@@ -62,7 +62,8 @@ Your bookmarks stand above the timeline as flags; press one to go there.
 The full player lists the chapters beside the controls, or behind the
 chapter's name on a small screen. Press a chapter to play it.
 
-The menu also has **Skip by**, for skips of 10, 15, 30 or 60 seconds.
+The menu also has **Skip by**, for skips of 10, 15, 30 or 60 seconds, and
+leads to the page of the book, its series and its author.
 
 ### Find your place again
 
@@ -87,8 +88,8 @@ in **History** for an earlier place.
 
 ## Up next
 
-**Up next** is your own list of books to play. Open a book in **Library**
-and press **Play next** to put it at the front. In the player's **Up
+**Up next** is your own list of books to play. Press **Play next** on a
+book's page to put it at the front. In the player's **Up
 next** list you can move books, take them out, and press one to play it
 now. The list is kept on the server, so it is the same on every device.
 
@@ -181,8 +182,8 @@ You don't have to move a book between shelves yourself:
 - When you finish it, it goes on **Read**, with the day you finished.
 
 Playing a book you already read leaves it on **Read**, and days you typed
-in stay as they are. You can still pick another shelf in the book's
-details. If you connected a reading tracker such as Hardcover, the book
+in stay as they are. You can still pick another shelf on the book's
+page. If you connected a reading tracker such as Hardcover, the book
 moves there too.
 
 ## Media keys and the lock screen

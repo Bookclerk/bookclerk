@@ -358,6 +358,17 @@ export type StartedWork =
   | { outcome: "refused"; words: string };
 
 /**
+ * Which edition the player holds, re-rendering the caller only when that
+ * changes, not as the position moves.
+ *
+ * @returns The edition's id, or null with nothing loaded.
+ */
+export function useLoadedEdition(): string | null {
+  const player = webPlayer();
+  return useSyncExternalStore(player.subscribe, () => player.state.target?.editionId ?? null);
+}
+
+/**
  * Plays a work: the acquired audio edition the listener was last in, else
  * the first one.
  *

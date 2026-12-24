@@ -122,6 +122,12 @@ export interface PlayerActions {
    * @param id - Its id.
    */
   openEntity(kind: "series" | "authors", id: string): void;
+  /**
+   * Opens a book's page.
+   *
+   * @param workId - The book.
+   */
+  openBook(workId: string): void;
 }
 
 /**

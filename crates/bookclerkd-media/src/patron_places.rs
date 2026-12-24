@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::AppState;
 use crate::http_error::ErrorMessage;
-use crate::library_works::read_failed;
+use crate::library_works::{caller_user_id, read_failed};
 use crate::playback::{
     edition_in_scope, language_param, listener, played_here, timeline, write_failed, PlaybackError,
     PlayedHere,
@@ -135,6 +135,8 @@ pub struct SharedJson {
 pub struct SharingJson {
     /// Each other's place in a book.
     places: SharedJson,
+    /// The reviews they wrote.
+    reviews: SharedJson,
     /// Each other's listening on the Stats page.
     stats: SharedJson,
 }
@@ -453,7 +455,7 @@ pub(crate) fn face(
     files: Option<&Path>,
     covers: &crate::covers::CoverService,
 ) -> QueueWisher {
-    QueueWisher {
+    let mut shown = QueueWisher {
         user_id: Some(patron.user_id),
         display_name: patron.name,
         has_avatar: files.is_some_and(|dir| profile::avatar_exists(dir, patron.user_id)),
@@ -465,7 +467,9 @@ pub(crate) fn face(
             .and_then(|url| covers.thumb_src(url)),
         picture_url: patron.picture_url,
         ..QueueWisher::default()
-    }
+    };
+    shown.drop_unshown_gravatar();
+    shown
 }
 
 /// Reads where the patrons of the library are in the book an edition
@@ -591,39 +595,68 @@ pub(crate) async fn edition_patrons(
     Ok(answer)
 }
 
-/// The library's switches and the caller's choices.
+/// Whose choices the sharing routes read and write.
+#[derive(Debug, Clone, Copy)]
+struct Sharer {
+    /// The patron whose place and listening are shared: the [`listener`].
+    listening: i64,
+    /// The patron whose reviews are shared. A review is written as the
+    /// person impersonated, also in the desktop window, where the listener
+    /// stays the window's own patron.
+    reviews: i64,
+}
+
+/// Whose choices this request reads and writes.
+///
+/// # Errors
+///
+/// As [`listener`] and [`caller_user_id`].
+async fn sharer(state: &AppState, headers: &HeaderMap) -> Result<Sharer, PlaybackError> {
+    let listening = listener(state, headers).await?;
+    let reviews = caller_user_id(state, headers).await?.unwrap_or(listening);
+    Ok(Sharer { listening, reviews })
+}
+
+/// The library's switches and the caller's choices, as the sharing routes
+/// answer them.
 ///
 /// # Arguments
 ///
-/// * `user_id` - The caller; `None` for an operator, who has no choices.
+/// * `library` - The library database.
+/// * `me` - The caller; an operator has no user, and no choices.
 ///
 /// # Errors
 ///
 /// Returns the read error.
-async fn read_sharing(
+async fn sharing_json(
     library: &LibraryStore,
-    user_id: Option<i64>,
-) -> Result<SharingJson, bookclerk_library::LibraryError> {
+    me: Option<Sharer>,
+) -> Result<Json<SharingJson>, bookclerk_library::LibraryError> {
     let switches = patron_sharing(library).await?;
-    let (mut places, mut stats) = (None, None);
-    if let Some(user_id) = user_id {
-        places = Some(library.shares(user_id, PatronShare::Places).await?);
-        stats = Some(library.shares(user_id, PatronShare::Stats).await?);
+    let (mut places, mut reviews, mut stats) = (None, None, None);
+    if let Some(me) = me {
+        places = Some(library.shares(me.listening, PatronShare::Places).await?);
+        reviews = Some(library.shares(me.reviews, PatronShare::Reviews).await?);
+        stats = Some(library.shares(me.listening, PatronShare::Stats).await?);
     }
-    Ok(SharingJson {
+    Ok(Json(SharingJson {
         places: SharedJson {
             library: switches.places,
             me: places,
+        },
+        reviews: SharedJson {
+            library: switches.reviews,
+            me: reviews,
         },
         stats: SharedJson {
             library: switches.stats,
             me: stats,
         },
-    })
+    }))
 }
 
-/// Reads what patrons see of each other: the library's switches, and
-/// the caller's own choices.
+/// Reads what patrons see of each other: the library's switches, and the
+/// caller's own choices.
 #[utoipa::path(
     get,
     path = "/api/sharing",
@@ -639,22 +672,22 @@ pub(crate) async fn get_sharing(
 ) -> Result<Json<SharingJson>, PlaybackError> {
     const ROUTE: &str = "GET /api/sharing";
     let library = state.library_snapshot().await;
-    let user_id = match listener(&state, &headers).await {
-        Ok(user_id) => Some(user_id),
+    let me = match sharer(&state, &headers).await {
+        Ok(me) => Some(me),
         Err((StatusCode::FORBIDDEN, _)) => None,
         Err(refusal) => return Err(refusal),
     };
-    read_sharing(&library, user_id)
+    sharing_json(&library, me)
         .await
-        .map(Json)
         .map_err(|err| read_failed(ROUTE, &err))
 }
 
 /// Changes what the caller lets the other patrons see of them. Hiding is
 /// mutual: with `places` false the others do not see where the caller is
-/// in a book, and the caller does not see where they are; with `stats`
-/// false neither sees the other's listening, and the caller's is left out
-/// of what the patrons add up to. A choice left out keeps its value.
+/// in a book, and the caller does not see where they are; with `reviews`
+/// false the same goes for written reviews; with `stats` false neither sees
+/// the other's listening, and the caller's is left out of what the patrons
+/// add up to. A choice left out keeps its value.
 #[utoipa::path(
     patch,
     path = "/api/sharing/me",
@@ -672,23 +705,32 @@ pub(crate) async fn patch_my_sharing(
     Json(body): Json<PatchPatronSharing>,
 ) -> Result<Json<SharingJson>, PlaybackError> {
     const ROUTE: &str = "PATCH /api/sharing/me";
-    let user_id = listener(&state, &headers).await?;
+    let me = sharer(&state, &headers).await?;
     let library = state.library_snapshot().await;
-    let choices = [
+    let choices: Vec<(PatronShare, bool)> = [
         (PatronShare::Places, body.places),
+        (PatronShare::Reviews, body.reviews),
         (PatronShare::Stats, body.stats),
-    ];
-    for (share, shares) in choices {
-        if let Some(shares) = shares {
-            library
-                .set_shares(user_id, share, shares)
-                .await
-                .map_err(|err| write_failed(ROUTE, &err))?;
+    ]
+    .into_iter()
+    .filter_map(|(share, choice)| Some((share, choice?)))
+    .collect();
+    // One write when both are the same person's, which is all but the
+    // desktop window's impersonation.
+    let written = if me.listening == me.reviews {
+        library.set_shares(me.listening, &choices).await
+    } else {
+        let (reviews, listening): (Vec<_>, Vec<_>) = choices
+            .into_iter()
+            .partition(|(share, _)| *share == PatronShare::Reviews);
+        match library.set_shares(me.listening, &listening).await {
+            Ok(()) => library.set_shares(me.reviews, &reviews).await,
+            Err(err) => Err(err),
         }
-    }
-    read_sharing(&library, Some(user_id))
+    };
+    written.map_err(|err| write_failed(ROUTE, &err))?;
+    sharing_json(&library, Some(me))
         .await
-        .map(Json)
         .map_err(|err| read_failed(ROUTE, &err))
 }
 

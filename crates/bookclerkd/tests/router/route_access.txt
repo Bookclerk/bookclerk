@@ -183,6 +183,7 @@ POST /api/discover/taste/matches OperatorOrPortal admit_clerk_token > require_op
 POST /api/discover/taste/radar OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 POST /api/discover/title-meta OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 POST /api/discover/title-meta/batch OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+POST /api/discover/title-ratings OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 POST /api/discover/title-reviews OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 POST /api/discover/title-sample OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 POST /api/download-requests OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
@@ -329,6 +330,7 @@ GET /api/stats/patrons OperatorOrPortal admit_clerk_token > require_operator_or_
 PATCH /api/stats/settings OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/status OperatorOrAdministrator require_operator_or_administrator_auth
 GET /api/status/media OperatorOrAdministrator require_operator_or_administrator_auth
+GET /api/store-books/{store}/{product_id} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/stores/{id}/icon OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/uploads OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 POST /api/uploads OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
@@ -363,7 +365,9 @@ PUT /api/users/{id}/scope Public -
 GET /api/wishlist OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 POST /api/wishlist OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 DELETE /api/wishlist/{uuid} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/works/{work_id}/card OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/works/{work_id}/entities OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/works/{work_id}/reviews OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /health Public -
 POST /hooks/{token}/{name} Public -
 POST /integrations/{id}/scan OperatorOrAdministrator require_operator_or_administrator_auth

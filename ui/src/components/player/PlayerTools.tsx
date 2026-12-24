@@ -6,6 +6,7 @@ import { useState, type ReactNode } from "react";
 import {
   Activity,
   Bookmark,
+  BookOpen,
   Check,
   Globe,
   Library,
@@ -409,10 +410,10 @@ export function MoreMenu({
   onFailed,
 }: {
   player: Pick<Player, "setLanguage" | "markFinished" | "stop">;
-  state: Pick<PlayerState, "language" | "languages" | "status">;
+  state: Pick<PlayerState, "language" | "languages" | "status" | "target">;
   settings: PlayerSettings;
   extras: Pick<PlayerExtras, "series" | "author" | "patrons">;
-  actions: Pick<PlayerActions, "openEntity">;
+  actions: Pick<PlayerActions, "openBook" | "openEntity">;
   onList: (list: "history" | "patrons") => void;
   onClose: () => void;
   onFailed: (words: string) => void;
@@ -420,8 +421,15 @@ export function MoreMenu({
   const { series, author } = extras;
   const patrons = extras.patrons?.patrons.length ?? 0;
   const rule = <hr className="m-1.5 border-player-text/20" />;
+  const workId = state.target?.workId;
   return (
     <div className="flex flex-col">
+      {workId ? (
+        <button type="button" className={menuRow} onClick={() => actions.openBook(workId)}>
+          <BookOpen aria-hidden="true" className="h-5 w-5" />
+          Go to the book
+        </button>
+      ) : null}
       {series ? (
         <button
           type="button"

@@ -10,6 +10,8 @@ import {
   fetchWorkEntities,
   type WorkEntities,
 } from "@/lib/api";
+import { useOpenBook } from "@/lib/bookNav";
+import { pathForBook } from "@/lib/bookRoute";
 import { useOpenEntity } from "@/lib/entityNav";
 import { useLiveRefresh } from "@/lib/live";
 import {
@@ -20,7 +22,7 @@ import {
   type HeardPlace,
 } from "@/lib/playback";
 import type { PlayTarget } from "@/lib/player";
-import { leavePlayer } from "@/lib/playerAddress";
+import { closePlayer, leavePlayer } from "@/lib/playerAddress";
 import {
   bestOffer,
   nextInSeries,
@@ -74,6 +76,7 @@ export function usePlayerExtras(
   playing: boolean,
 ): { extras: PlayerExtras; actions: PlayerActions } {
   const openEntity = useOpenEntity();
+  const openBook = useOpenBook();
   const queue = useUpNext();
   const editionId = target?.editionId ?? null;
   const workId = target?.workId ?? null;
@@ -219,8 +222,17 @@ export function usePlayerExtras(
         leavePlayer();
         openEntity({ kind, id });
       },
+      openBook: (id) => {
+        // Its page may be the one under the player.
+        if (window.location.pathname === pathForBook({ work: id })) {
+          closePlayer();
+          return;
+        }
+        leavePlayer();
+        openBook({ work: id });
+      },
     };
-  }, [openEntity, read]);
+  }, [openBook, openEntity, read]);
 
   return { extras, actions };
 }

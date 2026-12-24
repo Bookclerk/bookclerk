@@ -20,7 +20,7 @@ calls and the rules behind them. The decisions are in the
 | `playback_sessions` | Stretch of listening | The edition, the language it plays, the player's kind and name, where it started and stopped, and time listened |
 | `bookmarks`         | Marked place         | Position and a note                                                                      |
 | `playback_queue`    | Person and book      | The books they put up next, in order, at most 50                                         |
-| `patron_sharing`    | Person who chose     | Whether they show the other patrons their place in a book, and their [listening](stats.md) |
+| `patron_sharing`    | Person who chose     | Whether they show the other patrons their place in a book, the reviews they wrote, and their [listening](stats.md) |
 
 All six belong to one library user and are removed with the user. The
 time heard is also kept by quarter hour, for the [stats](stats.md).
@@ -45,7 +45,7 @@ book may listen to it.
 | `GET /api/library/editions/{id}/patrons`            | How far the caller and the other patrons are in the book (see [Other patrons' places](#other-patrons-places)) |
 | `GET /api/library/editions/{id}/history`            | Where the caller stopped in earlier sessions, the latest first (at most 30), on the timeline that plays now  |
 | `GET`, `PUT /api/playback/queue`                    | The books the caller put up next; a `PUT` replaces the whole list                                            |
-| `GET /api/sharing`, `PATCH /api/sharing/me`         | Whether places and listening are shown, and the caller's own choices |
+| `GET /api/sharing`, `PATCH /api/sharing/me`         | Whether places, written reviews and listening are shown, and the caller's own choices |
 | `POST /api/playback/sessions`                       | Open a play session: tracks with stream paths, and where to start                                            |
 | `POST /api/playback/sessions/{id}/sync`             | Report the position while playing                                                                            |
 | `POST /api/playback/sessions/{id}/close`            | Send the last report and end the session                                                                     |
@@ -278,6 +278,23 @@ A book the library does not hold, or that is outside the caller's patron
 scope, is left out of the stored list and of the answer. Nothing on the
 server starts the next book: the web app's player takes the first one out
 of the list and plays it when a book ends.
+
+## Sharing reviews
+
+A patron's written review, with the stars they gave, is shown to the other
+patrons on the book's page (`GET /api/works/{work_id}/reviews`). It is
+shared the way places are:
+
+- the library's switch, `PATCH /api/sharing/library` with
+  `{"reviews": false}`, hides everybody's;
+- a patron's own choice, `PATCH /api/sharing/me` with `{"reviews": false}`,
+  hides theirs from the others and the others' from them. The review form
+  on a book's page offers it.
+
+Both start on, so reviews written earlier are shown too. The server leaves
+the reviews out itself, and the page says who can read what you write. The
+two choices are independent of places: a patron can hide one and show the
+other. Stars without a review are never shared.
 
 ## The desktop window
 

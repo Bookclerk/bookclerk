@@ -95,7 +95,7 @@ To hide rows you do not want, open **Preferences** in the account menu.
 
 ## Series, author and narrator pages
 
-Every author, narrator and series name in a book's details opens its page
+Every author, narrator and series name on a book's page opens its own page
 once Bookclerk knows who or what it names. A name it doesn't know yet keeps
 its search link, or shows as plain text. A series page lists the books in reading order: the ones in your library,
 the ones on your wishlist, and the ones the stores sell, with their prices.
@@ -150,7 +150,7 @@ series or person it hides.
 
 ## How a book fits your taste
 
-Open a book on Discover, the wishlist or the library and its details show
+Open a book on Discover, the wishlist or the library and its page shows
 **How it fits your taste**: a chart with one spoke for each part of your
 taste. Bookclerk groups the books you finish, rate and own with the books
 you wish for by what they are about, and names each group by what its
@@ -165,7 +165,7 @@ score.
 
 Point at a spoke, or tap it, to see how close the book is and which of
 your books and wishes it is nearest to, each with its cover. Select one
-of your books there to open its details; close them to go back. With a
+of your books there to open its page; press **Back** to return. With a
 keyboard, move between spokes with <kbd>Tab</kbd>.
 
 The chart appears when your library has an
@@ -246,14 +246,14 @@ keep the stores' order.
 
 When your library has [branches](branches.md), a book one of them can supply
 says so: **Available through Riley's branch**, on its Discover card, in
-search results and in its details. Bookclerk matches the book by its store
+search results and on its page. Bookclerk matches the book by its store
 listing, never by title, so search shows it for books your library already
 knows about, such as ones you own, wish for or see on Discover.
 
-To get the book, open its details and choose **Request from Riley's
+To get the book, open its page and choose **Request from Riley's
 branch**. The branch sends it automatically if it still has it, downloading
 it first if needed, and it appears in your library after the branch's next
-sync. If the branch no longer lists the book, the details say so.
+sync. If the branch no longer lists the book, the page says so.
 
 A branch drops off a book within two days of no longer listing it.
 

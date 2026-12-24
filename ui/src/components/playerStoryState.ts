@@ -266,4 +266,5 @@ export const still: PlayerActions = {
   wish: async () => {},
   shareMyPlace: async () => {},
   openEntity: () => {},
+  openBook: () => {},
 };
