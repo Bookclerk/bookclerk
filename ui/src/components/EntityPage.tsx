@@ -326,7 +326,7 @@ export function EntityPage({
 
   const similar = useSimilarEntities(route, state === "ready");
 
-  async function onWishlist(detail: TitleDetail, workId?: string | null) {
+  async function onWishlist(detail: TitleDetail, workId: string | null | undefined) {
     if (detail.wishlist_uuid) return;
     setBusy(true);
     setNote(null);
@@ -663,7 +663,9 @@ export function EntityPage({
           busy={busy}
           library={library}
           onClose={() => setCardOpen(null)}
-          onWishlist={cardWished ? undefined : (detail) => void onWishlist(detail)}
+          onWishlist={
+            cardWished ? undefined : (detail) => void onWishlist(detail, cardOpen.catalog_work_id)
+          }
         />
       ) : null}
     </div>
