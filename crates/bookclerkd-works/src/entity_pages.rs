@@ -300,7 +300,7 @@ impl RoleParam {
 pub struct PersonQuery {
     /// `author` (default) or `narrator`.
     #[param(inline)]
-    role: Option<RoleParam>,
+    pub(crate) role: Option<RoleParam>,
 }
 
 /// Query of the Library browse lists.
@@ -390,7 +390,7 @@ async fn caller_follow(
 }
 
 /// A 404 that reads the same for a missing and a hidden page.
-fn not_found(what: &str) -> WorksError {
+pub(crate) fn not_found(what: &str) -> WorksError {
     (
         StatusCode::NOT_FOUND,
         Json(ErrorMessage::new(format!("{what} not found"))),
@@ -429,12 +429,12 @@ impl VisibleWorks {
 /// shown: the held rows and the store cards, and how many it hid.
 pub(crate) struct ScopedWorks {
     /// Held works inside the scope.
-    held: Vec<bookclerk_library::LibraryWorkRow>,
+    pub(crate) held: Vec<bookclerk_library::LibraryWorkRow>,
     /// Cards of works the library does not hold, by work id, that the
     /// scope admits.
-    cards: BTreeMap<String, Recommendation>,
+    pub(crate) cards: BTreeMap<String, Recommendation>,
     /// Works left out because the scope hides them.
-    hidden: usize,
+    pub(crate) hidden: usize,
 }
 
 impl ScopedWorks {
@@ -1297,7 +1297,7 @@ pub(crate) async fn get_work_entities(
 
 /// The storefront id each registered storefront's PluginKey answers to, so
 /// a pooled listing's card links and prices as Discover's do.
-async fn storefront_ids(state: &AppState) -> HashMap<String, String> {
+pub(crate) async fn storefront_ids(state: &AppState) -> HashMap<String, String> {
     state
         .sources
         .read()
