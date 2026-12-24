@@ -74,7 +74,7 @@ describe("combineRatings", () => {
     };
     const patrons = combineRatings(ratersOf([], { rating, total: 1 }));
     expect(patrons).toMatchObject({ overall: null, ratings: 0, reviews: 1 });
-    expect(countsLine(patrons)).toBe("1 review");
+    expect(countsLine(patrons)).toBe(`${formatCount(1)} review`);
     expect(countsLine(combineRatings([]))).toBe("");
   });
 });
@@ -82,9 +82,9 @@ describe("combineRatings", () => {
 it("writes the counts", () => {
   expect(countsLine({ ...combineRatings([]), ratings: 12_840, reviews: 2 })).toBe(
     // Grouped as the reader's language groups it.
-    `${formatCount(12_840)} ratings · 2 reviews`,
+    `${formatCount(12_840)} ratings · ${formatCount(2)} reviews`,
   );
-  expect(countsLine({ ...combineRatings([]), ratings: 1 })).toBe("1 rating");
+  expect(countsLine({ ...combineRatings([]), ratings: 1 })).toBe(`${formatCount(1)} rating`);
 });
 
 it("says who else reads a review", () => {

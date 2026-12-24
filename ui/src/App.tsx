@@ -26,6 +26,7 @@ import {
   takeApproveReturn,
   welcomeDismissed,
 } from "@/lib/join";
+import { viewerOf } from "@/lib/viewer";
 import { bookFromPath, pathForBook, type BookRoute, type BookSeed } from "@/lib/bookRoute";
 import { BookNavContext } from "@/lib/bookNav";
 import { discoverSearchFromMeta } from "@/lib/catalogTitle";
@@ -533,9 +534,7 @@ export default function App() {
   }, [auth, join, session?.role, session?.impersonating]);
 
   // Whose eyes the pages are read for, as the keys below say it.
-  const viewer = session
-    ? `${session.role}:${session.user?.id ?? ""}:${session.impersonating?.user_id ?? ""}`
-    : null;
+  const viewer = session ? viewerOf(session) : null;
   // Once signed in, load the Library, Wishlist and Accounts images into the
   // browser's cache behind the first page, so those pages open with their
   // thumbnails (see pageImageWarm.ts). Again for each person acted as.
