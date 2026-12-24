@@ -223,17 +223,27 @@ pub fn check_notices(root: &Path) -> Result<()> {
             .into_iter()
             .filter_map(|guest| guest.package),
     );
+    let shipped = [
+        Contents::desktop(root)?,
+        Contents::platform(root, &cargo_packages(&metadata, demo))?,
+    ];
+    check_contents(root, &shipped, &metadata)
+}
+
+/// Does [`check_notices`] for packages built from `shipped`.
+///
+/// # Errors
+///
+/// As [`check_notices`].
+fn check_contents(root: &Path, shipped: &[Contents], metadata: &Metadata) -> Result<()> {
     let web_built = root.join("ui/dist").join(WEB_LICENSES).is_file();
     if !web_built {
         eprintln!("ui/dist is not built: skipping the web app's npm packages");
     }
     let mut unused: BTreeSet<String> = read_components(root)?.into_iter().map(|c| c.name).collect();
-    for contents in [
-        Contents::desktop(root)?,
-        Contents::platform(root, &cargo_packages(&metadata, demo))?,
-    ] {
+    for contents in shipped {
         for target in SHIPPED_TARGETS {
-            let mut items = cargo_items(root, &contents, target, &metadata)?;
+            let mut items = cargo_items(root, contents, target, metadata)?;
             if web_built {
                 items.extend(web_items(root)?);
             }

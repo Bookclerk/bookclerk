@@ -306,3 +306,122 @@ fn only_workspace_members_are_cargo_packages() {
     let wanted = vec!["thing".to_owned(), "an-npm-guest".to_owned()];
     assert_eq!(cargo_packages(&metadata, wanted), ["thing"]);
 }
+
+/// Writes `text` to `path` under `root`, with its folders.
+fn put(root: &Path, path: &str, text: &str) {
+    let path = root.join(path);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+/// A small workspace: a program `app` that links the third-party crate
+/// `helper`, a component that comes with it, and a built web app.
+fn small_workspace(root: &Path) -> Contents {
+    put(
+        root,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"app\"]\nexclude = [\"helper\"]\nresolver = \"2\"\n",
+    );
+    put(
+        root,
+        "app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+         [dependencies]\nhelper = { path = \"../helper\" }\n",
+    );
+    put(root, "app/src/main.rs", "fn main() {}\n");
+    put(
+        root,
+        "helper/Cargo.toml",
+        "[package]\nname = \"helper\"\nversion = \"2.0.0\"\nedition = \"2021\"\n\
+         license = \"MIT\"\nrepository = \"https://example.com/helper\"\n",
+    );
+    put(root, "helper/src/lib.rs", "");
+    put(root, "helper/LICENSE", &terms("helper-terms"));
+    put(root, LICENSE_FILE, "the license");
+    put(root, TRADEMARK_FILE, "the policy");
+    put(
+        root,
+        COMPONENTS_FILE,
+        "[[component]]\nname = \"Engine\"\nlicense = \"MIT\"\nurl = \"https://example.com/engine\"\n\
+         with = [\"app\"]\ntexts = [\"engine.txt\"]\n\
+         pin = { file = \"pin.json\", key = \"release\" }\n",
+    );
+    put(root, "engine.txt", "engine-terms");
+    put(root, "pin.json", r#"{"release": "v9"}"#);
+    put(
+        root,
+        "ui/dist/third-party-licenses.json",
+        r#"[{"name": "widget", "version": "3.0.0", "identifier": "MIT", "text": "widget-terms"}]"#,
+    );
+    run_cargo(root, &["generate-lockfile", "--offline"]).unwrap();
+    Contents {
+        packages: vec!["app".to_owned()],
+        features: Vec::new(),
+    }
+}
+
+#[test]
+fn a_package_gets_the_licenses_of_what_it_was_built_from() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let contents = small_workspace(root);
+    let bundle = root.join("out/bundle");
+    write_license_files(root, &bundle, &contents, "1.0.0").unwrap();
+    let read = |file: &str| fs::read_to_string(bundle.join(file)).unwrap();
+    assert_eq!(read(LICENSE_FILE), "the license");
+    assert_eq!(read(TRADEMARK_FILE), "the policy");
+    let notices = read(NOTICES_FILE);
+    for part in [
+        "Bookclerk 1.0.0 is free software",
+        "Engine v9\n",
+        "helper 2.0.0\n",
+        "widget 3.0.0\n",
+        "engine-terms",
+        "helper-terms",
+        "widget-terms",
+    ] {
+        assert!(notices.contains(part), "no `{part}` in {notices}");
+    }
+    assert!(!notices.contains("app 0.1.0"), "{notices}");
+
+    fs::remove_file(root.join("ui/dist").join(WEB_LICENSES)).unwrap();
+    let err = write_license_files(root, &bundle, &contents, "1.0.0").unwrap_err();
+    assert!(err.to_string().contains("build the web app"), "{err}");
+}
+
+#[test]
+fn the_check_finds_missing_texts_and_leftover_components() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let shipped = [small_workspace(root)];
+    let metadata = read_metadata(root).unwrap();
+    check_contents(root, &shipped, &metadata).unwrap();
+    // The web app is left out until it is built.
+    fs::remove_file(root.join("ui/dist").join(WEB_LICENSES)).unwrap();
+    check_contents(root, &shipped, &metadata).unwrap();
+
+    let components = fs::read_to_string(root.join(COMPONENTS_FILE)).unwrap();
+    let leftover = components.replace("with = [\"app\"]", "with = [\"gone\"]");
+    put(root, COMPONENTS_FILE, &leftover);
+    let err = check_contents(root, &shipped, &metadata).unwrap_err();
+    assert!(err.to_string().contains("lists `Engine`"), "{err}");
+    put(root, COMPONENTS_FILE, &components);
+
+    fs::remove_file(root.join("helper/LICENSE")).unwrap();
+    let err = check_contents(root, &shipped, &metadata).unwrap_err();
+    assert!(err.to_string().contains("helper 2.0.0 ships"), "{err}");
+}
+
+#[test]
+fn the_desktop_app_is_the_platform_and_the_window() {
+    let root = workspace();
+    let platform = Contents::platform(&root, &[]).unwrap();
+    let desktop = Contents::desktop(&root).unwrap();
+    for package in &platform.packages {
+        assert!(desktop.packages.contains(package), "{package}");
+    }
+    assert!(desktop.packages.iter().any(|name| name == DESKTOP_CRATE));
+    let window = format!("{DESKTOP_CRATE}/window");
+    assert!(desktop.features.contains(&window));
+    assert!(!platform.features.contains(&window));
+}
