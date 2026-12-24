@@ -1227,7 +1227,7 @@ Base statements use `CREATE TABLE/INDEX IF NOT EXISTS`. The tables are
 `discover_store_call_hits`, `discover_feeds`, `discover_feed_parts`, `discover_tastes`, `discover_taste_generations`, `discover_taste_parts`, `discover_input_revisions`,
 `discover_taste_axis_choices`, `discover_taste_exclusions`, `discover_taste_settings`, `discover_fetches`,
 `discover_request_queue`, `patron_follows`,
-`edition_progress`, `playback_furthest`, `playback_sessions`, `bookmarks`, `patron_sharing`,
+`edition_progress`, `playback_furthest`, `playback_sessions`, `playback_queue`, `bookmarks`, `patron_sharing`,
 `player_passwords`, `player_cards`, `player_card_tokens`,
 `user_preferences`, `encrypted_secrets`, `jobs`,
 `job_temp_paths`, `domain_events`, `event_deliveries`,
@@ -1585,7 +1585,8 @@ language it was measured in, reported runtime and finished flag),
 edition and language, which only rises),
 `playback_sessions` (one row per stretch of listening, with the language
 it plays and where its unbroken listening began, kept as history after
-it closes), `bookmarks` (places a user marked) and `patron_sharing`
+it closes), `playback_queue` (the books a user put up next, one row per
+place in the list), `bookmarks` (places a user marked) and `patron_sharing`
 (whether a user shows the others their place in a book; a user with no row
 does). The library-wide switch for that is the `core.patron_sharing`
 configuration document (see

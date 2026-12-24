@@ -19,9 +19,10 @@ calls and the rules behind them. The decisions are in the
 | `playback_furthest` | Person, edition and language | The furthest place heard, which only rises                                              |
 | `playback_sessions` | Stretch of listening | The edition, the language it plays, the player's kind and name, where it started and stopped, and time listened |
 | `bookmarks`         | Marked place         | Position and a note                                                                      |
+| `playback_queue`    | Person and book      | The books they put up next, in order, at most 50                                         |
 | `patron_sharing`    | Person who chose     | Whether they show the other patrons their place in a book                                |
 
-All five belong to one library user and are removed with the user.
+All six belong to one library user and are removed with the user.
 Finishing an edition also marks its work finished for that person, and
 listening moves the work through their shelves (see
 [Rules worth knowing](#rules-worth-knowing)).
@@ -41,6 +42,8 @@ book may listen to it.
 | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
 | `GET /api/library/editions/{id}/playback`           | Whether this server can play the edition for the caller, its tracks and chapters, and the caller's progress and bookmarks |
 | `GET /api/library/editions/{id}/patrons`            | How far the caller and the other patrons are in the book (see [Other patrons' places](#other-patrons-places)) |
+| `GET /api/library/editions/{id}/history`            | Where the caller stopped in earlier sessions, the latest first (at most 30), on the timeline that plays now  |
+| `GET`, `PUT /api/playback/queue`                    | The books the caller put up next; a `PUT` replaces the whole list                                            |
 | `GET /api/sharing`, `PATCH /api/sharing/me`         | Whether places are shown, and the caller's own choice                                                         |
 | `POST /api/playback/sessions`                       | Open a play session: tracks with stream paths, and where to start                                            |
 | `POST /api/playback/sessions/{id}/sync`             | Report the position while playing                                                                            |
@@ -256,6 +259,19 @@ finished the book.
 A place heard in another language is matched by chapter in the same way.
 It is not comparable when the library has no chapters for that language,
 or does not know which language the edition's own chapters are in.
+
+## Books up next
+
+`GET /api/playback/queue` answers the books the caller put up next, the
+next one first, as the library lists them. `PUT` takes
+`{"works": ["<work id>", …]}` and replaces the list; adding, moving and
+removing a book all send the whole list. A list holds at most 50 books,
+each once.
+
+A book the library does not hold, or that is outside the caller's patron
+scope, is left out of the stored list and of the answer. Nothing on the
+server starts the next book: the web app's player takes the first one out
+of the list and plays it when a book ends.
 
 ## The desktop window
 

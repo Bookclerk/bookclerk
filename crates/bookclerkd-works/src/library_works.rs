@@ -429,7 +429,8 @@ pub struct WorksQuery {
 
 /// One work in a page of `GET /api/library/works`.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct WorkSummaryJson {
+#[doc(hidden)]
+pub struct WorkSummaryJson {
     /// Work id.
     #[schema(example = "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b")]
     pub(crate) id: String,
@@ -1045,6 +1046,13 @@ pub fn read_failed(route: &str, err: &bookclerk_library::LibraryError) -> WorksE
 }
 
 impl WorkSummaryJson {
+    /// The work's id.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
     /// Same-origin path of the work's cover, when it has one.
     pub(crate) fn cover_path(&self) -> Option<&str> {
         self.cover_path.as_deref()
@@ -1689,7 +1697,8 @@ async fn read_browse_revision(
 /// # Errors
 ///
 /// A 500 when any of those cannot be read.
-pub(crate) async fn summaries(
+#[doc(hidden)]
+pub async fn summaries(
     state: &AppState,
     library: &bookclerk_library::LibraryStore,
     user_id: Option<i64>,

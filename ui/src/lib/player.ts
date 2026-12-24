@@ -17,7 +17,7 @@ import type {
   PlaybackSession,
   PlaybackSynced,
 } from "@/lib/playback";
-import { locate, nearestSpeed, trackStarts } from "@/lib/playerTimeline";
+import { chapterAt, chapterEnd, locate, nearestSpeed, trackStarts } from "@/lib/playerTimeline";
 
 /** What the engine needs of an audio element (an `HTMLAudioElement` has it). */
 export interface AudioLike {
@@ -31,6 +31,8 @@ export interface AudioLike {
   readonly paused: boolean;
   /** Playback speed. */
   playbackRate: number;
+  /** Loudness from 0 to 1; missing on an output whose loudness is set elsewhere. */
+  volume?: number;
   /** Starts playback. */
   play(): Promise<void>;
   /** Pauses playback. */
@@ -121,6 +123,24 @@ export interface PlayerDeps {
    */
   now(): number;
   /**
+   * The wall clock, for places the listener may want to find again.
+   *
+   * @returns Milliseconds since 1970.
+   */
+  today(): number;
+  /**
+   * Whether the app can set the loudness; false where only the system can.
+   */
+  hasVolume: boolean;
+  /**
+   * Told when a book played to its end by itself: not stopped by the sleep
+   * timer, not moved to its end by the listener, and with nothing else
+   * chosen since. The moment to go on to the next one.
+   *
+   * @param target - The book that ended.
+   */
+  ended(target: PlayTarget): void;
+  /**
    * A timer.
    *
    * @param ms - How long to wait, in milliseconds.
@@ -139,6 +159,26 @@ export interface PlayerDeps {
    * @param speed - The playback rate.
    */
   saveSpeed(speed: number): void;
+  /**
+   * Reads the stored loudness.
+   *
+   * @returns The stored text; `null` when none.
+   */
+  loadVolume(): string | null;
+  /**
+   * Stores the loudness for the next visit.
+   *
+   * @param volume - From 0 to 1.
+   */
+  saveVolume(volume: number): void;
+  /**
+   * `PUT /api/playback/bookmarks/{id}`.
+   *
+   * @param id - The bookmark.
+   * @param title - Its new note; may be empty.
+   * @returns The stored bookmark.
+   */
+  editBookmark(id: string, title: string): Promise<Bookmark>;
 }
 
 /** What is being played, as the caller knows it. */
@@ -155,6 +195,36 @@ export interface PlayTarget {
   coverPath: string | null;
 }
 
+/** Why the listener left a place, in words after "before" or "when". */
+export type LeftBecause = "chapter" | "bookmark" | "timeline" | "history" | "sleep";
+
+/** A place the listener was at in this visit, to find it again. */
+export interface EarlierPlace {
+  /** The place, on the edition's timeline. */
+  positionMs: number;
+  /** When they left it, in milliseconds since 1970. */
+  at: number;
+  /** What moved or stopped them. */
+  because: LeftBecause;
+}
+
+/** When the sleep timer stops the book: at a time, or after a chapter. */
+type Sleep = Pick<PlayerState, "sleepAt" | "sleepChapter">;
+
+/**
+ * A sleep timer set to a chapter's end, as time: what it becomes when the
+ * language changes to one with other chapters.
+ */
+interface SleepAsTime {
+  /** How many chapters the language had that the timer was set in. */
+  chapters: number;
+  /** Milliseconds that were left. */
+  leftMs: number;
+}
+
+/** No sleep timer. */
+const AWAKE: Sleep = { sleepAt: null, sleepChapter: null };
+
 /** The engine's state, replaced (never mutated) on every change. */
 export interface PlayerState {
   /** `idle` with nothing loaded; `error` keeps the target and a message. */
@@ -169,6 +239,14 @@ export interface PlayerState {
   speed: number;
   /** When the sleep timer pauses playback ({@link PlayerDeps.now} time). */
   sleepAt: number | null;
+  /** The index of the chapter after which the sleep timer pauses playback. */
+  sleepChapter: number | null;
+  /** Loudness from 0 to 1. */
+  volume: number;
+  /** Where the last jump left from, to go back to; `null` with none. */
+  jumpedFrom: number | null;
+  /** The places left in this visit, newest first. */
+  earlier: EarlierPlace[];
   /** The listener's bookmarks in the loaded edition, in timeline order. */
   bookmarks: Bookmark[];
   /** The loaded edition's chapters, in pre-order; empty when it has none. */
@@ -225,23 +303,53 @@ type Handoff = Pick<
   "language" | "languages" | "positionMs" | "durationMs" | "chapters"
 >;
 
-/** Milliseconds one skip button moves. */
+/** Milliseconds one skip button moves unless the listener chose otherwise. */
 export const SKIP_MS = 30_000;
+
+/**
+ * How near the end, in milliseconds, a move along the timeline counts as
+ * one to the end itself: a slider moves in whole seconds.
+ */
+const END_REACH_MS = 1000;
+
+/** Most places {@link PlayerState.earlier} keeps. */
+const MAX_EARLIER = 20;
+
+/**
+ * Moves along the timeline closer together than this, in milliseconds, are
+ * one drag: only where it began is worth going back to.
+ */
+const ONE_DRAG_MS = 2000;
+
+/**
+ * A stored loudness as the player uses it.
+ *
+ * @param value - The stored text; `null` when none.
+ * @returns From 0 to 1; 1 for anything unusable.
+ */
+function volumeFrom(value: string | null): number {
+  const volume = value === null || value.trim() === "" ? NaN : Number(value);
+  return Number.isFinite(volume) ? Math.min(1, Math.max(0, volume)) : 1;
+}
 
 /**
  * The state with nothing loaded.
  *
- * @param speed - The speed to keep.
+ * @param kept - The speed and loudness to keep.
  * @returns The idle state.
  */
-function idle(speed: number): PlayerState {
+function idle(kept: Pick<PlayerState, "speed" | "volume">): PlayerState {
+  const { speed, volume } = kept;
   return {
     status: "idle",
     target: null,
     positionMs: 0,
     durationMs: null,
     speed,
-    sleepAt: null,
+    volume,
+    ...AWAKE,
+    jumpedFrom: null,
+    earlier: [],
     bookmarks: [],
     chapters: [],
     language: null,
@@ -349,6 +457,12 @@ export class Player {
    * finished the book, so playing on takes a new one.
    */
   private ended = false;
+  /** True from the moment the sleep timer pauses the book until it plays again. */
+  private asleep = false;
+  /** True while the listener's last move was to the end of the book. */
+  private movedToEnd = false;
+  /** The chapter sleep timer as time, for a change of language; `null` without one. */
+  private sleepAsTime: SleepAsTime | null = null;
   /** The replacement of a failed session under way; `null` with none. */
   private recovery: Promise<void> | null = null;
   /** Closes not yet answered, so a later stop can wait for them too. */
@@ -367,8 +481,12 @@ export class Player {
    * only the latest one plays.
    */
   private claims = 0;
+  /** The {@link Player.claim} still reading, by its count; `null` with none. */
+  private reading: number | null = null;
   /** True between {@link Player.retire} and {@link Player.readmit}: nothing plays. */
   private retired = false;
+  /** {@link PlayerDeps.now} at the last move along the timeline; `null` after another jump. */
+  private draggedAt: number | null = null;
   /** {@link PlayerDeps.now} at the last automatic new session for a stream failure. */
   private retriedAt: number | null = null;
   /**
@@ -388,7 +506,10 @@ export class Player {
    */
   constructor(deps: PlayerDeps) {
     this.deps = deps;
-    this.state = idle(nearestSpeed(deps.loadSpeed() ?? 1));
+    this.state = idle({
+      speed: nearestSpeed(deps.loadSpeed() ?? 1),
+      volume: volumeFrom(deps.loadVolume()),
+    });
   }
 
   /**
@@ -402,7 +523,28 @@ export class Player {
    */
   claim(): () => boolean {
     const claim = (this.claims += 1);
+    this.reading = claim;
     return () => claim === this.claims;
+  }
+
+  /**
+   * Whether the app can set the loudness.
+   *
+   * @returns False where only the system can.
+   */
+  get hasVolume(): boolean {
+    return this.deps.hasVolume;
+  }
+
+  /**
+   * Says that the request claimed last came to nothing, so the book that
+   * plays is what the listener chose after all.
+   *
+   * @param latest - The check {@link Player.claim} gave for it; a request
+   *   the listener has since replaced changes nothing.
+   */
+  drop(latest: () => boolean): void {
+    if (latest()) this.reading = null;
   }
 
   /**
@@ -440,6 +582,7 @@ export class Player {
     audio.addEventListener("pause", () => this.onPaused());
     audio.addEventListener("ended", () => void this.onEnded());
     audio.addEventListener("error", () => void this.onStreamError());
+    if (audio.volume !== undefined) audio.volume = this.state.volume;
     this.audio = audio;
     return audio;
   }
@@ -467,12 +610,7 @@ export class Player {
     // change failed, keeps its sleep timer; another book clears it.
     const keepSleep =
       again && (this.handoff !== null || this.state.error === LANGUAGE_SWITCH_FAILED);
-    await this.begin(
-      target,
-      again ? this.resumeMs : null,
-      true,
-      keepSleep ? this.state.sleepAt : null,
-    );
+    await this.begin(target, again ? this.resumeMs : null, true, keepSleep ? this.sleep() : AWAKE);
   }
 
   /**
@@ -498,8 +636,12 @@ export class Player {
     };
     this.claims += 1;
     this.picked = language;
+    const leftMs = this.sleepRemainingMs();
+    if (this.state.sleepChapter !== null && leftMs !== null) {
+      this.sleepAsTime = { chapters: chapters.length, leftMs };
+    }
     // The same book goes on, so its sleep timer does too.
-    await this.begin(target, null, playing, this.state.sleepAt, handoff);
+    await this.begin(target, null, playing, this.sleep(), handoff);
   }
 
   /**
@@ -510,7 +652,7 @@ export class Player {
    * @param startMs - Where to start; `null` for where the server says the
    *   listener left it.
    * @param play - False to load the book paused.
-   * @param sleepAt - The sleep timer to keep; `null` clears it.
+   * @param sleep - The sleep timer to keep.
    * @param handoff - For a change of language, what is being left. The
    *   server maps the place it stored, so the new session opens only once
    *   the close has stored this one; when the close fails, the book stays
@@ -521,7 +663,7 @@ export class Player {
     target: PlayTarget,
     startMs: number | null = null,
     play = true,
-    sleepAt: number | null = null,
+    sleep: Sleep = AWAKE,
     handoff: Handoff | null = null,
   ): Promise<void> {
     // Everything that decides which request is the latest happens before
@@ -547,7 +689,7 @@ export class Player {
     // A change of language keeps the book's bookmarks on show, so one
     // added or removed while the close is out is not lost if it fails.
     const bookmarks = pending ? shown : [];
-    this.set({ ...idle(this.state.speed), status: "loading", target, sleepAt, bookmarks });
+    this.set({ ...idle(this.state), status: "loading", target, ...sleep, bookmarks });
     // The close goes first so the server sees the books in order, but one
     // that does not answer must not keep the next book from starting.
     // A change of language waits for its close as long as another book
@@ -604,12 +746,26 @@ export class Player {
         if (generation !== this.generation) return;
         if (edits === this.bookmarkEdits) {
           this.set({ bookmarks: manifest.bookmarks, chapters: manifest.chapters });
+          this.keepChapterSleep();
           return;
         }
       }
     } catch {
       // The bookmarks added in this visit still show.
+      if (generation === this.generation) this.keepChapterSleep();
     }
+  }
+
+  /**
+   * Carries a sleep timer set to a chapter's end into a language whose
+   * chapters were just read. With other chapters, or none, its chapter
+   * means nothing there, so it goes on as the time that was left.
+   */
+  private keepChapterSleep(): void {
+    const { sleepChapter, chapters } = this.state;
+    const kept = this.sleepAsTime;
+    if (sleepChapter === null || !kept || kept.chapters === chapters.length) return;
+    this.set({ ...AWAKE, sleepAt: this.deps.now() + kept.leftMs });
   }
 
   /**
@@ -753,17 +909,53 @@ export class Player {
     this.tick();
     this.set({ positionMs: this.position() });
     const now = this.deps.now();
-    if (this.state.sleepAt !== null && now >= this.state.sleepAt) {
-      this.set({ sleepAt: null });
+    if (this.sleepIsDue(now)) {
+      this.left("sleep", this.state.positionMs);
+      this.asleep = true;
+      this.set(AWAKE);
       this.pause();
       return;
     }
     if (now - this.syncedAt >= SYNC_EVERY_MS) void this.report();
   }
 
+  /**
+   * Whether the sleep timer pauses playback now.
+   *
+   * @param now - {@link PlayerDeps.now}.
+   * @returns True at its time, or at the end of its chapter.
+   */
+  private sleepIsDue(now: number): boolean {
+    const { sleepAt, sleepChapter, chapters, durationMs, positionMs } = this.state;
+    if (sleepAt !== null) return now >= sleepAt;
+    if (sleepChapter === null || sleepChapter >= chapters.length) return false;
+    return positionMs >= chapterEnd(chapters, sleepChapter, durationMs);
+  }
+
+  /**
+   * The sleep timer as it is set.
+   *
+   * @returns Its part of the state.
+   */
+  private sleep(): Sleep {
+    return { sleepAt: this.state.sleepAt, sleepChapter: this.state.sleepChapter };
+  }
+
+  /**
+   * Remembers a place the listener leaves, so they can find it again.
+   *
+   * @param because - What moves them or stops them.
+   * @param positionMs - The place.
+   */
+  private left(because: LeftBecause, positionMs: number): void {
+    const place = { positionMs, at: this.deps.today(), because };
+    this.set({ earlier: [place, ...this.state.earlier].slice(0, MAX_EARLIER) });
+  }
+
   /** The audio element started. */
   private onPlaying(): void {
     if (!this.session) return;
+    this.asleep = false;
     this.tickedAt = this.deps.now();
     this.set({ status: "playing", error: null });
   }
@@ -788,14 +980,26 @@ export class Player {
     if (!this.session) return;
     this.tick();
     if (this.track + 1 < this.durations.length) {
-      this.wantPlay = true;
+      // A timer due at the very end of a track has paused the book by now,
+      // and the track says it ended all the same.
+      this.wantPlay = !this.asleep;
       this.load(this.track + 1, trackStarts(this.durations)[this.track + 1]);
       return;
     }
     this.wantPlay = false;
     this.ended = true;
-    this.set({ status: "paused", positionMs: this.state.durationMs ?? this.position() });
+    // The book ending is what the sleep timer waited for, if it was set or
+    // has just paused the book here.
+    const slept = this.asleep || this.state.sleepAt !== null || this.state.sleepChapter !== null;
+    const byItself = !slept && !this.movedToEnd;
+    this.movedToEnd = false;
+    this.set({ ...AWAKE, status: "paused", positionMs: this.state.durationMs ?? this.position() });
+    const { target } = this.state;
     await this.report();
+    if (!byItself || !target || !this.ended || this.state.target !== target) return;
+    // A book the listener is about to hear, still being read, comes first.
+    if (this.reading !== null && this.reading === this.claims) return;
+    this.deps.ended(target);
   }
 
   /**
@@ -1083,6 +1287,7 @@ export class Player {
     if (!this.session || !audio) return;
     const end = this.state.durationMs ?? Number.POSITIVE_INFINITY;
     const position = Math.min(Math.max(0, positionMs), end);
+    this.movedToEnd = position >= end - END_REACH_MS;
     const place = locate(this.durations, position);
     if (place.index !== this.track) {
       this.wantPlay = this.wantPlay || this.state.status === "playing";
@@ -1093,6 +1298,39 @@ export class Player {
       audio.currentTime = place.offsetMs / 1000;
     }
     this.set({ positionMs: Math.round(position), finished: false });
+    // A chapter to stop after that is already behind is no longer one.
+    const { sleepChapter, chapters } = this.state;
+    if (sleepChapter !== null && chapterAt(chapters, position) > sleepChapter) this.set(AWAKE);
+  }
+
+  /**
+   * Goes to a place the listener picked (a chapter, a bookmark, a point on
+   * the timeline), remembering where they were for {@link Player.goBack}.
+   *
+   * @param positionMs - The place; clamped to the runtime.
+   * @param because - What they pressed.
+   */
+  jump(positionMs: number, because: Exclude<LeftBecause, "sleep">): void {
+    if (!this.session) return;
+    const now = this.deps.now();
+    const dragging =
+      because === "timeline" && this.draggedAt !== null && now - this.draggedAt < ONE_DRAG_MS;
+    this.draggedAt = because === "timeline" ? now : null;
+    if (!dragging) {
+      const from = this.state.positionMs;
+      this.left(because, from);
+      this.set({ jumpedFrom: from });
+    }
+    this.seek(positionMs);
+  }
+
+  /** Returns to where the last {@link Player.jump} left from. */
+  goBack(): void {
+    const from = this.state.jumpedFrom;
+    if (from === null) return;
+    this.draggedAt = null;
+    this.seek(from);
+    this.set({ jumpedFrom: null });
   }
 
   /**
@@ -1117,38 +1355,89 @@ export class Player {
   }
 
   /**
+   * Changes the loudness and remembers it.
+   *
+   * @param volume - From 0 to 1; clamped.
+   */
+  setVolume(volume: number): void {
+    const chosen = volumeFrom(String(volume));
+    if (this.audio && this.audio.volume !== undefined) this.audio.volume = chosen;
+    this.deps.saveVolume(chosen);
+    this.set({ volume: chosen });
+  }
+
+  /**
    * Sets or clears the sleep timer.
    *
    * @param minutes - Minutes until playback pauses; `null` clears it.
    */
   setSleep(minutes: number | null): void {
-    this.set({ sleepAt: minutes === null ? null : this.deps.now() + minutes * 60_000 });
+    this.set({
+      ...AWAKE,
+      sleepAt: minutes === null ? null : this.deps.now() + minutes * 60_000,
+    });
   }
 
   /**
-   * How long until the sleep timer pauses playback.
+   * Sets the sleep timer to pause at the end of a chapter. Nothing changes
+   * for a book without chapters.
+   *
+   * @param count - How many chapters to hear, the one playing included;
+   *   kept within the ones left.
+   */
+  setSleepAfterChapters(count: number): void {
+    const { chapters, positionMs } = this.state;
+    if (chapters.length === 0) return;
+    const current = Math.max(0, chapterAt(chapters, positionMs));
+    const last = Math.min(chapters.length - 1, current + Math.max(1, Math.round(count)) - 1);
+    this.set({ ...AWAKE, sleepChapter: last });
+  }
+
+  /**
+   * How long until the sleep timer pauses playback, at the current speed.
    *
    * @returns Milliseconds left; `null` when no timer is set.
    */
   sleepRemainingMs(): number | null {
-    const at = this.state.sleepAt;
-    return at === null ? null : Math.max(0, at - this.deps.now());
+    const { sleepAt, sleepChapter, chapters, durationMs, positionMs, speed } = this.state;
+    if (sleepAt !== null) return Math.max(0, sleepAt - this.deps.now());
+    if (sleepChapter === null || sleepChapter >= chapters.length) return null;
+    return Math.max(0, chapterEnd(chapters, sleepChapter, durationMs) - positionMs) / speed;
   }
 
   /**
-   * Marks the current place.
+   * Marks a place.
    *
    * @param title - A note; may be empty.
+   * @param positionMs - The place; left out, where the listener is.
+   * @param editionId - The edition the place is in; left out, the loaded one.
    */
-  async addBookmark(title: string): Promise<void> {
-    const target = this.state.target;
-    if (!target) return;
-    const bookmark = await this.deps.addBookmark(target.editionId, this.state.positionMs, title);
+  async addBookmark(
+    title: string,
+    positionMs = this.state.positionMs,
+    editionId = this.state.target?.editionId,
+  ): Promise<void> {
+    if (editionId === undefined) return;
+    const bookmark = await this.deps.addBookmark(editionId, positionMs, title);
     this.bookmarkEdits += 1;
-    if (this.state.target?.editionId !== target.editionId) return;
+    if (this.state.target?.editionId !== editionId) return;
     const others = this.state.bookmarks.filter((known) => known.id !== bookmark.id);
     this.set({
       bookmarks: [...others, bookmark].sort((a, b) => a.position_ms - b.position_ms),
+    });
+  }
+
+  /**
+   * Changes a bookmark's note.
+   *
+   * @param id - The bookmark.
+   * @param title - The new note; may be empty.
+   */
+  async editBookmark(id: string, title: string): Promise<void> {
+    const stored = await this.deps.editBookmark(id, title);
+    this.bookmarkEdits += 1;
+    this.set({
+      bookmarks: this.state.bookmarks.map((known) => (known.id === id ? stored : known)),
     });
   }
 
@@ -1242,17 +1531,19 @@ export class Player {
     this.wantPlay = false;
     this.session = null;
     this.ended = false;
+    this.asleep = false;
+    this.movedToEnd = false;
     this.recovery = null;
     this.resumeMs = null;
     if (!session) {
-      if (this.state.status !== "idle") this.set(idle(this.state.speed));
+      if (this.state.status !== "idle") this.set(idle(this.state));
       return true;
     }
     this.tick();
     const body = this.reportBody();
     this.audio?.pause();
     if (this.audio) this.audio.src = "";
-    this.set(idle(this.state.speed));
+    this.set(idle(this.state));
     // Replaced before the close is awaited: by the time it answers, another
     // book may be loading, and its state is not this call's to reset.
     const meter = this.meter;

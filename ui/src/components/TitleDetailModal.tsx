@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import {
   acquirableEditions,
   coverSrc,
+  createWishlistItem,
   editionCoverUrl,
   fetchWork,
   triggerAcquire,
@@ -52,6 +53,7 @@ import { WorkStateEditor } from "@/components/WorkStateEditor";
 import { decodeHtmlEntities, parseGuidedReviewBody, prepareDescriptionHtml } from "@/lib/safeHtml";
 import { pricesVisible } from "@/lib/pricesVisible";
 import { playableEdition } from "@/lib/playTarget";
+import { bestOffer, wishFrom } from "@/lib/playerExtras";
 import { playWork } from "@/lib/webPlayer";
 import { cn, titleDetailDialogClass } from "@/lib/utils";
 import { useOpenEntity } from "@/lib/entityNav";
@@ -1692,6 +1694,22 @@ function TitleDetailDialog({
               store_editions: detail.store_editions ?? [],
             }}
             coverPath={detail.cover_path}
+            offer={
+              heldWork || detail.library_edition_id
+                ? undefined
+                : {
+                    narrators: detail.narrators ?? null,
+                    price: bestOffer(detail.purchase_hints ?? []),
+                    wished: wishlisted,
+                    wish: onWishlist
+                      ? async () => {
+                          await createWishlistItem(
+                            wishFrom({ ...detail, genres: detail.categories }),
+                          );
+                        }
+                      : null,
+                  }
+            }
           />
           {playAction ? (
             <Button onClick={playAction}>

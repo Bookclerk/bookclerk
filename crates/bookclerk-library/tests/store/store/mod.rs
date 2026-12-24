@@ -45,6 +45,8 @@ pub mod patron_places;
 pub mod person_records;
 /// The library's `playback` module, re-exported with its tests beside it.
 pub mod playback;
+/// The tests of the library's `playback_queue` module.
+pub mod playback_queue;
 /// The library's `player_cards` module, re-exported with its tests beside it.
 pub mod player_cards;
 /// The library's `player_catalog` module, re-exported with its tests beside it.

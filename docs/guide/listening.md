@@ -13,16 +13,25 @@ place on another.
 A book shows **Play** once its audio is acquired. If it has several
 audio editions, Bookclerk plays the one you listened to last.
 
-A player bar appears along the bottom of the screen and stays there while
-you move between screens. It has:
+The small player appears along the bottom of the screen and stays there
+while you move between screens. It has:
 
-- back 30 seconds, play or pause, and forward 30 seconds;
-- a timeline you can drag to any place in the book;
-- the playback speed, from 0.75× to 3×, which Bookclerk remembers in this
-  browser;
-- a sleep timer that pauses the book after 5 to 60 minutes;
-- an arrow that opens the larger now-playing view, and a cross that stops
-  the book and closes the bar.
+- a timeline along its top edge you can drag to any place;
+- play or pause, back and forward 30 seconds, and the previous and next
+  chapter;
+- the [speed](#speed), the [sleep timer](#sleep-timer), a
+  [bookmark](#bookmarks) button, the chapters and
+  [Up next](#up-next), and the volume;
+- a cross that stops the book and closes the player.
+
+A narrow window keeps the tools that don't fit behind **More player
+tools** (**…**). A phone held upright shows play and the cross only;
+everything else is in the full player.
+
+Press the cover or the title to open the **full player**. The arrow at
+its top left, the Escape key and your browser's Back button close it
+again. It has an address of its own, so a reload opens it on the book you
+heard last, paused where you were.
 
 Only one book plays at a time. Starting another book stops the first and
 keeps its place.
@@ -30,17 +39,80 @@ keeps its place.
 ### Books in more than one language
 
 Some audiobook files hold a reading in each of several languages. For
-such a book the now-playing view has a **Language** menu. Bookclerk
+such a book the full player's menu (**…**) has a **Language** choice. Bookclerk
 starts in the language you last listened to the book in; for a book you
 haven't started, it picks the first of your browser's languages that the
 book has, else the book's own language.
 
 When you pick another language, playback goes on from the same point of
 the same chapter. If the two languages' chapters don't line up, the new
-language starts from the beginning and the view says so; your place in
+language starts from the beginning and the player says so; your place in
 the other language stays saved until you listen in the new one. If
 Bookclerk can't save your place when you switch, the language doesn't
-change and the view says so; press play to go on where you were.
+change and the player says so; press play to go on where you were.
+
+### Chapters and the timeline
+
+The timeline shows the chapter you are in. To see the whole book, open
+the full player's menu (**…**) and set **Timeline shows** to **Whole
+book**. Both players follow the choice. The whole book has a mark at the
+start of each chapter.
+
+Your bookmarks stand above the timeline as flags; press one to go there.
+The full player lists the chapters beside the controls, or behind the
+chapter's name on a small screen. Press a chapter to play it.
+
+The menu also has **Skip by**, for skips of 10, 15, 30 or 60 seconds.
+
+### Find your place again
+
+After you change chapter, use a bookmark or move along the timeline, the
+full player offers **Back to** where you were. The **History** list has
+those places too, with where you stopped each time before, on any of your
+devices. Press one to go there.
+
+### Speed
+
+Pick a speed, or press minus and plus to change it by 0.05×, from 0.5× to
+3×. Bookclerk remembers it in this browser. The time left shown for
+the book is at your speed.
+
+### Sleep timer
+
+The timer pauses the book at the end of this chapter, after more chapters
+(press plus), or after 5 to 60 minutes. While it counts minutes, **5 more
+minutes** puts it off. If you change the language and its chapters differ, the timer
+goes on with the time it had left. If you fell asleep before it stopped the book, look
+in **History** for an earlier place.
+
+## Up next
+
+**Up next** is your own list of books to play. Open a book in **Library**
+and press **Play next** to put it at the front. In the player's **Up
+next** list you can move books, take them out, and press one to play it
+now. The list is kept on the server, so it is the same on every device.
+
+When a book ends, the first one in the list whose audio is on the server
+starts; the others keep their place. Nothing starts when the sleep timer
+stopped the book, or when you moved to its end yourself. Clear **Go on to
+the next book when this one ends** to always stop at the end.
+
+When the book is in a series, the list also shows the next one in it. If
+your library lacks that book, you can hear its sample or add it to your
+wishlist from there.
+
+## Other patrons in the book
+
+When other people of your library are in the same book, their faces stand
+under the timeline, and the **Patrons** list says which chapter each one
+is in. One line tells you what is safe to talk about with everyone, such
+as "Safe to discuss with everyone: chapters 1 to 6". Chapters are only
+numbered there, because a name can give the story away.
+
+To hide your own place, turn off **Share my place too** in that list. You
+then don't see the others' places either. See
+[Other patrons' places](../server/playback.md#other-patrons-places) for
+who is listed and the switch for the whole library.
 
 ## Hear a sample
 
@@ -52,16 +124,17 @@ book offers: Audible, Libro.fm, Chirp and GraphicAudio publish one for
 most of their books. A book with no sample to play shows no **Sample**
 button.
 
-The sample plays in the player bar, marked **Sample**, so it keeps
-playing while you close the book and move between screens. The bar has
-back and forward 30 seconds, play or pause, a timeline and a cross that
-stops the sample. Your system's media controls (the lock screen, the
+The sample plays in the small player, marked **Sample**, so it keeps
+playing while you close the book and move between screens. It has back and
+forward 30 seconds, play or pause, a timeline and a cross that stops the
+sample. Press its title for the full player, which also has the book's
+best price and **Add to wishlist** when your library lacks the book. Your system's media controls (the lock screen, the
 desktop's media panel, the keyboard's media keys) show the book's cover,
 title and author while it plays.
 
 A sample is only a preview. It does not move your place in the book,
 does not mark anything finished and does not change what Discover
-suggests. Starting one pauses a book that is playing, and the bar goes
+suggests. Starting one pauses a book that is playing, and the player goes
 back to that book when you stop the sample. Starting the book again puts
 the sample away.
 
@@ -79,12 +152,12 @@ match your search and other filters.
 
 ## Bookmarks
 
-Open the now-playing view to keep bookmarks:
-
-1. Type a note if you want one, then press **Add**. The bookmark marks
-   the place you are at.
-2. Press a bookmark to jump back to it.
-3. Press the bin beside a bookmark to remove it.
+1. Press the bookmark button in either player. The bookmark marks the
+   place you were at when you pressed it.
+2. Type a note if you want one, then press **Save bookmark**.
+3. To go to a bookmark, press its flag on the timeline or its row in the
+   **Bookmarks** list. The list also changes a note (the pencil) and
+   removes a bookmark (the cross).
 
 Bookmarks are yours alone. Other people in the library do not see them.
 
@@ -92,7 +165,7 @@ Bookmarks are yours alone. Other people in the library do not see them.
 
 Bookclerk marks a book finished when you reach its last 1%, or its last 30
 seconds when the recording is longer than a minute. To finish one early,
-open the now-playing view and press **Mark finished**. A finished book leaves the Continue
+open the full player's menu (**…**) and press **Mark finished**. A finished book leaves the Continue
 listening shelf and counts as finished everywhere else in Bookclerk, such
 as the **My progress** filter.
 
@@ -117,12 +190,12 @@ moves there too.
 While a book is loaded, your device's own media controls work with it:
 the play and pause keys on a keyboard or headset, the media panel of your
 operating system or browser, and the lock screen of a phone. They show the
-book's title, author and cover, and can pause, resume, skip 30 seconds
-and move along the timeline.
+book's title, author and cover, and can pause, resume, skip back
+and forward and move along the timeline.
 
 > [!NOTE]
-> Buttons for the previous and next track skip 30 seconds back and
-> forward, because many headsets and cars have only those.
+> Buttons for the previous and next track skip back and forward by the
+> length you chose under **Skip by**, because many headsets and cars have only those.
 
 In the desktop window the book plays through the window itself, so the
 system's media controls name Bookclerk. They don't show the cover there

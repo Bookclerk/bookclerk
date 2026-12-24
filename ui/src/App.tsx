@@ -743,13 +743,13 @@ export default function App() {
             </Button>
           </div>
         ) : null}
-        <div className="min-h-0 flex-1 overflow-hidden">
-          <EntityNavContext.Provider value={openEntity}>
+        <EntityNavContext.Provider value={openEntity}>
+          <div className="min-h-0 flex-1 overflow-hidden">
             <PageSuspense>{page}</PageSuspense>
-          </EntityNavContext.Provider>
-        </div>
-        {/* Below every screen, so a book keeps playing while moving between them. */}
-        <PlayerBar />
+          </div>
+          {/* Below every screen, so a book keeps playing while moving between them. */}
+          <PlayerBar />
+        </EntityNavContext.Provider>
         <AppTabBar view={view} onNavigate={navigate} />
       </div>
     </PreferencesProvider>

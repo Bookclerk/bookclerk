@@ -378,6 +378,21 @@ const PAGES: AppPage[] = [
       await expect(page.getByRole("dialog")).toBeVisible();
     },
   },
+  {
+    // The player's own address: a reload opens it on the book heard last.
+    name: "now-playing-patrons",
+    viewer: "owner",
+    path: "/library",
+    idle: false,
+    prepare: async (page) => {
+      await holdAudio(page);
+      await page.goto(`${APP_ORIGIN}/library?player=patrons`);
+      // The page under it is read again too; its rows fade in.
+      await expect(page.locator("[data-work-id]").first()).toBeVisible();
+      const player = page.getByRole("dialog", { name: /^Now playing/ });
+      await expect(player.getByText("Ahead of you").first()).toBeVisible();
+    },
+  },
   { name: "sign-in-sso", viewer: "signed-out", path: "/", scenario: "sso" },
   { name: "second-factor", viewer: "owner", path: "/library", scenario: "enroll" },
   {
@@ -512,6 +527,18 @@ const PAGES: AppPage[] = [
 ];
 
 /**
+ * Leaves the player's audio requests unanswered, so the place stays where
+ * it was. The page then never goes idle.
+ *
+ * @param page - The browser page.
+ */
+async function holdAudio(page: Page): Promise<void> {
+  await page.route(/\/api\/playback\/sessions\/[^/]+\/stream\//, () => {
+    // Held.
+  });
+}
+
+/**
  * Starts the first Continue listening book and pauses it before its audio
  * arrives, so the player shows a fixed place. The audio request is held
  * unanswered, so the page never goes idle (the page sets `idle: false`).
@@ -519,9 +546,7 @@ const PAGES: AppPage[] = [
  * @param page - The browser page.
  */
 async function startPlaying(page: Page): Promise<void> {
-  await page.route(/\/api\/playback\/sessions\/[^/]+\/stream\//, () => {
-    // Held: the audio never loads, so the place stays where it was.
-  });
+  await holdAudio(page);
   const streaming = page.waitForRequest(/\/stream\//);
   await page
     .getByRole("button", { name: /^Continue / })

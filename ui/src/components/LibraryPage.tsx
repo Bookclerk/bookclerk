@@ -17,6 +17,7 @@ import { TitleDetailModal, type TitleMetaSearchKind } from "@/components/TitleDe
 import { ConvertBookPanel } from "@/components/ConvertBookPanel";
 import { RealignChaptersPanel } from "@/components/RealignChaptersPanel";
 import { titleDetailFromWork } from "@/lib/titleDetail";
+import { PlayNextButton } from "@/components/PlayNextButton";
 import { SimilarWorks } from "@/components/SimilarWorks";
 import { LibraryFilters, FiltersScreen } from "@/components/LibraryFilters";
 import { useCoverWidth, useLibraryLayoutState } from "@/components/libraryLayoutState";
@@ -1179,6 +1180,9 @@ export function LibraryPage({
           }
           extra={
             <>
+              {canListen && playableEdition(selectedDetail) ? (
+                <PlayNextButton workId={selected.id} title={selected.title} />
+              ) : null}
               <SimilarWorks
                 workId={selected.id}
                 onOpen={(work) => {

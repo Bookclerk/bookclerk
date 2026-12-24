@@ -22,8 +22,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use bookclerk_control_plane::{patron_sharing, PatchPatronSharing, PatronSharing};
 use bookclerk_library::{
-    ChapterSpan, EditionPlace, LibraryStore, PatronFace, PatronPlace, PlaybackEdition, PlaybackMs,
-    QueueWisher, WorkPlaces,
+    ChapterSpan, EditionPlace, FurthestHeard, LibraryStore, PatronFace, PatronPlace,
+    PlaybackEdition, PlaybackMs, QueueWisher, WorkPlaces,
 };
 use bookclerkd_auth::profile;
 use serde::{Deserialize, Serialize};
@@ -366,6 +366,48 @@ impl Comparison<'_> {
                 .1,
         )
     }
+}
+
+/// Where places heard in an edition fall on the timeline that plays of it:
+/// moved to the copy's cut, and by chapter when heard in another language.
+///
+/// # Arguments
+///
+/// * `edition` - The edition the places are in.
+/// * `here` - What plays of it here.
+/// * `places` - The places, each with the language and cut it was heard on.
+///
+/// # Returns
+///
+/// One position for each place, in their order; `None` for one with no
+/// counterpart on this timeline.
+///
+/// # Errors
+///
+/// Returns the read error.
+pub(crate) async fn places_here(
+    library: &LibraryStore,
+    edition: &PlaybackEdition,
+    here: &PlayedHere,
+    places: Vec<FurthestHeard>,
+) -> bookclerk_library::Result<Vec<Option<PlaybackMs>>> {
+    let mut comparison = Comparison {
+        library,
+        edition,
+        here,
+        // One edition only, so no other telling is asked for.
+        places: &WorkPlaces::default(),
+        read: HashMap::new(),
+    };
+    let mut found = Vec::with_capacity(places.len());
+    for furthest in places {
+        let place = EditionPlace {
+            edition_id: edition.edition_id.clone(),
+            furthest,
+        };
+        found.push(comparison.position_here(&place).await?);
+    }
+    Ok(found)
 }
 
 /// A patron's name and what their picture is made from, as the web app's
