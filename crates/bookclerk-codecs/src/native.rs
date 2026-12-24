@@ -4,8 +4,8 @@ use std::path::Path;
 
 use bookclerk_mp4::{remux_progressive, CopySamples, RemuxOptions, TrimRange};
 
-use crate::error::{MediaError, Result};
-use crate::MediaOutcome;
+use bookclerk_media::MediaOutcome;
+use bookclerk_media::{MediaError, Result, MAX_STREAM_VIEW_INPUT_BYTES};
 
 /// Remux a progressive clear M4B/M4A with an optional media-time trim (chapter split).
 ///
@@ -35,10 +35,6 @@ pub fn remux_trimmed(input: &Path, output: &Path, trim: TrimRange) -> Result<Med
         output: output.to_path_buf(),
     })
 }
-
-/// Largest `ftyp` and `moov` a stream view reads: a `moov` holds every
-/// track's sample tables, a few MiB for a long book.
-pub const MAX_STREAM_VIEW_INPUT_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Builds the single-stream view of the audio track whose `tkhd` id is
 /// `track`, from `input` (a stored file's `ftyp` box followed by its

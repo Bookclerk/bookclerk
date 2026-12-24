@@ -31,7 +31,7 @@ use symphonia::core::codecs::{CodecInfo, CodecProfileInfo};
 use symphonia::core::errors::{decode_error, unsupported_error, Result};
 use symphonia::core::packet::PacketRef;
 
-use crate::decode::MAX_SAMPLE_RATE_HZ;
+use bookclerk_media::MAX_SAMPLE_RATE_HZ;
 
 /// Most channels FDK is asked to output. Wider layouts (5.1, MPEG Surround)
 /// are downmixed by FDK itself, so every consumer sees mono or stereo.

@@ -74,7 +74,7 @@ fn main() -> ExitCode {
         return fail(&err);
     }
 
-    reply(&MediaJobReply::from(job.run()))
+    reply(&MediaJobReply::from(bookclerk_codecs::run(job)))
 }
 
 /// Reads one JSON [`MediaJob`] from stdin; empty input is an error.
@@ -116,9 +116,7 @@ fn confine_to(
     let enforcement = match requested {
         Confinement::Required => Enforcement::Required,
         Confinement::BestEffort => Enforcement::BestEffort,
-        // The host decides whether unconfined work is acceptable. When it is,
-        // it runs the job in-process instead of spawning us, so reaching this
-        // arm means the operator explicitly turned isolation off.
+        // The operator explicitly turned isolation off.
         Confinement::Off => {
             eprintln!("bookclerk-media-worker: confinement disabled by {WORKER_ENFORCEMENT_ENV}");
             return Ok(());

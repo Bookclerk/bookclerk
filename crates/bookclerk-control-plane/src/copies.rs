@@ -537,7 +537,7 @@ fn recorded_languages(
 /// compare equal (`es-MX`, `spa` and `es` -> `es`): the host's
 /// normalization, else the primary subtag in lower case.
 fn primary_subtag(code: &str) -> String {
-    bookclerk_resolve::language::normalize_language(code).unwrap_or_else(|| {
+    bookclerk_resolve::normalize_language(code).unwrap_or_else(|| {
         code.split(['-', '_'])
             .next()
             .unwrap_or(code)

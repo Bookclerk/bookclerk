@@ -584,7 +584,7 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   feature, so the target drives FFmpeg's demuxers and decoders through the
   shim; FFmpeg itself is not instrumented for coverage (OSS-Fuzz fuzzes it
   upstream). The shared oracle is
-  `fuzz/oracles/media_decode.rs`, replayed from `bookclerk-media`.
+  `fuzz/oracles/media_decode.rs`, replayed from `bookclerk-codecs`.
 - **`chapter_write`**: the input is a whole M4B. Whether its main stream
   has a chapter list is checked against a second walk of its boxes. Then two
   chapter lists are written into it, one after the other. The independent ISO-BMFF parser in
@@ -595,7 +595,7 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   audio tracks, shared and separate lists, references to a missing track
   and to an audio track, two `mdat` boxes, and boxes cut short. The shared
   oracle is `fuzz/oracles/chapter_write.rs`, replayed from
-  `bookclerk-media`.
+  `bookclerk-codecs`.
 - **`media_keep_codec`**: the input is one audio part, packaged twice
   over into one M4B keeping its audio. A refused part leaves no file
   behind. An accepted M4B has two chapters, the first at 0 ms; the
@@ -605,7 +605,7 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   same bytes always give the same file. Seeds are Ogg Opus, FLAC and ALAC
   parts, plus AAC and damaged files the packager refuses. The shared
   oracle is `fuzz/oracles/media_keep_codec.rs`, replayed from
-  `bookclerk-media`.
+  `bookclerk-codecs`.
 - **`media_pcm_wire`**: the first byte, modulo 3, picks a request body, a
   reply body, or the worker's whole output. An accepted request or reply
   re-encodes to exactly its own bytes, and a reply's fields are within the

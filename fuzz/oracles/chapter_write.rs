@@ -1,5 +1,5 @@
 //! Shared oracle for the `chapter_write` fuzz target and the
-//! `bookclerk-media` corpus replay test (`docs/adr/untrusted-input-fuzzing.md`).
+//! `bookclerk-codecs` corpus replay test (`docs/adr/untrusted-input-fuzzing.md`).
 //!
 //! The input is an M4B the media worker writes a chapter list into: a store
 //! download, or an M4B remuxed from one. The writer reads the track ids,
@@ -23,7 +23,7 @@
 
 use std::path::Path;
 
-use bookclerk_media::{main_stream_has_chapters, write_audiobook_chapters};
+use bookclerk_codecs::{main_stream_has_chapters, write_audiobook_chapters};
 use bookclerk_mp4::{parse_mp4, AudioTrack, Mp4File};
 
 /// Largest input worth checking; real headers fit well inside this.

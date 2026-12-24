@@ -594,7 +594,7 @@ async fn the_window_player_decodes_a_track_through_the_stream_route() {
     .await
     .unwrap_err();
     assert_eq!(not_a_track, crate::embedded::TrackError::NotATrack);
-    if !bookclerk_media::pool().is_isolated() {
+    if !bookclerk_media::pool().has_worker() {
         assert!(
             std::env::var_os("BOOKCLERK_REQUIRE_TEST_GUESTS").is_none(),
             "the media worker is not built"
@@ -1189,12 +1189,7 @@ async fn each_language_of_a_file_plays_on_its_own() {
     use bookclerk_tags::StreamRole;
     use sea_orm::ConnectionTrait as _;
     let _dek = crate::auth::tests::process_dek_lock().await;
-    bookclerk_media::replace_pool(bookclerk_media::MediaPool::new(
-        bookclerk_media::MediaPoolConfig {
-            confinement: bookclerk_media::Confinement::Off,
-            ..bookclerk_media::MediaPoolConfig::default()
-        },
-    ));
+    bookclerk_media::replace_pool(bookclerk_codecs::in_process_pool());
     let world = world().await;
     let scratch = tempfile::tempdir().unwrap();
     let fixture = scratch.path().join("two.m4b");

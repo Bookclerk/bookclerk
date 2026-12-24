@@ -417,7 +417,7 @@ impl AudioStream {
             language: stream
                 .language
                 .as_deref()
-                .and_then(bookclerk_resolve::language::normalize_language),
+                .and_then(bookclerk_resolve::normalize_language),
             name: stream.name.clone(),
             role: stream.role,
             is_default: stream.is_default,

@@ -89,7 +89,7 @@ fn request(input: &Path, output: &Path, cover: Option<&Path>) -> FixupRequest {
 async fn tags_and_chapters_leave_the_audio_untouched() {
     // The fix-up runs in a confined worker in production; a unit test has no
     // worker binary to spawn, so run it here.
-    bookclerk_media::init_pool(bookclerk_media::MediaPool::in_process()).ok();
+    bookclerk_media::init_pool(bookclerk_codecs::in_process_pool()).ok();
 
     let dir = tempfile::tempdir().unwrap();
     let book = faststart_book(dir.path());
@@ -145,7 +145,7 @@ async fn tags_and_chapters_leave_the_audio_untouched() {
 /// reserving a megabyte is that a normal one still fits.
 #[tokio::test]
 async fn a_cover_fits_the_reserved_slack() {
-    bookclerk_media::init_pool(bookclerk_media::MediaPool::in_process()).ok();
+    bookclerk_media::init_pool(bookclerk_codecs::in_process_pool()).ok();
 
     let dir = tempfile::tempdir().unwrap();
     let book = faststart_book(dir.path());
@@ -183,7 +183,7 @@ async fn a_cover_fits_the_reserved_slack() {
 /// the file, and the audio still comes out intact.
 #[tokio::test]
 async fn an_edit_larger_than_the_slack_rebuilds_the_file_correctly() {
-    bookclerk_media::init_pool(bookclerk_media::MediaPool::in_process()).ok();
+    bookclerk_media::init_pool(bookclerk_codecs::in_process_pool()).ok();
 
     let dir = tempfile::tempdir().unwrap();
     let book = faststart_book(dir.path());

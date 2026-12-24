@@ -152,7 +152,7 @@ covers don't wait for a job slot, and a cover that panics the decoder
 fails alone. A cover that takes longer than 30 seconds is refused and the
 process is stopped; when the process stops or dies, the next cover starts
 a new one. With `media.isolation = "off"`
-covers are processed in the daemon, like media jobs.
+the process runs unconfined.
 
 A page of covers fits a one-core node: the `budget` test in
 `bookclerk-cover` processes a 20-cover page, one large cover among them,
@@ -202,7 +202,7 @@ the file, caps each file at 128 rounds and 16 MiB, holds at most 64 MiB of
 fetched bytes at once, stops the process when a round takes longer than
 30 seconds or it asks for more than that, and checks every record against
 the reader's limits before using it. A file the reader can't parse fails
-alone. With `media.isolation = "off"` tags are read in the daemon.
+alone. With `media.isolation = "off"` the process runs unconfined.
 
 The reader lives in `bookclerk-tags` and is fuzzed by the `tags_read`,
 `tags_matroska` and `tags_wire` targets (see [Fuzzing](../contributing/fuzzing.md)).
@@ -297,8 +297,8 @@ ignores `Range` while it is cut; once kept, every sample is served whole
 or by range. The least recently served are removed once the folder
 passes 256 MiB.
 
-Playback never decodes in-process: with `media.isolation = "off"` the
-desktop player refuses to play and no sample is cut. The frames are fuzzed by the
+Playback never decodes in the daemon: without a media worker the desktop
+player refuses to play and no sample is cut. The frames are fuzzed by the
 `media_pcm_wire` target (see [Fuzzing](../contributing/fuzzing.md)).
 
 ### What a stored file's row says
@@ -383,7 +383,7 @@ so comparing two copies of one edition, or telling another install what
 is on offer, is a database read.
 
 A probe never decides whether a file is kept. When the tag process is
-missing and `media.isolation` is `required`, or the reader cannot parse
+missing, or the reader cannot parse
 the file, the file is stored as before and its row stays unprobed.
 
 A branch that acquires a book probes it the same way before offering
@@ -510,8 +510,10 @@ The pool looks for the worker in this order:
 2. `BOOKCLERK_MEDIA_WORKER`
 3. `bookclerk-media-worker` beside the running executable
 
-Each candidate must exist, so a stale configured path fails loudly
-instead of quietly encoding unconfined.
+Each candidate must exist, so a stale configured path fails loudly.
+The hosts have no codecs of their own: only the worker links
+`bookclerk-codecs`, so without it media jobs are refused in every
+isolation mode.
 
 ### FFmpeg decoders
 
@@ -567,14 +569,12 @@ engage:
   shouldn't decode untrusted audio next to the master key.
 - **`best-effort`**: apply what the platform supports and log the rest.
   For kernels without Landlock, where you accept unconfined codecs.
-- **`off`**: run codecs in-process on a blocking thread, with no jail and
-  no child process. For development only.
+- **`off`**: run the worker without any confinement. For development only.
 
 > [!IMPORTANT]
 > `best-effort` only covers layers the **platform** can't enforce. A
-> worker binary that was never installed is a packaging error, and both
-> `required` and `best-effort` refuse the job rather than fall back to
-> in-process work. Set `isolation = "off"` only if unconfined codecs are
+> worker binary that was never installed is a packaging error, and every
+> mode refuses the job. Set `isolation = "off"` only if unconfined codecs are
 > really what you want.
 
 The pool decides at startup, not at the first acquire. A host that can't
@@ -601,7 +601,7 @@ nothing waits.
 
 ## Troubleshooting
 
-### `refusing to run <job> unconfined: media isolation is required but unavailable`
+### `refusing to run <job>: the media worker is missing or cannot be confined`
 
 Either the worker binary wasn't found (a configured path doesn't exist,
 or nothing sits beside the host) or the platform has no way to confine
@@ -609,8 +609,7 @@ itself. The startup log says which, naming the folder it searched or the
 backend that fell short.
 
 - **The worker is missing.** Install it beside the host binary, or point
-  `media.worker_bin` at it. `best-effort` doesn't help here; only `off`
-  runs without the worker.
+  `media.worker_bin` at it. No isolation mode runs without the worker.
 - **The platform can't confine.** If you accept unconfined codecs, drop to
   `best-effort`.
 
