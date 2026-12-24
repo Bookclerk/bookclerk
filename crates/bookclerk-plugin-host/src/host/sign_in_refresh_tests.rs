@@ -368,3 +368,11 @@ async fn a_read_that_hangs_ends_before_the_lease_does() {
     assert!(read.is_err());
     assert!(started.elapsed() < LEASE_TTL);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_lease_that_took_too_long_to_get_does_not_cover_a_refresh() {
+    let asked = tokio::time::Instant::now();
+    assert!(covers_a_refresh(asked));
+    tokio::time::advance(LEASE_SPARE).await;
+    assert!(!covers_a_refresh(asked));
+}

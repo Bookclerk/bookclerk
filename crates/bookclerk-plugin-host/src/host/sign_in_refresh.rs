@@ -41,7 +41,7 @@ const _: () = {
         + REFRESH_LIMIT.as_secs()
         + SAVE_LIMIT.as_secs();
     assert!(longest < crate::STOREFRONT_IDLE_TIMEOUT.as_secs());
-    assert!(WAKE_LIMIT.as_secs() + longest + 60 <= LEASE_TTL.as_secs());
+    assert!(WAKE_LIMIT.as_secs() + longest + LEASE_SPARE.as_secs() <= LEASE_TTL.as_secs());
 };
 
 /// How long a sign-in is used as stored after a refresh failed, and the
@@ -50,11 +50,15 @@ const RETRY: Duration = Duration::from_secs(60);
 
 /// How long a node holds an account's lease without renewing it. It covers a
 /// whole refresh, starting a sleeping guest and reads and saves that hang
-/// included, with a minute to spare.
+/// included, with [`LEASE_SPARE`] left over.
 /// So a node that cannot reach the library to renew the lease still has the
 /// account to itself until its guest has answered. A node that dies during a
 /// refresh leaves the stored sign-in in use for that long.
 const LEASE_TTL: Duration = Duration::from_secs(7 * 60);
+
+/// Longest taking a lease may last. Its time runs from before the library is
+/// asked, so one that took longer to get no longer covers a whole refresh.
+const LEASE_SPARE: Duration = Duration::from_secs(60);
 
 /// How often a held lease is renewed.
 const LEASE_RENEW: Duration = Duration::from_secs(30);
@@ -213,12 +217,20 @@ impl RefreshLease {
         process: tokio::sync::OwnedMutexGuard<()>,
     ) -> bookclerk_library::Result<Result<Self, tokio::sync::OwnedMutexGuard<()>>> {
         let name = refresh_lease_name(plugin_key, account_id);
+        let asked = tokio::time::Instant::now();
         let taken =
             bookclerk_control_plane::acquire_lease(store, &name, refresh_holder(), LEASE_TTL)
                 .await?;
         let Some(lease) = taken else {
             return Ok(Err(process));
         };
+        if !covers_a_refresh(asked) {
+            // Best effort: a lease not given back expires on its own.
+            let _ = bookclerk_control_plane::release_lease(store, &lease).await;
+            return Err(bookclerk_library::LibraryError::Unavailable(
+                "the library took too long to grant a sign-in refresh lease".to_owned(),
+            ));
+        }
         let renewing = {
             let (store, lease) = (store.clone(), lease.clone());
             bookclerk_config::task::spawn(async move {
@@ -255,6 +267,12 @@ impl RefreshLease {
             tracing::warn!(lease = %self.lease.name, error = %err, "refresh lease not released");
         }
     }
+}
+
+/// True when a lease asked for at `asked` and answered now still outlasts a
+/// refresh that starts now.
+fn covers_a_refresh(asked: tokio::time::Instant) -> bool {
+    asked.elapsed() < LEASE_SPARE
 }
 
 /// The account's process-wide refresh lock, or `None` when another refresh
