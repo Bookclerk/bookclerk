@@ -43957,7 +43957,7 @@
         "tags": [
           "Discover"
         ],
-        "summary": "Reads an author or narrator page: their held books, their series,\ntheir other books the pool knows and, on an author page, the narrators\nthey work with (on a narrator page, the top genres of their books).",
+        "summary": "Reads an author or narrator page: their held books, their series,\ntheir other books the pool knows and, on an author page, the narrators\nthey work with (on a narrator page, the authors they read and the top\ngenres of their books).",
         "description": "Reads stored data only. When the person's store text is missing or more\nthan a week old, a catalog fill is queued and `store.filling` is true;\nwhen the metadata providers were never asked about them, or more than a\nmonth ago, a person lookup is queued and `about.filling` is true.",
         "operationId": "get_person_page",
         "parameters": [
@@ -78406,7 +78406,8 @@
         "required": [
           "id",
           "name",
-          "works"
+          "works",
+          "cover_paths"
         ],
         "properties": {
           "id": {
@@ -78426,11 +78427,15 @@
             "example": 4,
             "minimum": 0
           },
-          "cover_path": {
-            "type": "string",
-            "description": "Same-origin path of one of those works' covers.",
-            "example": "/api/covers/eyJ1IjoiaHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYy5qcGcifQ",
-            "nullable": true
+          "cover_paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Same-origin paths of the covers of up to three of those works; empty\nwhen none has one.",
+            "example": [
+              "/api/covers/eyJ1IjoiaHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYy5qcGcifQ"
+            ]
           },
           "picture_path": {
             "type": "string",
@@ -89251,7 +89256,7 @@
             "items": {
               "$ref": "#/components/schemas/CollaboratorJson"
             },
-            "description": "On an author page, the narrators of their books, most books first."
+            "description": "Who they make books with, most books first, without themselves: on an\nauthor page the narrators of their books, on a narrator page the\nauthors they read."
           },
           "genres": {
             "type": "array",
@@ -97794,6 +97799,7 @@
           "id",
           "name",
           "authors",
+          "narrators",
           "store",
           "tracks",
           "entries",
@@ -97816,6 +97822,13 @@
               "$ref": "#/components/schemas/EntityLinkJson"
             },
             "description": "The series' authors, most books first."
+          },
+          "narrators": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EntityLinkJson"
+            },
+            "description": "Who reads its books, most books first, at most 24."
           },
           "store": {
             "allOf": [
@@ -99294,7 +99307,7 @@
           },
           "image_path": {
             "type": "string",
-            "description": "Path of a person's picture on this server; absent for a series and\nwhen no store has one.",
+            "description": "Path of a person's picture on this server; absent for a series and\nwhen no source has one.",
             "example": "/api/covers/eyJ1IjoiaHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYy5qcGcifQ",
             "nullable": true
           },
@@ -100150,6 +100163,12 @@
             "type": "string",
             "description": "The store's own page; absent for a caller who may not see store\nlinks.",
             "example": "https://www.audible.com/series/B0123",
+            "nullable": true
+          },
+          "source": {
+            "type": "string",
+            "description": "PluginKey of the store the text and the page are from; absent when no\nstore has said anything yet.",
+            "example": "audible",
             "nullable": true
           },
           "book_count": {

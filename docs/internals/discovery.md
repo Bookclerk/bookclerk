@@ -2795,9 +2795,10 @@ stores again.
 ### Book pages
 
 Every book has a page in the web app: `/books/{work_id}` for a work the
-library knows, and `/books/{store}/{product_id}` for one only a store
-lists. The second kind moves to the first when the listing turns out to
-belong to a held work. Like a series page, `?from=library` keeps the
+library knows, and `/books/{store}/{product_id}` for a recording a store
+lists. The second kind keeps its address and the recording's own details
+when the library holds another edition of the book, and adds the library's
+record: Play, the patron's state and tags. Like a series page, `?from=library` keeps the
 Library current in the navigation.
 
 - **What the page reads.** A held work is `GET /api/library/works/{id}`. For
@@ -2871,11 +2872,13 @@ stored.
   all, is counted apart). Cards link and price under the storefront id
   the listing's plugin is registered as, as on Discover; a listing priced
   in minor units with no store text keeps its price. An author page
-  shows **In your library**, the series of their books (each with how many
-  are held), **Other books** newest first and the narrators they work
-  with; a narrator page shows the top three genres of their other books
-  (each with more than one book) instead of the narrators, then
-  **More books** with the other books no genre row holds.
+  lists the held books by title, then the others newest first, with the
+  series of their books (each with how many are held) and the narrators
+  they work with; a narrator page names the authors they read instead.
+  Under the page, the [similar series and people](#similar-series-and-people)
+  answer adds the genres and themes the books share, as buttons that keep
+  only the books with one; until it comes, a narrator page offers the top
+  three genres of the books not held.
 - **Store text.** The description, image, store page and book count come
   from the fullest `store_entities` profile of the page's store ids. When
   none is listed, or the newest is more than seven days old, opening the
@@ -2900,8 +2903,8 @@ stored.
 - **Library browse.** `GET /api/library/series`, `/authors` and
   `/narrators` list the series and people of the held works inside the
   caller's scope (a person credited on the work, a recording or an
-  edition), by name, with how many of those works each names and one
-  of their covers, a page at a time (an opaque cursor; the
+  edition), by name, with how many of those works each names and up
+  to three of their covers, a page at a time (an opaque cursor; the
   `entity_browse_cursor` fuzz target checks its decoding). A cursor
   leaves out a name key too long for a token, and the next page reads it
   again from the row; a page can come back empty while more follow, and
@@ -3112,8 +3115,8 @@ per person and series or person, keyed by the Discover subject key
   keeping the follow's notification choice. An entry is wished for
   through its first store listing of the track; an entry that already
   has an open wish for that track is skipped and does not count toward
-  the 100, so asking again wishes for the next ones (the page's **Wish
-  for the rest**). A `PUT` that starts a follow with a `wish_track`, or
+  the 100, so asking again wishes for the next ones (the page's
+  **Wishlist the rest**). A `PUT` that starts a follow with a `wish_track`, or
   changes its track, does the same; one that keeps the track does not,
   so a wish the person dropped stays dropped. When those first wishes
   stop part way, the `PUT` answers 500 but the follow is saved and still
@@ -3303,7 +3306,8 @@ them to "Another edition in your library", and to "In your library" when
 there are two or more.
 
 A held hit also carries `library_work_id`, the library work it is a copy
-of. Its page (`/books/{work_id}`) loads that work and shows the library's own record of the
+of. A hit on another edition opens its own recording's page (see [Book
+pages](#book-pages)). The page of a held one (`/books/{work_id}`) loads that work and shows the library's own record of the
 book (normalized genres, language, the stored cover, the patron's state),
 with the Library's Play and Acquire when the viewer may use them, so a
 book looks and acts the same from Search as from the Library.
