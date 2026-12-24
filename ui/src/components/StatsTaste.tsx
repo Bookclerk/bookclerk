@@ -5,10 +5,13 @@ import {
   quietClass,
   type OpenWork,
 } from "@/components/StatsParts";
-import { useStatsRead } from "@/components/statsRead";
+import { useStatsRead, useStatsRefresh } from "@/components/statsRead";
 import { RadarIcon, TasteMatch } from "@/components/TasteMatch";
 import { fetchTasteStats, joinNames, patronName, worksById } from "@/lib/stats";
 import { cn } from "@/lib/utils";
+
+/** How often the cards are read again, in milliseconds: tastes change slowly. */
+const REFRESH_MS = 10 * 60_000;
 
 /**
  * The cards of the Stats page that go by taste: the patrons whose taste is
@@ -27,7 +30,8 @@ export function StatsTaste({
   onOpen: OpenWork;
   onLogout: () => void;
 }) {
-  const { answer } = useStatsRead(fetchTasteStats, onLogout);
+  const { answer, reload } = useStatsRead(fetchTasteStats, onLogout);
+  useStatsRefresh(reload, REFRESH_MS);
   if (!answer) return null;
   const patrons = new Map(answer.patrons.map((patron) => [patron.user_id, patron]));
   const work = worksById(answer.works);

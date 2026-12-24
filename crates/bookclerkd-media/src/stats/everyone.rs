@@ -143,8 +143,9 @@ pub struct ListenEvent {
     /// The book.
     #[schema(example = "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b")]
     work_id: String,
-    /// When, to the quarter hour (RFC 3339); the start of `day` when only
-    /// that is known.
+    /// When, to the quarter hour (RFC 3339). With a `day` it only puts the
+    /// event in order: the last they heard of the book that day, or the
+    /// start of the day.
     #[schema(example = "2026-01-18T21:15:00Z")]
     at: DateTime<Utc>,
     /// The day by the patron's own calendar, when no more than that is
@@ -572,12 +573,16 @@ impl Readings {
             let (at, day) = match (book.at, book.day) {
                 (Some(at), _) => (bookclerk_library::slot_of(at), None),
                 // Of a day they wrote down, the last they heard of the book
-                // when that was on it.
+                // when that was on it. That orders the finish; it is not
+                // when they finished.
                 (None, Some(day)) => heard
                     .get(&(book.user_id, book.work_id.as_str()))
                     .map(|(_, last, _)| *last)
                     .filter(|last| zone.day(*last) == day)
-                    .map_or_else(|| (zone.day_start(day), Some(day)), |last| (last, None)),
+                    .map_or_else(
+                        || (zone.day_start(day), Some(day)),
+                        |last| (last, Some(day)),
+                    ),
                 (None, None) => continue,
             };
             events.push(ListenEvent {

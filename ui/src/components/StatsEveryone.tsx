@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useId, useState } from "react";
 import { Compass, Flame, Hourglass, Moon, type LucideIcon } from "lucide-react";
 import { GoalForm, MOST_SHARED } from "@/components/GoalForm";
 import {
@@ -14,7 +14,7 @@ import {
   type OpenWork,
 } from "@/components/StatsParts";
 import { StatsTaste } from "@/components/StatsTaste";
-import { useStatsRead } from "@/components/statsRead";
+import { useStatsRead, useStatsRefresh } from "@/components/statsRead";
 import { Button } from "@/components/ui/button";
 import type { QueueWisher, WorkSummary } from "@/lib/api";
 import {
@@ -421,25 +421,22 @@ export function StatsEveryone({
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
 
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") void reload();
-    }, REFRESH_MS);
-    return () => window.clearInterval(timer);
-  }, [reload]);
+  useStatsRefresh(reload, REFRESH_MS);
 
-  /** Saves one of the viewer's choices, then reads the page by it. */
+  /**
+   * Saves one of the viewer's choices, then reads the page by it. It reads
+   * after a failure too: a part of the choice may have been saved.
+   */
   async function choose(save: () => Promise<void>) {
     setBusy(true);
     setFailed(null);
     try {
       await save();
-      await reload();
     } catch (err) {
       setFailed(err instanceof Error ? err.message : "Could not save your choice");
-    } finally {
-      setBusy(false);
     }
+    await reload();
+    setBusy(false);
   }
 
   if (!answer) return <StatsNotice error={error} />;

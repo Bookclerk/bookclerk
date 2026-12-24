@@ -14,8 +14,8 @@ use axum::http::HeaderMap;
 use axum::Json;
 use bookclerk_discover::{taste_alike, SemanticProfile};
 use bookclerk_library::{
-    DiscoverSubject, FinishedWork, LibraryError, LibraryStore, LibraryWorkRow, MatchPercent,
-    PatronFace, QueueWisher, WorkFacet, WorkFacetValue, LISTENED_DAY_MS,
+    DiscoverSubject, EditionListening, FinishedWork, LibraryError, LibraryStore, LibraryWorkRow,
+    MatchPercent, PatronFace, QueueWisher, WorkFacet, WorkFacetValue, LISTENED_DAY_MS,
 };
 use bookclerkd_auth::profile;
 use futures::{StreamExt, TryStreamExt};
@@ -140,8 +140,8 @@ async fn closest_to(
     Ok(alike)
 }
 
-/// The books a patron listened to for a minute or more, by the quarter hours
-/// kept of all listening. These know of sessions an app played or an
+/// The books a patron listened to for a minute or more, all editions of one
+/// together, by the quarter hours kept of all listening. These know of sessions an app played or an
 /// integration kept that left no place in the book.
 ///
 /// # Errors
@@ -153,16 +153,40 @@ async fn listened_works(
 ) -> Result<BTreeSet<String>, LibraryError> {
     let editions = library
         .listening_by_edition(&[user_id], 0..i64::MAX)
-        .await?
+        .await?;
+    let works = library
+        .works_of_editions(
+            editions
+                .iter()
+                .map(|heard| heard.edition_id.clone())
+                .collect(),
+        )
+        .await?;
+    Ok(heard_a_minute(&editions, &works))
+}
+
+/// The works heard for a minute or more in all their editions together.
+///
+/// # Arguments
+///
+/// * `editions` - How much was heard of each edition.
+/// * `works` - The work of each edition; one without is left out.
+pub(super) fn heard_a_minute(
+    editions: &[EditionListening],
+    works: &BTreeMap<String, String>,
+) -> BTreeSet<String> {
+    let mut totals: BTreeMap<&String, u64> = BTreeMap::new();
+    for heard in editions {
+        if let Some(work) = works.get(&heard.edition_id) {
+            let total = totals.entry(work).or_default();
+            *total = total.saturating_add(heard.total_ms);
+        }
+    }
+    totals
         .into_iter()
-        .filter(|heard| heard.total_ms >= LISTENED_DAY_MS)
-        .map(|heard| heard.edition_id)
-        .collect();
-    Ok(library
-        .works_of_editions(editions)
-        .await?
-        .into_values()
-        .collect())
+        .filter(|(_, total)| *total >= LISTENED_DAY_MS)
+        .map(|(work, _)| work.clone())
+        .collect()
 }
 
 /// The genre two patrons both finished the most books of.

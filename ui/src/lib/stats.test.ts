@@ -64,6 +64,7 @@ describe("words", () => {
     expect(whenText(at(90 * MIN), now, "2026-01-15")).toBe("Today");
     expect(whenText("2026-01-08T00:00:00Z", now, "2026-01-08")).toBe("January 8");
     expect(whenText("2026-01-14T00:00:00Z", now, "2026-01-14")).toBe("Yesterday");
+    expect(whenText(at(HOUR), now, "2026-01-16")).toBe("January 16");
     expect(whenText(at(13 * HOUR), now)).toBe("Yesterday");
     expect(whenText(at(3 * 24 * HOUR), now)).toBe("Monday");
     expect(whenText(at(10 * 24 * HOUR), now)).toBe("January 5");

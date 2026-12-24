@@ -227,7 +227,8 @@ async fn patrons_share_their_stats_until_one_of_them_hides() {
     cut(&world, &first, &[0, 600_000, 1_200_000]).await;
     heard(&world, world.riley_id, &first, ago(1, 12), 60).await;
     heard(&world, sam_id, &first, ago(2, 12), 120).await;
-    heard(&world, sam_id, &second, ago(3, 12), 30).await;
+    // On the day they say they finished it, which tells no moment.
+    heard(&world, sam_id, &second, ago(1, 9), 30).await;
     // Both are in the first book now.
     listened(&world, world.riley_id, &first, 1_300_000).await;
     listened(&world, sam_id, &first, 700_000).await;

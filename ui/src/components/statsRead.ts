@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { isApiError } from "@/lib/api";
-import { useLoad, useNewestRead } from "@/lib/hooks";
+import { useLatest, useLoadOn, useNewestRead } from "@/lib/hooks";
 
 /** A read of the Stats page: its latest answer, and why the last try failed. */
 export interface StatsRead<T> {
@@ -10,7 +10,11 @@ export interface StatsRead<T> {
   readAt: number;
   /** Why the last read failed; `null` after one that did not. */
   error: string | null;
-  /** Reads again. */
+  /**
+   * Reads again. It is the same function in every render and reads what the
+   * page shows when it is called, so one kept by a save in progress does not
+   * bring back the days shown before.
+   */
   reload: () => Promise<void>;
 }
 
@@ -24,10 +28,8 @@ export interface StatsRead<T> {
  * @returns The read.
  */
 export function useStatsRead<T>(read: () => Promise<T>, onLogout: () => void): StatsRead<T> {
-  const logout = useRef(onLogout);
-  useEffect(() => {
-    logout.current = onLogout;
-  }, [onLogout]);
+  const logout = useLatest(onLogout);
+  const latest = useLatest(read);
   const [answer, setAnswer] = useState<T | null>(null);
   const [readAt, setReadAt] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -35,7 +37,7 @@ export function useStatsRead<T>(read: () => Promise<T>, onLogout: () => void): S
   const reload = useCallback(async () => {
     const isNewest = startRead();
     try {
-      const next = await read();
+      const next = await latest.current();
       if (!isNewest()) return;
       setAnswer(next);
       setReadAt(Date.now());
@@ -48,7 +50,22 @@ export function useStatsRead<T>(read: () => Promise<T>, onLogout: () => void): S
       }
       setError(err instanceof Error ? err.message : "Could not load the stats");
     }
-  }, [read, startRead]);
-  useLoad(reload);
+  }, [latest, logout, startRead]);
+  useLoadOn(read, reload);
   return { answer, readAt, error, reload };
+}
+
+/**
+ * Reads again every so often, while the page is on screen.
+ *
+ * @param reload - The read's own `reload`.
+ * @param every - How often, in milliseconds.
+ */
+export function useStatsRefresh(reload: () => Promise<void>, every: number): void {
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void reload();
+    }, every);
+    return () => window.clearInterval(timer);
+  }, [reload, every]);
 }

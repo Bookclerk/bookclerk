@@ -628,9 +628,10 @@ export function whenText(at: string, now: number, onDay: string | null = null): 
   const day = onDay ?? localDay(then);
   const today = localDay(new Date(now));
   const days = Math.round((dayTime(today) - dayTime(day)) / DAY_MS);
-  if (days <= 0) return "Today";
+  // A patron further east can be a day ahead: that day is told by its date.
+  if (days === 0) return "Today";
   if (days === 1) return "Yesterday";
-  if (days < 7) {
+  if (days > 0 && days < 7) {
     return new Date(dayTime(day)).toLocaleDateString("en", { timeZone: "UTC", weekday: "long" });
   }
   return dayText(day, today);

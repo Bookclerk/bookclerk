@@ -95,7 +95,9 @@ the caller has a profile, which needs an embedding model.
 - **Too little to go by**: a patron is compared once at least five books of
   their own stand on their interests and make up at least half of the
   profile's weight. Before that a profile is mostly the household's, and
-  all new patrons would look the same.
+  all new patrons would look the same. Both profiles must also be in the
+  same embedding space; after a change of model, a pair is compared again
+  once both are rebuilt.
 - **The genre both like** is the one both finished the most books of, at
   least two each. Broad genres are named only when no narrower one will do.
 - **Books that fit** are those another patron finished and the caller has

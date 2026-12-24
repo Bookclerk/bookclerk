@@ -221,6 +221,8 @@ export function PatronPicture({
   patron: QueueWisher | undefined;
   className?: string;
 }) {
+  // The picture is of the identity they chose, which only the choice names.
+  const chosen = /^sso:(\d+)$/.exec(patron?.avatar_source ?? "")?.[1];
   return (
     <span aria-hidden className="shrink-0">
       <UserAvatar
@@ -233,7 +235,7 @@ export function PatronPicture({
           patron?.picture_path
             ? [
                 {
-                  identity_id: patron.identity_id ?? 0,
+                  identity_id: patron.identity_id ?? Number(chosen ?? 0),
                   provider: "sso",
                   picture_url: patron.picture_url ?? "",
                   picture_path: patron.picture_path,

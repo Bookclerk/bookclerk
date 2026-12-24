@@ -81585,7 +81585,7 @@
           "at": {
             "type": "string",
             "format": "date-time",
-            "description": "When, to the quarter hour (RFC 3339); the start of `day` when only\nthat is known.",
+            "description": "When, to the quarter hour (RFC 3339). With a `day` it only puts the\nevent in order: the last they heard of the book that day, or the\nstart of the day.",
             "example": "2026-01-18T21:15:00Z"
           },
           "day": {

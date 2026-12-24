@@ -2252,6 +2252,16 @@ test("a patron sets a goal, and sees every book of their year", async ({ page })
     const body = request.postDataJSON() as object;
     if ("goal" in body) goals.push(body.goal);
   });
+  // The page reads again after a save, and gets what was saved.
+  await page.route(/\/api\/stats\/me(\?|$)/, async (route) => {
+    const goal = goals.at(-1);
+    if (!goal) return route.fallback();
+    const url = new URL(route.request().url());
+    const sample = answer("owner", "GET", url.pathname, null, undefined, url.search)!;
+    return route.fulfill({
+      json: { ...(sample.json as object), goal: { ...(goal as object), done: 21 } },
+    });
+  });
   await page.goto(APP_ORIGIN + "/stats?tab=you");
   const card = page.getByRole("region", { name: "Goal for the year" });
   await card.getByRole("button", { name: "Change" }).click();
@@ -2265,6 +2275,7 @@ test("a patron sets a goal, and sees every book of their year", async ({ page })
   await card.getByRole("button", { name: "Save" }).click();
   await expect(target).toHaveCount(0);
   expect(goals).toEqual([{ kind: "hours", target: 300 }]);
+  await expect(card).toContainText("21 of 300 hours");
 
   const open = page.getByRole("button", { name: "See your year" });
   await open.click();
@@ -2275,6 +2286,59 @@ test("a patron sets a goal, and sees every book of their year", async ({ page })
   await expect(year).toHaveCount(0);
   await expect(open).toBeFocused();
   expect(problems).toEqual([]);
+});
+
+test("a patron is shown as hidden though the note could not be put away", async ({ page }) => {
+  await serveSamples(page, "owner");
+  let shares = true;
+  const hidden = answer("owner", "GET", "/api/stats/patrons", null, "stats-hidden")!.json as object;
+  await page.route("**/api/stats/patrons?**", (route) =>
+    shares ? route.fallback() : route.fulfill({ json: hidden }),
+  );
+  await page.route("**/api/sharing/me", (route) => {
+    shares = (route.request().postDataJSON() as { stats: boolean }).stats;
+    return route.fulfill({ json: {} });
+  });
+  await page.route("**/api/stats/settings", (route) =>
+    route.fulfill({ status: 500, json: { error: "the choice could not be saved" } }),
+  );
+  await page.goto(APP_ORIGIN + "/stats");
+  await page.getByRole("button", { name: "Hide me" }).click();
+  await expect(page.getByRole("region", { name: "You are hidden" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Join in" })).toBeEnabled();
+  await expect(page.getByRole("alert")).toHaveText("the choice could not be saved");
+});
+
+test("a goal saved while the period changes leaves the new period on the page", async ({
+  page,
+}) => {
+  await serveSamples(page, "owner");
+  const asked: (string | null)[] = [];
+  await page.route(/\/api\/stats\/me\?/, (route) => {
+    const url = new URL(route.request().url());
+    const period = url.searchParams.get("period");
+    asked.push(period);
+    const sample = answer("owner", "GET", url.pathname, null, undefined, url.search)!.json as {
+      span: object;
+    };
+    return route.fulfill({ json: { ...sample, span: { ...sample.span, period } } });
+  });
+  let save = () => {};
+  const held = new Promise<void>((resolve) => (save = resolve));
+  await page.route("**/api/stats/settings", async (route) => {
+    await held;
+    return route.fallback();
+  });
+  await page.goto(APP_ORIGIN + "/stats?tab=you");
+  const card = page.getByRole("region", { name: "Goal for the year" });
+  await card.getByRole("button", { name: "Change" }).click();
+  await card.getByRole("button", { name: "Save" }).click();
+  await page.getByRole("button", { name: "Month" }).click();
+  await expect.poll(() => asked).toEqual(["year", "month"]);
+  save();
+  await expect(card.getByRole("spinbutton", { name: "Aim for" })).toHaveCount(0);
+  expect(asked).toEqual(["year", "month", "month"]);
+  await expect(page.locator("[aria-busy=true]")).toHaveCount(0);
 });
 
 test("a period that cannot be read never shows another period's totals", async ({ page }) => {
