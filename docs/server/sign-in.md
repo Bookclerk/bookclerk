@@ -903,9 +903,10 @@ checks each request again.
 
 - **Profile**: display name, email and picture. The role is shown;
   numeric user ids are not.
-- **What other patrons see**: whether you show your place in books. Hiding
-  yours hides the others' from you too (see
-  [Other patrons' places](playback.md#other-patrons-places)).
+- **What other patrons see**: whether you show your place in books, and
+  your listening. Hiding yours hides the others' from you too (see
+  [Other patrons' places](playback.md#other-patrons-places) and
+  [Listening stats](stats.md#who-sees-what)).
 - **How you sign in**: password, named passkeys, authenticator app,
   [recovery codes](#recovery-codes) and linked identity providers.
 - **Operator access** (Owners): elevation to the operator.

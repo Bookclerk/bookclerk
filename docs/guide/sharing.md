@@ -51,6 +51,10 @@ by chapter number, so nobody gives the story away. It starts on.
   **Show each other's place in a book** under **Between patrons**. Each
   patron's own choice is kept for when it is on again.
 
+What each patron has listened to is shared the same way, with a switch
+beside each of those: **Show me on the Stats page**, and **Let patrons see
+each other on the Stats page**.
+
 ## Limit what a patron sees
 
 An Owner or Administrator can limit which books a Member sees, for

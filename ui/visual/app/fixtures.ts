@@ -1940,7 +1940,9 @@ function signedIn(viewer: "owner" | "operator"): Routes {
       },
     }),
     "GET /api/auth/sessions": () => ({ json: { sessions: SESSIONS } }),
-    "GET /api/sharing": () => ({ json: { places: { library: true, me: true } } }),
+    "GET /api/sharing": () => ({
+      json: { places: { library: true, me: true }, stats: { library: true, me: true } },
+    }),
     "GET /api/users/default-controls": () => ({
       json: {
         controls: {
