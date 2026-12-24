@@ -75,6 +75,9 @@ GET /api/avatars/gravatar/{hash} OperatorOrPortal admit_clerk_token > require_op
 POST /api/branch-requests OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/clerk/v1/connect Public -
 POST /api/clerk/v1/sign-out Public -
+GET /api/clerk/v1/stores Public -
+POST /api/clerk/v1/stores/password Public -
+POST /api/clerk/v1/stores/sign-in Public -
 POST /api/clerk/v1/token Public -
 GET /api/config/branch-enrollment OperatorOrUser require_operator_or_user_auth
 PUT /api/config/branch-enrollment OperatorOrUser require_operator_or_user_auth
@@ -88,6 +91,9 @@ POST /api/config/clerk/inspect OperatorOrUser require_operator_or_user_auth
 POST /api/config/clerk/request OperatorOrUser require_operator_or_user_auth
 POST /api/config/clerk/sign-out OperatorOrUser require_operator_or_user_auth
 POST /api/config/clerk/start OperatorOrUser require_operator_or_user_auth
+GET /api/config/clerk/stores OperatorOrUser require_operator_or_user_auth
+POST /api/config/clerk/stores/password OperatorOrUser require_operator_or_user_auth
+POST /api/config/clerk/stores/sign-in OperatorOrUser require_operator_or_user_auth
 GET /api/config/domains/core.events Operator require_operator_auth
 PUT /api/config/domains/core.events Operator require_operator_auth
 GET /api/config/domains/core.observability Operator require_operator_auth

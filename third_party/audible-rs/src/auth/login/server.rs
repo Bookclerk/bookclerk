@@ -307,6 +307,7 @@ impl LoginHandler {
                 )
             });
         let (parts, body) = response.into_parts();
+        let finished = parts.extensions.get::<Finished>().is_some();
         // `Full` holds one chunk and never fails.
         let body = body
             .collect()
@@ -324,6 +325,7 @@ impl LoginHandler {
             status: parts.status.as_u16(),
             headers,
             body,
+            finished,
         })
     }
 }
@@ -336,7 +338,14 @@ pub struct BufferedResponse {
     pub headers: Vec<(String, String)>,
     /// Response body.
     pub body: Vec<u8>,
+    /// Whether the browser's part is over: this is the page shown once the
+    /// authorization code was captured.
+    pub finished: bool,
 }
+
+/// Marks (as a response extension) the page that ends the browser's part.
+#[derive(Clone, Copy)]
+struct Finished;
 
 /// Waits for the sign-in a [`LoginHandler`] serves to capture its code.
 pub struct LoginWaiter {
@@ -616,10 +625,7 @@ async fn proxy(
     // replaying (also covers `br`, whose maplanding 302s onward).
     if let Some(code) = code_from_query(parts.uri.query()) {
         let _ = state.code_tx.try_send(code);
-        return Ok(html_response(
-            StatusCode::OK,
-            pages(state.defaults.embedded).success,
-        ));
+        return Ok(finish_response(state.defaults.embedded));
     }
 
     let rest = parts
@@ -667,10 +673,7 @@ async fn proxy(
             .and_then(|(_, query)| code_from_query(Some(query)))
         {
             let _ = state.code_tx.try_send(code);
-            return Ok(html_response(
-                StatusCode::OK,
-                pages(state.defaults.embedded).success,
-            ));
+            return Ok(finish_response(state.defaults.embedded));
         }
         let location = rewrite_location(&location, amazon_base, &state.proxy_prefix);
         return Ok(Response::builder()
@@ -989,6 +992,13 @@ fn html_escape(value: &str) -> String {
 
 fn html_response(status: StatusCode, body: &'static str) -> Response<Full<Bytes>> {
     html_owned(status, body.to_owned())
+}
+
+/// The page that ends the browser's part, marked [`Finished`].
+fn finish_response(embedded: bool) -> Response<Full<Bytes>> {
+    let mut response = html_response(StatusCode::OK, pages(embedded).success);
+    response.extensions_mut().insert(Finished);
+    response
 }
 
 fn html_owned(status: StatusCode, body: String) -> Response<Full<Bytes>> {

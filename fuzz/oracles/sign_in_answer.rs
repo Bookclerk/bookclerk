@@ -26,7 +26,8 @@
 //!   restated `https://` rule holds; every accepted URL the `url` crate
 //!   parses is `https` with no user name or password;
 //! - a response is accepted exactly when the restated status, size, count
-//!   and syntax rules hold; an accepted one keeps its status and body and
+//!   and syntax rules hold; an accepted one keeps its status, body and
+//!   `finished` and
 //!   exactly its `content-type` and `location` fields, in order and
 //!   lowercase, so `set-cookie` and every other field are dropped;
 //! - forwarded request headers are an in-order subset of the browser's,
@@ -188,6 +189,7 @@ fn check_response(json: &[u8]) {
             assert!(expected, "accepted a response the rules refuse");
             assert_eq!(served.status, response.status);
             assert_eq!(served.body, response.body);
+            assert_eq!(served.finished, response.finished);
             let kept: Vec<OriginHeader> = response
                 .headers
                 .iter()

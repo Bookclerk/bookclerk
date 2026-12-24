@@ -1,4 +1,4 @@
-//! SeaORM entity for `playback_progress`: how far one person has listened
+//! SeaORM entity for `edition_progress`: how far one person has listened
 //! to one edition. Written by `crate::LibraryStore`'s playback methods
 //! (`store::playback`).
 
@@ -6,7 +6,7 @@ use sea_orm::entity::prelude::*;
 
 /// Row shape for one person's position in one edition.
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
-#[sea_orm(table_name = "playback_progress")]
+#[sea_orm(table_name = "edition_progress")]
 pub struct Model {
     /// The listener (`users.id`).
     #[sea_orm(primary_key, auto_increment = false)]

@@ -5,6 +5,7 @@ import { AppTopBar } from "@/components/AppTopBar";
 import { PageHeading } from "@/components/PageHeading";
 import { ConnectionPace } from "@/components/ConnectionPace";
 import { ConnectionPersonalSync } from "@/components/ConnectionPersonalSync";
+import { LibraryStoresSection } from "@/components/LibraryStoresSection";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -19,6 +20,7 @@ import {
   type PortalConnections,
   type PortalSource,
 } from "@/lib/api";
+import { fetchClerkCards, type ClerkCardView } from "@/lib/clerk";
 import {
   MAX_KEPT_EDITS,
   withEditsSince,
@@ -32,7 +34,9 @@ import {
   fetchBranchSharing,
   type BranchLinkView,
 } from "@/lib/join";
+import { isDesktopWindow } from "@/lib/desktop";
 import { useLiveRefresh } from "@/lib/live";
+import { openInBrowser } from "@/lib/openInBrowser";
 import { activeConnections, connectedLine, signInEnded, type StoreSignIn } from "@/lib/storeSignIn";
 import { cn, pageHeaderClass, pageWidthClass } from "@/lib/utils";
 import { useKeyChanged, useLoadOn } from "@/lib/hooks";
@@ -49,6 +53,15 @@ function libraryName(link: BranchLinkView): string {
   } catch {
     return link.owner_origin;
   }
+}
+
+/** A sign-in this page opened in another tab. */
+interface PageSignIn extends StoreSignIn {
+  /**
+   * The store's sign-in page, for the link beside it, or `null` in the
+   * desktop window, whose page works once and opened in the system browser.
+   */
+  url: string | null;
 }
 
 /**
@@ -82,7 +95,7 @@ export function AccountsPage({
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   // The browser sign-in this page started in another tab, until it ends.
-  const [signIn, setSignIn] = useState<StoreSignIn | null>(null);
+  const [signIn, setSignIn] = useState<PageSignIn | null>(null);
   // Connections reads, numbered as they start: an answer older than the one
   // shown is dropped, since live reads and the page's own can overlap.
   const reads = useRef({ started: 0, shown: 0 });
@@ -90,6 +103,10 @@ export function AccountsPage({
   // "Revoke everywhere"; empty when it is nobody's branch or the session
   // may not read them (only the person a branch belongs to may use them).
   const [libraries, setLibraries] = useState<BranchLinkView[]>([]);
+  // The libraries this install is a clerk of, whose stores are connected
+  // from here; empty for everyone but the operator and Owners.
+  const [cards, setCards] = useState<ClerkCardView[]>([]);
+  const [round, setRound] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
   // Every library user links their own store accounts; only the operator
   // (a token, not a user) cannot.
@@ -138,13 +155,20 @@ export function AccountsPage({
   });
 
   async function read() {
-    // The three reads are independent, so they run at once; their results
+    // The reads are independent, so they run at once; their results
     // are applied in the old order, and a failed sources read still wins.
     const sourcesRead = portalSources();
     const librariesRead =
       role === "owner"
         ? fetchBranchSharing().then(
             (links) => links.libraries.filter((link) => link.state === "active"),
+            () => [],
+          )
+        : Promise.resolve([]);
+    const cardsRead =
+      role === "owner" || role === "operator"
+        ? fetchClerkCards().then(
+            (held) => held.cards.filter((card) => card.state === "active"),
             () => [],
           )
         : Promise.resolve([]);
@@ -157,12 +181,17 @@ export function AccountsPage({
       const src = await sourcesRead;
       setSources(src);
       setLibraries(await librariesRead);
+      const held = await cardsRead;
+      setCards(held);
+      setRound((current) => current + 1);
       const conns = await connectionsRead;
       if (conns.ok) {
         apply(conns.conns);
       } else {
         setConnections([]);
         if (!canConnect) {
+          // A clerk's own computer: its stores are the library's, below.
+          if (held.length > 0) return;
           setError(
             "Store linking requires a user session. Sign in with a claim ticket or integration account (operators cannot connect stores).",
           );
@@ -246,13 +275,14 @@ export function AccountsPage({
       setSignIn({
         sourceId: source.id,
         name: source.name,
-        url: res.url,
+        url: isDesktopWindow() ? null : res.url,
         before: activeConnections(list.connections, source.id),
         startedAt: reads.current.started,
       });
       setOpenSource(null);
-      window.open(res.url, "_blank", "noopener");
+      await openInBrowser(res.url);
     } catch (err) {
+      setSignIn(null);
       setError(err instanceof Error ? err.message : "OAuth start failed");
     } finally {
       setBusy(false);
@@ -328,6 +358,9 @@ export function AccountsPage({
     }
   }
 
+  // An install that is only a clerk has no stores or connections of its own.
+  const clerkOnly = cards.length > 0 && sources?.length === 0 && connections.length === 0;
+
   async function onSignOut() {
     await signOut();
     onLogout();
@@ -372,178 +405,194 @@ export function AccountsPage({
             </p>
           ) : null}
 
-          <section className="space-y-3">
-            <h2 className="text-lg font-semibold text-ink">Bookstore sources</h2>
-            {sources === null ? (
-              error ? null : (
-                <p className="text-sm text-ink/70" role="status" aria-busy="true">
-                  Loading sources…
-                </p>
-              )
-            ) : sources.length === 0 ? (
-              <p className="text-sm text-ink/70">No storefront plugin is deployed on this node.</p>
-            ) : (
-              <ul className="divide-y divide-ink/10 bg-card">
-                {sources.map((s) => {
-                  const open = openSource === s.id;
-                  return (
-                    <li key={s.id} className="px-3 py-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-3">
-                          {s.brand.logo ? (
-                            <img
-                              src={s.brand.logo}
-                              alt=""
-                              className="h-8 w-8 rounded bg-white object-contain p-0.5"
-                            />
-                          ) : (
-                            <div className="flex h-8 w-8 items-center justify-center rounded bg-fold text-xs font-semibold">
-                              {s.name.slice(0, 2)}
-                            </div>
-                          )}
-                          <div>
-                            <p className="font-medium text-ink">{s.name}</p>
-                            <p className="text-xs text-ink/70">
-                              {s.auth === "oauth" ? "OAuth" : "Email & password"} · {s.id}
-                            </p>
-                          </div>
-                        </div>
-                        <Button
-                          variant="secondary"
-                          disabled={busy || !canConnect}
-                          onClick={() => {
-                            if (s.auth === "oauth") {
-                              void onOauthStart(s);
-                            } else {
-                              setOpenSource(open ? null : s.id);
-                            }
-                          }}
-                        >
-                          <Link2 className="h-4 w-4" />
-                          Connect
-                        </Button>
-                      </div>
-                      {open && s.auth === "password" ? (
-                        <form
-                          className="mt-3 grid gap-2 sm:grid-cols-[1fr_1fr_auto]"
-                          onSubmit={(e) => void onPasswordLogin(e, s)}
-                        >
-                          <Input
-                            type="email"
-                            placeholder="Email"
-                            value={email}
-                            onChange={(e) => setEmail(e.target.value)}
-                            autoComplete="username"
-                            required
-                          />
-                          <Input
-                            type="password"
-                            placeholder="Password"
-                            value={password}
-                            onChange={(e) => setPassword(e.target.value)}
-                            autoComplete="current-password"
-                            required
-                          />
-                          <Button type="submit" disabled={busy}>
-                            Save login
-                          </Button>
-                        </form>
-                      ) : null}
-                      {signIn?.sourceId === s.id ? (
-                        <p className="mt-2 text-sm text-ink/70" role="status">
-                          Finish signing in in the new tab and this page updates by itself, or{" "}
-                          <a
-                            href={signIn.url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="text-teal-text underline"
-                          >
-                            open {s.name} login
-                          </a>
-                          .
-                        </p>
-                      ) : null}
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </section>
+          {cards.map((card) => (
+            <LibraryStoresSection key={card.library_id} card={card} round={round} />
+          ))}
 
-          <section className="space-y-3">
-            <h2 className="text-lg font-semibold text-ink">Connections</h2>
-            {connections.length === 0 ? (
-              <p className="text-sm text-ink/70">No store connections yet.</p>
-            ) : (
-              <ul className="divide-y divide-ink/10 bg-card">
-                {connections.map((c) => (
-                  <li
-                    key={`${c.plugin_key}:${c.account_id}`}
-                    className="flex flex-wrap items-center justify-between gap-2 px-3 py-3"
-                  >
-                    <div className="flex items-center gap-3">
-                      {c.brand?.logo ? (
-                        <img
-                          src={c.brand.logo}
-                          alt=""
-                          className="h-7 w-7 rounded bg-white object-contain p-0.5"
-                        />
-                      ) : null}
-                      <div>
-                        <p className="font-medium text-ink">{c.label || c.account_id}</p>
-                        <p className="text-xs text-ink/70">
-                          {c.source} · {c.connection_status}
-                          {!c.source_enabled ? " · source not deployed on this node" : ""}
-                        </p>
+          {clerkOnly ? null : (
+            <section className="space-y-3">
+              <h2 className="text-lg font-semibold text-ink">Bookstore sources</h2>
+              {sources === null ? (
+                error ? null : (
+                  <p className="text-sm text-ink/70" role="status" aria-busy="true">
+                    Loading sources…
+                  </p>
+                )
+              ) : sources.length === 0 ? (
+                <p className="text-sm text-ink/70">
+                  No storefront plugin is deployed on this node.
+                </p>
+              ) : (
+                <ul className="divide-y divide-ink/10 bg-card">
+                  {sources.map((s) => {
+                    const open = openSource === s.id;
+                    return (
+                      <li key={s.id} className="px-3 py-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-3">
+                            {s.brand.logo ? (
+                              <img
+                                src={s.brand.logo}
+                                alt=""
+                                className="h-8 w-8 rounded bg-white object-contain p-0.5"
+                              />
+                            ) : (
+                              <div className="flex h-8 w-8 items-center justify-center rounded bg-fold text-xs font-semibold">
+                                {s.name.slice(0, 2)}
+                              </div>
+                            )}
+                            <div>
+                              <p className="font-medium text-ink">{s.name}</p>
+                              <p className="text-xs text-ink/70">
+                                {s.auth === "oauth" ? "OAuth" : "Email & password"} · {s.id}
+                              </p>
+                            </div>
+                          </div>
+                          <Button
+                            variant="secondary"
+                            disabled={busy || !canConnect}
+                            onClick={() => {
+                              if (s.auth === "oauth") {
+                                void onOauthStart(s);
+                              } else {
+                                setOpenSource(open ? null : s.id);
+                              }
+                            }}
+                          >
+                            <Link2 className="h-4 w-4" />
+                            Connect
+                          </Button>
+                        </div>
+                        {open && s.auth === "password" ? (
+                          <form
+                            className="mt-3 grid gap-2 sm:grid-cols-[1fr_1fr_auto]"
+                            onSubmit={(e) => void onPasswordLogin(e, s)}
+                          >
+                            <Input
+                              type="email"
+                              placeholder="Email"
+                              value={email}
+                              onChange={(e) => setEmail(e.target.value)}
+                              autoComplete="username"
+                              required
+                            />
+                            <Input
+                              type="password"
+                              placeholder="Password"
+                              value={password}
+                              onChange={(e) => setPassword(e.target.value)}
+                              autoComplete="current-password"
+                              required
+                            />
+                            <Button type="submit" disabled={busy}>
+                              Save login
+                            </Button>
+                          </form>
+                        ) : null}
+                        {signIn?.sourceId === s.id ? (
+                          <p className="mt-2 text-sm text-ink/70" role="status">
+                            {signIn.url === null ? (
+                              "Finish signing in in your browser and this page updates by itself."
+                            ) : (
+                              <>
+                                Finish signing in in the new tab and this page updates by itself, or{" "}
+                                <a
+                                  href={signIn.url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="text-teal-text underline"
+                                >
+                                  open {s.name} login
+                                </a>
+                                .
+                              </>
+                            )}
+                          </p>
+                        ) : null}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </section>
+          )}
+
+          {clerkOnly ? null : (
+            <section className="space-y-3">
+              <h2 className="text-lg font-semibold text-ink">Connections</h2>
+              {connections.length === 0 ? (
+                <p className="text-sm text-ink/70">No store connections yet.</p>
+              ) : (
+                <ul className="divide-y divide-ink/10 bg-card">
+                  {connections.map((c) => (
+                    <li
+                      key={`${c.plugin_key}:${c.account_id}`}
+                      className="flex flex-wrap items-center justify-between gap-2 px-3 py-3"
+                    >
+                      <div className="flex items-center gap-3">
+                        {c.brand?.logo ? (
+                          <img
+                            src={c.brand.logo}
+                            alt=""
+                            className="h-7 w-7 rounded bg-white object-contain p-0.5"
+                          />
+                        ) : null}
+                        <div>
+                          <p className="font-medium text-ink">{c.label || c.account_id}</p>
+                          <p className="text-xs text-ink/70">
+                            {c.source} · {c.connection_status}
+                            {!c.source_enabled ? " · source not deployed on this node" : ""}
+                          </p>
+                        </div>
                       </div>
-                    </div>
-                    {/* Every listed connection is still linked, so Revoke stays
+                      {/* Every listed connection is still linked, so Revoke stays
                         available: a revoke whose cleanup failed leaves the
                         account marked revoked but linked, and retrying it
                         finishes the cleanup. */}
-                    <div className="flex flex-wrap items-center gap-1">
-                      {libraries.map((link) => (
-                        <Button
-                          key={link.library_id}
-                          variant="secondary"
-                          disabled={busy}
-                          onClick={() => void onAddTo(link, c)}
-                        >
-                          <Share2 className="h-4 w-4" />
-                          Add to {libraryName(link)}
-                        </Button>
-                      ))}
-                      <Button variant="ghost" disabled={busy} onClick={() => void onRevoke(c)}>
-                        <Unlink className="h-4 w-4" />
-                        {libraries.length > 0 ? "Revoke here" : "Revoke"}
-                      </Button>
-                      {libraries.length > 0 ? (
-                        <Button
-                          variant="ghost"
-                          disabled={busy}
-                          onClick={() => void onRevokeEverywhere(c)}
-                        >
+                      <div className="flex flex-wrap items-center gap-1">
+                        {libraries.map((link) => (
+                          <Button
+                            key={link.library_id}
+                            variant="secondary"
+                            disabled={busy}
+                            onClick={() => void onAddTo(link, c)}
+                          >
+                            <Share2 className="h-4 w-4" />
+                            Add to {libraryName(link)}
+                          </Button>
+                        ))}
+                        <Button variant="ghost" disabled={busy} onClick={() => void onRevoke(c)}>
                           <Unlink className="h-4 w-4" />
-                          Revoke everywhere
+                          {libraries.length > 0 ? "Revoke here" : "Revoke"}
                         </Button>
-                      ) : null}
-                    </div>
-                    <ConnectionPace
-                      connection={c}
-                      busy={busy}
-                      onSavingChange={(saving) => setPaceSaves((n) => n + (saving ? 1 : -1))}
-                      onChanged={(pace) => applyEdit(c, { pace })}
-                    />
-                    <ConnectionPersonalSync
-                      connection={c}
-                      busy={busy}
-                      onChanged={(personal_sync) => applyEdit(c, { personal_sync })}
-                    />
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
+                        {libraries.length > 0 ? (
+                          <Button
+                            variant="ghost"
+                            disabled={busy}
+                            onClick={() => void onRevokeEverywhere(c)}
+                          >
+                            <Unlink className="h-4 w-4" />
+                            Revoke everywhere
+                          </Button>
+                        ) : null}
+                      </div>
+                      <ConnectionPace
+                        connection={c}
+                        busy={busy}
+                        onSavingChange={(saving) => setPaceSaves((n) => n + (saving ? 1 : -1))}
+                        onChanged={(pace) => applyEdit(c, { pace })}
+                      />
+                      <ConnectionPersonalSync
+                        connection={c}
+                        busy={busy}
+                        onChanged={(personal_sync) => applyEdit(c, { personal_sync })}
+                      />
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          )}
         </main>
       </div>
     </div>

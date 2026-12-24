@@ -197,6 +197,9 @@ The library sends you back to your server, which says **Signed in to**
 your own, yours marked, as it does the books of any library your server is
 a branch of.
 
+You can also connect your store accounts on that library from here, on the
+**Accounts** page (see [Connect a store](stores.md#connect-a-store)).
+
 To stop, choose **Sign out** beside the library in the same list. Your
 server forgets the card and the books, and asks the library to end the
 card too. If the library can't be reached, end it later from your session

@@ -2478,7 +2478,7 @@ async fn listening_filters_and_places_follow_every_player() {
 async fn listening_filters_and_places_follow_every_player_under(profile: Profile) {
     use crate::models::UserRole;
     use crate::store::{ListeningStage, NewListeningProgress, UserBookFields, WorkListening};
-    use bookclerk_library::{PlaybackMs, PlaybackProgressEdit};
+    use bookclerk_library::{EditionProgressEdit, PlaybackMs};
     let store = store_under(profile).await;
     let ids = faceted_library(&store).await;
     let [messiah, dune, children, piranesi] = <&[String; 4]>::try_from(ids.as_slice()).unwrap();
@@ -2500,11 +2500,11 @@ async fn listening_filters_and_places_follow_every_player_under(profile: Profile
     };
     for (work, position) in [(messiah, 60_000), (dune, 600_000)] {
         store
-            .set_playback_progress(
+            .set_edition_progress(
                 ana,
                 &edition_of(work).await,
                 Some(work),
-                &PlaybackProgressEdit {
+                &EditionProgressEdit {
                     position: Some(ms(position)),
                     duration: Some(ms(600_000)),
                     finished: None,
@@ -2654,11 +2654,11 @@ async fn listening_filters_and_places_follow_every_player_under(profile: Profile
 
     // Playing it again, here or there, is listening again.
     store
-        .set_playback_progress(
+        .set_edition_progress(
             ana,
             &edition_of(messiah).await,
             Some(messiah),
-            &PlaybackProgressEdit {
+            &EditionProgressEdit {
                 position: Some(ms(0)),
                 duration: None,
                 finished: None,
@@ -2742,11 +2742,11 @@ async fn listening_filters_and_places_follow_every_player_under(profile: Profile
     assert_eq!(places[messiah].position, None, "{profile:?}");
     assert!(places[messiah].is_finished, "{profile:?}");
     store
-        .set_playback_progress(
+        .set_edition_progress(
             ana,
             &edition_of(messiah).await,
             Some(messiah),
-            &PlaybackProgressEdit {
+            &EditionProgressEdit {
                 position: Some(ms(90_000)),
                 duration: None,
                 finished: None,

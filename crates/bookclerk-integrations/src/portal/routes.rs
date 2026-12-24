@@ -1,5 +1,7 @@
 //! Axum routes for portal claim / account linking (`/api/portal`).
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::Arc;
 use utoipa_axum::{router::OpenApiRouter, routes};
@@ -18,7 +20,7 @@ use tokio::sync::RwLock;
 use tracing::{info, warn};
 
 use super::brands::{integration_brand, Brand};
-use super::sign_in::{document_tail_parameters, SignInRoutes};
+use super::sign_in::{document_tail_parameters, SignInRoutes, StartedFrom};
 
 use crate::registry::IntegrationRegistry;
 use crate::tickets::{
@@ -61,7 +63,28 @@ pub struct PortalState {
     /// Runs when a store sign-in ends, connected or not; the daemon tells
     /// the open pages and scans a connected account.
     pub on_sign_in_end: SignInEndHook,
+    /// Says where the request being answered can have a sign-in opened.
+    pub sign_in_browser: SignInBrowserHook,
 }
+
+/// Where the person who starts a sign-in has a browser that can open it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignInBrowser {
+    /// The request came from a browser already on the library's address.
+    Here,
+    /// The request came from the desktop app's window, which shows no
+    /// store's page: the system browser opens it on this origin, such as
+    /// `http://localhost:8787`.
+    System(String),
+    /// The request came from the desktop app's window, and the app serves
+    /// no address on this computer for a browser to open.
+    Unreachable,
+}
+
+/// See [`PortalState::sign_in_browser`]. It runs inside the request it
+/// answers for.
+pub type SignInBrowserHook =
+    Arc<dyn Fn() -> Pin<Box<dyn Future<Output = SignInBrowser> + Send>> + Send + Sync>;
 
 /// See [`PortalState::image_src`].
 pub type ImageSrc = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
@@ -81,7 +104,7 @@ pub type SignInEndHook = Arc<dyn Fn(Option<ConnectedAccount>) + Send + Sync>;
 
 impl PortalState {
     /// Clones the current library store so a handler can drop the state lock.
-    async fn library_snapshot(&self) -> LibraryStore {
+    pub(super) async fn library_snapshot(&self) -> LibraryStore {
         self.library.read().await.clone()
     }
 }
@@ -616,11 +639,60 @@ async fn source_password_login(
     Json(body): Json<PasswordLoginBody>,
 ) -> Result<Json<SourceConnected>, PortalError> {
     let identity = require_identity(&state, &headers).await?;
-    require_may_connect(&state, identity.id).await?;
-    let source = find_source(&state, &id)
+    connect_with_password(&state, identity.id, &id, &body.email, body.password)
+        .await
+        .map(Json)
+}
+
+/// Signs in to a password storefront for `identity_id`, upserts the account
+/// it answers and links it to them.
+///
+/// The work runs on its own task: a caller that stops waiting (a clerk whose
+/// request timed out, a closed tab) must not leave an account the store
+/// signed in to saved and linked to nobody.
+///
+/// # Arguments
+///
+/// * `state` - Portal state.
+/// * `identity_id` - The portal identity that gets the account.
+/// * `id` - The storefront's plugin id or alias.
+/// * `email` - The account's email or user name at the store.
+/// * `password` - The account's password at the store.
+///
+/// # Errors
+///
+/// 400 for a storefront that is unknown, not deployed here or takes no
+/// password, or that refused the sign-in; 403 when the person may not
+/// connect accounts; 409 when the sign-in was taken back meanwhile.
+pub(super) async fn connect_with_password(
+    state: &PortalState,
+    identity_id: i64,
+    id: &str,
+    email: &str,
+    password: String,
+) -> Result<SourceConnected, PortalError> {
+    let (state, id, email) = (state.clone(), id.to_owned(), email.to_owned());
+    bookclerk_config::task::spawn(async move {
+        sign_in_with_password(&state, identity_id, &id, &email, password).await
+    })
+    .await
+    .unwrap_or_else(|_| Err(PortalError::unavailable("the sign-in stopped; try again")))
+}
+
+/// Does the work of [`connect_with_password`], with the same arguments and
+/// errors.
+async fn sign_in_with_password(
+    state: &PortalState,
+    identity_id: i64,
+    id: &str,
+    email: &str,
+    password: String,
+) -> Result<SourceConnected, PortalError> {
+    require_may_connect(state, identity_id).await?;
+    let source = find_source(state, id)
         .await
         .ok_or_else(|| PortalError::bad("unknown source"))?;
-    require_source_enabled(&state, source.id()).await?;
+    require_source_enabled(state, source.id()).await?;
     match source.portal_auth_mode() {
         PortalAuthMode::Password => {}
         PortalAuthMode::Oauth => {
@@ -633,6 +705,12 @@ async fn source_password_login(
         }
     }
 
+    if password.len() > bookclerk_node_proto::MAX_CLERK_STORE_CREDENTIAL_BYTES {
+        return Err(PortalError::bad("the password is too long"));
+    }
+    // Before anything that could quote it in a log or an error.
+    bookclerk_config::register_secret(&password);
+
     let source_id = source.id();
     let plugin_key = source.plugin_key().to_string();
     let library = state.library_snapshot().await;
@@ -644,8 +722,8 @@ async fn source_password_login(
             LoginOptions {
                 marketplace: "us".into(),
                 label: None,
-                email: Some(body.email.trim().to_string()),
-                password: Some(body.password),
+                email: Some(email.trim().to_string()),
+                password: Some(password),
                 force: true,
                 ..Default::default()
             },
@@ -654,7 +732,7 @@ async fn source_password_login(
         .map_err(|e| PortalError::bad(e.to_string()))?;
     // The operator may have stopped this member while the store answered.
     // The login already stored the account, so a new one is taken back.
-    if let Err(refused) = require_may_connect(&state, identity.id).await {
+    if let Err(refused) = require_may_connect(state, identity_id).await {
         undo_refused_login(&library, &plugin_key, &account.account_id, &known).await;
         return Err(refused);
     }
@@ -670,7 +748,7 @@ async fn source_password_login(
         .await?;
     link_after_login(
         &library,
-        identity.id,
+        identity_id,
         &plugin_key,
         &account.account_id,
         source_id,
@@ -681,18 +759,19 @@ async fn source_password_login(
         plugin_key: plugin_key.clone(),
         account_id: account.account_id.clone(),
     }));
-    Ok(Json(SourceConnected {
+    Ok(SourceConnected {
         ok: true,
         account_id: account.account_id,
         source: source_id.to_string(),
         plugin_key,
-    }))
+    })
 }
 
 /// Starts interactive OAuth for an OAuth storefront and returns the browser login URL.
 ///
 /// Once the person finishes in the browser, the account is linked to them
-/// and a scan of it is queued.
+/// and a scan of it is queued. The desktop app's window gets an address on
+/// this computer to open in the system browser.
 #[utoipa::path(
     operation_id = "portal_source_oauth_start",
     post,
@@ -714,6 +793,7 @@ async fn source_password_login(
             ("not_signed_in" = (summary = "No portal session cookie.", value = json!({"error": "not signed in"}))),
             ("session_expired" = (summary = "The cookie names a session that is gone.", value = json!({"error": "session expired"}))),
         )),
+        (status = 503, description = "The desktop app's window asked, and the app serves no address on this computer for the browser to open.", body = PortalErrorBody, example = json!({"error": "your browser can't open the sign-in yet, because this app isn't reachable at localhost; another program may be using its address. Try again in a moment"})),
     ),
 )]
 async fn source_oauth_start(
@@ -722,11 +802,60 @@ async fn source_oauth_start(
     Path(id): Path<String>,
 ) -> Result<Json<OAuthStartUrl>, PortalError> {
     let identity = require_identity(&state, &headers).await?;
-    require_may_connect(&state, identity.id).await?;
-    let source = find_source(&state, &id)
+    let url = match (state.sign_in_browser)().await {
+        SignInBrowser::Here => {
+            start_browser_sign_in(&state, identity.id, &id, StartedFrom::Browser, None).await?
+        }
+        SignInBrowser::System(origin) => {
+            let url =
+                start_browser_sign_in(&state, identity.id, &id, StartedFrom::App, Some(&origin))
+                    .await?;
+            // A one-use path, as for a clerk: the address is about to stand
+            // on the browser's command line.
+            format!("{origin}{}", state.sign_ins.hand_off(url))
+        }
+        SignInBrowser::Unreachable => return Err(PortalError::unavailable(NO_LOCAL_ADDRESS)),
+    };
+    Ok(Json(OAuthStartUrl { url }))
+}
+
+/// What the desktop app says when no browser could open its sign-in page.
+const NO_LOCAL_ADDRESS: &str = "your browser can't open the sign-in yet, because this app \
+     isn't reachable at localhost; another program may be using its address. Try again in a moment";
+
+/// Starts a browser sign-in to a storefront for `identity_id`.
+///
+/// # Arguments
+///
+/// * `state` - Portal state.
+/// * `identity_id` - The portal identity that gets the account.
+/// * `id` - The storefront's plugin id or alias.
+/// * `from` - Where the person started it.
+/// * `local_origin` - The origin the browser opens it on when the library
+///   has no public one, if known.
+///
+/// # Returns
+///
+/// Where the sign-in starts: a path on the library's origin, or the store's
+/// own `https://` page.
+///
+/// # Errors
+///
+/// 400 for a storefront that is unknown, not deployed here, does not sign in
+/// through the browser or named no address in time; 403 when the person may
+/// not connect accounts.
+pub(super) async fn start_browser_sign_in(
+    state: &PortalState,
+    identity_id: i64,
+    id: &str,
+    from: StartedFrom,
+    local_origin: Option<&str>,
+) -> Result<String, PortalError> {
+    require_may_connect(state, identity_id).await?;
+    let source = find_source(state, id)
         .await
         .ok_or_else(|| PortalError::bad("unknown source"))?;
-    require_source_enabled(&state, source.id()).await?;
+    require_source_enabled(state, source.id()).await?;
     match source.portal_auth_mode() {
         PortalAuthMode::Oauth => {}
         PortalAuthMode::Password => {
@@ -738,8 +867,7 @@ async fn source_oauth_start(
             return Err(PortalError::bad("this source has no sign-in"));
         }
     }
-    let url = start_source_oauth_session(&state, source, identity.id).await?;
-    Ok(Json(OAuthStartUrl { url }))
+    start_source_oauth_session(state, source, identity_id, from, local_origin).await
 }
 
 /// Legacy `POST /libro/login` alias that forwards to the Libro password-login handler.
@@ -791,6 +919,7 @@ async fn libro_login_legacy(
             ("not_signed_in" = (summary = "No portal session cookie.", value = json!({"error": "not signed in"}))),
             ("session_expired" = (summary = "The cookie names a session that is gone.", value = json!({"error": "session expired"}))),
         )),
+        (status = 503, description = "The desktop app's window asked, and the app serves no address on this computer for the browser to open.", body = PortalErrorBody, example = json!({"error": "your browser can't open the sign-in yet, because this app isn't reachable at localhost; another program may be using its address. Try again in a moment"})),
     ),
 )]
 #[deprecated(note = "legacy alias; call the `/sources/{id}/...` route instead")]
@@ -814,6 +943,8 @@ async fn start_source_oauth_session(
     state: &PortalState,
     source: Arc<dyn ContentSource>,
     identity_id: i64,
+    from: StartedFrom,
+    local_origin: Option<&str>,
 ) -> Result<String, PortalError> {
     use bookclerk_source::{LoginOptions, OAuthProgress};
     use tokio::sync::mpsc;
@@ -825,12 +956,14 @@ async fn start_source_oauth_session(
         .await
         .integrations
         .effective_public_origin()
+        .or(local_origin)
         .map(|origin| origin.trim_end_matches('/').to_string());
     let (token, route) = state.sign_ins.open(
         Arc::clone(&source),
         identity_id,
         std::time::Duration::from_secs(SIGN_IN_TIMEOUT_SECS),
         origin,
+        from,
     );
     let sign_ins = state.sign_ins.clone();
     let progress_routes = sign_ins.clone();
@@ -1179,17 +1312,7 @@ async fn set_connection_personal_sync(
     body: axum::body::Body,
 ) -> Result<Json<PersonalSyncView>, PortalError> {
     let identity = require_identity(&state, &headers).await?;
-    let declared_json = headers
-        .get(axum::http::header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split(';').next())
-        .is_some_and(|media| media.trim().eq_ignore_ascii_case("application/json"));
-    if !declared_json {
-        return Err(PortalError::not_json());
-    }
-    let body = axum::body::to_bytes(body, MAX_PERSONAL_SYNC_BODY_BYTES)
-        .await
-        .map_err(|_| PortalError::too_large(MAX_PERSONAL_SYNC_BODY_BYTES))?;
+    let body = read_json_body(&headers, body, MAX_PERSONAL_SYNC_BODY_BYTES).await?;
     let enabled = bookclerk_library::parse_personal_sync_request(&body)
         .map_err(|err| PortalError::bad(format!("invalid input: {err}")))?;
     let library = state.library_snapshot().await;
@@ -1364,18 +1487,7 @@ async fn set_connection_pace(
     body: axum::body::Body,
 ) -> Result<Json<PaceView>, PortalError> {
     let identity = require_identity(&state, &headers).await?;
-    let declared_json = headers
-        .get(axum::http::header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split(';').next())
-        .is_some_and(|media| media.trim().eq_ignore_ascii_case("application/json"));
-    if !declared_json {
-        return Err(PortalError::not_json());
-    }
-    // Read at most the cap before parsing: a pace body is a handful of keys.
-    let body = axum::body::to_bytes(body, MAX_PACE_BODY_BYTES)
-        .await
-        .map_err(|_| PortalError::too_large(MAX_PACE_BODY_BYTES))?;
+    let body = read_json_body(&headers, body, MAX_PACE_BODY_BYTES).await?;
     let request = bookclerk_library::pacing::parse_pace_request(&body)?;
     let library = state.library_snapshot().await;
     let links = library.list_account_links(identity.id).await?;
@@ -1798,9 +1910,34 @@ pub async fn mint_for_external_user(
     Ok(minted)
 }
 
+/// Reads a body declared as JSON, at most `max` bytes of it, for a parser
+/// that takes bytes.
+///
+/// # Errors
+///
+/// 415 when the request does not declare `application/json`, and 413 for a
+/// longer body.
+pub(super) async fn read_json_body(
+    headers: &HeaderMap,
+    body: axum::body::Body,
+    max: usize,
+) -> Result<axum::body::Bytes, PortalError> {
+    let declared_json = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|media| media.trim().eq_ignore_ascii_case("application/json"));
+    if !declared_json {
+        return Err(PortalError::not_json());
+    }
+    axum::body::to_bytes(body, max)
+        .await
+        .map_err(|_| PortalError::too_large(max))
+}
+
 #[derive(Debug)]
 /// Handler error mapped to an HTTP status and `{ "error": ... }` JSON body.
-struct PortalError {
+pub(super) struct PortalError {
     /// HTTP status returned to the SPA.
     status: StatusCode,
     /// Operator-facing error text (no structured code).
@@ -1809,7 +1946,7 @@ struct PortalError {
 
 impl PortalError {
     /// Builds a 400 response for invalid input or a disabled/unknown source.
-    fn bad(msg: impl Into<String>) -> Self {
+    pub(super) fn bad(msg: impl Into<String>) -> Self {
         Self {
             status: StatusCode::BAD_REQUEST,
             message: msg.into(),
@@ -1930,7 +2067,9 @@ pub struct SourceConnected {
 /// JSON body of an OAuth start: the browser login URL to open.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct OAuthStartUrl {
-    /// The store's login page, bound to this sign-in.
+    /// The store's login page, bound to this sign-in. Started from the
+    /// desktop app's window, it is an address on this computer for the
+    /// system browser that works once, within two minutes.
     #[schema(
         example = "https://www.amazon.com/ap/signin?openid.ns=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0&…"
     )]

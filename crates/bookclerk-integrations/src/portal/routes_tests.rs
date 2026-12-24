@@ -21,6 +21,8 @@ use tower::ServiceExt;
 use super::{
     portal_spa_router, ConnectedAccount, PortalState, MAX_PACE_BODY_BYTES, SESSION_COOKIE,
 };
+use crate::portal::sign_in::StartedFrom;
+use crate::portal::SignInBrowser;
 use crate::registry::IntegrationRegistry;
 use crate::tickets::session_for_identity;
 
@@ -195,6 +197,15 @@ type SignInEnds = Arc<std::sync::Mutex<Vec<Option<ConnectedAccount>>>>;
 async fn harness_with_ends(
     sources: Vec<Arc<dyn ContentSource>>,
 ) -> (Router, LibraryStore, String, SignInEnds) {
+    let (state, library, cookie, ends) = harness_state(sources).await;
+    (portal_spa_router(state), library, cookie, ends)
+}
+
+/// The state behind [`harness_with_ends`], for a test that serves more than
+/// the portal's routes from it.
+async fn harness_state(
+    sources: Vec<Arc<dyn ContentSource>>,
+) -> (PortalState, LibraryStore, String, SignInEnds) {
     // Logins seal their sign-in; a test that reads it back configures (and
     // holds) its own key first.
     if bookclerk_library::require_master_key(None).is_err() {
@@ -234,9 +245,9 @@ async fn harness_with_ends(
             let ends = Arc::clone(&ends);
             Arc::new(move |end| ends.lock().unwrap().push(end))
         },
+        sign_in_browser: Arc::new(|| Box::pin(async { SignInBrowser::Here })),
     };
-    let app = portal_spa_router(state);
-    (app, library, format!("{SESSION_COOKIE}={session}"), ends)
+    (state, library, format!("{SESSION_COOKIE}={session}"), ends)
 }
 
 /// Waits until the sign-in end hook ran, and answers its calls.
@@ -1128,6 +1139,7 @@ impl ContentSource for SignInStub {
             status: 200,
             headers,
             body: b"<form method=post>".to_vec(),
+            finished: target.ends_with("/done"),
         })
     }
 
@@ -1321,6 +1333,48 @@ async fn browser_sign_in_pages_are_served_by_token() {
     panic!("the sign-in path still answers after the sign-in ended");
 }
 
+/// A sign-in the desktop app's window starts opens in the system browser: the
+/// answer is a one-use address on the app's localhost origin that leads on to
+/// the sign-in, whose last page has the way back to the app. While the app
+/// serves no such address, nothing is started.
+#[tokio::test]
+async fn the_desktop_window_s_sign_in_opens_on_its_localhost_address() {
+    let stub: Arc<dyn ContentSource> = Arc::new(SignInStub {
+        finish: Arc::new(tokio::sync::Notify::new()),
+        seen: Arc::new(std::sync::Mutex::new(Vec::new())),
+    });
+    let (mut state, _library, cookie, _) = harness_state(vec![stub]).await;
+    let start = "/sources/audible/oauth/start";
+
+    state.sign_in_browser = Arc::new(|| Box::pin(async { SignInBrowser::Unreachable }));
+    let app = portal_spa_router(state.clone());
+    let (status, _, body) = call(&app, "POST", start, Some(&cookie), None).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    let (_, _, body) = call(&app, "GET", "/connections", Some(&cookie), None).await;
+    assert_eq!(body["signing_in"], json!([]));
+
+    state.sign_in_browser =
+        Arc::new(|| Box::pin(async { SignInBrowser::System("http://localhost:8787".into()) }));
+    let app = portal_spa_router(state);
+    let (status, _, body) = call(&app, "POST", start, Some(&cookie), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let opened = body["url"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("http://localhost:8787")
+        .expect("the app's own address")
+        .to_string();
+    let (status, headers, _) = sign_in_page(&app, "GET", &opened, None).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let page = headers[header::LOCATION].to_str().unwrap().to_string();
+    assert_ne!(page, opened);
+    let (status, _, _) = sign_in_page(&app, "GET", &opened, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "the address works once");
+    let (status, _, body) = sign_in_page(&app, "GET", &format!("{page}/done"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("href=\"bookclerk://open\""), "{body}");
+}
+
 /// A second try at a store replaces the first in the list of open sign-ins,
 /// so an abandoned tab doesn't keep the store listed once the second ends;
 /// the first still answers.
@@ -1332,9 +1386,9 @@ async fn a_newer_sign_in_replaces_the_earlier_one_in_the_list() {
     });
     let routes = crate::portal::SignInRoutes::default();
     let ttl = std::time::Duration::from_secs(60);
-    let (first, _) = routes.open(Arc::clone(&stub), 1, ttl, None);
-    let (other, _) = routes.open(Arc::clone(&stub), 2, ttl, None);
-    let (second, _) = routes.open(stub, 1, ttl, None);
+    let (first, _) = routes.open(Arc::clone(&stub), 1, ttl, None, StartedFrom::Browser);
+    let (other, _) = routes.open(Arc::clone(&stub), 2, ttl, None, StartedFrom::Browser);
+    let (second, _) = routes.open(stub, 1, ttl, None, StartedFrom::Browser);
     assert_eq!(routes.signing_in(1), ["audible"]);
     routes.close(&second);
     assert!(routes.signing_in(1).is_empty());
@@ -1363,4 +1417,174 @@ fn key_errors_answer_like_their_library_error() {
     let portal = super::PortalError::from(integration);
     assert_eq!(portal.status, StatusCode::BAD_REQUEST);
     assert!(portal.message.contains(message));
+}
+
+/// A clerk starts its person's sign-in with their card: the answer is a
+/// path that leads one browser to the sign-in, the list says it is open,
+/// and the last page is the library's own, with the way back to the app
+/// only for a clerk that is one.
+#[tokio::test]
+async fn a_clerk_starts_a_sign_in_through_a_one_use_path() {
+    let finish = Arc::new(tokio::sync::Notify::new());
+    let stub: Arc<dyn ContentSource> = Arc::new(SignInStub {
+        finish: Arc::clone(&finish),
+        seen: Arc::new(std::sync::Mutex::new(Vec::new())),
+    });
+    let (state, library, cookie, _) = harness_state(vec![stub]).await;
+    let identity = portal_identity(&library, &cookie).await;
+    let app = portal_spa_router(state.clone());
+    let clerk = crate::portal::clerk_store_router(state)
+        .layer(axum::Extension(crate::portal::CardIdentity(identity)));
+
+    for in_app in [true, false] {
+        let (status, _, body) = call(
+            &clerk,
+            "POST",
+            "/stores/sign-in",
+            None,
+            Some(json!({"store": "audible", "app": in_app})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let path = body["path"].as_str().unwrap().to_owned();
+        assert!(bookclerk_node_proto::is_sign_in_page_path(&path), "{path}");
+
+        let (_, _, body) = call(&clerk, "GET", "/stores", None, None).await;
+        assert_eq!(body["may_connect"], true);
+        assert_eq!(body["stores"][0]["id"], "audible");
+        assert_eq!(body["stores"][0]["auth"], "browser");
+        assert_eq!(body["stores"][0]["signing_in"], true);
+
+        // Asking without visiting does not spend it; the visit does.
+        let (status, _, _) = sign_in_page(&app, "HEAD", &path, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, headers, _) = sign_in_page(&app, "GET", &path, None).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+        let start = headers[header::LOCATION].to_str().unwrap().to_owned();
+        assert_ne!(start, path);
+        let (status, _, _) = sign_in_page(&app, "GET", &path, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        let (status, _, body) = sign_in_page(&app, "GET", &start, None).await;
+        assert_eq!(
+            (status, body.as_str()),
+            (StatusCode::OK, "<form method=post>")
+        );
+        let (status, headers, body) =
+            sign_in_page(&app, "GET", &format!("{start}/done"), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("sign-in is done"), "{body}");
+        assert_eq!(body.contains("href=\"bookclerk://open\""), in_app, "{body}");
+        let policy = headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+        assert!(policy.starts_with("default-src 'none'"), "{policy}");
+    }
+}
+
+/// The portal identity `cookie`'s session belongs to.
+async fn portal_identity(library: &LibraryStore, cookie: &str) -> i64 {
+    let token = cookie.split_once('=').unwrap().1;
+    crate::tickets::identity_from_session(library, token)
+        .await
+        .unwrap()
+        .unwrap()
+        .id
+}
+
+/// A clerk's requests follow the Accounts page's rules: a password store
+/// connects and is listed, an unknown store, a store that signs in another
+/// way and a person the administrator stopped are refused, and a request
+/// the daemon added no card to is never served, whatever cookie it carries.
+#[tokio::test]
+async fn a_clerk_connects_a_password_store_under_the_accounts_rules() {
+    // Two plugins under one id: neither can be named, so neither is listed.
+    let mut sources = stores();
+    for key in ["test:source-twin-a", "test:source-twin-b"] {
+        sources.push(Arc::new(StubSource {
+            id: "twin",
+            key,
+            mode: PortalAuthMode::Password,
+            refusal: None,
+            stops_member: None,
+        }));
+    }
+    let (state, library, cookie, ends) = harness_state(sources).await;
+    let identity = portal_identity(&library, &cookie).await;
+    let app = portal_spa_router(state.clone());
+    let bare = crate::portal::clerk_store_router(state);
+    let clerk = bare
+        .clone()
+        .layer(axum::Extension(crate::portal::CardIdentity(identity)));
+    let start = |store: &str| json!({"store": store, "app": true});
+    let password = |store: &str| {
+        let mut body = credentials();
+        body["store"] = json!(store);
+        body
+    };
+
+    // The password is scrubbed from logs from here on; one too long to be a
+    // password reaches no store.
+    let mut first = password("libro");
+    let typed = ["shelf", "ladder", "lamp"].join("-");
+    first["password"] = json!(typed);
+    assert!(!bookclerk_config::contains_registered_secret(&typed));
+    let (status, _, body) = call(&clerk, "POST", "/stores/password", None, Some(first)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert!(bookclerk_config::contains_registered_secret(&typed));
+    let mut long = credentials();
+    long["password"] = json!("x".repeat(1025));
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/sources/libro/login",
+        Some(&cookie),
+        Some(long),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(ends.lock().unwrap().len(), 1);
+    let (_, _, body) = call(&clerk, "GET", "/stores", None, None).await;
+    assert_eq!(
+        body["accounts"],
+        json!([{"store": "libro", "account_id": "reader@example.com", "label": null, "active": true}])
+    );
+    let auths: std::collections::BTreeMap<&str, &str> = body["stores"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|store| {
+            (
+                store["id"].as_str().unwrap(),
+                store["auth"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    let want = [("audible", "browser"), ("libro", "password")];
+    assert_eq!(auths, want.into());
+    let text = body.to_string();
+    assert!(bookclerk_node_proto::parse_clerk_stores(text.as_bytes()).is_some());
+
+    for (path, body) in [
+        ("/stores/sign-in", start("nope")),
+        ("/stores/sign-in", start("libro")),
+        ("/stores/password", password("audible")),
+    ] {
+        let (status, _, answer) = call(&clerk, "POST", path, None, Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {answer}");
+    }
+
+    let member = library.list_users().await.unwrap()[0].id;
+    allow_linking(&library, member, false).await;
+    for (path, body) in [
+        ("/stores/sign-in", start("audible")),
+        ("/stores/password", password("libro")),
+    ] {
+        let (status, _, _) = call(&clerk, "POST", path, None, Some(body)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+    }
+    let (_, _, body) = call(&clerk, "GET", "/stores", None, None).await;
+    assert_eq!(body["may_connect"], false);
+
+    let (status, _, _) = call(&bare, "GET", "/stores", Some(&cookie), None).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
 }

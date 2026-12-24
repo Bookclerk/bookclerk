@@ -116,20 +116,18 @@ function FacetChoices({
   }, [facet, reads, startRead]);
   useLoad(load);
 
-  if (options === null) {
-    return failed ? (
-      <div className="flex items-center gap-2 px-1 text-sm">
-        <p className="text-brick-text" role="alert">
-          Couldn&apos;t load this list.
-        </p>
-        <Button variant="secondary" className="h-7 px-2 text-xs" onClick={() => void load()}>
-          Try again
-        </Button>
-      </div>
-    ) : (
-      <p className="px-1 text-sm text-ink/70">Loading…</p>
-    );
-  }
+  // Beside the values of an earlier read, which stay until one succeeds.
+  const failure = failed ? (
+    <div className="flex items-center gap-2 px-1 text-sm">
+      <p className="text-brick-text" role="alert">
+        {options === null ? "Couldn't load this list." : "Couldn't refresh this list."}
+      </p>
+      <Button variant="secondary" className="h-7 px-2 text-xs" onClick={() => void load()}>
+        Try again
+      </Button>
+    </div>
+  ) : null;
+  if (options === null) return failure ?? <p className="px-1 text-sm text-ink/70">Loading…</p>;
   const chosen = filters[facet] ?? [];
   const nameOf = (option: FacetOption) =>
     facet === "source" ? storeLabel(option.label) : option.label;
@@ -139,7 +137,9 @@ function FacetChoices({
     ...chosen.filter((v) => !known.has(v)).map((value): FacetOption => ({ value, label: value })),
     ...options,
   ];
-  if (all.length === 0) return <p className="px-1 text-sm text-ink/70">None in this library.</p>;
+  if (all.length === 0) {
+    return failure ?? <p className="px-1 text-sm text-ink/70">None in this library.</p>;
+  }
   const wanted = find.trim().toLocaleLowerCase();
   const matches = wanted
     ? all.filter((option) => nameOf(option).toLocaleLowerCase().includes(wanted))
@@ -149,6 +149,7 @@ function FacetChoices({
   const label = FILTER_LISTS.find((list) => list.facet === facet)?.label ?? facet;
   return (
     <>
+      {failure}
       {all.length > FIND_FROM ? (
         <Input
           type="search"

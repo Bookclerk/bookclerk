@@ -3,7 +3,7 @@
 //! `GET /api/request-queue` used to rank every open request inside the page
 //! request, reading the whole library and listening history each time. The
 //! `discover_request_queue` job now ranks the queue when a taste event
-//! (`wishlist_changed`, `book_acquired`, `listening_synced`) says it may have
+//! (`wishlist_*`, `book_acquired`, `progress_finished`) says it may have
 //! moved, and stores one small row per queue entry here: its taste score,
 //! its taste reasons and whether the library already holds it. The route
 //! joins those rows with the open requests, so titles, covers, wish counts
