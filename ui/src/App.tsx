@@ -336,25 +336,32 @@ export default function App() {
     };
   }, [impersonating]);
 
-  // Whether books show their taste match; null until the viewer's choice is read.
-  const [storedTasteMatch, setStoredTasteMatch] = useState<boolean | null>(null);
+  // Whether books show their taste match, and whose choice that is: starting or
+  // ending an impersonation reads the preferences of the person now viewed.
+  const viewer = session
+    ? `${session.user?.id ?? ""}:${session.impersonating?.user_id ?? "self"}`
+    : null;
+  const [tasteMatchRead, setTasteMatchRead] = useState<{ viewer: string; shown: boolean } | null>(
+    null,
+  );
+  const storedTasteMatch = tasteMatchRead?.viewer === viewer ? tasteMatchRead.shown : null;
   useEffect(() => {
-    if (auth !== "authed") return;
+    if (auth !== "authed" || viewer === null) return;
     let cancelled = false;
     void fetchPreferences()
       .then((prefs) => {
         if (cancelled) return;
         setThemePreference(prefs.theme);
-        setStoredTasteMatch(prefs.show_taste_match);
+        setTasteMatchRead({ viewer, shown: prefs.show_taste_match });
       })
       .catch(() => {
         // Keep the local theme, and show the match as it starts out.
-        if (!cancelled) setStoredTasteMatch(true);
+        if (!cancelled) setTasteMatchRead({ viewer, shown: true });
       });
     return () => {
       cancelled = true;
     };
-  }, [auth, setThemePreference]);
+  }, [auth, viewer, setThemePreference]);
 
   useEffect(() => {
     if (!knownPath || auth !== "authed") return;
@@ -711,6 +718,7 @@ export default function App() {
   return (
     <PreferencesProvider
       defaultView={session.default_view}
+      viewer={viewer ?? ""}
       storedTasteMatch={storedTasteMatch}
       onDefaultViewChange={(v) => setSession((s) => (s ? { ...s, default_view: v } : s))}
     >

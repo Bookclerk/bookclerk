@@ -2203,6 +2203,40 @@ test("ending an impersonation reads the layout of the person who is back", async
   await expect(choice("List")).toHaveAttribute("aria-pressed", "true");
 });
 
+test("each person's own choice decides whether books show their taste match", async ({ page }) => {
+  await serveSamples(page, "owner");
+  const me = answer("owner", "GET", "/api/auth/me")!.json as object;
+  const stored = answer("owner", "GET", "/api/preferences")!.json as object;
+  let over = false;
+  await page.route("**/api/auth/me", (route) =>
+    route.fulfill({
+      json: over
+        ? me
+        : { ...me, impersonating: { user_id: 2, display_name: "Ben", expires_in_secs: 900 } },
+    }),
+  );
+  await page.route("**/api/auth/impersonate", (route) => {
+    over = true;
+    return route.fulfill({ json: {} });
+  });
+  await page.route("**/api/preferences", (route) =>
+    route.fulfill({ json: { ...stored, show_taste_match: over } }),
+  );
+  await page.goto(APP_ORIGIN + "/library");
+  const matches = page.getByText(/% match with your taste$/);
+  await expect(page.locator("[data-work-id]").first()).toBeVisible();
+  // The dialog holds what it read: that must not outlast the person either.
+  await accountMenu(page).click();
+  await page.getByRole("button", { name: "Preferences" }).click();
+  await expect(
+    page.getByRole("checkbox", { name: "Show how well books match my taste" }),
+  ).not.toBeChecked();
+  await page.keyboard.press("Escape");
+  await expect(matches).toHaveCount(0);
+  await page.getByRole("button", { name: "Stop", exact: true }).click();
+  await expect(matches.first()).toBeAttached();
+});
+
 test("a shared address with someone's own filters shows the operator every book", async ({
   page,
 }) => {
