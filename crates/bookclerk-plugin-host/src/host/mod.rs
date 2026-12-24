@@ -37,6 +37,7 @@ pub use plugin_backups::{
     LiveBindingUnits,
 };
 pub use sign_in_refresh::RefreshLease;
+pub(crate) use sign_in_refresh::WAKE_LIMIT;
 pub(crate) use source::list_scope_accounts;
 pub use source::{ExternalSource, HandedPass, HandedScan, RefreshedCredentialSink};
 

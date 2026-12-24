@@ -41,7 +41,7 @@ const _: () = {
         + REFRESH_LIMIT.as_secs()
         + SAVE_LIMIT.as_secs();
     assert!(longest < crate::STOREFRONT_IDLE_TIMEOUT.as_secs());
-    assert!(longest + 60 <= LEASE_TTL.as_secs());
+    assert!(WAKE_LIMIT.as_secs() + longest + 60 <= LEASE_TTL.as_secs());
 };
 
 /// How long a sign-in is used as stored after a refresh failed, and the
@@ -49,14 +49,19 @@ const _: () = {
 const RETRY: Duration = Duration::from_secs(60);
 
 /// How long a node holds an account's lease without renewing it. It covers a
-/// whole refresh, reads and saves that hang included, with a minute to spare.
+/// whole refresh, starting a sleeping guest and reads and saves that hang
+/// included, with a minute to spare.
 /// So a node that cannot reach the library to renew the lease still has the
 /// account to itself until its guest has answered. A node that dies during a
 /// refresh leaves the stored sign-in in use for that long.
-const LEASE_TTL: Duration = Duration::from_secs(6 * 60);
+const LEASE_TTL: Duration = Duration::from_secs(7 * 60);
 
 /// How often a held lease is renewed.
 const LEASE_RENEW: Duration = Duration::from_secs(30);
+
+/// Longest a refresh waits for a sleeping storefront to start. The start
+/// carries on without it, so the next refresh finds the guest running.
+pub(crate) const WAKE_LIMIT: Duration = Duration::from_secs(60);
 
 /// Longest each of the two reads before the guest is asked may take: which
 /// sign-in to renew, and who keeps it.

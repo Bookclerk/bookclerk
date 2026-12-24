@@ -526,3 +526,33 @@ async fn a_sleeping_storefront_wakes_to_refresh_a_sign_in() {
     assert!(refresh.refreshed);
     assert_eq!(started.lock().expect("started guests").len(), 1);
 }
+
+/// Starter double whose guest never gets ready.
+struct StuckStarter;
+
+#[async_trait]
+impl GuestStarter<dyn AwakeSource> for StuckStarter {
+    async fn start_guest(&self) -> std::result::Result<Arc<dyn AwakeSource>, String> {
+        std::future::pending().await
+    }
+}
+
+#[tokio::test]
+async fn a_refresh_gives_up_on_a_storefront_that_does_not_start() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let scope = scope(&dir).await;
+    let proxy = OnDemandSource::wrap(
+        FakeSource::new() as Arc<dyn AwakeSource>,
+        "store-instance",
+        Box::new(StuckStarter),
+        Duration::from_millis(30),
+    );
+    wait_asleep(&proxy).await;
+    tokio::time::pause();
+    let started = tokio::time::Instant::now();
+    let refresh = proxy
+        .refresh_credentials(&scope, "a", Duration::from_secs(60))
+        .await;
+    assert!(refresh.is_err());
+    assert!(started.elapsed() < crate::host::WAKE_LIMIT + Duration::from_secs(1));
+}
