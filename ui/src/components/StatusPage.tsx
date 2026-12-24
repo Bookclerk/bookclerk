@@ -143,8 +143,8 @@ export function StatusPage({ onLogout, nav }: { onLogout: () => void; nav: AppNa
             <p className="text-sm text-ink/70">
               Library health from every node's heartbeat.{" "}
               {owned
-                ? "Below are the nodes you own; change their budgets in Settings → Nodes."
-                : "Change budgets, labels, and owners in Settings → Nodes."}
+                ? "Below are the nodes you own; change their budgets in Settings → Branches."
+                : "Change budgets, labels, and owners in Settings → Branches."}
             </p>
           </div>
           {error ? <p className="text-sm text-brick-text">{error}</p> : null}

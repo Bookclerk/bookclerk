@@ -1,6 +1,7 @@
 import type { AppView, EntityKind } from "@/lib/api";
 import { UPKEEP_PARAM } from "@/lib/activity";
 import { LIBRARY_PARAMS } from "@/lib/libraryAddress";
+import { pathForSettings, settingsFromPath, type SettingsRoute } from "@/lib/settingsPages";
 
 /** The library's consent page for a branch's sign-in. */
 export const JOIN_APPROVE_PATH = "/join/approve";
@@ -126,7 +127,11 @@ export function joinPage(pathname: string = window.location.pathname): JoinPage 
  * @returns True when the path is owned by the React SPA.
  */
 export function isAppPath(pathname: string): boolean {
-  return APP_PATHS.has(normalizePathname(pathname)) || entityFromPath(pathname) !== null;
+  return (
+    APP_PATHS.has(normalizePathname(pathname)) ||
+    entityFromPath(pathname) !== null ||
+    settingsFromPath(pathname) !== null
+  );
 }
 
 /** A series, author or narrator page and the view it was opened from. */
@@ -214,10 +219,8 @@ export function viewFromPath(pathname: string): AppView | null {
       return "observability";
     case "/activity":
       return "activity";
-    case "/settings":
-      return "settings";
     default:
-      return null;
+      return settingsFromPath(pathname) ? "settings" : null;
   }
 }
 
@@ -345,9 +348,18 @@ export function dropTicketUnlessInvitePath(): void {
  *
  * @param view - View to reflect in the path.
  * @param mode - History `push` (default) or `replace`.
+ * @param settings - The Settings page, when `view` is Settings; the page the
+ *   address already names when omitted.
  */
-export function syncUrlToView(view: AppView, mode: "push" | "replace" = "push") {
-  const next = pathForView(view);
+export function syncUrlToView(
+  view: AppView,
+  mode: "push" | "replace" = "push",
+  settings?: SettingsRoute,
+) {
+  const next =
+    view === "settings"
+      ? pathForSettings(settings ?? settingsFromPath(window.location.pathname) ?? { page: null })
+      : pathForView(view);
   const params = new URLSearchParams(window.location.search);
   params.delete("ticket");
   params.delete("sso_error");

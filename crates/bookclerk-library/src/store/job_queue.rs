@@ -20,6 +20,16 @@ use crate::models::{
 };
 use crate::store_support::{bump_on, exec_bumped_via, sea_probe, Bump, LiveTopic};
 
+/// What [`LibraryStore::sweep_job_leases`] did and found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LeaseSweep {
+    /// Jobs moved out of `running` because their lease had run out.
+    pub reclaimed: u32,
+    /// When the earliest lease still held runs out unless its worker renews
+    /// it; `None` when no job is running.
+    pub next_expiry: Option<chrono::DateTime<Utc>>,
+}
+
 impl LibraryStore {
     /// When the next waiting job of `resource_class` comes due: the
     /// earliest `run_after` of a pending job that is not due yet.
@@ -1272,6 +1282,20 @@ impl LibraryStore {
     ///
     /// Returns [`LibraryError::Orm`] when the update fails.
     pub async fn reclaim_expired_leases(&self) -> Result<u32> {
+        Ok(self.sweep_job_leases().await?.reclaimed)
+    }
+
+    /// [`Self::reclaim_expired_leases`], also answering when the next lease
+    /// runs out.
+    ///
+    /// The sweep reads every running job anyway, so the answer costs no
+    /// further read. An idle worker sleeps no longer than until then, so a
+    /// crashed node's job is picked up as its lease ends.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when the read or an update fails.
+    pub async fn sweep_job_leases(&self) -> Result<LeaseSweep> {
         let now = Utc::now();
         let now_s = now.to_rfc3339();
         let running = jobs::Entity::find()
@@ -1280,13 +1304,11 @@ impl LibraryStore {
             .await
             .map_err(LibraryError::Orm)?;
         let mut n = 0u32;
+        let mut next_expiry: Option<chrono::DateTime<Utc>> = None;
         for model in running {
-            let expired = model
-                .lease_expires_at
-                .as_deref()
-                .map(parse_dt)
-                .is_none_or(|exp| exp <= now);
-            if !expired {
+            let expires = model.lease_expires_at.as_deref().map(parse_dt);
+            if let Some(live) = expires.filter(|at| *at > now) {
+                next_expiry = Some(next_expiry.map_or(live, |next| next.min(live)));
                 continue;
             }
             if model.cancel_requested != 0 {
@@ -1368,7 +1390,10 @@ impl LibraryStore {
                 n += 1;
             }
         }
-        Ok(n)
+        Ok(LeaseSweep {
+            reclaimed: n,
+            next_expiry,
+        })
     }
 
     /// Load one job by id, rejecting unreadable rows as `invalid_job`.

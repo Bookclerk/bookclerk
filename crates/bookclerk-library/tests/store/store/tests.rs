@@ -2903,6 +2903,89 @@ async fn next_job_due_answers_jobs_due_after_the_claim_started() {
     );
 }
 
+/// A lease sweep answers when the earliest lease still held runs out, and
+/// a lease that already ran out is reclaimed instead of answered.
+#[tokio::test]
+async fn a_job_lease_sweep_answers_the_next_expiry_under_every_profile() {
+    for profile in crate::test_support::Profile::ALL {
+        let name = profile.name();
+        let store = crate::test_support::sqlite::memory(profile)
+            .await
+            .into_store();
+        let idle = store.sweep_job_leases().await.unwrap();
+        assert_eq!((idle.reclaimed, idle.next_expiry), (0, None), "{name}");
+
+        let mut claimed = Vec::new();
+        for account in ["one", "two"] {
+            let spec = EnqueueJobSpec {
+                payload: JobPayload {
+                    account: Some(account.into()),
+                    ..JobPayload::default()
+                },
+                ..scan_spec(Some(account), 32)
+            };
+            store.enqueue_job(spec).await.unwrap();
+            claimed.push(claim_job_routed(&store, account).await);
+        }
+        let expires = |job: &JobRecord| job.lease_expires_at.expect("a running job's lease");
+        let earliest = expires(&claimed[0]).min(expires(&claimed[1]));
+        let held = store.sweep_job_leases().await.unwrap();
+        assert_eq!(
+            (held.reclaimed, held.next_expiry),
+            (0, Some(earliest)),
+            "{name}"
+        );
+
+        store
+            .db()
+            .execute_unprepared(&format!(
+                "UPDATE jobs SET lease_expires_at = '2000-01-01T00:00:00+00:00' WHERE id = '{}'",
+                claimed[0].id
+            ))
+            .await
+            .unwrap();
+        let swept = store.sweep_job_leases().await.unwrap();
+        assert_eq!(
+            (swept.reclaimed, swept.next_expiry),
+            (1, Some(expires(&claimed[1]))),
+            "{name}"
+        );
+    }
+}
+
+/// The idle delivery worker's other wake-up time: the earliest lease of a
+/// running delivery that had not run out when the pass started.
+#[tokio::test]
+async fn the_next_delivery_lease_expiry_is_answered_under_every_profile() {
+    for profile in crate::test_support::Profile::ALL {
+        let name = profile.name();
+        let store = crate::test_support::sqlite::memory(profile)
+            .await
+            .into_store();
+        let started = chrono::Utc::now();
+        let next = |after| store.next_event_delivery_lease_expiry(after);
+        assert_eq!(next(started).await.unwrap(), None, "{name}");
+        let created = persist_outbox_event(
+            &store,
+            outbox_spec("book_acquired", "book_acquired:lease", "{}"),
+        )
+        .await
+        .unwrap();
+        let id = expect_created(created);
+        store
+            .dispatch_event_deliveries(&id, &[EventSubscriber::plugin("echo")], "op")
+            .await
+            .unwrap();
+        assert_eq!(next(started).await.unwrap(), None, "{name}: only pending");
+        let running = claim_delivery(&store, "worker").await;
+        let expires = next(started).await.unwrap().expect("a held lease");
+        assert!(expires > started, "{name}");
+        assert_eq!(next(expires).await.unwrap(), None, "{name}");
+        assert!(store.ack_event_delivery(&running.fence()).await.unwrap());
+        assert_eq!(next(started).await.unwrap(), None, "{name}: finished");
+    }
+}
+
 /// A retry shares the original subject job's slots, even if a store moved
 /// nodes. A repeated request consumes no second slot.
 #[tokio::test]

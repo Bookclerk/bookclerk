@@ -1,6 +1,6 @@
 //! Operator API for joining a library from the web UI, and for leaving one
 //! (the welcome screen, the Join wizard and its "I have an invite" tab, and
-//! Settings → Library → Leave library).
+//! Settings → Branches → Leave library).
 //!
 //! - `GET /api/config/join`: whether this is a fresh install (no Owner,
 //!   no Administrator, no library link, no library card), and the links it
@@ -40,7 +40,7 @@
 //!   branch of, with their sharing and work settings.
 //! - `POST /api/config/join/sharing` `{library_id, share_books,
 //!   include_branches, work_for_members?, keep_member_copies?,
-//!   list_members_books?, keep_copies?}`: Settings → Library's "Share this
+//!   list_members_books?, keep_copies?}`: Settings → Branches' "Share this
 //!   branch's books with *library*" and "Include books from my own
 //!   branches" (the catalog sync reports them to the library at once),
 //!   "Download for other members of *library*" and "Keep copies of other
@@ -1592,7 +1592,7 @@ fn branch_actor(actor: &bookclerk_control_plane::ConfigActor) -> String {
     }
 }
 
-/// `POST /api/config/join/capacity`: Settings → Library's job cap for one
+/// `POST /api/config/join/capacity`: Settings → Branches' job cap for one
 /// library this install is a branch of. The operator or an Owner (verified
 /// from the stored role); anyone else gets 403. The running link's share
 /// changes at once: its claims stop at the new share and its next
@@ -1674,7 +1674,7 @@ pub async fn post_join_capacity(
     }
 }
 
-/// `GET /api/config/join/sharing`: Settings → Library for the operator or
+/// `GET /api/config/join/sharing`: Settings → Branches for the operator or
 /// an Owner: every library this install is a branch of, with its two
 /// sharing settings (`{libraries: [...]}`).
 #[utoipa::path(
@@ -1711,7 +1711,7 @@ pub async fn get_join_sharing(
     }
 }
 
-/// `POST /api/config/join/sharing`: Settings → Library's sharing and work
+/// `POST /api/config/join/sharing`: Settings → Branches' sharing and work
 /// settings for one library this install is a branch of (the two
 /// book-sharing settings, the two work settings, and optionally "List my
 /// members' books"). The operator or

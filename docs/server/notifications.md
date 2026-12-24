@@ -356,7 +356,7 @@ What the server answers decides what happens next:
 
 ## Account mail
 
-Account mail is what the library sends about a patron's own account:
+Account mail (**Mail to patrons** in Settings) is what the library sends about a patron's own account:
 invites, links that verify an email address, password-reset links,
 the notice that a password was changed, and the notices of a
 [recovery without a second factor](sign-in.md#recovery-without-a-second-factor)
@@ -373,14 +373,14 @@ To turn it on:
 2. Set the library's public address, `integrations.public_origin`. Every
    link in account mail is built from it, never from the address a
    request happened to use.
-3. Open **Settings → Notifications → Account mail**, pick the instance
+3. Open **Settings → Signing in → Mail to patrons**, pick the instance
    and select **Send a test** to mail your own address. The page says
    whether account mail is ready and when a test last arrived.
 
 Once it is ready:
 
 - **Invites go by email.** Creating a user with an email address mails
-  them the invite instead of handing you a link. **Email invite** on a
+  them the invite instead of handing you a link. **Email an invitation** on a
   user sends a new one. An invite works once and for 7 days, and only
   the newest one works: each send voids the user's other unused invites.
   Using an emailed invite verifies that address. The invite names the
@@ -488,10 +488,10 @@ after that write, on a best-effort basis: if it cannot be queued, the
 reset, the sign-outs and the audit row still stand, and the failure is
 logged.
 
-An administrator can still reset a password from **Settings → Users**:
-**Reset password** signs the user out and shows a link to send them, and
-**Email the link** mails them a new invite instead when they have an
-address.
+An administrator can still reset a password from **Settings → All patrons**:
+open the patron, then **Get them back in**. **Reset password** signs them out
+and shows a link to send them, and **Email a new one** mails them a new invite
+instead when they have an address.
 
 The web API (no sign-in needed; the link is the proof):
 

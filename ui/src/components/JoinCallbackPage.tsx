@@ -30,7 +30,7 @@ type Phase =
 
 /** Props for {@link JoinCallbackPage}. */
 export interface JoinCallbackPageProps {
-  /** Opens Settings → Library (the consent list). */
+  /** Opens Settings → Branches (the consent list). */
   onOpenLibrary: () => void;
 }
 
@@ -140,7 +140,7 @@ export function JoinCallbackPage({ onOpenLibrary }: JoinCallbackPageProps) {
             variant={phase.retry ? "secondary" : "primary"}
             onClick={onOpenLibrary}
           >
-            Back to Settings → Library
+            Back to Settings → Branches
           </Button>
         </div>
       </JoinShell>

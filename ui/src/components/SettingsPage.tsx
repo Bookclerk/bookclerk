@@ -1,26 +1,28 @@
-import { useCallback, useMemo, useState, type FormEvent, type ReactNode } from "react";
-import { ChevronDown, ChevronRight, RefreshCw } from "lucide-react";
-import { AccountSettingsPanel } from "@/components/AccountSettingsPanel";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
+import { ChevronDown, ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
 import type { AppNavProps } from "@/components/AppNav";
 import { AppTopBar } from "@/components/AppTopBar";
 import { LogoTile } from "@/components/LogoTile";
-import { PageHeading } from "@/components/PageHeading";
 import { ErrorStatePage } from "@/components/ErrorStatePage";
 import { BranchesPanel } from "@/components/BranchesPanel";
-import { canChangeBranchSharing } from "@/lib/join";
 import { SharedBranchesPanel } from "@/components/SharedBranchesPanel";
-import { ClerkCardsPanel } from "@/components/ClerkCardsPanel";
 import { LibraryConsentsPanel } from "@/components/LibraryConsentsPanel";
 import { NodesPanel } from "@/components/NodesPanel";
-import { OidcSettingsPanel } from "@/components/OidcSettingsPanel";
 import { OutputSettingsPanel } from "@/components/OutputSettingsPanel";
 import { DeliverabilityPanel } from "@/components/DeliverabilityPanel";
 import { GuidedSetupPanel } from "@/components/GuidedSetupPanel";
 import { PlacementBadge, PlacementPanel } from "@/components/PlacementPanel";
 import { RecoveryCopyReminder } from "@/components/RecoveryCopy";
 import { StorageSyncBadge } from "@/components/StorageSyncBadge";
-import { AccountMailPanel } from "@/components/AccountMailPanel";
-import { UserManagementPanel } from "@/components/UserManagementPanel";
 import {
   PluginConsentDialog,
   type PluginConsentGrantDraft,
@@ -29,11 +31,23 @@ import { CpuCoresSlider } from "@/components/CpuCoresSlider";
 import { ModelPicker } from "@/components/ModelPicker";
 import { DiagnosticsReportsList, DiagnosticsSharingFields } from "@/components/DiagnosticsSettings";
 import { SettingsTableEditor } from "@/components/SettingsTableEditor";
+import { AccountPage } from "@/components/settings/AccountPage";
+import { DevicesPage } from "@/components/settings/DevicesPage";
+import { FocusedRowContext, type FocusedRow } from "@/components/settings/focusedRow";
+import { OtherLibrariesPage } from "@/components/settings/OtherLibrariesPage";
+import { PatronPage } from "@/components/settings/PatronPage";
+import { PatronsPage } from "@/components/settings/PatronsPage";
+import { SettingsTitle } from "@/components/settings/rows";
+import { RulesPage } from "@/components/settings/RulesPage";
+import { SettingsIndex, SettingsNav } from "@/components/settings/SettingsNav";
+import { SignInPage } from "@/components/settings/SignInPage";
+import { usePendingRecoveries } from "@/components/settings/usePendingRecoveries";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
   approvePluginConsent,
+  endElevate,
   fetchPluginConsent,
   fetchPluginInstanceConfig,
   fetchSettings,
@@ -57,7 +71,15 @@ import {
   type SettingsResponse,
 } from "@/lib/api";
 import { storeIconSrc } from "@/lib/catalogTitle";
-import { showStatusNav } from "@/lib/nav";
+import { inAppClick } from "@/lib/links";
+import {
+  canSeeSettingsPage,
+  pathForSettings,
+  settingsAccess,
+  settingsPageInfo,
+  type SettingsPageId,
+  type SettingsRoute,
+} from "@/lib/settingsPages";
 import { inexactNumberSetting, parseRows, rowsProblem } from "@/lib/settingsTable";
 import { cn, pageHeaderClass, pageWidthClass } from "@/lib/utils";
 import { useKeyChanged, useLoadOn } from "@/lib/hooks";
@@ -81,18 +103,28 @@ const DEFAULT_DAEMON_PORT = "8787";
 
 type ListenExposure = "localhost" | "all" | "custom";
 type ListenRow = { host: string; port: string };
-/** A Settings section. `libraries` is shown as "Library" (this server as a branch). */
-export type SettingsTab =
-  | "account"
-  | "users"
-  | "signin"
-  | "server"
-  | "plugins"
-  | "output"
-  | "nodes"
-  | "branches"
-  | "shared_branches"
-  | "libraries";
+
+/**
+ * The pages that edit the server's settings together, with one Save.
+ *
+ * Each has the line that says what it holds.
+ */
+const SERVER_PAGES: Partial<Record<SettingsPageId, string>> = {
+  getting: "What happens when a store account has something new.",
+  plugins: "The stores, storage and other parts this library is made of.",
+  server: "Where this server answers, and what holds plugins in.",
+  reports: "What this server shares with the people who make Bookclerk.",
+};
+
+/** The pages made of rows, which stand in two columns where there is room for them. */
+const ROW_PAGES: ReadonlySet<SettingsPageId> = new Set([
+  "account",
+  "devices",
+  "linked",
+  "patrons",
+  "rules",
+  "signin",
+]);
 
 const ISOLATION_OPTIONS = [
   ["required", "Required"],
@@ -384,9 +416,13 @@ const selectClassName =
   "w-full rounded-md border border-ink/15 bg-card-strong px-3 py-2 text-sm text-ink shadow-sm focus:border-teal focus:outline-none focus:ring-2 focus:ring-teal/30";
 
 /**
- * Operator/user Settings — daemon listen, plugins, consent, and user admin.
+ * Settings: the navigation with its search box, and the page the address
+ * names. A phone shows the list of pages at `/settings` and one page at a
+ * time under it; a wider screen shows both side by side.
  *
- * @param props - Session hooks, nav, role, and optional session snapshot.
+ * @param props - `route` is the page from the address and `onOpen` opens
+ *   another; `ssoMismatch` is set when an operator sign-in through another
+ *   account came back for someone else.
  */
 export function SettingsPage({
   onLogout,
@@ -395,7 +431,9 @@ export function SettingsPage({
   nav,
   role,
   session,
-  initialTab,
+  route,
+  ssoMismatch,
+  onOpen,
 }: {
   onLogout: () => void;
   onSessionExpired: () => void;
@@ -403,8 +441,9 @@ export function SettingsPage({
   nav: AppNavProps;
   role?: AuthRole;
   session?: AuthSession | null;
-  /** Section to open first (default: Account). */
-  initialTab?: SettingsTab;
+  route: SettingsRoute;
+  ssoMismatch: boolean;
+  onOpen: (route: SettingsRoute) => void;
 }) {
   const [settings, setSettings] = useState<SettingsResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -464,7 +503,6 @@ export function SettingsPage({
   // loading rather than an empty list.
   const [usersLoaded, setUsersLoaded] = useState(false);
   const [usersError, setUsersError] = useState<string | null>(null);
-  const [usersBusy, setUsersBusy] = useState(false);
   const [sessions, setSessions] = useState<ListedSession[]>([]);
   const [sessionsBusy, setSessionsBusy] = useState(false);
   const [sessionsError, setSessionsError] = useState<string | null>(null);
@@ -500,61 +538,74 @@ export function SettingsPage({
     1,
     MAX_UPGRADE_DAILY_LIMIT,
   );
-  const isImpersonating = Boolean(session?.impersonating);
-  const showOperatorChrome = role === "operator" && !isImpersonating;
-  // Node administrators (Administrators, Owners, and Members who own a
-  // node) see the nodes they own; the API scopes the list.
-  const showNodes = showOperatorChrome || showStatusNav(role, session?.administers_nodes);
-  const showSignInSettings = role === "operator" || role === "owner";
-  // Settings → Library: the operator, or an Owner (the two sharing settings).
-  const showLibrary = canChangeBranchSharing(role, isImpersonating);
-  const canManageUsers = role === "operator" || role === "owner" || role === "administrator";
-  const showUserAdmin = canManageUsers;
-  const canManageOperator = showOperatorChrome;
-  const showBootstrap = showOperatorChrome && !loading && users.length === 0;
-  const adminCount = useMemo(
-    () => users.filter((user) => user.role === "administrator" && user.status === "active").length,
-    [users],
-  );
-  const currentUserId = session?.user?.id;
+  const access = useMemo(() => settingsAccess(role, session), [role, session]);
+  const canManageOperator = access.operator;
+  const showUserAdmin = access.managesPatrons;
+  const showBootstrap = canManageOperator && !loading && !usersError && users.length === 0;
+  const recoveries = usePendingRecoveries(showUserAdmin);
+  // The bare address shows Your account beside the navigation, and so does
+  // a page this session may not see (a role change, a setting turned off).
+  const page: SettingsPageId =
+    route.page !== null && canSeeSettingsPage(route.page, access) ? route.page : "account";
+  const onServerPage = SERVER_PAGES[page] !== undefined;
 
-  function resolveDefaultTab(): SettingsTab {
-    return initialTab ?? "account";
-  }
-
-  const [activeTab, setActiveTab] = useState<SettingsTab>("account");
-  const [tabInitialized, setTabInitialized] = useState(false);
+  const [focusedRow, setFocusedRow] = useState<FocusedRow>({ row: null, request: 0 });
+  const scroller = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLElement>(null);
+  const address = pathForSettings(route);
+  const shownAddress = useRef(address);
+  // Each page starts at its top. Before the page's own effects, so a row
+  // found by the search box still scrolls to itself.
+  useLayoutEffect(() => {
+    if (shownAddress.current === address) return;
+    scroller.current?.scrollTo({ top: 0 });
+  }, [address]);
+  // On a phone the link that was pressed is gone, and with it the keyboard's
+  // and the screen reader's place, so the page takes it.
+  useEffect(() => {
+    if (shownAddress.current === address) return;
+    shownAddress.current = address;
+    const active = document.activeElement;
+    const lost = !(active instanceof HTMLElement) || active === document.body;
+    if (lost || active.getClientRects().length === 0) content.current?.focus();
+  }, [address]);
 
   /**
-   * Opens `tab` because the reader chose it, so the default tab chosen when
-   * loading ends no longer replaces it.
+   * Opens a page.
    *
-   * @param tab - The tab to show.
+   * @param next - The page.
+   * @param row - The row to open on it, from the search box.
    */
-  function selectTab(tab: SettingsTab): void {
-    setTabInitialized(true);
-    setActiveTab(tab);
+  function openPage(next: SettingsPageId, row?: string): void {
+    setFocusedRow((current) => ({ row: row ?? null, request: current.request + 1 }));
+    onOpen({ page: next });
   }
 
-  // Once the first read ends, the default tab opens unless the reader
-  // already chose one. Both adjustments run while rendering, so a tab never
-  // paints before it is replaced.
-  if (!loading && !tabInitialized) {
-    setActiveTab(resolveDefaultTab());
-    setTabInitialized(true);
+  const elevation =
+    session?.elevated && session.user && !session.impersonating
+      ? { until: sessions.find((row) => row.is_current && row.elevated)?.expires_at ?? null }
+      : null;
+
+  async function onEndElevation() {
+    try {
+      await endElevate();
+    } catch {
+      // It may have ended by itself; reading the session again shows which.
+    }
+    await onSessionChange?.();
   }
 
-  // A tab this reader may not see (a role change, a setting turned off)
-  // falls back to Account.
-  const tabHidden =
-    (!showUserAdmin && activeTab === "users") ||
-    (!showSignInSettings &&
-      (activeTab === "signin" || activeTab === "branches" || activeTab === "shared_branches")) ||
-    (!showOperatorChrome &&
-      (activeTab === "server" || activeTab === "plugins" || activeTab === "output")) ||
-    (!showLibrary && activeTab === "libraries") ||
-    (!showNodes && activeTab === "nodes");
-  if (tabHidden) setActiveTab("account");
+  const waiting = new Set<SettingsPageId>();
+  if (session?.second_factor?.required && !session.second_factor.enrolled) waiting.add("account");
+  if (recoveries.pending.length > 0) waiting.add("patrons");
+  if (
+    settings?.plugins.some(
+      (plugin) =>
+        deploymentEnabled(plugin) && consentCoverage[pluginConsentKey(plugin)]?.covered === false,
+    )
+  ) {
+    waiting.add("plugins");
+  }
 
   function buildPluginValues(nextSettings: SettingsResponse): Record<string, string> {
     const out: Record<string, string> = {};
@@ -660,11 +711,14 @@ export function SettingsPage({
     });
   }
 
-  const operatorHasValidationErrors =
-    Object.keys(pluginErrors).length > 0 ||
-    daemonListenError !== null ||
-    confinementHasErrors ||
-    upgradeLimitError !== null;
+  // The pages of the shared form that hold a value to correct. Save sends
+  // them all, so any of them stops it.
+  const pagesWithErrors: SettingsPageId[] = [];
+  if (upgradeLimitError !== null) pagesWithErrors.push("getting");
+  if (Object.keys(pluginErrors).length > 0) pagesWithErrors.push("plugins");
+  if (daemonListenError !== null || confinementHasErrors) pagesWithErrors.push("server");
+  const operatorHasValidationErrors = pagesWithErrors.length > 0;
+  const errorElsewhere = pagesWithErrors.includes(page) ? undefined : pagesWithErrors[0];
 
   const pluginsByFamily = useMemo(() => {
     const buckets = new Map<string, PluginSettingsGroup[]>();
@@ -802,7 +856,7 @@ export function SettingsPage({
           setUsers(await listUsers());
         } catch (err) {
           setUsers([]);
-          setUsersError(err instanceof Error ? err.message : "Failed to load users");
+          setUsersError(err instanceof Error ? err.message : "Patrons could not be loaded");
         }
       } else {
         setUsers([]);
@@ -823,9 +877,11 @@ export function SettingsPage({
       setOperatorLoadError(err instanceof Error ? err.message : "Failed to load operator settings");
       if (showUserAdmin) {
         // The user list is read after operator settings, so it was skipped;
-        // say so on the User Management tab, which hides the page error.
+        // say so on the Patrons page, which hides the page error.
         setUsersError(
-          err instanceof Error ? `Users were not loaded: ${err.message}` : "Users were not loaded",
+          err instanceof Error
+            ? `Patrons were not loaded: ${err.message}`
+            : "Patrons were not loaded",
         );
       }
       setError(
@@ -1230,6 +1286,17 @@ export function SettingsPage({
     setSessions(await listSessions());
   }
 
+  async function onRefreshSessions() {
+    setSessionsBusy(true);
+    try {
+      await reloadSessions();
+    } catch (err) {
+      setSessionsError(err instanceof Error ? err.message : "Failed to load sessions");
+    } finally {
+      setSessionsBusy(false);
+    }
+  }
+
   async function onRevokeSession(id: number) {
     setSessionsBusy(true);
     setSessionsError(null);
@@ -1361,6 +1428,132 @@ export function SettingsPage({
     );
   }
 
+  /** The page itself, without the ones made of the server's settings form. */
+  function renderPage(): ReactNode {
+    switch (page) {
+      case "account":
+        return (
+          <AccountPage
+            key={session?.user?.id ?? "operator"}
+            session={session ?? null}
+            elevatedUntil={elevation?.until ?? null}
+            ssoMismatch={ssoMismatch}
+            onSessionChange={onSessionChange}
+            onDeleted={async () => {
+              // The account and its sessions are gone, so a sign-out that
+              // fails here is not a failed deletion.
+              await signOut().catch(() => undefined);
+              onLogout();
+            }}
+          />
+        );
+      case "devices":
+        return (
+          <DevicesPage
+            ownAccount={access.ownAccount}
+            sessions={sessions}
+            busy={sessionsBusy}
+            error={sessionsError}
+            onRefresh={() => void onRefreshSessions()}
+            onRevoke={(id) => void onRevokeSession(id)}
+            onRevokeOthers={() => void onRevokeOtherSessions()}
+          />
+        );
+      case "linked":
+        return <OtherLibrariesPage access={access} onSessionExpired={onSessionExpired} />;
+      case "patrons":
+        return route.patronId === undefined ? (
+          <PatronsPage
+            users={users}
+            setUsers={setUsers}
+            loading={!usersLoaded}
+            loadError={usersError}
+            firstOwner={showBootstrap}
+            session={session ?? null}
+            recoveries={recoveries}
+            onOpenPatron={(patronId) => onOpen({ page: "patrons", patronId })}
+            onUsersChanged={reloadUsers}
+          />
+        ) : (
+          <PatronPage
+            key={route.patronId}
+            patronId={route.patronId}
+            users={users}
+            setUsers={setUsers}
+            loading={!usersLoaded}
+            loadError={usersError}
+            access={access}
+            session={session ?? null}
+            onOpenPatrons={() => onOpen({ page: "patrons" })}
+            onSessionChange={onSessionChange}
+            onUsersChanged={reloadUsers}
+          />
+        );
+      case "rules":
+        return <RulesPage access={access} />;
+      case "signin":
+        return <SignInPage access={access} />;
+      case "files":
+        return (
+          <>
+            <SettingsTitle title="Files and names">
+              How a book is saved, everywhere it is stored.
+            </SettingsTitle>
+            <OutputSettingsPanel onSessionExpired={onSessionExpired} />
+          </>
+        );
+      case "branches":
+        return (
+          <>
+            <SettingsTitle title="Branches">
+              The places this library runs, and the libraries this server is a branch of.
+            </SettingsTitle>
+            {access.hasNodes ? <NodesPanel onSessionExpired={onSessionExpired} /> : null}
+            {access.ownsLibrary ? (
+              <>
+                <BranchesPanel
+                  onSessionExpired={onSessionExpired}
+                  canAddOwn={role !== "operator" && Boolean(session?.user)}
+                />
+                <SharedBranchesPanel
+                  onSessionExpired={onSessionExpired}
+                  canRemove={access.operator}
+                />
+              </>
+            ) : null}
+            {access.sharesBranch ? (
+              <LibraryConsentsPanel
+                onSessionExpired={onSessionExpired}
+                sharingOnly={!access.operator}
+              />
+            ) : null}
+          </>
+        );
+      case "getting":
+      case "plugins":
+      case "server":
+      case "reports":
+        return (
+          <SettingsTitle
+            title={settingsPageInfo(page).label}
+            actions={
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => void refresh()}
+                disabled={loading || saving}
+              >
+                <RefreshCw className="h-4 w-4" aria-hidden />
+                Refresh
+              </Button>
+            }
+          >
+            {SERVER_PAGES[page]}
+          </SettingsTitle>
+        );
+    }
+  }
+
   return (
     <div className="flex h-full flex-col">
       <header className={pageHeaderClass}>
@@ -1369,977 +1562,751 @@ export function SettingsPage({
         </div>
       </header>
 
-      <div className="min-h-0 flex-1 overflow-auto">
-        <main className={cn("flex w-full flex-col gap-8 px-4 py-6 sm:px-5", pageWidthClass)}>
-          <div className="space-y-3">
-            <PageHeading
-              title="Settings"
-              actions={
-                showOperatorChrome ? (
-                  <Button
-                    variant="secondary"
-                    onClick={() => void refresh()}
-                    disabled={loading || saving}
-                  >
-                    <RefreshCw className="h-4 w-4" />
-                    Refresh
-                  </Button>
-                ) : undefined
-              }
-            >
-              <p className="text-sm text-ink/70">
-                {showOperatorChrome
-                  ? "Account, users, sign-in providers, daemon, output packaging, and plugin knobs for this server."
-                  : showSignInSettings
-                    ? "Account security, user management, and sign-in providers."
-                    : showUserAdmin
-                      ? "Account security and user management. Preferences for Discover are in the account menu."
-                      : "Account security and sessions. Preferences for Discover are in the account menu."}
-              </p>
-            </PageHeading>
-
-            <div
-              className="flex flex-wrap gap-1 rounded-md border border-ink/10 bg-card p-1"
-              role="tablist"
-              aria-label="Settings sections"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === "account"}
-                className={cn(
-                  "rounded px-3 py-1.5 text-sm font-medium transition-colors",
-                  activeTab === "account"
-                    ? "bg-ink text-paper shadow-sm"
-                    : "text-ink/70 hover:text-ink",
-                )}
-                onClick={() => selectTab("account")}
-              >
-                Account
-              </button>
-              {showUserAdmin ? (
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTab === "users"}
-                  className={cn(
-                    "rounded px-3 py-1.5 text-sm font-medium transition-colors",
-                    activeTab === "users"
-                      ? "bg-ink text-paper shadow-sm"
-                      : "text-ink/70 hover:text-ink",
-                  )}
-                  onClick={() => selectTab("users")}
-                >
-                  User Management
-                </button>
-              ) : null}
-              {showSignInSettings ? (
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTab === "signin"}
-                  className={cn(
-                    "rounded px-3 py-1.5 text-sm font-medium transition-colors",
-                    activeTab === "signin"
-                      ? "bg-ink text-paper shadow-sm"
-                      : "text-ink/70 hover:text-ink",
-                  )}
-                  onClick={() => selectTab("signin")}
-                >
-                  Sign-in
-                </button>
-              ) : null}
-              {showOperatorChrome ? (
-                <>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeTab === "server"}
-                    className={cn(
-                      "rounded px-3 py-1.5 text-sm font-medium transition-colors",
-                      activeTab === "server"
-                        ? "bg-ink text-paper shadow-sm"
-                        : "text-ink/70 hover:text-ink",
-                    )}
-                    onClick={() => selectTab("server")}
-                  >
-                    Server Settings
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeTab === "plugins"}
-                    className={cn(
-                      "rounded px-3 py-1.5 text-sm font-medium transition-colors",
-                      activeTab === "plugins"
-                        ? "bg-ink text-paper shadow-sm"
-                        : "text-ink/70 hover:text-ink",
-                    )}
-                    onClick={() => selectTab("plugins")}
-                  >
-                    Plugins
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeTab === "output"}
-                    className={cn(
-                      "rounded px-3 py-1.5 text-sm font-medium transition-colors",
-                      activeTab === "output"
-                        ? "bg-ink text-paper shadow-sm"
-                        : "text-ink/70 hover:text-ink",
-                    )}
-                    onClick={() => selectTab("output")}
-                  >
-                    Output
-                  </button>
-                </>
-              ) : null}
-              {showNodes ? (
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTab === "nodes"}
-                  className={cn(
-                    "rounded px-3 py-1.5 text-sm font-medium transition-colors",
-                    activeTab === "nodes"
-                      ? "bg-ink text-paper shadow-sm"
-                      : "text-ink/70 hover:text-ink",
-                  )}
-                  onClick={() => selectTab("nodes")}
-                >
-                  Nodes
-                </button>
-              ) : null}
-              {showLibrary ? (
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTab === "libraries"}
-                  className={cn(
-                    "rounded px-3 py-1.5 text-sm font-medium transition-colors",
-                    activeTab === "libraries"
-                      ? "bg-ink text-paper shadow-sm"
-                      : "text-ink/70 hover:text-ink",
-                  )}
-                  onClick={() => selectTab("libraries")}
-                >
-                  Library
-                </button>
-              ) : null}
-              {showSignInSettings ? (
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTab === "branches"}
-                  className={cn(
-                    "rounded px-3 py-1.5 text-sm font-medium transition-colors",
-                    activeTab === "branches"
-                      ? "bg-ink text-paper shadow-sm"
-                      : "text-ink/70 hover:text-ink",
-                  )}
-                  onClick={() => selectTab("branches")}
-                >
-                  Branches
-                </button>
-              ) : null}
-              {showSignInSettings ? (
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTab === "shared_branches"}
-                  className={cn(
-                    "rounded px-3 py-1.5 text-sm font-medium transition-colors",
-                    activeTab === "shared_branches"
-                      ? "bg-ink text-paper shadow-sm"
-                      : "text-ink/70 hover:text-ink",
-                  )}
-                  onClick={() => selectTab("shared_branches")}
-                >
-                  Shared branches
-                </button>
-              ) : null}
-            </div>
+      {/* A size container, so the navigation can be as tall as what shows. */}
+      <div ref={scroller} className="min-h-0 flex-1 overflow-auto [container-type:size]">
+        <div
+          className={cn("flex w-full px-4 py-5 sm:px-5 md:gap-8 md:py-7 lg:gap-14", pageWidthClass)}
+        >
+          <div className="sticky top-7 hidden max-h-[calc(100cqh-3.5rem)] w-59 shrink-0 self-start overflow-y-auto md:block">
+            <SettingsNav
+              current={page}
+              access={access}
+              waiting={waiting}
+              elevation={elevation}
+              onEndElevation={() => void onEndElevation()}
+              onOpen={openPage}
+            />
           </div>
-
-          {error && !showOperatorChrome ? (
-            <ErrorStatePage
-              title="Settings request failed"
-              message={error}
-              onRetry={() => void refresh()}
-            />
-          ) : null}
-
-          {activeTab === "account" ? (
-            <AccountSettingsPanel
-              session={session ?? null}
-              onSessionChange={onSessionChange}
-              onDeleted={async () => {
-                // The account and its sessions are gone, so a sign-out that
-                // fails here is not a failed deletion.
-                await signOut().catch(() => undefined);
-                onLogout();
-              }}
-              sessions={sessions}
-              sessionsBusy={sessionsBusy}
-              sessionsError={sessionsError}
-              onRefreshSessions={() => {
-                void (async () => {
-                  setSessionsBusy(true);
-                  try {
-                    await reloadSessions();
-                  } catch (err) {
-                    setSessionsError(
-                      err instanceof Error ? err.message : "Failed to load sessions",
-                    );
-                  } finally {
-                    setSessionsBusy(false);
-                  }
-                })();
-              }}
-              onRevokeSession={(id) => void onRevokeSession(id)}
-              onRevokeOtherSessions={() => void onRevokeOtherSessions()}
-            />
-          ) : null}
-
-          {activeTab === "users" && showUserAdmin ? <AccountMailPanel /> : null}
-
-          {activeTab === "users" && showUserAdmin ? (
-            <UserManagementPanel
-              users={users}
-              setUsers={setUsers}
-              loading={!usersLoaded}
-              busy={usersBusy}
-              setBusy={setUsersBusy}
-              error={usersError}
-              setError={setUsersError}
-              showBootstrap={showBootstrap}
-              showOperatorChrome={showOperatorChrome}
-              session={session ?? null}
-              adminCount={adminCount}
-              currentUserId={currentUserId}
-              onSessionChange={onSessionChange}
-              onUsersChanged={async () => {
-                await reloadUsers();
-              }}
-            />
-          ) : null}
-
-          {activeTab === "signin" && showSignInSettings ? (
-            <OidcSettingsPanel canChange={showOperatorChrome} />
-          ) : null}
-
-          {activeTab === "nodes" && showNodes ? (
-            <NodesPanel onSessionExpired={onSessionExpired} />
-          ) : null}
-
-          {activeTab === "output" && showOperatorChrome ? (
-            <OutputSettingsPanel onSessionExpired={onSessionExpired} />
-          ) : null}
-
-          {activeTab === "libraries" && showLibrary ? (
-            <div className="space-y-10">
-              <LibraryConsentsPanel
-                onSessionExpired={onSessionExpired}
-                sharingOnly={!showOperatorChrome}
+          {route.page === null ? (
+            <div className="min-w-0 flex-1 md:hidden">
+              <SettingsIndex
+                access={access}
+                waiting={waiting}
+                elevation={elevation}
+                onEndElevation={() => void onEndElevation()}
+                onOpen={openPage}
               />
-              <ClerkCardsPanel onSessionExpired={onSessionExpired} canJoin={showOperatorChrome} />
             </div>
           ) : null}
-
-          {activeTab === "branches" && showSignInSettings ? (
-            <BranchesPanel
-              onSessionExpired={onSessionExpired}
-              canAddOwn={role !== "operator" && Boolean(session?.user)}
-            />
-          ) : null}
-
-          {activeTab === "shared_branches" && showSignInSettings ? (
-            <SharedBranchesPanel
-              onSessionExpired={onSessionExpired}
-              canRemove={showOperatorChrome}
-            />
-          ) : null}
-
-          {activeTab === "server" && showOperatorChrome ? <RecoveryCopyReminder canSave /> : null}
-          {activeTab === "account" && role === "owner" && !isImpersonating ? (
-            <RecoveryCopyReminder canSave={false} />
-          ) : null}
-
-          {(activeTab === "server" || activeTab === "plugins") && showOperatorChrome ? (
-            loading ? (
-              <p className="text-sm text-ink/70">Loading operator settings…</p>
-            ) : settings ? (
-              <form
-                id="operator-settings-form"
-                className="flex flex-col gap-10"
-                onSubmit={(e) => void onOperatorSave(e)}
+          <main
+            ref={content}
+            tabIndex={-1}
+            className={cn(
+              "@container min-w-0 flex-1 outline-none",
+              route.page === null && "hidden md:block",
+            )}
+          >
+            {route.page !== null && route.patronId === undefined ? (
+              <a
+                href={pathForSettings({ page: null })}
+                onClick={inAppClick(() => onOpen({ page: null }))}
+                className="-ml-1 mb-1 inline-flex min-h-10 items-center gap-1 rounded-sm pr-3 text-base font-semibold text-ink hover:text-teal-text focus-visible:outline-2 focus-visible:outline-teal md:hidden"
               >
-                {error ? (
-                  <p className="text-sm font-medium text-brick-text" role="alert">
-                    {error}
-                  </p>
-                ) : null}
+                <ChevronLeft className="h-5 w-5" aria-hidden />
+                Settings
+              </a>
+            ) : null}
+            <div
+              className={cn(
+                "flex flex-col",
+                ROW_PAGES.has(page)
+                  ? "gap-6.5 @min-[80rem]:block @min-[80rem]:columns-2 @min-[80rem]:gap-16 @min-[80rem]:[&>*]:mb-6.5 @min-[80rem]:[&>*]:break-inside-avoid @min-[80rem]:[&>*:first-child]:[column-span:all]"
+                  : "gap-8",
+              )}
+            >
+              {error && !access.operator ? (
+                <ErrorStatePage
+                  title="Settings request failed"
+                  message={error}
+                  onRetry={() => void refresh()}
+                />
+              ) : null}
 
-                {activeTab === "server" ? (
-                  <>
-                    <section className="space-y-3">
-                      <div className="space-y-1">
-                        <h2 className="text-lg font-semibold text-ink">Daemon</h2>
-                        <p className="text-sm text-ink/70">
-                          How bookclerkd listens and whether operator auth is required.
-                        </p>
-                      </div>
-                      <div className="divide-y divide-ink/10 bg-card px-3">
-                        <div className="space-y-4 py-3">
-                          <div className="space-y-2">
-                            <p className="text-sm font-medium text-ink">Listen on</p>
-                            <div className="flex flex-wrap gap-2">
-                              {(
-                                [
-                                  ["localhost", "Localhost"],
-                                  ["all", "All interfaces"],
-                                ] as const
-                              ).map(([id, label]) => (
-                                <Button
-                                  key={id}
-                                  type="button"
-                                  variant={listenExposure === id ? "secondary" : "ghost"}
-                                  className="px-3 py-1.5 text-sm"
-                                  onClick={() => {
-                                    setListenExposure(id);
-                                    setAdvancedOpen(false);
-                                    const p = daemonPort.trim() || DEFAULT_DAEMON_PORT;
-                                    setAdvancedRows(
-                                      id === "localhost"
-                                        ? [
-                                            { host: "127.0.0.1", port: p },
-                                            { host: "::1", port: p },
-                                          ]
-                                        : [
-                                            { host: "0.0.0.0", port: p },
-                                            { host: "::", port: p },
-                                          ],
-                                    );
-                                  }}
-                                >
-                                  {label}
-                                </Button>
-                              ))}
-                              {listenExposure === "custom" ? (
-                                <Badge className="bg-ink/5 text-ink/70 normal-case tracking-normal">
-                                  Custom
-                                </Badge>
-                              ) : null}
-                            </div>
-                            <p className="text-xs text-ink/70">
-                              Localhost binds both 127.0.0.1 and ::1. All interfaces binds 0.0.0.0
-                              and ::. The tray opens {"http://localhost:<port>"}.
+              <FocusedRowContext value={focusedRow}>{renderPage()}</FocusedRowContext>
+
+              {page === "server" ? <RecoveryCopyReminder canSave /> : null}
+
+              {onServerPage ? (
+                loading ? (
+                  <p className="text-sm text-ink/70">Loading operator settings…</p>
+                ) : settings ? (
+                  <form
+                    id="operator-settings-form"
+                    className="flex flex-col gap-10"
+                    onSubmit={(e) => void onOperatorSave(e)}
+                  >
+                    {error ? (
+                      <p className="text-sm font-medium text-brick-text" role="alert">
+                        {error}
+                      </p>
+                    ) : null}
+
+                    {page === "getting" ? (
+                      <section className="space-y-3">
+                        <div className="divide-y divide-ink/10 bg-card px-3">
+                          <ToggleRow
+                            id="auto-acquire"
+                            label="Auto acquire"
+                            description="Acquire pending titles after scans without a manual trigger."
+                            checked={autoAcquire}
+                            onChange={setAutoAcquire}
+                          />
+                          <ToggleRow
+                            id="upgrade-quality"
+                            label="Upgrade quality automatically"
+                            description="Once a day, ask each store whether it now offers a better file for books you hold, and download it in place of the old one."
+                            checked={upgradeQuality}
+                            onChange={setUpgradeQuality}
+                          />
+                        </div>
+                        {upgradeQuality ? (
+                          <FieldBlock
+                            label="Upgrades per account per day"
+                            htmlFor="upgrade-daily-limit"
+                            hint={`Most books one store account downloads again each day (1 to ${MAX_UPGRADE_DAILY_LIMIT}).`}
+                            error={upgradeLimitError ?? undefined}
+                          >
+                            <Input
+                              id="upgrade-daily-limit"
+                              type="number"
+                              min={1}
+                              max={MAX_UPGRADE_DAILY_LIMIT}
+                              value={upgradeDailyLimit}
+                              onChange={(e) => setUpgradeDailyLimit(e.target.value)}
+                              placeholder={DEFAULT_UPGRADE_DAILY_LIMIT}
+                            />
+                          </FieldBlock>
+                        ) : null}
+                      </section>
+                    ) : null}
+
+                    {page === "server" ? (
+                      <>
+                        <section className="space-y-3">
+                          <div className="space-y-1">
+                            <h2 className="text-lg font-semibold text-ink">Daemon</h2>
+                            <p className="text-sm text-ink/70">
+                              How bookclerkd listens and whether operator auth is required.
                             </p>
                           </div>
+                          <div className="divide-y divide-ink/10 bg-card px-3">
+                            <div className="space-y-4 py-3">
+                              <div className="space-y-2">
+                                <p className="text-sm font-medium text-ink">Listen on</p>
+                                <div className="flex flex-wrap gap-2">
+                                  {(
+                                    [
+                                      ["localhost", "Localhost"],
+                                      ["all", "All interfaces"],
+                                    ] as const
+                                  ).map(([id, label]) => (
+                                    <Button
+                                      key={id}
+                                      type="button"
+                                      variant={listenExposure === id ? "secondary" : "ghost"}
+                                      className="px-3 py-1.5 text-sm"
+                                      onClick={() => {
+                                        setListenExposure(id);
+                                        setAdvancedOpen(false);
+                                        const p = daemonPort.trim() || DEFAULT_DAEMON_PORT;
+                                        setAdvancedRows(
+                                          id === "localhost"
+                                            ? [
+                                                { host: "127.0.0.1", port: p },
+                                                { host: "::1", port: p },
+                                              ]
+                                            : [
+                                                { host: "0.0.0.0", port: p },
+                                                { host: "::", port: p },
+                                              ],
+                                        );
+                                      }}
+                                    >
+                                      {label}
+                                    </Button>
+                                  ))}
+                                  {listenExposure === "custom" ? (
+                                    <Badge className="bg-ink/5 text-ink/70 normal-case tracking-normal">
+                                      Custom
+                                    </Badge>
+                                  ) : null}
+                                </div>
+                                <p className="text-xs text-ink/70">
+                                  Localhost binds both 127.0.0.1 and ::1. All interfaces binds
+                                  0.0.0.0 and ::. The tray opens {"http://localhost:<port>"}.
+                                </p>
+                              </div>
 
-                          {listenExposure !== "custom" ? (
-                            <FieldBlock
-                              label="Port"
-                              htmlFor="daemon-port"
-                              error={daemonListenError ?? undefined}
-                            >
-                              <Input
-                                id="daemon-port"
-                                className="max-w-[8rem]"
-                                inputMode="numeric"
-                                value={daemonPort}
-                                onChange={(e) => {
-                                  const p = e.target.value;
-                                  setDaemonPort(p);
-                                  setAdvancedRows((rows) =>
-                                    rows.map((r) => ({ ...r, port: p || DEFAULT_DAEMON_PORT })),
-                                  );
-                                }}
-                                placeholder={DEFAULT_DAEMON_PORT}
-                                autoComplete="off"
-                                spellCheck={false}
-                              />
-                            </FieldBlock>
-                          ) : null}
-
-                          <details
-                            className="rounded-md border border-ink/10 bg-paper/40"
-                            open={advancedOpen}
-                            onToggle={(e) => setAdvancedOpen(e.currentTarget.open)}
-                          >
-                            <summary className="cursor-pointer px-3 py-2 text-sm font-medium text-ink">
-                              Advanced bind addresses
-                            </summary>
-                            <div className="space-y-3 border-t border-ink/10 px-3 py-3">
-                              <p className="text-xs text-ink/70">
-                                Bind each address separately. Editing here switches to a custom
-                                listen list.
-                              </p>
-                              {advancedRows.map((row, index) => (
-                                <div
-                                  key={`listen-row-${index}`}
-                                  className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_7rem_auto]"
+                              {listenExposure !== "custom" ? (
+                                <FieldBlock
+                                  label="Port"
+                                  htmlFor="daemon-port"
+                                  error={daemonListenError ?? undefined}
                                 >
                                   <Input
-                                    aria-label={`Listen address ${index + 1}`}
-                                    value={row.host}
-                                    onChange={(e) => {
-                                      const host = e.target.value;
-                                      setListenExposure("custom");
-                                      setAdvancedRows((rows) =>
-                                        rows.map((r, i) => (i === index ? { ...r, host } : r)),
-                                      );
-                                    }}
-                                    placeholder="127.0.0.1"
-                                    autoComplete="off"
-                                    spellCheck={false}
-                                  />
-                                  <Input
-                                    aria-label={`Listen port ${index + 1}`}
+                                    id="daemon-port"
+                                    className="max-w-[8rem]"
                                     inputMode="numeric"
-                                    value={row.port}
+                                    value={daemonPort}
                                     onChange={(e) => {
-                                      const port = e.target.value;
-                                      setListenExposure("custom");
+                                      const p = e.target.value;
+                                      setDaemonPort(p);
                                       setAdvancedRows((rows) =>
-                                        rows.map((r, i) => (i === index ? { ...r, port } : r)),
+                                        rows.map((r) => ({ ...r, port: p || DEFAULT_DAEMON_PORT })),
                                       );
                                     }}
                                     placeholder={DEFAULT_DAEMON_PORT}
                                     autoComplete="off"
                                     spellCheck={false}
                                   />
-                                  <Button
-                                    type="button"
-                                    variant="ghost"
-                                    className="px-2"
-                                    disabled={advancedRows.length <= 1}
-                                    onClick={() => {
-                                      setListenExposure("custom");
-                                      setAdvancedRows((rows) => rows.filter((_, i) => i !== index));
-                                    }}
-                                  >
-                                    Remove
-                                  </Button>
-                                </div>
-                              ))}
-                              {daemonListenError && listenExposure === "custom" ? (
-                                <p className="text-xs text-brick-text" role="alert">
-                                  {daemonListenError}
-                                </p>
+                                </FieldBlock>
                               ) : null}
-                              <Button
-                                type="button"
-                                variant="secondary"
-                                className="text-sm"
-                                onClick={() => {
-                                  setListenExposure("custom");
-                                  setAdvancedRows((rows) => [
-                                    ...rows,
-                                    {
-                                      host: "",
-                                      port: rows[0]?.port || DEFAULT_DAEMON_PORT,
-                                    },
-                                  ]);
-                                }}
+
+                              <details
+                                className="rounded-md border border-ink/10 bg-paper/40"
+                                open={advancedOpen}
+                                onToggle={(e) => setAdvancedOpen(e.currentTarget.open)}
                               >
-                                Add address
-                              </Button>
-                            </div>
-                          </details>
-
-                          <p className="text-xs text-ink/70">
-                            Saves as <span className="font-mono text-ink/70">{daemonListen}</span>
-                          </p>
-                        </div>
-                        <ToggleRow
-                          id="daemon-auth"
-                          label="Require operator auth"
-                          description="When off, the control plane accepts unauthenticated requests."
-                          checked={daemonAuthEnabled}
-                          onChange={setDaemonAuthEnabled}
-                        />
-                      </div>
-                    </section>
-
-                    <section className="space-y-3">
-                      <div className="space-y-1">
-                        <h2 className="text-lg font-semibold text-ink">Library</h2>
-                        <p className="text-sm text-ink/70">
-                          Behavior for scheduled scans and pending titles.
-                        </p>
-                      </div>
-                      <div className="divide-y divide-ink/10 bg-card px-3">
-                        <ToggleRow
-                          id="auto-acquire"
-                          label="Auto acquire"
-                          description="Acquire pending titles after scans without a manual trigger."
-                          checked={autoAcquire}
-                          onChange={setAutoAcquire}
-                        />
-                        <ToggleRow
-                          id="upgrade-quality"
-                          label="Upgrade quality automatically"
-                          description="Once a day, ask each store whether it now offers a better file for books you hold, and download it in place of the old one."
-                          checked={upgradeQuality}
-                          onChange={setUpgradeQuality}
-                        />
-                      </div>
-                      {upgradeQuality ? (
-                        <FieldBlock
-                          label="Upgrades per account per day"
-                          htmlFor="upgrade-daily-limit"
-                          hint={`Most books one store account downloads again each day (1 to ${MAX_UPGRADE_DAILY_LIMIT}).`}
-                          error={upgradeLimitError ?? undefined}
-                        >
-                          <Input
-                            id="upgrade-daily-limit"
-                            type="number"
-                            min={1}
-                            max={MAX_UPGRADE_DAILY_LIMIT}
-                            value={upgradeDailyLimit}
-                            onChange={(e) => setUpgradeDailyLimit(e.target.value)}
-                            placeholder={DEFAULT_UPGRADE_DAILY_LIMIT}
-                          />
-                        </FieldBlock>
-                      ) : null}
-                    </section>
-
-                    <section className="space-y-3">
-                      <div className="space-y-1">
-                        <h2 className="text-lg font-semibold text-ink">Diagnostics</h2>
-                        <p className="text-sm text-ink/70">
-                          What this install shares with the Bookclerk maintainers. Both are off
-                          until you turn them on.
-                        </p>
-                      </div>
-                      <div className="divide-y divide-ink/10 bg-card px-3">
-                        <DiagnosticsSharingFields
-                          idPrefix="settings"
-                          shareReports={shareReports}
-                          shareUsage={shareUsage}
-                          onChange={(reports, usage) => {
-                            setShareReports(reports);
-                            setShareUsage(usage);
-                          }}
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <h3 className="text-sm font-semibold text-ink">Reports sent</h3>
-                      </div>
-                      <div className="bg-card px-3">
-                        <DiagnosticsReportsList />
-                      </div>
-                    </section>
-
-                    <section className="space-y-3">
-                      <div className="space-y-1">
-                        <h2 className="text-lg font-semibold text-ink">Confinement</h2>
-                        <p className="text-sm text-ink/70">
-                          Host isolation policy for plugins and media workers.
-                        </p>
-                      </div>
-                      <div className="grid gap-4 bg-card px-3 py-3 sm:grid-cols-2">
-                        <FieldBlock label="Plugin isolation" htmlFor="plugins-isolation">
-                          <select
-                            id="plugins-isolation"
-                            value={pluginsIsolation}
-                            onChange={(e) => setPluginsIsolation(e.target.value)}
-                            className={selectClassName}
-                          >
-                            {ISOLATION_OPTIONS.map(([value, label]) => (
-                              <option key={value} value={value}>
-                                {label}
-                              </option>
-                            ))}
-                          </select>
-                        </FieldBlock>
-                        <FieldBlock label="Media isolation" htmlFor="media-isolation">
-                          <select
-                            id="media-isolation"
-                            value={mediaIsolation}
-                            onChange={(e) => setMediaIsolation(e.target.value)}
-                            className={selectClassName}
-                          >
-                            {ISOLATION_OPTIONS.map(([value, label]) => (
-                              <option key={value} value={value}>
-                                {label}
-                              </option>
-                            ))}
-                          </select>
-                        </FieldBlock>
-                        <FieldBlock
-                          label="Jail memory MiB"
-                          htmlFor="plugins-jail-memory"
-                          hint="Leave empty for the platform default."
-                          error={jailMemoryError ?? undefined}
-                        >
-                          <Input
-                            id="plugins-jail-memory"
-                            type="number"
-                            min={0}
-                            value={jailMemoryMiB}
-                            onChange={(e) => setJailMemoryMiB(e.target.value)}
-                            placeholder="default"
-                          />
-                        </FieldBlock>
-                        <FieldBlock
-                          label="Jail CPU cores"
-                          htmlFor="plugins-jail-cpu"
-                          hint="Per-jail ceiling in cores (two decimals; 1.00 = one logical CPU). Defaults to 0.80. Idle guests do not reserve CPU."
-                          error={jailCpuError ?? undefined}
-                        >
-                          <div className="flex flex-col gap-2">
-                            <CpuCoresSlider
-                              id="plugins-jail-cpu"
-                              value={jailCpuCores}
-                              onChange={(cores) => setJailCpuCores(cores)}
-                              hostMaxCores={hostCpuCoresMax}
-                              disabled={false}
-                            />
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              className="self-start px-0 text-xs text-ink/70"
-                              onClick={() => setJailCpuCores(DEFAULT_JAIL_CPU_CORES)}
-                            >
-                              Reset to default (0.80)
-                            </Button>
-                          </div>
-                        </FieldBlock>
-                        <FieldBlock
-                          label="Additional processes"
-                          htmlFor="plugins-jail-processes"
-                          hint="Ceiling on extra processes/threads beyond each guest’s launcher overhead (native default 2; workerd headroom is host-managed)."
-                          error={jailProcessError ?? undefined}
-                        >
-                          <Input
-                            id="plugins-jail-processes"
-                            type="number"
-                            min={0}
-                            max={62}
-                            value={jailExtraProcesses}
-                            onChange={(e) => setJailExtraProcesses(e.target.value)}
-                            placeholder={DEFAULT_JAIL_EXTRA_PROCESSES}
-                          />
-                        </FieldBlock>
-                      </div>
-                    </section>
-                  </>
-                ) : null}
-
-                {activeTab === "plugins" ? (
-                  <section className="space-y-5">
-                    <div className="space-y-1">
-                      <h2 className="text-lg font-semibold text-ink">Plugins</h2>
-                      <p className="text-sm text-ink/70">
-                        Settings each plugin declares in its manifest, stored per instance in the
-                        database. Deployed means the instance runs on this node.
-                      </p>
-                    </div>
-
-                    {pluginsByFamily.size === 0 ? (
-                      <p className="text-sm text-ink/70">No plugins discovered.</p>
-                    ) : (
-                      Array.from(pluginsByFamily.entries()).map(([family, plugins]) => (
-                        <div key={family} className="space-y-2">
-                          <h3 className="text-sm font-semibold text-ink/70">
-                            {familyLabel(family)}
-                          </h3>
-                          {family === "database" ? (
-                            <p className="text-sm text-ink/70">
-                              To change the active database, stop every writer and follow the
-                              offline cutover instructions in the server guide.
-                            </p>
-                          ) : null}
-                          <ul className="divide-y divide-ink/10 bg-card">
-                            {plugins.map((plugin) => {
-                              const rowKey = pluginRowKey(plugin);
-                              const expanded = expandedPlugins.has(rowKey);
-                              const enabledOption = findEnabledOption(plugin);
-                              const instanceGroup = isInstanceGroup(plugin);
-                              const enabled = enabledOption
-                                ? parseBooleanLike(
-                                    pluginValues[pluginValueKey(plugin, enabledOption)] ??
-                                      enabledOption.value,
-                                  )
-                                : instanceGroup
-                                  ? deploymentEnabled(plugin)
-                                  : null;
-                              const detailSettings = plugin.settings.filter(
-                                (option) => option.key !== enabledOption?.key,
-                              );
-                              const canExpand =
-                                detailSettings.length > 0 || plugin.settings.length === 0;
-                              const consent = consentCoverage[pluginConsentKey(plugin)];
-                              const loaded = effectiveLoaded(settings, plugin);
-                              const deploymentStatus = deploymentStatusLabel(plugin.deployment);
-                              const switchBusy = deploymentBusy.has(rowKey);
-
-                              return (
-                                <li key={rowKey} className="px-3 py-2.5">
-                                  <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-                                    <button
-                                      type="button"
-                                      className="flex min-w-0 flex-1 items-center gap-2 rounded-md py-1 text-left hover:bg-ink/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal"
-                                      aria-expanded={expanded}
-                                      aria-controls={`plugin-settings-${rowKey}`}
-                                      aria-describedby={
-                                        plugin.description
-                                          ? `plugin-description-${rowKey}`
-                                          : undefined
-                                      }
-                                      disabled={!canExpand}
-                                      onClick={() => {
-                                        setExpandedPlugins((current) => {
-                                          const next = new Set(current);
-                                          if (next.has(rowKey)) next.delete(rowKey);
-                                          else next.add(rowKey);
-                                          return next;
-                                        });
-                                      }}
+                                <summary className="cursor-pointer px-3 py-2 text-sm font-medium text-ink">
+                                  Advanced bind addresses
+                                </summary>
+                                <div className="space-y-3 border-t border-ink/10 px-3 py-3">
+                                  <p className="text-xs text-ink/70">
+                                    Bind each address separately. Editing here switches to a custom
+                                    listen list.
+                                  </p>
+                                  {advancedRows.map((row, index) => (
+                                    <div
+                                      key={`listen-row-${index}`}
+                                      className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_7rem_auto]"
                                     >
-                                      {canExpand ? (
-                                        expanded ? (
-                                          <ChevronDown className="h-4 w-4 shrink-0 text-ink/70" />
-                                        ) : (
-                                          <ChevronRight className="h-4 w-4 shrink-0 text-ink/70" />
-                                        )
-                                      ) : (
-                                        <span className="inline-block h-4 w-4 shrink-0" />
-                                      )}
-                                      <LogoTile
-                                        sources={pluginLogoCandidates(plugin)}
-                                        name={plugin.id}
-                                        className="h-7 w-7"
+                                      <Input
+                                        aria-label={`Listen address ${index + 1}`}
+                                        value={row.host}
+                                        onChange={(e) => {
+                                          const host = e.target.value;
+                                          setListenExposure("custom");
+                                          setAdvancedRows((rows) =>
+                                            rows.map((r, i) => (i === index ? { ...r, host } : r)),
+                                          );
+                                        }}
+                                        placeholder="127.0.0.1"
+                                        autoComplete="off"
+                                        spellCheck={false}
                                       />
-                                      <span className="truncate font-medium text-ink">
-                                        {plugin.display_name?.trim() || plugin.id}
-                                      </span>
-                                      {plugin.display_name?.trim() &&
-                                      plugin.display_name.trim() !== plugin.id ? (
-                                        <span className="hidden text-xs text-ink/70 sm:inline">
-                                          {plugin.id}
-                                        </span>
-                                      ) : null}
-                                      <span className="hidden text-xs text-ink/70 sm:inline">
-                                        {plugin.family}
-                                      </span>
-                                      {instanceGroup && plugin.is_default === false ? (
-                                        <span className="text-[10px] uppercase tracking-wide text-ink/70">
-                                          instance
-                                        </span>
-                                      ) : null}
-                                      {plugin.provenance ? (
-                                        <span
-                                          className="hidden max-w-[14rem] truncate font-mono text-[10px] text-ink/70 sm:inline"
-                                          title={plugin.plugin_key ?? plugin.provenance}
-                                        >
-                                          {plugin.provenance}
-                                        </span>
-                                      ) : null}
-                                    </button>
-
-                                    {enabled !== null ? (
-                                      <div className="ml-auto flex items-center gap-2">
-                                        <Badge
-                                          className={
-                                            enabled
-                                              ? "bg-teal/15 text-ink normal-case tracking-normal"
-                                              : "bg-ink/5 text-ink/70 normal-case tracking-normal"
-                                          }
-                                        >
-                                          {instanceGroup
-                                            ? enabled
-                                              ? "Deployed"
-                                              : "Not deployed"
-                                            : enabled
-                                              ? "Enabled"
-                                              : "Disabled"}
-                                        </Badge>
-                                        {deploymentStatus && deploymentStatus !== "Running" ? (
-                                          <Badge
-                                            className={
-                                              deploymentStatus === "Error"
-                                                ? "bg-brick/10 text-brick-text normal-case tracking-normal"
-                                                : "bg-ink/5 text-ink/70 normal-case tracking-normal"
-                                            }
-                                          >
-                                            <span title={plugin.deployment?.detail}>
-                                              {deploymentStatus}
-                                            </span>
-                                          </Badge>
-                                        ) : null}
-                                        <PlacementBadge plugin={plugin} />
-                                        <StorageSyncBadge plugin={plugin} />
-                                        {loaded ? (
-                                          <Badge className="bg-teal/10 text-ink/70 normal-case tracking-normal">
-                                            Loaded
-                                          </Badge>
-                                        ) : null}
-                                        {consent ? (
-                                          <Badge
-                                            className={
-                                              consent.covered
-                                                ? "bg-teal/15 text-ink normal-case tracking-normal"
-                                                : "bg-brick/10 text-brick-text normal-case tracking-normal"
-                                            }
-                                          >
-                                            {consent.covered ? "Granted" : "Needs approval"}
-                                          </Badge>
-                                        ) : null}
-                                        <input
-                                          id={`plugin-enabled-${rowKey}`}
-                                          type="checkbox"
-                                          className="h-4 w-4 accent-teal"
-                                          aria-label={`${plugin.display_name?.trim() || plugin.id} ${instanceGroup ? "deployed" : "enabled"}`}
-                                          title={
-                                            plugin.placement
-                                              ? "Placed by the library scheduler; change its placement instead"
-                                              : undefined
-                                          }
-                                          checked={enabled}
-                                          disabled={
-                                            switchBusy ||
-                                            Boolean(plugin.placement) ||
-                                            family === "database"
-                                          }
-                                          onChange={(e) =>
-                                            void onPluginEnabledChange(
-                                              plugin,
-                                              enabledOption,
-                                              e.target.checked,
-                                            )
-                                          }
-                                          onClick={(e) => e.stopPropagation()}
-                                        />
-                                      </div>
-                                    ) : (
-                                      <div className="ml-auto flex items-center gap-2">
-                                        {loaded ? (
-                                          <Badge className="bg-teal/10 text-ink/70 normal-case tracking-normal">
-                                            Loaded
-                                          </Badge>
-                                        ) : null}
-                                        {consent ? (
-                                          <Badge
-                                            className={
-                                              consent.covered
-                                                ? "bg-teal/15 text-ink normal-case tracking-normal"
-                                                : "bg-brick/10 text-brick-text normal-case tracking-normal"
-                                            }
-                                          >
-                                            {consent.covered ? "Granted" : "Needs approval"}
-                                          </Badge>
-                                        ) : null}
-                                        <span className="text-xs text-ink/70">{plugin.family}</span>
-                                      </div>
-                                    )}
-                                  </div>
-
-                                  {plugin.description ? (
-                                    <p
-                                      id={`plugin-description-${rowKey}`}
-                                      className="pl-6 text-xs text-ink/70"
-                                    >
-                                      {plugin.description}
+                                      <Input
+                                        aria-label={`Listen port ${index + 1}`}
+                                        inputMode="numeric"
+                                        value={row.port}
+                                        onChange={(e) => {
+                                          const port = e.target.value;
+                                          setListenExposure("custom");
+                                          setAdvancedRows((rows) =>
+                                            rows.map((r, i) => (i === index ? { ...r, port } : r)),
+                                          );
+                                        }}
+                                        placeholder={DEFAULT_DAEMON_PORT}
+                                        autoComplete="off"
+                                        spellCheck={false}
+                                      />
+                                      <Button
+                                        type="button"
+                                        variant="ghost"
+                                        className="px-2"
+                                        disabled={advancedRows.length <= 1}
+                                        onClick={() => {
+                                          setListenExposure("custom");
+                                          setAdvancedRows((rows) =>
+                                            rows.filter((_, i) => i !== index),
+                                          );
+                                        }}
+                                      >
+                                        Remove
+                                      </Button>
+                                    </div>
+                                  ))}
+                                  {daemonListenError && listenExposure === "custom" ? (
+                                    <p className="text-xs text-brick-text" role="alert">
+                                      {daemonListenError}
                                     </p>
                                   ) : null}
+                                  <Button
+                                    type="button"
+                                    variant="secondary"
+                                    className="text-sm"
+                                    onClick={() => {
+                                      setListenExposure("custom");
+                                      setAdvancedRows((rows) => [
+                                        ...rows,
+                                        {
+                                          host: "",
+                                          port: rows[0]?.port || DEFAULT_DAEMON_PORT,
+                                        },
+                                      ]);
+                                    }}
+                                  >
+                                    Add address
+                                  </Button>
+                                </div>
+                              </details>
 
-                                  {expanded ? (
-                                    <div
-                                      id={`plugin-settings-${rowKey}`}
-                                      className="mt-3 border-t border-ink/10 pt-3"
-                                    >
-                                      {detailSettings.length === 0 ? (
-                                        <p className="text-xs text-ink/70">
-                                          {plugin.settings.length === 0
-                                            ? "No editable settings exposed for this plugin."
-                                            : "No additional settings beyond Enabled."}
-                                        </p>
-                                      ) : (
-                                        <fieldset
-                                          disabled={family === "database" && enabled === true}
-                                          className="grid gap-3 sm:grid-cols-2"
-                                        >
-                                          {detailSettings.map((option) => {
-                                            const control = renderPluginOption(plugin, option);
-                                            if (option.value_type === "boolean") {
-                                              return (
-                                                <div
-                                                  key={`${plugin.family}-${plugin.plugin_instance_id ?? plugin.id}-${option.key}`}
-                                                  className="border-t border-ink/10 sm:col-span-2"
-                                                >
-                                                  {control}
-                                                </div>
-                                              );
-                                            }
-                                            return control;
-                                          })}
-                                        </fieldset>
-                                      )}
-                                      {instanceGroup ? (
-                                        <GuidedSetupPanel
-                                          plugin={plugin}
-                                          onChanged={reloadSettings}
-                                          onSessionExpired={onSessionExpired}
-                                        />
-                                      ) : null}
-                                      {instanceGroup ? (
-                                        <DeliverabilityPanel
-                                          plugin={plugin}
-                                          onSessionExpired={onSessionExpired}
-                                        />
-                                      ) : null}
-                                      {instanceGroup ? (
-                                        <PlacementPanel
-                                          plugin={plugin}
-                                          onChanged={reloadSettings}
-                                          onError={setError}
-                                          onSessionExpired={onSessionExpired}
-                                        />
-                                      ) : null}
-                                    </div>
-                                  ) : null}
-                                </li>
-                              );
-                            })}
-                          </ul>
+                              <p className="text-xs text-ink/70">
+                                Saves as{" "}
+                                <span className="font-mono text-ink/70">{daemonListen}</span>
+                              </p>
+                            </div>
+                            <ToggleRow
+                              id="daemon-auth"
+                              label="Require operator auth"
+                              description="When off, the control plane accepts unauthenticated requests."
+                              checked={daemonAuthEnabled}
+                              onChange={setDaemonAuthEnabled}
+                            />
+                          </div>
+                        </section>
+
+                        <section className="space-y-3">
+                          <div className="space-y-1">
+                            <h2 className="text-lg font-semibold text-ink">Confinement</h2>
+                            <p className="text-sm text-ink/70">
+                              Host isolation policy for plugins and media workers.
+                            </p>
+                          </div>
+                          <div className="grid gap-4 bg-card px-3 py-3 sm:grid-cols-2">
+                            <FieldBlock label="Plugin isolation" htmlFor="plugins-isolation">
+                              <select
+                                id="plugins-isolation"
+                                value={pluginsIsolation}
+                                onChange={(e) => setPluginsIsolation(e.target.value)}
+                                className={selectClassName}
+                              >
+                                {ISOLATION_OPTIONS.map(([value, label]) => (
+                                  <option key={value} value={value}>
+                                    {label}
+                                  </option>
+                                ))}
+                              </select>
+                            </FieldBlock>
+                            <FieldBlock label="Media isolation" htmlFor="media-isolation">
+                              <select
+                                id="media-isolation"
+                                value={mediaIsolation}
+                                onChange={(e) => setMediaIsolation(e.target.value)}
+                                className={selectClassName}
+                              >
+                                {ISOLATION_OPTIONS.map(([value, label]) => (
+                                  <option key={value} value={value}>
+                                    {label}
+                                  </option>
+                                ))}
+                              </select>
+                            </FieldBlock>
+                            <FieldBlock
+                              label="Jail memory MiB"
+                              htmlFor="plugins-jail-memory"
+                              hint="Leave empty for the platform default."
+                              error={jailMemoryError ?? undefined}
+                            >
+                              <Input
+                                id="plugins-jail-memory"
+                                type="number"
+                                min={0}
+                                value={jailMemoryMiB}
+                                onChange={(e) => setJailMemoryMiB(e.target.value)}
+                                placeholder="default"
+                              />
+                            </FieldBlock>
+                            <FieldBlock
+                              label="Jail CPU cores"
+                              htmlFor="plugins-jail-cpu"
+                              hint="Per-jail ceiling in cores (two decimals; 1.00 = one logical CPU). Defaults to 0.80. Idle guests do not reserve CPU."
+                              error={jailCpuError ?? undefined}
+                            >
+                              <div className="flex flex-col gap-2">
+                                <CpuCoresSlider
+                                  id="plugins-jail-cpu"
+                                  value={jailCpuCores}
+                                  onChange={(cores) => setJailCpuCores(cores)}
+                                  hostMaxCores={hostCpuCoresMax}
+                                  disabled={false}
+                                />
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  className="self-start px-0 text-xs text-ink/70"
+                                  onClick={() => setJailCpuCores(DEFAULT_JAIL_CPU_CORES)}
+                                >
+                                  Reset to default (0.80)
+                                </Button>
+                              </div>
+                            </FieldBlock>
+                            <FieldBlock
+                              label="Additional processes"
+                              htmlFor="plugins-jail-processes"
+                              hint="Ceiling on extra processes/threads beyond each guest’s launcher overhead (native default 2; workerd headroom is host-managed)."
+                              error={jailProcessError ?? undefined}
+                            >
+                              <Input
+                                id="plugins-jail-processes"
+                                type="number"
+                                min={0}
+                                max={62}
+                                value={jailExtraProcesses}
+                                onChange={(e) => setJailExtraProcesses(e.target.value)}
+                                placeholder={DEFAULT_JAIL_EXTRA_PROCESSES}
+                              />
+                            </FieldBlock>
+                          </div>
+                        </section>
+                      </>
+                    ) : null}
+
+                    {page === "reports" ? (
+                      <section className="space-y-3">
+                        <p className="text-sm text-ink/70">Both are off until you turn them on.</p>
+                        <div className="divide-y divide-ink/10 bg-card px-3">
+                          <DiagnosticsSharingFields
+                            idPrefix="settings"
+                            shareReports={shareReports}
+                            shareUsage={shareUsage}
+                            onChange={(reports, usage) => {
+                              setShareReports(reports);
+                              setShareUsage(usage);
+                            }}
+                          />
                         </div>
-                      ))
-                    )}
-                  </section>
-                ) : null}
-              </form>
-            ) : (
-              <ErrorStatePage
-                title="Operator settings unavailable"
-                message={
-                  operatorLoadError ??
-                  "Operator settings could not be loaded. Check your operator session, verify bookclerkd is running, then try Refresh."
-                }
-                onRetry={() => void refresh()}
-              />
-            )
-          ) : null}
-        </main>
+                        <div className="space-y-1">
+                          <h2 className="text-lg font-semibold text-ink">Reports sent</h2>
+                        </div>
+                        <div className="bg-card px-3">
+                          <DiagnosticsReportsList />
+                        </div>
+                      </section>
+                    ) : null}
+
+                    {page === "plugins" ? (
+                      <section className="space-y-5">
+                        <p className="text-sm text-ink/70">
+                          Deployed means the plugin runs on this branch. Its settings are kept in
+                          the database.
+                        </p>
+
+                        {pluginsByFamily.size === 0 ? (
+                          <p className="text-sm text-ink/70">No plugins discovered.</p>
+                        ) : (
+                          Array.from(pluginsByFamily.entries()).map(([family, plugins]) => (
+                            <div key={family} className="space-y-2">
+                              <h2 className="text-sm font-semibold text-ink/70">
+                                {familyLabel(family)}
+                              </h2>
+                              {family === "database" ? (
+                                <p className="text-sm text-ink/70">
+                                  To change the active database, stop every writer and follow the
+                                  offline cutover instructions in the server guide.
+                                </p>
+                              ) : null}
+                              <ul className="divide-y divide-ink/10 bg-card">
+                                {plugins.map((plugin) => {
+                                  const rowKey = pluginRowKey(plugin);
+                                  const expanded = expandedPlugins.has(rowKey);
+                                  const enabledOption = findEnabledOption(plugin);
+                                  const instanceGroup = isInstanceGroup(plugin);
+                                  const enabled = enabledOption
+                                    ? parseBooleanLike(
+                                        pluginValues[pluginValueKey(plugin, enabledOption)] ??
+                                          enabledOption.value,
+                                      )
+                                    : instanceGroup
+                                      ? deploymentEnabled(plugin)
+                                      : null;
+                                  const detailSettings = plugin.settings.filter(
+                                    (option) => option.key !== enabledOption?.key,
+                                  );
+                                  const canExpand =
+                                    detailSettings.length > 0 || plugin.settings.length === 0;
+                                  const consent = consentCoverage[pluginConsentKey(plugin)];
+                                  const loaded = effectiveLoaded(settings, plugin);
+                                  const deploymentStatus = deploymentStatusLabel(plugin.deployment);
+                                  const switchBusy = deploymentBusy.has(rowKey);
+
+                                  return (
+                                    <li key={rowKey} className="px-3 py-2.5">
+                                      <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+                                        <button
+                                          type="button"
+                                          className="flex min-w-0 flex-1 items-center gap-2 rounded-md py-1 text-left hover:bg-ink/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal"
+                                          aria-expanded={expanded}
+                                          aria-controls={`plugin-settings-${rowKey}`}
+                                          aria-describedby={
+                                            plugin.description
+                                              ? `plugin-description-${rowKey}`
+                                              : undefined
+                                          }
+                                          disabled={!canExpand}
+                                          onClick={() => {
+                                            setExpandedPlugins((current) => {
+                                              const next = new Set(current);
+                                              if (next.has(rowKey)) next.delete(rowKey);
+                                              else next.add(rowKey);
+                                              return next;
+                                            });
+                                          }}
+                                        >
+                                          {canExpand ? (
+                                            expanded ? (
+                                              <ChevronDown className="h-4 w-4 shrink-0 text-ink/70" />
+                                            ) : (
+                                              <ChevronRight className="h-4 w-4 shrink-0 text-ink/70" />
+                                            )
+                                          ) : (
+                                            <span className="inline-block h-4 w-4 shrink-0" />
+                                          )}
+                                          <LogoTile
+                                            sources={pluginLogoCandidates(plugin)}
+                                            name={plugin.id}
+                                            className="h-7 w-7"
+                                          />
+                                          <span className="truncate font-medium text-ink">
+                                            {plugin.display_name?.trim() || plugin.id}
+                                          </span>
+                                          {plugin.display_name?.trim() &&
+                                          plugin.display_name.trim() !== plugin.id ? (
+                                            <span className="hidden text-xs text-ink/70 sm:inline">
+                                              {plugin.id}
+                                            </span>
+                                          ) : null}
+                                          <span className="hidden text-xs text-ink/70 sm:inline">
+                                            {plugin.family}
+                                          </span>
+                                          {instanceGroup && plugin.is_default === false ? (
+                                            <span className="text-[10px] uppercase tracking-wide text-ink/70">
+                                              instance
+                                            </span>
+                                          ) : null}
+                                          {plugin.provenance ? (
+                                            <span
+                                              className="hidden max-w-[14rem] truncate font-mono text-[10px] text-ink/70 sm:inline"
+                                              title={plugin.plugin_key ?? plugin.provenance}
+                                            >
+                                              {plugin.provenance}
+                                            </span>
+                                          ) : null}
+                                        </button>
+
+                                        {enabled !== null ? (
+                                          <div className="ml-auto flex items-center gap-2">
+                                            <Badge
+                                              className={
+                                                enabled
+                                                  ? "bg-teal/15 text-ink normal-case tracking-normal"
+                                                  : "bg-ink/5 text-ink/70 normal-case tracking-normal"
+                                              }
+                                            >
+                                              {instanceGroup
+                                                ? enabled
+                                                  ? "Deployed"
+                                                  : "Not deployed"
+                                                : enabled
+                                                  ? "Enabled"
+                                                  : "Disabled"}
+                                            </Badge>
+                                            {deploymentStatus && deploymentStatus !== "Running" ? (
+                                              <Badge
+                                                className={
+                                                  deploymentStatus === "Error"
+                                                    ? "bg-brick/10 text-brick-text normal-case tracking-normal"
+                                                    : "bg-ink/5 text-ink/70 normal-case tracking-normal"
+                                                }
+                                              >
+                                                <span title={plugin.deployment?.detail}>
+                                                  {deploymentStatus}
+                                                </span>
+                                              </Badge>
+                                            ) : null}
+                                            <PlacementBadge plugin={plugin} />
+                                            <StorageSyncBadge plugin={plugin} />
+                                            {loaded ? (
+                                              <Badge className="bg-teal/10 text-ink/70 normal-case tracking-normal">
+                                                Loaded
+                                              </Badge>
+                                            ) : null}
+                                            {consent ? (
+                                              <Badge
+                                                className={
+                                                  consent.covered
+                                                    ? "bg-teal/15 text-ink normal-case tracking-normal"
+                                                    : "bg-brick/10 text-brick-text normal-case tracking-normal"
+                                                }
+                                              >
+                                                {consent.covered ? "Granted" : "Needs approval"}
+                                              </Badge>
+                                            ) : null}
+                                            <input
+                                              id={`plugin-enabled-${rowKey}`}
+                                              type="checkbox"
+                                              className="h-4 w-4 accent-teal"
+                                              aria-label={`${plugin.display_name?.trim() || plugin.id} ${instanceGroup ? "deployed" : "enabled"}`}
+                                              title={
+                                                plugin.placement
+                                                  ? "Placed by the library scheduler; change its placement instead"
+                                                  : undefined
+                                              }
+                                              checked={enabled}
+                                              disabled={
+                                                switchBusy ||
+                                                Boolean(plugin.placement) ||
+                                                family === "database"
+                                              }
+                                              onChange={(e) =>
+                                                void onPluginEnabledChange(
+                                                  plugin,
+                                                  enabledOption,
+                                                  e.target.checked,
+                                                )
+                                              }
+                                              onClick={(e) => e.stopPropagation()}
+                                            />
+                                          </div>
+                                        ) : (
+                                          <div className="ml-auto flex items-center gap-2">
+                                            {loaded ? (
+                                              <Badge className="bg-teal/10 text-ink/70 normal-case tracking-normal">
+                                                Loaded
+                                              </Badge>
+                                            ) : null}
+                                            {consent ? (
+                                              <Badge
+                                                className={
+                                                  consent.covered
+                                                    ? "bg-teal/15 text-ink normal-case tracking-normal"
+                                                    : "bg-brick/10 text-brick-text normal-case tracking-normal"
+                                                }
+                                              >
+                                                {consent.covered ? "Granted" : "Needs approval"}
+                                              </Badge>
+                                            ) : null}
+                                            <span className="text-xs text-ink/70">
+                                              {plugin.family}
+                                            </span>
+                                          </div>
+                                        )}
+                                      </div>
+
+                                      {plugin.description ? (
+                                        <p
+                                          id={`plugin-description-${rowKey}`}
+                                          className="pl-6 text-xs text-ink/70"
+                                        >
+                                          {plugin.description}
+                                        </p>
+                                      ) : null}
+
+                                      {expanded ? (
+                                        <div
+                                          id={`plugin-settings-${rowKey}`}
+                                          className="mt-3 border-t border-ink/10 pt-3"
+                                        >
+                                          {detailSettings.length === 0 ? (
+                                            <p className="text-xs text-ink/70">
+                                              {plugin.settings.length === 0
+                                                ? "No editable settings exposed for this plugin."
+                                                : "No additional settings beyond Enabled."}
+                                            </p>
+                                          ) : (
+                                            <fieldset
+                                              disabled={family === "database" && enabled === true}
+                                              className="grid gap-3 sm:grid-cols-2"
+                                            >
+                                              {detailSettings.map((option) => {
+                                                const control = renderPluginOption(plugin, option);
+                                                if (option.value_type === "boolean") {
+                                                  return (
+                                                    <div
+                                                      key={`${plugin.family}-${plugin.plugin_instance_id ?? plugin.id}-${option.key}`}
+                                                      className="border-t border-ink/10 sm:col-span-2"
+                                                    >
+                                                      {control}
+                                                    </div>
+                                                  );
+                                                }
+                                                return control;
+                                              })}
+                                            </fieldset>
+                                          )}
+                                          {instanceGroup ? (
+                                            <GuidedSetupPanel
+                                              plugin={plugin}
+                                              onChanged={reloadSettings}
+                                              onSessionExpired={onSessionExpired}
+                                            />
+                                          ) : null}
+                                          {instanceGroup ? (
+                                            <DeliverabilityPanel
+                                              plugin={plugin}
+                                              onSessionExpired={onSessionExpired}
+                                            />
+                                          ) : null}
+                                          {instanceGroup ? (
+                                            <PlacementPanel
+                                              plugin={plugin}
+                                              onChanged={reloadSettings}
+                                              onError={setError}
+                                              onSessionExpired={onSessionExpired}
+                                            />
+                                          ) : null}
+                                        </div>
+                                      ) : null}
+                                    </li>
+                                  );
+                                })}
+                              </ul>
+                            </div>
+                          ))
+                        )}
+                      </section>
+                    ) : null}
+                  </form>
+                ) : (
+                  <ErrorStatePage
+                    title="Operator settings unavailable"
+                    message={
+                      operatorLoadError ??
+                      "Operator settings could not be loaded. Check your operator session, verify bookclerkd is running, then try Refresh."
+                    }
+                    onRetry={() => void refresh()}
+                  />
+                )
+              ) : null}
+            </div>
+          </main>
+        </div>
       </div>
 
-      {showOperatorChrome &&
-      settings &&
-      !loading &&
-      (activeTab === "server" || activeTab === "plugins") ? (
+      {onServerPage && settings && !loading ? (
         <div className="shrink-0 border-t border-ink/10 bg-paper/90 px-4 py-3 backdrop-blur-md">
           <div className={cn("flex flex-wrap items-center justify-between gap-3", pageWidthClass)}>
             <p
               className={`text-xs ${operatorHasValidationErrors ? "text-brick-text" : "text-ink/70"}`}
             >
-              {operatorHasValidationErrors
-                ? "Fix plugin field errors before saving."
-                : operatorDirty
-                  ? "You have unsaved changes."
-                  : "No unsaved changes."}
+              {errorElsewhere ? (
+                <>
+                  A value on{" "}
+                  <a
+                    href={pathForSettings({ page: errorElsewhere })}
+                    onClick={inAppClick(() => openPage(errorElsewhere))}
+                    className="font-semibold underline"
+                  >
+                    {settingsPageInfo(errorElsewhere).label}
+                  </a>{" "}
+                  needs correcting before you can save.
+                </>
+              ) : operatorHasValidationErrors ? (
+                "Correct the marked values before saving."
+              ) : operatorDirty ? (
+                "You have unsaved changes."
+              ) : (
+                "No unsaved changes."
+              )}
             </p>
             <Button
               type="submit"

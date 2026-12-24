@@ -931,7 +931,7 @@ bookclerk config set library.upgrade_daily_limit 5
 ```
 
 The same switch is **Upgrade quality automatically** under
-**Settings → Library**. It is off by default.
+**Settings → Branches**. It is off by default.
 
 Once a day for each store account, the daemon:
 
@@ -1125,7 +1125,7 @@ stay as they are:
 bookclerk config set output.missing_files restore
 ```
 
-Change it in **Settings → Output** too. A missing copy on a destination
+Change it in **Settings → Files and names** too. A missing copy on a destination
 while the book is still downloaded elsewhere is written again by a forced
 acquire of the title (`bookclerk library acquire --force`), like a failed
 copy.
@@ -1273,7 +1273,7 @@ clips, which never come from a copy. When the store can't be asked, it
 > These `[output]` settings live in the library database, as the
 > `core.output` document. The TOML table only seeds it on the first
 > enrollment. After that, change them with
-> `bookclerk config set output.<key> <value>`, in **Settings → Output**,
+> `bookclerk config set output.<key> <value>`, in **Settings → Files and names**,
 > or with `PATCH /api/settings`.
 
 Every host applies a new revision at its next configuration wakeup. See
@@ -1296,7 +1296,7 @@ whatever this setting says, because no decoder for them is built in:
 E-AC-3 in a build without the [FFmpeg decoders](media.md#ffmpeg-decoders)
 (release builds have them, so there it re-encodes), and AC-4 in every
 build. The advanced setting
-`output.keep_codec_in_m4b` (off by default; **Settings → Output →
+`output.keep_codec_in_m4b` (off by default; **Settings → Files and names →
 Advanced**) keeps that audio unchanged inside the M4B instead, with its
 own sample entry, tags and chapters:
 

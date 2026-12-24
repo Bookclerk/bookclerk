@@ -68,7 +68,7 @@ fn operator_only_routes() -> OpenApiRouter<Arc<AppState>> {
 #[inline(never)]
 fn user_scoped_routes() -> OpenApiRouter<Arc<AppState>> {
     OpenApiRouter::new()
-        // Settings → Library's two sharing settings on a branch (operator
+        // Settings → Branches' two sharing settings on a branch (operator
         // or Owner; the handler checks).
         .routes(routes!(
             crate::library_link::join::get_join_sharing,
@@ -111,7 +111,7 @@ fn user_scoped_routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(
             crate::library_link::connections::post_join_connections_disconnect
         ))
-        // Settings → Library's job cap on a branch (operator or Owner; the
+        // Settings → Branches' job cap on a branch (operator or Owner; the
         // handler checks).
         .routes(routes!(crate::library_link::join::post_join_capacity))
 }

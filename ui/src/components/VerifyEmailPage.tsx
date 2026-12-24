@@ -42,7 +42,7 @@ export function VerifyEmailPage() {
             ? {
                 kind: "failed",
                 message:
-                  "This link is invalid or has expired. Ask for a new one from your profile in Settings → Account.",
+                  "This link is invalid or has expired. Ask for a new one under Email in Settings → Your account.",
                 retry: false,
               }
             : {

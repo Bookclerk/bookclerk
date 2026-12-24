@@ -54,16 +54,18 @@ type AppPage = {
 };
 
 /**
- * Opens a Settings tab.
+ * Opens a row of a Settings page.
  *
- * @param name - The tab's label.
+ * @param name - The start of the row's name.
  * @returns A prepare step.
  */
-function settingsTab(name: string): (page: Page) => Promise<void> {
+function settingsRow(name: string): (page: Page) => Promise<void> {
   return async (page) => {
-    const tab = page.getByRole("tab", { name, exact: true });
-    await tab.click();
-    await expect(tab).toHaveAttribute("aria-selected", "true");
+    const row = page.locator("details", {
+      has: page.locator("summary", { hasText: new RegExp(`^${name}`) }),
+    });
+    await row.locator("summary").first().click();
+    await expect(row.first()).toHaveAttribute("open", "");
   };
 }
 
@@ -202,68 +204,70 @@ const PAGES: AppPage[] = [
       await page.getByRole("button", { name: /plugin call libro\.lookup/ }).click();
     },
   },
-  { name: "settings-account", viewer: "owner", path: "/settings" },
-  // The one page with the elevation banner: the Owner elevated to the
-  // operator, on the tab where they end it.
-  { name: "settings-account-elevated", viewer: "owner", path: "/settings", scenario: "elevated" },
+  // A phone lists the pages here; a wider screen shows Your account.
+  { name: "settings", viewer: "owner", path: "/settings" },
+  { name: "settings-account", viewer: "owner", path: "/settings/account" },
+  // The Owner with operator access on, beside every page of Settings.
+  {
+    name: "settings-account-elevated",
+    viewer: "owner",
+    path: "/settings/account",
+    scenario: "elevated",
+  },
+  { name: "settings-devices", viewer: "owner", path: "/settings/devices" },
   // A branch patron's linked libraries: one linked, one not.
   {
-    name: "settings-account-linked-libraries",
+    name: "settings-linked",
+    viewer: "owner",
+    path: "/settings/linked",
+    scenario: "patron-links",
+  },
+  {
+    name: "settings-find",
     viewer: "owner",
     path: "/settings",
-    scenario: "patron-links",
     prepare: async (page) => {
-      const heading = page.getByRole("heading", { name: "Linked libraries" });
-      await expect(heading).toBeVisible();
-      await heading.evaluate((el) => el.scrollIntoView({ block: "start" }));
+      await page
+        .getByRole("searchbox", { name: "Find a setting" })
+        .filter({ visible: true })
+        .fill("factor");
+      await expect(
+        page.getByRole("link", { name: /^Lost second factor/ }).filter({ visible: true }),
+      ).toBeVisible();
     },
   },
+  { name: "settings-patrons", viewer: "owner", path: "/settings/patrons" },
   {
-    name: "settings-users",
+    name: "settings-patron-added",
     viewer: "owner",
-    path: "/settings",
-    prepare: settingsTab("User Management"),
+    path: "/settings/patrons",
+    prepare: async (page) => {
+      await settingsRow("Add a patron")(page);
+      await page.getByLabel("Name", { exact: true }).fill("Ana Reader");
+      await page.getByRole("button", { name: "Add", exact: true }).click();
+      await expect(page.getByText("Invitation for Ana Reader")).toBeVisible();
+    },
   },
-  { name: "settings-sign-in", viewer: "owner", path: "/settings", prepare: settingsTab("Sign-in") },
-  { name: "settings-nodes", viewer: "owner", path: "/settings", prepare: settingsTab("Nodes") },
-  { name: "settings-library", viewer: "owner", path: "/settings", prepare: settingsTab("Library") },
+  { name: "settings-patron", viewer: "owner", path: "/settings/patrons/3" },
+  { name: "settings-rules", viewer: "owner", path: "/settings/rules" },
+  { name: "settings-sign-in", viewer: "owner", path: "/settings/signin" },
   {
-    name: "settings-branches",
-    viewer: "owner",
-    path: "/settings",
-    prepare: settingsTab("Branches"),
-  },
-  {
-    name: "settings-shared-branches",
-    viewer: "owner",
-    path: "/settings",
-    prepare: settingsTab("Shared branches"),
-  },
-  {
-    name: "settings-server",
+    name: "settings-sign-in-provider",
     viewer: "operator",
-    path: "/settings",
-    prepare: settingsTab("Server Settings"),
+    path: "/settings/signin",
+    prepare: settingsRow("Google"),
   },
-  {
-    name: "settings-plugins",
-    viewer: "operator",
-    path: "/settings",
-    prepare: settingsTab("Plugins"),
-  },
-  {
-    name: "settings-output",
-    viewer: "operator",
-    path: "/settings",
-    prepare: settingsTab("Output"),
-  },
+  { name: "settings-branches", viewer: "owner", path: "/settings/branches" },
+  { name: "settings-getting", viewer: "operator", path: "/settings/getting" },
+  { name: "settings-server", viewer: "operator", path: "/settings/server" },
+  { name: "settings-plugins", viewer: "operator", path: "/settings/plugins" },
+  { name: "settings-output", viewer: "operator", path: "/settings/files" },
   // Pages and dialogs that open from a page, or appear only in some states.
   {
     name: "settings-plugin-detail",
     viewer: "operator",
-    path: "/settings",
+    path: "/settings/plugins",
     prepare: async (page) => {
-      await settingsTab("Plugins")(page);
       await page
         .getByRole("button", { name: /S3 storage/ })
         .first()
@@ -274,9 +278,8 @@ const PAGES: AppPage[] = [
   {
     name: "plugin-consent",
     viewer: "operator",
-    path: "/settings",
+    path: "/settings/plugins",
     prepare: async (page) => {
-      await settingsTab("Plugins")(page);
       await page.getByRole("checkbox", { name: "Echo Books deployed" }).click();
       await expect(page.getByRole("dialog")).toBeVisible();
     },
@@ -284,11 +287,18 @@ const PAGES: AppPage[] = [
   {
     name: "settings-server-attention",
     viewer: "operator",
-    path: "/settings",
+    path: "/settings/server",
     scenario: "attention",
     prepare: async (page) => {
-      await settingsTab("Server Settings")(page);
       await page.getByRole("button", { name: "Save a recovery copy" }).click();
+    },
+  },
+  {
+    name: "settings-reports",
+    viewer: "operator",
+    path: "/settings/reports",
+    scenario: "attention",
+    prepare: async (page) => {
       await page.getByRole("button", { name: "View", exact: true }).click();
       await expect(page.getByRole("button", { name: "Hide", exact: true })).toBeVisible();
     },
@@ -296,8 +306,9 @@ const PAGES: AppPage[] = [
   {
     name: "settings-recovery-codes",
     viewer: "owner",
-    path: "/settings",
+    path: "/settings/account",
     prepare: async (page) => {
+      await settingsRow("Recovery codes")(page);
       await page.getByRole("button", { name: "Make new codes" }).click();
       await expect(page.getByRole("list", { name: "Recovery codes" })).toBeVisible();
     },
@@ -305,21 +316,15 @@ const PAGES: AppPage[] = [
   {
     name: "settings-library-card",
     viewer: "owner",
-    path: "/settings",
-    prepare: async (page) => {
-      await settingsTab("Library")(page);
-      await page.getByRole("button", { name: "Sign in with a library card" }).click();
-      await expect(
-        page.getByRole("heading", { name: "Sign in with a library card" }),
-      ).toBeVisible();
-    },
+    path: "/settings/linked",
+    prepare: settingsRow("Use a card from another library"),
   },
   {
     name: "change-picture",
     viewer: "owner",
-    path: "/settings",
+    path: "/settings/account",
     prepare: async (page) => {
-      await page.getByRole("button", { name: "Change profile picture" }).click();
+      await page.getByRole("button", { name: "Change picture" }).click();
       await expect(page.getByRole("dialog")).toBeVisible();
     },
   },

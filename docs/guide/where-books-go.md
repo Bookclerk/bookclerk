@@ -36,7 +36,7 @@ to the places that want it (see
 
 ## How files are named
 
-**Settings → Output** sets how folders and files are named. Pick a
+**Settings → Files and names** sets how folders and files are named. Pick a
 **naming profile**:
 
 - **audiobookshelf**, the default, puts each book in an author and series

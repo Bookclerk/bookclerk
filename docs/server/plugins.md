@@ -456,7 +456,7 @@ reports:
   plugin guests, from the node's `node.runtime` document. The defaults
   are 80% of the CPU and 75% of the memory, so a desktop keeps room for
   its user. Set them with `bookclerk nodes set --cpu-budget/--memory-budget`,
-  the nodes API, or **Settings → Nodes**. The node applies a change at its
+  the nodes API, or **Settings → Branches**. The node applies a change at its
   next heartbeat. A change written through another node waits for the
   node's cached copy of the document (kept up to 60 seconds) to expire,
   then applies at the following heartbeat. The same document can also hold the node's own image
@@ -626,7 +626,7 @@ In the web app:
   constraints, detail).
 - **Settings → Plugins** shows "Placed n/m" on the row. Expanded, it has
   replica and label fields, and **Manage by hand**.
-- **Settings → Nodes** shows each node's heartbeat, reservations and
+- **Settings → Branches** shows each node's heartbeat, reservations and
   measured use against its budget, and availability. It has fields for
   the budgets and labels, and a Drain switch.
 
@@ -651,7 +651,7 @@ after **its own** operator approves it. The narrowing is the same as on
 any host (see
 [Consent before enable](../plugins/capabilities.md#consent-before-enable-and-every-spawn)).
 
-To approve, use **Settings → Library** on the host, or:
+To approve, use **Settings → Branches** on the host, or:
 
 ```sh
 bookclerk libraries approve <plugin_key> --request <DIGEST> [--deny-domain …] [--deny-binding …] [--deny-network]

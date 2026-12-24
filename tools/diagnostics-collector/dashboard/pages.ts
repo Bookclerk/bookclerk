@@ -1795,7 +1795,7 @@ export function lookupFormPage(
 ): SafeHtml {
   return publicPage(
     "Look up your report",
-    html`<p>Bookclerk gives each problem report it sends an ID and an access code. Find both in Bookclerk under Settings, Server Settings, Diagnostics, or in <code>diagnostics/reports.json</code> in Bookclerk's files folder. This command lists them too:</p>
+    html`<p>Bookclerk gives each problem report it sends an ID and an access code. Find both in Bookclerk under Settings, Problem reports, or in <code>diagnostics/reports.json</code> in Bookclerk's files folder. This command lists them too:</p>
       <pre class="command" aria-label="Command that lists your reports"><code>bookclerk diagnostics reports</code></pre>
       ${message ? html`<p class="banner" role="alert">${message}</p>` : ""}
       <form method="post" action="/lookup" class="lookup-form">

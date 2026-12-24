@@ -18,10 +18,10 @@ no Audiobookshelf server is involved. The decisions are in the
 
 ## Connect an app
 
-1. In the web app, open **Settings**, then **Account**, then **Player
-   apps**.
-2. Name a player password after the device and select **Make a player
-   password**. Copy it: it is shown once.
+1. In the web app, open **Settings**, then **Devices and apps**, then **Add a
+   player app** under **Player apps**.
+2. Name the password after the device and select **Make a password**. Copy
+   it: it is shown once.
 3. In the app, enter the server address: the library's address with
    `/player` added, such as `https://books.example.com/player`.
 4. Sign in with your sign-in name (or email) and the player password.
@@ -51,9 +51,9 @@ not offered to apps.
 
 ## Sign an app out
 
-An app shows in **Settings**, **Account**, **Sessions** with a **Player
-app** badge, named after its player password or the app. Sign it out
-there. Removing a player password signs out every app that used it. An
+An app shows in **Settings**, **Devices and apps**, under **Signed in**. It
+is marked **Player app** and named after its player password or the app.
+Sign it out there. Removing a player password signs out every app that used it. An
 app also stops working after 30 days unused.
 
 ## For operators
