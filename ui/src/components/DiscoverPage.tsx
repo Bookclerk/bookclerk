@@ -166,6 +166,8 @@ export function DiscoverPage({
   const [selected, setSelected] = useState<CatalogTitle | null>(null);
   // The book whose details the address names, until it is found.
   const [wantedBook, setWantedBook] = useState(() => openBookFrom(window.location.search));
+  // Until the wishes are read, a book found would open without its own.
+  const [wishesRead, setWishesRead] = useState(false);
   // Books opened on this visit, so Back and Forward reopen them.
   const openedBooks = useRef(new Map<string, CatalogTitle>());
 
@@ -190,6 +192,7 @@ export function DiscoverPage({
       setFeedFailed(true);
     }
     if (w.status === "fulfilled") setWishlist(w.value);
+    setWishesRead(true);
     if (f.status === "rejected") throw f.reason;
     if (w.status === "rejected") throw w.reason;
   }
@@ -342,7 +345,9 @@ export function DiscoverPage({
    */
   function showSearch(next: StoreSearchAddress | null, mode: "push" | "replace") {
     setSearch(next);
-    setSearchText(next?.q ?? "");
+    // A change of order or filters keeps text still being typed.
+    if (mode === "push" || next?.q !== search?.q) setSearchText(next?.q ?? "");
+    setWantedBook(null);
     setError(null);
     writeAddress(writeStoreSearchAddress(window.location.search, next), mode);
     if (mode === "push" || next?.q !== search?.q) {
@@ -356,6 +361,7 @@ export function DiscoverPage({
     const next = searchForText(search, searchText);
     if (!search) {
       setSeeAll(null);
+      setWantedBook(null);
       const url = searchWithSeeAll(window.location.search, null);
       setSearch(next);
       setSearchText(next.q);
@@ -383,6 +389,25 @@ export function DiscoverPage({
     if (!title.work_key) return;
     openedBooks.current.set(title.work_key, title);
     writeAddress(withOpenBook(window.location.search, title.work_key), "push", OPENED_HERE);
+  }
+
+  /**
+   * Opens the book an address named, or drops it from the address when it
+   * is not to be found, so it does not open by itself later on.
+   */
+  function openWantedBook(title: CatalogTitle | null) {
+    setWantedBook(null);
+    if (title) setSelected(title);
+    else writeAddress(withOpenBook(window.location.search, null), "replace");
+  }
+
+  /** Has a change of the viewer's wish show on books reopened with Back and Forward. */
+  function rememberWish(isIt: (title: CatalogTitle) => boolean, wishlist_uuid: string | null) {
+    for (const [key, title] of openedBooks.current) {
+      if (!isIt(title)) continue;
+      const wish_work_id = wishlist_uuid ? title.wish_work_id : null;
+      openedBooks.current.set(key, { ...title, wishlist_uuid, wish_work_id });
+    }
   }
 
   /** Closes the details; one opened here goes back to the entry before it. */
@@ -424,6 +449,7 @@ export function DiscoverPage({
         language: title.language ?? undefined,
         notes: "Wishlisted from Discover",
       });
+      rememberWish((opened) => opened.work_key === workKey, created.uuid);
       const queue = await rereadWishes();
       setSelected((prev) => {
         if (!prev || !(prev.work_key === workKey || prev.title === title.title)) {
@@ -458,6 +484,7 @@ export function DiscoverPage({
     setError(null);
     try {
       await removeWishlistItem(title.wishlist_uuid);
+      rememberWish((opened) => opened.wishlist_uuid === title.wishlist_uuid, null);
       const queue = await rereadWishes();
       setSelected((prev) => {
         if (!prev || prev.wishlist_uuid !== title.wishlist_uuid) return prev;
@@ -476,7 +503,9 @@ export function DiscoverPage({
   function openSeeAll(shelfId: string | null) {
     setSeeAll(shelfId);
     setSeeAllSort("best");
-    writeAddress(searchWithSeeAll(window.location.search, shelfId), "push");
+    setWantedBook(null);
+    const rest = withOpenBook(window.location.search, null);
+    writeAddress(searchWithSeeAll(rest, shelfId), "push");
     document.querySelector("[data-page-scroll]")?.scrollTo({ top: 0 });
   }
   useEffect(() => {
@@ -503,6 +532,7 @@ export function DiscoverPage({
     setSearch(null);
     setSearchText("");
     setSelected(null);
+    setWantedBook(null);
     const rest = searchWithSeeAll(window.location.search, null);
     writeAddress(writeStoreSearchAddress(rest, null), "push");
     document.querySelector("[data-page-scroll]")?.scrollTo({ top: 0 });
@@ -550,16 +580,28 @@ export function DiscoverPage({
     // Leaving See all mounts a new sentinel, so the observer follows it.
   }, [shelves.length, shownShelves.length, search, seeAll]);
 
-  // An address opened afresh names a book; it is one of the shelves' until
-  // a search is showing, whose results bring their own.
+  // An address opened afresh names a book. A search and a See all look for
+  // it among their own; here it is one of the shelves', or not to be found.
   const wantedRec =
-    wantedBook !== null && !search
+    wantedBook !== null && wishesRead && !search && !seeAll
       ? feed.shelves.flatMap((shelf) => shelf.items).find((rec) => rec.work_key === wantedBook)
       : undefined;
   if (wantedRec) {
     setWantedBook(null);
     setSelected(catalogTitleFromRec(wantedRec, wishlistUuidForRec(wishlist, wantedRec)));
   }
+
+  const lost =
+    wantedBook !== null &&
+    wishesRead &&
+    !search &&
+    !seeAll &&
+    !wantedRec &&
+    feed.shelves.length > 0;
+  const openWantedRef = useLatest(openWantedBook);
+  useEffect(() => {
+    if (lost) openWantedRef.current(null);
+  }, [lost, openWantedRef]);
 
   const handlers: ResultHandlers = {
     onOpen: openBook,
@@ -702,11 +744,8 @@ export function DiscoverPage({
                 wishlist={wishlist}
                 layout={searchLayout}
                 stores={enabledSourceIds}
-                wantedBook={wantedBook}
-                onWantedBook={(title) => {
-                  setWantedBook(null);
-                  setSelected(title);
-                }}
+                wantedBook={wishesRead ? wantedBook : null}
+                onWantedBook={openWantedBook}
                 handlers={handlers}
               />
             </>
@@ -747,6 +786,12 @@ export function DiscoverPage({
                     writeAddress(searchWithSeeAll(window.location.search, seeAll, next), "replace");
                   }}
                   onBack={() => openSeeAll(null)}
+                  wantedBook={wishesRead ? wantedBook : null}
+                  onWantedBook={(rec) =>
+                    openWantedBook(
+                      rec && catalogTitleFromRec(rec, wishlistUuidForRec(wishlist, rec)),
+                    )
+                  }
                   handlers={handlers}
                 />
               ) : waiting ? (

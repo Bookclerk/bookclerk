@@ -237,7 +237,9 @@ export function StoreSearchBox({
           onText(event.target.value);
           setOpen(true);
         }}
-        onClick={() => setOpen(found !== null)}
+        onClick={() => {
+          if (found !== null || q.length >= MIN_SEARCH_LENGTH) setOpen(true);
+        }}
         onKeyDown={(event) => {
           if (event.key !== "Enter") return;
           event.preventDefault();

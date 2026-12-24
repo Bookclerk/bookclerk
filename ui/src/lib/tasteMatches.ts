@@ -29,6 +29,17 @@ export interface TasteMatches {
 }
 
 /**
+ * The start of a description, never ending in half of a character: the
+ * server refuses the whole request over one.
+ *
+ * @param text - The description.
+ * @returns At most {@link DESCRIPTION_CHARS} of it.
+ */
+function descriptionStart(text: string): string {
+  return text.slice(0, DESCRIPTION_CHARS).replace(/[\uD800-\uDBFF]$/, "");
+}
+
+/**
  * What a store result is asked about by: its library work, or its text.
  *
  * @param hit - The result.
@@ -41,7 +52,7 @@ export function matchQuery(hit: CatalogSearchHit): TasteRadarQuery {
     authors: hit.authors ?? null,
     series: hit.series ?? null,
     genres: hit.genres ?? null,
-    description: hit.description?.slice(0, DESCRIPTION_CHARS) ?? null,
+    description: hit.description ? descriptionStart(hit.description) : null,
   };
 }
 

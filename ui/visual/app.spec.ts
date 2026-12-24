@@ -3118,6 +3118,67 @@ test("a store search is in the address: its text, order, filters and open book",
   expect(problems).toEqual([]);
 });
 
+test("text still being typed survives a change of order", async ({ page }) => {
+  await serveSamples(page, "owner");
+  await page.clock.install();
+  await page.goto(APP_ORIGIN + "/discover?q=stevenson");
+  const box = page.getByRole("combobox", { name: "Search store catalogs" });
+  await expect(page.getByRole("button", { name: "Kidnapped", exact: true })).toBeVisible();
+  await page.clock.pauseAt(Date.now() + 3_600_000);
+  await box.fill("sea stories");
+  await page.getByLabel("Sort by").selectOption({ label: "Price" });
+  await expect(page).toHaveURL(/q=stevenson&sort=price$/);
+  await expect(box).toHaveValue("sea stories");
+  await page.clock.runFor(1_000);
+  await expect(page).toHaveURL(/q=sea\+stories&sort=price$/);
+});
+
+test("a book in the address that is not to be found is forgotten", async ({ page }) => {
+  await serveSamples(page, "owner");
+  await page.goto(APP_ORIGIN + "/discover?q=stevenson&book=no-such-book");
+  await expect(page.getByRole("button", { name: "Kidnapped", exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\/discover\?q=stevenson$/);
+  await page.goto(APP_ORIGIN + "/discover?book=no-such-book");
+  await expect(page).toHaveURL(/\/discover$/);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+
+test("a book reopened with Forward shows a wish made since", async ({ page }) => {
+  await serveSamples(page, "owner");
+  await page.route("**/api/wishlist", (route) =>
+    route.request().method() === "POST"
+      ? route.fulfill({ json: { uuid: "wish-kidnapped", title: "Kidnapped" } })
+      : route.fallback(),
+  );
+  await page.goto(APP_ORIGIN + "/discover?q=stevenson");
+  await page.getByRole("button", { name: "Kidnapped", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Wishlist", exact: true }).click();
+  const remove = dialog.getByRole("button", { name: "Remove", exact: true });
+  await expect(remove).toBeVisible();
+  await page.goBack();
+  await expect(dialog).toHaveCount(0);
+  await page.goForward();
+  await expect(remove).toBeVisible();
+});
+
+test("a click in the search box keeps the quick results coming", async ({ page }) => {
+  await serveSamples(page, "owner");
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route("**/api/discover/search?*", async (route) => {
+    await held;
+    await route.fallback();
+  });
+  await page.goto(APP_ORIGIN + "/discover");
+  const box = page.getByRole("combobox", { name: "Search store catalogs" });
+  await box.fill("stevenson");
+  await box.click();
+  release();
+  const quick = page.getByRole("dialog", { name: "Quick results" });
+  await expect(quick.getByText("Kidnapped")).toBeVisible();
+});
+
 test("a store search is ordered and filtered by the viewer's taste", async ({ page }) => {
   const { problems } = await serveSamples(page, "owner");
   const asked: URL[] = [];

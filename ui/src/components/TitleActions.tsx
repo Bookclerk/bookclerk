@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Bookmark,
   Check,
@@ -12,10 +12,11 @@ import {
 import { Button } from "@/components/ui/button";
 import type { CatalogTitle } from "@/lib/catalogTitle";
 import { findSample, storeSampleFallback } from "@/lib/sample";
+import { useKeyChanged } from "@/lib/hooks";
 import type { SampleState } from "@/lib/samplePlayer";
 import { detailIdentityKey, titleDetailFromCatalog } from "@/lib/titleDetail";
 import { cn } from "@/lib/utils";
-import { useSampleState, webSamplePlayer } from "@/lib/webPlayer";
+import { useSampleState, webPlayer, webSamplePlayer } from "@/lib/webPlayer";
 
 /** A small button that shows its icon alone. */
 const iconButtonClass =
@@ -55,6 +56,16 @@ function useSampleButton(title: CatalogTitle): SampleButton {
   const key = detailIdentityKey(titleDetailFromCatalog(title));
   const mine = playing.target?.key === key;
   const status = mine ? playing.status : look;
+  // The spotlight's button moves on to another book.
+  if (useKeyChanged(key)) setLook("idle");
+  // The book shown now; null once the button is gone.
+  const showing = useRef<string | null>(null);
+  useEffect(() => {
+    showing.current = key;
+    return () => {
+      showing.current = null;
+    };
+  }, [key]);
 
   const press = () => {
     if (status === "none" || status === "looking") return;
@@ -70,11 +81,14 @@ function useSampleButton(title: CatalogTitle): SampleButton {
       isbn: title.isbn,
       store_editions: title.store_editions,
     };
+    // Another sample or book chosen while this one is looked up stands.
+    const latest = webPlayer().claim();
     setLook("looking");
     findSample(null, query)
       .then((sample) => {
+        if (showing.current !== key) return;
         setLook(sample ? "idle" : "none");
-        if (!sample) return;
+        if (!sample || !latest()) return;
         player.play({
           key,
           title: title.title,
@@ -84,7 +98,9 @@ function useSampleButton(title: CatalogTitle): SampleButton {
           fallback: () => storeSampleFallback(query),
         });
       })
-      .catch(() => setLook("failed"));
+      .catch(() => {
+        if (showing.current === key) setLook("failed");
+      });
   };
 
   const [icon, words] =
