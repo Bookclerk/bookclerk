@@ -57,16 +57,24 @@ each of those; a tile opens its
 
 ### Find a book
 
-Search by title, or by `author:`, `narrator:`, `series:`, `asin:` or
-`isbn:`. When the library has an embedding model, switch the search from
-**Words** to **Meaning** and describe what you are after ("a slow mystery in
-a small town"); it finds books about that, whatever words their descriptions
-use.
+Type a title, an author, a narrator or a series. Accents, punctuation and
+small typing mistakes don't matter, and the start of a word is enough.
+
+When the library has an embedding model, you can also describe what you are
+after ("a slow mystery in a small town"). The same box finds books about
+that, whatever words their descriptions use, and puts the best matches of
+either kind first.
+
+To look in one place only, write `author:`, `narrator:`, `series:`,
+`title:`, `asin:` or `isbn:` before a word. Put quotes around words that
+belong together (`author:"Ursula K. Le Guin"`), and a `-` before a word to
+leave its books out.
 
 **Listening**, **Not started** and **Finished** beside the search show your
 own books at that stage. **Filters** has every other way to narrow the
 Library: status, format, type, genre, author, narrator, series, publisher,
-store, library tags, collection, your own tags and your progress.
+store, library tags, collection, your own tags, your progress and how well
+books match your taste.
 
 1. Press **Filters**, and open the part you want.
 2. Tick as many values as you like. Two values of one part show books with
@@ -81,9 +89,13 @@ lists genres, audiences (such as *Teen*), forms and themes, with each
 genre's narrower ones under it, and choosing one includes the narrower ones.
 
 In **Covers** and **List** you can sort by title, author, series, purchase
-date, date added or duration. A search or a filter shows its matches as one
+date, date added or duration, or **For you**: the books that match your taste
+best first. A search or a filter shows its matches as one
 list, so **Shelves** puts the shelves away until you press **Back to
 shelves**.
+
+A percentage beside a small radar says how well a book you have not started
+[matches your taste](discover.md#how-well-a-book-matches).
 
 ### Open a book
 

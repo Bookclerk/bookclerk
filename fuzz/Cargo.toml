@@ -63,6 +63,7 @@ bookclerk-audible-catalog = { path = "../crates/bookclerk-audible-catalog" }
 # audible_decrypt drives the Audible plugin's progressive decrypt passes.
 bookclerk-plugin-source-audible = { path = "../crates/bookclerk-plugins/optional/source-audible" }
 bookclerk-library = { path = "../crates/bookclerk-library" }
+bookclerk-search = { path = "../crates/bookclerk-search" }
 bookclerk-library-schema = { path = "../crates/bookclerk-library-schema" }
 # plan_authz drives the scan and acquire planners over an in-memory library.
 bookclerk-control-plane = { path = "../crates/bookclerk-control-plane" }
@@ -212,6 +213,13 @@ bench = false
 [[bin]]
 name = "feed_reply"
 path = "fuzz_targets/feed_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "listening_history_reply"
+path = "fuzz_targets/listening_history_reply.rs"
 test = false
 doc = false
 bench = false
@@ -595,6 +603,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "chapter_write"
+path = "fuzz_targets/chapter_write.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "media_keep_codec"
 path = "fuzz_targets/media_keep_codec.rs"
 test = false
@@ -814,6 +829,13 @@ bench = false
 [[bin]]
 name = "follow_request"
 path = "fuzz_targets/follow_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "stats_request"
+path = "fuzz_targets/stats_request.rs"
 test = false
 doc = false
 bench = false
@@ -1059,6 +1081,13 @@ bench = false
 [[bin]]
 name = "linked_works_page"
 path = "fuzz_targets/linked_works_page.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "library_search_query"
+path = "fuzz_targets/library_search_query.rs"
 test = false
 doc = false
 bench = false

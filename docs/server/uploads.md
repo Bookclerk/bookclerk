@@ -80,7 +80,7 @@ Every file ends with one outcome:
 | `needs_review` | Stored under a new local edition, because nothing identified it; an Administrator should check it |
 | `duplicate` | The library already has this edition; nothing was written |
 | `expanded` | An archive whose files were added to the upload |
-| `refused` | Not stored, with a reason such as `unsupported_type`, `digest_mismatch`, `no_audio`, `nested_archive` or `link` |
+| `refused` | Not stored, with a reason such as `unsupported_type`, `digest_mismatch`, `no_audio`, `nested_archive` or `link`. A video file with no audio track, such as a trailer beside the chapters, is refused with `no_audio` |
 | `failed` | Could not be stored, with a reason such as `disk_full`, `storage_write_failed` or `media_worker_unavailable` |
 
 When the job ends, the host publishes the `ingest_batch_finished` event

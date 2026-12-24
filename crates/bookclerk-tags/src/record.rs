@@ -59,9 +59,9 @@ pub struct TagRecord {
     /// The running time, when the container states or implies one.
     pub duration: Option<Duration>,
     /// The audio streams, in container order; at most [`MAX_STREAMS`].
-    /// MP3 and FLAC files hold exactly one; an MP4 file with no audio
-    /// track holds none. When there are any, exactly one is the default
-    /// ([`AudioStream::is_default`]).
+    /// MP3 and FLAC files hold exactly one; an MP4, Matroska or WebM file
+    /// with no audio track (a video) holds none. When there are any,
+    /// exactly one is the default ([`AudioStream::is_default`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub streams: Vec<AudioStream>,
     /// The embedded cover picture, when there is one.
@@ -736,6 +736,13 @@ impl TagRecord {
         self.streams.iter().find(|stream| stream.is_default)
     }
 
+    /// Whether the file holds audio at all: false for an MP4, Matroska or
+    /// WebM file whose tracks are all video, text or pictures.
+    #[must_use]
+    pub fn has_audio(&self) -> bool {
+        !self.streams.is_empty()
+    }
+
     /// The default stream's encoding, when the reader knows it.
     #[must_use]
     pub fn codec(&self) -> Option<AudioCodec> {
@@ -779,8 +786,8 @@ impl TagRecord {
         }
         let count_fits = match self.container {
             Container::Mp3 | Container::Flac => self.streams.len() == 1,
-            Container::Ogg | Container::Matroska | Container::Webm => !self.streams.is_empty(),
-            Container::Mp4 => true,
+            Container::Ogg => !self.streams.is_empty(),
+            Container::Mp4 | Container::Matroska | Container::Webm => true,
         };
         if !count_fits {
             return Err(RecordError::Streams("wrong stream count for the container"));

@@ -362,6 +362,8 @@ pub struct LocalSession {
     pub duration_ms: Option<u64>,
     /// When it was last reported, epoch milliseconds (`updatedAt`).
     pub updated_at_ms: Option<i64>,
+    /// When it began, epoch milliseconds (`startedAt`).
+    pub started_at_ms: Option<i64>,
 }
 
 /// Reads one offline session object.
@@ -377,6 +379,7 @@ fn local_session(map: &Map<String, Value>) -> Result<LocalSession, RequestError>
         listened_ms: seconds(map, "timeListening")?.unwrap_or(0),
         duration_ms: seconds(map, "duration")?.filter(|d| *d > 0),
         updated_at_ms: epoch(map, "updatedAt")?,
+        started_at_ms: epoch(map, "startedAt")?,
     })
 }
 

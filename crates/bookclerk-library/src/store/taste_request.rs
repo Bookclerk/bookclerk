@@ -1,6 +1,7 @@
 //! What a patron sends the taste routes, read sans IO.
 //!
 //! The bodies of `POST /api/discover/taste/radar`,
+//! `POST /api/discover/taste/matches`,
 //! `PATCH /api/discover/taste/axes/{axis_id}` and
 //! `PATCH /api/discover/taste` are a signed-in patron's bytes. Each has a
 //! typed body the route extracts and a `parse_*` function over the raw
@@ -18,6 +19,10 @@ use crate::{LibraryError, Result};
 /// Most bytes the text fields of a store title sent for a radar may take
 /// together: its title, authors, series, genres and description.
 pub const MAX_RADAR_TITLE_BYTES: usize = 16 * 1024;
+
+/// Most books one `POST /api/discover/taste/matches` asks about: the
+/// largest page of store results a list shows at once.
+pub const MAX_MATCH_BOOKS: usize = 48;
 
 /// Body of `POST /api/discover/taste/radar`: a library work by id, or a
 /// store title by what is known of it, or both for a store title whose
@@ -137,6 +142,34 @@ impl RadarRequest {
     }
 }
 
+/// Body of `POST /api/discover/taste/matches`: the books of a list whose
+/// match with the caller's taste is asked for, each as a radar names one.
+#[derive(Debug, Default, Clone, PartialEq, Eq, utoipa::ToSchema)]
+// Read by the schema; JSON reads the body through its shadow below.
+#[serde(deny_unknown_fields)]
+pub struct MatchesRequest {
+    /// At most 48 books, answered in this order. One that names neither a
+    /// work nor a title, or whose text is too long for a radar, has no
+    /// known match; the others are still answered.
+    pub books: Vec<RadarRequest>,
+}
+
+impl MatchesRequest {
+    /// Checks that no more than [`MAX_MATCH_BOOKS`] books are asked about.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Invalid`] for a longer list.
+    pub fn validate(&self) -> Result<()> {
+        if self.books.len() > MAX_MATCH_BOOKS {
+            return Err(LibraryError::Invalid(format!(
+                "at most {MAX_MATCH_BOOKS} books are matched at once"
+            )));
+        }
+        Ok(())
+    }
+}
+
 /// `field` trimmed, when it is set and not blank.
 fn named(field: Option<&String>) -> Option<&str> {
     field
@@ -247,7 +280,23 @@ struct RadarRequestFields {
     description: Option<String>,
 }
 
+pub(super) use object_body;
+
 object_body!(RadarRequest, RadarRequestFields, "a radar request object");
+
+/// The fields of [`MatchesRequest`] as JSON reads them.
+#[derive(Deserialize)]
+#[serde(remote = "MatchesRequest", deny_unknown_fields)]
+struct MatchesRequestFields {
+    /// See [`MatchesRequest::books`].
+    books: Vec<RadarRequest>,
+}
+
+object_body!(
+    MatchesRequest,
+    MatchesRequestFields,
+    "a taste matches request object"
+);
 
 /// The fields of [`AxisChoiceBody`] as JSON reads them.
 #[derive(Deserialize)]
@@ -298,6 +347,22 @@ pub fn parse_taste_radar_request(body: &[u8]) -> Result<RadarRequest> {
     let request = serde_json::from_slice::<RadarRequest>(body)
         .map_err(|err| LibraryError::Invalid(format!("radar body: {err}")))?;
     request.book()?;
+    Ok(request)
+}
+
+/// Parses and checks a `POST /api/discover/taste/matches` body from its
+/// raw bytes, the way the route reads it: JSON into [`MatchesRequest`],
+/// then [`MatchesRequest::validate`].
+///
+/// # Errors
+///
+/// Returns [`LibraryError::Invalid`] for bytes that are not the body's
+/// JSON shape (a missing, repeated or unknown field, or a book a radar's
+/// JSON would not read as) or more than [`MAX_MATCH_BOOKS`] books.
+pub fn parse_taste_matches_request(body: &[u8]) -> Result<MatchesRequest> {
+    let request = serde_json::from_slice::<MatchesRequest>(body)
+        .map_err(|err| LibraryError::Invalid(format!("taste matches body: {err}")))?;
+    request.validate()?;
     Ok(request)
 }
 
@@ -406,6 +471,42 @@ mod tests {
         };
         assert!(described.fallback_says_something());
         assert!(!with_work.fallback_says_something());
+    }
+
+    /// A list of books is read whole: one that names nothing is still in
+    /// its place, and only the length is bounded.
+    #[test]
+    fn a_matches_body_is_a_bounded_list_of_books() {
+        let body = parse_taste_matches_request(
+            br#"{"books":[{"work_id":"w1"},{"title":" "},{"title":"T","other":1}]}"#,
+        )
+        .unwrap();
+        assert_eq!(body.books.len(), 3);
+        assert_eq!(body.books[0].book().unwrap(), RadarBook::Work("w1"));
+        assert!(body.books[1].book().is_err());
+        assert_eq!(body.books[2].book().unwrap(), RadarBook::Title("T"));
+        let of = |books: usize| {
+            let list = vec!["{}"; books].join(",");
+            parse_taste_matches_request(format!(r#"{{"books":[{list}]}}"#).as_bytes())
+        };
+        assert_eq!(of(MAX_MATCH_BOOKS).unwrap().books.len(), MAX_MATCH_BOOKS);
+        assert!(matches!(
+            of(MAX_MATCH_BOOKS + 1),
+            Err(LibraryError::Invalid(_))
+        ));
+        for body in [
+            &b"{}"[..],
+            br#"[[]]"#,
+            br#"{"books":null}"#,
+            br#"{"books":[["w1"]]}"#,
+            br#"{"books":[{"title":"T","title":"U"}]}"#,
+            br#"{"books":[],"more":1}"#,
+        ] {
+            assert!(matches!(
+                parse_taste_matches_request(body),
+                Err(LibraryError::Invalid(_))
+            ));
+        }
     }
 
     /// An axis body renames, gives the name back, sets the importance, or

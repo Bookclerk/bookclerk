@@ -157,6 +157,11 @@ ones queued behind it. `scripts/tests/test_portable_paths.py` (in the `plan`
 job) refuses such a name on the pull request, along with two names that
 differ only by letter case.
 
+`scripts/tests/test_env_reads.py`, in the same job, refuses an environment
+variable read by shipped Rust code whose name does not start with
+`BOOKCLERK_`, unless the "Platform variables" table in
+[Configuration](../server/configuration.md#platform-variables) lists it.
+
 ### Full suite on Windows and macOS
 
 The jobs above run chosen parts of the suite on Windows and macOS, and in
@@ -821,7 +826,8 @@ Every selected check lists what a clean runner needs, with a reason:
   full installation). It runs `bookclerk-plugin-e2e`
   (`--lib --test staged_plugins --test installed_plugin_path --test
   cold_start --test workerd_isolate_egress --test workerd_email_notifier
-  --test workerd_notifier_routes`;
+  --test workerd_notifier_routes --test workerd_otlp_destination
+  --test workerd_tail_consumer --test workerd_listening_history`;
   never `native_gateway`) with
   `BOOKCLERK_REQUIRE_STAGED_PLUGINS=1`. The `cold_start` measurement is
   ignored, so the check only keeps it compiling.
@@ -1438,7 +1444,8 @@ These run outside `CI Gate`:
   smoke-tests the release image (see below).
 - **Desktop packages** (`.github/workflows/desktop-packages.yml`) builds
   the desktop app's unsigned packages on Linux, Windows and macOS with
-  `cargo package-desktop`. The images workflow retries missing installers for each
+  `cargo package-desktop`, and the Linux server's with `cargo package-server`,
+  then installs each and runs its `bookclerk` command. The images workflow retries missing installers for each
   main SHA nightly and by hand. Releases build every platform (see
   [Desktop packages](packaging.md#desktop-packages)). A pull request runs it
   only when it changes the packaging, and skips drafts.

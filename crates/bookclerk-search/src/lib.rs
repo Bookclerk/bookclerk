@@ -7,9 +7,17 @@
 //!
 //! Style: `docs/contributing/code-documentation.md`.
 
+mod blend;
 mod index_dir;
+mod matching;
+mod query;
+mod text;
 mod works;
 
+pub use blend::{blend, MeaningMatch, WordMatch, WordRanking};
+pub use query::{
+    Alternative, SearchField, SearchTerm, SearchText, MAX_ALTERNATIVES, MAX_QUERY_WORDS,
+};
 pub use works::{WorkHit, WorkMatchWindow, WorkMatches, WorkSearchIndex};
 
 use thiserror::Error;
@@ -34,10 +42,6 @@ pub enum SearchError {
     #[error("search index is not built yet")]
     NotReady,
 
-    /// Query parse failure after Lucene-style normalization.
-    #[error("invalid search query: {0}")]
-    Query(String),
-
     /// Failure loading library rows while rebuilding the index.
     #[error("library error: {0}")]
     Library(#[from] bookclerk_library::LibraryError),
@@ -48,6 +52,6 @@ pub enum SearchError {
 pub struct SavedFilter {
     /// Operator-facing display name for this saved filter.
     pub name: String,
-    /// Lucene-style query string (normalized before parse).
+    /// Search text, as typed into the Library's search ([`SearchText`]).
     pub query: String,
 }

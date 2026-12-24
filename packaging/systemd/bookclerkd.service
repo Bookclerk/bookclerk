@@ -10,15 +10,15 @@ User=bookclerk
 Group=bookclerk
 Environment=BOOKCLERK_FILES_DIR=/var/lib/bookclerk
 Environment=BOOKCLERK_CONFIG=/var/lib/bookclerk/config.toml
-Environment=BOOKCLERK_DAEMON_LISTEN=127.0.0.1:8787
 # Relative output.local.root resolves under BOOKCLERK_FILES_DIR.
 # Prefer an absolute Books path in config.toml if media lives elsewhere,
 # and add that path to ReadWritePaths.
-# Install bookclerk-media-worker and bookclerk-jail in this same directory:
-# bookclerkd looks for them beside itself and, by default, refuses media work
-# (media.isolation) or declines to load external plugins (plugins.isolation)
-# rather than running either unconfined.
-ExecStart=/usr/local/bin/bookclerkd
+# The Debian package installs the whole platform bundle in this directory.
+# bookclerkd looks for bookclerk-media-worker, bookclerk-jail and its other
+# helpers beside itself and, by default, refuses media work (media.isolation)
+# or declines to load external plugins (plugins.isolation) rather than running
+# either unconfined.
+ExecStart=/usr/lib/bookclerk/bookclerkd
 Restart=on-failure
 RestartSec=5
 # Hardening
@@ -26,7 +26,9 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/var/lib/bookclerk
+# Creates /var/lib/bookclerk for the service's user and lets it write there.
+StateDirectory=bookclerk
+StateDirectoryMode=0750
 # Decrypt/encode/fixup/split are native Rust — no ffmpeg binary required.
 # Widevine L3 CDMs auto-provision (Android auth); optional BYO .wvd under Accounts/.
 # Auth password: LoadCredentialEncrypted=bookclerk-auth-password (read from

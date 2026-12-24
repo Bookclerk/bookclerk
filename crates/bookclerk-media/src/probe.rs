@@ -116,14 +116,72 @@ impl MediaPool {
         let record = self.read_tags(size, &FileRange::new(path)).await?;
         Ok(AudioProbe::from_record(size, &record))
     }
+
+    /// Whether the file at `path` is an MP4, Matroska or WebM file with no
+    /// audio track: a video such as a trailer, whatever its name says.
+    ///
+    /// The container is told from the file's first bytes and its tracks by
+    /// the tag reader. A file of another kind, or one that cannot be read,
+    /// is not known to be without audio, so the answer is false.
+    pub async fn is_without_audio(&self, path: &Path) -> bool {
+        let source = FileRange::new(path);
+        let magic = ByteSpan { offset: 0, len: 8 };
+        let (Ok(meta), Ok(head)) = (
+            tokio::fs::metadata(path).await,
+            source.read_range(magic).await,
+        ) else {
+            return false;
+        };
+        let holds_tracks = head.ends_with(b"ftyp") || head.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]);
+        holds_tracks
+            && self
+                .read_tags(meta.len(), &source)
+                .await
+                .is_ok_and(|record| !record.has_audio())
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use bookclerk_tags::fixtures::{tagged_flac, tagged_m4b, tagged_mp3};
+    use bookclerk_tags::fixtures::{
+        multitrack_m4b, tagged_flac, tagged_m4b, tagged_mp3, two_language_matroska, MkaFile,
+    };
     use bookclerk_tags::read_all;
 
     use super::*;
+
+    #[tokio::test]
+    async fn only_a_container_without_an_audio_track_is_without_audio() {
+        let pool = MediaPool::in_process();
+        let dir = tempfile::tempdir().expect("dir");
+        let silent_mkv = bookclerk_tags::fixtures::matroska_audio(&MkaFile {
+            doc_type: "matroska",
+            title: None,
+            duration_ms: 1_000.0,
+            tracks: Vec::new(),
+            chapters: Vec::new(),
+            tags: Vec::new(),
+            cover: None,
+            tail_metadata: false,
+            split_tags: false,
+            extra_tags: 0,
+        });
+        for (name, bytes, without) in [
+            ("trailer.mkv", silent_mkv, true),
+            // The name does not matter, only the tracks.
+            ("trailer.m4b", multitrack_m4b(&[]), true),
+            ("book.m4b", tagged_m4b(), false),
+            ("book.mka", two_language_matroska(), false),
+            ("book.mp3", tagged_mp3(), false),
+            ("junk.mp4", b"not a video".to_vec(), false),
+            ("short.mp4", b"no".to_vec(), false),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).expect("write");
+            assert_eq!(pool.is_without_audio(&path).await, without, "{name}");
+        }
+        assert!(!pool.is_without_audio(&dir.path().join("missing")).await);
+    }
 
     #[test]
     fn a_probe_names_the_type_bitrate_and_losslessness() {

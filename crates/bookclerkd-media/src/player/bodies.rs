@@ -98,6 +98,11 @@ pub(crate) struct LocalSessionBody {
     /// When the app last updated the session, in epoch milliseconds.
     #[schema(example = 1763630000000_i64)]
     updated_at: Option<i64>,
+    /// When the session began, in epoch milliseconds: where its time is
+    /// placed in the patron's listening stats. Left out, the time counts
+    /// back from `updatedAt`.
+    #[schema(example = 1763629400000_i64)]
+    started_at: Option<i64>,
 }
 
 /// `POST /player/api/session/local-all`: several offline sessions.

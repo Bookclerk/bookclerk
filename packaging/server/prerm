@@ -1,0 +1,7 @@
+#!/bin/sh
+# Stops the service before its files go. An upgrade restarts it in postinst.
+set -e
+
+if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+  deb-systemd-invoke stop bookclerkd.service >/dev/null || true
+fi

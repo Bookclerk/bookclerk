@@ -384,6 +384,36 @@ pub fn require_helper_beside_or_absolute(
     require_spawn_executable(&path)
 }
 
+/// The running executable where it is installed, following a link to it.
+///
+/// A host is often started through a link on the `PATH`, such as
+/// `/usr/local/bin/bookclerk`, while its helpers sit beside the real file.
+/// Linux and Windows already report the real file or have no such links;
+/// macOS reports the path the process was started by. So this resolves the
+/// path on Unix, and callers look for helpers beside the result
+/// ([`helper_search_dirs`]).
+///
+/// # Returns
+///
+/// The executable's real path, or the path the system reports when it can't
+/// be resolved (a file replaced while it runs).
+///
+/// # Errors
+///
+/// Returns the error of [`std::env::current_exe`].
+pub fn current_host_exe() -> std::io::Result<PathBuf> {
+    std::env::current_exe().map(resolve_exe)
+}
+
+/// `exe` with every link in it followed, or `exe` itself on Windows (whose
+/// canonical paths carry a `\\\\?\\` prefix) and when it can't be resolved.
+fn resolve_exe(exe: PathBuf) -> PathBuf {
+    if cfg!(windows) {
+        return exe;
+    }
+    canonicalize(&exe).unwrap_or(exe)
+}
+
 /// Directories a host searches for a helper it ships beside itself.
 ///
 /// The first entry is always the directory holding `exe`. When `exe` is a
@@ -402,7 +432,7 @@ pub fn require_helper_beside_or_absolute(
 ///
 /// # Arguments
 ///
-/// * `exe` - Path of the running executable, usually `std::env::current_exe()`.
+/// * `exe` - Path of the running executable, usually [`current_host_exe`].
 ///
 /// # Returns
 ///
@@ -452,7 +482,7 @@ pub const DESKTOP_RUNTIME_DIR: &str = "runtime";
 ///
 /// # Arguments
 ///
-/// * `exe` - Path of the running executable, usually `std::env::current_exe()`.
+/// * `exe` - Path of the running executable, usually [`current_host_exe`].
 ///
 /// # Returns
 ///
@@ -528,6 +558,23 @@ fn strip_verbatim_prefix(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn an_executable_started_through_a_link_is_found_where_it_is_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let installed = root.join("runtime").join("bookclerk");
+        std::fs::create_dir_all(root.join("runtime")).unwrap();
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        std::fs::write(&installed, b"").unwrap();
+        let link = root.join("bin").join("bookclerk");
+        std::os::unix::fs::symlink(&installed, &link).unwrap();
+        assert_eq!(resolve_exe(link), installed);
+        // One that is gone keeps the path it had.
+        let gone = root.join("bin").join("gone");
+        assert_eq!(resolve_exe(gone.clone()), gone);
+    }
 
     #[test]
     fn helper_search_dirs_stays_beside_an_installed_host() {

@@ -197,7 +197,7 @@ pub use models::{
     EventSubscriberCatalogRecord, EventSubscriberNodeRecord, EventWakeGrant, GlobalQueueEntry,
     HeldAs, JobClaimCursor, JobClaimPage, JobFence, JobKind, JobPayload, JobRecord,
     JobResourceClass, JobState, JobTempPath, JobTrigger, LibraryLayout, ListeningProgressRecord,
-    OidcClientRecord, OperatorSessionRecord, PendingWakeProgress, PortalIdentity,
+    MatchPercent, OidcClientRecord, OperatorSessionRecord, PendingWakeProgress, PortalIdentity,
     PortalSessionKind, PortalSessionRecord, PublishDomainEventOutcome, PublishDomainEventSpec,
     QueueWisher, ReadingShelf, RequestStatus, SecurityAuditEvent, StoredPasskey,
     StorefrontAllowance, TasteChart, TasteHolder, TasteTitle, TitleRequestRecord,
@@ -285,7 +285,8 @@ pub use store::{
     entity_pages::{
         BrowseKind, EntityBrowseCursor, EntityBrowsePage, EntityBrowseRow, EntityRef,
         EntityStoreText, EntityWorks, PersonPageRows, PersonRole, SeriesEntryRow, SeriesPageRows,
-        MAX_BROWSE_CURSOR_BYTES, MAX_BROWSE_CURSOR_FIELD_BYTES,
+        TastePageCursor, TastePageCursorError, MAX_BROWSE_CURSOR_BYTES,
+        MAX_BROWSE_CURSOR_FIELD_BYTES,
     },
     event_outbox::{deliver_after_for, prepare_publish_domain_event, EventPruneStep},
     evidence_checks::{
@@ -299,7 +300,17 @@ pub use store::{
         call_number, edition_id_for_listing, holding_from_book, listing_from_book, TitleQuery,
         WorkEnrichment,
     },
+    library_stats::{
+        FurthestPlace, PatronRating, PlayingNow, SeriesShelf, ShelfWork, WorkFacetValue,
+    },
     listening::{ListeningIdentifiers, ListeningMatch, ListeningProgressWrite},
+    listening_history::{HistoryPeople, HistoryRead},
+    listening_stats::{
+        current_run, longest_run, longest_sitting, slot_of, slot_start, DayListening,
+        EditionListening, FinishedWork, GoalKind, ListeningGoal, ListeningSettings,
+        ListeningSettingsEdit, OutsideSession, Run, Sitting, SlotListening, StatsZone,
+        LISTENED_DAY_MS, MAX_GOAL_TARGET, MAX_OUTSIDE_SESSION_ID_BYTES, SLOT_SECS,
+    },
     other_language_files,
     overrides::{ConflictCursor, PinOutcome, ResolutionConflict, MAX_CONFLICT_PAGE},
     pacing::{AccountPaceState, DownloadId, DownloadStarter},
@@ -391,12 +402,17 @@ pub use store::{
 };
 pub use store::{parse_preferences_patch, PatchPreferencesBody};
 pub use store::{
-    parse_taste_axis_request, parse_taste_radar_request, parse_taste_settings_request,
-    AxisChoiceBody, RadarBook, RadarRequest, TasteSettingsBody, MAX_RADAR_TITLE_BYTES,
+    parse_shared_goal_request, parse_stats_query, parse_stats_settings_request, GoalBody,
+    SharedGoalBody, StatsAsk, StatsPeriod, StatsSettingsBody, MAX_SHARED_GOAL_HOURS,
 };
 pub use store::{
-    parse_works_filters, ListeningStage, WorkListening, WorkRowNames, WorksFilters,
-    MAX_WORKS_FILTER_VALUES, MAX_WORKS_FILTER_VALUE_BYTES,
+    parse_taste_axis_request, parse_taste_matches_request, parse_taste_radar_request,
+    parse_taste_settings_request, AxisChoiceBody, MatchesRequest, RadarBook, RadarRequest,
+    TasteSettingsBody, MAX_MATCH_BOOKS, MAX_RADAR_TITLE_BYTES,
+};
+pub use store::{
+    parse_works_filters, ByTaste, ListeningStage, MatchFloor, WorkListening, WorkRowNames,
+    WorksFilters, MAX_WORKS_FILTER_VALUES, MAX_WORKS_FILTER_VALUE_BYTES,
 };
 pub use store::{
     passage_backoff, NewVector, PassageWork, SpaceCoverage, StampedVector, StoredPassage,

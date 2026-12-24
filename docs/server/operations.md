@@ -93,7 +93,7 @@ them in.
 | `POST /api/library/scan` (also `/scan`) | Yes | Queue a scan. Any user may call `/api/library/scan`; a Member or an Administrator whose library-wide switch is off scans only the store accounts linked to them. The `/scan` alias stays with Administrators |
 | `POST /api/library/acquire` (also `/acquire`) | Yes | Queue an acquire. Any user may call `/api/library/acquire`; a Member or an Administrator whose library-wide switch is off acquires only from the store accounts linked to them. `editions` queues editions from a work's detail. The `/acquire` alias stays with Administrators |
 | `POST /api/library/convert` | Yes | Queue a convert: add a copy (`copy`, such as `{"format": "mp3", "quality": "64k-mono"}`) to stored books named by `titles` or `editions`, beside the original (see [Adding a copy to a stored book](output.md#adding-a-copy-to-a-stored-book)). Operator, Owners and Administrators only |
-| `GET /api/library/works` | Yes | The library's works, one row per work, paged by cursor and filterable by media kind, kind, acquire status, account, any facet, or several facets at once (`filters`); each carries its narrators, stores and the caller's place in it; `q` searches titles, people, series and store identifiers |
+| `GET /api/library/works` | Yes | The library's works, one row per work, paged by cursor and filterable by media kind, kind, acquire status, account, any facet, or several facets at once (`filters`); each carries its narrators, stores and the caller's place in it; `q` searches titles, people, series and store identifiers and, with an embedding model, what the works are about ([Library search](../internals/library-search.md)) |
 | `GET /api/library/works/{id}` | Yes | One work with its editions, store listings, holdings and the caller's own state |
 | `GET`/`PUT /api/library/works/{id}/tags` | Provisioner | A work's library tags, or replace the ones set in Bookclerk (sidecar tags stay); `facet=library_tag` filters the works list by one |
 | `GET`/`PUT /api/library/collections` | Provisioner | The library's collections (names and storage folder prefixes), or replace them; a change re-indexes the Library, and `facet=collection` filters the works list by one |
@@ -419,12 +419,71 @@ library's. On the library, `bookclerk nodes list` shows the host
 
 ## systemd
 
-A sample unit is in
+On Debian and Ubuntu, a package sets up the service for you. On other
+distributions, set it up [by hand](#set-up-the-service-by-hand).
+
+### Install the server package
+
+The `bookclerk-server` package needs no screen. It runs on Ubuntu 24.04,
+Debian 13 and later.
+
+1. Get the package: `bookclerk-server_<version>_amd64.deb` from a release, or
+   build it with `cargo package-server` (see
+   [Server package](../contributing/packaging.md#server-package)).
+2. Install it. The service starts at once and starts again with the computer:
+
+   ```sh
+   sudo apt install ./bookclerk-server_<version>_amd64.deb
+   ```
+
+3. Print a sign-in link:
+
+   ```sh
+   sudo bookclerk login
+   ```
+
+4. Open the link in a browser that reaches the server's `localhost:8787`.
+   From another computer, open an SSH tunnel first:
+
+   ```sh
+   ssh -L 8787:localhost:8787 <server>
+   ```
+
+5. Choose **Start a new library** or **Join a library**. A computer without
+   a screen is always a branch: it has a library of its own or joins one
+   (see [Libraries and branches](branches.md)).
+
+The server answers on this computer only. To reach it from others, see
+[Listen addresses](#listen-addresses) and
+[Reverse proxy + TLS](#reverse-proxy--tls).
+
+- The library, its settings and its key are in `/var/lib/bookclerk`, and stay
+  there when you remove the package.
+- `sudo bookclerk <command>` works on that library, as the `bookclerk` user.
+  A file it reads or writes must be one that user can reach.
+  While the service runs, the command also gets the credentials its unit
+  loads, such as the [auth password](#keeping-the-auth-password-off-disk).
+  With the service stopped, name the password's file:
+  `sudo BOOKCLERK_AUTH_PASSWORD_FILE=<file> bookclerk <command>`.
+- To work on another library with the same command, name it with
+  `BOOKCLERK_FILES_DIR` or `--bookclerk-files`. The command then runs as you,
+  without `sudo`. Naming `/var/lib/bookclerk` itself still runs it as the
+  `bookclerk` user, so the service can read what it writes. For a plugin's
+  own command, put the option first
+  (`bookclerk --bookclerk-files <folder> plugins <plugin> …`), since options
+  after the plugin's name go to the plugin.
+- To change the service, use `sudo systemctl edit bookclerkd`. Your changes
+  survive upgrades.
+
+### Set up the service by hand
+
+The unit the package installs is in
 [`packaging/systemd/bookclerkd.service`](../../packaging/systemd/bookclerkd.service).
 
-1. Install `bookclerkd`, `bookclerk-media-worker` and `bookclerk-jail` to
-   `/usr/local/bin`, from the same directory.
-2. Create the user and folders.
+1. Copy everything in a `cargo package-platform` bundle, and `ui/dist` as
+   `ui/dist`, to `/usr/lib/bookclerk`.
+2. Create the `bookclerk` system user and group, and install the unit in
+   `/etc/systemd/system`. It creates `/var/lib/bookclerk` itself.
 3. Enable and start the service:
 
    ```sh
@@ -436,10 +495,12 @@ A sample unit is in
 > media work, and won't load an external plugin, rather than run either
 > unconfined.
 
-What the sample unit sets:
+What the unit sets:
 
 - `Environment=BOOKCLERK_FILES_DIR=/var/lib/bookclerk`
-- `ProtectSystem=strict` with `ReadWritePaths=/var/lib/bookclerk`
+- `ProtectSystem=strict` with `StateDirectory=bookclerk`, so the service
+  writes only under `/var/lib/bookclerk`
+- `ProtectHome=true`, so it can't read home folders
 
 Give `master.key` a password with `BOOKCLERK_AUTH_PASSWORD`,
 `BOOKCLERK_AUTH_PASSWORD_FILE` or a systemd credential (see

@@ -28,8 +28,10 @@ Three constraints shape how:
 
 ### 1. A sample is a preview, outside the playback core
 
-Sample routes open no play session, read or write no progress, keep no
-bookmark and publish no event. The web app plays a sample through its
+Sample routes open no play session, write no progress, keep no
+bookmark and publish no event. They read only which language the
+listener's position is in, to sample a copy in several languages in that
+one (amended 2026-12-23). The web app plays a sample through its
 own sample player and audio element, never the book player, and pauses a
 book that is playing before it starts. The sample player shows in the
 page's player bar in place of the book, so a sample carries on while the

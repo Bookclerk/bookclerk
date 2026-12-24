@@ -374,9 +374,9 @@ To build them:
    ```
 
    This stages the host's runtime in `target/desktop-runtime/`: the
-   `cargo package-platform` bundle (the helpers, `workerd` and the platform
-   plugins, without the `bookclerk` and `bookclerkd` binaries the app
-   doesn't use) plus `ui/dist`. It then runs `cargo tauri build` with
+   `cargo package-platform` bundle (the `bookclerk` command, the helpers,
+   `workerd` and the platform plugins, without the `bookclerkd` binary the
+   app doesn't use) plus `ui/dist`. It then runs `cargo tauri build` with
    `crates/bookclerk-desktop/tauri.packaging.json`, which bundles that folder
    as the app's `runtime/` resource (on macOS,
    `tauri.packaging.macos.json` lists only the 16 to 512 px icons, since the
@@ -402,9 +402,31 @@ plugins and `ui/dist` through `bookclerk_sandbox::packaged_runtime_dirs`.
 Every candidate is a fixed path relative to the executable, never one from
 the environment or the working directory.
 
+Every package carries the `bookclerk` command in that `runtime/` folder,
+beside the helpers it needs. It uses the same files folder as the app, so it
+works on the app's library. How to run it depends on the package:
+
+| Package                | How to run the command                                                                                       |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `.deb`                 | `bookclerk`                                                                                                  |
+| AppImage               | `./Bookclerk_<version>_amd64.AppImage cli <arguments>`, since an AppImage installs nothing                   |
+| Windows installer      | `bookclerk` in a new terminal: the installer adds the folder to your user `PATH`, and uninstalling removes it |
+| macOS app              | `/Applications/Bookclerk.app/Contents/MacOS/bookclerk-desktop cli <arguments>`, or put it on the `PATH` first |
+
+To put the command on the `PATH` on macOS, link it once:
+
+```sh
+sudo ln -s /Applications/Bookclerk.app/Contents/Resources/runtime/bookclerk /usr/local/bin/bookclerk
+```
+
+A command started through a link looks for its helpers beside the real file
+(`bookclerk_sandbox::current_host_exe`).
+
 The [Desktop packages](../packaging.md#desktop-packages) workflow builds
 missing platform archives nightly on `main`, and builds on demand. A published
-release builds all three platforms and attaches the packages. Nothing is signed yet.
+release builds all three platforms and attaches the packages. A Linux
+computer without a screen gets the [server package](../packaging.md#server-package)
+instead. Nothing is signed yet.
 
 ### Advisories the desktop window brings in
 

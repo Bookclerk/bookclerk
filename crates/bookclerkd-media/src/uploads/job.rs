@@ -216,6 +216,7 @@ impl Run<'_> {
         }
         self.record(&mut summary, &updates).await?;
         let candidates = self.expand_archives(&mut summary, ready).await?;
+        let candidates = self.refuse_silent(&mut summary, candidates).await?;
         let (groups, refusals) = identify::group(&candidates);
         let updates: Vec<_> = refusals
             .iter()
@@ -383,6 +384,39 @@ impl Run<'_> {
             }
         }
         Ok(candidates)
+    }
+
+    /// Refuses the files of `candidates` that are named like audio but hold
+    /// none (a trailer beside the chapters), so no book gets a part that
+    /// cannot play, and returns the rest. A file the tag reader cannot read
+    /// stays: nothing says it is silent.
+    async fn refuse_silent(
+        &self,
+        summary: &mut IngestSummary,
+        candidates: Vec<Candidate>,
+    ) -> anyhow::Result<Vec<Candidate>> {
+        let mut kept = Vec::with_capacity(candidates.len());
+        let mut refused = Vec::new();
+        for candidate in candidates {
+            self.check_cancelled()?;
+            let silent = FileKind::of(&candidate.path) == FileKind::Audio
+                && bookclerk_media::pool()
+                    .is_without_audio(&self.staged(candidate.member_no))
+                    .await;
+            // A cancel during the last probe is still a cancel.
+            self.check_cancelled()?;
+            if silent {
+                refused.push(outcome(
+                    candidate.member_no,
+                    MemberOutcome::Refused,
+                    "no_audio",
+                ));
+            } else {
+                kept.push(candidate);
+            }
+        }
+        self.record(summary, &refused).await?;
+        Ok(kept)
     }
 
     /// Expands archive `member` in the media worker, records its entries

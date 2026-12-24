@@ -6,7 +6,6 @@ import { readLibraryAddress, writeLibraryAddress, type LibraryAddress } from "@/
 const USUAL: LibraryAddress = {
   browse: "titles",
   q: "",
-  searchMode: "words",
   filters: {},
   place: "all",
   sort: "title",
@@ -23,7 +22,6 @@ describe("the Library's address", () => {
     const state: LibraryAddress = {
       browse: "authors",
       q: 'author:"Ursula & Co"',
-      searchMode: "meaning",
       filters: {
         status: ["acquired", "error"],
         genre: ["fantasy", "Sci-Fi, Horror"],
@@ -72,11 +70,5 @@ describe("the Library's address", () => {
     const { filters } = readLibraryAddress(`?${params}`);
     expect(filters.genre).toEqual(["Fantasy,Horror"]);
     expect(filters.author).toHaveLength(MAX_WORKS_FILTER_VALUES - 2);
-  });
-
-  it("keeps the search mode while nothing is typed", () => {
-    const state = { ...USUAL, searchMode: "meaning" as const };
-    expect(writeLibraryAddress("", state)).toBe("?by=meaning");
-    expect(readLibraryAddress("?by=meaning")).toEqual(state);
   });
 });

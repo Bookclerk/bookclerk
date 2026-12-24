@@ -79,11 +79,27 @@ fn macos_product_version() -> Option<String> {
 }
 
 #[cfg(target_os = "windows")]
-/// Returns a lightweight Windows OS label from the environment.
+/// A lightweight Windows label: the value every Windows gives its `OS`
+/// variable, without spawning PowerShell in hot paths for a finer one.
 fn windows_caption() -> Option<String> {
-    // Prefer env-based approximation without spawning PowerShell in hot paths.
-    let ver = std::env::var("OS").ok().unwrap_or_else(|| "Windows".into());
-    Some(ver)
+    Some("Windows_NT".into())
+}
+
+/// This machine's host name as the operating system reports it.
+///
+/// Asked of the system rather than read from `HOSTNAME` or `COMPUTERNAME`:
+/// a service often starts without them, and Bookclerk's own settings are
+/// the only variables without a platform contract it reads
+/// (`docs/server/configuration.md`, "Platform variables").
+///
+/// # Returns
+///
+/// `None` when the name is empty or not UTF-8.
+#[must_use]
+pub fn host_name() -> Option<String> {
+    let name = gethostname::gethostname().into_string().ok()?;
+    let name = name.trim();
+    (!name.is_empty()).then(|| name.to_string())
 }
 
 #[cfg(test)]
@@ -93,6 +109,17 @@ mod tests {
     #[test]
     fn detect_distro_does_not_panic() {
         let _ = detect_distro();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_host_name_is_the_systems() {
+        let kernel = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
+        let kernel = kernel.trim();
+        assert_eq!(
+            host_name().as_deref(),
+            (!kernel.is_empty()).then_some(kernel)
+        );
     }
 }
 

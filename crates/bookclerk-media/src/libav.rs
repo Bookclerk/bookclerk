@@ -407,7 +407,7 @@ impl LibavReader {
         let Some(time_base) = TimeBase::try_new(num, den) else {
             return unsupported_error("libav: track has no usable time base");
         };
-        let mut track = Track::new(0);
+        let mut track = Track::new(found.id);
         track
             .with_codec_params(CodecParameters::Audio(params))
             .with_time_base(time_base)
@@ -429,11 +429,12 @@ impl LibavReader {
         })
     }
 
-    /// Hands out a demuxed packet for track 0, noting where the next one
+    /// Hands out a demuxed packet for the track, noting where the next one
     /// starts.
     fn hand_out(&mut self, data: Box<[u8]>, pts: i64, duration: u64) -> Packet {
         self.next_ts = pts.saturating_add(i64::try_from(duration).unwrap_or(0));
-        packet(data, pts, duration)
+        let id = self.demuxer.track().id;
+        packet(id, data, pts, duration)
     }
 
     /// The track's time base.
@@ -442,9 +443,9 @@ impl LibavReader {
     }
 }
 
-/// A Symphonia packet for track 0.
-fn packet(data: Box<[u8]>, pts: i64, duration: u64) -> Packet {
-    Packet::new(0, Timestamp::new(pts), Duration::new(duration), data)
+/// A Symphonia packet for track `id`.
+fn packet(id: u32, data: Box<[u8]>, pts: i64, duration: u64) -> Packet {
+    Packet::new(id, Timestamp::new(pts), Duration::new(duration), data)
 }
 
 impl FormatReader for LibavReader {
@@ -520,7 +521,7 @@ impl FormatReader for LibavReader {
             // the stream ended, so WMA's held-back final frames come out.
             Ok(None) if !self.drained => {
                 self.drained = true;
-                Ok(Some(packet(Box::default(), self.next_ts, 0)))
+                Ok(Some(self.hand_out(Box::default(), self.next_ts, 0)))
             }
             Ok(None) => Ok(None),
             Err(_) => decode_error("libav: container could not be read"),

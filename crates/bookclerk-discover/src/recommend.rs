@@ -246,6 +246,11 @@ pub struct Recommendation {
         example = "/api/covers/aHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYy5qcGc.q2fW1n4bJm0Rg9xV3kTzPA"
     )]
     pub cover_path: Option<String>,
+    /// How well the book goes with the caller's taste, 0 to 100, as its
+    /// shelves rank it; absent when that is not known. Set when the card is
+    /// served, never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taste_match: Option<bookclerk_library::MatchPercent>,
     /// Optional bibliographic extras from storefront catalog / Audnexus.
     #[serde(default)]
     #[schema(example = "A Hainish Novel")]
@@ -384,6 +389,11 @@ pub struct RankedQueueEntry {
         example = "/api/covers/aHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYy5qcGc.q2fW1n4bJm0Rg9xV3kTzPA"
     )]
     pub cover_path: Option<String>,
+    /// How well the book goes with the caller's taste, 0 to 100, as their
+    /// shelves rank it; absent when that is not known. Set when the queue
+    /// is served, never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taste_match: Option<bookclerk_library::MatchPercent>,
     /// Number of distinct users who wishlisted this title.
     #[schema(example = 3)]
     pub wish_count: i64,
@@ -425,6 +435,7 @@ impl RankedQueueEntry {
         let score = combine_wishlist_score(taste_score, entry.wish_count);
         Self {
             cover_path: None,
+            taste_match: None,
             entry_key: entry.entry_key(),
             recording: entry.recording,
             own_track_only: entry.own_track_only,

@@ -45,6 +45,7 @@ Listening taste is **optional** and **provider-agnostic**. Integrations that
 support listening sync (Audiobookshelf today; third-party plugins via capability
 `sync_listening`) write into the shared `listening_progress` table, one row
 per listener and work (see [Listening sync](../server/integrations.md#listening-sync)).
+The hours a patron listened are kept apart, for the [stats](../server/stats.md).
 Discover reads each row's authors and library title through its work. Ranking never
 calls those adapters — if no listening data is present, or you pass
 `--no-listening` to the CLI, discovery still runs on owned-library taste
@@ -1722,20 +1723,22 @@ does, or when the build after that book reads more than its one row.
 Once a model serves the library, its work vectors answer two more
 questions, both in the Library:
 
-- **Search by meaning**: `GET /api/library/works?q=…&search=meaning`
-  finds the works whose descriptions are about the query, in any words
-  and any language the model knows. The filters and the cursor work as
-  they do for a search by words.
+- **What a search is about**: `GET /api/library/works?q=…` finds works by
+  the words in their names and by what their descriptions are about, in
+  any words and any language the model knows, in one order
+  ([Library search](library-search.md)). This section is the half that
+  reads meaning.
 - **More like this**: `GET /api/library/works/{id}/similar` lists the
   held works closest to one work, most alike first.
 
 `GET /api/library/works/meaning` says whether each is `ready`, has
 `no_model`, or waits while the library is `embedding`. The web app asks
-it before it offers either.
+it before it lists similar works or says that the search box takes a
+description.
 
 **The index.** Each node keeps the work vectors of the serving space in
 memory as one flat matrix of unit-length rows. A matrix keeps ordered work
-ids for up to eight recent queries, with a combined 4 MiB budget for query
+ids and their scores for up to eight recent queries, with a combined 4 MiB budget for query
 text and result storage. Paging an interleaved search reuses its ranking.
 The least recently read rankings leave first. A single result larger than
 the budget is returned directly. Replacing the matrix drops its cached
@@ -1761,8 +1764,8 @@ costs a model's space its cover until they are embedded, and rankings
 fall back to the stand-in meanwhile. These routes do not: while the
 stand-in serves they read a model's space that holds vectors for at
 least 9 in 10 works (this node's model first), so a search misses only
-the newest books for the minutes their embedding takes. A search by
-meaning also queues `discover_embed` when the model's space does not
+the newest books for the minutes their embedding takes. A search
+also queues `discover_embed` when the model's space does not
 serve.
 
 **The query.** A search embeds its text with the library's model as a
@@ -1770,7 +1773,7 @@ serve.
 The node that answers must run the model plugin; the model has 15
 seconds, which covers a sleeping plugin loading it. The vectors of the
 last 32 queries are kept, so the pages of one search run the model once.
-A query is at most 1,024 bytes.
+A text over 1,024 bytes is not embedded: the search goes by its words.
 
 **What matches.** A model's cosines sit in a narrow band, so no fixed
 cosine separates a match from the rest. A work matches when its
@@ -1778,20 +1781,18 @@ similarity to the query stands at least one standard deviation above the
 mean over the whole library. Matches come best first, ties in work id
 order, so pages agree.
 
-> [!NOTE]
-> One deviation is a first setting, not yet measured on real libraries.
-> On a library with no clear match for a query it still lists the works
-> that stand out the most.
+How far each stands above the mean is its score in the
+[blend](library-search.md#the-blend), which asks for more than one
+deviation beside books that hold every word of the query.
 
-**When it is not ready.** A search that cannot run answers `503` with a
-message the web app shows; More like this answers `200` with a `state`
-and no works.
+**When it is not ready.** A search goes by its words alone, and More like
+this answers `200` with a `state` and no works.
 
-| Case | Search by meaning | More like this |
+| Case | A search | More like this |
 | --- | --- | --- |
-| The node that answers runs no model plugin | `503` | Lists works when a model serves the library, else `no_model` |
-| Model present, library not embedded with it yet | `503`, and queues `discover_embed` | `embedding` |
-| Model did not answer in 15 seconds | `503` | Not affected |
+| The node that answers runs no model plugin | By words | Lists works when a model serves the library, else `no_model` |
+| Model present, library not embedded with it yet | By words, and queues `discover_embed` | `embedding` |
+| Model did not answer in time | By words | Not affected |
 
 More like this compares two stored vectors, so it needs no model on the
 node that answers. It lists only held works inside the caller's
@@ -2108,6 +2109,71 @@ asked of each axis as their shelves do. The radar writes nothing to the database
 | `no_model` | No model serves the library (for a store title never embedded: none on this node) |
 | `embedding` | The library, or this work, is not embedded with the model yet |
 | `rebuilding` | A taste is stored, but its profile cannot place this book: it is of another model or is being built. The next ranking replaces it |
+
+### The taste match
+
+Every list of books says how well each goes with the viewer's taste, as one
+percentage: `taste_match`, 0 to 100, on the Library's works, store search
+results, shelf cards, wishes, the request queue and the books of a series or
+person page (`crates/bookclerkd-works/src/taste_match.rs`). A series, a
+person, their tiles and the similar ones carry the average of the matches known among their
+books, when at least two are. The field is absent when the match is not
+known; it is never 0 for that.
+
+**The number.** It is the fit shelves are ranked by: the largest of
+the book's contributions, over the axes of [its radar](#the-taste-radar).
+Straight lines between fixed points turn that fit into a percentage:
+
+| Fit | Match |
+| --- | --- |
+| 0 | 0 % |
+| 0.5 | 60 % |
+| 0.7 | 80 % |
+| 1 and above | 100 % |
+
+The points are a judgement checked against one real library of 1,750 works,
+363 of them held: 44 % of its own books reach 80 % and about 70 % reach
+60 %, against 14 % and about 40 % of the pooled books it does not hold. The
+line only relabels the fit, so an order by match is the order by fit, and
+books of one percentage can still differ. Nothing reads the percentage
+back.
+
+**One book, one number.** A library work with a vector in this node's index
+is measured by that vector, without its own share when it is part of the
+taste. Any other book is measured by the vector of the text a shelf candidate is embedded from. A
+work embedded again since the profile was built has no known match until the
+profile follows it.
+
+**No list asks the model.** A list shows what is measured already. A store
+result nobody ranked has no vector and so no match. The web app asks for
+those once the page shows, with `POST /api/discover/taste/matches`: up to 48
+books, each named as [the radar](#the-taste-radar) takes one, answered in
+order with `null` where the match stays unknown. The route has the model
+embed what is missing, in batches kept as they finish, for at most 3
+seconds in one of the two slots store searches share; `pending` says that
+more will be known shortly.
+
+**Order and filter.** `sort=for_you` on `GET /api/library/works` puts the
+best match first and works with no known match last, by title. The `match`
+filter (`60` or `80`) keeps works shown as at least that, and combines with
+a search, which keeps its own order. The page index holds nobody's taste,
+so both read the ids the other filters let through, measure them in memory
+(once for a profile and an index) and read one page of rows. Such a list
+has no revision: every load reads it again. On
+`GET /api/discover/search`, `sort=for_you` and `min_match` work on one page
+of the stores' own order at a time, and first have the page's unknown
+results embedded within the search's budget. Until the library can search a
+catalog of its own, a better match can still be on a later page.
+
+**Who sees one.** The numbers are the caller's own, under the rules of
+[What a taste may show](#what-a-taste-may-show), checked on every read: a
+patron whose taste holds a work they may no longer see gets none until it is
+built again. A listed book whose work the library holds but the patron's scope hides
+is measured by the text the list shows, as one the library does not have,
+never by the hidden work's own vector (`books_in_scope`). A caller with no taste, and a node without the library's
+embedding model, get none; the order is then by title and the filter leaves
+nothing. The web app leaves the match out for a book the viewer started or
+finished, and everywhere with `show_taste_match` off.
 
 ### My Taste
 
@@ -2851,7 +2917,8 @@ library's own first.
    minute, when it is left alone. The books then stay out of the list.
 
 The closest 12 are listed, each with how many of its books the caller may
-see and how many the library holds, up to five covers, and `shared`: up to
+see and how many the library holds, its average
+[taste match](#the-taste-match), up to five covers, and `shared`: up to
 three genres and themes both are known for. A series names its authors, a
 person has the picture a store gave.
 
@@ -3170,7 +3237,7 @@ it.
 | `q` | Query (min 2 chars) |
 | `page_size` | Default 24, clamp 1–48 (`limit` still accepted) |
 | `cursor` | Opaque hex cursor (per-source page counters + query fingerprint) |
-| `sort` | `relevance` (default) / `popularity` / `rating` / `title` / `author` / `price` / `length` — storefront rank (`rankHint`, declared by Audible today) for relevance/popularity; host re-ranks price/length/rating/title/author. Rating sort uses a Bayesian average of `rating_overall` with `rating_count` (prior mean 4.0, strength 100) so tiny sample 5.0s do not outrank high-volume 4.8s |
+| `sort` | `relevance` (default) / `popularity` / `rating` / `title` / `author` / `price` / `length` / `for_you` ([the taste match](#the-taste-match)) — storefront rank (`rankHint`, declared by Audible today) for relevance/popularity; host re-ranks price/length/rating/title/author. Rating sort uses a Bayesian average of `rating_overall` with `rating_count` (prior mean 4.0, strength 100) so tiny sample 5.0s do not outrank high-volume 4.8s |
 | `sort_dir` | `asc` / `desc` (defaults: desc for relevance/popularity/rating/price; asc for title/author/length). Relevance ignores direction for ranking |
 | `field` | Optional scoped search: `author` / `narrator` / `series` / `genre` |
 | `rank` | `meaning` (default) / `store` — how a `relevance` page is ordered; see [Ordering a page with its meaning](#ordering-a-page-with-its-meaning) |
@@ -3180,6 +3247,7 @@ it.
 | `author`, `narrator`, `series`, `genre`, `source` | Comma-separated includes (OR within a kind, AND across kinds) |
 | `exclude_source` | Comma-separated store ids to hide (empty = all sources, including future) |
 | `exclude_narrator` | Comma-separated substrings; GUI **Hide Virtual Voice** sends `Virtual Voice` |
+| `min_match` | `60` or `80`: keep hits whose [`taste_match`](#the-taste-match) is at least that; one with none known is left out |
 | `min_rating` | Keep hits with `rating_overall >= min` or missing rating |
 | `min_length_minutes` / `max_length_minutes` | Runtime bounds; missing length still passes |
 
@@ -3257,7 +3325,10 @@ search and the shelves; `null` = the browser's in search and the
 shelves of a listed store's feeds are hidden with it),
 `taste_chart` (how [My Taste](#my-taste) draws the taste: `treemap`, the
 default, `sunburst` or `bubbles`). `library_layout` there is how the
-Library shows its titles: `shelves`, the default, `covers` or `list`.
+Library shows its titles: `shelves`, the default, `covers` or `list`, and
+`show_taste_match` whether books show [the taste match](#the-taste-match)
+(`true`, the default). The match is still sent when it is `false`: the web
+app leaves it out.
 
 Audible Discover browse uses public `GET /1.0/catalog/search` (website index).
 The older `GET /1.0/catalog/products?keywords=` filter often omits titles that

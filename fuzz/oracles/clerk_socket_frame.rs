@@ -15,8 +15,8 @@
 //!
 //! - A clerk frame parses exactly when it is at most 64 KiB, one object
 //!   with no repeated keys, no key but `v`, `type`, `after`, `store`,
-//!   `marketplace`, `product_id`, `clerk`, `records` and `cursor`, `v` the
-//!   integer 1, and one of:
+//!   `marketplace`, `product_id`, `languages`, `clerk`, `records`, `cursor`
+//!   and `cards`, `v` the integer 1, and one of:
 //!   `type` is `books`, `after` is a cursor (a string, empty or 1 to 64
 //!   ASCII letters, digits and `-`) and no listing field is stated, and
 //!   then it is `books` with that `after`; or `type` is `copy.grant`, no
@@ -24,7 +24,10 @@
 //!   ASCII letters, digits, `_`, `-` and `.`), `marketplace`, when stated,
 //!   is at most 16 lowercase ASCII letters and digits, and `product_id` is
 //!   1 to 256 bytes with no whitespace at its ends and no control
-//!   character, and then it is `copy.grant` with that listing; or `type`
+//!   character, and `languages`, when stated, is a list of at most 16
+//!   strings of 1 to 35 ASCII letters, digits and `-` starting with a
+//!   letter, and then it is `copy.grant` with that listing and those
+//!   languages (none when unstated); or `type`
 //!   is `person.push` or `person.pull`, no `after` or listing field is
 //!   stated, `clerk` is 1 to 64 ASCII letters, digits, `-` and `_`, and
 //!   then a push states no `cursor` and `records` is a list of at most 500
@@ -260,6 +263,7 @@ fn expected_clerk(frame: &[u8], fields: &Map<String, Value>) -> Option<ClerkFram
                 | "store"
                 | "marketplace"
                 | "product_id"
+                | "languages"
                 | "clerk"
                 | "records"
                 | "cursor"
@@ -269,7 +273,7 @@ fn expected_clerk(frame: &[u8], fields: &Map<String, Value>) -> Option<ClerkFram
     if !known || !is_version(fields.get("v")) {
         return None;
     }
-    let listed = ["store", "marketplace", "product_id"]
+    let listed = ["store", "marketplace", "product_id", "languages"]
         .iter()
         .any(|key| field(fields, key).is_some());
     let person = ["clerk", "records", "cursor", "cards"]
@@ -328,10 +332,35 @@ fn expected_clerk(frame: &[u8], fields: &Map<String, Value>) -> Option<ClerkFram
                 store,
                 marketplace,
                 product_id,
+                languages: languages(fields)?,
             })
         }
         _ => None,
     }
+}
+
+/// The languages `fields` names, none when unstated, when they are at most
+/// 16 well-formed codes.
+fn languages(fields: &Map<String, Value>) -> Option<Vec<String>> {
+    let Some(stated) = field(fields, "languages") else {
+        return Some(Vec::new());
+    };
+    let stated = stated.as_array()?;
+    if stated.len() > 16 {
+        return None;
+    }
+    stated
+        .iter()
+        .map(|language| {
+            let language = language.as_str()?;
+            let well_formed = (1..=35).contains(&language.len())
+                && language.starts_with(|c: char| c.is_ascii_alphabetic())
+                && language
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-');
+            well_formed.then(|| language.to_owned())
+        })
+        .collect()
 }
 
 /// The store listing `fields` names (store, marketplace, product id), when

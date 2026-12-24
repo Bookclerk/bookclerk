@@ -478,6 +478,42 @@ The rules:
   is `PUT /bucket/put?key=…` streamed in. Python guests get the same
   surface as `Bucket` (`head`, `list`, `get`, `put`, `delete`).
 
+### Testing with buckets
+
+Each SDK has an in-memory bucket for a plugin's own tests, and a helper
+that makes one for every `[[buckets]]` row of a `plugin.toml`:
+
+| SDK | One bucket | From a manifest |
+| --- | --- | --- |
+| TypeScript (`@bookclerk/plugin-sdk/testkit`) | `createTestBucket()` | `createTestBuckets(toml)` |
+| Python (`bookclerk_plugin_sdk.testkit`) | `TestBucket()` | `create_test_buckets(toml)` |
+| Rust (`bookclerk_plugin_sdk::testkit`) | `TestBucket::new()` | `test_buckets(toml)` |
+
+The fakes and the host's own binding are tested against one list of cases,
+so a plugin meets the same answers in both:
+
+- a key or list prefix that breaks the rules above is `invalid_params`;
+- a `put` that stages, carries a SHA-256 or is conditional is
+  `unsupported`, where the SDK's `put` can ask for one at all;
+- a byte range that is empty or ends past the object, and a body that is
+  not its declared length, are `invalid_params`;
+- `get` of a missing key is `not_found`, `head` of one is null, and
+  `delete` of one succeeds;
+- a list cursor is opaque, and is `invalid_cursor` once the last key of its
+  page is deleted. A local-disk destination answers that too, so a plugin
+  that deletes while it lists starts the listing over.
+
+A failure of the destination itself, such as `unavailable`, never happens
+on its own in a fake: queue one with `failNext` (`fail_next`).
+
+> [!NOTE]
+> A fake accepts both `a` and `a/b` as keys. A local-disk destination can't
+> hold both, because `a` would be a file and a folder at once. It answers
+> `unavailable` for a key that makes a longer path than its disk takes, such
+> as one near 1,024 bytes on macOS. Its listing also names the
+> `<key>.bookclerk-meta.json` file it keeps beside an object, which a fake
+> and an object store never list.
+
 ## Metrics datasets
 
 `[[metrics.datasets]]` lets a plugin write its own metrics, shaped like
@@ -1163,6 +1199,7 @@ There is no `kind = "integration"`.
 | `remoteLibrary.start` / `stop` | Background watchers |
 | `remoteLibrary.scanLibrary` | `{ force: bool }` |
 | `remoteLibrary.syncListening` | Listening progress snapshots; the host upserts them tagged with the plugin id |
+| `remoteLibrary.listeningSessions` | `{ cursor }` → `{ items, cursor, more }`: the listening sessions the server kept, new or changed since `cursor` (empty for the beginning), at most `maxListPage` a page. Each item has `sessionId`, `externalUserId`, `asin` or `isbn`, `startedAtUnixMs`, `endedAtUnixMs` and `listenedSeconds` (pauses left out). The host keeps the returned cursor and sends it back, and asks again at once while `more` is true. The same `sessionId` sent again replaces what was stored, so a plugin may repeat a session. The host goes back to an empty cursor when somebody is linked and once a week. Optional: the default answers `unsupported` |
 | `remoteLibrary.pollEvents` | `{ ackFollows: bool }` → observed external users. The host polls after `start`, and kicks off **core** workflows (such as claim tickets). The plugin stays unaware of the portal and tickets. The host sends `ackFollows: true`; older hosts send no params, which read as `false` |
 | `remoteLibrary.ackEvents` | `{ externalUserIds }`: the users a `pollEvents` reply carried that the host accepted (their claim tickets minted). A user the host could not accept is left out and comes back on the next poll. A plugin polled with `ackFollows: true` keeps returning a user until it is acknowledged, so a reply lost on the way is answered again. Each user may arrive more than once; the default does nothing |
 | `oidc.authenticateUser` | `{ username, password }` → external user (when `oidc` is exported) |
@@ -1523,7 +1560,7 @@ methods on [`ContentSource`](../../packages/plugin-sdk/src/plugin.ts) and
 | `scan` | Returns one page of one account's library (see [Paged scans](#paged-scans)). Params carry `pluginDataDir`, `accountId`, filters, that account's host-injected `credential` (`{ accountId, credentials, refreshKeptElsewhere }`, the credentials as opaque JSON bytes; **no** library database path), `cursor` and `syncToken`. The reply is a `ScanPage` of `books[]` records (see [Book records](#book-records)); the host stores them with `source` forced to the plugin id |
 | `searchCatalog` | `{ query, region, limit, page, sort, field }` → `CatalogHit[]` (see [Book records](#book-records)). A `limit` of `0` means the storefront's default page of 20 hits; an empty query returns `[]` |
 | `catalogDetail` | `{ productId, isbn? }` → `{ found, hit }`: the full record for one product (description, narrators, runtime, genres). The host calls it only on a store that declares `detailByProductId` (for its own product ids) or `detailByIsbn` (which also answers a bare ISBN, sent in both fields) |
-| `fetchTitle` | The host injects `credentials` from `encrypted_secrets` (and `refreshKeptElsewhere`; see [Refreshed credentials](#refreshed-credentials)). The plugin returns a `PlainFetch` of **plain** files (DRM guests decrypt before returning) as streamed bodies, never paths (see [Streamed fetches](#streamed-fetches)): `mediaKind`, the carrier it fetched, which must be in its declared [`fetches`](#declaring-media); `files`, at most `maxFetchedFiles` (512), each `{ key, role, body, startOffset, size?, validator?, contentType?, title?, durationMs? }` with `key` a stable name of 1 to 64 bytes of `[a-z0-9-]` that no other file repeats and that is not a Windows device name (`con`, `prn`, `aux`, `nul`, `com0`-`com9`, `lpt0`-`lpt9`) and `role` `part` (ordered pieces), `whole` (the edition in one file, such as an M4B), `cover`, `catalogRecord` (the store's own record of the title as JSON, sent when `fetch.saveMetadataJson` asks, stored as `<name>.metadata.json`) `annotations` (the account's clips and bookmarks as JSON, sent when `fetch.downloadClipsBookmarks` asks, stored as `<name>.clips.json`) or `archive` (a ZIP or tar of parts as the store hands it out: the host expands it in the confined media worker under the fetch's byte budget, and its audio entries, in entry-name order and titled by file name, become `part`s in its place, except that an archive that is the reply's only audio and holds a single M4B gives that M4B as the `whole` file, keeping its chapters; other entries are dropped, and an archive with no audio, or with an audio entry the worker refused (corrupt, too large, unwritable), fails the fetch; operating-system bookkeeping files such as `__MACOSX/` are ignored); a bad or repeated key refuses the whole reply; `chapters`; `chapterKind`, what those markers are (`chapters` for the book's own chapters, `tracks` for track or file markers, `unknown` when the store does not say), which decides how the host ranks them against other chapter sources; an optional `pdfUrl`; and `leadInCutMs` and `tailCutMs`, the milliseconds of the store's own timeline the plugin cut from the start and end of the audio it returns (a brand intro and outro), 0 when it cut nothing: the host records them with each copy it stores and shifts listening positions by them in [store sync](../server/stores.md#store-sync), and ignores either one over ten minutes. A reply lists `part`s (and `archive`s) or one `whole` file, never both, and at most one `cover`, `catalogRecord` and `annotations` file. `fetch.retainAaxFile` is retired: hosts always send `false`. The host acquires audio editions only today. When the store throttles the account, fail with `rate_limited` (and `details.retryAfterMs` when the store said how long): the host pauses automatic downloads on that account (see [`[acquire]`](manifest.md#acquire-download-pace)). A native Rust storefront whose store reports throttling only in words can test the refusal text with `bookclerk_storefront::is_throttle_reason` |
+| `fetchTitle` | The host injects `credentials` from `encrypted_secrets` (and `refreshKeptElsewhere`; see [Refreshed credentials](#refreshed-credentials)). The plugin returns a `PlainFetch` of **plain** files (DRM guests decrypt before returning) as streamed bodies, never paths (see [Streamed fetches](#streamed-fetches)): `mediaKind`, the carrier it fetched, which must be in its declared [`fetches`](#declaring-media); `files`, at most `maxFetchedFiles` (512), each `{ key, role, body, startOffset, size?, validator?, contentType?, title?, durationMs? }` with `key` a stable name of 1 to 64 bytes of `[a-z0-9-]` that no other file repeats and that is not a Windows device name (`con`, `prn`, `aux`, `nul`, `com0`-`com9`, `lpt0`-`lpt9`) and `role` `part` (ordered pieces), `whole` (the edition in one file, such as an M4B), `cover`, `catalogRecord` (the store's own record of the title as JSON, sent when `fetch.saveMetadataJson` asks, stored as `<name>.metadata.json`) `annotations` (the account's clips and bookmarks as JSON, sent when `fetch.downloadClipsBookmarks` asks, stored as `<name>.clips.json`) or `archive` (a ZIP or tar of parts as the store hands it out: the host expands it in the confined media worker under the fetch's byte budget, and its audio entries, in entry-name order and titled by file name, become `part`s in its place, except that an archive that is the reply's only audio and holds a single M4B gives that M4B as the `whole` file, keeping its chapters; other entries are dropped, and so is a video with no audio track (a trailer named `.mkv` or `.webm`), and an archive with no audio, or with an audio entry the worker refused (corrupt, too large, unwritable), fails the fetch; operating-system bookkeeping files such as `__MACOSX/` are ignored); a bad or repeated key refuses the whole reply; `chapters`; `chapterKind`, what those markers are (`chapters` for the book's own chapters, `tracks` for track or file markers, `unknown` when the store does not say), which decides how the host ranks them against other chapter sources; an optional `pdfUrl`; and `leadInCutMs` and `tailCutMs`, the milliseconds of the store's own timeline the plugin cut from the start and end of the audio it returns (a brand intro and outro), 0 when it cut nothing: the host records them with each copy it stores and shifts listening positions by them in [store sync](../server/stores.md#store-sync), and ignores either one over ten minutes. A reply lists `part`s (and `archive`s) or one `whole` file, never both, and at most one `cover`, `catalogRecord` and `annotations` file. `fetch.retainAaxFile` is retired: hosts always send `false`. The host acquires audio editions only today. When the store throttles the account, fail with `rate_limited` (and `details.retryAfterMs` when the store said how long): the host pauses automatic downloads on that account (see [`[acquire]`](manifest.md#acquire-download-pace)). A native Rust storefront whose store reports throttling only in words can test the refusal text with `bookclerk_storefront::is_throttle_reason` |
 | `purchaseHint` | Purchase link and, when `withPrice` is set, the live price of one title. `null` when the store does not sell it. `lookup` says how the host names the title (see [Price lookups](#price-lookups)) |
 | `purchaseHints` | The same for several titles in one call (`{ queries }`, one answer per query in order). The default in every SDK asks `purchaseHint` for each query, four at a time, those with a product id first, and stops starting lookups after 4 s, answering `null` for the rest, so the host's batch gets what the store managed; a store whose catalog prices many products per request (Audible's `products?asins=` takes fifty, Chirp's GraphQL takes aliased ids) overrides it to make one request, so a page of Discover cards costs one call per store |
 | `qualityOffers` | `{ accountId, credentials?, sourceConfig, titleIds, fetch, refreshKeptElsewhere }` → `{ offers, refreshedCredentials? }`: which stream the account would download for each title today, without downloading (see [Quality offers](#quality-offers)). The host calls it only on a store that declares `catalog.qualityOffers` |
@@ -1534,7 +1571,7 @@ methods on [`ContentSource`](../../packages/plugin-sdk/src/plugin.ts) and
 | `readPersonalState` | `{ accountId, credential, productIds, syncToken, cursor, fields }` → `{ entries, nextCursor, syncToken, refreshedCredentials? }`: the account holder's own listening position, finished flag, ratings, review, reading status and reading dates per title (see [Personal state](#personal-state)). The host calls it only on a store that declares `catalog.personalReads` |
 | `writePersonalState` | `{ accountId, credential, changes }` → `{ outcomes, refreshedCredentials? }`: save the account holder's changes on the store, one outcome per change. The host calls it only for fields the store declares in `catalog.personalWrites` |
 | `listWantedTitles` | `{ accountId, credential, cursor }` → `{ titles, nextCursor, refreshedCredentials? }`: one page of the titles the account holder wants to read, which the host keeps in step with that patron's wishlist (see [Wanted titles](#wanted-titles)). The host calls it only on a store that declares `catalog.wantedTitles` |
-| `refreshCredentials` | `{ accountId, credentials, sourceConfig, refreshWithinMs }` → `{ refreshedCredentials?, validUntilUnixMs? }`: renew the sign-in now when its access token expires within `refreshWithinMs` (`0` only an expired one; the largest value always), and say when the token now held expires. The install that keeps a single-keeper account calls it ahead of expiry (see [Refreshed credentials](#refreshed-credentials)). It must not license or download. The default in every SDK fails with `unsupported`; fail with `unauthorized` when the store refuses the sign-in |
+| `refreshCredentials` | `{ accountId, credentials, sourceConfig, refreshWithinMs }` → `{ refreshedCredentials?, validUntilUnixMs? }`: renew the sign-in now when its access token expires within `refreshWithinMs` (`0` only an expired one; the largest value always), and say when the token now held expires. The host calls it ahead of expiry, before it uses an account it signs in itself, one call at a time per account (see [Refreshed credentials](#refreshed-credentials)). It must not license or download. The default in every SDK fails with `unsupported`; fail with `unauthorized` when the store refuses the sign-in |
 
 #### Browser sign-in
 
@@ -1787,8 +1824,37 @@ stored on the member's computer.
 The host registers the renewed values for log redaction as it receives
 them. A plugin should still never log them.
 
+Implement **`refreshCredentials`** when the store's sign-in expires, and
+above all when each renewal replaces the refresh token: two calls that
+renew with the same old token would sign the account out. The host calls it
+before a scan of the account, between a scan's pages, and before each
+download, quality check and personal-state or wanted-titles call, when the
+token expires within 30 minutes. Only one refresh of an account runs at a
+time across every server that shares the library. Later calls get its
+result, so they have nothing to renew, and a scan or a download never holds
+up another one's refresh.
+
+1. Renew the token when it expires within `refreshWithinMs`, and hand the
+   renewed credentials back in `refreshedCredentials` (the same rules as
+   above).
+2. Set `validUntilUnixMs` to the expiry of the token now held when the
+   store says it, so the host knows when to ask again. Without it the host
+   asks again after 15 minutes.
+3. Answer quickly. The call that needs the sign-in waits at most two and a
+   half minutes, then goes ahead with the stored one. The host still stores
+   an answer that comes later, and drops the call after three minutes with
+   `deadline_exceeded`.
+4. Expect it while another call, such as a scan page or a download, is
+   still running: it does not wait for its turn.
+
+A plugin that leaves the default (`unsupported`) is not asked again before
+calls while it runs. A branch that keeps the account still asks every 15
+minutes. The plugin may still renew the sign-in inside a call and hand it
+back as above, but nothing then stops two calls from renewing at the same
+moment.
+
 A single-keeper storefront (see
-[`credentials`](manifest.md#credentials-storefronts)) has two more parts:
+[`credentials`](manifest.md#credentials-storefronts)) has two differences:
 
 1. **`refreshKeptElsewhere`.** `scan` (on its `credential`), `fetchTitle`
    and `qualityOffers` carry this flag when another install keeps the
@@ -1797,11 +1863,8 @@ A single-keeper storefront (see
    with `unauthorized` and `details.reason = "refresh_kept_elsewhere"`
    (`PluginError::refresh_kept_elsewhere` in Rust); the host then asks the
    keeper to refresh it, and the call fails with a sign-in error.
-2. **`refreshCredentials`.** The keeper calls it ahead of expiry. Renew the
-   token when it expires within `refreshWithinMs`, hand the renewed
-   credentials back in `refreshedCredentials` (the same rules as above),
-   and set `validUntilUnixMs` to the new token's expiry when the store says
-   it, so the keeper knows when to ask again.
+2. **`refreshCredentials`.** Only the keeper calls it, on a schedule of its
+   own as well as before its calls.
 
 #### Catalog search capabilities
 
@@ -2440,9 +2503,8 @@ it on a metadata call. `refreshKeptElsewhere` is always true on these
 calls: use the access token as it is. Before each call, when the stored
 sign-in expires within 30 minutes, the host calls the plugin's
 `refreshCredentials` and stores the answer, under the same per-account
-lock that a [single-keeper](#refreshed-credentials) refresh takes and a
-library lease shared by every node, so two refreshes never race on a
-rotating refresh token. The refresh finishes and stores its answer even
+lease as every other [refresh](#refreshed-credentials), so two refreshes
+never race on a rotating refresh token. The refresh finishes and stores its answer even
 when the call stops waiting for it. A call that fails with
 `unauthorized` makes the host check the account again before the next
 call.

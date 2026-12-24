@@ -152,6 +152,11 @@ const TAGS: &[(&str, &str, &str)] = &[
         "/api/playback",
         "Play sessions, audio streams, listening progress and bookmarks.",
     ),
+    (
+        "Stats",
+        "/api/stats",
+        "What patrons listened to and what the library holds, added up, and the goals set for it.",
+    ),
     ("Discover", "/api/discover", "Recommendations, catalog search and title metadata."),
     ("Discover", "/api/covers", "Recommendations, catalog search and title metadata."),
     ("Discover", "/api/images", "Recommendations, catalog search and title metadata."),

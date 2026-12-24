@@ -124,8 +124,10 @@ static ACCOUNT_REFRESH_LOCKS: std::sync::LazyLock<RefreshLocks> =
 /// the second result no longer matches the stored one and is thrown away,
 /// and a store whose refresh tokens are single-use may revoke the sign-in
 /// when the old one is presented twice. A branch keeping an account for two
-/// libraries and a metadata provider looking up as the account share this
-/// lock, so they take turns.
+/// libraries, a metadata provider looking up as the account, and the scans
+/// and downloads of this process share this lock, so they take turns. It is
+/// the process half of `bookclerk_plugin_host::RefreshLease`; a library
+/// lease is the half other nodes see.
 #[must_use]
 pub fn account_refresh_lock(
     plugin_key: &str,
