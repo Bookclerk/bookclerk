@@ -4,10 +4,11 @@
  *
  * @module
  */
+import { fetchWork } from "@/lib/api";
 import { fetchPlaybackProgress } from "@/lib/playback";
 import type { Player } from "@/lib/player";
 import { playerSettings } from "@/lib/playerSettings";
-import { rowOffersPlay } from "@/lib/playTarget";
+import { audioEditions, rowOffersPlay, targetFor } from "@/lib/playTarget";
 import { upNext } from "@/lib/upNext";
 import { startWork, webPlayer, whenBookEnds, type StartedWork } from "@/lib/webPlayer";
 
@@ -130,11 +131,17 @@ export async function resumeLastBook(wanted: () => boolean): Promise<boolean> {
   const still = () => wanted() && latest();
   try {
     const { items } = await fetchPlaybackProgress({ limit: 1 });
-    const workId = items[0]?.work_id;
-    if (workId && still()) {
-      const { outcome } = await startWork(workId, still);
-      // A reload is no press on Play.
-      if (outcome === "started") player.pause();
+    const last = items[0];
+    if (last?.work_id && still()) {
+      const work = await fetchWork(last.work_id);
+      // That edition or none: the one Play picks may be another they
+      // finished since.
+      const edition = audioEditions(work).find(({ id }) => id === last.edition_id);
+      if (edition && still()) {
+        void player.play(targetFor(work, edition));
+        // A reload is no press on Play.
+        player.pause();
+      }
     }
   } catch {
     // Nothing to show, unless the listener started something.
