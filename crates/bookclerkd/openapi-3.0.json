@@ -6867,7 +6867,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Deliveries, newest first.",
+            "description": "Deliveries, newest first; with `open`, the dead-lettered ones come before the others.",
             "content": {
               "application/json": {
                 "schema": {

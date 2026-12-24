@@ -6629,7 +6629,7 @@ fn event_delivery_info(d: bookclerk_library::EventDeliveryRecord) -> EventDelive
     path = "/api/events/deliveries",
     params(EventDeliveryQuery),
     responses(
-        (status = 200, description = "Deliveries, newest first.", body = Vec<EventDeliveryInfo>),
+        (status = 200, description = "Deliveries, newest first; with `open`, the dead-lettered ones come before the others.", body = Vec<EventDeliveryInfo>),
         (status = 500, description = "The outbox could not be read.", body = crate::http_error::ErrorJson),
     ),
 )]

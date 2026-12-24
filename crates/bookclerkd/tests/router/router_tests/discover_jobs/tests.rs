@@ -712,6 +712,7 @@ async fn the_page_reads_stored_shelves_and_queues_what_is_stale() {
 
 #[tokio::test]
 async fn the_job_list_names_the_book_its_error_and_how_to_try_again() {
+    let _dek = crate::auth::tests::process_dek_lock().await;
     use bookclerk_library::{EnqueueJobSpec, EnqueueOutcome, JobPayload};
 
     let files = tempfile::tempdir().unwrap();

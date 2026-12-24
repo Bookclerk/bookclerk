@@ -60,6 +60,22 @@ describe("coalesced", () => {
     expect(answers).toHaveLength(3);
   });
 
+  it("does not start a second read between one and its follow-up", async () => {
+    const { answers, read } = slowRead();
+    const refresh = coalesced(read);
+    const chained = refresh().then(() => refresh());
+    const later = refresh();
+    answers[0].ok();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(answers).toHaveLength(2);
+    answers[1].ok();
+    await Promise.all([chained, later]);
+    expect(answers).toHaveLength(2);
+  });
+
   it("reads again after a read that failed", async () => {
     const { answers, read } = slowRead();
     const refresh = coalesced(read);

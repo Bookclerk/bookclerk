@@ -59,8 +59,10 @@ export function coalesced(read: () => Promise<void>): () => Promise<void> {
     return running;
   };
   return () => {
+    // One caller's own follow-up may ask in the moment between two reads.
+    if (next) return next;
     if (!running) return start();
-    next ??= running.then(start, start);
+    next = running.then(start, start);
     return next;
   };
 }
