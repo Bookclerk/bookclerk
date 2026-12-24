@@ -41,25 +41,30 @@ const LANG_BROWSER = "__browser__";
  * Provides preferences state and dialog for authenticated app chrome.
  *
  * @param props - Children, current default view with an optional change
- *   callback, and whether books show their taste match as stored (null until
- *   it was read).
+ *   callback, who is viewing (another person's choices are never kept), and
+ *   whether books show their taste match as stored (null until it was read).
  */
 export function PreferencesProvider({
   children,
   defaultView,
   onDefaultViewChange,
+  viewer,
   storedTasteMatch,
 }: {
   children: ReactNode;
   defaultView: AppView;
   onDefaultViewChange?: (view: AppView) => void;
+  viewer: string;
   storedTasteMatch: boolean | null;
 }) {
   const [open, setOpen] = useState(false);
   const tasteChart = useTasteChartState();
-  // What the dialog last read or saved; the stored answer until then.
-  const [tasteMatch, setTasteMatch] = useState<boolean | null>(null);
-  const tasteMatchShown = tasteMatch ?? storedTasteMatch ?? false;
+  // What the dialog last read or saved for a viewer; the stored answer until
+  // then. A reply that arrives after the viewer changed stays the old viewer's.
+  const [tasteMatch, setTasteMatch] = useState<{ viewer: string; shown: boolean } | null>(null);
+  const chosen = tasteMatch?.viewer === viewer ? tasteMatch.shown : null;
+  const tasteMatchShown = chosen ?? storedTasteMatch ?? false;
+  const onTasteMatch = useCallback((shown: boolean) => setTasteMatch({ viewer, shown }), [viewer]);
   const shelvesListener = useRef<ShelvesListener | null>(null);
 
   const setOnShelvesChange = useCallback((fn: ShelvesListener | null) => {
@@ -86,7 +91,7 @@ export function PreferencesProvider({
         onShelvesChange={(read) => shelvesListener.current?.(read)}
         tasteChart={tasteChart}
         tasteMatchShown={tasteMatchShown}
-        onTasteMatch={setTasteMatch}
+        onTasteMatch={onTasteMatch}
       />
     </PreferencesContext.Provider>
   );

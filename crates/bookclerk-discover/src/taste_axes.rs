@@ -81,7 +81,7 @@ const NAME_NEAR: f64 = 0.05;
 
 /// The least a name's distinctiveness may be: its share among the axis's
 /// works less its share among the person's other works.
-const NAME_MIN_DISTINCT: f64 = 0.2;
+pub(crate) const NAME_MIN_DISTINCT: f64 = 0.2;
 
 /// The share of a genre's weight in an axis that a narrower genre under it
 /// must carry to name the axis instead, as (numerator, denominator): a
@@ -830,7 +830,7 @@ fn phrase_display(phrase: &str) -> String {
 ///
 /// A run of words with a stopword in it ("One Of The New") is a piece of
 /// a sentence, not a name for anything.
-fn description_phrases(description: &str) -> Vec<(String, String)> {
+pub(crate) fn description_phrases(description: &str) -> Vec<(String, String)> {
     let words = description_words(description);
     let lower: Vec<String> = words.iter().map(|word| word.to_lowercase()).collect();
     let plain = |word: &str| STOPWORDS.contains(&word) || word.chars().all(char::is_numeric);

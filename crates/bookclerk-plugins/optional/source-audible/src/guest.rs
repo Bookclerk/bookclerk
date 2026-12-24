@@ -151,6 +151,7 @@ pub async fn guest_login_request(
             .map(|(name, value)| OriginHeader { name, value })
             .collect(),
         body: answer.body,
+        finished: answer.finished,
     })
 }
 

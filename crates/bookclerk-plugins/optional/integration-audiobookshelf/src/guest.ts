@@ -12,10 +12,12 @@ import type {
   HealthOk,
   HostWebSocket,
   ListeningProgress,
+  ListeningSessionsResult,
   SocketMessageData,
   SocketsBinding,
 } from "@bookclerk/plugin-sdk/workerd";
 import { AbsClient, AbsFailure, RequestBudget, type Fetch } from "./client.ts";
+import { readHistory } from "./history.ts";
 import { collectListeningChanges } from "./listening.ts";
 import { PING, PONG, onFrame, socketUrl } from "./push.ts";
 import { PROVIDER, type Settings } from "./settings.ts";
@@ -332,6 +334,31 @@ export async function syncListening(
 }
 
 /**
+ * `RemoteLibrary.listeningSessions`: one page of the sessions that are new
+ * or changed since the host's cursor. A server with no sessions route
+ * (404) has none.
+ *
+ * @param ctx - Settings and `fetch`.
+ * @param cursor - The host's cursor; empty to begin.
+ * @returns The page.
+ * @throws {AbsFailure} When the plugin is misconfigured or the sessions
+ *   cannot be listed.
+ */
+export async function listeningSessions(
+  ctx: Context,
+  cursor: string,
+): Promise<ListeningSessionsResult> {
+  try {
+    return await readHistory(clientFor(ctx), cursor);
+  } catch (err) {
+    if (err instanceof AbsFailure && err.status === 404) {
+      return { items: [], cursor, more: false };
+    }
+    throw err;
+  }
+}
+
+/**
  * `Oidc.authenticateUser`: signs a person in with their Audiobookshelf
  * credentials, when the operator allows it.
  *
@@ -361,9 +388,13 @@ export async function authenticateUser(
 export type EventDecision =
   { readonly kind: "ack" } | { readonly kind: "retry"; readonly reason: string };
 
+/** The events that change which files the server's library folder holds. */
+const RESCAN_EVENTS: ReadonlySet<string> = new Set(["book_acquired", "book_acquire_reset"]);
+
 /**
- * Handles one delivered event: after `book_acquired`, asks the server to
- * rescan the configured library.
+ * Handles one delivered event: asks the server to rescan the configured
+ * library when a book's files arrived (`book_acquired`) or went away
+ * (`book_acquire_reset`).
  *
  * Other event types, a turned-off `notify_scan_on_acquire` and an unset
  * `library_id` acknowledge the event without a request.
@@ -374,7 +405,7 @@ export type EventDecision =
  *   misconfigured or the scan request failed.
  */
 export async function onEvent(ctx: Context, eventType: string): Promise<EventDecision> {
-  if (eventType !== "book_acquired" || !ctx.settings.notifyScanOnAcquire) return { kind: "ack" };
+  if (!RESCAN_EVENTS.has(eventType) || !ctx.settings.notifyScanOnAcquire) return { kind: "ack" };
   if (ctx.settings.libraryId === null) {
     console.warn("Audiobookshelf scan skipped: the `library_id` setting is unset");
     return { kind: "ack" };

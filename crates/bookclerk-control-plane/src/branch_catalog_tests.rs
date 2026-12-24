@@ -542,7 +542,7 @@ async fn stopping_sharing_or_leaving_removes_the_branchs_holdings() {
 /// `holding_removed` events published so far.
 async fn removed_events(store: &LibraryStore) -> usize {
     crate::entities::domain_events::Entity::find()
-        .filter(crate::entities::domain_events::Column::EventType.eq(crate::store::HOLDING_REMOVED))
+        .filter(crate::entities::domain_events::Column::EventType.eq(crate::HOLDING_REMOVED))
         .count(store.db())
         .await
         .unwrap()
@@ -891,7 +891,7 @@ async fn ancestry_lists_this_library_then_every_parent_and_refuses_cycles() {
         .unwrap());
     let link = load_library_link(&store, "parent").await.unwrap().unwrap();
     assert!(!link.share_books && link.include_branches);
-    // Settings → Library writes every setting at once, keeping the ones it
+    // Settings → Branches writes every setting at once, keeping the ones it
     // leaves out.
     let settings = LibraryLinkSettings {
         share_books: true,

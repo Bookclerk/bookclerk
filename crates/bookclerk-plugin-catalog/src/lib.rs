@@ -50,9 +50,10 @@ pub use extract::{
 };
 pub use identity::{
     is_first_party_database_adapter, is_first_party_destination, is_platform_plugin_key,
-    platform_artifact, ArtifactIdentity, PlatformArtifact, PluginInstallIdentity, PluginKey,
-    PluginProvenance, ProvenanceScheme, CRATES_IO_INDEX, FIRST_PARTY_DATABASE_ADAPTERS,
-    FIRST_PARTY_DESTINATIONS, PLATFORM_ARTIFACTS, PLATFORM_PRODUCT, PLUGIN_KEY_FS_ID_HEX_CHARS,
+    platform_artifact, platform_artifact_for_key, ArtifactIdentity, PlatformArtifact,
+    PlatformNetwork, PluginInstallIdentity, PluginKey, PluginProvenance, ProvenanceScheme,
+    CRATES_IO_INDEX, FIRST_PARTY_DATABASE_ADAPTERS, FIRST_PARTY_DESTINATIONS, PLATFORM_ARTIFACTS,
+    PLATFORM_PRODUCT, PLUGIN_KEY_FS_ID_HEX_CHARS,
 };
 pub use install::{
     fetch_artifact, InstallOptions, InstallOutcome, Installer, DOWNLOAD_TIMEOUT,

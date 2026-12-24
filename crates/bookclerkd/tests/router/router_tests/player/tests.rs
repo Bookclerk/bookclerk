@@ -717,7 +717,7 @@ async fn play_sync_close_and_progress() {
         .unwrap();
     let stored = world
         .store
-        .playback_progress(user.id, &world.item)
+        .edition_progress(user.id, &world.item)
         .await
         .unwrap()
         .unwrap();
@@ -1239,6 +1239,12 @@ async fn offline_sessions_batches_and_downloads() {
     assert!(sessions.json()["total"].as_u64().unwrap_or(0) >= 1);
     let stats = get(&world, &access, "/player/api/me/listening-stats").await;
     assert_eq!(stats.status, StatusCode::OK);
+    // The 65 seconds count on the day they were heard, not today's.
+    let stats = stats.json();
+    assert_eq!(stats["totalTime"], 65.0);
+    assert_eq!(stats["days"], json!({ "2025-11-20": 65.0 }));
+    assert_eq!(stats["today"], 0.0);
+    assert_eq!(stats["items"][&world.item]["timeListening"], 65.0);
     let in_progress = get(&world, &access, "/player/api/me/items-in-progress").await;
     assert_eq!(
         in_progress.json()["libraryItems"].as_array().map(Vec::len),

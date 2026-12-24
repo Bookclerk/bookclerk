@@ -295,6 +295,16 @@ class LoginRequestDefaultTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ctx.exception.code, "unsupported")
 
 
+class SignInFinishedTests(unittest.TestCase):
+    def test_the_last_answer_says_so_on_the_wire(self) -> None:
+        from bookclerk_plugin_sdk import _wire
+
+        for finished in (False, True):
+            answer = {"status": 200, "headers": [], "body": b"done", "finished": finished}
+            sent = _wire._encode_message(_wire._sign_in_response_codec, answer)
+            self.assertEqual(_wire._decode_message(_wire._sign_in_response_codec, sent), answer)
+
+
 class EntityListingDefaultTests(unittest.IsolatedAsyncioTestCase):
     async def test_listed_and_unsupported_by_default(self) -> None:
         self.assertIn("listSeries", workerd_module.STOREFRONT_METHODS)
@@ -514,6 +524,17 @@ class NamedEntrypointTests(unittest.IsolatedAsyncioTestCase):
         )
         with self.assertRaises(PluginError) as ctx:
             await RemoteLibraryEntrypoint().bookclerkInvoke({}, "pollEvents", {})
+        self.assertEqual(ctx.exception.code, "unsupported")
+
+    async def test_remote_library_listening_sessions(self) -> None:
+        class Keeping(RemoteLibraryEntrypoint):
+            async def listeningSessions(self, params: dict[str, str]) -> dict[str, object]:
+                return {"items": [], "cursor": params["cursor"] + "1", "more": False}
+
+        page = await Keeping().bookclerkInvoke({}, "listeningSessions", {"cursor": "a"})
+        self.assertEqual(page, {"items": [], "cursor": "a1", "more": False})
+        with self.assertRaises(PluginError) as ctx:
+            await RemoteLibraryEntrypoint().bookclerkInvoke({}, "listeningSessions", {"cursor": ""})
         self.assertEqual(ctx.exception.code, "unsupported")
 
     async def test_cli_invoke_allowlisted(self) -> None:

@@ -79,6 +79,13 @@ export {
   type TestWebhooksOptions,
 } from "./testkit-bindings.js";
 export {
+  createTestBucket,
+  createTestBuckets,
+  type TestBucket,
+  type TestBucketOperation,
+  type TestBucketOptions,
+} from "./testkit-bucket.js";
+export {
   createTestConnect,
   type TestConnect,
   type TestConnectOptions,

@@ -328,7 +328,7 @@ async fn a_store_page_is_ordered_and_filtered_by_the_match() {
     // An ordinary page shows what is known and asks no model.
     let mut hits = page();
     let by = ByTaste::default();
-    match_hits(&state, &library, Some(&taste), &mut hits, by, budget).await;
+    match_hits(&state, &library, Some(&taste), None, &mut hits, by, budget).await;
     assert_eq!(names(&hits), names(&page()));
     assert!(hits.iter().all(|hit| hit.taste_match.is_none()));
     assert_eq!(model.texts_embedded(), embedded);
@@ -343,6 +343,7 @@ async fn a_store_page_is_ordered_and_filtered_by_the_match() {
         &state,
         &library,
         Some(&taste),
+        None,
         &mut hits,
         by,
         Duration::ZERO,
@@ -352,7 +353,7 @@ async fn a_store_page_is_ordered_and_filtered_by_the_match() {
     assert_eq!(model.texts_embedded(), embedded);
 
     // Ordered by the match, every result is measured first.
-    match_hits(&state, &library, Some(&taste), &mut hits, by, budget).await;
+    match_hits(&state, &library, Some(&taste), None, &mut hits, by, budget).await;
     // Their texts and the genre line they share.
     assert_eq!(model.texts_embedded(), embedded + 4);
     let shown: Vec<u8> = hits
@@ -367,7 +368,16 @@ async fn a_store_page_is_ordered_and_filtered_by_the_match() {
         floor: Some(MatchFloor::Good),
     };
     let mut filtered = page();
-    match_hits(&state, &library, Some(&taste), &mut filtered, by, budget).await;
+    match_hits(
+        &state,
+        &library,
+        Some(&taste),
+        None,
+        &mut filtered,
+        by,
+        budget,
+    )
+    .await;
     let expected: Vec<String> = names(&page())
         .into_iter()
         .filter(|title| {
@@ -379,7 +389,7 @@ async fn a_store_page_is_ordered_and_filtered_by_the_match() {
 
     // Without a taste a floor leaves nothing.
     let mut none = page();
-    match_hits(&state, &library, None, &mut none, by, budget).await;
+    match_hits(&state, &library, None, None, &mut none, by, budget).await;
     assert!(none.is_empty());
 }
 
@@ -454,4 +464,66 @@ async fn a_series_and_a_person_show_the_average_of_their_books() {
     .await
     .unwrap();
     assert_eq!(read(page)["taste_match"], expected.get());
+}
+
+#[tokio::test]
+async fn a_result_of_a_hidden_work_is_measured_by_its_text() {
+    let files = tempfile::tempdir().unwrap();
+    let model = FakeModel::new();
+    let (state, library) = library(&files, Some(&model)).await;
+    embed(&state, &library).await;
+    let taste = taste(&state, &library).await;
+    let song = work(&library, "Dragon Song").await.work_id.unwrap();
+    let own = shown(taste.work_fit(&song));
+    assert!(own.is_some());
+    let result = || {
+        let mut hit = hit("Dragon Song");
+        hit.library_work_id = Some(song.clone());
+        hit.description = Some("A text no list was read from.".into());
+        vec![hit]
+    };
+    let budget = Duration::from_secs(10);
+    let by = ByTaste::default();
+
+    // One who may see the work reads its own vector.
+    let mut seen = result();
+    match_hits(&state, &library, Some(&taste), None, &mut seen, by, budget).await;
+    assert_eq!(seen[0].taste_match, own);
+
+    // One it is hidden from gets what any unknown title gets: nothing
+    // until its text is read, then the match of the text.
+    let hides = WorkScope {
+        exclude: vec![(
+            bookclerk_library::WorkFacet::Genre,
+            bookclerk_library::facet_key("Poetry"),
+        )],
+        ..WorkScope::default()
+    };
+    let hides = Some(&hides);
+    let mut hidden = result();
+    match_hits(
+        &state,
+        &library,
+        Some(&taste),
+        hides,
+        &mut hidden,
+        by,
+        budget,
+    )
+    .await;
+    assert_eq!(hidden[0].taste_match, None);
+    let without = books_in_scope(&library, hides, result().iter()).await;
+    assert_eq!(without[0].work_id, None);
+
+    // A wish nobody holds keeps its work: no scope can judge it.
+    let kept = books_in_scope(
+        &library,
+        hides,
+        [&result()[0]].into_iter().map(|hit| MatchBook {
+            work_id: Some("w-nobody-holds".into()),
+            ..MatchBook::from(hit)
+        }),
+    )
+    .await;
+    assert_eq!(kept[0].work_id.as_deref(), Some("w-nobody-holds"));
 }

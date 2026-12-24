@@ -5,8 +5,9 @@
 //! See [`bookclerk_library::commit_signal`] for where the signals come
 //! from and what they promise. The backstop covers what no signal reaches
 //! on this node: another node's writes on a database without native
-//! subscriptions (with them, the commit feed signals those too), a lease
-//! that expires with time, and a signal lost to a failed request.
+//! subscriptions (with them, the commit feed signals those too), work that
+//! becomes claimable without a write to the watched tables (an instance
+//! that starts running here), and a signal lost to a failed request.
 
 use std::future::Future;
 use std::time::Duration;
@@ -15,9 +16,13 @@ use bookclerk_library::commit_signal::{self, CommitTopic, CommitWatch};
 use chrono::{DateTime, Utc};
 use tokio::time::Instant;
 
-/// The longest a worker sleeps without a signal or a due row. A minute
-/// bounds how late another node's work, an expired lease or a lost signal
-/// is noticed.
+/// The longest a worker sleeps without a signal, a due row or a lease
+/// running out. A minute bounds how late another node's work, a job whose
+/// instance just started here, or a lost signal is noticed.
+///
+/// It is the same on a database with native subscriptions: those carry
+/// writes, and what is left to the backstop there is mostly not a write to
+/// the watched tables.
 #[doc(hidden)]
 pub const WORKER_BACKSTOP: Duration = Duration::from_secs(60);
 
@@ -34,6 +39,32 @@ pub(crate) const SIGNAL_PASS_GAP: Duration = Duration::from_secs(5);
 /// database's by a little cannot spin the loop.
 const DUE_FLOOR: Duration = Duration::from_millis(250);
 
+/// How long after a lease runs out an idle worker looks for its work. The
+/// permits a job holds are renewed next to its lease and may run out a
+/// moment later; a pass before then would find the job still blocked.
+const LEASE_EXPIRY_GRACE: chrono::Duration = chrono::Duration::seconds(1);
+
+/// The earlier of the next waiting row coming due and the next lease
+/// running out (plus [`LEASE_EXPIRY_GRACE`]): when an idle worker looks
+/// again without a signal.
+///
+/// # Arguments
+///
+/// * `due` - When the worker's next waiting row comes due, if one does.
+/// * `lease_expiry` - When the earliest held lease runs out, if one is held.
+#[must_use]
+#[doc(hidden)]
+pub fn next_look(
+    due: Option<DateTime<Utc>>,
+    lease_expiry: Option<DateTime<Utc>>,
+) -> Option<DateTime<Utc>> {
+    let reclaim = lease_expiry.map(|at| at + LEASE_EXPIRY_GRACE);
+    match (due, reclaim) {
+        (Some(due), Some(reclaim)) => Some(due.min(reclaim)),
+        (due, reclaim) => due.or(reclaim),
+    }
+}
+
 /// Why [`IdleWait::wait`] returned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[doc(hidden)]
@@ -42,7 +73,8 @@ pub enum Woke {
     Nudged,
     /// A commit on the watched topic.
     Signalled,
-    /// The next waiting row came due, or the backstop elapsed.
+    /// The next waiting row came due, a lease ran out, or the backstop
+    /// elapsed.
     Timer,
 }
 
@@ -74,7 +106,8 @@ impl IdleWait {
     ///
     /// # Arguments
     ///
-    /// * `due` - When the worker's next waiting row comes due, if one does.
+    /// * `due` - When the worker should look again: its next waiting row
+    ///   coming due or a held lease running out ([`next_look`]).
     /// * `nudge` - The caller's in-process wake-up, which starts a pass at
     ///   once.
     ///
@@ -125,6 +158,17 @@ pub(crate) fn sleep_for(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_next_look_is_the_due_row_or_the_lease_running_out() {
+        let now = Utc::now();
+        let at = |secs| now + chrono::Duration::seconds(secs);
+        assert_eq!(next_look(None, None), None);
+        assert_eq!(next_look(Some(at(30)), None), Some(at(30)));
+        assert_eq!(next_look(None, Some(at(10))), Some(at(11)));
+        assert_eq!(next_look(Some(at(30)), Some(at(10))), Some(at(11)));
+        assert_eq!(next_look(Some(at(5)), Some(at(10))), Some(at(5)));
+    }
 
     #[test]
     fn sleep_for_follows_the_due_row_within_the_backstop() {

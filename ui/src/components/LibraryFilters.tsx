@@ -202,20 +202,18 @@ function FacetChoices({
   }, [facet, reads, startRead]);
   useLoad(load);
 
-  if (options === null) {
-    return failed ? (
-      <div className="flex items-center gap-2 px-1 text-sm">
-        <p className="text-brick-text" role="alert">
-          Couldn&apos;t load this list.
-        </p>
-        <Button variant="secondary" className="h-7 px-2 text-xs" onClick={() => void load()}>
-          Try again
-        </Button>
-      </div>
-    ) : (
-      <p className="px-1 text-sm text-ink/70">Loading…</p>
-    );
-  }
+  // Beside the values of an earlier read, which stay until one succeeds.
+  const failure = failed ? (
+    <div className="flex items-center gap-2 px-1 text-sm">
+      <p className="text-brick-text" role="alert">
+        {options === null ? "Couldn't load this list." : "Couldn't refresh this list."}
+      </p>
+      <Button variant="secondary" className="h-7 px-2 text-xs" onClick={() => void load()}>
+        Try again
+      </Button>
+    </div>
+  ) : null;
+  if (options === null) return failure ?? <p className="px-1 text-sm text-ink/70">Loading…</p>;
   const chosen = filters[facet] ?? [];
   // A value filtered by from elsewhere (a book's genre) that no list has.
   const known = new Set(options.map((option) => option.value));
@@ -223,15 +221,20 @@ function FacetChoices({
     ...chosen.filter((v) => !known.has(v)).map((value): FacetOption => ({ value, label: value })),
     ...options,
   ];
-  if (all.length === 0) return <p className="px-1 text-sm text-ink/70">None in this library.</p>;
+  if (all.length === 0) {
+    return failure ?? <p className="px-1 text-sm text-ink/70">None in this library.</p>;
+  }
   return (
-    <ValueChoices
-      label={FILTER_LISTS.find((list) => list.facet === facet)?.label ?? facet}
-      options={facet === "source" ? all.map((o) => ({ ...o, label: storeLabel(o.label) })) : all}
-      chosen={chosen}
-      canToggle={(value) => toggleFilter(filters, facet, value) !== filters}
-      onToggle={(value) => onChange(toggleFilter(filters, facet, value))}
-    />
+    <>
+      {failure}
+      <ValueChoices
+        label={FILTER_LISTS.find((list) => list.facet === facet)?.label ?? facet}
+        options={facet === "source" ? all.map((o) => ({ ...o, label: storeLabel(o.label) })) : all}
+        chosen={chosen}
+        canToggle={(value) => toggleFilter(filters, facet, value) !== filters}
+        onToggle={(value) => onChange(toggleFilter(filters, facet, value))}
+      />
+    </>
   );
 }
 

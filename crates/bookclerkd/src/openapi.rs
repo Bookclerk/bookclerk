@@ -112,7 +112,7 @@ fn security_schemes() -> [(&'static str, SecurityScheme); 9] {
             CLERK_TOKEN,
             SecurityScheme::ApiKey(ApiKey::Header(ApiKeyValue::with_description(
                 "Authorization",
-                "A library card (`POST /api/clerk/v1/token`), as `Authorization: Bookclerk-Clerk <token>`. Accepted only on routes any library session may use, over TLS except on loopback. A patron link's token (scope `person:sync`) is accepted only on the clerk socket and `POST /api/clerk/v1/sign-out`.",
+                "A library card (`POST /api/clerk/v1/token`), as `Authorization: Bookclerk-Clerk <token>`. Accepted only on routes any library session may use and on `/api/clerk/v1`, over TLS except on loopback. A patron link's token (scope `person:sync`) is accepted only on the clerk socket and `POST /api/clerk/v1/sign-out`.",
             ))),
         ),
         (
@@ -151,6 +151,11 @@ const TAGS: &[(&str, &str, &str)] = &[
         "Playback",
         "/api/playback",
         "Play sessions, audio streams, listening progress and bookmarks.",
+    ),
+    (
+        "Stats",
+        "/api/stats",
+        "What patrons listened to and what the library holds, added up, and the goals set for it.",
     ),
     ("Discover", "/api/discover", "Recommendations, catalog search and title metadata."),
     ("Discover", "/api/covers", "Recommendations, catalog search and title metadata."),
@@ -194,6 +199,7 @@ const TAGS: &[(&str, &str, &str)] = &[
     ("Status", "/api/library-status", "Library and daemon snapshot."),
     ("Settings", "/api/settings", "Daemon settings and user preferences."),
     ("Settings", "/api/preferences", "Daemon settings and user preferences."),
+    ("Settings", "/api/sharing", "Daemon settings and user preferences."),
     ("Settings", "/api/database", "Daemon settings and user preferences."),
     ("Settings", "/api/diagnostics", "Daemon settings and user preferences."),
     ("Plugins", "/api/plugins", "Plugin packages, instances, consent and deployment."),
@@ -211,7 +217,7 @@ const TAGS: &[(&str, &str, &str)] = &[
     ("Library", "/api/config/libraries", "Nodes, branches, joining a library and host enrollment."),
     ("Library", "/api/me/linked-libraries", "Nodes, branches, joining a library and host enrollment."),
     ("Accounts", "/api/portal", "Store accounts a library user connects (the Accounts page)."),
-    ("Clerk sign-in", "/api/clerk/v1", "A clerk's sign-in as a person: redeem an approved code for a session token."),
+    ("Clerk sign-in", "/api/clerk/v1", "A clerk's sign-in as a person: redeem an approved code for a session token, and connect the person's store accounts with it."),
     ("Node protocol", "/api/node/v1", "Node-to-node enrollment, socket, artifacts and uploads; each route checks its own credential."),
     ("Library copies", "/api/copies/v1", "Downloads of an edition's files the library already holds, by a branch or clerk it granted the copy to; the grant's token is the credential."),
     ("OIDC provider", "/.well-known", "Bookclerk as an OpenID Connect provider for other apps."),

@@ -13,9 +13,8 @@ it already seeded (`packaging/demo/bake-seed.sh`, the `seeded` stage of
 accounts at Audible, Libro.fm, Chirp and GraphicAudio, ten well-known
 audiobooks bought from them, four wishlist items, and a branch,
 `sams-nas`, that shared four more titles and has been offline for three
-days. The seed first approves and deploys the four storefronts and the
-media_download plugin, with exactly the grants their manifests request, then looks
-each title up in its store's public catalog through the storefront plugins
+days. The seed first approves and deploys the four storefronts, with exactly
+the grants their manifests request, then looks each title up in its store's public catalog through the storefront plugins
 (the search Discover uses, at most 15 seconds) and writes the record the
 store returns, so product ids, cover art and descriptions match the store.
 The record lands where a store's own answer would: the scan text on the
@@ -116,7 +115,7 @@ every content signal to `no` (`use=immediate`).
    container with a fresh operator token and `master.key` password, and the
    demo's own origin as bookclerkd's `public_origin` (so bookclerkd's own
    cross-site checks and the store sign-in pages it serves use it), waits for
-   `/health`, and approves and deploys the four storefronts and media_download as
+   `/health`, and approves and deploys the four storefronts as
    the operator (as an operator would in Settings; visitors cannot). It
    reads the plugin instance list first and leaves any plugin already
    deployed on the node alone, so on a baked image that one read is all
@@ -182,7 +181,7 @@ every content signal to `no` (`use=immediate`).
      and adds a banner with the time left and a **Start over** button. Its
      **Demo** label opens a panel that shows the Owner password and how to
      elevate, and the banner fills that password into the app's empty
-     **Elevate to Operator** box;
+     **Operator access** box;
    - keeps bookclerkd's `Cache-Control` on everything it forwards, and adds
      `no-transform` to the app's HTML, so Cloudflare does not add its Web
      Analytics beacon inside the visitor's copy. The Worker's own pages,
@@ -233,11 +232,10 @@ docker buildx bake -f packaging/demo/docker-bake.hcl --load demo
 
 That build never exports the builder, and it links the demo's binaries with
 thin LTO instead of the fat LTO shipped images use, which takes minutes
-rather than most of the build. The image adds the Audible, Libro.fm, Chirp,
-GraphicAudio and
-`media_download` plugins, and removes the `local` output plugin, so the host has
-nowhere to acquire to even if a request got through. `media_download` downloads
-covers, store icons and avatars, and `bookclerk-media-worker` re-encodes
+rather than most of the build. The image adds the Audible, Libro.fm, Chirp
+and GraphicAudio plugins, and removes the `local` output plugin, so the host
+has nowhere to acquire to even if a request got through. The production
+image's `media_download` plugin downloads covers, store icons and avatars, and `bookclerk-media-worker` re-encodes
 them, so the web app loads every image from the demo's own origin.
 
 Plugins and the media worker run with `isolation = "best-effort"` because

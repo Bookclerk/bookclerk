@@ -155,6 +155,29 @@ mod tests {
     use super::*;
     use bookclerk_plugin_host::CliArgSpec;
 
+    /// The server package's `bookclerk` stops reading library options at a
+    /// plugin's name, so it has to know the same verbs as this command.
+    #[test]
+    fn the_server_package_knows_the_reserved_subcommands() {
+        let wrapper = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../packaging/server/bookclerk.sh"),
+        )
+        .unwrap();
+        let function = wrapper
+            .split_once("plugin_named() {")
+            .and_then(|(_, rest)| rest.split_once("\n}"))
+            .unwrap()
+            .0;
+        let (_, verbs) = function.split_once("-*) return 1 ;;").unwrap();
+        let (verbs, _) = verbs.split_once(')').unwrap();
+        let listed: Vec<&str> = verbs
+            .split('|')
+            .map(|verb| verb.trim_matches(|c: char| c.is_whitespace() || c == '\\'))
+            .collect();
+        assert_eq!(listed, RESERVED_PLUGIN_SUBCOMMANDS);
+    }
+
     #[test]
     fn builds_and_parses_ping() {
         let schema = CliSchema {

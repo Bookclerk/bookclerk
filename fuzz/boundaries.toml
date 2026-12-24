@@ -394,7 +394,7 @@ artifacts = ["bookclerk"]
 
 [targets.entity_browse_cursor]
 crate = "bookclerk-library"
-boundary = "The cursor query parameter of the Library's series, authors and narrators lists: a token the caller sends back"
+boundary = "The cursor query parameter of the Library's series, authors and narrators lists, and of its works ordered or filtered by taste: a token the caller sends back"
 input_from = "signed-in patron"
 side = "host"
 artifacts = ["bookclerk"]
@@ -529,6 +529,13 @@ artifacts = ["bookclerk"]
 [targets.media_decode]
 crate = "bookclerk-media"
 boundary = "Audio the media worker demuxes and decodes before encoding or repackaging it (store downloads and store samples, library copies, files on storage)"
+input_from = "store"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.chapter_write]
+crate = "bookclerk-media"
+boundary = "M4B files the media worker writes a chapter list into: track ids, chapter references and chunk offsets in moov, and the boxes around the media"
 input_from = "store"
 side = "host"
 artifacts = ["bookclerk"]
@@ -708,6 +715,20 @@ input_from = "peer"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.clerk_stores_answer]
+crate = "bookclerk-node-proto"
+boundary = "A library's stores, a person's accounts there and the page of a store sign-in, read on the clerk that shows and opens them"
+input_from = "peer"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.clerk_store_request]
+crate = "bookclerk-node-proto"
+boundary = "What a clerk sends its library to connect a store account, POST /api/clerk/v1/stores/sign-in and /password: the store, and for a password store the email and password the library signs in with"
+input_from = "peer"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.copy_range]
 crate = "bookclerk-node-proto"
 boundary = "The Range header of a copy download, GET /api/copies/v1/{copy_id}/files/{n}, and of the book-sample routes, which decides which bytes are sent"
@@ -827,6 +848,13 @@ input_from = "Owner, Administrator or operator"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.patron_sharing_request]
+crate = "bookclerk-control-plane"
+boundary = "What patrons see of each other, from PATCH /api/sharing/library and PATCH /api/sharing/me"
+input_from = "signed-in user"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.patron_scope_request]
 crate = "bookclerk-library"
 boundary = "A patron scope an Owner or Administrator sets, from PUT /api/users/default-scope and PUT /api/users/{id}/scope"
@@ -892,7 +920,7 @@ artifacts = ["bookclerk"]
 
 [targets.works_filters_request]
 crate = "bookclerk-library"
-boundary = "The filters a signed-in caller sends GET /api/library/works: a JSON object from facet to values"
+boundary = "The filters a signed-in caller sends GET /api/library/works: a JSON object from facet to values; and the sort and min_match of GET /api/discover/search, as far as they name the caller's taste"
 input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]
@@ -908,6 +936,20 @@ artifacts = ["bookclerk"]
 crate = "bookclerk-library"
 boundary = "What a patron sends the follow routes: the bodies of PUT /api/follows/{kind}/{id} and POST /api/series/{id}/wish, and the id in their paths"
 input_from = "signed-in user"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.stats_request]
+crate = "bookclerk-library"
+boundary = "What a caller sends the stats routes: the bodies of PATCH /api/stats/settings and PUT /api/stats/goal, and the period and tz of the stats pages"
+input_from = "signed-in user"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.listening_history_reply]
+crate = "bookclerk-plugin-abi"
+boundary = "An integration plugin's answer to listeningSessions: the pages of listening sessions a library server kept"
+input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]
 

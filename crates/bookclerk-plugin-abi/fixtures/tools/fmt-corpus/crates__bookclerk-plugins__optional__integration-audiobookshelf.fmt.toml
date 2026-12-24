@@ -1,7 +1,8 @@
 api_version = 3
 id = "audiobookshelf"
 name = "Audiobookshelf"
-version = "0.2.0"
+description = "Connects an Audiobookshelf server: starts its library scans, syncs listening progress and lets its users sign in."
+version = "0.3.0"
 logo = "https://www.google.com/s2/favicons?domain=audiobookshelf.org&sz=128"
 runtime = "workerd"
 entrypoints = [
@@ -43,6 +44,11 @@ type = "js"
 [[modules]]
 name = "hash.js"
 path = "hash.js"
+type = "js"
+
+[[modules]]
+name = "history.js"
+path = "history.js"
 type = "js"
 
 [[modules]]
@@ -92,6 +98,12 @@ type = "js"
 
 [[events.consumers]]
 type = "book_acquired"
+schema_versions = [1]
+supports_suspend = false
+resource_class = "network"
+
+[[events.consumers]]
+type = "book_acquire_reset"
 schema_versions = [1]
 supports_suspend = false
 resource_class = "network"

@@ -77,12 +77,14 @@ use bookclerk_library::store_support::leases;
 mod link_copies;
 mod link_imports;
 use bookclerk_library::store_support::live;
+mod listening_goal;
 mod member_controls;
 pub(crate) use bookclerk_library::store_support::node_queue;
 mod node_status;
 mod output;
 mod ownership;
 mod patron_links;
+mod patron_sharing;
 use bookclerk_library::config_documents::patron_scope;
 mod pending_joins;
 mod placement;
@@ -269,10 +271,10 @@ pub use intake_items::{
 };
 pub use job_routing::{
     account_semaphore, claim_routed_job, class_semaphore, common_deployment_nodes,
-    instance_running_on_database_node, instance_semaphore, job_permit_holder_prefix,
-    job_plugin_keys, job_semaphores, job_source_plugin_key, node_can_run_job,
-    prefer_metadata_providers, resolve_job_requirements, JobClaimFilter, JobClaimLimits,
-    JobClaimRequest, NodeBoundKey, RoutedJobClaim, ACCOUNT_SEMAPHORE_LIMIT,
+    deployed_on_database_node, instance_running_on_database_node, instance_semaphore,
+    job_permit_holder_prefix, job_plugin_keys, job_semaphores, job_source_plugin_key,
+    node_can_run_job, prefer_metadata_providers, resolve_job_requirements, JobClaimFilter,
+    JobClaimLimits, JobClaimRequest, NodeBoundKey, RoutedJobClaim, ACCOUNT_SEMAPHORE_LIMIT,
     ROUTED_CLAIM_CANDIDATES,
 };
 pub use keeper::{
@@ -305,6 +307,9 @@ pub use link_copies::{
 pub use link_imports::{
     books_imported_from_link, import_link_title, record_copy_taken_from_link, HeldBookKey,
     LinkImport, LinkImportOutcome, OwnerShareFilter, TakenCopy,
+};
+pub use listening_goal::{
+    set_shared_listening_goal, shared_listening_goal, LISTENING_GOAL_NAMESPACE,
 };
 pub(crate) use live::{bump, bump_if_any, bump_if_stamped, sea_exec, sea_probe, Bump};
 pub use live::{changed_topics, live_revisions, LiveRevision, LiveRevisions, LiveTopic};
@@ -352,6 +357,10 @@ pub use patron_scope::{
     AssignedScope, ExplicitContent, PatronScope, PutDefaultScope, PutUserScope, RuleEffect,
     ScopeField, ScopeRule, ScopeVersion, EXPLICIT_FACET_KEY, MAX_SCOPE_JSON_BYTES, MAX_SCOPE_RULES,
     MAX_SCOPE_VALUE_BYTES, PATRON_SCOPE_NAMESPACE,
+};
+pub use patron_sharing::{
+    change_patron_sharing, parse_patron_sharing_patch, patron_sharing, PatchPatronSharing,
+    PatronSharing,
 };
 pub use pending_joins::{
     create_pending_join, finish_pending_join, open_pending_join, purge_expired_pending_joins,
@@ -1087,6 +1096,8 @@ mod carried_accounts_tests;
 mod cron_fires_tests;
 #[cfg(test)]
 mod enrollment_tests;
+#[cfg(test)]
+mod host_event_tests;
 #[cfg(test)]
 mod instance_tests;
 #[cfg(test)]

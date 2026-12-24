@@ -237,6 +237,18 @@ fn matroska_seeds() -> Vec<(&'static str, Vec<u8>)> {
         split_tags: false,
         extra_tags: 0,
     });
+    let silent = matroska_audio(&MkaFile {
+        doc_type: "webm",
+        title: Some("A Trailer"),
+        duration_ms: 1_000.0,
+        tracks: Vec::new(),
+        chapters: Vec::new(),
+        tags: Vec::new(),
+        cover: None,
+        tail_metadata: false,
+        split_tags: false,
+        extra_tags: 0,
+    });
     // Tracks claiming to run past the file, and a segment of unknown size.
     let mut huge_tracks = two.clone();
     let at = mka_size_at(&huge_tracks, &[0x16, 0x54, 0xAE, 0x6B]);
@@ -248,6 +260,7 @@ fn matroska_seeds() -> Vec<(&'static str, Vec<u8>)> {
         ("two_languages.mka", two.clone()),
         ("front_metadata.mka", front),
         ("one_track.webm", webm),
+        ("no_audio.webm", silent),
         ("cut.mka", two[..two.len() / 2].to_vec()),
         ("cut_header.mka", two[..20].to_vec()),
         ("huge_tracks.mka", huge_tracks),
@@ -367,7 +380,7 @@ fn fuzz_corpus_tags_matroska_holds_invariants() {
         accepted += usize::from(read_all(&file).is_ok());
     }
     // The whole files, and the segment of unknown size, read.
-    assert!(accepted >= 4, "only {accepted} seeds read");
+    assert!(accepted >= 5, "only {accepted} seeds read");
 }
 
 #[test]

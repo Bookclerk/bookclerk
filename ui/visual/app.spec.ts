@@ -54,16 +54,18 @@ type AppPage = {
 };
 
 /**
- * Opens a Settings tab.
+ * Opens a row of a Settings page.
  *
- * @param name - The tab's label.
+ * @param name - The start of the row's name.
  * @returns A prepare step.
  */
-function settingsTab(name: string): (page: Page) => Promise<void> {
+function settingsRow(name: string): (page: Page) => Promise<void> {
   return async (page) => {
-    const tab = page.getByRole("tab", { name, exact: true });
-    await tab.click();
-    await expect(tab).toHaveAttribute("aria-selected", "true");
+    const row = page.locator("details", {
+      has: page.locator("summary", { hasText: new RegExp(`^${name}`) }),
+    });
+    await row.locator("summary").first().click();
+    await expect(row.first()).toHaveAttribute("open", "");
   };
 }
 
@@ -189,6 +191,17 @@ const PAGES: AppPage[] = [
   { name: "wishlist", viewer: "owner", path: "/wishlist" },
   { name: "my-taste", viewer: "owner", path: "/taste" },
   { name: "accounts", viewer: "owner", path: "/accounts" },
+  // A clerk's Accounts page: the stores of the library it holds a card for.
+  {
+    name: "accounts-clerk",
+    viewer: "owner",
+    path: "/accounts",
+    scenario: "clerk",
+    prepare: async (page) => {
+      await page.getByRole("button", { name: "Connect Libro.fm" }).click();
+      await expect(page.getByLabel("Libro.fm password")).toBeVisible();
+    },
+  },
   { name: "status", viewer: "owner", path: "/library-status" },
   { name: "observability", viewer: "owner", path: "/observability" },
   {
@@ -223,68 +236,70 @@ const PAGES: AppPage[] = [
       await page.getByRole("button", { name: /plugin call libro\.lookup/ }).click();
     },
   },
-  { name: "settings-account", viewer: "owner", path: "/settings" },
-  // The one page with the elevation banner: the Owner elevated to the
-  // operator, on the tab where they end it.
-  { name: "settings-account-elevated", viewer: "owner", path: "/settings", scenario: "elevated" },
+  // A phone lists the pages here; a wider screen shows Your account.
+  { name: "settings", viewer: "owner", path: "/settings" },
+  { name: "settings-account", viewer: "owner", path: "/settings/account" },
+  // The Owner with operator access on, beside every page of Settings.
+  {
+    name: "settings-account-elevated",
+    viewer: "owner",
+    path: "/settings/account",
+    scenario: "elevated",
+  },
+  { name: "settings-devices", viewer: "owner", path: "/settings/devices" },
   // A branch patron's linked libraries: one linked, one not.
   {
-    name: "settings-account-linked-libraries",
+    name: "settings-linked",
+    viewer: "owner",
+    path: "/settings/linked",
+    scenario: "patron-links",
+  },
+  {
+    name: "settings-find",
     viewer: "owner",
     path: "/settings",
-    scenario: "patron-links",
     prepare: async (page) => {
-      const heading = page.getByRole("heading", { name: "Linked libraries" });
-      await expect(heading).toBeVisible();
-      await heading.evaluate((el) => el.scrollIntoView({ block: "start" }));
+      await page
+        .getByRole("searchbox", { name: "Find a setting" })
+        .filter({ visible: true })
+        .fill("factor");
+      await expect(
+        page.getByRole("link", { name: /^Lost second factor/ }).filter({ visible: true }),
+      ).toBeVisible();
     },
   },
+  { name: "settings-patrons", viewer: "owner", path: "/settings/patrons" },
   {
-    name: "settings-users",
+    name: "settings-patron-added",
     viewer: "owner",
-    path: "/settings",
-    prepare: settingsTab("User Management"),
+    path: "/settings/patrons",
+    prepare: async (page) => {
+      await settingsRow("Add a patron")(page);
+      await page.getByLabel("Name", { exact: true }).fill("Ana Reader");
+      await page.getByRole("button", { name: "Add", exact: true }).click();
+      await expect(page.getByText("Invitation for Ana Reader")).toBeVisible();
+    },
   },
-  { name: "settings-sign-in", viewer: "owner", path: "/settings", prepare: settingsTab("Sign-in") },
-  { name: "settings-nodes", viewer: "owner", path: "/settings", prepare: settingsTab("Nodes") },
-  { name: "settings-library", viewer: "owner", path: "/settings", prepare: settingsTab("Library") },
+  { name: "settings-patron", viewer: "owner", path: "/settings/patrons/3" },
+  { name: "settings-rules", viewer: "owner", path: "/settings/rules" },
+  { name: "settings-sign-in", viewer: "owner", path: "/settings/signin" },
   {
-    name: "settings-branches",
-    viewer: "owner",
-    path: "/settings",
-    prepare: settingsTab("Branches"),
-  },
-  {
-    name: "settings-shared-branches",
-    viewer: "owner",
-    path: "/settings",
-    prepare: settingsTab("Shared branches"),
-  },
-  {
-    name: "settings-server",
+    name: "settings-sign-in-provider",
     viewer: "operator",
-    path: "/settings",
-    prepare: settingsTab("Server Settings"),
+    path: "/settings/signin",
+    prepare: settingsRow("Google"),
   },
-  {
-    name: "settings-plugins",
-    viewer: "operator",
-    path: "/settings",
-    prepare: settingsTab("Plugins"),
-  },
-  {
-    name: "settings-output",
-    viewer: "operator",
-    path: "/settings",
-    prepare: settingsTab("Output"),
-  },
+  { name: "settings-branches", viewer: "owner", path: "/settings/branches" },
+  { name: "settings-getting", viewer: "operator", path: "/settings/getting" },
+  { name: "settings-server", viewer: "operator", path: "/settings/server" },
+  { name: "settings-plugins", viewer: "operator", path: "/settings/plugins" },
+  { name: "settings-output", viewer: "operator", path: "/settings/files" },
   // Pages and dialogs that open from a page, or appear only in some states.
   {
     name: "settings-plugin-detail",
     viewer: "operator",
-    path: "/settings",
+    path: "/settings/plugins",
     prepare: async (page) => {
-      await settingsTab("Plugins")(page);
       await page
         .getByRole("button", { name: /S3 storage/ })
         .first()
@@ -295,9 +310,8 @@ const PAGES: AppPage[] = [
   {
     name: "plugin-consent",
     viewer: "operator",
-    path: "/settings",
+    path: "/settings/plugins",
     prepare: async (page) => {
-      await settingsTab("Plugins")(page);
       await page.getByRole("checkbox", { name: "Echo Books deployed" }).click();
       await expect(page.getByRole("dialog")).toBeVisible();
     },
@@ -305,11 +319,18 @@ const PAGES: AppPage[] = [
   {
     name: "settings-server-attention",
     viewer: "operator",
-    path: "/settings",
+    path: "/settings/server",
     scenario: "attention",
     prepare: async (page) => {
-      await settingsTab("Server Settings")(page);
       await page.getByRole("button", { name: "Save a recovery copy" }).click();
+    },
+  },
+  {
+    name: "settings-reports",
+    viewer: "operator",
+    path: "/settings/reports",
+    scenario: "attention",
+    prepare: async (page) => {
       await page.getByRole("button", { name: "View", exact: true }).click();
       await expect(page.getByRole("button", { name: "Hide", exact: true })).toBeVisible();
     },
@@ -317,8 +338,9 @@ const PAGES: AppPage[] = [
   {
     name: "settings-recovery-codes",
     viewer: "owner",
-    path: "/settings",
+    path: "/settings/account",
     prepare: async (page) => {
+      await settingsRow("Recovery codes")(page);
       await page.getByRole("button", { name: "Make new codes" }).click();
       await expect(page.getByRole("list", { name: "Recovery codes" })).toBeVisible();
     },
@@ -326,21 +348,15 @@ const PAGES: AppPage[] = [
   {
     name: "settings-library-card",
     viewer: "owner",
-    path: "/settings",
-    prepare: async (page) => {
-      await settingsTab("Library")(page);
-      await page.getByRole("button", { name: "Sign in with a library card" }).click();
-      await expect(
-        page.getByRole("heading", { name: "Sign in with a library card" }),
-      ).toBeVisible();
-    },
+    path: "/settings/linked",
+    prepare: settingsRow("Use a card from another library"),
   },
   {
     name: "change-picture",
     viewer: "owner",
-    path: "/settings",
+    path: "/settings/account",
     prepare: async (page) => {
-      await page.getByRole("button", { name: "Change profile picture" }).click();
+      await page.getByRole("button", { name: "Change picture" }).click();
       await expect(page.getByRole("dialog")).toBeVisible();
     },
   },
@@ -1361,34 +1377,45 @@ test("Library covers load within a screen of the viewport and drop ones scrolled
   await openLibraryList(page);
   const first = page.getByText("volume-000", { exact: true });
   await expect(first).toBeVisible();
-  // Which rows are within `screens` of the list's visible part now.
-  const within = (screens: number) =>
-    page.evaluate((reach) => {
+  // Which rows want their cover, and which are within 0.9 and 1.1 screens of
+  // the list's visible part, read at one moment. Chromium sends at most six
+  // requests at once to one HTTP/1.1 origin, so what the page wants is read
+  // from its images, not from the requests.
+  const covers = () =>
+    page.evaluate(() => {
       const area = document.querySelector("[data-page-scroll]")!.getBoundingClientRect();
-      const margin = area.height * reach;
-      return [...document.querySelectorAll("[data-work-id]")].flatMap((row, i) => {
-        const box = row.getBoundingClientRect();
-        return box.bottom > area.top - margin && box.top < area.bottom + margin ? [i] : [];
-      });
-    }, screens);
-  // Chromium sends at most six requests at once to one HTTP/1.1 origin, so
-  // what the page wants is read from its images, not from the requests.
-  const wanted = () =>
-    page.evaluate(() =>
-      [...document.querySelectorAll("[data-work-id]")].flatMap((row, i) =>
-        row.querySelector('img[src*="/api/covers/"]') ? [i] : [],
-      ),
-    );
-  await expect.poll(async () => (await wanted()).length).toBeGreaterThan(0);
-  const opening = await wanted();
-  expect(opening).toEqual(expect.arrayContaining(await within(0.9)));
-  expect(Math.max(...opening)).toBeLessThanOrEqual(Math.max(...(await within(1.1))));
+      const rows = [...document.querySelectorAll("[data-work-id]")];
+      const within = (screens: number) =>
+        rows.flatMap((row, i) => {
+          const box = row.getBoundingClientRect();
+          const margin = area.height * screens;
+          return box.bottom > area.top - margin && box.top < area.bottom + margin ? [i] : [];
+        });
+      return {
+        wanted: rows.flatMap((row, i) =>
+          row.querySelector('img[src*="/api/covers/"]') ? [i] : [],
+        ),
+        near: within(0.9),
+        reach: within(1.1),
+      };
+    });
+  // Rows move while the rest of the page fills in, and the page hears of it a
+  // frame later, so this waits until every near row wants its cover and no
+  // row out of reach does.
+  const coversSettle = () =>
+    expect(async () => {
+      const { wanted, near, reach } = await covers();
+      expect(near.length).toBeGreaterThan(0);
+      expect(wanted).toEqual(expect.arrayContaining(near));
+      expect(reach).toEqual(expect.arrayContaining(wanted));
+    }).toPass({ timeout: 5_000 });
+  await coversSettle();
   await expect.poll(() => asked.size).toBeGreaterThan(0);
   const started = [...asked];
 
   await page.getByText("volume-299", { exact: true }).scrollIntoViewIfNeeded();
-  await expect.poll(async () => (await wanted()).includes(299)).toBe(true);
-  expect(Math.min(...(await wanted()))).toBeGreaterThanOrEqual(Math.min(...(await within(1.1))));
+  await expect.poll(async () => (await covers()).wanted.includes(299)).toBe(true);
+  await coversSettle();
   await expect.poll(() => started.every((index) => dropped.has(index))).toBe(true);
   await expect.poll(() => [...asked].some((index) => index > 250)).toBe(true);
   // Nothing in between was asked for on the way.
@@ -2229,6 +2256,40 @@ test("ending an impersonation reads the layout of the person who is back", async
   await expect(choice("Covers")).toHaveAttribute("aria-pressed", "true");
   await page.getByRole("button", { name: "Stop", exact: true }).click();
   await expect(choice("List")).toHaveAttribute("aria-pressed", "true");
+});
+
+test("each person's own choice decides whether books show their taste match", async ({ page }) => {
+  await serveSamples(page, "owner");
+  const me = answer("owner", "GET", "/api/auth/me")!.json as object;
+  const stored = answer("owner", "GET", "/api/preferences")!.json as object;
+  let over = false;
+  await page.route("**/api/auth/me", (route) =>
+    route.fulfill({
+      json: over
+        ? me
+        : { ...me, impersonating: { user_id: 2, display_name: "Ben", expires_in_secs: 900 } },
+    }),
+  );
+  await page.route("**/api/auth/impersonate", (route) => {
+    over = true;
+    return route.fulfill({ json: {} });
+  });
+  await page.route("**/api/preferences", (route) =>
+    route.fulfill({ json: { ...stored, show_taste_match: over } }),
+  );
+  await page.goto(APP_ORIGIN + "/library");
+  const matches = page.getByText(/% match with your taste$/);
+  await expect(page.locator("[data-work-id]").first()).toBeVisible();
+  // The dialog holds what it read: that must not outlast the person either.
+  await accountMenu(page).click();
+  await page.getByRole("button", { name: "Preferences" }).click();
+  await expect(
+    page.getByRole("checkbox", { name: "Show how well books match my taste" }),
+  ).not.toBeChecked();
+  await page.keyboard.press("Escape");
+  await expect(matches).toHaveCount(0);
+  await page.getByRole("button", { name: "Stop", exact: true }).click();
+  await expect(matches.first()).toBeAttached();
 });
 
 test("a shared address with someone's own filters shows the operator every book", async ({

@@ -288,9 +288,13 @@ fn spawn_network_worker(state: Arc<AppState>, index: u32) {
         loop {
             let permit = state.job_runtime.read().await;
             let library = state.library_snapshot().await;
-            if let Err(err) = library.reclaim_expired_leases().await {
-                warn!(error = %err, "lease reclaim failed");
-            }
+            let lease_expiry = match library.sweep_job_leases().await {
+                Ok(sweep) => sweep.next_expiry,
+                Err(err) => {
+                    warn!(error = %err, "lease reclaim failed");
+                    None
+                }
+            };
             let cfg = state.config.read().await.clone();
             match library
                 .storage_scan_reclaim_terminal_page(scan_reclaim_after.as_deref(), 32)
@@ -340,7 +344,8 @@ fn spawn_network_worker(state: Arc<AppState>, index: u32) {
                     drop(permit);
                     // Nothing claimable: sleep until a job is queued or
                     // released here (notify), any `jobs` write commits
-                    // (signal), a delayed job comes due, or the backstop.
+                    // (signal), a delayed job comes due, a running job's
+                    // lease runs out, or the backstop.
                     let due = match library
                         .next_job_due(JobResourceClass::Network, claim_started)
                         .await
@@ -351,7 +356,8 @@ fn spawn_network_worker(state: Arc<AppState>, index: u32) {
                             None
                         }
                     };
-                    idle.wait(due, state.job_notify.notified()).await;
+                    let look = crate::idle_wait::next_look(due, lease_expiry);
+                    idle.wait(look, state.job_notify.notified()).await;
                 }
                 Err(err) => {
                     drop(permit);

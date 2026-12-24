@@ -1,7 +1,6 @@
 # ADR: An install is a clerk or a branch, and a branch runs its server
 
-- **Status:** Accepted (decisions made with the maintainer on 2026-12-22);
-  points 1 to 4 are built, point 5 follows in a later pull request
+- **Status:** Accepted (decisions made with the maintainer on 2026-12-22)
 - **Date:** 2026-12-22
 - **Related:** [Desktop window identity](desktop-window-identity.md),
   [Libraries and branches](../server/branches.md)
@@ -63,4 +62,7 @@ needs. It holds nothing to serve.
   first, so a branch never keeps running unseen without the person's say.
 - Starting with the computer is on for a new branch and then the person's to
   change. The app never turns it back on.
+- On Linux the two kinds of computer get two packages: the desktop app's, and
+  `bookclerk-server` for one without a screen, which needs no webview and
+  starts its service on install. They exclude each other.
 - A public address through an ingress plugin stays `bookclerkd`'s.

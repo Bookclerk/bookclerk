@@ -275,6 +275,7 @@ class Storefront extends StorefrontEntrypoint {
       status: 302,
       headers: [{ name: "location", value: `${params.target}next` }],
       body: new TextEncoder().encode(""),
+      finished: params.method === "POST",
     };
   }
   async refreshCredentials(params) {
@@ -1615,6 +1616,21 @@ function decodeReply(reply, resultsCodec, caps) {
   assert.deepEqual(answered.value.headers, [
     { name: "location", value: "/api/portal/sign-in/t/next" },
   ]);
+  assert.equal(answered.value.finished, false);
+  const last = decodeReply(
+    await invoke("ContentSource", "loginRequest", W.ContentSourceLoginRequestParamsCodec, {
+      params: {
+        sessionId: "s1",
+        method: "POST",
+        target: "/api/portal/sign-in/t/done",
+        headers: [],
+        body: new Uint8Array(0),
+      },
+    }),
+    W.ContentSourceLoginRequestResultsCodec,
+  );
+  assert.equal(last.kind, "ok");
+  assert.equal(last.value.finished, true);
 }
 
 {
@@ -2799,7 +2815,7 @@ const jobParams = (commandType) => ({
 // --- RemoteLibrary: pollEvents carries ackFollows; ackEvents reaches the author --
 
 {
-  const seen = { polls: [], acks: [] };
+  const seen = { polls: [], acks: [], cursors: [] };
   class Library extends RemoteLibraryEntrypoint {
     async pollEvents(params) {
       seen.polls.push(params);
@@ -2807,6 +2823,23 @@ const jobParams = (commandType) => ({
     }
     async ackEvents(params) {
       seen.acks.push(params);
+    }
+    async listeningSessions(params) {
+      seen.cursors.push(params.cursor);
+      return {
+        items: [
+          {
+            sessionId: "s1",
+            externalUserId: "u1",
+            asin: "B00TEST001",
+            startedAtUnixMs: 1_798_000_000_000,
+            endedAtUnixMs: 1_798_000_060_000,
+            listenedSeconds: 59.5,
+          },
+        ],
+        cursor: "next",
+        more: true,
+      };
     }
   }
   const withLibrary = new Adapter({}, { ...env, PLUGIN_REMOTE_LIBRARY: new Library({}, {}) });
@@ -2844,6 +2877,24 @@ const jobParams = (commandType) => ({
   );
   assert.equal(acked.kind, "ok");
   assert.deepEqual(seen.acks, [{ externalUserIds: ["u1"] }]);
+  const history = decodeReply(
+    await call("listeningSessions", W.RemoteLibraryListeningSessionsParamsCodec, {
+      params: { cursor: "last" },
+    }),
+    W.RemoteLibraryListeningSessionsResultsCodec,
+  );
+  assert.equal(history.kind, "ok");
+  assert.deepEqual(seen.cursors, ["last"]);
+  assert.equal(history.value.cursor, "next");
+  assert.equal(history.value.more, true);
+  assert.equal(history.value.items[0].sessionId, "s1");
+  assert.equal(history.value.items[0].isbn, undefined);
+  assert.equal(history.value.items[0].listenedSeconds, 59.5);
+  // A library that keeps no sessions says so.
+  await assert.rejects(
+    new RemoteLibraryEntrypoint({}, {}).listeningSessions({ cursor: "" }),
+    (err) => err.code === "unsupported",
+  );
   // The base class acknowledges nothing and succeeds.
   class Draining extends RemoteLibraryEntrypoint {}
   assert.equal(await new Draining({}, {}).ackEvents({ externalUserIds: ["u1"] }), undefined);

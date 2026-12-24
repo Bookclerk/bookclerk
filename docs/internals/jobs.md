@@ -229,6 +229,7 @@ stateDiagram-v2
 | `branch_request` | `branch_request:node={id}:work={id}` | `network` | none: the branch it is pinned to takes it over the node socket (`requests.claim` / `requests.finish`) |
 | `notify_send` | `notify_send:delivery={id}`, `notify_send:account_mail={id}`, or `notify_send:password_reset={address}` for the job that answers a reset request | `network` | `run_notify_send` on a node running the notifier instance (requires it); parks itself between retries with `defer_job`; a reset request only looks the address up and queues the reset mail |
 | `ingest_batch` | `ingest_batch:batch={id}` | `network` | `run_ingest_batch` on the node that holds the upload's bytes (pinned by `payload.node_id`; never handed to a branch) |
+| `personal_sync` | `personal_sync:work={id}:store={plugin key}:account={id}` | `network` | `run_personal_sync` on a node that runs the account's storefront: syncs one patron's place, ratings, review, shelf and wish of one work with the store (see [Store sync](../server/stores.md#store-sync)); parks itself with `defer_job` while the store asks to be left alone or a branch refreshes the account's sign-in |
 | `file_probe` | `file_probe:node={id}` | `network` | `run_file_probe` on the node it is pinned to (no network; probes the audio files on its destinations that have no probe, see [What a stored file's row says](../server/media.md#what-a-stored-files-row-says)) |
 | `chapter_align` | `chapter_align:edition={id}` | `network` | `run_chapter_align` on a node that holds the library database; the edition is `payload.title` (see [Aligning chapters to a copy](../server/playback.md#aligning-chapters-to-a-copy)) |
 
@@ -246,11 +247,16 @@ past the requirements sweep's grace period, the sweep fails the fire as
 on branch nodes owned by members. See
 [Scheduled triggers](../plugins/abi.md#scheduled-triggers).
 
+A `personal_sync` job reads and writes the library database, so a branch
+with its own database never claims one. None is queued while the storefront
+is deployed only on such branches, and the sweep fails one whose storefront
+moved there as `unroutable`.
+
 The two Discover kinds carry a subject key (`operator`, `user:{id}` or
 `portal:{id}`) and build that person's stored shelves. Reads, the daily
 scheduler and Discover's host event consumer (`host:discover`, which
-consumes `wishlist_changed`, `listening_synced`, `book_acquired`,
-`holding_added`, `holding_removed` and `follow_changed` and admits jobs with a 30 s `run_after`, or 2 s for the person whose own follow changed) queue them. See
+consumes the taste events and admits jobs with a 30 s `run_after`, or 2 s
+for the person whose own wish or follow changed) queue them. See
 [Precomputed shelves](discovery.md#precomputed-shelves) and
 [Taste events](discovery.md#taste-events).
 
@@ -392,11 +398,11 @@ library database, so the whole library shares one index:
 
 - **From events.** Every daemon registers the same consumer,
   `host:library-index`, for `edition_linked`, `edition_updated`,
-  `edition_acquire_changed`, `holding_added`, `holding_removed`,
-  `holding_access_changed` and `book_acquired`. The catalog folds the registrations into one
-  subscriber, so each event is handled once in the library. An edition
+  the four holding events and the five acquire events (see
+  [Host events](../plugins/abi.md#host-events)). The catalog folds the
+  registrations into one subscriber, so each event is handled once in the library. An edition
   event refreshes its edition's work, a holding event the work of its
-  listing, and `book_acquired` the work of its edition. A refresh reads the work as it is
+  listing, and an acquire event the work of its edition. A refresh reads the work as it is
   now and writes its whole row. A link writes a title's credits and
   series in batches after the link itself, so the last of those batches
   publishes an `edition_updated` for the listing's edition while some
@@ -510,7 +516,7 @@ from the rows themselves.
 
 Tags and progress are per person, so they are read from the caller's own
 rows instead: `user_work_tags`, `user_title_state` (finished),
-`playback_progress` (positions in the web player and connected players) and
+`edition_progress` (positions in the web player and connected players) and
 `listening_progress` (what a listening sync reported). A work is
 `listening` when any of those holds an unfinished position in it from after
 they last finished it; it is `not_started` when they neither played nor
@@ -655,7 +661,14 @@ timer. It sleeps until the first of:
 2. **The next waiting row coming due.** The job and delivery workers read
    the earliest future `run_after` of their queue (one indexed row) and
    wake then, no sooner than 250 ms from now.
-3. **The backstop**, 60 seconds.
+3. **A lease running out.** They also wake one second after the earliest
+   lease of a running job or delivery runs out, so work left by a crashed
+   node is claimed as its lease ends. The job worker learns the time from
+   the lease sweep every pass already makes; the delivery worker reads it
+   when it found nothing to claim (running deliveries only, through the
+   `state` prefix of `idx_event_deliveries_claim`). A lease that was renewed
+   in the meantime only moves the next wake.
+4. **The backstop**, 60 seconds.
 
 The first signal after a quiet spell starts a pass at once. While work
 runs, its own lease renewals and progress writes signal its topic too, so a
@@ -715,8 +728,10 @@ backstop pass. Topics are `jobs`, `events`, `deliveries`, `control` and
 
 The backstop covers what no signal on this node reaches: writes by another
 node on a database without native subscriptions, a CLI wake that did not
-arrive, leases that expire with time, and a signal lost to a failed
-request.
+arrive, a signal lost to a failed request, and work that becomes claimable
+without a write to the watched tables: a job waiting for a plugin instance
+to run on this node is claimable once the instance reports running, and
+that observation signals no topic.
 
 ### Other nodes' commits
 
@@ -739,7 +754,9 @@ listener connection), other nodes' commits become the same signals:
    failure subscribes again with a pause that grows from 0.5 to 30
    seconds.
 
-The backstop stays as the safety sweep.
+The backstop stays at 60 seconds there too. Native subscriptions carry
+writes, so the last case above would wait for all of a longer backstop,
+and an idle pass is a handful of indexed statements a minute.
 
 Control-plane documents read on a timer (the heartbeat's `node.runtime`
 and cache settings, a drop folder's `core.intake` settings) come from a
@@ -1152,7 +1169,7 @@ refused before it deletes anything.
 | `maintenance.events` | Expires never-leased deliveries past their retention period, then deletes terminal deliveries, empty parent events, stale subscriber catalog rows (`[events]` retention) |
 | `maintenance.kv` | Expired plugin KV rows (already read as missing) |
 | `maintenance.sessions` | Expired operator sessions, OIDC RP states, WebAuthn challenges |
-| `maintenance.records` | Expired credentials and spent tokens, finished uploads, abandoned scan inventories, old audit rows (windows below), then expired replay receipts |
+| `maintenance.records` | Expired credentials and spent tokens, finished uploads, abandoned scan inventories, old audit rows (windows below), chapter lists nothing names, then expired replay receipts |
 
 The `maintenance.records` windows are fixed in
 `crates/bookclerk-library/src/store/retention.rs`, not configured. Each is longer than
@@ -1171,6 +1188,7 @@ visible:
 | `notifications` with their delivery log and inbox rows | 30 days old |
 | Records of sent account mail | 30 days old, once no longer pending |
 | Email-verification and password-reset links | Past `expires_at` |
+| Chapter lists (`chapter_lists`, `chapter_list_entries`) | No claim (`metadata_claims.value_digest` or `input_digest`) and no `edition_chapters` row names them, in steps of 16 lists, at most 20 steps a pass; see [Edition chapters](../adr/edition-chapters.md) |
 | Replay receipts (`bookclerk_receipts`) | Past `expires_at` (24 hours after commit), in steps of 500, at most 20 steps a pass; an unresolved `claimed` or `applied` guest claim is kept |
 
 No batch prunes receipts: the receipt wrap of a host plan or a guest batch

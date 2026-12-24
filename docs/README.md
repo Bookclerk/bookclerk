@@ -42,6 +42,7 @@ others go deeper.
 - [Media worker](server/media.md): the confined process that handles audio files
 - [Uploads](server/uploads.md): adding books from files, folders and archives, limits and review
 - [Playback reference](server/playback.md): what the daemon stores and serves for players
+- [Listening stats](server/stats.md): how listening is counted, and who sees whose
 - [Player apps](server/player-apps.md): listen in apps made for Audiobookshelf servers, through `/player`
 - [Backups, updates, import and export](server/backups.md): native backups, schema backups, updating, Libation and PostgreSQL export
 - [Diagnostics](server/diagnostics.md): opt-in error reports
@@ -119,6 +120,7 @@ Build and agent conventions for this repository live in
 - [Web API contract checks](adr/web-api-contract-checks.md): the document is checked against examples in tests and against real responses in CI
 - [Project licensing](adr/licensing.md): AGPL for the project, MIT OR Apache-2.0 for the plugin SDKs, a CLA and a trademark policy
 - [Event delivery model](adr/event-delivery-model.md): events fan out to every subscriber, jobs have one handler, subscriptions follow deployments
+- [Host event names](adr/host-event-names.md): one event states one fact, names fit every kind of book, and the host consumes its own events
 - [Library catalog network](adr/library-catalog-network.md): a branch of several libraries, what each library owns, and how libraries list and lend books
 - [Metadata claims and file sync](adr/metadata-claims-and-file-sync.md): every value is a claim with its source, one resolver, evidence-based works, and two-way sync with tags and sidecar files
 - [Edition chapters](adr/edition-chapters.md): chapters belong to the edition, each source's list is a claim, and Bookclerk's aligned result wins unless an Administrator edits or pins
@@ -126,8 +128,10 @@ Build and agent conventions for this repository live in
 - [Cover fingerprints](adr/cover-fingerprints.md): a 64-bit perceptual hash of every processed cover, stored per image and found by band lookups
 - [Patron scopes and linked sign-in](adr/patron-scopes.md): which part of the library a Member sees, and how a linked server's permissions follow one authority
 - [Desktop window identity](adr/desktop-window-identity.md): the window is the person signed in to the computer, named by a per-account profile
+- [Store sign-in from apps](adr/store-sign-in-from-apps.md): a clerk or the desktop app opens a store's sign-in in the system browser, and a `bookclerk://` link only brings the app back
 - [Install setup](adr/install-setup.md): an install is a clerk or a branch, and a branch runs its server, in the desktop app too
 - [Playback](adr/playback.md): playback is a host feature with one core that the web player, the desktop window and app-compatible clients share
+- [Listening stats](adr/listening-stats.md): listening is counted from quarter hours, in any time zone, and patrons share it by choice
 - [Player API](adr/player-api.md): the host serves apps made for Audiobookshelf servers at `/player`, with player cards and no account password
 - [Book samples](adr/book-samples.md): a book's details play a short sample, from a held edition or a storefront, that never counts as listening
 - [Storage destinations](adr/storage-destinations.md): every storage plugin instance is a destination with its own template and filter, opportunistic change feeds and host-held webhooks

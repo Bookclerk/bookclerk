@@ -27,10 +27,11 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use bookclerk_library::{
     parse_works_filters, Abridgement, AcquireStatus, EditionDetail, EditionIdentifier,
-    EditionListing, Entitlement, EntityBrowseCursor, ExpressionKind, FacetValuesOf, HoldingAccess,
-    HoldingHolder, IdentifierScheme, LibraryWorkRow, ListeningStage, ListingHolding, MatchFloor,
-    MatchPercent, MediaKind, UserTitleState, WorkCursor, WorkDetail, WorkFacet, WorkFilter,
-    WorkKind, WorkListening, WorkPageQuery, WorkRowNames, WorkScope, WorkSort,
+    EditionListing, Entitlement, ExpressionKind, FacetValuesOf, HoldingAccess, HoldingHolder,
+    IdentifierScheme, LibraryWorkRow, ListeningStage, ListingHolding, MatchFloor, MatchPercent,
+    MediaKind, TastePageCursor, TastePageCursorError, UserTitleState, WorkCursor, WorkDetail,
+    WorkFacet, WorkFilter, WorkKind, WorkListening, WorkPageQuery, WorkRowNames, WorkScope,
+    WorkSort,
 };
 use bookclerk_search::{SearchError, SearchText, WorkSearchIndex};
 use serde::{Deserialize, Serialize};
@@ -49,7 +50,8 @@ pub const DEFAULT_LIMIT: u64 = 40;
 pub const MAX_LIMIT: u64 = 200;
 
 /// An error answer of these routes: status and JSON message.
-pub(crate) type WorksError = (StatusCode, Json<ErrorMessage>);
+#[doc(hidden)]
+pub type WorksError = (StatusCode, Json<ErrorMessage>);
 
 /// How a page of works is ordered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, utoipa::ToSchema)]
@@ -424,7 +426,8 @@ pub struct WorksQuery {
 
 /// One work in a page of `GET /api/library/works`.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct WorkSummaryJson {
+#[doc(hidden)]
+pub struct WorkSummaryJson {
     /// Work id.
     #[schema(example = "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b")]
     pub(crate) id: String,
@@ -1595,26 +1598,16 @@ async fn taste_page(
     /// The route these errors are logged under.
     const ROUTE: &str = "GET /api/library/works";
     let key = taste_page_key(order, filters);
-    // The token is the browse lists' own (fuzzed as `entity_browse_cursor`):
-    // the last work of the page before, and in place of its name how many
-    // works came before the next page, where that page starts when the last
-    // work is no longer listed, with the key above.
-    let from = match cursor {
-        None => None,
-        Some(token) => {
-            let invalid = || bad_request("invalid page cursor");
-            let from = EntityBrowseCursor::decode(token).map_err(|_| invalid())?;
-            let named = from.name_key.unwrap_or_default();
-            let (at, of) = named.split_once(':').ok_or_else(invalid)?;
-            let at: usize = at.parse().map_err(|_| invalid())?;
-            if of != key {
-                return Err(bad_request(
-                    "page cursor belongs to another sort order or other filters",
-                ));
-            }
-            Some((from.id, at))
-        }
-    };
+    let from = cursor
+        .map(|token| {
+            TastePageCursor::decode(token, &key).map_err(|refused| match refused {
+                TastePageCursorError::Invalid => bad_request("invalid page cursor"),
+                TastePageCursorError::OtherPage => {
+                    bad_request("page cursor belongs to another sort order or other filters")
+                }
+            })
+        })
+        .transpose()?;
     let ids = async {
         if order.floor.is_some() && taste.is_none() {
             return Ok(Vec::new());
@@ -1638,11 +1631,14 @@ async fn taste_page(
     if order.for_you {
         best_first(&mut works, |(fit, _)| *fit);
     }
-    let start = from.map_or(0, |(after, at)| {
+    let start = from.map_or(0, |from| {
         works
             .iter()
-            .position(|(_, id)| *id == after)
-            .map_or(at, |last| last + 1)
+            .position(|(_, id)| *id == from.after)
+            .map_or_else(
+                || usize::try_from(from.position).unwrap_or(usize::MAX),
+                |last| last + 1,
+            )
     });
     let limit = usize::try_from(filters.limit).unwrap_or(usize::MAX);
     let page: Vec<String> = works
@@ -1652,10 +1648,13 @@ async fn taste_page(
         .map(|(_, id)| id.clone())
         .collect();
     let at = start.saturating_add(page.len());
-    let next = page
-        .last()
-        .filter(|_| at < works.len())
-        .map(|last| EntityBrowseCursor::after(&format!("{at}:{key}"), last).encode());
+    let next = page.last().filter(|_| at < works.len()).map(|last| {
+        let cursor = TastePageCursor {
+            after: last.clone(),
+            position: u64::try_from(at).unwrap_or(u64::MAX),
+        };
+        cursor.encode(&key)
+    });
     let rows = library
         .library_works_by_ids(&page, filters)
         .await
@@ -1937,7 +1936,8 @@ async fn read_browse_revision(
 /// # Errors
 ///
 /// A 500 when any of those cannot be read.
-pub(crate) async fn summaries(
+#[doc(hidden)]
+pub async fn summaries(
     state: &AppState,
     library: &bookclerk_library::LibraryStore,
     user_id: Option<i64>,
@@ -2312,14 +2312,6 @@ pub(crate) async fn put_work_state(
             Json(ErrorMessage::new("the state could not be written")),
         )
     })?;
-    // A store account linked to the caller hears of the change once the
-    // edits settle (`docs/adr/store-personal-state.md`).
-    crate::personal_sync::queue_personal_sync(
-        &state,
-        user_id,
-        &id,
-        crate::personal_sync::SyncReason::Edit,
-    );
     if edit.is_finished.is_some() {
         // Lists of how far the person is follow the mark.
         crate::live::poke(bookclerk_control_plane::LiveTopic::Playback);

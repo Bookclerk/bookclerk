@@ -2,7 +2,7 @@
  * Audiobookshelf integration (workerd guest).
  *
  * Exports the `remoteLibrary`, `oidc` and `metadataFiles` entrypoints
- * `plugin.toml` declares, plus the default entrypoint's `book_acquired` consumer, the
+ * `plugin.toml` declares, plus the default entrypoint's event consumer, the
  * `[sockets]` handler and the database migrations. The work happens in
  * `guest.ts`; this module reads the bindings and turns typed failures into
  * `PluginError`s. The sidecar formats (`metadata.json`, `.nfo`,
@@ -147,6 +147,15 @@ export class RemoteLibrary extends RemoteLibraryEntrypoint {
     ackEvents(params) {
         return guarded(() => guest.ackEvents(STATE, contextOf(this.env), params.externalUserIds));
     }
+    /**
+     * The listening sessions Audiobookshelf recorded, a page at a time.
+     *
+     * @param params - The cursor of the last page the host stored.
+     * @returns What is new or changed since, and the next cursor.
+     */
+    listeningSessions(params) {
+        return guarded(() => guest.listeningSessions(contextOf(this.env), params.cursor));
+    }
 }
 /** `oidc` entrypoint: the relying-party template and credential sign-in. */
 export class Oidc extends OidcEntrypoint {
@@ -205,7 +214,7 @@ export class MetadataFiles extends MetadataFilesEntrypoint {
         return dialectGuarded(() => renderFile(params.dialect, params.existing, params.record, params.fields));
     }
 }
-/** Default entrypoint: identity, the `book_acquired` consumer, the socket handler and migrations. */
+/** Default entrypoint: identity, the acquire event consumer, the socket handler and migrations. */
 export default class AudiobookshelfPlugin extends BookclerkEntrypoint {
     /**
      * Describes the plugin.
@@ -216,7 +225,7 @@ export default class AudiobookshelfPlugin extends BookclerkEntrypoint {
         return { displayName: "Audiobookshelf", aliases: ["abs"], brand: { ...BRAND } };
     }
     /**
-     * Asks Audiobookshelf to rescan after each `book_acquired`.
+     * Asks Audiobookshelf to rescan after each `book_acquired` and `book_acquire_reset`.
      *
      * @param batch - Delivered events.
      */

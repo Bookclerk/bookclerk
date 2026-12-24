@@ -170,7 +170,7 @@ async fn pulls_land_in_the_patrons_state_and_baselines_read_back_under_every_pro
             ..PersonalPull::default()
         };
         let written = store
-            .apply_personal_pull(user, title, &pull)
+            .apply_personal_pull(user, "audible", title, &pull)
             .await
             .unwrap_or_else(|err| panic!("{name}: {err}"));
         assert_eq!(
@@ -372,11 +372,11 @@ async fn a_pulled_resume_reopens_a_completed_edition_under_every_profile() {
             .edition_id
             .clone();
         store
-            .set_playback_progress(
+            .set_edition_progress(
                 user,
                 &edition,
                 Some(&work),
-                &PlaybackProgressEdit {
+                &EditionProgressEdit {
                     position: PlaybackMs::new(1_000),
                     duration: None,
                     finished: Some(true),
@@ -393,12 +393,12 @@ async fn a_pulled_resume_reopens_a_completed_edition_under_every_profile() {
             ..PersonalPull::default()
         };
         let written = store
-            .apply_personal_pull(user, &titles[0], &pull)
+            .apply_personal_pull(user, "audible", &titles[0], &pull)
             .await
             .unwrap();
         assert!(written.position, "{name}");
         let progress = store
-            .playback_progress(user, &edition)
+            .edition_progress(user, &edition)
             .await
             .unwrap()
             .expect("progress");
@@ -423,11 +423,11 @@ async fn a_pull_never_overwrites_a_change_made_while_the_store_was_read_under_ev
         };
         // The patron acts while the store is being read.
         store
-            .set_playback_progress(
+            .set_edition_progress(
                 user,
                 &stale.edition_id,
                 Some(&work),
-                &PlaybackProgressEdit {
+                &EditionProgressEdit {
                     position: PlaybackMs::new(120_000),
                     duration: None,
                     finished: None,
@@ -470,7 +470,7 @@ async fn a_pull_never_overwrites_a_change_made_while_the_store_was_read_under_ev
             ..PersonalPull::default()
         };
         let written = store
-            .apply_personal_pull(user, stale, &pull)
+            .apply_personal_pull(user, "audible", stale, &pull)
             .await
             .unwrap_or_else(|err| panic!("{name}: {err}"));
         assert_eq!(written, PulledFields::default(), "{name}: nothing written");
@@ -490,7 +490,10 @@ async fn a_pull_never_overwrites_a_change_made_while_the_store_was_read_under_ev
         assert_eq!(now.local.review.value, Some(mine), "{name}");
 
         // Read again, the same pull writes.
-        let written = store.apply_personal_pull(user, now, &pull).await.unwrap();
+        let written = store
+            .apply_personal_pull(user, "audible", now, &pull)
+            .await
+            .unwrap();
         assert!(
             written.position && written.ratings && written.review,
             "{name}: {written:?}"
@@ -575,7 +578,7 @@ async fn pulled_fields_keep_the_stores_change_times_under_every_profile() {
             changed_at: times,
         };
         let written = store
-            .apply_personal_pull(user, title, &pull)
+            .apply_personal_pull(user, "audible", title, &pull)
             .await
             .unwrap_or_else(|err| panic!("{name}: {err}"));
         assert!(
@@ -811,7 +814,7 @@ fn on(destination: &str) -> crate::PlayedCopy<'_> {
 
 /// Records `edition`'s copy on `destination` at `key`, written with `cut`,
 /// the way an acquire does.
-async fn store_copy(
+pub(crate) async fn store_copy(
     store: &LibraryStore,
     edition: &str,
     destination: &str,
@@ -954,13 +957,13 @@ async fn a_position_follows_a_copy_whose_file_moved_under_every_profile() {
         let edition = only_title(store, user, name).await.edition_id;
         let (trimmed, whole) = (cut_of(4_000, 5_000), cut_of(0, 0));
         store_copy(store, &edition, "d", "A/a.m4b", Some(trimmed)).await;
-        let edit = |ms| crate::PlaybackProgressEdit {
+        let edit = |ms| crate::EditionProgressEdit {
             position: PlaybackMs::new(ms),
             duration: None,
             finished: None,
         };
         store
-            .set_playback_progress_on(user, &edition, None, &edit(600_000), on("d"))
+            .set_edition_progress_on(user, &edition, None, &edit(600_000), on("d"))
             .await
             .unwrap();
         write_copy_file(store, &edition, "d", "B/a.m4b", Some(whole)).await;
@@ -999,7 +1002,7 @@ async fn a_position_follows_a_copy_whose_file_moved_under_every_profile() {
             let (edition, edit) = (edition.clone(), edit(ms));
             async move {
                 store
-                    .set_playback_progress_on_unknown_copy(user, &edition, None, &edit)
+                    .set_edition_progress_on_unknown_copy(user, &edition, None, &edit)
                     .await
                     .unwrap();
                 only_title(store, user, name).await.local.cut
@@ -1055,7 +1058,7 @@ async fn positions_follow_the_cut_of_the_copy_played_under_every_profile() {
         };
         let position = || async {
             let row = store
-                .playback_progress(user, &edition)
+                .edition_progress(user, &edition)
                 .await
                 .unwrap()
                 .unwrap();
@@ -1091,7 +1094,7 @@ async fn positions_follow_the_cut_of_the_copy_played_under_every_profile() {
         assert_eq!(position().await, (700_000, Some(35_991_000)), "{name}");
         // Reading the position as that copy times it stores nothing.
         let there = store
-            .playback_progress_on(user, &edition, on("a"))
+            .edition_progress_on(user, &edition, on("a"))
             .await
             .unwrap()
             .unwrap();
@@ -1100,11 +1103,11 @@ async fn positions_follow_the_cut_of_the_copy_played_under_every_profile() {
         assert_eq!(position().await, (700_000, Some(35_991_000)), "{name}");
         // A finished flag or a runtime alone is measured on no copy.
         store
-            .set_playback_progress(
+            .set_edition_progress(
                 user,
                 &edition,
                 None,
-                &crate::PlaybackProgressEdit {
+                &crate::EditionProgressEdit {
                     position: None,
                     duration: None,
                     finished: Some(false),
@@ -1116,13 +1119,13 @@ async fn positions_follow_the_cut_of_the_copy_played_under_every_profile() {
         assert_eq!(title.local.cut, Some(whole), "{name}");
 
         // A place chosen with no session is on the copy it was read from.
-        let edit = |ms: u64| crate::PlaybackProgressEdit {
+        let edit = |ms: u64| crate::EditionProgressEdit {
             position: PlaybackMs::new(ms),
             duration: None,
             finished: None,
         };
         store
-            .set_playback_progress_on(user, &edition, None, &edit(650_000), on("a"))
+            .set_edition_progress_on(user, &edition, None, &edit(650_000), on("a"))
             .await
             .unwrap();
         let title = only_title(store, user, name).await;
@@ -1130,7 +1133,7 @@ async fn positions_follow_the_cut_of_the_copy_played_under_every_profile() {
         open("b").await;
         assert_eq!(position().await.0, 655_000, "{name}");
         store
-            .set_playback_progress_on(user, &edition, None, &edit(700_000), on("b"))
+            .set_edition_progress_on(user, &edition, None, &edit(700_000), on("b"))
             .await
             .unwrap();
         open("b").await;
@@ -1175,7 +1178,7 @@ async fn another_copys_runtime_never_finishes_the_edition_under_every_profile() 
         store_copy(store, &edition, "b", "A/b.m4b", Some(whole)).await;
         store_copy(store, &edition, "c", "A/c.m4b", None).await;
         let set = |destination: &'static str, position: u64, duration: Option<u64>| {
-            let edit = crate::PlaybackProgressEdit {
+            let edit = crate::EditionProgressEdit {
                 position: PlaybackMs::new(position),
                 duration: duration.and_then(PlaybackMs::new),
                 finished: None,
@@ -1183,7 +1186,7 @@ async fn another_copys_runtime_never_finishes_the_edition_under_every_profile() 
             let (edition, work) = (edition.clone(), work.clone());
             async move {
                 let change = store
-                    .set_playback_progress_on(user, &edition, Some(&work), &edit, on(destination))
+                    .set_edition_progress_on(user, &edition, Some(&work), &edit, on(destination))
                     .await
                     .unwrap_or_else(|err| panic!("{name}: {err}"));
                 assert!(!change.became_finished, "{name}: {destination}");
@@ -1261,7 +1264,7 @@ async fn moved_positions_stay_inside_the_copy_under_every_profile() {
         let store = kit.store();
         let edition = only_title(store, user, name).await.edition_id;
         let set = |position: Option<u64>, duration: Option<u64>| {
-            let edit = crate::PlaybackProgressEdit {
+            let edit = crate::EditionProgressEdit {
                 position: position.and_then(PlaybackMs::new),
                 duration: duration.and_then(PlaybackMs::new),
                 finished: Some(false),
@@ -1269,13 +1272,13 @@ async fn moved_positions_stay_inside_the_copy_under_every_profile() {
             let edition = edition.clone();
             async move {
                 store
-                    .set_playback_progress(user, &edition, None, &edit)
+                    .set_edition_progress(user, &edition, None, &edit)
                     .await
                     .unwrap();
             }
         };
         let position = || async {
-            let row = store.playback_progress(user, &edition).await.unwrap();
+            let row = store.edition_progress(user, &edition).await.unwrap();
             row.unwrap().position.get()
         };
         let whole = cut_of(0, 0);
@@ -1380,7 +1383,7 @@ async fn a_wanted_title_becomes_one_wish_under_every_profile() {
         let store = kit.store();
         let wish = |title: bookclerk_plugin_abi::WantedTitle| async move {
             store
-                .wish_for_wanted_title(user, &title)
+                .wish_for_wanted_title(user, &title, "shelf/main")
                 .await
                 .unwrap_or_else(|err| panic!("{name}: {err}"))
         };
@@ -1521,7 +1524,10 @@ async fn a_wanted_entry_follows_its_wish_under_every_profile() {
         let store = kit.store();
         let wish = |store_ref: &'static str, title: &'static str, book: &'static str| async move {
             let title = wanted(store_ref, title, &[(Scheme::HardcoverBook, book)]);
-            match store.wish_for_wanted_title(user, &title).await {
+            match store
+                .wish_for_wanted_title(user, &title, "shelf/main")
+                .await
+            {
                 Ok(Outcome::Wished(uuid)) => uuid,
                 other => panic!("{name}: {other:?}"),
             }
@@ -1542,7 +1548,12 @@ async fn a_wanted_entry_follows_its_wish_under_every_profile() {
         };
         let cancel = |uuid: String| async move {
             store
-                .update_title_request_status(&uuid, crate::RequestStatus::Cancelled, None)
+                .update_title_request_status(
+                    &uuid,
+                    crate::RequestStatus::Cancelled,
+                    None,
+                    bookclerk_library::ChangeOrigin::Patron,
+                )
                 .await
                 .unwrap_or_else(|err| panic!("{name}: {err}"));
         };
@@ -1627,7 +1638,7 @@ async fn a_wanted_entry_follows_its_wish_under_every_profile() {
             .unwrap_or_else(|err| panic!("{name}: {err}"));
         assert!(
             !store
-                .unwish_wanted_title(user, &first, &before)
+                .unwish_wanted_title(user, &first, &before, "shelf/main")
                 .await
                 .unwrap(),
             "{name}"
@@ -1641,16 +1652,22 @@ async fn a_wanted_entry_follows_its_wish_under_every_profile() {
         );
         let now = store.open_wish_uuids(user).await.unwrap();
         assert!(
-            store.unwish_wanted_title(user, &again, &now).await.unwrap(),
-            "{name}"
-        );
-        assert!(
-            !store.unwish_wanted_title(user, &again, &now).await.unwrap(),
+            store
+                .unwish_wanted_title(user, &again, &now, "shelf/main")
+                .await
+                .unwrap(),
             "{name}"
         );
         assert!(
             !store
-                .unwish_wanted_title(user, "no-such-wish", &now)
+                .unwish_wanted_title(user, &again, &now, "shelf/main")
+                .await
+                .unwrap(),
+            "{name}"
+        );
+        assert!(
+            !store
+                .unwish_wanted_title(user, "no-such-wish", &now, "shelf/main")
                 .await
                 .unwrap(),
             "{name}"

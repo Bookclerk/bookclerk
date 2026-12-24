@@ -132,6 +132,9 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["POST", "/api/clerk/v1/token", "deny"],
   ["GET", "/api/clerk/v1/connect", "deny"],
   ["POST", "/api/clerk/v1/sign-out", "deny"],
+  ["GET", "/api/clerk/v1/stores", "deny"],
+  ["POST", "/api/clerk/v1/stores/password", "deny"],
+  ["POST", "/api/clerk/v1/stores/sign-in", "deny"],
   // A copy's files are a branch's or clerk's to download: never the demo's.
   ["GET", "/api/copies/v1/{copy_id}/files/{index}", "deny"],
   ["GET", "/api/config/shared-branches", "allow"],
@@ -141,6 +144,9 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["POST", "/api/config/clerk/request", "deny"],
   ["POST", "/api/config/clerk/sign-out", "deny"],
   ["POST", "/api/config/clerk/start", "deny"],
+  ["GET", "/api/config/clerk/stores", "deny"],
+  ["POST", "/api/config/clerk/stores/password", "deny"],
+  ["POST", "/api/config/clerk/stores/sign-in", "deny"],
   ["GET", "/api/config/library-consents", "allow"],
   ["POST", "/api/config/library-consents/approve", "deny"],
   ["POST", "/api/config/library-consents/revoke", "deny"],
@@ -247,7 +253,9 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   // visitor's own library and the store pool (a stale page queues the
   // store's daily-capped catalog fill, as Discover refreshes do).
   ["GET", "/api/series/{id}", "allow"],
+  ["GET", "/api/series/{id}/similar", "allow"],
   ["GET", "/api/contributors/{id}", "allow"],
+  ["GET", "/api/contributors/{id}/similar", "allow"],
   ["GET", "/api/works/{work_id}/entities", "allow"],
   // Follows and a series wish: the visitor's own follows and wishes, as
   // the wishlist is (a follow queues the same capped catalog fill).
@@ -334,6 +342,7 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   // Playback: a visitor's own listening state. The demo never acquires, so
   // no edition has audio to stream.
   ["GET", "/api/library/editions/{id}/playback", "allow"],
+  ["GET", "/api/library/editions/{id}/patrons", "allow"],
   // A few minutes cut from a held edition; records no listening.
   ["GET", "/api/library/editions/{id}/sample", "allow"],
   ["GET", "/api/library/editions/{id}/bookmarks", "allow"],
@@ -404,6 +413,14 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["DELETE", "/api/wishlist/{uuid}", "allow"],
   ["GET", "/api/preferences", "allow"],
   ["PATCH", "/api/preferences", "allow"],
+  ["GET", "/api/sharing", "allow"],
+  ["PATCH", "/api/sharing/me", "allow"],
+  ["PATCH", "/api/sharing/library", "deny"],
+  ["GET", "/api/stats/me", "allow"],
+  ["GET", "/api/stats/patrons", "allow"],
+  ["GET", "/api/stats/library", "allow"],
+  ["PATCH", "/api/stats/settings", "allow"],
+  ["PUT", "/api/stats/goal", "deny"],
 
   // Uploads: readable, never started; the demo stores no files.
   ["GET", "/api/uploads", "allow"],

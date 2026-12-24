@@ -1,6 +1,7 @@
 api_version = 3
 id = "bestsellers"
 name = "Bestseller lists"
+description = "Adds bestseller lists and store charts to Discover."
 version = "0.1.0"
 runtime = "workerd"
 entrypoints = ["storefront"]

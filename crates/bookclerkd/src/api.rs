@@ -17,7 +17,9 @@ use axum::Router;
 use bookclerk_config::trace_context::TraceParent;
 use bookclerk_config::{Config, ListenAddrs};
 use bookclerk_control_plane::{AdminControl, ScanRequester};
-use bookclerk_integrations::{portal_spa_routes, PortalState};
+use bookclerk_integrations::{
+    clerk_store_routes, portal_spa_routes, PortalState, SignInBrowser, CLERK_STORES_MOUNT,
+};
 use bookclerk_library::{
     hash_token, ClaimTicketRecord, JobRecord, JobTrigger, LibraryError, LibraryStore, QueueWisher,
     RequestStatus, TitleRequestRecord,
@@ -540,6 +542,11 @@ pub struct PluginSettingsGroup {
         example = "/api/images/aHR0cHM6Ly93d3cuZ29vZ2xlLmNvbS9zMi9mYXZpY29ucz9kb21haW49bGlicm8uZm0mc3o9MTI4.N14rqh66Bok9-eCqJKBNoQ"
     )]
     logo: Option<String>,
+    /// What the plugin is for, as its installed manifest says; absent when
+    /// the manifest has no description or the plugin is not on this node.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "Buys and downloads audiobooks from your Libro.fm account.")]
+    description: Option<String>,
     /// Editable options for this plugin, including `.enabled`.
     pub settings: Vec<PluginSettingOption>,
     /// Plugin instance this group edits; absent for a bootstrap database adapter.
@@ -1519,7 +1526,7 @@ fn operator_only_routes() -> OpenApiRouter<Arc<AppState>> {
 fn node_admin_routes() -> OpenApiRouter<Arc<AppState>> {
     OpenApiRouter::new()
         .routes(routes!(crate::config_authority::get_nodes))
-        // Settings → Shared branches: every shared node for the operator or an Owner.
+        // Settings → Branches: every shared node for the operator or an Owner.
         .routes(routes!(crate::config_authority::get_shared_branches))
         .routes(routes!(crate::config_authority::put_node_runtime))
         .routes(routes!(crate::config_authority::get_library_status))
@@ -1647,8 +1654,9 @@ pub fn guarded(
 ///
 /// # Returns
 ///
-/// [`route_groups`], the node API, this document's own route and the
-/// Accounts (portal) routes nested at `/api/portal`.
+/// [`route_groups`], the node API, this document's own route, the
+/// Accounts (portal) routes nested at `/api/portal` and a clerk's store
+/// sign-in routes nested at [`CLERK_STORES_MOUNT`].
 pub fn documented_groups() -> Vec<DocumentedGroup> {
     let mut out: Vec<DocumentedGroup> = route_groups()
         .into_iter()
@@ -1673,6 +1681,7 @@ pub fn documented_groups() -> Vec<DocumentedGroup> {
         Access::Public,
     ));
     out.push(DocumentedGroup::new(portal_spa_routes(), Access::Public).nested("/api/portal"));
+    out.push(DocumentedGroup::new(clerk_store_routes(), Access::Public).nested(CLERK_STORES_MOUNT));
     out
 }
 
@@ -1714,6 +1723,21 @@ fn on_store_sign_in_end(
     });
 }
 
+/// Where the request being answered can have a store sign-in opened: its
+/// own browser, or for the desktop window the system browser on the address
+/// this app serves on localhost, while it serves one.
+async fn sign_in_browser(state: &AppState) -> SignInBrowser {
+    if !bookclerkd_core::embedded::in_window() {
+        return SignInBrowser::Here;
+    }
+    match state.last_bound_listen.read().await.as_ref() {
+        Some(listen) if listen.loopback_addr().is_some() => {
+            SignInBrowser::System(listen.localhost_origin())
+        }
+        _ => SignInBrowser::Unreachable,
+    }
+}
+
 /// Build the HTTP router (API + optional static UI + SPA portal APIs).
 pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
     // A state a test built without the daemon gets the daemon's hooks here.
@@ -1731,6 +1755,13 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
         on_sign_in_end: {
             let state = Arc::clone(&state);
             Arc::new(move |connected| on_store_sign_in_end(&state, connected))
+        },
+        sign_in_browser: {
+            let state = Arc::clone(&state);
+            Arc::new(move || {
+                let state = Arc::clone(&state);
+                Box::pin(async move { sign_in_browser(&state).await })
+            })
         },
     };
 
@@ -1767,6 +1798,15 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
             .with_state(crate::openapi::shared_v30_document())
             .split_for_parts()
             .0,
+    );
+
+    // A clerk's store sign-ins, with a library card and nothing else. They
+    // share the portal's open sign-ins, whose pages the portal serves.
+    app = app.nest(
+        CLERK_STORES_MOUNT,
+        bookclerk_integrations::clerk_store_router(portal_state.clone()).route_layer(
+            middleware::from_fn_with_state(state.clone(), crate::clerk_token::admit_store_card),
+        ),
     );
 
     // SPA Accounts / claim APIs (Path=/ portal session cookie).
@@ -1823,6 +1863,9 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
                 // The Observability page (logs, traces and metrics).
                 "/observability",
                 "/settings",
+                // One Settings page, and one patron's page under it.
+                "/settings/{page}",
+                "/settings/{page}/{id}",
                 // Join a library: the owner's consent page and the
                 // joining install's callback.
                 "/join/approve",
@@ -2308,7 +2351,7 @@ pub fn resolve_ui_dist() -> Option<PathBuf> {
     }
 
     let mut candidates = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
+    if let Ok(exe) = bookclerk_sandbox::current_host_exe() {
         if let Some(dir) = exe.parent() {
             candidates.extend([
                 dir.join("ui-dist"),
@@ -3368,6 +3411,7 @@ pub fn build_database_settings_group(
         plugin_key: None,
         provenance: None,
         logo: None,
+        description: None,
         settings: options,
         plugin_instance_id: None,
         display_name: None,
@@ -3406,6 +3450,7 @@ async fn plugin_settings_snapshot(
         );
         let mut group = build_database_settings_group(config, &plugin.manifest.id, table);
         group.logo = settings_logo_from_manifest(plugin);
+        group.description = plugin.manifest.description.clone();
         let spec = config.database.plugin.trim();
         let enabled =
             !spec.is_empty() && bookclerk_plugin_host::plugin_matches_occupancy(plugin, spec);
@@ -3638,6 +3683,7 @@ pub fn instance_settings_group(
         plugin_key: Some(view.plugin_key.clone()),
         provenance: plugin.map(|plugin| plugin.identity.provenance.to_string()),
         logo: plugin.and_then(settings_logo_from_manifest),
+        description: plugin.and_then(|plugin| plugin.manifest.description.clone()),
         settings: options,
         plugin_instance_id: Some(view.plugin_instance_id.clone()),
         display_name: (!view.display_name.is_empty()).then(|| view.display_name.clone()),
@@ -6813,10 +6859,6 @@ struct CatalogSearchQuery {
     rank: Option<CatalogRank>,
 }
 
-/// The `sort` of `GET /api/discover/search` that orders a page by the
-/// caller's taste.
-const SORT_FOR_YOU: &str = "for_you";
-
 /// How a page of store results sorted by relevance is ordered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -7110,7 +7152,8 @@ async fn read_caller_feed(
     }
     let taste =
         crate::taste_radar::taste_in_scope(state, &library, headers, scope.as_ref(), route).await;
-    crate::taste_match::match_feed(state, &library, taste.as_deref(), &mut feed).await;
+    crate::taste_match::match_feed(state, &library, taste.as_deref(), scope.as_ref(), &mut feed)
+        .await;
     crate::covers::prefetch(
         state,
         feed.shelves
@@ -7595,16 +7638,8 @@ async fn discover_catalog_search(
         .unwrap_or_default();
     // The stores know nobody's taste: they answer in their own order, and
     // each page is put in the caller's.
-    let for_you = q.sort.as_deref().map(str::trim) == Some(SORT_FOR_YOU);
-    let floor = match q.min_match.as_deref().map(str::trim) {
-        None | Some("") => None,
-        Some(name) => Some(bookclerk_library::MatchFloor::parse(name).ok_or_else(|| {
-            (
-                StatusCode::BAD_REQUEST,
-                String::from("min_match must be 60 or 80"),
-            )
-        })?),
-    };
+    let by_taste = bookclerk_library::ByTaste::parse(q.sort.as_deref(), q.min_match.as_deref())
+        .map_err(|err| (StatusCode::BAD_REQUEST, err.to_string()))?;
     let sort_dir = q
         .sort_dir
         .as_deref()
@@ -7709,7 +7744,7 @@ async fn discover_catalog_search(
     // scoped search asks for a name, and every other sort is the caller's
     // choice of order: both stay as they are.
     if sort == bookclerk_discover::CatalogSearchSort::Relevance
-        && !for_you
+        && !by_taste.order
         && field.is_none()
         && q.rank.unwrap_or_default() == CatalogRank::Meaning
     {
@@ -7721,6 +7756,7 @@ async fn discover_catalog_search(
             &query,
             &mut page.items,
             taste.as_ref(),
+            scope.as_ref(),
             CATALOG_SEARCH_TIMEOUT.saturating_sub(started.elapsed()),
         )
         .await;
@@ -7729,16 +7765,14 @@ async fn discover_catalog_search(
         &state,
         &library,
         taste.as_ref(),
+        scope.as_ref(),
         &mut page.items,
-        crate::taste_match::ByTaste {
-            order: for_you,
-            floor,
-        },
+        by_taste,
         CATALOG_SEARCH_TIMEOUT.saturating_sub(started.elapsed()),
     )
     .await;
-    if for_you {
-        page.sort = String::from(SORT_FOR_YOU);
+    if by_taste.order {
+        page.sort = String::from(bookclerk_library::ByTaste::SORT);
     }
     for hit in &mut page.items {
         state
@@ -7789,8 +7823,15 @@ async fn list_wishlist(
         .list_wishlist(identity_id)
         .await
         .map_err(internal_err)?;
-    let taste = crate::taste_radar::caller_profile(&state, &library, &headers).await;
-    crate::taste_match::match_wishes(&state, &library, taste.as_deref(), &mut rows).await;
+    let (taste, scope) = crate::taste_radar::caller_taste(&state, &library, &headers).await;
+    crate::taste_match::match_wishes(
+        &state,
+        &library,
+        taste.as_deref(),
+        scope.as_ref(),
+        &mut rows,
+    )
+    .await;
     let sees_prices = caller_sees_prices(&state, &headers).await;
     for row in &mut rows {
         state
@@ -7822,9 +7863,10 @@ async fn create_wishlist(
 ) -> Result<(StatusCode, Json<TitleRequestRecord>), auth::TextRefusal> {
     let mut row = crate::wish_intake::accept_wish(&state, &headers, body).await?;
     let library = state.library_snapshot().await;
-    let taste = crate::taste_radar::caller_profile(&state, &library, &headers).await;
+    let (taste, scope) = crate::taste_radar::caller_taste(&state, &library, &headers).await;
     let wish = std::slice::from_mut(&mut row);
-    crate::taste_match::match_wishes(&state, &library, taste.as_deref(), wish).await;
+    crate::taste_match::match_wishes(&state, &library, taste.as_deref(), scope.as_ref(), wish)
+        .await;
     state
         .covers
         .decorate(row.cover_url.as_deref(), &mut row.cover_path);
@@ -7873,7 +7915,7 @@ async fn delete_wishlist(
     // Resolved before any ownership check: a caller who cannot be
     // identified is refused, never taken for the operator.
     let portal = auth::caller_portal_identity(&state, &headers).await?;
-    match &portal {
+    match portal {
         Some(identity) => {
             if row.identity_id != Some(identity.id) {
                 return Err((
@@ -7896,7 +7938,12 @@ async fn delete_wishlist(
     }
 
     library
-        .update_title_request_status(&uuid, RequestStatus::Cancelled, None)
+        .update_title_request_status(
+            &uuid,
+            RequestStatus::Cancelled,
+            None,
+            bookclerk_library::ChangeOrigin::Patron,
+        )
         .await
         .map_err(internal_err)?;
     let mut row = library
@@ -7907,16 +7954,6 @@ async fn delete_wishlist(
             StatusCode::NOT_FOUND,
             format!("wishlist item not found: {uuid}"),
         ))?;
-    // A linked account whose want-to-read list has the title takes it off.
-    // The row is as cancelled: its store lookups may have moved it since.
-    if let Some(user_id) = portal.and_then(|identity| identity.user_id) {
-        bookclerkd_core::personal_sync::queue_personal_sync(
-            &state,
-            user_id,
-            &row.work_id,
-            bookclerkd_core::personal_sync::SyncReason::Edit,
-        );
-    }
     state
         .covers
         .decorate(row.cover_url.as_deref(), &mut row.cover_path);
@@ -7986,8 +8023,15 @@ pub async fn list_request_queue(
         }
     }
     let mut rows = queue.entries;
-    let taste = crate::taste_radar::caller_profile(&state, &library, &headers).await;
-    crate::taste_match::match_queue(&state, &library, taste.as_deref(), &mut rows).await;
+    let (taste, scope) = crate::taste_radar::caller_taste(&state, &library, &headers).await;
+    crate::taste_match::match_queue(
+        &state,
+        &library,
+        taste.as_deref(),
+        scope.as_ref(),
+        &mut rows,
+    )
+    .await;
     let files = crate::profile::files_dir(&state).await;
     for row in &mut rows {
         hydrate_queue_wishers(&mut row.wishers, files.as_deref(), &state.covers);

@@ -50,7 +50,7 @@ fn plugin_bin_name(id: &str) -> String {
 fn find_plugin_binary(id: &str) -> Option<PathBuf> {
     let name = plugin_bin_name(id);
     let mut candidates = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
+    if let Ok(exe) = bookclerk_sandbox::current_host_exe() {
         candidates.extend(
             bookclerk_sandbox::helper_search_dirs(&exe)
                 .into_iter()

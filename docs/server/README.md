@@ -38,6 +38,8 @@ Bookclerk on your own computer first, see
   limits and review.
 - [Playback reference](playback.md): what the daemon stores and serves
   for players.
+- [Listening stats](stats.md): how listening is counted, and who sees
+  whose.
 - [Player apps](player-apps.md): listen in apps made for Audiobookshelf
   servers, through `/player`.
 - [Backups, updates, import and export](backups.md): native backups,

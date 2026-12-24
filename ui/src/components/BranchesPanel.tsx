@@ -26,7 +26,7 @@ export interface BranchesPanelProps {
 
 /**
  * One branch: its owner, what it shares (read-only; the branch's operator
- * sets it in Settings → Library there), this library's "Acquire all of
+ * sets it in Settings → Branches there), this library's "Acquire all of
  * this branch's members' books", and a Remove for the entries of titles it
  * no longer shares or left behind.
  */
@@ -244,12 +244,12 @@ export function BranchesPanel({ onSessionExpired, canAddOwn }: BranchesPanelProp
                 Add a branch
               </Button>
               <p className="text-xs text-ink/70">
-                For someone else's branch, use User management → their actions → Add a branch.
+                For someone else's branch, open their page in All patrons and choose Add a branch.
               </p>
             </div>
           ) : (
             <p className="text-xs text-ink/70">
-              To make a branch invite, use User management → a user's actions → Add a branch.
+              To make a branch invite, open a patron's page in All patrons and choose Add a branch.
             </p>
           )}
         </div>

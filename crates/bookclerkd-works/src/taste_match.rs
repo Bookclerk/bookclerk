@@ -16,10 +16,12 @@
 //!
 //! No match is known without a stored taste of the space the library is
 //! read in. The caller's scope is checked as the radar checks it, on every
-//! read: a taste holding a work they may no longer see measures nothing.
+//! read: a taste holding a work they may no longer see measures nothing,
+//! and a listed book whose work they may not see is measured by its text
+//! (`books_in_scope`).
 //! See `docs/internals/discovery.md`, *The taste match*.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -32,31 +34,21 @@ use bookclerk_discover::{
     Recommendation,
 };
 use bookclerk_library::{
-    LibraryStore, MatchFloor, MatchPercent, MatchesRequest, RadarBook, RadarRequest,
-    TitleRequestRecord, WorkScope, VECTOR_KIND_TEXT,
+    ByTaste, LibraryError, LibraryStore, MatchFloor, MatchPercent, MatchesRequest, RadarBook,
+    RadarRequest, TitleRequestRecord, WorkScope,
 };
 use serde::Serialize;
 
 use crate::api::AppState;
-use crate::embedding::ModelEmbedder;
 use crate::http_error::ErrorMessage;
 use crate::library_works::{caller_scope, read_failed};
+use crate::listing_vectors::{embed_texts, text_vectors};
 use crate::taste_radar::KeptProfile;
 
 /// The longest a request waits for the model to embed the books whose
 /// match is not known yet. What it embeds later is kept for the next
 /// request.
 const EMBED_BUDGET: Duration = Duration::from_secs(3);
-
-/// Below this much time the model is not asked at all.
-const LEAST_BUDGET: Duration = Duration::from_millis(250);
-
-/// The longest the model may take for one batch.
-const MODEL_DEADLINE: Duration = bookclerk_integrations::AI_RUN_TIMEOUT;
-
-/// Books embedded in one call to the model. Each batch is kept as it is
-/// done, so a request that stops waiting still shows the first ones.
-const EMBED_BATCH: usize = 4;
 
 /// Fewest books with a known match a series or person is given an average
 /// of: one book's match says nothing about the rest.
@@ -69,7 +61,7 @@ pub struct MatchBook {
     /// The library's id of the work, when the data model places the book.
     pub work_id: Option<String>,
     /// The text a book without a vector of its own is measured by
-    /// ([`listing_text`]).
+    /// (`listing_text`).
     pub text: String,
 }
 
@@ -254,41 +246,7 @@ pub async fn book_fits(
         .collect::<HashSet<_>>()
         .into_iter()
         .collect();
-    let mut vectors: HashMap<String, Arc<Vec<f32>>> = HashMap::with_capacity(texts.len());
-    let mut missing: HashMap<String, String> = HashMap::new();
-    if !texts.is_empty() {
-        let kept = state.work_vectors.cached_hits(&space, &texts).await;
-        for (text, vector) in texts.into_iter().zip(kept) {
-            match vector {
-                Some(vector) => {
-                    vectors.insert(text, vector);
-                }
-                None => {
-                    missing.insert(bookclerk_discover::text_hash(&text), text);
-                }
-            }
-        }
-    }
-    if !missing.is_empty() {
-        let mut hashes: Vec<String> = missing.keys().cloned().collect();
-        hashes.sort();
-        match library.vectors(VECTOR_KIND_TEXT, &space, &hashes).await {
-            Ok(stored) => {
-                let found: Vec<(String, Arc<Vec<f32>>)> = stored
-                    .into_iter()
-                    .filter_map(|(hash, bytes)| {
-                        let text = missing.remove(&hash)?;
-                        Some((text, Arc::new(bookclerk_discover::bytes_to_vector(&bytes))))
-                    })
-                    .collect();
-                vectors.extend(found.iter().cloned());
-                state.work_vectors.cache_hits(&space, found).await;
-            }
-            Err(err) => {
-                tracing::debug!(error = %err, "could not read stored vectors for a taste match");
-            }
-        }
-    }
+    let vectors = text_vectors(state, library, &space, texts).await;
     books
         .iter()
         .map(|book| match measured_text(taste, book) {
@@ -299,11 +257,12 @@ pub async fn book_fits(
 }
 
 /// Gives each of `items` its match with `taste`; without a taste every one
-/// stays unknown.
+/// stays unknown. `scope` is what the caller may see ([`books_in_scope`]).
 async fn match_items<'a, T: 'a>(
     state: &AppState,
     library: &LibraryStore,
     taste: Option<&KeptProfile>,
+    scope: Option<&WorkScope>,
     items: Vec<&'a mut T>,
     set: impl Fn(&mut T, Option<MatchPercent>),
 ) where
@@ -312,19 +271,21 @@ async fn match_items<'a, T: 'a>(
     let Some(taste) = taste else {
         return;
     };
-    let books: Vec<MatchBook> = items.iter().map(|item| MatchBook::from(&**item)).collect();
+    let books = books_in_scope(library, scope, items.iter().map(|item| &**item)).await;
     let fits = book_fits(state, library, taste, &books).await;
     for (item, fit) in items.into_iter().zip(fits) {
         set(item, shown(fit));
     }
 }
 
-/// Gives every card of `feed` its match with `taste`.
+/// Gives every card of `feed` its match with `taste`, for a caller of
+/// `scope`.
 #[doc(hidden)]
 pub async fn match_feed(
     state: &AppState,
     library: &LibraryStore,
     taste: Option<&KeptProfile>,
+    scope: Option<&WorkScope>,
     feed: &mut DiscoverFeed,
 ) {
     let cards = feed
@@ -332,69 +293,58 @@ pub async fn match_feed(
         .iter_mut()
         .flat_map(|shelf| shelf.items.iter_mut())
         .collect();
-    match_cards(state, library, taste, cards).await;
+    match_items(state, library, taste, scope, cards, |card, percent| {
+        card.taste_match = percent;
+    })
+    .await;
 }
 
-/// Gives each store card its match with `taste`.
+/// Gives each store card its match with `taste`. The cards are those of
+/// `scoped_works`, which already left out every work the caller may not
+/// see.
 pub(crate) async fn match_cards(
     state: &AppState,
     library: &LibraryStore,
     taste: Option<&KeptProfile>,
     cards: Vec<&mut Recommendation>,
 ) {
-    match_items(state, library, taste, cards, |card, percent| {
+    match_items(state, library, taste, None, cards, |card, percent| {
         card.taste_match = percent;
     })
     .await;
 }
 
-/// Gives each wish its match with `taste`.
+/// Gives each wish its match with `taste`, for a caller of `scope`.
 #[doc(hidden)]
 pub async fn match_wishes(
     state: &AppState,
     library: &LibraryStore,
     taste: Option<&KeptProfile>,
+    scope: Option<&WorkScope>,
     wishes: &mut [TitleRequestRecord],
 ) {
     let wishes = wishes.iter_mut().collect();
-    match_items(state, library, taste, wishes, |wish, percent| {
+    match_items(state, library, taste, scope, wishes, |wish, percent| {
         wish.taste_match = percent;
     })
     .await;
 }
 
-/// Gives each entry of everyone's wishes its match with `taste`.
+/// Gives each entry of everyone's wishes its match with `taste`, for a
+/// caller of `scope`.
 #[doc(hidden)]
 pub async fn match_queue(
     state: &AppState,
     library: &LibraryStore,
     taste: Option<&KeptProfile>,
+    scope: Option<&WorkScope>,
     entries: &mut [RankedQueueEntry],
 ) {
     let entries = entries.iter_mut().collect();
-    match_items(state, library, taste, entries, |entry, percent| {
+    match_items(state, library, taste, scope, entries, |entry, percent| {
         entry.taste_match = percent;
     })
     .await;
-}
-
-/// What a page of store results is ordered or filtered by, of the
-/// searcher's taste.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[doc(hidden)]
-pub struct ByTaste {
-    /// Order the page best match first, the unknown last.
-    pub order: bool,
-    /// Leave out results below this match, and those with none known.
-    pub floor: Option<MatchFloor>,
-}
-
-impl ByTaste {
-    /// Whether the page needs every result's match, so that the unknown
-    /// ones are worth asking the model for.
-    fn needs_all(self) -> bool {
-        self.order || self.floor.is_some()
-    }
 }
 
 /// Gives each store result its match with `taste`, then orders and filters
@@ -409,6 +359,7 @@ impl ByTaste {
 /// * `library` - The library the stored vectors are read from.
 /// * `taste` - The searcher's taste; without one nothing is known: the
 ///   order stays the stores', and a filter leaves nothing.
+/// * `scope` - What the searcher may see ([`books_in_scope`]).
 /// * `hits` - The page, changed in place.
 /// * `by` - What to order and filter by.
 /// * `budget` - Time left in the search's own budget.
@@ -417,13 +368,14 @@ pub async fn match_hits(
     state: &Arc<AppState>,
     library: &LibraryStore,
     taste: Option<&Arc<KeptProfile>>,
+    scope: Option<&WorkScope>,
     hits: &mut Vec<CatalogSearchHit>,
     by: ByTaste,
     budget: Duration,
 ) {
     let mut fits = vec![None; hits.len()];
     if let Some(taste) = taste {
-        let books: Vec<MatchBook> = hits.iter().map(MatchBook::from).collect();
+        let books = books_in_scope(library, scope, hits.iter()).await;
         fits = book_fits(state, library, taste, &books).await;
         if by.needs_all() && fits.iter().any(Option::is_none) {
             embed_unknown(state, taste, &books, &fits, budget).await;
@@ -456,18 +408,12 @@ pub(crate) fn best_first<T>(items: &mut [T], fit: impl Fn(&T) -> Option<f32>) {
 }
 
 /// Has this node's model embed the texts of the books whose fit is not
-/// known, and keeps the vectors in memory for [`book_fits`].
-///
-/// The model works in a task of its own that holds one of the slots store
-/// searches share ([`crate::work_vectors::SEARCH_WORK_SLOTS`]) until it has
-/// answered, so a request that stops waiting leaves its work to the next
-/// one. When every slot is taken, the model is asked for nothing.
+/// known, for up to `budget`, and keeps the vectors in memory for
+/// [`book_fits`]. See [`embed_texts`].
 ///
 /// # Returns
 ///
-/// Whether books are still being embedded, or wait for a slot: asking
-/// again shortly may know more. `false` when nothing more will come (all
-/// were embedded, no model is here, or it failed).
+/// Whether asking again shortly may know more.
 async fn embed_unknown(
     state: &Arc<AppState>,
     taste: &KeptProfile,
@@ -484,42 +430,7 @@ async fn embed_unknown(
         .filter(|text| seen.insert(text.as_str()))
         .cloned()
         .collect();
-    let budget = budget.min(EMBED_BUDGET);
-    if texts.is_empty() || budget < LEAST_BUDGET {
-        return !texts.is_empty();
-    }
-    let space = taste.space();
-    let router = Arc::clone(&state.deployment_runtime().ai);
-    let Some(model) = ModelEmbedder::current(&router)
-        .await
-        .filter(|model| model.vector_space().same_as(&space))
-    else {
-        return false;
-    };
-    let Ok(slot) = Arc::clone(&state.work_vectors.search_work.0).try_acquire_owned() else {
-        return true;
-    };
-    let state = Arc::clone(state);
-    let work = bookclerk_config::task::spawn(async move {
-        let _slot = slot;
-        for batch in texts.chunks(EMBED_BATCH) {
-            match model.embed_documents(batch, MODEL_DEADLINE).await {
-                Ok(vectors) => {
-                    let made = batch
-                        .iter()
-                        .cloned()
-                        .zip(vectors.into_iter().map(Arc::new))
-                        .collect();
-                    state.work_vectors.cache_hits(&space, made).await;
-                }
-                Err(err) => {
-                    tracing::debug!(error = %err, "the model did not embed books for a taste match");
-                    return;
-                }
-            }
-        }
-    });
-    tokio::time::timeout(budget, work).await.is_err()
+    embed_texts(state, taste.space(), texts, budget.min(EMBED_BUDGET)).await
 }
 
 /// Answer of `POST /api/discover/taste/matches`.
@@ -543,44 +454,61 @@ pub struct TasteMatches {
 ///
 /// # Errors
 ///
-/// A 500 when the works cannot be read.
+/// Returns the library's error when the works cannot be read.
 async fn without_hidden_works(
     library: &LibraryStore,
     scope: Option<&WorkScope>,
-    mut books: Vec<Option<MatchBook>>,
-    route: &str,
-) -> Result<Vec<Option<MatchBook>>, Response> {
+    mut books: Vec<MatchBook>,
+) -> Result<Vec<MatchBook>, LibraryError> {
     let Some(scope) = scope else {
         return Ok(books);
     };
     let ids: Vec<String> = books
         .iter()
-        .flatten()
         .filter_map(|book| book.work_id.clone())
         .collect();
     if ids.is_empty() {
         return Ok(books);
     }
-    let failed = |err: &bookclerk_library::LibraryError| read_failed(route, err).into_response();
     let hidden: Vec<String> = library
         .works_hidden_by(scope, ids)
-        .await
-        .map_err(|err| failed(&err))?
+        .await?
         .into_iter()
         .collect();
     if hidden.is_empty() {
         return Ok(books);
     }
-    let held = library
-        .held_works(&hidden)
-        .await
-        .map_err(|err| failed(&err))?;
-    for book in books.iter_mut().flatten() {
+    let held = library.held_works(&hidden).await?;
+    for book in &mut books {
         if book.work_id.as_ref().is_some_and(|id| held.contains(id)) {
             book.work_id = None;
         }
     }
     Ok(books)
+}
+
+/// `items` as a list measures them for a caller of `scope`: a work they
+/// may not see is never read by its own vector ([`without_hidden_works`]).
+/// When that cannot be told, every book is measured by its text.
+pub(crate) async fn books_in_scope(
+    library: &LibraryStore,
+    scope: Option<&WorkScope>,
+    items: impl IntoIterator<Item = impl Into<MatchBook>>,
+) -> Vec<MatchBook> {
+    let books: Vec<MatchBook> = items.into_iter().map(Into::into).collect();
+    match without_hidden_works(library, scope, books.clone()).await {
+        Ok(books) => books,
+        Err(err) => {
+            tracing::warn!(error = %err, "could not tell which books of a list the caller may see");
+            books
+                .into_iter()
+                .map(|book| MatchBook {
+                    work_id: None,
+                    ..book
+                })
+                .collect()
+        }
+    }
 }
 
 /// Says how well each book of a list matches the caller's taste.
@@ -633,9 +561,8 @@ pub(crate) async fn taste_matches(
     else {
         return Ok(unknown(asked.len()));
     };
-    let asked = without_hidden_works(&library, scope.as_ref(), asked, ROUTE).await?;
     // A book that names none keeps its place, with nothing to measure.
-    let books: Vec<MatchBook> = asked
+    let books = asked
         .into_iter()
         .map(|book| {
             book.unwrap_or(MatchBook {
@@ -644,6 +571,9 @@ pub(crate) async fn taste_matches(
             })
         })
         .collect();
+    let books = without_hidden_works(&library, scope.as_ref(), books)
+        .await
+        .map_err(|err| read_failed(ROUTE, &err).into_response())?;
     let mut fits = book_fits(&state, &library, &taste, &books).await;
     let mut pending = false;
     if fits.iter().any(Option::is_none) {

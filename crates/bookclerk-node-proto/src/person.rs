@@ -442,6 +442,11 @@ pub struct ProgressState {
     /// `None` when the files have one stream or the player chose none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    /// The furthest place they have heard in that language, in milliseconds
+    /// on the position's timeline; `None` when they have not listened in it,
+    /// as for a position set by hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub furthest_ms: Option<u64>,
 }
 
 /// A place the person marked in an edition.
@@ -608,7 +613,7 @@ pub struct Present {}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PersonState {
-    /// Listening progress in one edition (`playback_progress`).
+    /// Listening progress in one edition (`edition_progress`).
     Progress {
         /// The edition.
         edition: ItemRef,
@@ -810,7 +815,8 @@ impl PersonState {
             Self::Progress { edition, state } => edition.problem(b'E').or_else(|| {
                 state.as_ref().and_then(|state| {
                     let in_range = state.position_ms <= MAX_PERSON_MS
-                        && state.duration_ms.is_none_or(|d| d <= MAX_PERSON_MS);
+                        && state.duration_ms.is_none_or(|d| d <= MAX_PERSON_MS)
+                        && state.furthest_ms.is_none_or(|f| f <= MAX_PERSON_MS);
                     if !in_range {
                         return Some("bad_position");
                     }
@@ -1136,6 +1142,7 @@ mod tests {
                     duration_ms: Some(20),
                     finished: false,
                     language: None,
+                    furthest_ms: None,
                 }),
             },
         };
@@ -1409,6 +1416,7 @@ mod tests {
                     duration_ms: Some(20),
                     finished: false,
                     language: Some(language.into()),
+                    furthest_ms: Some(0),
                 }),
             })
         };

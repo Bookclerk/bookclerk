@@ -3740,6 +3740,21 @@ class RemoteLibrary(Protocol):
         """
         ...
 
+    async def listening_sessions(self, params: ListeningSessionsParams) -> ListeningSessionsReply:
+        """The listening sessions the remote library recorded, a page at a time,
+        for the hours on the Stats page. The host keeps the returned cursor and
+        sends it back, so each call hands over what is new or changed since. A
+        remote library that keeps no sessions leaves this out; the SDK default
+        answers `unsupported`.
+
+        Args:
+            params: Where the last page ended.
+
+        Returns:
+            ``ListeningSessionsReply``
+        """
+        ...
+
 
 class PluginCli(Protocol):
     """`cli` entrypoint: guest commands under `bookclerk plugins <id> <command>`."""
@@ -4664,11 +4679,17 @@ class SignInResponse(TypedDict):
             control`, and sets its own security headers: the page runs in a sandbox with
             no access to the library's origin, and sets no cookies.
         body: Response body, at most `maxSignInResponseBodyBytes`.
+        finished: True when this answer ends the browser's part: the guest holds what
+            `loginComplete` needs. The host then serves its own finish page in place of
+            `headers` and `body`, so a person who came from a Bookclerk app finds the
+            way back to it. A guest still sends its "you can close this tab" page, for
+            hosts that do not know this field.
     """
 
     status: int
     headers: list[OriginHeader]
     body: bytes
+    finished: bool
 
 
 class SignInResponseReplyOk(TypedDict):
@@ -9332,6 +9353,94 @@ class EventAckParams(TypedDict):
     externalUserIds: list[str]
 
 
+class ListeningSessionsParams(TypedDict):
+    """Params of `RemoteLibrary.listeningSessions`.
+
+    Attributes:
+        cursor: The cursor of the last page the host stored, as the guest wrote it.
+            Empty asks from the beginning of the history.
+    """
+
+    cursor: str
+
+
+class ListeningSession(TypedDict):
+    """One stretch of listening the remote library recorded.
+
+    Attributes:
+        sessionId: Provider-scoped session id. The host stores one session per id: the
+            same id sent again replaces what was stored.
+        externalUserId: Provider-scoped user id, as `ListeningProgress.externalUserId`
+            names it.
+        asin: Amazon ASIN when known. Omitted when absent (wire zero value).
+        isbn: ISBN when known. A session with no identifier the library holds is not
+            stored. Omitted when absent (wire zero value).
+        startedAtUnixMs: When listening began, as unix milliseconds (UTC).
+        endedAtUnixMs: When it last moved on, as unix milliseconds (UTC); never before
+            `startedAtUnixMs`.
+        listenedSeconds: Time spent listening in between, in seconds; pauses do not
+            count.
+    """
+
+    sessionId: str
+    externalUserId: str
+    asin: NotRequired[str]
+    isbn: NotRequired[str]
+    startedAtUnixMs: int
+    endedAtUnixMs: int
+    listenedSeconds: float
+
+
+class ListeningSessionsResult(TypedDict):
+    """Success payload of `RemoteLibrary.listeningSessions`.
+
+    Attributes:
+        items: Sessions that are new or changed since the cursor; at most `maxListPage`.
+        cursor: Opaque position after this page, at most `maxScalarBytes`. The host
+            stores it once the page is written.
+        more: True when the host should ask again now with the new cursor.
+    """
+
+    items: list[ListeningSession]
+    cursor: str
+    more: bool
+
+
+class ListeningSessionsReplyOk(TypedDict):
+    """``ListeningSessionsReply`` member ``ok``.
+
+    Success: one page of sessions.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: Success: one page of sessions.
+    """
+
+    kind: Literal["ok"]
+    value: ListeningSessionsResult
+
+
+class ListeningSessionsReplyErr(TypedDict):
+    """``ListeningSessionsReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+ListeningSessionsReply = Union[
+    ListeningSessionsReplyOk,
+    ListeningSessionsReplyErr,
+]
+"""Result union of `RemoteLibrary.listeningSessions`."""
+
+
 class ObservabilityBatch(TypedDict):
     """One batch of one signal, handed to an `ObservabilityDestination`
     handler.
@@ -12663,6 +12772,12 @@ __all__ = [
     "DeprovisionRequest",
     "EventPollParams",
     "EventAckParams",
+    "ListeningSessionsParams",
+    "ListeningSession",
+    "ListeningSessionsResult",
+    "ListeningSessionsReplyOk",
+    "ListeningSessionsReplyErr",
+    "ListeningSessionsReply",
     "ObservabilityBatch",
     "ObservabilityPartial",
     "ObservabilityRetry",

@@ -45,6 +45,7 @@ Listening taste is **optional** and **provider-agnostic**. Integrations that
 support listening sync (Audiobookshelf today; third-party plugins via capability
 `sync_listening`) write into the shared `listening_progress` table, one row
 per listener and work (see [Listening sync](../server/integrations.md#listening-sync)).
+The hours a patron listened are kept apart, for the [stats](../server/stats.md).
 Discover reads each row's authors and library title through its work. Ranking never
 calls those adapters — if no listening data is present, or you pass
 `--no-listening` to the CLI, discovery still runs on owned-library taste
@@ -590,19 +591,20 @@ and queues nothing, and the page shows the error.
 
 Shelves also refresh when someone's taste changes, without waiting for a
 read or the daily fetch. The daemon registers one host consumer,
-`host:discover`, on the [durable event outbox](jobs.md) for six host
+`host:discover`, on the [durable event outbox](jobs.md) for these host
 events:
 
 | Event | Published when | Discover queues |
 | --- | --- | --- |
-| `wishlist_changed` | A wishlist entry is added or changes status, or an open one is deleted with its user. | A fetch for the person who wished (their seeds changed), and a ranking for everyone else with shelves (wish counts changed). |
-| `listening_synced` | A listening sync changed, for some stored row, whose it is, which owned book or work it matched, its authors, whether they started it, which quarter they are in, or whether they finished it. | A fetch for everyone with shelves. |
+| `wishlist_added`, `wishlist_updated`, `wishlist_removed` | Someone wishes for a book, an open wish changes, or a wish is withdrawn or deleted with its user. | A fetch for the person who wished (their seeds changed), and a ranking for everyone else with shelves (wish counts changed). |
+| `progress_synced` | A listening sync changed, for some stored row, whose it is, which owned book or work it matched, its authors, whether they started it, which quarter they are in, or whether they finished it. | A fetch for everyone with shelves. |
 | `book_acquired` | The household acquires a book. | A fetch for everyone with shelves. |
 | `holding_added` | An account or a branch comes to hold a listing. | A fetch for everyone with shelves. |
 | `holding_removed` | An account or a branch stops holding a listing. | A fetch for everyone with shelves. |
-| `follow_changed` | Someone follows a series or person, changes a follow, or stops following. | A fetch for that person alone (their [follows](#follows) are seeds), after 2 seconds. |
+| `progress_finished`, `rating_saved`, `rating_removed` | A patron finishes, rates or clears their rating of a book. | A fetch for that patron, when they have shelves. |
+| `follow_added`, `follow_updated`, `follow_removed` | Someone follows a series or person, changes a follow, or stops following. | A fetch for that person alone (their [follows](#follows) are seeds), after 2 seconds. |
 
-Every event but `follow_changed` also queues one ranking of the shared
+Every event but the follow events also queues one ranking of the shared
 [request queue](#request-queue).
 
 Each job it queues may only run 30 seconds later, so the changes of one
@@ -637,15 +639,14 @@ A ranking job checks the newest candidate fetch again when it finishes. A
 fetch that finished while it ranked had its follow-up ranking folded into the
 running job, so the job ranks again, up to three passes in all.
 
-Ratings have no event. Discover weighs a book's own rating, but ratings
-change only when a Libation library is imported or arrive from a linked
-library (below), and the next daily refresh picks them up.
+A finish or a rating counts whoever recorded it: the patron, a store sync,
+an import or a linked library. Each moves only that patron's own shelves.
 
 A person's state from a linked library or branch
 ([State that follows the person](../adr/person-state.md)) needs nothing
 of its own here. A received record is written through the same store
 writes the web app uses (progress, bookmarks, title state, follows and
-taste exclusions), so a follow still publishes `follow_changed` and an
+taste exclusions), so a follow still publishes `follow_added` and an
 exclusion still moves the taste choices. Discover on each library reads
 the person's state from that library's own tables, and no vector or
 event crosses a link.
@@ -1389,7 +1390,16 @@ so 1 for the heaviest. A broad group's share is of its interests'
 weights together (`SemanticProfile::group_shares`). Unlike the strength,
 which is an average, the share grows with an axis's works: nine wished
 books do not outweigh two hundred on the shelves. The radar and My Taste
-show the share; no ranking reads it.
+show the share. A ranking uses the weight behind it to share out a row, not
+to score a book: the first 20 places of the "Similar to your books and
+wishes" shelf and of each store's shelf go to the interests in proportion to
+their weights, times what the person asked of them (`varied_order`). An
+interest takes part while its best title left fits at least 75% as well as
+the best title left, before the pull. Titles that the series and author caps
+leave out take none of the places, and the titles that open the row because
+no earlier row does count for their interests. Multiplying scores by the share was
+measured and left a row with one interest
+([Taste evaluation](taste-evaluation.md#sharing-a-row)).
 
 An axis also reports its **support** (how many works are on it) and a
 **confidence**, `n / (n + 2)` for `n` works counted by their weights:
@@ -2106,7 +2116,7 @@ Every list of books says how well each goes with the viewer's taste, as one
 percentage: `taste_match`, 0 to 100, on the Library's works, store search
 results, shelf cards, wishes, the request queue and the books of a series or
 person page (`crates/bookclerkd-works/src/taste_match.rs`). A series, a
-person and their tiles carry the average of the matches known among their
+person, their tiles and the similar ones carry the average of the matches known among their
 books, when at least two are. The field is absent when the match is not
 known; it is never 0 for that.
 
@@ -2158,7 +2168,9 @@ catalog of its own, a better match can still be on a later page.
 **Who sees one.** The numbers are the caller's own, under the rules of
 [What a taste may show](#what-a-taste-may-show), checked on every read: a
 patron whose taste holds a work they may no longer see gets none until it is
-built again. A caller with no taste, and a node without the library's
+built again. A listed book whose work the library holds but the patron's scope hides
+is measured by the text the list shows, as one the library does not have,
+never by the hidden work's own vector (`books_in_scope`). A caller with no taste, and a node without the library's
 embedding model, get none; the order is then by title and the filter leaves
 nothing. The web app leaves the match out for a book the viewer started or
 finished, and everywhere with `show_taste_match` off.
@@ -2691,7 +2703,7 @@ run later in one job with every other wish made meanwhile:
    fold is one atomic batch: the wish is cancelled and a surviving wish
    for any recording takes its track together, or neither changes.
 5. It writes the store rows it found to the wish that stands (the
-   survivor of a fold) and publishes `wishlist_changed`, so the wishlist
+   survivor of a fold) and publishes `wishlist_updated`, so the wishlist
    and Discover read the new sources and prices. A wish removed or closed
    meanwhile is skipped. A wish the person changed after the job read it
    (naming a track, say) is left as they made it, and the rows found for
@@ -2717,7 +2729,7 @@ holds or wishes for, through each store that can list them (see
    `Credit.storeContributorId`; see
    [Series and contributor identity](../adr/entity-identity.md)). Discover's
    event consumer does this when a holding is added (`holding_added`) or a
-   wish opens (`wishlist_changed`), and the scheduler does it for every
+   wish opens (`wishlist_added`), and the scheduler does it for every
    held and wished book once a week, and every six hours for the books
    held since its last check (a scan writes store ids after the holding,
    so its event can arrive before them). A row that exists stays as it is.
@@ -2860,6 +2872,66 @@ stored.
   again from the row; a page can come back empty while more follow, and
   the grid keeps reading. The Library's
   **Series**, **Authors** and **Narrators** views show them as tiles.
+
+### Similar series and people
+
+`GET /api/series/{id}/similar` and `GET /api/contributors/{id}/similar`
+(`role` as on the page) answer what a page's books are known for and which
+series, authors or narrators are most like it. They take longer than the
+page, so a client asks for them once the page is shown.
+
+A series or person points where its books point: the mean of the books'
+vectors in the [space being read](#which-space-serves), each first at
+length 1 and with the mean of the library's own books taken out (from 20
+books on). Without that step every pair looks alike, because all books
+are: on the 441 books of the [taste evaluation](taste-evaluation.md), a
+history writer stands at 0.43 from an epic fantasy one before it and at
+about 0 after it, while two fantasy writers stand at 0.53. Two are alike
+from 0.2 on (`LEAST_ALIKE`), or from 0.65 on in a library of fewer than 20
+books, where nothing is taken out. A page with more than 200 books is
+measured, and known for its genres and themes, by 200 of them, the
+library's own first.
+
+1. **Who to measure.** The 16 whose books come nearest among the 300 books
+   of the library nearest to the page's mean, and the 16 that come first
+   among up to 200 store books: those a store
+   [relates](#edges-from-the-pool) to the page's own, then, when these are
+   fewer than 40, the most rated of the page's first genre at the stores,
+   in the marketplaces and in the languages its own books are sold in. No
+   store is asked.
+2. **What is left out.** The page's own series or person, one that shares
+   half of its books or more with the page (a second listing of a series, a
+   co-author), `Full Cast`, and whatever the caller's scope hides, by name
+   or book by book. The scope is applied before anything is measured
+   and before the limits above and below are, to the library's mean too, so
+   a hidden book moves no order and takes no other book's place.
+3. **How alike.** Each is measured by up to 30 of its books. A library book
+   is read by its own vector, a store book by that of the text Discover
+   embeds it from. A store book never embedded has none: when that leaves
+   someone without a single vector, one of their books is embedded in the
+   background (24 at most for one answer), and a later read counts it
+   if the model made its vector.
+   `pending` is true while the model works on them, and when it is too busy
+   to start, so that asking again may start it. It is false when nothing will
+   come: no model of this space is here, or it failed within the last
+   minute, when it is left alone. The books then stay out of the list.
+
+The closest 12 are listed, each with how many of its books the caller may
+see and how many the library holds, its average
+[taste match](#the-taste-match), up to five covers, and `shared`: up to
+three genres and themes both are known for. A series names its authors, a
+person has the picture a store gave.
+
+**Known for** (`known_for`) needs no model. A genre or theme is a concept of
+the [genre vocabulary](#precomputed-shelves), with the id the Library's
+`genre` filter takes. A genre is listed when a third of the page's books
+with a genre carry it or one below it, a theme when a quarter do, and at
+least two books when there are more than one; those that 200 other books of
+the library lack come first, and a genre gives way to a narrower one that
+half of its books carry. Themes the vocabulary has no concept for are
+phrases of the descriptions, found as [axis names](#taste-axes) are: in a
+third of the books, clearly rarer elsewhere, and without a word of the
+series' or person's name. They carry no id. Every one lists its works.
 
 ### Recording tracks
 
@@ -3027,8 +3099,7 @@ held the Discover gate and slowed every Wishlist load as libraries grew.
    a branch holds a listing of one of its editions). It copies no title, cover or price:
    those stay with the wishes.
 2. Discover's consumer (see [Taste events](#taste-events)) queues the job
-   on every taste event (`wishlist_changed`, `listening_synced`,
-   `book_acquired`, `holding_added` and `holding_removed`),
+   on every taste event but the follow events,
    after the same 30-second debounce. The queue is not personalized, so one
    job serves everyone, and its dedup key folds a burst of events into one
    pass.
@@ -3471,10 +3542,10 @@ retired `chirp_deals` preference still hides Chirp's two deal feeds.
 | If you like {Author} | `because` | Related/similar titles **not** by that author |
 | Narrated by {Narrator} | `narrator` | Liked-narrator overlap |
 | Because you like {Genre} | `genre` | Category/subject overlap from finished titles |
-| Similar to your books and wishes | `similar_taste` | Titles that fit the taste by meaning, in order of that fit alone (a liked author or narrator does not move a title up this shelf), at most two by one author. One taste axis takes at most half of the row while titles of another axis fit at least 85% as well |
+| Similar to your books and wishes | `similar_taste` | Titles that fit the taste by meaning, in order of that fit alone (a liked author or narrator does not move a title up this shelf), at most two by one author. Its first 20 places are shared out between the interests by how much of the taste each is ([Share](#the-taste-profile)) |
 | Popular in {Genre} | `starter_genre` (`starter_genre:fantasy`, …; a label in a non-Latin script also carries eight hex digits of its hash, so two such genres never share an id) | Genre browse: the genres the taste leans to, and the starter genres while it is thin |
 | {Feed title}, subtitled with its publisher | `feed` (`feed:<storefront id>:<feed id>`, such as `feed:chirp:top-deals`) | A list a storefront publishes, in the list's own rank order; see [store feed shelves](#store-feed-shelves) |
-| Picked for you on {Store} | `from_store` (`from_audible`, …) | Titles no personal shelf took, under the store where they cost the person least, ordered by their fit to the taste by meaning (the fit the radar shows), equal fits in ranking order |
+| Picked for you on {Store} | `from_store` (`from_audible`, …) | Titles no personal shelf took, under the store where they cost the person least, ordered by their fit to the taste by meaning (the fit the radar shows), equal fits in ranking order, the first 20 places shared out between the interests as on the similar shelf |
 | Top picks for you | `top_picks` | Fallback when every other shelf is empty |
 
 Shelf **titles** stay dynamic (`More from {Author}`, …). Prefs filter on stable

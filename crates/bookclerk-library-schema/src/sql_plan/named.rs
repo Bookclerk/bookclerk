@@ -1538,10 +1538,14 @@ pub fn plan_delete_user(user_id: i64) -> AtomicPlan {
         "patron_controls",
         "admin_controls",
         "patron_scopes",
+        "patron_sharing",
         "copy_grants",
         "holdings",
-        "playback_progress",
+        "edition_progress",
+        "playback_furthest",
         "playback_sessions",
+        "listening_slots",
+        "listening_settings",
         "bookmarks",
     ] {
         let mut p = vec![j_i64(user_id)];
@@ -2422,7 +2426,7 @@ fn plan_set_acquire_status(
     };
     // A `book_acquired` key ends with the edition's announce round; any
     // other event's key is its own and starts the next round.
-    let announces = event_type == "book_acquired";
+    let announces = event_type == crate::BOOK_ACQUIRED;
     let (key_sql, key_binds) = if announces {
         (
             ANNOUNCED_KEY,

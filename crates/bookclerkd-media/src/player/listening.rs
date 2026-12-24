@@ -20,10 +20,12 @@ use axum::{Extension, Json};
 use bookclerk_control_plane::{
     load_or_create_node_identity, plan_playback, user_may, LiveTopic, MemberControl, PlaybackPlan,
 };
+use bookclerk_library::ChangeOrigin;
 use bookclerk_library::{
-    Bookmark, ChapterSpan, LibraryStore, NewPlaybackSession, OfflineListening, PlaybackEvent,
-    PlaybackMs, PlaybackProgress, PlaybackProgressEdit, PlaybackSession as StoredSession,
-    PlaybackSync, PlayedCopy, PlayerItem, PlayerKind, WorkScope,
+    Bookmark, ChapterSpan, EditionProgress, EditionProgressEdit, LibraryError, LibraryStore,
+    NewPlaybackSession, OfflineListening, OutsideSession, PlaybackMs,
+    PlaybackSession as StoredSession, PlaybackSync, PlayedCopy, PlayerItem, PlayerKind,
+    ProgressEvent, StatsZone, WorkScope,
 };
 use bookclerk_player_api::ids::{
     file_ino, is_entity_id, parse_file_ino, parse_file_language, WHOLE_LIBRARY_ID,
@@ -60,14 +62,14 @@ const DOWNLOADS_OFF: &str = "Downloads are turned off for this patron";
 /// Most progress rows the in-progress list reads.
 const MAX_IN_PROGRESS: u64 = 100;
 
-/// Most sessions the listening stats read.
-const MAX_STATS_SESSIONS: u64 = 1000;
+/// The source offline sessions are kept under in the listening history.
+const OFFLINE_SOURCE: &str = "app";
 
 /// Sessions per page of the listening history when the app names none.
 const DEFAULT_SESSIONS_PER_PAGE: u64 = 10;
 
 /// Sessions the listening stats list as recent.
-const RECENT_SESSIONS: usize = 10;
+const RECENT_SESSIONS: u64 = 10;
 
 /// The name a session stores when the app reported no device name.
 const DEFAULT_PLAYER_NAME: &str = "Player app";
@@ -361,7 +363,7 @@ pub(crate) fn library_files_wire(planned: &Planned, at_ms: i64) -> Vec<LibraryFi
 }
 
 /// A progress row as apps read it.
-pub(crate) fn progress_wire(user_id: i64, progress: PlaybackProgress) -> MediaProgress {
+pub(crate) fn progress_wire(user_id: i64, progress: EditionProgress) -> MediaProgress {
     let duration_ms = progress.duration.map_or(0, PlaybackMs::get);
     let position_ms = progress.position.get();
     let share = if progress.is_finished {
@@ -529,17 +531,18 @@ pub(crate) async fn post_play(
         .map_err(|err| PlayerError::failed(ROUTE, &err))?;
     let progress = patron
         .library
-        .playback_progress(patron.user_id(), &item.edition_id)
+        .edition_progress(patron.user_id(), &item.edition_id)
         .await
         .map_err(|err| PlayerError::failed(ROUTE, &err))?;
     if let Some(progress) = &progress {
         patron
             .library
-            .publish_playback_event(
-                PlaybackEvent::Started,
+            .publish_progress_event(
+                ProgressEvent::Started,
                 progress,
                 Some(&item.work_id),
                 Some(&session.id),
+                ChangeOrigin::Patron,
             )
             .await;
     }
@@ -583,7 +586,7 @@ async fn moved_start(
     };
     let stored = patron
         .library
-        .playback_progress_on(patron.user_id(), edition_id, planned.played())
+        .edition_progress_on(patron.user_id(), edition_id, planned.played())
         .await
         .map_err(failed)?;
     let moved = crate::playback::language_move(
@@ -644,7 +647,7 @@ pub(crate) async fn app_language(
     }
     let progress = patron
         .library
-        .playback_progress(patron.user_id(), edition_id)
+        .edition_progress(patron.user_id(), edition_id)
         .await
         .map_err(failed)?;
     let Some(edition) = patron
@@ -1041,36 +1044,14 @@ async fn report(
             Err(PlayerError::new(StatusCode::CONFLICT, "Session ended"))
         };
     };
-    if close {
-        patron
-            .library
-            .publish_playback_event(
-                PlaybackEvent::Progress,
-                &change.progress,
-                work_id.as_deref(),
-                Some(&session.id),
-            )
-            .await;
-    }
-    if change.became_finished {
-        patron
-            .library
-            .publish_playback_event(
-                PlaybackEvent::Finished,
-                &change.progress,
-                work_id.as_deref(),
-                Some(&session.id),
-            )
-            .await;
-    }
     crate::live::poke(LiveTopic::Playback);
     if let Some(work_id) = work_id.as_deref() {
-        let reason = if close || change.became_finished {
-            crate::personal_sync::SyncReason::Close
+        if close || change.became_finished {
+            // The store sync hears of it from the progress events.
+            crate::personal_sync::drop_listening_sync(patron.user_id(), work_id);
         } else {
-            crate::personal_sync::SyncReason::Listening
-        };
-        crate::personal_sync::queue_personal_sync(state, patron.user_id(), work_id, reason);
+            crate::personal_sync::queue_listening_sync(state, patron.user_id(), work_id);
+        }
     }
     Ok(ok())
 }
@@ -1145,7 +1126,7 @@ async fn apply_local(
     let item = visible_item(patron, &local.item_id, route).await?;
     let current = patron
         .library
-        .playback_progress(patron.user_id(), &item.edition_id)
+        .edition_progress(patron.user_id(), &item.edition_id)
         .await
         .map_err(|err| PlayerError::failed(route, &err))?;
     let newer = match (&current, local.updated_at_ms) {
@@ -1160,28 +1141,38 @@ async fn apply_local(
             .unwrap_or_else(chrono::Utc::now),
         listened: timeline(local.listened_ms)?,
     };
+    // The hours count whatever happens to the position. An app sends the
+    // session again as it grows, which replaces it; an older upload that
+    // arrives late does not.
+    patron
+        .library
+        .record_outside_listening(&OutsideSession {
+            source: OFFLINE_SOURCE,
+            id: &local.id,
+            user_id: patron.user_id(),
+            edition_id: &item.edition_id,
+            started_at: local
+                .started_at_ms
+                .and_then(chrono::DateTime::from_timestamp_millis),
+            ended_at: heard.at,
+            listened: heard.listened,
+        })
+        .await
+        .map_err(|err| PlayerError::failed(route, &err))?;
     if !newer {
-        let shelved = patron
+        patron
             .library
             .record_offline_listening(patron.user_id(), &item.work_id, heard)
             .await
             .map_err(|err| PlayerError::failed(route, &err))?;
-        if shelved {
-            crate::personal_sync::queue_personal_sync(
-                state,
-                patron.user_id(),
-                &item.work_id,
-                crate::personal_sync::SyncReason::Close,
-            );
-        }
         return Ok(());
     }
-    let edit = PlaybackProgressEdit {
+    let edit = EditionProgressEdit {
         position: Some(timeline(local.position_ms)?),
         duration: local.duration_ms.map(timeline).transpose()?,
         finished: None,
     };
-    let change = store_progress(
+    store_progress(
         state,
         &patron.library,
         patron.user_id(),
@@ -1192,32 +1183,6 @@ async fn apply_local(
     )
     .await
     .map_err(|err| PlayerError::failed(route, &err))?;
-    patron
-        .library
-        .publish_playback_event(
-            PlaybackEvent::Progress,
-            &change.progress,
-            Some(&item.work_id),
-            None,
-        )
-        .await;
-    if change.became_finished {
-        patron
-            .library
-            .publish_playback_event(
-                PlaybackEvent::Finished,
-                &change.progress,
-                Some(&item.work_id),
-                None,
-            )
-            .await;
-    }
-    crate::personal_sync::queue_personal_sync(
-        state,
-        patron.user_id(),
-        &item.work_id,
-        crate::personal_sync::SyncReason::Close,
-    );
     Ok(())
 }
 
@@ -1320,7 +1285,7 @@ pub(crate) async fn get_progress(
     let item = visible_item(&patron, &id, ROUTE).await?;
     let progress = patron
         .library
-        .playback_progress(patron.user_id(), &item.edition_id)
+        .edition_progress(patron.user_id(), &item.edition_id)
         .await
         .map_err(|err| PlayerError::failed(ROUTE, &err))?
         .ok_or_else(PlayerError::not_found)?;
@@ -1345,12 +1310,12 @@ async fn apply_patch(
         // Only `hideFromContinueListening`, which the library does not keep.
         return Ok(());
     }
-    let edit = PlaybackProgressEdit {
+    let edit = EditionProgressEdit {
         position: patch.position_ms.map(timeline).transpose()?,
         duration: patch.duration_ms.map(timeline).transpose()?,
         finished: patch.is_finished,
     };
-    let change = store_progress(
+    store_progress(
         state,
         &patron.library,
         patron.user_id(),
@@ -1361,32 +1326,6 @@ async fn apply_patch(
     )
     .await
     .map_err(|err| PlayerError::failed(route, &err))?;
-    patron
-        .library
-        .publish_playback_event(
-            PlaybackEvent::Progress,
-            &change.progress,
-            Some(&item.work_id),
-            None,
-        )
-        .await;
-    if change.became_finished {
-        patron
-            .library
-            .publish_playback_event(
-                PlaybackEvent::Finished,
-                &change.progress,
-                Some(&item.work_id),
-                None,
-            )
-            .await;
-    }
-    crate::personal_sync::queue_personal_sync(
-        state,
-        patron.user_id(),
-        &item.work_id,
-        crate::personal_sync::SyncReason::Close,
-    );
     Ok(())
 }
 
@@ -1439,7 +1378,7 @@ pub(crate) async fn delete_progress(
     let item = visible_item(&patron, &id, ROUTE).await?;
     patron
         .library
-        .delete_playback_progress(patron.user_id(), &item.edition_id)
+        .delete_edition_progress(patron.user_id(), &item.edition_id)
         .await
         .map_err(|err| PlayerError::failed(ROUTE, &err))?;
     crate::live::poke(LiveTopic::Playback);
@@ -1505,10 +1444,10 @@ pub(crate) async fn progress_by_edition(
     include_finished: bool,
     cap: u64,
     route: &str,
-) -> PlayerResult<Vec<PlaybackProgress>> {
+) -> PlayerResult<Vec<EditionProgress>> {
     let (rows, _) = patron
         .library
-        .list_playback_progress(patron.user_id(), include_finished, None, cap)
+        .list_edition_progress(patron.user_id(), include_finished, None, cap)
         .await
         .map_err(|err| PlayerError::failed(route, &err))?;
     Ok(rows)
@@ -1548,17 +1487,17 @@ pub(crate) async fn get_items_in_progress(
     Ok(Json(LibraryItems { library_items }))
 }
 
-/// The items of `sessions` the patron may still see, by edition.
+/// The items of `ids`, which may repeat, that the patron may still see,
+/// by edition.
 ///
 /// # Errors
 ///
 /// A 500 when the library cannot be read.
-async fn session_items(
+async fn items_by_edition(
     patron: &Patron,
-    sessions: &[StoredSession],
+    mut ids: Vec<String>,
     route: &str,
 ) -> PlayerResult<HashMap<String, PlayerItem>> {
-    let mut ids: Vec<String> = sessions.iter().map(|s| s.edition_id.clone()).collect();
     ids.sort();
     ids.dedup();
     Ok(visible_items(patron, &ids, route)
@@ -1599,7 +1538,8 @@ pub(crate) async fn get_listening_sessions(
         )
         .await
         .map_err(|err| PlayerError::failed(ROUTE, &err))?;
-    let items = session_items(&patron, &sessions, ROUTE).await?;
+    let editions = sessions.iter().map(|s| s.edition_id.clone()).collect();
+    let items = items_by_edition(&patron, editions, ROUTE).await?;
     // A session of an item the patron may no longer see keeps its place
     // in the count but shows no title.
     let sessions = sessions
@@ -1620,7 +1560,7 @@ pub(crate) async fn get_listening_sessions(
     get,
     path = "/player/api/me/listening-stats",
     responses(
-        (status = 200, description = "Listening totals over the patron's latest 1000 sessions.", body = ListeningStats),
+        (status = 200, description = "Listening totals over the patron's whole history, by the days of their time zone.", body = ListeningStats),
         (status = 500, description = "The library could not be read.", body = String, content_type = "text/plain"),
     ),
 )]
@@ -1628,45 +1568,68 @@ pub(crate) async fn get_listening_stats(
     Extension(patron): Extension<Patron>,
 ) -> PlayerResult<Json<ListeningStats>> {
     const ROUTE: &str = "GET /player/api/me/listening-stats";
-    let (sessions, _) = patron
+    let failed = |err: &LibraryError| PlayerError::failed(ROUTE, err);
+    let me = patron.user_id();
+    let zone = patron
         .library
-        .list_playback_sessions(patron.user_id(), 0, MAX_STATS_SESSIONS)
+        .listening_settings(&[me])
         .await
-        .map_err(|err| PlayerError::failed(ROUTE, &err))?;
-    let items = session_items(&patron, &sessions, ROUTE).await?;
-    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+        .map_err(|err| failed(&err))?
+        .get(&me)
+        .and_then(|settings| settings.time_zone)
+        .unwrap_or(StatsZone::UTC);
+    let books = patron
+        .library
+        .listening_by_edition(&[me], 0..0)
+        .await
+        .map_err(|err| failed(&err))?;
+    let today = zone.today(chrono::Utc::now());
+    let first = books.iter().map(|book| book.first_slot).min();
+    let heard = match (first, today.succ_opt()) {
+        (Some(first), Some(tomorrow)) => patron
+            .library
+            .listening_days(&[me], zone, first..zone.day_start(tomorrow))
+            .await
+            .map_err(|err| failed(&err))?,
+        _ => Vec::new(),
+    };
     let mut total_ms = 0u64;
     let mut today_ms = 0u64;
-    let mut by_item: BTreeMap<String, u64> = BTreeMap::new();
-    let mut days: BTreeMap<String, u64> = BTreeMap::new();
+    let mut days: BTreeMap<String, f64> = BTreeMap::new();
     let mut weekdays: BTreeMap<String, u64> = BTreeMap::new();
-    for session in &sessions {
-        let listened = session.listened.get();
-        total_ms = total_ms.saturating_add(listened);
-        let day = session.started_at.format("%Y-%m-%d").to_string();
-        if day == today {
-            today_ms = today_ms.saturating_add(listened);
+    for on in &heard {
+        total_ms = total_ms.saturating_add(on.listened_ms);
+        if on.day == today {
+            today_ms = on.listened_ms;
         }
-        *days.entry(day).or_default() += listened;
-        *weekdays
-            .entry(session.started_at.format("%A").to_string())
-            .or_default() += listened;
-        if items.contains_key(&session.edition_id) {
-            *by_item.entry(session.edition_id.clone()).or_default() += listened;
-        }
+        days.insert(on.day.to_string(), ms_to_secs(on.listened_ms));
+        let weekday = weekdays.entry(on.day.format("%A").to_string()).or_default();
+        *weekday = weekday.saturating_add(on.listened_ms);
     }
-    let to_secs = |map: BTreeMap<String, u64>| -> BTreeMap<String, f64> {
-        map.into_iter().map(|(k, ms)| (k, ms_to_secs(ms))).collect()
-    };
-    let item_stats = by_item
+    let day_of_week = weekdays
         .into_iter()
-        .filter_map(|(id, ms)| {
-            let item = items.get(&id)?;
+        .map(|(day, ms)| (day, ms_to_secs(ms)))
+        .collect();
+    let (sessions, _) = patron
+        .library
+        .list_playback_sessions(me, 0, RECENT_SESSIONS)
+        .await
+        .map_err(|err| failed(&err))?;
+    let editions: Vec<String> = books
+        .iter()
+        .map(|book| book.edition_id.clone())
+        .chain(sessions.iter().map(|session| session.edition_id.clone()))
+        .collect();
+    let items = items_by_edition(&patron, editions, ROUTE).await?;
+    let item_stats = books
+        .into_iter()
+        .filter_map(|book| {
+            let item = items.get(&book.edition_id)?;
             Some((
-                id.clone(),
+                book.edition_id.clone(),
                 ItemListening {
-                    id,
-                    time_listening: ms_to_secs(ms),
+                    id: book.edition_id,
+                    time_listening: ms_to_secs(book.total_ms),
                     media_metadata: metadata_wire(item),
                 },
             ))
@@ -1674,14 +1637,13 @@ pub(crate) async fn get_listening_stats(
         .collect();
     let recent_sessions = sessions
         .iter()
-        .take(RECENT_SESSIONS)
         .map(|session| session_wire(&patron, session, items.get(&session.edition_id), None, &[]))
         .collect();
     Ok(Json(ListeningStats {
         total_time: ms_to_secs(total_ms),
         items: item_stats,
-        days: to_secs(days),
-        day_of_week: to_secs(weekdays),
+        days,
+        day_of_week,
         today: ms_to_secs(today_ms),
         recent_sessions,
     }))

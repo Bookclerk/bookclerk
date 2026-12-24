@@ -1867,6 +1867,7 @@ impl ContentSource for ExternalSource {
                 .map(|header| (header.name, header.value))
                 .collect(),
             body: answer.body,
+            finished: answer.finished,
         })
     }
 
@@ -3108,6 +3109,7 @@ async fn drain_reply(
                     .await
                     .map_err(|err| err.to_string())
             },
+            |path| async move { bookclerk_media::pool().is_without_audio(&path).await },
         )
         .await
         .map_err(|err| DrainError::Source(bookclerk_source::SourceError::api(err)))?;

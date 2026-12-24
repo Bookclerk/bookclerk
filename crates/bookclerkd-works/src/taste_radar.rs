@@ -517,28 +517,40 @@ async fn wish_texts(
     Ok(wished)
 }
 
-/// The caller's taste profile, for a route that orders by it or shows how
-/// well books match it.
+/// The caller's taste profile and scope, for a route that shows how well
+/// books match the taste.
 ///
 /// # Returns
 ///
-/// `None` when the caller has no stored profile or it has no axes, no
-/// model's vectors serve the library, the profile is of another space
-/// than the library is read in, or anything fails on the way: a search is
-/// then ordered without the taste.
+/// No profile when [`taste_in_scope`] gives none, or the scope cannot be
+/// read: the list then shows no match.
 #[doc(hidden)]
-pub async fn caller_profile(
+pub async fn caller_taste(
+    state: &AppState,
+    library: &LibraryStore,
+    headers: &HeaderMap,
+) -> (Option<Arc<KeptProfile>>, Option<WorkScope>) {
+    /// The route these reads are logged under.
+    const ROUTE: &str = "the caller's taste";
+    let Ok(scope) = caller_scope(state, library, headers, ROUTE).await else {
+        return (None, None);
+    };
+    let taste = taste_in_scope(state, library, headers, scope.as_ref(), ROUTE).await;
+    (taste, scope)
+}
+
+/// The profile of [`caller_taste`] alone.
+#[cfg(test)]
+pub(crate) async fn caller_profile(
     state: &AppState,
     library: &LibraryStore,
     headers: &HeaderMap,
 ) -> Option<Arc<KeptProfile>> {
-    /// The route these reads are logged under.
-    const ROUTE: &str = "the caller's taste";
-    let scope = caller_scope(state, library, headers, ROUTE).await.ok()?;
-    taste_in_scope(state, library, headers, scope.as_ref(), ROUTE).await
+    caller_taste(state, library, headers).await.0
 }
 
-/// [`caller_profile`] for a route that has read the caller's scope.
+/// The caller's taste profile, for a route that has read their scope and
+/// orders by the taste or shows how well books match it.
 ///
 /// # Arguments
 ///
@@ -547,6 +559,13 @@ pub async fn caller_profile(
 /// * `headers` - The request's, which say who the caller is.
 /// * `scope` - What the caller may see ([`caller_scope`]).
 /// * `route` - The route the reads are logged under.
+///
+/// # Returns
+///
+/// `None` when the caller has no stored profile or it has no axes, no
+/// model's vectors serve the library, the profile is of another space
+/// than the library is read in, or anything fails on the way: a search is
+/// then ordered without the taste.
 #[doc(hidden)]
 pub async fn taste_in_scope(
     state: &AppState,
@@ -3423,6 +3442,7 @@ pub(crate) mod tests {
             "Dragon tales",
             &mut plain,
             None,
+            None,
             budget,
         )
         .await;
@@ -3437,6 +3457,7 @@ pub(crate) mod tests {
             "Dragon tales",
             &mut tasted,
             Some(&dragons),
+            None,
             budget,
         )
         .await;

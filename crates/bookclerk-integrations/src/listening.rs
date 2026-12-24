@@ -4,11 +4,11 @@ use std::collections::BTreeSet;
 
 use bookclerk_library::{
     LibraryStore, ListeningIdentifiers, ListeningProgressRecord, NewListeningProgress,
-    PublishDomainEventSpec,
+    OutsideSession, PublishDomainEventSpec,
 };
 
 use crate::error::Result;
-use crate::types::ListeningProgressSnapshot;
+use crate::types::{HistoryPage, HistorySession, ListeningProgressSnapshot};
 
 /// Upsert provider-agnostic listening snapshots into `listening_progress`.
 ///
@@ -27,7 +27,7 @@ use crate::types::ListeningProgressSnapshot;
 ///
 /// When the sync changes what Discover reads from any stored row (see
 /// `TasteState`: who the row belongs to, which work it is about, and how far
-/// they got), publishes one `listening_synced`; a sync that changes nothing
+/// they got), publishes one `progress_synced`; a sync that changes nothing
 /// Discover reads queues no refresh.
 ///
 /// # Arguments
@@ -45,7 +45,7 @@ use crate::types::ListeningProgressSnapshot;
 ///
 /// Returns an error when a store read or write fails. Batches written
 /// before the failure stay, so a failed write still publishes
-/// `listening_synced` (naming no identity: everyone refreshes).
+/// `progress_synced` (naming no identity: everyone refreshes).
 pub async fn upsert_listening_snapshots(
     library: &LibraryStore,
     provider: &str,
@@ -98,7 +98,7 @@ pub async fn upsert_listening_snapshots(
             // Batches before the failing one stay written, and the next sync
             // would see those rows as unchanged: tell Discover now, for
             // everyone, rather than lose the change.
-            publish_listening_synced(library, provider, &BTreeSet::new()).await;
+            publish_progress_synced(library, provider, &BTreeSet::new()).await;
             return Err(err.into());
         }
     };
@@ -115,9 +115,104 @@ pub async fn upsert_listening_snapshots(
         }
     }
     if changed {
-        publish_listening_synced(library, provider, &identities).await;
+        publish_progress_synced(library, provider, &identities).await;
     }
     Ok(rows.len())
+}
+
+/// Most pages of listening history one sync reads from one integration; the
+/// next sync goes on from there.
+const MAX_HISTORY_PAGES: usize = 200;
+
+/// What stands before an integration's id in the source of its sessions, so
+/// that no plugin id can name another keeper of sessions (`app`).
+const HISTORY_SOURCE_PREFIX: &str = "plugin/";
+
+/// Reads what is new in an integration's listening history into the hours
+/// the stats count ([`LibraryStore::record_history_sessions`]).
+///
+/// A session is stored when its listener is linked to a patron and an
+/// identifier names a book in the library, by the same matching as
+/// [`upsert_listening_snapshots`]. The plugin's cursor is kept after each
+/// page, so a failure loses nothing that was stored.
+///
+/// # Arguments
+///
+/// * `library` - Open library store.
+/// * `provider` - Integration id.
+/// * `page` - Asks the plugin for the page after a cursor; `None` when the
+///   plugin keeps no history.
+///
+/// # Returns
+///
+/// How many sessions were written; unchanged ones are not counted.
+///
+/// # Errors
+///
+/// Returns the plugin's failure or a store failure.
+pub async fn import_listening_history<F, Fut>(
+    library: &LibraryStore,
+    provider: &str,
+    mut page: F,
+) -> Result<usize>
+where
+    F: FnMut(String) -> Fut,
+    Fut: std::future::Future<Output = Result<Option<HistoryPage>>>,
+{
+    let people = library.listening_history_people(provider).await?;
+    if people.patrons.is_empty() {
+        // Nobody's hours to keep: reading starts when someone is linked.
+        return Ok(0);
+    }
+    let source = format!("{HISTORY_SOURCE_PREFIX}{provider}");
+    let mut read = library.listening_history_read(provider, &people).await?;
+    let mut written = 0usize;
+    for _ in 0..MAX_HISTORY_PAGES {
+        let Some(found) = page(read.cursor.clone()).await? else {
+            break;
+        };
+        let known: Vec<(&HistorySession, i64)> = found
+            .sessions
+            .iter()
+            .filter_map(|session| {
+                let patron = people.patrons.get(&session.external_user_id)?;
+                Some((session, *patron))
+            })
+            .collect();
+        let keys: Vec<ListeningIdentifiers> = known
+            .iter()
+            .map(|(session, _)| ListeningIdentifiers {
+                asin: session.asin.clone(),
+                isbn: session.isbn.clone(),
+            })
+            .collect();
+        let matches = library.match_listening_items(&keys).await?;
+        let sessions: Vec<OutsideSession<'_>> = known
+            .iter()
+            .zip(&matches)
+            .filter_map(|((session, patron), matched)| {
+                Some(OutsideSession {
+                    source: &source,
+                    id: &session.session_id,
+                    user_id: *patron,
+                    edition_id: matched.any_edition.as_deref()?,
+                    started_at: Some(session.started_at),
+                    ended_at: session.ended_at,
+                    listened: session.listened,
+                })
+            })
+            .collect();
+        written = written.saturating_add(library.record_history_sessions(&sessions).await?);
+        // A plugin that says there is more without moving on would be asked
+        // the same thing until the cap.
+        let stuck = found.cursor == read.cursor;
+        read = read.after(found.cursor);
+        library.save_listening_history_read(provider, &read).await?;
+        if !found.more || stuck {
+            break;
+        }
+    }
+    Ok(written)
 }
 
 /// What Discover reads from one stored listening row: whose it is, which
@@ -211,7 +306,7 @@ fn listening_stage(
     }
 }
 
-/// Publishes `listening_synced` for one sync, best effort (the rows are
+/// Publishes `progress_synced` for one sync, best effort (the rows are
 /// already written; Discover's daily refresh still catches up on failure).
 ///
 /// Every publication is a new event (the dedup key carries a fresh UUID):
@@ -222,7 +317,7 @@ fn listening_stage(
 /// * `library` - Open library store.
 /// * `provider` - Integration id that synced.
 /// * `identities` - Portal identities whose rows changed, before or after.
-async fn publish_listening_synced(
+async fn publish_progress_synced(
     library: &LibraryStore,
     provider: &str,
     identities: &BTreeSet<i64>,
@@ -232,12 +327,12 @@ async fn publish_listening_synced(
         "identityIds": identities.iter().collect::<Vec<_>>(),
     });
     let spec = PublishDomainEventSpec {
-        event_type: bookclerk_library::LISTENING_SYNCED.into(),
+        event_type: bookclerk_library::PROGRESS_SYNCED.into(),
         schema_version: 1,
         source: provider.to_string(),
         dedup_key: format!(
             "{}:{provider}:{}",
-            bookclerk_library::LISTENING_SYNCED,
+            bookclerk_library::PROGRESS_SYNCED,
             uuid::Uuid::new_v4()
         ),
         payload: payload.to_string(),
@@ -245,7 +340,7 @@ async fn publish_listening_synced(
         ..PublishDomainEventSpec::default()
     };
     if let Err(err) = library.publish_domain_event(spec).await {
-        tracing::warn!(provider, error = %err, "could not publish listening_synced");
+        tracing::warn!(provider, error = %err, "could not publish progress_synced");
     }
 }
 
@@ -296,15 +391,150 @@ mod tests {
         library
     }
 
-    /// `listening_synced` rows in the outbox.
+    /// `progress_synced` rows in the outbox.
     async fn synced_events(library: &LibraryStore) -> Vec<bookclerk_library::DomainEventRecord> {
         library
             .list_domain_events_for_queue(bookclerk_library::CORE_EVENTS_QUEUE, 50)
             .await
             .expect("events")
             .into_iter()
-            .filter(|e| e.event_type == bookclerk_library::LISTENING_SYNCED)
+            .filter(|e| e.event_type == bookclerk_library::PROGRESS_SYNCED)
             .collect()
+    }
+
+    /// An hour on `item` by `user`, half of it listening.
+    fn heard(id: &str, user: &str, item: &str) -> HistorySession {
+        let started_at: chrono::DateTime<chrono::Utc> =
+            "2026-03-01T10:00:00Z".parse().expect("time");
+        HistorySession {
+            session_id: id.into(),
+            external_user_id: user.into(),
+            asin: Some(asin_of(item)),
+            isbn: None,
+            started_at,
+            ended_at: started_at + chrono::TimeDelta::hours(1),
+            listened: bookclerk_library::PlaybackMs::new(1_800_000).expect("length"),
+        }
+    }
+
+    /// Imports `sessions` two to a page, the cursor being where the next
+    /// page starts; answers what was written and the cursors asked for.
+    async fn import(library: &LibraryStore, sessions: &[HistorySession]) -> (usize, Vec<String>) {
+        let asked = std::sync::Mutex::new(Vec::new());
+        let written = import_listening_history(library, "audiobookshelf", |cursor| {
+            let from: usize = cursor.parse().unwrap_or(0);
+            asked.lock().expect("asked").push(cursor);
+            let page: Vec<HistorySession> = sessions.iter().skip(from).take(2).cloned().collect();
+            let next = from + page.len();
+            let more = next < sessions.len();
+            async move {
+                Ok(Some(HistoryPage {
+                    sessions: page,
+                    cursor: next.to_string(),
+                    more,
+                }))
+            }
+        })
+        .await
+        .expect("import");
+        (written, asked.into_inner().expect("asked"))
+    }
+
+    /// Milliseconds each of `users` heard, over everything.
+    async fn heard_by(library: &LibraryStore, users: &[i64]) -> Vec<u64> {
+        let slots = library
+            .listening_slots(users, 0..i64::MAX)
+            .await
+            .expect("slots");
+        users
+            .iter()
+            .map(|user| {
+                slots
+                    .iter()
+                    .filter(|slot| slot.user_id == *user)
+                    .map(|slot| slot.listened_ms)
+                    .sum()
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn history_is_kept_for_linked_patrons_and_read_on_from_the_cursor() {
+        let library = library(&["a", "b"]).await;
+        let mut patrons = Vec::new();
+        for name in ["Ada", "Bo"] {
+            patrons.push(
+                library
+                    .create_user(bookclerk_library::UserRole::Member, Some(name), None)
+                    .await
+                    .expect("patron")
+                    .id,
+            );
+        }
+        let sessions = [
+            heard("s1", "u1", "a"),
+            heard("s2", "u2", "b"),
+            heard("s3", "u1", "b"),
+            heard("s4", "u1", "unknown"),
+        ];
+        // Nobody is linked: the plugin is not even asked.
+        assert_eq!(import(&library, &sessions).await, (0, Vec::new()));
+
+        let link = |external: &'static str, user: i64| {
+            let library = library.clone();
+            async move {
+                library
+                    .link_portal_identity_to_user("audiobookshelf", external, user, None)
+                    .await
+                    .expect("link");
+            }
+        };
+        link("u1", patrons[0]).await;
+        let (written, asked) = import(&library, &sessions).await;
+        assert_eq!(written, 2, "the known books of the linked patron");
+        assert_eq!(asked, ["", "2"]);
+        assert_eq!(heard_by(&library, &patrons).await, [3_600_000, 0]);
+
+        // The next sync goes on from the cursor and repeats nothing.
+        let (written, asked) = import(&library, &sessions).await;
+        assert_eq!((written, asked), (0, vec!["4".to_owned()]));
+
+        // Someone new is linked: everything is read again, and only what
+        // is new is written.
+        link("u2", patrons[1]).await;
+        let (written, asked) = import(&library, &sessions).await;
+        assert_eq!((written, asked.first().map(String::as_str)), (1, Some("")));
+        assert_eq!(heard_by(&library, &patrons).await, [3_600_000, 1_800_000]);
+    }
+
+    #[tokio::test]
+    async fn a_plugin_that_keeps_no_history_or_never_moves_on_is_left_alone() {
+        let library = library(&["a"]).await;
+        let user = library
+            .create_user(bookclerk_library::UserRole::Member, None, None)
+            .await
+            .expect("patron")
+            .id;
+        library
+            .link_portal_identity_to_user("abs", "u1", user, None)
+            .await
+            .expect("link");
+        let none = import_listening_history(&library, "abs", |_| async { Ok(None) }).await;
+        assert_eq!(none.expect("import"), 0);
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        import_listening_history(&library, "abs", |cursor| {
+            asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            async move {
+                Ok(Some(HistoryPage {
+                    sessions: Vec::new(),
+                    cursor,
+                    more: true,
+                }))
+            }
+        })
+        .await
+        .expect("import");
+        assert_eq!(asked.into_inner(), 1);
     }
 
     #[tokio::test]

@@ -51,6 +51,19 @@ paths = [
 package = "bookclerk-sentencepiece"
 paths = ["third_party/sentencepiece-lite/**"]
 
+# The packaging tests check the installed files and the commands against the
+# packages that carry them. Building and installing the packages is
+# desktop-packages.yml's.
+[[test_input]]
+package = "bookclerk-dev"
+paths = [
+    "crates/bookclerk-desktop/Cargo.toml",
+    "crates/bookclerk-desktop/tauri.packaging.json",
+    "packaging/desktop/**",
+    "packaging/server/**",
+    "packaging/systemd/**",
+]
+
 # Files outside a package directory read by that package's tests.
 # The OpenAPI route-coverage test scans the portal's route sources.
 [[test_input]]
@@ -76,11 +89,22 @@ paths = [
 package = "bookclerkd"
 paths = ["examples/plugins-echo-native-rust/plugin.toml"]
 
+# The bucket binding's tests hold the host's bucket and the Rust SDK
+# testkit's to the cases the TypeScript and Python testkits check too.
+[[test_input]]
+package = "bookclerk-plugin-host"
+paths = ["crates/bookclerk-plugin-abi/fixtures/bucket/cases.json"]
+
 # `cli_reference_is_current` compares the generated CLI reference with the
 # clap definitions.
 [[test_input]]
 package = "bookclerk-cli"
 paths = ["docs/server/cli-reference.md"]
+
+# `the_server_package_knows_the_reserved_subcommands` reads the wrapper.
+[[test_input]]
+package = "bookclerk-cli"
+paths = ["packaging/server/bookclerk.sh"]
 
 # `the_worker_signs_in_with_the_seeded_visitor` checks the demo Worker's
 # visitor login against the seed's, and its password against the one the
@@ -164,6 +188,8 @@ paths = [
     "fuzz/oracles/entity_listing.rs",
     "fuzz/corpus/feed_reply/**",
     "fuzz/oracles/feed_reply.rs",
+    "fuzz/corpus/listening_history_reply/**",
+    "fuzz/oracles/listening_history_reply.rs",
     "fuzz/corpus/metadata_editions_reply/**",
     "fuzz/oracles/metadata_editions_reply.rs",
     "fuzz/corpus/metadata_passages_reply/**",
@@ -308,6 +334,8 @@ paths = [
     "fuzz/oracles/follow_request.rs",
     "fuzz/corpus/personal_request/**",
     "fuzz/oracles/personal_request.rs",
+    "fuzz/corpus/stats_request/**",
+    "fuzz/oracles/stats_request.rs",
     "fuzz/corpus/taste_request/**",
     "fuzz/oracles/taste_request.rs",
     "fuzz/corpus/works_filters_request/**",
@@ -327,6 +355,8 @@ paths = [
 [[test_input]]
 package = "bookclerk-control-plane"
 paths = [
+    "packages/plugin-sdk/src/tools/validate.ts",
+    "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/tools.py",
     "fuzz/corpus/plan_authz/**",
     "fuzz/oracles/plan_authz.rs",
     "fuzz/corpus/instance_config/**",
@@ -339,6 +369,8 @@ paths = [
     "fuzz/oracles/members_books_request.rs",
     "fuzz/corpus/member_controls_request/**",
     "fuzz/oracles/member_controls_request.rs",
+    "fuzz/corpus/patron_sharing_request/**",
+    "fuzz/oracles/patron_sharing_request.rs",
     "fuzz/corpus/upload_manifest/**",
     "fuzz/oracles/upload_manifest.rs",
     "fuzz/corpus/sharing_request/**",
@@ -586,6 +618,11 @@ paths = [
 ]
 
 [[test_input]]
+package = "bookclerk-plugin-host"
+# The platform consent tests install the shipped media_download package.
+paths = ["crates/bookclerk-plugins/platform/media-download/modules/*.js"]
+
+[[test_input]]
 package = "bookclerk-plugin-catalog"
 # The model fetch oracle is shared with the replay test through `#[path]`;
 # the same test holds the embedder's model list to the pins the pack
@@ -614,6 +651,14 @@ package = "bookclerk-media"
 paths = [
     "fuzz/corpus/media_decode/**",
     "fuzz/oracles/media_decode.rs",
+]
+
+[[test_input]]
+package = "bookclerk-media"
+# The chapter_write oracle is shared with the replay test through `#[path]`.
+paths = [
+    "fuzz/corpus/chapter_write/**",
+    "fuzz/oracles/chapter_write.rs",
 ]
 
 [[test_input]]
@@ -698,6 +743,22 @@ package = "bookclerk-node-proto"
 paths = [
   "fuzz/corpus/clerk_token_answer/**",
   "fuzz/oracles/clerk_token_answer.rs",
+]
+
+[[test_input]]
+package = "bookclerk-node-proto"
+# The store sign-in answer oracle is shared with the replay test through `#[path]`.
+paths = [
+  "fuzz/corpus/clerk_stores_answer/**",
+  "fuzz/oracles/clerk_stores_answer.rs",
+]
+
+[[test_input]]
+package = "bookclerk-node-proto"
+# The store sign-in request oracle is shared with the replay test through `#[path]`.
+paths = [
+  "fuzz/corpus/clerk_store_request/**",
+  "fuzz/oracles/clerk_store_request.rs",
 ]
 
 [[test_input]]

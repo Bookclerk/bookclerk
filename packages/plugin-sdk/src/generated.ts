@@ -2304,6 +2304,17 @@ export interface RemoteLibrary {
    * @returns {@link EmptyReply}
    */
   ackEvents(params: EventAckParams): Promise<EmptyReply>;
+  /**
+   * The listening sessions the remote library recorded, a page at a time,
+   * for the hours on the Stats page. The host keeps the returned cursor and
+   * sends it back, so each call hands over what is new or changed since. A
+   * remote library that keeps no sessions leaves this out; the SDK default
+   * answers `unsupported`.
+   *
+   * @param params - Where the last page ended.
+   * @returns {@link ListeningSessionsReply}
+   */
+  listeningSessions(params: ListeningSessionsParams): Promise<ListeningSessionsReply>;
 }
 
 /** `cli` entrypoint: guest commands under `bookclerk plugins <id> <command>`. */
@@ -3102,6 +3113,14 @@ export interface SignInResponse {
   headers: OriginHeader[];
   /** Response body, at most `maxSignInResponseBodyBytes`. */
   body: Uint8Array;
+  /**
+   * True when this answer ends the browser's part: the guest holds what
+   * `loginComplete` needs. The host then serves its own finish page in place
+   * of `headers` and `body`, so a person who came from a Bookclerk app finds
+   * the way back to it. A guest still sends its "you can close this tab"
+   * page, for hosts that do not know this field.
+   */
+  finished: boolean;
 }
 
 /** Result union of `ContentSource.loginRequest`. */
@@ -6210,6 +6229,64 @@ export interface EventAckParams {
   /** `ExternalUser.externalUserId` of each user the host passed on. */
   externalUserIds: string[];
 }
+
+/** Params of `RemoteLibrary.listeningSessions`. */
+export interface ListeningSessionsParams {
+  /**
+   * The cursor of the last page the host stored, as the guest wrote it.
+   * Empty asks from the beginning of the history.
+   */
+  cursor: string;
+}
+
+/** One stretch of listening the remote library recorded. */
+export interface ListeningSession {
+  /**
+   * Provider-scoped session id. The host stores one session per id: the same
+   * id sent again replaces what was stored.
+   */
+  sessionId: string;
+  /** Provider-scoped user id, as `ListeningProgress.externalUserId` names it. */
+  externalUserId: string;
+  /**
+   * Amazon ASIN when known.
+   * Omitted when absent (wire zero value).
+   */
+  asin?: string;
+  /**
+   * ISBN when known. A session with no identifier the library holds is not
+   * stored.
+   * Omitted when absent (wire zero value).
+   */
+  isbn?: string;
+  /** When listening began, as unix milliseconds (UTC). */
+  startedAtUnixMs: number;
+  /**
+   * When it last moved on, as unix milliseconds (UTC); never before
+   * `startedAtUnixMs`.
+   */
+  endedAtUnixMs: number;
+  /** Time spent listening in between, in seconds; pauses do not count. */
+  listenedSeconds: number;
+}
+
+/** Success payload of `RemoteLibrary.listeningSessions`. */
+export interface ListeningSessionsResult {
+  /** Sessions that are new or changed since the cursor; at most `maxListPage`. */
+  items: ListeningSession[];
+  /**
+   * Opaque position after this page, at most `maxScalarBytes`. The host
+   * stores it once the page is written.
+   */
+  cursor: string;
+  /** True when the host should ask again now with the new cursor. */
+  more: boolean;
+}
+
+/** Result union of `RemoteLibrary.listeningSessions`. */
+export type ListeningSessionsReply =
+  | { kind: "ok"; value: ListeningSessionsResult } // Success: one page of sessions.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
 
 /**
  * One batch of one signal, handed to an `ObservabilityDestination`

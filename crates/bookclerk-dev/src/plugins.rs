@@ -11,7 +11,7 @@ use bookclerk_plugin_catalog::{
     CRATES_IO_INDEX,
 };
 
-/// Workspace-relative directory of always-shipped platform guests (`sqlite`, `local`, `embedder`).
+/// Workspace-relative directory of always-shipped platform guests (`sqlite`, `local`, `embedder`, `media_download`, `metadata_files`).
 const PLATFORM_PLUGINS_DIR: &str = "crates/bookclerk-plugins/platform";
 /// Workspace-relative directory of optional storefront and database guests.
 const OPTIONAL_PLUGINS_DIR: &str = "crates/bookclerk-plugins/optional";
@@ -676,23 +676,26 @@ fn try_discover_guest(root: &Path, dir: &Path) -> Result<Option<DiscoveredGuest>
         .unwrap_or("native")
         .to_string();
 
+    let rel_dir = dir
+        .strip_prefix(root)
+        .unwrap_or(dir)
+        .to_string_lossy()
+        .replace('\\', "/");
+
     let (package, bin_name) = match read_cargo_package(dir)? {
         Some(pkg) => {
             let bin = read_cargo_bin_name(dir, &pkg)?.unwrap_or_else(|| pkg.clone());
             (Some(pkg), Some(bin))
         }
+        // A platform guest is named by its package, whatever its language: the
+        // host's table of platform plugins lists package names.
+        None if rel_dir.starts_with(PLATFORM_PLUGINS_DIR) => (read_npm_package(dir)?, None),
         // A TypeScript workerd guest ported from a crate opts in from
         // `package.json` to keep its plugin key, install leaf and archive name;
         // other workerd guests keep their path keys.
         None if runtime == "workerd" => (read_ported_crate_package(dir)?, None),
         None => (None, None),
     };
-
-    let rel_dir = dir
-        .strip_prefix(root)
-        .unwrap_or(dir)
-        .to_string_lossy()
-        .replace('\\', "/");
 
     Ok(Some(DiscoveredGuest {
         id,
@@ -735,26 +738,45 @@ fn read_cargo_package(dir: &Path) -> Result<Option<String>> {
 ///
 /// Returns when the file exists but cannot be read or is not JSON.
 fn read_ported_crate_package(dir: &Path) -> Result<Option<String>> {
-    let path = dir.join("package.json");
-    if !path.is_file() {
+    let Some(value) = read_package_json(dir)? else {
         return Ok(None);
-    }
-    let text = fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
-    let value: serde_json::Value =
-        serde_json::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
+    };
     let keeps_crate_key = value
         .get("bookclerk")
         .and_then(|v| v.get("pluginKey"))
         .and_then(|v| v.as_str())
         == Some("crate");
-    if !keeps_crate_key {
-        return Ok(None);
-    }
-    Ok(value
+    Ok(keeps_crate_key.then(|| npm_name(&value)).flatten())
+}
+
+/// `name` from `dir/package.json`, or `None` when the file or name is missing.
+///
+/// # Errors
+///
+/// Returns when the file exists but cannot be read or is not JSON.
+fn read_npm_package(dir: &Path) -> Result<Option<String>> {
+    Ok(read_package_json(dir)?.as_ref().and_then(npm_name))
+}
+
+/// The non-empty `name` of a parsed `package.json`.
+fn npm_name(package: &serde_json::Value) -> Option<String> {
+    package
         .get("name")
         .and_then(|v| v.as_str())
         .filter(|name| !name.is_empty())
-        .map(str::to_string))
+        .map(str::to_string)
+}
+
+/// Parses `dir/package.json`; `None` when the file is missing.
+fn read_package_json(dir: &Path) -> Result<Option<serde_json::Value>> {
+    let path = dir.join("package.json");
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let text = fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+    serde_json::from_str(&text)
+        .map(Some)
+        .with_context(|| format!("parse {}", path.display()))
 }
 
 /// First `[[bin]].name` in `Cargo.toml`, falling back to the package name.
@@ -909,7 +931,7 @@ fn stage_guest(
     Ok(())
 }
 
-/// Host-stamps a verified platform receipt + ledger row for installer-shipped sqlite/local.
+/// Host-stamps a verified platform receipt + ledger row for installer-shipped platform guests.
 fn stamp_platform_if_known(
     guest: &DiscoveredGuest,
     out: &Path,
@@ -1042,6 +1064,9 @@ fn copy_dir_all(src: &Path, dest: &Path) -> Result<()> {
 
 /// Runs `cargo build [-p …]` for the selected packages; inherits stdio and fails on non-zero exit.
 ///
+/// A fat-LTO release build of both hosts runs in two steps, so that
+/// `bookclerkd`, the largest link, runs on its own.
+///
 /// # Arguments
 ///
 /// * `root` - Cargo workspace root directory.
@@ -1053,13 +1078,9 @@ fn copy_dir_all(src: &Path, dest: &Path) -> Result<()> {
 /// Returns an error when `cargo` cannot be spawned or exits non-zero.
 pub fn build_packages(root: &Path, release: bool, packages: &[String]) -> Result<()> {
     let format = std::env::var_os(MESSAGE_FORMAT_ENV);
-    let mut cmd = build_command(root, release, packages, format);
-    cmd.stdin(Stdio::inherit())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit());
-    let status = cmd.status().context("cargo build")?;
-    if !status.success() {
-        bail!("cargo build exited with {status}");
+    let lto = std::env::var(RELEASE_LTO_ENV).ok();
+    for step in build_steps(root, release, packages, format, lto.as_deref()) {
+        run_build(step)?;
     }
     eprintln!(
         "built {} package(s) ({})",
@@ -1067,6 +1088,89 @@ pub fn build_packages(root: &Path, release: bool, packages: &[String]) -> Result
         profile_dir(release)
     );
     Ok(())
+}
+
+/// The `cargo build` commands [`build_packages`] runs, in order.
+///
+/// # Arguments
+///
+/// * `root` - Cargo workspace root directory.
+/// * `release` - Build with `--release` when true.
+/// * `packages` - Cargo package names passed as `-p`.
+/// * `message_format` - Value of [`MESSAGE_FORMAT_ENV`], when set.
+/// * `lto` - Value of [`RELEASE_LTO_ENV`], when set.
+///
+/// # Returns
+///
+/// The whole build, preceded by everything but `bookclerkd` when
+/// [`links_daemon_last`] says so.
+fn build_steps(
+    root: &Path,
+    release: bool,
+    packages: &[String],
+    message_format: Option<OsString>,
+    lto: Option<&str>,
+) -> Vec<Command> {
+    let mut steps = Vec::new();
+    if links_daemon_last(release, packages, lto) {
+        let mut first = build_command(root, release, packages, message_format.clone());
+        first.args(BEFORE_DAEMON_TARGETS);
+        steps.push(first);
+    }
+    steps.push(build_command(root, release, packages, message_format));
+    steps
+}
+
+/// Runs one `cargo build` with inherited stdio.
+///
+/// # Errors
+///
+/// Returns an error when `cargo` cannot be spawned or exits non-zero.
+fn run_build(mut cmd: Command) -> Result<()> {
+    cmd.stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit());
+    let status = cmd.status().context("cargo build")?;
+    if !status.success() {
+        bail!("cargo build exited with {status}");
+    }
+    Ok(())
+}
+
+/// Environment variable that overrides the release profile's `lto` setting
+/// (Cargo's own name for it). Unset, `Cargo.toml`'s fat LTO applies.
+const RELEASE_LTO_ENV: &str = "CARGO_PROFILE_RELEASE_LTO";
+
+/// Target selection for the first step of a two-step build: every library,
+/// the CLI (`bookclerk`), and the helpers and guests (`bookclerk-*`), which
+/// leaves out only `bookclerkd`. A binary these patterns miss is linked
+/// beside `bookclerkd` in the second step.
+const BEFORE_DAEMON_TARGETS: [&str; 5] = ["--lib", "--bin", "bookclerk", "--bin", "bookclerk-*"];
+
+/// Whether to link `bookclerkd` in a second `cargo build`, after everything
+/// else.
+///
+/// With fat LTO and one codegen unit its link alone peaks near 11 GiB and
+/// the CLI's near 5 GiB. Cargo starts both together with the helpers' links,
+/// which outgrows a 16 GiB machine: it swaps until a CI runner stops
+/// answering (docs/contributing/packaging.md#container-images). Both steps
+/// name the same packages, so features resolve the same way and the second
+/// step only links. Thin or no LTO needs far less memory and stays one step,
+/// and so does a selection without the media worker: Cargo refuses a
+/// [`BEFORE_DAEMON_TARGETS`] pattern that matches no binary.
+///
+/// # Arguments
+///
+/// * `release` - Whether this is a `--release` build.
+/// * `packages` - Cargo package names being built.
+/// * `lto` - Value of [`RELEASE_LTO_ENV`], when set.
+fn links_daemon_last(release: bool, packages: &[String], lto: Option<&str>) -> bool {
+    let builds = |name: &str| packages.iter().any(|p| p == name);
+    release
+        && matches!(lto, None | Some("true" | "fat"))
+        && builds("bookclerkd")
+        && builds("bookclerk-cli")
+        && builds("bookclerk-media-worker")
 }
 
 /// Cargo features a release build of `packages` turns on: the media
@@ -1463,6 +1567,23 @@ mode = "deny"
         let ids: HashSet<_> = guests.iter().map(|g| g.id.as_str()).collect();
         assert!(ids.contains("sqlite"), "{ids:?}");
         assert!(ids.contains("local"), "{ids:?}");
+        // A TypeScript platform guest takes its package name, and so its
+        // platform key, from `package.json`.
+        let media = guests.iter().find(|g| g.id == "media_download").unwrap();
+        assert_eq!(media.bin_name, None);
+        assert_eq!(
+            guest_plugin_key(media).unwrap().to_string(),
+            "platform:bookclerk/bookclerk-plugin-media-download"
+        );
+        // Every platform guest is in the host's table, or a release would
+        // ship it without the host trusting it.
+        for guest in &guests {
+            let package = guest.package.as_deref().expect("platform package name");
+            assert!(
+                platform_artifact(package, &guest.id).is_some(),
+                "{package} is missing from PLATFORM_ARTIFACTS"
+            );
+        }
         let sqlite = guests.iter().find(|g| g.id == "sqlite").unwrap();
         assert_eq!(
             sqlite.package.as_deref(),
@@ -1514,6 +1635,58 @@ mode = "deny"
         assert_eq!(release_features(true, &worker), want);
         assert_eq!(release_features(false, &worker), None);
         assert_eq!(release_features(true, &["bookclerkd".to_string()]), None);
+    }
+
+    #[test]
+    fn only_fat_lto_builds_of_the_platform_link_the_daemon_last() {
+        let platform = ["bookclerk-cli", "bookclerkd", "bookclerk-media-worker"].map(String::from);
+        assert!(links_daemon_last(true, &platform, None));
+        assert!(links_daemon_last(true, &platform, Some("true")));
+        assert!(links_daemon_last(true, &platform, Some("fat")));
+        for lto in ["thin", "false", "off"] {
+            assert!(!links_daemon_last(true, &platform, Some(lto)), "{lto}");
+        }
+        assert!(!links_daemon_last(false, &platform, None));
+        for left_out in 0..platform.len() {
+            let mut fewer = platform.to_vec();
+            let name = fewer.remove(left_out);
+            assert!(!links_daemon_last(true, &fewer, None), "without {name}");
+        }
+    }
+
+    #[test]
+    fn the_first_step_builds_the_same_packages_without_the_daemon_binary() {
+        let platform = ["bookclerk-cli", "bookclerkd", "bookclerk-media-worker"].map(String::from);
+        let steps = |lto: Option<&str>| -> Vec<Vec<String>> {
+            build_steps(Path::new("/work"), true, &platform, None, lto)
+                .iter()
+                .map(|step| {
+                    step.get_args()
+                        .map(|arg| arg.to_string_lossy().into_owned())
+                        .collect()
+                })
+                .collect()
+        };
+        let whole: Vec<String> = build_command(Path::new("/work"), true, &platform, None)
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let mut first = whole.clone();
+        first.extend(["--lib", "--bin", "bookclerk", "--bin", "bookclerk-*"].map(String::from));
+        assert_eq!(steps(None), [first, whole.clone()]);
+        assert_eq!(steps(Some("thin")), [whole]);
+    }
+
+    #[test]
+    fn a_build_step_that_exits_non_zero_is_an_error() {
+        let root = workspace_root();
+        let mut works = cargo(&root);
+        works.arg("--version");
+        run_build(works).expect("cargo --version succeeds");
+        let mut fails = cargo(&root);
+        fails.arg("--no-such-flag");
+        let error = run_build(fails).expect_err("cargo rejects the flag");
+        assert!(error.to_string().contains("cargo build exited with"));
     }
 
     #[test]

@@ -286,18 +286,33 @@ def _validate_message_retention(field: str, consumer: dict[str, Any]) -> None:
 
 HOST_EVENT_TYPES = frozenset(
     {
+        "book_queued",
+        "book_download_started",
         "book_acquired",
-        "edition_acquire_changed",
+        "book_acquire_failed",
+        "book_acquire_reset",
         "edition_linked",
         "edition_updated",
         "holding_added",
         "holding_removed",
-        "holding_access_changed",
-        "wishlist_changed",
-        "listening_synced",
-        "playback_started",
-        "playback_progress",
-        "playback_finished",
+        "holding_access_ended",
+        "holding_access_restored",
+        "ingest_batch_finished",
+        "wishlist_added",
+        "wishlist_updated",
+        "wishlist_removed",
+        "follow_added",
+        "follow_updated",
+        "follow_removed",
+        "progress_started",
+        "progress_updated",
+        "progress_finished",
+        "progress_synced",
+        "reading_status_changed",
+        "rating_saved",
+        "rating_removed",
+        "review_saved",
+        "review_removed",
     }
 )
 """Domain event types only the host emits; plugins consume them but cannot produce them."""
@@ -506,6 +521,32 @@ _SEALED_TABLE = _ascii_codes(115, 101, 99, 114, 101, 116, 115)
 _SEALED_ENV = _ascii_codes(83, 69, 67, 82, 69, 84, 83)
 _SIGN_IN_TABLE = _ascii_codes(111, 97, 117, 116, 104)
 _SIGN_IN_ENV = _ascii_codes(79, 65, 85, 84, 72)
+
+
+MAX_DESCRIPTION_CHARS = 300
+"""Longest ``plugin.toml`` ``description``, in Unicode code points."""
+
+
+def validate_description(raw: str) -> None:
+    """Validate a ``plugin.toml`` ``description`` value.
+
+    Mirrors Rust ``validate_description``: one line of plain text.
+
+    Args:
+        raw: Raw ``description`` string from the manifest.
+
+    Raises:
+        ValueError: If the text has a line break or another control character,
+            is blank, or is too long.
+    """
+    if any(unicodedata.category(c) in ("Cc", "Zl", "Zp") for c in raw):
+        raise ValueError("plugin.toml: `description` must be one line without control characters")
+    if not raw.strip():
+        raise ValueError("plugin.toml: `description` must not be empty (omit the key instead)")
+    if len(raw) > MAX_DESCRIPTION_CHARS:
+        raise ValueError(
+            f"plugin.toml: `description` must be at most {MAX_DESCRIPTION_CHARS} characters"
+        )
 
 
 def validate_logo(raw: str) -> tuple[str, str]:
@@ -1970,6 +2011,10 @@ def validate_manifest(m: dict[str, Any]) -> None:
     credentials = m.get("credentials")
     if credentials is not None and credentials not in ("shareable", "single_keeper"):
         raise ValueError("plugin.toml: `credentials` must be `shareable` or `single_keeper`")
+    # So is a `description` of another type.
+    description = m.get("description")
+    if description is not None and not isinstance(description, str):
+        raise ValueError("plugin.toml: `description` must be a string")
     # Schedules decode with the rest of the manifest, so a bad one is
     # reported before any rule.
     _decode_crons((m.get("triggers") or {}).get("crons", []))
@@ -1992,6 +2037,8 @@ def validate_manifest(m: dict[str, Any]) -> None:
             )
     if m.get("logo") is not None:
         validate_logo(str(m["logo"]))
+    if description is not None:
+        validate_description(description)
     _validate_media(m)
     _validate_acquire(m)
     _validate_metadata(m)

@@ -1776,6 +1776,24 @@ export interface RemoteLibraryAckEventsResults {
 }
 
 /**
+ * Params envelope of `RemoteLibrary.listeningSessions`.
+ *
+ * @internal
+ */
+export interface RemoteLibraryListeningSessionsParams {
+  params: T.ListeningSessionsParams;
+}
+
+/**
+ * Results envelope of `RemoteLibrary.listeningSessions`.
+ *
+ * @internal
+ */
+export interface RemoteLibraryListeningSessionsResults {
+  result: T.ListeningSessionsReply;
+}
+
+/**
  * Params envelope of `PluginCli.describe`.
  *
  * @internal
@@ -6634,12 +6652,14 @@ export const SignInResponseCodec: StructCodec<T.SignInResponse> = {
       }
     }
     s.setData(1, v.body ?? EMPTY_BYTES);
+    s.setBool(16, v.finished ?? false);
   },
   read(s, caps) {
     return {
       status: s.getUint16(0),
       headers: s.getStructList(0, 0, 2).map((item) => OriginHeaderCodec.read(item, caps)),
       body: s.getData(1),
+      finished: s.getBool(16),
     };
   },
 };
@@ -13677,6 +13697,136 @@ export const EventAckParamsCodec: StructCodec<T.EventAckParams> = {
 };
 
 /**
+ * Wire codec for `ListeningSessionsParams` (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ListeningSessionsParamsCodec: StructCodec<T.ListeningSessionsParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.cursor ?? "");
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      cursor: s.getText(0),
+    };
+  },
+};
+
+/**
+ * Wire codec for `ListeningSession` (3 data words, 4 pointers).
+ *
+ * @internal
+ */
+export const ListeningSessionCodec: StructCodec<T.ListeningSession> = {
+  dataWords: 3,
+  pointerCount: 4,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.sessionId ?? "");
+    s.setText(1, v.externalUserId ?? "");
+    if (v.asin !== undefined) {
+      s.setText(2, v.asin ?? "");
+    }
+    if (v.isbn !== undefined) {
+      s.setText(3, v.isbn ?? "");
+    }
+    s.setUint64(0, BigInt(v.startedAtUnixMs ?? 0));
+    s.setUint64(1, BigInt(v.endedAtUnixMs ?? 0));
+    s.setFloat64(2, v.listenedSeconds ?? 0);
+  },
+  read(s, caps) {
+    void caps;
+    const out: T.ListeningSession = {
+      sessionId: s.getText(0),
+      externalUserId: s.getText(1),
+      startedAtUnixMs: Number(s.getUint64(0)),
+      endedAtUnixMs: Number(s.getUint64(1)),
+      listenedSeconds: s.getFloat64(2),
+    };
+    const asinValue = s.getText(2);
+    if (!(asinValue === "")) {
+      out.asin = asinValue;
+    }
+    const isbnValue = s.getText(3);
+    if (!(isbnValue === "")) {
+      out.isbn = isbnValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `ListeningSessionsResult` (1 data words, 2 pointers).
+ *
+ * @internal
+ */
+export const ListeningSessionsResultCodec: StructCodec<T.ListeningSessionsResult> = {
+  dataWords: 1,
+  pointerCount: 2,
+  write(s, v, caps) {
+    {
+      const list = v.items ?? [];
+      const items = s.initStructList(0, list.length, 3, 4);
+      for (let i = 0; i < items.length; i++) {
+        ListeningSessionCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+    s.setText(1, v.cursor ?? "");
+    s.setBool(0, v.more ?? false);
+  },
+  read(s, caps) {
+    return {
+      items: s.getStructList(0, 3, 4).map((item) => ListeningSessionCodec.read(item, caps)),
+      cursor: s.getText(1),
+      more: s.getBool(0),
+    };
+  },
+};
+
+/**
+ * Wire codec for `ListeningSessionsReply` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ListeningSessionsReplyCodec: StructCodec<T.ListeningSessionsReply> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          ListeningSessionsResultCodec.write(s.initStruct(0, 1, 2), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("ListeningSessionsReply", (v as { kind: string }).kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: ListeningSessionsResultCodec.read(s.getStruct(0, 1, 2), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("ListeningSessionsReply", disc);
+    }
+  },
+};
+
+/**
  * Wire codec for `ObservabilityBatch` (5 data words, 1 pointers).
  *
  * @internal
@@ -20416,6 +20566,46 @@ export const RemoteLibraryAckEventsResultsCodec: StructCodec<RemoteLibraryAckEve
   read(s, caps) {
     return {
       result: EmptyReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `RemoteLibrary.listeningSessions` params envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const RemoteLibraryListeningSessionsParamsCodec: StructCodec<RemoteLibraryListeningSessionsParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.params != null) {
+      ListeningSessionsParamsCodec.write(s.initStruct(0, 0, 1), v.params, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      params: ListeningSessionsParamsCodec.read(s.getStruct(0, 0, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `RemoteLibrary.listeningSessions` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const RemoteLibraryListeningSessionsResultsCodec: StructCodec<RemoteLibraryListeningSessionsResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      ListeningSessionsReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: ListeningSessionsReplyCodec.read(s.getStruct(0, 1, 1), caps),
     };
   },
 };

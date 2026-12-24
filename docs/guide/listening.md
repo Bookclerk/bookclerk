@@ -73,7 +73,9 @@ showing how far you are and the time left at your speed. Press one to carry
 on.
 
 The shelf hides while you search or filter the Library. In **Covers** and
-**List**, press **Listening** beside the search for the same books.
+**List**, press **Listening** beside the search: it keeps the books you are
+part way through, here or in an app that reports your listening, that also
+match your search and other filters.
 
 ## Bookmarks
 
@@ -128,7 +130,11 @@ yet.
 
 ## Where your place is kept
 
-Your place is kept on the server, for you alone. The player reports it
+Your place is kept on the server. The other patrons of your library may be
+told how far you are in a book you have started, by chapter number, unless
+you or the library turns that off (see
+[Other patrons' places](../server/playback.md#other-patrons-places)); your
+bookmarks are yours alone. The player reports your place
 every 15 seconds while playing, when you pause, and when you close the
 page, so another device is usually no more than 15 seconds behind. It can
 be further behind when a report did not reach the server, for example

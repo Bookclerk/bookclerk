@@ -1608,6 +1608,8 @@ export async function passkeyElevateFinish(body: {
  */
 export async function startImpersonate(userId: number): Promise<void> {
   await changeIdentity(async () => {
+    // A save still waiting is the identity's being left, not the next one's.
+    clearLookupCaches();
     const res = await fetch("/api/auth/impersonate", {
       method: "POST",
       credentials: "include",
@@ -1615,6 +1617,8 @@ export async function startImpersonate(userId: number): Promise<void> {
       body: JSON.stringify({ user_id: userId }),
     });
     await parseJson(res);
+    // Nor is one made meanwhile, or a price read for them.
+    clearLookupCaches();
     announceSessionChange("identity");
   });
 }
@@ -1628,6 +1632,8 @@ export async function startImpersonate(userId: number): Promise<void> {
  */
 export async function stopImpersonate(): Promise<void> {
   await changeIdentity(async () => {
+    // A save still waiting is the identity's being left, not the next one's.
+    clearLookupCaches();
     const res = await fetch("/api/auth/impersonate", {
       method: "DELETE",
       credentials: "include",
@@ -1635,7 +1641,7 @@ export async function stopImpersonate(): Promise<void> {
       body: "{}",
     });
     await parseJson(res);
-    // A save still waiting, and prices read for them, are not the next one's.
+    // Nor is one made meanwhile, or a price read for them.
     clearLookupCaches();
     announceSessionChange("identity");
   });
@@ -2684,6 +2690,8 @@ export interface PluginSettingsGroup {
   provenance?: string;
   /** Same-origin logo for Settings list rows (embedded, or a copy of the remote logo). */
   logo?: string;
+  /** What the plugin is for, from its installed manifest. */
+  description?: string;
   settings: PluginSettingOption[];
   /** Instance this group edits; absent for a `config.toml`-backed database adapter. */
   plugin_instance_id?: string;

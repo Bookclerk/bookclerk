@@ -108,13 +108,16 @@ as the sign-in issuer and in shareable invite links:
 - Reports health through `integrations status` and `integrations test`.
 - On `book_acquired`, asks Audiobookshelf to scan the library
   `library_id` names, when `notify_scan_on_acquire` is on. A scan request
-  that fails is retried.
+  that fails is retried. It asks again on `book_acquire_reset`, so a book
+  whose files are gone leaves Audiobookshelf too.
 - Can watch Audiobookshelf users with `pollEvents`, so the host can mint
   claim tickets. See [Watching users](#watching-users).
 - Lets people sign back in with Audiobookshelf credentials
   (`oidc.authenticateUser`), when allowed.
 - Can sync listening progress (`supports_listening_sync`) into the shared
   `listening_progress` table. Discover uses it when it is there.
+- Hands over the listening sessions the server keeps, for the
+  [stats](stats.md). See [Listening history](#listening-history).
 - Reads and writes Audiobookshelf's sidecar files for a book: its
   `metadata.json`, the plain-text `.nfo`, `desc.txt` and `reader.txt`
   (the `metadataFiles` entrypoint). Bookclerk hands it one file at a
@@ -212,6 +215,23 @@ like when it last sent it, in its own `LISTENING_STATE` database:
   first person, so later people may still be missed.
   With the database approved, a later sync skips progress it already sent
   and so may reach more of the rest.
+
+### Listening history
+
+The same command also reads the listening sessions an integration keeps,
+into the hours the [stats](stats.md) count. The Audiobookshelf plugin does
+this; a plugin that keeps no sessions is not asked again.
+
+- A session is stored when its listener is linked to a patron and its
+  ASIN or ISBN names a book in the library. Others are passed over.
+- Bookclerk remembers how far it read, so a sync reads only what is new
+  or changed. It reads the whole history again when somebody is linked,
+  and once a week, to pick up what it passed over.
+- A session read again replaces what was stored, so nothing counts twice.
+- One sync reads at most 200 pages of 200 sessions. The next goes on from
+  there.
+- The Audiobookshelf API key must belong to an admin user, because only
+  admins may list everybody's sessions.
 
 API coverage notes:
 [`crates/bookclerk-plugins/optional/integration-audiobookshelf/openapi/PIN.md`](../../crates/bookclerk-plugins/optional/integration-audiobookshelf/openapi/PIN.md).
@@ -389,33 +409,30 @@ bookclerk plugins deploy wikipedia
 
 ## Cover images and samples
 
-The optional `media_download` plugin downloads cover art and storefronts'
-audio samples for Bookclerk. Bookclerk never fetches a cover or sample URL
-from a store or catalog itself; it asks a deployed media downloader, which
-streams each body back to the host. Bookclerk treats every body as
+The `media_download` plugin downloads cover art and storefronts'
+audio samples for Bookclerk. It ships with every install and is on by
+default, so there is nothing to set up. Bookclerk never fetches a cover or
+sample URL from a store or catalog itself; it asks a deployed media
+downloader, which streams each body back to the host. Bookclerk treats every body as
 untrusted: it checks the real file type, decodes it with size limits and
 re-encodes it before storing or playing it.
 
-Cover art and samples live on each store's and catalog's own servers, so this plugin
-asks for **any public website** (`*`) rather than a list of hosts. That
+Cover art and samples live on each store's and catalog's own servers, so
+this plugin asks for **any public website** (`*`) rather than a list of hosts. That
 grant never reaches IP addresses, `localhost`, or private, loopback or
 cloud-metadata addresses, even through a public name that resolves to
 one.
 
-To turn it on, install it as
-[Installing plugins](plugins.md#installing-plugins) describes, then:
+As a [platform plugin](../plugins/capabilities.md#platform-guests) it
+gets that access without asking. To stop a node from downloading covers
+and samples, turn the plugin off there; titles then show placeholder
+covers and offer no samples:
 
-1. Approve its network access:
+```sh
+bookclerk plugins undeploy media_download
+```
 
-   ```sh
-   bookclerk plugins approve media_download --yes
-   ```
-
-2. Deploy it:
-
-   ```sh
-   bookclerk plugins deploy media_download
-   ```
+`bookclerk plugins deploy media_download` turns it back on.
 
 Each call fetches at most 32 URLs, four at a time, each capped in size
 and time: 10 MiB and 15 seconds for an image, 32 MiB and 60 seconds for
@@ -613,8 +630,9 @@ bookclerk nodes set --library-cache-budget           # back to the library's
 
 ## Metadata files
 
-The optional `metadata_files` plugin reads and writes the metadata files
-that tools without a plugin of their own keep next to a book's audio:
+The `metadata_files` plugin reads and writes the metadata files that tools
+without a plugin of their own keep next to a book's audio. It ships with
+every install and is on by default. It handles:
 
 - **OPF** (`*.opf`, such as Calibre's `metadata.opf`): title,
   description, publisher, date, language, genres, ISBN and ASIN,
@@ -644,16 +662,14 @@ and checks every answer, so a damaged or hostile file can at most be
 reported as unreadable.
 
 > [!NOTE]
-> Bookclerk does not look for these files yet. The plugin can be
-> installed and deployed now, and the metadata file sync work will start
-> using it to read files on storage.
+> Bookclerk does not look for these files yet. The plugin is on and ready,
+> and the metadata file sync work will start using it to read files on
+> storage. Until then it changes nothing in your library.
 
-To turn it on, install it as
-[Installing plugins](plugins.md#installing-plugins) describes, then deploy
-it. There is no network access to approve:
+To turn it off on a node:
 
 ```sh
-bookclerk plugins deploy metadata_files
+bookclerk plugins undeploy metadata_files
 ```
 
 ## Claim tickets and Accounts
@@ -697,7 +713,8 @@ Discovery document: `GET /.well-known/openid-configuration`.
 
 ### Register an app
 
-Add each app as an OIDC client in **Settings → Sign-in → OIDC clients**,
+Add each app as an OIDC client in **Settings → Signing in → Apps that sign
+in with Bookclerk**,
 or with `GET`/`POST`/`PUT`/`DELETE /api/auth/oidc/clients`. Changing
 clients needs the operator: an Owner elevates first, since a client can
 sign people in elsewhere. Without elevation an Owner sees them read-only.
@@ -784,8 +801,8 @@ allowed_email_domains = ["family.example"]
 link_by_email = true
 ```
 
-The operator can manage the same settings in **Settings → Sign-in**, and an
-Owner can once they choose **Elevate to Operator**; without elevating, an
+The operator can manage the same settings in **Settings → Signing in**, and an
+Owner can once they turn on **Operator access**; without elevating, an
 Owner sees them read-only. The page writes `[auth.oidc]` and
 `integrations.public_origin` to `config.toml`, and keeps client secrets in
 `encrypted_secrets` instead of TOML. Administrators can't see or change them.

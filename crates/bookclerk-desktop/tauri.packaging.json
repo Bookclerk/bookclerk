@@ -1,5 +1,12 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
+  "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": ["bookclerk"]
+      }
+    }
+  },
   "bundle": {
     "active": true,
     "publisher": "Bookclerk",
@@ -17,9 +24,19 @@
     "resources": {
       "../../target/desktop-runtime/": "runtime/"
     },
+    "linux": {
+      "deb": {
+        "conflicts": ["bookclerk-server"],
+        "depends": ["libasound2t64 | libasound2"],
+        "files": {
+          "/usr/bin/bookclerk": "../../packaging/desktop/bookclerk.sh"
+        }
+      }
+    },
     "windows": {
       "nsis": {
-        "installMode": "currentUser"
+        "installMode": "currentUser",
+        "installerHooks": "../../packaging/desktop/windows-hooks.nsh"
       }
     }
   }

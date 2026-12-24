@@ -50,6 +50,17 @@ fn decode_counting_drain(bytes: &[u8]) -> (Track, usize, u32, usize, f32, usize)
     (track, frames, rate, channels, peak, tail)
 }
 
+/// An MP4's track keeps the id its `tkhd` gives it.
+#[test]
+fn a_track_carries_the_containers_id() {
+    let mut bytes = fixtures::AMR_WB_3GP.to_vec();
+    let tkhd = bytes.windows(4).position(|w| w == b"tkhd").expect("tkhd");
+    // After the name: version and flags, two 32-bit times, then the id.
+    bytes[tkhd + 16..tkhd + 20].copy_from_slice(&7u32.to_be_bytes());
+    let demuxer = Demuxer::open(Box::new(Cursor::new(bytes))).expect("open");
+    assert_eq!(demuxer.track().id, 7);
+}
+
 #[test]
 fn a_drain_hands_back_held_frames_and_resets_the_decoder() {
     for bytes in [fixtures::WMAV2, fixtures::WMAV1, fixtures::AC3] {

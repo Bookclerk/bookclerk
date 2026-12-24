@@ -13,9 +13,9 @@ to Bookclerk's Rust HTTP API; TypeScript never hosts the API.
 | Role | Signs in with | Can do |
 | --- | --- | --- |
 | **Operator** | The operator token, until an Owner exists; then a sign-in link or Owner elevation | Everything on the server, except connect stores |
-| **Owner** | Invite link, password, passkey, SSO or integration login | Administrator powers, plus elevation to operator and **Settings → Nodes** for the nodes they own |
-| **Administrator** | Invite link, password, passkey, SSO or integration login | Member powers, plus acquire and scan for every store account, jobs, adding users and **Settings → Nodes** for the nodes they own |
-| **Member** | Invite link, password, passkey, SSO or integration return visit | Discover, Wishlist, browsing the shared library, **Accounts**, scan and acquire for the store accounts linked to them (through the API), and their own **Settings → Account**; a Member who owns a node (a branch they linked) also gets **Status** and **Settings → Nodes** for the nodes they own |
+| **Owner** | Invite link, password, passkey, SSO or integration login | Administrator powers, plus elevation to operator and **Settings → Branches** for the nodes they own |
+| **Administrator** | Invite link, password, passkey, SSO or integration login | Member powers, plus acquire and scan for every store account, jobs, adding users and **Settings → Branches** for the nodes they own |
+| **Member** | Invite link, password, passkey, SSO or integration return visit | Discover, Wishlist, browsing the shared library, **Accounts**, scan and acquire for the store accounts linked to them (through the API), and their own **Settings → Your account**; a Member who owns a node (a branch they linked) also gets **Status** and **Settings → Branches** for the nodes they own |
 
 ### The operator
 
@@ -91,7 +91,7 @@ is locked each answers `429`. A correct password clears the count.
   **Open in authenticator app** link.
 
 **Requiring a second factor.** Set `require_second_factor` in
-**Settings → Sign-in**, in `[daemon.auth]`, or with
+**Settings → Signing in**, in `[daemon.auth]`, or with
 `BOOKCLERK_DAEMON_AUTH_REQUIRE_SECOND_FACTOR`. Then:
 
 - A password sign-in needs a TOTP code, or the user signs in with a
@@ -111,9 +111,9 @@ passkeys back into their account.
 
 - Setting up a first second factor (an authenticator app or a passkey)
   issues 10 single-use codes, shown once in the setup dialog or in
-  **Settings → Account**, with **Copy** and **Download**. A code is
+  **Settings → Your account**, with **Copy** and **Download**. A code is
   four groups of four letters and digits, such as `7K3M-Q9TB-2XWD-HF6P`.
-- **Settings → Account → Recovery codes** shows how many are left.
+- **Settings → Your account → Recovery codes** shows how many are left.
   **Make new codes** replaces the whole set; it asks for the password
   when the sign-in is more than fifteen minutes old.
 - A code works only on a [password-reset link](notifications.md#password-reset),
@@ -179,7 +179,7 @@ log (`recovery_started`, `recovery_approved`, `recovery_denied`,
 `recovery_cancelled_reset`, `recovery_completed`), without tokens.
 
 **Approving.** Pending recoveries show at the top of
-**Settings → User Management**. Who may approve or refuse one follows
+**Settings → All patrons**. Who may approve or refuse one follows
 the rules for granting roles: the operator or an elevated Owner for an
 Owner, an Owner for Administrators and Members, and an Administrator
 (with member management on) for Members. Nobody approves their own. An
@@ -190,8 +190,7 @@ approve or refuse, not when you loaded the list. Approve only once you have
 confirmed it is them, for example in person or by phone.
 
 **The wait.** The operator or an Owner sets the two waits in
-**Settings → User Management → Recovery without a second factor**, from
-0 to 90 days. A wait of 0 turns delayed self-recovery off for that role,
+**Settings → Signing in → Lost second factor**, from 0 to 90 days. A wait of 0 turns delayed self-recovery off for that role,
 so a recovery then waits for an approval.
 
 **From the command line.** The operator can list, approve and refuse
@@ -219,7 +218,7 @@ recoveries and set the waits with `bookclerk users recovery` (see the
 ### Single sign-on into Bookclerk
 
 People can sign in with Google, GitHub, Apple, Discord or a custom OpenID
-Connect provider (configured in `[auth.oidc]` or **Settings → Sign-in**).
+Connect provider (configured in `[auth.oidc]` or **Settings → Signing in**).
 Bookclerk is the client.
 
 - The social presets ask only for a client ID and secret, and turn on
@@ -452,7 +451,7 @@ library with a **patron link**, so their own state follows them too
 A patron link is a library card sign-in with the scope `person:sync`
 instead of `library:member`:
 
-1. On the branch, the patron opens **Settings → Account → Linked
+1. On the branch, the patron opens **Settings → Other
    libraries** and picks **Link my account** beside a library the branch
    joined. The branch sends the browser to the library's `/oidc/authorize`
    with `bookclerk-clerk`, the scope `person:sync`, the branch's address
@@ -613,6 +612,52 @@ and the library from the list. The answer's `library_signed_out` says
 whether the library ended its session too; when it is `false`, the
 person can revoke the session from their session list there.
 
+#### Connecting stores from a clerk
+
+A clerk runs no store itself, so its **Accounts** page connects accounts on
+the library, for the card's person. The clerk's daemon asks the library
+with the card, and the library applies the same rules as on its own
+**Accounts** page (including whether the person may connect accounts):
+
+| On the clerk (operator or Owner) | On the library (library card) | Does |
+| --- | --- | --- |
+| `GET /api/config/clerk/stores?library_id=` | `GET /api/clerk/v1/stores` | Lists the library's stores, whether the person may connect accounts, and the person's accounts |
+| `POST /api/config/clerk/stores/sign-in` `{ library_id, store, app }` | `POST /api/clerk/v1/stores/sign-in` `{ store, app }` | Starts a browser sign-in and answers the page to open |
+| `POST /api/config/clerk/stores/password` `{ library_id, store, email, password }` | `POST /api/clerk/v1/stores/password` `{ store, email, password }` | Signs in to a store that takes a password; answers `204` |
+
+A browser sign-in opens in the system browser:
+
+1. The library answers a path under `/api/portal/sign-in/` that works once,
+   within two minutes. The clerk joins it to the library's address and opens
+   it. The first visit spends the path and leads on to the sign-in.
+2. The person signs in on the store's page.
+3. The library shows its own last page. When the sign-in started in the
+   desktop app (`app` is `true`), that page has **Back to Bookclerk**, a
+   `bookclerk://open` link that brings the app forward and carries nothing
+   else.
+4. The clerk asks the library every few seconds while the sign-in is open,
+   so the account shows up on its **Accounts** page by itself. The library
+   queues a [scan of it](stores.md#the-first-scan).
+
+The clerk never holds a store's credentials: a password passes through its
+daemon once and is not stored or logged. Its routes answer these errors:
+
+| Answer | Means |
+| --- | --- |
+| 400 `invalid_request` | The store id or a field is malformed. |
+| 400 `store_refused` | The store, or the library, did not accept the sign-in. |
+| 403 `not_allowed` | The library's administrator does not let the person connect accounts. |
+| 404 `not_found` | This install holds no active card for that library. |
+| 409 `disconnected` | The account was disconnected while the sign-in finished. |
+| 502 `card_refused` | The library no longer accepts the card; sign in again. |
+| 502 `unreachable` or `library_error` | The library couldn't be reached, or answered with another error, such as an older library without these routes. |
+| 503 `library_busy` | The library couldn't check the card just now. |
+
+See the [ADR](../adr/store-sign-in-from-apps.md) for why the sign-in goes
+through the browser.
+
+#### Card or branch
+
 An install that is already an active branch of a library reads
 that library's books through its link, so a card for it is refused
 (409 `already_joined`). These routes are for the operator or an Owner.
@@ -637,7 +682,7 @@ The other way, a branch join of a library this install holds a card for
 signs the card out (see
 [How the sign-in works](branches.md#how-the-sign-in-works)).
 
-In the web app this is Settings → Library → **Library cards**: **Sign in
+In the web app this is Settings → Other libraries → **Library cards**: **Sign in
 with a library card** reads the library, asks for the fingerprint and the
 name, and sends the browser to the library's sign-in page. The library
 sends it back to `/clerk/callback`, which posts the `code` and `state` to
@@ -647,7 +692,7 @@ the pending sign-in. In the **Library** list, a book only other libraries
 hold, and none has a copy of, has a **Request** button; one only the library's branches
 hold says "On a branch of" that library. Each card in the card list has **Sign out** (**Remove** once
 the library ended it), and for the operator **Make this server a branch**.
-A branch in Settings → Library has **Use a library card instead**. See
+A branch in Settings → Branches has **Use a library card instead**. See
 [Sign in with a library card](../guide/branches.md#sign-in-with-a-library-card).
 
 ## API endpoints
@@ -669,8 +714,8 @@ A branch in Settings → Library has **Use a library card instead**. See
 | Second-factor policy | `GET`/`PUT /api/auth/mfa-policy` `{ require_second_factor }` (Owner or operator reads, operator changes) |
 | Preferences | `GET`/`PATCH /api/preferences`: `default_view`, `disabled_shelves`, `theme`, `taste_chart`, `library_layout`, `store_search_layout`, `discover_layout`, `show_taste_match` (subject `user:{id}`, `portal:{identity_id}` or `operator`) |
 | Portal | `/api/portal/*` (Accounts, invite claims) |
-| Library cards | `GET`/`POST /api/auth/clerk-consent` (the consent page, any signed-in user), `POST /api/clerk/v1/token` (the clerk redeems its code), `GET /api/clerk/v1/connect` (the clerk socket), `POST /api/clerk/v1/sign-out` (ends the card or patron link sent) |
-| Library cards (clerk side) | `GET /api/config/clerk`, `POST /api/config/clerk/inspect`, `/start`, `/callback`, `/sign-out` (operator or Owner) |
+| Library cards | `GET`/`POST /api/auth/clerk-consent` (the consent page, any signed-in user), `POST /api/clerk/v1/token` (the clerk redeems its code), `GET /api/clerk/v1/connect` (the clerk socket), `GET /api/clerk/v1/stores`, `POST /api/clerk/v1/stores/sign-in`, `/stores/password` (connect the person's store accounts), `POST /api/clerk/v1/sign-out` (ends the card or patron link sent) |
+| Library cards (clerk side) | `GET /api/config/clerk`, `POST /api/config/clerk/inspect`, `/start`, `/callback`, `/sign-out`, `GET /api/config/clerk/stores`, `POST /api/config/clerk/stores/sign-in`, `/stores/password` (operator or Owner) |
 | Patron links (branch side) | `GET /api/me/linked-libraries`, `POST /api/me/linked-libraries/start`, `/callback`, `/unlink` (the signed-in patron; see [Patron links](#patron-links)) |
 
 `GET /api/auth/me` returns
@@ -834,26 +879,36 @@ seconds until the sign-in ends, in case an update is missed.
 Linking an account also [queues one scan of
 it](stores.md#the-first-scan).
 
-### Settings → Account (everyone)
+For the operator or an Owner of an install that holds library cards, the
+page also has a **Stores on** *library* section for each library (see
+[Connecting stores from a clerk](#connecting-stores-from-a-clerk)). An
+install that is only a clerk shows just those.
+
+### Settings pages
+
+Each page has its own address, `/settings/<page>`, and a patron's is
+`/settings/patrons/<id>`. A session sees the pages it can use; the server
+checks each request again.
+
+| Address | Page | Who sees it |
+| --- | --- | --- |
+| `account`, `devices` | Your account, Devices and apps | Everyone |
+| `linked` | Other libraries | Every patron |
+| `patrons`, `rules` | All patrons, What patrons can do | Administrators, Owners, the operator |
+| `signin` | Signing in | Owners and the operator; Administrators for mail to patrons only |
+| `branches` | Branches | Owners, the operator, and patrons who own a branch |
+| `getting`, `files`, `plugins`, `server`, `reports` | Getting books, Files and names, Plugins, Address and safety, Problem reports | The operator, or an elevated Owner |
+
+### Settings → Your account (everyone)
 
 - **Profile**: display name, email and picture. The role is shown;
-  numeric user ids are not. Name and email save on blur or Enter, and
-  Escape cancels.
-- **Security**: password, named passkeys, authenticator app,
-  [recovery codes](#recovery-codes), linked identity providers, and
-  Owner elevation.
-- **Player apps**: player passwords for phone and car apps, each shown
-  once (see [Player apps](player-apps.md)).
-- **Linked libraries** (on a branch): link or unlink your own account on
-  each library the branch joined (see [Patron links](#patron-links)).
-- **Sessions**: browsers, desktop windows, library cards, linked accounts
-  and player apps, each with **Revoke**. A library card shows the name its
-  clerk gave itself; a branch's patron link shows a **Linked account**
-  badge; a player app shows a **Player app** badge; a desktop window shows
-  **Desktop app on <computer>**, and revoking it signs that window out at
-  its next launch.
+  numeric user ids are not.
+- **How you sign in**: password, named passkeys, authenticator app,
+  [recovery codes](#recovery-codes) and linked identity providers.
+- **Operator access** (Owners): elevation to the operator.
+- **Delete my account**.
 
-Profile edits are self-service. Security and profile edits are hidden or
+Profile edits are self-service. They and the sign-in rows are hidden or
 disabled while impersonating.
 
 **Profile pictures.** Clicking the picture offers a monogram, Gravatar
@@ -869,20 +924,42 @@ own address, so the browser never contacts Gravatar or the provider (see
 - `users.avatar_source` stores an explicit choice: `auto`, `monogram`,
   `gravatar`, `upload` or `sso:{id}`.
 
-### Settings → User Management
+### Settings → Devices and apps (everyone)
+
+- **Signed in**: browsers, desktop windows, library cards, linked accounts
+  and player apps, each with **Sign out**. A library card shows the name its
+  clerk gave itself; a desktop window shows **Desktop app on <computer>**,
+  and signing it out takes effect at its next launch.
+- **Player apps**: player passwords for phone and car apps, each shown
+  once (see [Player apps](player-apps.md)).
+- **Notifications on this device**: system alerts from this browser.
+
+### Settings → Other libraries (patrons)
+
+- **Linked to your account** (on a branch): link or unlink your own account
+  on each library the branch joined (see [Patron links](#patron-links)).
+- **List my books to joined libraries** (on a branch).
+- **Library cards** (operator and Owners): the libraries this server is
+  signed in to with a card.
+
+### Settings → All patrons
 
 The operator adds the first Owner. The operator, Owners and Administrators
 create users with an invite link, change role and status, send a new invite, and
 reset passwords. Once [account mail](notifications.md#account-mail) is set
 up, a new user with an email address gets their invite by email instead of
-a link, **Email invite** mails a new one, **Email the link** after
+a link, **Email an invitation** mails a new one, **Email a new one** after
 **Reset password** mails the user a new link instead of copying it, and
-each row shows whether the user's address is verified. Patrons with a
+their page shows whether their address is verified. Patrons with a
 verified address can also reset a forgotten password themselves (see
 [Password reset](notifications.md#password-reset)). Pending
 [recoveries without a second factor](#recovery-without-a-second-factor)
-show at the top with **Approve** and **Refuse**, and the operator and
-Owners set the recovery waits below the list.
+show at the top with **Approve** and **Refuse**.
+
+Choosing a patron opens their own page: role, whether they can sign in,
+name and email, **Get them back in** (reset the password or make a new
+invite), what they can do and see, their branches, **See the library as**
+them, and deleting the account.
 
 Who can grant which role:
 
@@ -903,11 +980,20 @@ Each row shows presence:
 
 `users.last_seen_at` survives logout.
 
-### Settings → Sign-in
+### Settings → What patrons can do
 
-For the operator and Owners. In order: the second-factor policy, SSO into
-Bookclerk, and Bookclerk as an identity provider (with copyable discovery
-URLs and the client cards). Administrators can't change these.
+The library's defaults: [member
+controls](../guide/sharing.md#limit-what-a-patron-may-do), [Administrator
+switches](../guide/sharing.md#limit-what-an-administrator-may-do) (Owners
+only), what members see, and collections.
+
+### Settings → Signing in
+
+For the operator and Owners. In order: the second-factor policy and the
+recovery waits, SSO into Bookclerk, Bookclerk as an identity provider (with
+copyable discovery URLs and one row per app), and
+[mail to patrons](notifications.md#account-mail). Administrators see only
+the mail.
 
 ### Impersonating
 
@@ -920,9 +1006,9 @@ banner at the top names them (`Impersonating Alex as Owner`), with
   through an integration gets a local sign-in identity when impersonation
   starts, so this holds for them too.
 - A disabled user can't be impersonated.
-- The Settings tabs follow the impersonated role: User Management for
-  Owners and Administrators, Sign-in for Owners.
-- **Server** and **Plugins** stay operator-only until impersonation ends.
+- The Settings pages follow the impersonated role: the patron pages for
+  Owners and Administrators, all of Signing in for Owners.
+- The operator's pages, such as **Plugins**, stay operator-only until impersonation ends.
 - Starting ends the session you were signed in with in that browser, so it
   leaves your list of sessions and no copy of its cookie works. Your other
   devices stay signed in. The desktop app keeps its own session until you
@@ -943,19 +1029,24 @@ away in the others that show a signed-in user: they drop what they were
 showing for the previous user and ask the server who is signed in now. A
 tab on the sign-in screen stays there until it is reloaded.
 
-### Settings → Server and Plugins
+### Settings → the operator's pages
 
-For the operator, or an elevated Owner: listen addresses, sign-in,
-auto-acquire, isolation and jail limits, and turning plugins on.
+For the operator, or an elevated Owner. **Getting books** has auto-acquire
+and quality upgrades; **Files and names** the output settings; **Address and
+safety** the listen addresses, operator sign-in, isolation and jail limits;
+**Problem reports** what is shared; and **Plugins** turns plugins on.
+**Save settings** saves what you changed on Getting books, Address and
+safety, Problem reports and Plugins together.
 
 Turning on a plugin shows a branded consent dialog. You can widen or
 narrow its grants, within the host's workerd and disk caps and its domain
 allowlists.
 
-### Settings → Library
+### Settings → Branches
 
-For the operator, or an elevated Owner: the libraries this server is a
-branch of.
+The servers that run the library's work, with their budgets, come first.
+Then, for the operator or an elevated Owner, the libraries this server is a
+branch of:
 
 - **Join a library**: the address, the fingerprint for a self-signed
   library, then a sign-in on that library. Or choose **I have an invite**.
@@ -965,12 +1056,11 @@ branch of.
   request shown, archive included) and **Revoke**. A refused approval
   shows the daemon's reason.
 
-### Settings → Branches
+For the operator and Owners, the page also has **Let new branches join**,
+the address to join, the fingerprint a joining operator checks, and the
+[shared branches](branches.md#listing-and-removing).
 
-For the operator and Owners: **Let new branches join**, the address to
-join, and the fingerprint a joining operator checks.
-
-- Branch invites come from **Add a branch** in User Management (and each
+- Branch invites come from **Add a branch** on a patron's page (and in each
   user's own menu), and are shown once.
 - On a fresh install, the operator first sees a welcome screen: **Start a
   new library** or **Join a library**. The desktop app first asks
@@ -986,9 +1076,8 @@ The web app keeps one WebSocket open: `GET /api/live`, subprotocol
 `bookclerk-live.v1`. It names topics whose data changed: `library`,
 `jobs`, `deliveries`, `nodes`, `config`, `consents`, `libraries`,
 `users`, `discover`, `playback`, `notifications` and `accounts`. Status,
-Library, Discover, Accounts, Settings → Nodes, User Management,
-Settings → Library and the notification bell re-read their data when
-told.
+Library, Discover, Accounts, the patron and branch pages in Settings and the
+notification bell re-read their data when told.
 
 - The socket carries topic names only.
 - It needs an exact `Origin` match and a signed-in session, and is

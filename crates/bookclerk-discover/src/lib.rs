@@ -28,6 +28,7 @@ mod error;
 mod genre_concepts;
 mod hide_prices;
 mod identity;
+mod known_for;
 mod library_copy;
 mod linked;
 mod listening;
@@ -74,12 +75,12 @@ pub use catalog_search::{
 };
 pub use edition_lookups::{isbn13, look_up_due_editions, LookupBatch};
 pub use embed::{
-    bytes_to_vector, embed_dirty_works, embed_dirty_works_from, embed_text, fill_from_listings,
-    is_stand_in, open_embedder, prune_vectors, serving_space, stand_in_space, text_for_wished_work,
-    text_for_work, text_hash, text_vectors, vector_to_bytes, EmbedFields, EmbedPass, Embedder,
-    HashEmbedder, KindPlan, SharedEmbedder, VectorSource, WishText, EMBED_PAGE_WORKS,
-    EMBED_TEXT_FORMAT, LOCAL_HASH_DIMENSIONS, MODEL_LOCAL_HASH_V1, NARRATIVE_WEIGHT,
-    OLD_SPACE_MAX_AGE, TEXT_VECTOR_MAX_AGE,
+    bytes_to_vector, cosine, embed_dirty_works, embed_dirty_works_from, embed_text,
+    fill_from_listings, is_stand_in, open_embedder, prune_vectors, serving_space, stand_in_space,
+    text_for_wished_work, text_for_work, text_hash, text_vectors, vector_to_bytes, EmbedFields,
+    EmbedPass, Embedder, HashEmbedder, KindPlan, SharedEmbedder, VectorSource, WishText,
+    EMBED_PAGE_WORKS, EMBED_TEXT_FORMAT, LOCAL_HASH_DIMENSIONS, MODEL_LOCAL_HASH_V1,
+    NARRATIVE_WEIGHT, OLD_SPACE_MAX_AGE, TEXT_VECTOR_MAX_AGE,
 };
 pub use entity_pages::{listing_cards, missing_price, work_cards, MissingPrice};
 pub use error::DiscoverError;
@@ -89,6 +90,7 @@ pub use identity::{
     merge_recommendation, parse_series_index, push_edition, push_shelf_category,
     recommendation_map_key, soft_work_key, work_map_key, works_match, StoreEdition, WorkIdentity,
 };
+pub use known_for::{known_for, KnownFor, KnownLabel, LabelledBook};
 pub use library_copy::{join_search_library_copies, LibraryCopy};
 pub use linked::{linked_feed_for, LinkedFeed};
 pub use match_percent::match_percent;
@@ -138,8 +140,8 @@ pub use taste_interests::{broad_split, interests, MAX_FINE_INTERESTS};
 pub use taste_profile::{
     stored_profile, vector_stamp, AxisCalibration, AxisDraft, AxisFit, BookFit, Evidence,
     FitUnavailable, ProfileAxis, ProfileGroup, ProfileMember, ProfileSeed, ProfileSpace, Reference,
-    SeedCoverage, SemanticProfile, Spread, StoredProfile, CALIBRATION_VERSION, IMPORTANCE_LEAST,
-    IMPORTANCE_MOST, MAX_PROFILE_SEEDS, SEMANTIC_PROFILE_FORMAT,
+    RowInterest, SeedCoverage, SemanticProfile, Spread, StoredProfile, CALIBRATION_VERSION,
+    IMPORTANCE_LEAST, IMPORTANCE_MOST, MAX_PROFILE_SEEDS, SEMANTIC_PROFILE_FORMAT,
 };
 pub use title_meta::{
     check_title_meta_query, plan_found_cover, plan_title_meta_fill, resolve_title_meta,

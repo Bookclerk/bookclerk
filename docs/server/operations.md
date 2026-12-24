@@ -98,7 +98,7 @@ them in.
 | `GET`/`PUT /api/library/works/{id}/tags` | Provisioner | A work's library tags, or replace the ones set in Bookclerk (sidecar tags stay); `facet=library_tag` filters the works list by one |
 | `GET`/`PUT /api/library/collections` | Provisioner | The library's collections (names and storage folder prefixes), or replace them; a change re-indexes the Library, and `facet=collection` filters the works list by one |
 | `PUT`/`DELETE /api/library/listings/{id}/pin` | Provisioner | Pin a store listing to the edition it sells (it moves there at once, with its holdings and offers, and later scans keep it there), or remove the pin (the listing stays where it is) |
-| `POST /api/library/works/{id}/split` | Provisioner | Split a wrongly merged work: up to 256 of its expressions move, with their editions, listings and holdings, to a new work that copies its title, credits, series and each person's own state; new listings with the same title keep joining the original |
+| `POST /api/library/works/{id}/split` | Provisioner | Split a wrongly merged work: up to 256 of its expressions move, with their editions, listings and holdings, to a new work that copies its title, credits, series and each person's own state (finished, ratings, tags, reading status and dates, and review); a copied review starts with "Also post on" off, so it is not posted twice; new listings with the same title keep joining the original |
 | `GET /api/library/conflicts` | Provisioner | The identifier clashes and ambiguous matches the resolver left for an Administrator, paged by cursor |
 | `GET /api/library/editions/{id}/cover` | Yes | The JPEG cover written beside an acquired edition's file, when this node runs a local destination |
 | `GET /api/jobs` (also `/jobs`) | Yes | The durable job list: progress, attempts, times |
@@ -280,7 +280,7 @@ Without it, Bookclerk accepts only a **bound loopback** `Origin` or
 `Host` (matching the `daemon.listen` ports), and otherwise uses
 `http://localhost:<ui-port>`. Hostile host names, unbound ports and
 forwarded headers (`X-Forwarded-*`, `Forwarded`, `Via`) are never used as
-the issuer. **Settings → Sign-in** can set or clear the address without
+the issuer. **Settings → Signing in** can set or clear the address without
 editing TOML.
 
 ### Requests the proxy must allow
@@ -391,7 +391,7 @@ A Bookclerk install can join another library as a branch node, and run its
 scans and acquires. The web app calls this a **branch**. The full guide
 is [Libraries and branches](branches.md).
 
-In the web app, join from **Settings → Library → Join a library** (or the
+In the web app, join from **Settings → Branches → Join a library** (or the
 first-start welcome screen), with a sign-in on the library. The
 connection starts without a restart.
 
@@ -419,12 +419,71 @@ library's. On the library, `bookclerk nodes list` shows the host
 
 ## systemd
 
-A sample unit is in
+On Debian and Ubuntu, a package sets up the service for you. On other
+distributions, set it up [by hand](#set-up-the-service-by-hand).
+
+### Install the server package
+
+The `bookclerk-server` package needs no screen. It runs on Ubuntu 24.04,
+Debian 13 and later.
+
+1. Get the package: `bookclerk-server_<version>_amd64.deb` from a release, or
+   build it with `cargo package-server` (see
+   [Server package](../contributing/packaging.md#server-package)).
+2. Install it. The service starts at once and starts again with the computer:
+
+   ```sh
+   sudo apt install ./bookclerk-server_<version>_amd64.deb
+   ```
+
+3. Print a sign-in link:
+
+   ```sh
+   sudo bookclerk login
+   ```
+
+4. Open the link in a browser that reaches the server's `localhost:8787`.
+   From another computer, open an SSH tunnel first:
+
+   ```sh
+   ssh -L 8787:localhost:8787 <server>
+   ```
+
+5. Choose **Start a new library** or **Join a library**. A computer without
+   a screen is always a branch: it has a library of its own or joins one
+   (see [Libraries and branches](branches.md)).
+
+The server answers on this computer only. To reach it from others, see
+[Listen addresses](#listen-addresses) and
+[Reverse proxy + TLS](#reverse-proxy--tls).
+
+- The library, its settings and its key are in `/var/lib/bookclerk`, and stay
+  there when you remove the package.
+- `sudo bookclerk <command>` works on that library, as the `bookclerk` user.
+  A file it reads or writes must be one that user can reach.
+  While the service runs, the command also gets the credentials its unit
+  loads, such as the [auth password](#keeping-the-auth-password-off-disk).
+  With the service stopped, name the password's file:
+  `sudo BOOKCLERK_AUTH_PASSWORD_FILE=<file> bookclerk <command>`.
+- To work on another library with the same command, name it with
+  `BOOKCLERK_FILES_DIR` or `--bookclerk-files`. The command then runs as you,
+  without `sudo`. Naming `/var/lib/bookclerk` itself still runs it as the
+  `bookclerk` user, so the service can read what it writes. For a plugin's
+  own command, put the option first
+  (`bookclerk --bookclerk-files <folder> plugins <plugin> …`), since options
+  after the plugin's name go to the plugin.
+- To change the service, use `sudo systemctl edit bookclerkd`. Your changes
+  survive upgrades.
+
+### Set up the service by hand
+
+The unit the package installs is in
 [`packaging/systemd/bookclerkd.service`](../../packaging/systemd/bookclerkd.service).
 
-1. Install `bookclerkd`, `bookclerk-media-worker` and `bookclerk-jail` to
-   `/usr/local/bin`, from the same directory.
-2. Create the user and folders.
+1. Copy everything in a `cargo package-platform` bundle, and `ui/dist` as
+   `ui/dist`, to `/usr/lib/bookclerk`.
+2. Create the `bookclerk` system user and group, and install the unit in
+   `/etc/systemd/system`. It creates `/var/lib/bookclerk` itself.
 3. Enable and start the service:
 
    ```sh
@@ -436,10 +495,12 @@ A sample unit is in
 > media work, and won't load an external plugin, rather than run either
 > unconfined.
 
-What the sample unit sets:
+What the unit sets:
 
 - `Environment=BOOKCLERK_FILES_DIR=/var/lib/bookclerk`
-- `ProtectSystem=strict` with `ReadWritePaths=/var/lib/bookclerk`
+- `ProtectSystem=strict` with `StateDirectory=bookclerk`, so the service
+  writes only under `/var/lib/bookclerk`
+- `ProtectHome=true`, so it can't read home folders
 
 Give `master.key` a password with `BOOKCLERK_AUTH_PASSWORD`,
 `BOOKCLERK_AUTH_PASSWORD_FILE` or a systemd credential (see
@@ -562,8 +623,9 @@ docker build -f packaging/docker/Dockerfile -t bookclerkd .
 The image holds the same bundle as a platform release
 (`cargo package-platform`), under `/opt/bookclerk`: `bookclerk`,
 `bookclerkd`, `bookclerk-media-worker`, `bookclerk-jail`,
-`bookclerk-workerd`, the pinned `workerd`, the web app, and the `sqlite`
-and `local` platform plugins in `/opt/bookclerk/plugins/`.
+`bookclerk-workerd`, the pinned `workerd`, the web app, and the `sqlite`,
+`local`, `embedder`, `media_download` and `metadata_files` platform plugins
+in `/opt/bookclerk/plugins/`.
 
 ### Published images
 
@@ -730,11 +792,14 @@ beside its executable. It skips a plugin when the files directory already
 holds a trusted, byte-identical copy, and records each install in
 `install-ledger.json`.
 
-- A fresh `/config` volume boots with a working database and local output.
+- A fresh `/config` volume boots with a working database, local
+  output and cover downloads.
 - Upgrading (or rolling back) the image brings the plugins to the build
   that image shipped with.
-- A folder of the same name (`sqlite`, `local`, `embedder`) owned by another install
-  is left alone, with a warning.
+- A folder of the same name (`sqlite`, `local`, `embedder`,
+  `media_download`, `metadata_files`) owned by another install, in
+  `/config/plugins` or in a `BOOKCLERK_PLUGIN_DIRS` folder, is left alone,
+  with a warning.
 
 The same applies to an unpacked platform archive run from its own folder.
 

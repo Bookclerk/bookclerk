@@ -12,7 +12,7 @@ artifact layout (see [Plugin registry](../plugins/registry.md)).
 | Artifact | crates.io role | Installed automatically? |
 | --- | --- | --- |
 | **Host** (`bookclerk`, `bookclerkd`) | Not on crates.io today | No: an OS installer or GitHub Release |
-| **Platform plugins** (`sqlite`, `local`, `embedder`) | May publish metadata crates later | **Bundled** in the platform install (`cargo package-platform`) |
+| **Platform plugins** (`sqlite`, `local`, `embedder`, `media_download`, `metadata_files`) | May publish metadata crates later | **Bundled** in the platform install (`cargo package-platform`) |
 | **Storefront plugins** (Audible, Libro, …) | A discovery index, when published | **Opt-in**, through `bookclerk plugins install` (which records a library install) |
 
 crates.io is a **catalog**, not a runtime dependency resolver. Nothing is
@@ -33,7 +33,7 @@ or a Rust toolchain:
 - the hosts;
 - `bookclerk-jail`, `bookclerk-workerd` and `bookclerk-media-worker`;
 - the pinned Cloudflare `workerd` binary;
-- the platform plugins (sqlite, local and embedder) under
+- the platform plugins (sqlite, local, embedder, media_download and metadata_files) under
   `plugins/<plugin-key-fs-id>/`, recorded in `install-ledger.json`.
 
 On startup the host installs those bundled plugins from the `plugins/`
@@ -93,6 +93,8 @@ and SHA-256 for each platform in
   `target/onnxruntime-<version>/` and checks the digest. Staging,
   `cargo install-platform` and `cargo package-platform` do the same and
   copy it into the plugin's folder, so platform packages carry it.
+  Several commands or tests may download it at once: a copy another one
+  finished is accepted when its digest matches.
 - Upstream publishes no build for Intel macOS. There the plugin is still
   packaged, reports itself unhealthy and serves no model.
 - The library and the plugin need the C++ runtime (`libstdc++` on Linux),
@@ -188,7 +190,9 @@ SPA sources are stale, or run `cd ui && npm ci && npm run build`.
 ```sh
 cargo package-plugins      # product plugin archives (no examples) → target/dist/plugins/
 cargo package-hosts        # hosts + jail + media-worker + bookclerk-workerd + workerd → target/dist/
-cargo package-platform     # hosts + helpers + pinned workerd + sqlite + local → target/dist/
+cargo package-platform     # hosts + helpers + pinned workerd + platform plugins → target/dist/
+cargo package-desktop      # the desktop app's installers → target/release/bundle/
+cargo package-server       # the Linux server's .deb → target/release/bundle/server/
 ```
 
 Archive names follow the [Plugin registry](../plugins/registry.md):
@@ -249,11 +253,21 @@ pushed, then the architectures are joined into one index:
 - The production image boots twice through `packaging/docker/smoke.sh`.
 - The Dev Container's tools run as the dev user.
 
-The production and demo builds first give the runner 16 GiB of swap
-(`.github/actions/image-build`). The fat-LTO links of the release binaries
-run several at once and outgrow an arm64 runner's memory, which has no swap
-of its own. Without it the runner is stopped mid-link, the nightly publish
-is cancelled, and the demo keeps running an older commit.
+A fat-LTO release build links `bookclerkd` last, on its own
+(`links_daemon_last` in `crates/bookclerk-dev/src/plugins.rs`). That link
+peaks near 11 GiB and the CLI's near 5 GiB. Run side by side with the
+helpers' links, they outgrow the 16 GiB runner, and the job can end with "The
+hosted runner lost communication with the server". `bookclerk-dev` therefore
+builds every library and every other binary first, then runs the same build
+again, which only has `bookclerkd` left to link. Builds with thin LTO, such as the
+demo's, stay one step. A platform build on your own computer gets the same
+order.
+
+The production build also gives an arm64 runner 16 GiB of swap first
+(`.github/actions/image-build`), because those runners have none of their
+own. A build that still overflows memory then finishes slower instead of being
+stopped mid-link, which would cancel the nightly publish and leave the demo on
+an older commit. The amd64 runners keep their own 4 GiB of swap.
 
 ### Tags
 
@@ -372,7 +386,8 @@ The desktop app's unsigned packages (see
 [Packages](ui/README.md#packages)) are built by
 [`.github/workflows/desktop-packages.yml`](../../.github/workflows/desktop-packages.yml):
 a `.deb` and an AppImage on Linux, an NSIS installer on Windows, and a
-`.dmg` on macOS. Each is a full release build on its own runner.
+`.dmg` on macOS. Each is a full release build on its own runner. The Linux
+job also builds the [server package](#server-package).
 
 The images workflow calls it, so it runs on the images' schedule (see
 [When it runs](#when-it-runs)):
@@ -382,24 +397,39 @@ The images workflow calls it, so it runs on the images' schedule (see
 - for a published release, whose packages it attaches to the release.
 
 A pull request runs it only when it changes the workflow or the packaging
-configuration (`tauri.packaging*.json`, `crates/bookclerk-dev/src/package.rs`).
+configuration (`tauri.packaging*.json`, `packaging/desktop/`,
+`packaging/server/`, `packaging/systemd/`, and `package.rs` and
+`server_package.rs` in `crates/bookclerk-dev/src/`).
 CI's [desktop job](ci.md#desktop-job) covers the window's code on every pull
 request. A change that breaks how the packaged app finds its runtime shows
 up in the next nightly build.
 
-Every build checks each expected installer format and uploads the packages
-as a workflow artifact named for the operating system and full commit SHA,
+Every build checks each expected installer format, then installs each package
+on its runner and checks what it gives a person:
+
+- `packaging/desktop/smoke.sh` (Linux and macOS) and `smoke.ps1` (Windows)
+  run the `bookclerk` command as each package offers it, and open a new
+  library through the packaged, jailed database plugin. The Windows script
+  also checks that installing and uninstalling leave the rest of the user's
+  `PATH` as it was. No window opens, since the runners have no screen.
+- `packaging/server/smoke.sh` installs the server package and checks the
+  service, as described [below](#server-package).
+
+It then uploads the packages as a workflow artifact named for the operating system and full commit SHA,
 kept for 14 days. Nightly and manual main builds can reuse an unexpired
 archive with a SHA-256 digest from a scheduled or manual image publish on
 that revision. A failed macOS job can therefore be retried independently
 of the Linux and Windows jobs and the container images.
 
-The macOS packaging job uses ThinLTO and 16 codegen units for its Rust
-release builds. In the sampled cold build, the first release build took
-152 minutes and the Tauri build was still compiling Rust when the
-210-minute allowance expired. The job samples processes every minute,
-checks the DMG and uploads the archive for the tested commit.
-[Cold build log](https://github.com/Bookclerk/bookclerk/actions/runs/46623939059/job/142560594717)
+The macOS and Windows packaging jobs use ThinLTO and 16 codegen units for
+their Rust release builds; Linux keeps the release profile's fat LTO. With
+fat LTO, a cold macOS build was still compiling the Tauri app when its
+210-minute allowance expired
+([log](https://github.com/Bookclerk/bookclerk/actions/runs/46623939059/job/142560594717)),
+and so was a Windows build at 150 minutes
+([log](https://github.com/Bookclerk/bookclerk/actions/runs/51471187792/job/159060586634)).
+The macOS job also samples processes every minute, checks the DMG and
+uploads the archive for the tested commit.
 
 For a release, the `publish` job attaches them to the GitHub release with a
 build-provenance attestation each. To check a downloaded package, replace
@@ -411,6 +441,38 @@ gh attestation verify <downloaded package> --owner <owner>
 
 Only that job holds `contents: write`, `id-token: write` and
 `attestations: write`.
+
+### Server package
+
+`cargo package-server` builds `bookclerk-server_<version>_<arch>.deb`, for
+Debian and Ubuntu computers without a screen. It depends on no webview. It
+needs `dpkg-dev`, runs on 64-bit Linux only, and holds:
+
+| Path                                        | What                                                                                                     |
+| ------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `/usr/lib/bookclerk/`                       | The `cargo package-platform` bundle plus `ui/dist`                                                       |
+| `/usr/bin/bookclerk`                        | The command on the service's library, run as the service's user (`packaging/server/bookclerk.sh`)        |
+| `/usr/lib/systemd/system/bookclerkd.service` | The unit in `packaging/systemd/`                                                                        |
+| `/usr/share/doc/bookclerk-server/`          | The license and `config.example.toml`                                                                    |
+
+- **Installing** creates the `bookclerk` user and `/var/lib/bookclerk`, then
+  enables and starts the service. The daemon's default address is loopback,
+  so nothing beyond the computer reaches it.
+- **Upgrading** restarts the service. A service the administrator disabled
+  stays disabled.
+- **Removing or purging** keeps `/var/lib/bookclerk`, which holds the
+  library's key and may hold the books.
+- It **conflicts** with the desktop app's package, `bookclerk`: both install
+  `/usr/bin/bookclerk`, and a computer is one install.
+- Its library dependencies come from `dpkg-shlibdeps`, so a package installs
+  on the release it was built on or a newer one: Ubuntu 24.04 or Debian 13
+  and later when built on Ubuntu 24.04.
+
+`packaging/server/smoke.sh <package>` installs it on a throwaway computer
+with systemd and checks all of this. The published packages are for x86-64.
+To get one for a 64-bit Arm server, run `cargo package-server` on it.
+
+### No build cache
 
 The package builds keep no Rust cache. Three release caches would not fit
 beside CI's caches in the repository's 10 GB, and a nightly build has no

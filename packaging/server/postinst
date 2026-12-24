@@ -1,0 +1,36 @@
+#!/bin/sh
+# Creates the service's user and folder, then enables and starts the service.
+# deb-systemd-helper keeps an administrator's own `systemctl disable` across
+# upgrades.
+set -e
+
+if [ "$1" = configure ]; then
+  if ! getent passwd bookclerk >/dev/null; then
+    adduser --quiet --system --group --home /var/lib/bookclerk --no-create-home bookclerk
+  fi
+  if [ ! -d /var/lib/bookclerk ]; then
+    install -d -o bookclerk -g bookclerk -m 0750 /var/lib/bookclerk
+  fi
+fi
+
+case "$1" in
+  configure | abort-upgrade | abort-deconfigure | abort-remove)
+    deb-systemd-helper unmask bookclerkd.service >/dev/null || true
+    if deb-systemd-helper --quiet was-enabled bookclerkd.service; then
+      deb-systemd-helper enable bookclerkd.service >/dev/null || true
+    else
+      deb-systemd-helper update-state bookclerkd.service >/dev/null || true
+    fi
+    if [ -d /run/systemd/system ]; then
+      systemctl --system daemon-reload >/dev/null || true
+      # Starts a stopped service too: after `apt remove` and another install,
+      # dpkg still passes the old version. A disabled one stays stopped.
+      deb-systemd-invoke restart bookclerkd.service >/dev/null || true
+    fi
+    ;;
+esac
+
+if [ "$1" = configure ] && [ -z "$2" ]; then
+  echo "Bookclerk is set up as a service that only this computer can reach."
+  echo "To finish setting it up, run: sudo bookclerk login"
+fi

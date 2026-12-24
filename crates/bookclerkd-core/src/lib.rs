@@ -61,6 +61,7 @@ pub mod node_transport;
 pub mod openapi;
 pub mod origin;
 pub mod patron_scopes;
+pub mod patron_sharing;
 pub mod personal_sync;
 pub mod registry;
 pub mod remote_bindings;
@@ -71,6 +72,7 @@ pub mod routes;
 pub mod samples;
 pub mod second_factor;
 pub mod single_flight;
+pub mod store_sync;
 pub mod taste_profiles;
 pub mod work_vectors;
 

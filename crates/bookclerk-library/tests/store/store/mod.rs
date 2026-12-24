@@ -15,6 +15,7 @@ mod account_mail_tests;
 mod entity_identity_tests;
 mod notifications_tests;
 mod paging_tests;
+mod personal_events_tests;
 mod recovery_codes_tests;
 mod recovery_requests_tests;
 /// The store's own tests, and helpers the other test modules share.
@@ -38,6 +39,14 @@ pub mod evidence_checks;
 pub mod follows;
 /// The library's `library_index` module, re-exported with its tests beside it.
 pub mod library_index;
+/// The tests of the library's `library_stats` module.
+pub mod library_stats;
+/// The tests of the library's `listening_history` module.
+pub mod listening_history;
+/// The library's `listening_stats` module, re-exported with its tests beside it.
+pub mod listening_stats;
+/// The tests of the library's `patron_places` module.
+pub mod patron_places;
 /// The library's `person_records` module, re-exported with its tests beside it.
 pub mod person_records;
 /// The library's `playback` module, re-exported with its tests beside it.

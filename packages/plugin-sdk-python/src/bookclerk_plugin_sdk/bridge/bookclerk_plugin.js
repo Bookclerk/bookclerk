@@ -3931,12 +3931,14 @@ var SignInResponseCodec = {
       }
     }
     s.setData(1, v.body ?? EMPTY_BYTES);
+    s.setBool(16, v.finished ?? false);
   },
   read(s, caps) {
     return {
       status: s.getUint16(0),
       headers: s.getStructList(0, 0, 2).map((item) => OriginHeaderCodec.read(item, caps)),
-      body: s.getData(1)
+      body: s.getData(1),
+      finished: s.getBool(16)
     };
   }
 };
@@ -8585,6 +8587,112 @@ var EventAckParamsCodec = {
     };
   }
 };
+var ListeningSessionsParamsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.cursor ?? "");
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      cursor: s.getText(0)
+    };
+  }
+};
+var ListeningSessionCodec = {
+  dataWords: 3,
+  pointerCount: 4,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.sessionId ?? "");
+    s.setText(1, v.externalUserId ?? "");
+    if (v.asin !== void 0) {
+      s.setText(2, v.asin ?? "");
+    }
+    if (v.isbn !== void 0) {
+      s.setText(3, v.isbn ?? "");
+    }
+    s.setUint64(0, BigInt(v.startedAtUnixMs ?? 0));
+    s.setUint64(1, BigInt(v.endedAtUnixMs ?? 0));
+    s.setFloat64(2, v.listenedSeconds ?? 0);
+  },
+  read(s, caps) {
+    void caps;
+    const out = {
+      sessionId: s.getText(0),
+      externalUserId: s.getText(1),
+      startedAtUnixMs: Number(s.getUint64(0)),
+      endedAtUnixMs: Number(s.getUint64(1)),
+      listenedSeconds: s.getFloat64(2)
+    };
+    const asinValue = s.getText(2);
+    if (!(asinValue === "")) {
+      out.asin = asinValue;
+    }
+    const isbnValue = s.getText(3);
+    if (!(isbnValue === "")) {
+      out.isbn = isbnValue;
+    }
+    return out;
+  }
+};
+var ListeningSessionsResultCodec = {
+  dataWords: 1,
+  pointerCount: 2,
+  write(s, v, caps) {
+    {
+      const list = v.items ?? [];
+      const items = s.initStructList(0, list.length, 3, 4);
+      for (let i = 0; i < items.length; i++) {
+        ListeningSessionCodec.write(items[i], list[i], caps);
+      }
+    }
+    s.setText(1, v.cursor ?? "");
+    s.setBool(0, v.more ?? false);
+  },
+  read(s, caps) {
+    return {
+      items: s.getStructList(0, 3, 4).map((item) => ListeningSessionCodec.read(item, caps)),
+      cursor: s.getText(1),
+      more: s.getBool(0)
+    };
+  }
+};
+var ListeningSessionsReplyCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          ListeningSessionsResultCodec.write(s.initStruct(0, 1, 2), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("ListeningSessionsReply", v.kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: ListeningSessionsResultCodec.read(s.getStruct(0, 1, 2), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("ListeningSessionsReply", disc);
+    }
+  }
+};
 var ObservabilityBatchCodec = {
   dataWords: 5,
   pointerCount: 1,
@@ -12892,6 +13000,34 @@ var RemoteLibraryAckEventsResultsCodec = {
     };
   }
 };
+var RemoteLibraryListeningSessionsParamsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.params != null) {
+      ListeningSessionsParamsCodec.write(s.initStruct(0, 0, 1), v.params, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      params: ListeningSessionsParamsCodec.read(s.getStruct(0, 0, 1), caps)
+    };
+  }
+};
+var RemoteLibraryListeningSessionsResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      ListeningSessionsReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: ListeningSessionsReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
 var PluginCliDescribeParamsCodec = {
   dataWords: 0,
   pointerCount: 0,
@@ -16625,6 +16761,14 @@ function hintResult(value) {
   }
   return { found: value != null, hint: value ?? void 0, records: [] };
 }
+var okListeningSessions = (value) => {
+  const page = value ?? {};
+  return okValue({
+    items: asList(page.items),
+    cursor: page.cursor ?? "",
+    more: page.more === true
+  });
+};
 var okHits = (value) => okValue({ hits: asList(value) });
 var okRecords = (value) => {
   if (!Array.isArray(value)) {
@@ -17264,7 +17408,8 @@ var METHODS = {
     scanLibrary: withParams("remoteLibrary", "scanLibrary", RemoteLibraryScanLibraryParamsCodec, RemoteLibraryScanLibraryResultsCodec, okEmpty),
     syncListening: withoutParams("remoteLibrary", "syncListening", RemoteLibrarySyncListeningParamsCodec, RemoteLibrarySyncListeningResultsCodec, (value) => okValue({ items: asList(value) })),
     pollEvents: withParams("remoteLibrary", "pollEvents", RemoteLibraryPollEventsParamsCodec, RemoteLibraryPollEventsResultsCodec, (value) => okValue({ users: asList(value) })),
-    ackEvents: withParams("remoteLibrary", "ackEvents", RemoteLibraryAckEventsParamsCodec, RemoteLibraryAckEventsResultsCodec, okEmpty)
+    ackEvents: withParams("remoteLibrary", "ackEvents", RemoteLibraryAckEventsParamsCodec, RemoteLibraryAckEventsResultsCodec, okEmpty),
+    listeningSessions: withParams("remoteLibrary", "listeningSessions", RemoteLibraryListeningSessionsParamsCodec, RemoteLibraryListeningSessionsResultsCodec, okListeningSessions)
   },
   EventConsumer: {
     event: spec({
@@ -19849,7 +19994,8 @@ var StorefrontEntrypoint = class extends NamedEntrypoint {
    * The host serves `params.signIn.path` (from `loginStart`'s
    * {@link LoginParams}) on the library's own origin and hands every request
    * under it here; answer with the page, a redirect under that path or to
-   * the provider's `https://` page, or the "you can close this tab" page.
+   * the provider's `https://` page, or the "you can close this tab" page
+   * with `finished` set, which the host replaces with its own.
    *
    * @param _params - Session id plus the browser request.
    * @returns The answer the host serves (it keeps only `content-type` and
@@ -20295,7 +20441,8 @@ var REMOTE_LIBRARY_METHODS = Object.freeze([
   "scanLibrary",
   "syncListening",
   "pollEvents",
-  "ackEvents"
+  "ackEvents",
+  "listeningSessions"
 ]);
 var RemoteLibraryEntrypoint = class extends NamedEntrypoint {
   static bookclerkMethods = REMOTE_LIBRARY_METHODS;
@@ -20371,6 +20518,20 @@ var RemoteLibraryEntrypoint = class extends NamedEntrypoint {
    */
   ackEvents(_params) {
     return Promise.resolve();
+  }
+  /**
+   * One page of the listening sessions the remote library recorded: what is
+   * new or changed since `params.cursor`, which the host stores and sends
+   * back. A session sent again under its id replaces the stored one. Leave
+   * this out when the remote library keeps no sessions.
+   *
+   * @param _params - The cursor of the last page the host stored; empty to
+   *   begin.
+   * @returns The sessions, the cursor after them, and whether to ask again
+   *   now.
+   */
+  listeningSessions(_params) {
+    return Promise.reject(unsupported("listeningSessions"));
   }
 };
 var ADAPTER_SESSIONS = /* @__PURE__ */ new Map();

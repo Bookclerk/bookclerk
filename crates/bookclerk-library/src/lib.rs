@@ -126,6 +126,7 @@ pub use binding_schema::{apply_binding_bootstrap, binding_bootstrap_plan};
 /// The unit credential name an administrator seals the key under
 /// (`LoadCredentialEncrypted=bookclerk-master-key`).
 pub use bookclerk_keystore::CREDENTIAL_NAME as SYSTEMD_CREDENTIAL_NAME;
+pub use bookclerk_library_schema::host_events;
 pub use bookclerk_plugin_abi::{AdapterBackupOps, GuestSqlPolicy, SharedAdapterBackupOps};
 /// The data model's closed vocabularies, as the library's read types carry them.
 pub use bookclerk_resolve::{
@@ -142,6 +143,14 @@ pub use db_atomic::{
 };
 pub use email::gravatar_hash;
 pub use error::{EntityKind, LibraryError, Missing, Result};
+pub use host_events::{
+    acquire_event_type, BOOK_ACQUIRED, BOOK_ACQUIRE_FAILED, BOOK_ACQUIRE_RESET,
+    BOOK_DOWNLOAD_STARTED, BOOK_QUEUED, FOLLOW_ADDED, FOLLOW_REMOVED, FOLLOW_UPDATED,
+    HOLDING_ACCESS_ENDED, HOLDING_ACCESS_RESTORED, HOLDING_ADDED, HOLDING_REMOVED,
+    INGEST_BATCH_FINISHED, PROGRESS_FINISHED, PROGRESS_STARTED, PROGRESS_SYNCED, PROGRESS_UPDATED,
+    RATING_REMOVED, RATING_SAVED, READING_STATUS_CHANGED, REVIEW_REMOVED, REVIEW_SAVED,
+    WISHLIST_ADDED, WISHLIST_REMOVED, WISHLIST_UPDATED,
+};
 pub use host_schema::{
     apply_host_schema, apply_host_schema_with_batch, apply_host_schema_with_batch_opts,
     apply_host_schema_with_options, current_schema_state, current_schema_state_in,
@@ -195,11 +204,10 @@ pub use models::{
     TitleRequestSourceRecord, UserIntegrationHint, UserInviteRecord, UserListeningHint,
     UserPreferences, UserPreferencesEdit, UserPresenceExtras, UserRecord, UserRole, UserSsoPicture,
     UserStatus, UserTitleState, WishlistPurchaseHint, WishlistStoreEdition, WorkRecord,
-    CORE_EVENTS_QUEUE, EDITION_ACQUIRE_CHANGED, EVENT_DELIVERY_DEFAULT_RETENTION_SECS,
-    EVENT_DELIVERY_MAX_ATTEMPTS, EVENT_RESOURCE_CLASS_NETWORK, EVENT_SUBSCRIBER_HEARTBEAT_TTL_SECS,
-    FOLLOW_CHANGED, HOST_CONSUMER_PREFIX, INGEST_BATCH_FINISHED, JOB_PAYLOAD_VERSION,
-    LISTENING_SYNCED, MAX_QUEUE_NAME_LEN, MAX_QUEUE_WISHERS, NODE_QUEUE_PREFIX, OPERATOR_PREFS_KEY,
-    QUEUE_CONTENT_TYPE_BYTES, QUEUE_CONTENT_TYPE_JSON, QUEUE_CONTENT_TYPE_TEXT, WISHLIST_CHANGED,
+    CORE_EVENTS_QUEUE, EVENT_DELIVERY_DEFAULT_RETENTION_SECS, EVENT_DELIVERY_MAX_ATTEMPTS,
+    EVENT_RESOURCE_CLASS_NETWORK, EVENT_SUBSCRIBER_HEARTBEAT_TTL_SECS, HOST_CONSUMER_PREFIX,
+    JOB_PAYLOAD_VERSION, MAX_QUEUE_NAME_LEN, MAX_QUEUE_WISHERS, NODE_QUEUE_PREFIX,
+    OPERATOR_PREFS_KEY, QUEUE_CONTENT_TYPE_BYTES, QUEUE_CONTENT_TYPE_JSON, QUEUE_CONTENT_TYPE_TEXT,
 };
 pub use named_atomic::{NamedAtomicBackend, NamedAtomicRunner};
 pub use operator_token::{
@@ -260,10 +268,11 @@ pub use store::{
     },
     chapters::{
         copy_source_id, resolve_chapters, Chapter, ChapterCheck, ChapterClaim, ChapterClaimWrite,
-        ChapterDigest, ChapterInput, ChapterLanguage, ChapterList, ChapterSource,
+        ChapterDigest, ChapterInput, ChapterLanguage, ChapterList, ChapterListPrune, ChapterSource,
         ChapterSourceKind, ChapterSpan, ChaptersOutcome, ClaimQuality, EditionChapters, MarkerKind,
-        ProviderQuality, COPY_RUNTIME_TOLERANCE_MS, DELIVERY_SOURCE_PREFIX, MAX_CHAPTERS,
-        MAX_CHAPTER_DEPTH, MAX_CHAPTER_START_MS, MAX_CHAPTER_TITLE_BYTES,
+        ProviderQuality, CHAPTER_LIST_PRUNE_BATCH, COPY_RUNTIME_TOLERANCE_MS,
+        DELIVERY_SOURCE_PREFIX, MAX_CHAPTERS, MAX_CHAPTER_DEPTH, MAX_CHAPTER_START_MS,
+        MAX_CHAPTER_TITLE_BYTES,
     },
     chapters_request::{
         parse_chapter_edit_request, parse_chapter_pin_request, ChapterEditBody, ChapterEditEntry,
@@ -276,7 +285,8 @@ pub use store::{
     entity_pages::{
         BrowseKind, EntityBrowseCursor, EntityBrowsePage, EntityBrowseRow, EntityRef,
         EntityStoreText, EntityWorks, PersonPageRows, PersonRole, SeriesEntryRow, SeriesPageRows,
-        MAX_BROWSE_CURSOR_BYTES, MAX_BROWSE_CURSOR_FIELD_BYTES,
+        TastePageCursor, TastePageCursorError, MAX_BROWSE_CURSOR_BYTES,
+        MAX_BROWSE_CURSOR_FIELD_BYTES,
     },
     event_outbox::{deliver_after_for, prepare_publish_domain_event, EventPruneStep},
     evidence_checks::{
@@ -290,10 +300,22 @@ pub use store::{
         call_number, edition_id_for_listing, holding_from_book, listing_from_book, TitleQuery,
         WorkEnrichment,
     },
+    library_stats::{
+        FurthestPlace, PatronRating, PlayingNow, SeriesShelf, ShelfWork, WorkFacetValue,
+    },
     listening::{ListeningIdentifiers, ListeningMatch, ListeningProgressWrite},
+    listening_history::{HistoryPeople, HistoryRead},
+    listening_stats::{
+        current_run, longest_run, longest_sitting, slot_of, slot_start, DayListening,
+        EditionListening, FinishedWork, GoalKind, ListeningGoal, ListeningSettings,
+        ListeningSettingsEdit, OutsideSession, Run, Sitting, SlotListening, StatsZone,
+        LISTENED_DAY_MS, MAX_GOAL_TARGET, MAX_OUTSIDE_SESSION_ID_BYTES, SLOT_SECS,
+    },
     other_language_files,
     overrides::{ConflictCursor, PinOutcome, ResolutionConflict, MAX_CONFLICT_PAGE},
     pacing::{AccountPaceState, DownloadId, DownloadStarter},
+    patron_places::{EditionPlace, PatronFace, PatronPlace, PatronShare, Telling, WorkPlaces},
+    personal_events::ChangeOrigin,
     personal_merge::{
         plan_title, plan_title_on, plan_work_titles, Agreed, CopyTimelineCut, LocalPersonal,
         Observed, PersonalBaseline, PersonalPull, PulledTimes, Ratings, ReadingDates,
@@ -306,10 +328,10 @@ pub use store::{
         ReviewRequest, SettledReading,
     },
     playback::{
-        reaches_end, Bookmark, NewPlaybackSession, OfflineListening, PlaybackChange,
-        PlaybackEdition, PlaybackEvent, PlaybackMs, PlaybackProgress, PlaybackProgressEdit,
+        reaches_end, Bookmark, EditionProgress, EditionProgressEdit, FurthestHeard,
+        NewPlaybackSession, OfflineListening, PlaybackChange, PlaybackEdition, PlaybackMs,
         PlaybackSession, PlaybackSync, PlayedCopy, PlayerKind, PositionCopy, ProgressCursor,
-        MAX_BOOKMARKS_PER_EDITION, MAX_BOOKMARK_TITLE_BYTES, MAX_PLAYBACK_MS,
+        ProgressEvent, MAX_BOOKMARKS_PER_EDITION, MAX_BOOKMARK_TITLE_BYTES, MAX_PLAYBACK_MS,
         MAX_PLAYER_NAME_BYTES,
     },
     playback_request::{
@@ -367,7 +389,7 @@ pub use store::{
     TasteInputDigest, TasteInputFence, TastePublication, TastePublished, TasteRevision,
     TitleHolding, TrackGroup, TrackWork, UnlabelledAudio, UnprobedFile, UserBookFields, WishWork,
     WorkRecording, ACQUIRED_KEYS_MAX_PAGE, ACQUIRE_WRITER, COPY_RETRY_BASE_DELAY,
-    COPY_RETRY_MAX_DELAY, EDITION_LOOKUP_REFRESH, HOLDING_REMOVED, MAX_COPY_ATTEMPTS, MAX_FOLLOWS,
+    COPY_RETRY_MAX_DELAY, EDITION_LOOKUP_REFRESH, MAX_COPY_ATTEMPTS, MAX_FOLLOWS,
     MAX_LOOKUP_AUDIO_ISBNS, MAX_QUEUE_REASONS, OBJECT_TOMBSTONE_DAYS,
 };
 pub use store::{
@@ -380,13 +402,17 @@ pub use store::{
 };
 pub use store::{parse_preferences_patch, PatchPreferencesBody};
 pub use store::{
+    parse_shared_goal_request, parse_stats_query, parse_stats_settings_request, GoalBody,
+    SharedGoalBody, StatsAsk, StatsPeriod, StatsSettingsBody, MAX_SHARED_GOAL_HOURS,
+};
+pub use store::{
     parse_taste_axis_request, parse_taste_matches_request, parse_taste_radar_request,
     parse_taste_settings_request, AxisChoiceBody, MatchesRequest, RadarBook, RadarRequest,
     TasteSettingsBody, MAX_MATCH_BOOKS, MAX_RADAR_TITLE_BYTES,
 };
 pub use store::{
-    parse_works_filters, ListeningStage, MatchFloor, WorkListening, WorkRowNames, WorksFilters,
-    MAX_WORKS_FILTER_VALUES, MAX_WORKS_FILTER_VALUE_BYTES,
+    parse_works_filters, ByTaste, ListeningStage, MatchFloor, WorkListening, WorkRowNames,
+    WorksFilters, MAX_WORKS_FILTER_VALUES, MAX_WORKS_FILTER_VALUE_BYTES,
 };
 pub use store::{
     passage_backoff, NewVector, PassageWork, SpaceCoverage, StampedVector, StoredPassage,

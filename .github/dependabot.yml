@@ -133,7 +133,7 @@ updates:
       - "/crates/bookclerk-plugins/optional/destination-b2"
       - "/crates/bookclerk-plugins/optional/destination-r2"
       - "/crates/bookclerk-plugins/optional/destination-s3"
-      - "/crates/bookclerk-plugins/optional/media-download"
+      - "/crates/bookclerk-plugins/platform/media-download"
       - "/crates/bookclerk-plugins/optional/feeds-bestsellers"
       - "/crates/bookclerk-plugins/optional/ingress-cloudflare"
       - "/crates/bookclerk-plugins/optional/ingress-cloudflare-dns"
@@ -141,7 +141,7 @@ updates:
       - "/crates/bookclerk-plugins/optional/ingress-ngrok"
       - "/crates/bookclerk-plugins/optional/integration-audiobookshelf"
       - "/crates/bookclerk-plugins/optional/metadata-audnexus"
-      - "/crates/bookclerk-plugins/optional/metadata-files"
+      - "/crates/bookclerk-plugins/platform/metadata-files"
       - "/crates/bookclerk-plugins/optional/metadata-hardcover"
       - "/crates/bookclerk-plugins/optional/metadata-openlibrary"
       - "/crates/bookclerk-plugins/optional/metadata-wikipedia"
@@ -199,9 +199,10 @@ updates:
 
   # The email notifier bundles React and React Email (and builds with
   # esbuild) into its committed modules/index.js, so most updates here need
-  # `npm run build` in that directory before the modules drift check passes
-  # (#1692). It has a pull request of its own, so that one doesn't hold
-  # back the npm-tooling round.
+  # it rebuilt before the modules drift check passes (#1692);
+  # dependabot-notifier-bundle.yml commits the rebuild to the pull request.
+  # It has a pull request of its own, so that one doesn't hold back the
+  # npm-tooling round.
   - package-ecosystem: npm
     directory: "/crates/bookclerk-plugins/optional/notifier-email"
     schedule:

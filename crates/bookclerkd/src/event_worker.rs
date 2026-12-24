@@ -205,6 +205,7 @@ fn host_consumer_ids(files_dir: &std::path::Path, node_id: &str) -> Vec<String> 
     ids.push(crate::discover_events::DISCOVER_CONSUMER_ID.to_string());
     ids.push(crate::search_index::consumer_id(node_id));
     ids.push(crate::library_index::LIBRARY_INDEX_CONSUMER_ID.to_string());
+    ids.push(crate::store_sync::STORE_SYNC_CONSUMER_ID.to_string());
     ids
 }
 
@@ -219,6 +220,7 @@ fn spawn_delivery_worker(state: Arc<AppState>, deliveries: Arc<tokio::sync::Noti
         let mut ranks = RankCache::default();
         loop {
             let library = state.library_snapshot().await;
+            let pass_started = chrono::Utc::now();
             if let Err(err) = library.reclaim_expired_event_deliveries().await {
                 warn!(error = %err, "event delivery reclaim failed");
             }
@@ -254,10 +256,19 @@ fn spawn_delivery_worker(state: Arc<AppState>, deliveries: Arc<tokio::sync::Noti
                 Ok(None) => {
                     // Nothing claimable: sleep until the dispatcher wrote
                     // deliveries (notify), any delivery write commits
-                    // (signal), a retry or resume comes due, or the
-                    // backstop, which also reclaims expired leases.
+                    // (signal), a retry or resume comes due, a running
+                    // delivery's lease runs out, or the backstop.
                     let due = next_delivery_due(&library, &groups, claim_started).await;
-                    idle.wait(due, deliveries.notified()).await;
+                    let lease_expiry =
+                        match library.next_event_delivery_lease_expiry(pass_started).await {
+                            Ok(expiry) => expiry,
+                            Err(err) => {
+                                warn!(error = %err, "next delivery lease expiry unreadable");
+                                None
+                            }
+                        };
+                    let look = crate::idle_wait::next_look(due, lease_expiry);
+                    idle.wait(look, deliveries.notified()).await;
                 }
                 Err(err) => {
                     warn!(error = %err, "lease_next_event_delivery failed");
@@ -300,6 +311,7 @@ pub async fn upsert_event_subscriber_catalog(state: &AppState) {
     crate::discover_events::upsert_catalog_row(&library, &node_id).await;
     crate::search_index::upsert_catalog_row(&library, &node_id).await;
     crate::library_index::upsert_catalog_row(&library, &node_id).await;
+    crate::store_sync::upsert_catalog_row(&library, &node_id).await;
     members.extend(host_consumer_ids(&cfg.paths().files_dir, &node_id));
     let loaded_instances: std::collections::HashSet<&str> = loaded
         .iter()
@@ -1186,6 +1198,10 @@ async fn run_delivery(
     }
     if crate::discover_events::is_discover_consumer_id(&delivery.plugin_id) {
         crate::discover_events::run_discover_delivery(state, library, &event, &delivery).await;
+        return;
+    }
+    if crate::store_sync::is_store_sync_consumer_id(&delivery.plugin_id) {
+        crate::store_sync::run_store_sync_delivery(state, library, &event, &delivery).await;
         return;
     }
     if crate::library_index::is_library_index_consumer_id(&delivery.plugin_id) {

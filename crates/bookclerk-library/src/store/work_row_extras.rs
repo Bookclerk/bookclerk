@@ -15,7 +15,7 @@ use super::library_model::{find_chunked, find_chunked_paged};
 use super::playback::PlaybackMs;
 use super::{parse_dt, parse_dt_opt, LibraryStore};
 use crate::entities::{
-    editions, expressions, library_work_facets, listening_progress, playback_progress,
+    editions, expressions, library_work_facets, listening_progress, edition_progress,
     portal_identities, user_title_state, works,
 };
 use crate::error::Result;
@@ -250,9 +250,9 @@ impl LibraryStore {
         &self,
         user_id: i64,
         work_ids: &[String],
-    ) -> Result<Vec<(String, playback_progress::Model)>> {
-        use playback_progress::Column as P;
-        let mut rows = find_chunked_paged::<playback_progress::Entity, _>(
+    ) -> Result<Vec<(String, edition_progress::Model)>> {
+        use edition_progress::Column as P;
+        let mut rows = find_chunked_paged::<edition_progress::Entity, _>(
             self,
             work_ids,
             &[P::EditionId],
@@ -270,7 +270,7 @@ impl LibraryStore {
                             .is_in(part.iter().cloned()),
                     )
                     .to_owned();
-                playback_progress::Entity::find()
+                edition_progress::Entity::find()
                     .filter(P::UserId.eq(user_id))
                     .filter(P::EditionId.in_subquery(editions))
             },

@@ -18,7 +18,7 @@ type Phase =
 
 /** Props for {@link ClerkCallbackPage}. */
 export interface ClerkCallbackPageProps {
-  /** Opens Settings → Library (where the library cards are listed). */
+  /** Opens Settings → Other libraries (where the library cards are listed). */
   onOpenLibrary: () => void;
 }
 
@@ -44,7 +44,7 @@ export function ClerkCallbackPage({ onOpenLibrary }: ClerkCallbackPageProps) {
       : {
           kind: "failed",
           message:
-            "This page has nothing to finish. Start Sign in with a library card in Settings → Library again.",
+            "This page has nothing to finish. Start Sign in with a library card in Settings → Other libraries again.",
           retry: false,
         },
   );
@@ -110,7 +110,7 @@ export function ClerkCallbackPage({ onOpenLibrary }: ClerkCallbackPageProps) {
             variant={phase.retry ? "secondary" : "primary"}
             onClick={onOpenLibrary}
           >
-            Back to Settings → Library
+            Back to Settings → Other libraries
           </Button>
         </div>
       </JoinShell>
@@ -134,7 +134,7 @@ export function ClerkCallbackPage({ onOpenLibrary }: ClerkCallbackPageProps) {
           Open your books
         </Button>
         <Button type="button" variant="secondary" onClick={onOpenLibrary}>
-          Settings → Library
+          Settings → Other libraries
         </Button>
       </div>
     </JoinShell>

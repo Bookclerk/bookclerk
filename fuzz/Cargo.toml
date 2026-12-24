@@ -218,6 +218,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "listening_history_reply"
+path = "fuzz_targets/listening_history_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "metadata_editions_reply"
 path = "fuzz_targets/metadata_editions_reply.rs"
 test = false
@@ -596,6 +603,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "chapter_write"
+path = "fuzz_targets/chapter_write.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "media_keep_codec"
 path = "fuzz_targets/media_keep_codec.rs"
 test = false
@@ -673,6 +687,20 @@ doc = false
 bench = false
 
 [[bin]]
+name = "clerk_stores_answer"
+path = "fuzz_targets/clerk_stores_answer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "clerk_store_request"
+path = "fuzz_targets/clerk_store_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "copy_range"
 path = "fuzz_targets/copy_range.rs"
 test = false
@@ -710,6 +738,13 @@ bench = false
 [[bin]]
 name = "members_books_request"
 path = "fuzz_targets/members_books_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "patron_sharing_request"
+path = "fuzz_targets/patron_sharing_request.rs"
 test = false
 doc = false
 bench = false
@@ -794,6 +829,13 @@ bench = false
 [[bin]]
 name = "follow_request"
 path = "fuzz_targets/follow_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "stats_request"
+path = "fuzz_targets/stats_request.rs"
 test = false
 doc = false
 bench = false

@@ -970,6 +970,12 @@ pub(crate) mod tests {
             self.texts.load(Ordering::SeqCst)
         }
 
+        /// Answers as `revision` while listing another, which callers
+        /// refuse as a failed run.
+        pub(crate) fn answer_as(&self, revision: &str) {
+            *self.answers_as.lock().unwrap() = Some(revision.into());
+        }
+
         /// The revision it lists.
         fn revision(&self) -> String {
             self.revision.lock().unwrap().clone()

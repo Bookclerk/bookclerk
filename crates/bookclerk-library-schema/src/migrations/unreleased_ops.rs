@@ -198,6 +198,20 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
     )",
     ),
+    // What one patron shows the other patrons of themselves
+    // (`store::patron_places`): `places` is their place in a book both
+    // play, `stats` their listening on the Stats page. No row means they
+    // show both. Hiding is mutual: a patron who hides one sees nobody
+    // else's either.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS patron_sharing (
+        user_id INTEGER PRIMARY KEY,
+        places INTEGER NOT NULL DEFAULT 1 CHECK (places IN (0, 1)),
+        stats INTEGER NOT NULL DEFAULT 1 CHECK (stats IN (0, 1)),
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+    )",
+    ),
     // One Administrator's overrides of the library's default Administrator
     // switches (`control_plane::admin_controls`), set by an Owner or the
     // operator: JSON with only the switches that differ from the default.
@@ -2286,8 +2300,8 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     // holding's queued, downloading or failed attempt. An edition with no
     // row is not acquired. The `pdf_*` columns hold the edition's companion
     // PDF the same way, with `pdf_holding_id` the holding whose write set
-    // them. `announce_round` is the id of the last `edition_acquire_changed`
-    // event published for the edition, set under the row's lock; a
+    // them. `announce_round` is the id of the last acquire event
+    // but `book_acquired` published for the edition, set under the row's lock; a
     // `book_acquired` dedup key ends with it, so an acquire announces once
     // per round.
     MigrationOp::Schema(
@@ -2892,7 +2906,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     // or none was chosen: a file with a stream per language has a
     // timeline per language.
     MigrationOp::Schema(
-        r"CREATE TABLE IF NOT EXISTS playback_progress (
+        r"CREATE TABLE IF NOT EXISTS edition_progress (
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         edition_id TEXT NOT NULL REFERENCES editions(id) ON DELETE CASCADE,
         position_ms INTEGER NOT NULL DEFAULT 0,
@@ -2910,7 +2924,28 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     ),
     // Continue listening reads one person's rows, most recent first.
     MigrationOp::Schema(
-        r"CREATE INDEX IF NOT EXISTS idx_playback_progress_recent ON playback_progress(user_id, updated_at)",
+        r"CREATE INDEX IF NOT EXISTS idx_edition_progress_recent ON edition_progress(user_id, updated_at)",
+    ),
+    // The furthest place one person has heard in one edition, a row per
+    // language since each has its own timeline (`''` as in
+    // `edition_progress`). Going back or starting over never lowers it.
+    // The cut is that of the copy `furthest_ms` was measured on, `NULL`
+    // when unknown; it changes only together with the place.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS playback_furthest (
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        edition_id TEXT NOT NULL REFERENCES editions(id) ON DELETE CASCADE,
+        language TEXT NOT NULL DEFAULT '',
+        furthest_ms INTEGER NOT NULL,
+        lead_in_cut_ms INTEGER,
+        tail_cut_ms INTEGER,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, edition_id, language)
+    )",
+    ),
+    // Who has heard how much of one book, across its patrons.
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_playback_furthest_edition ON playback_furthest(edition_id, user_id)",
     ),
     // One stretch of listening on one player. The row is also the leave to
     // stream the edition's files from `destination` on `serving_node_id`:
@@ -2918,7 +2953,11 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     // and that the files are still the ones `files_digest` was made from.
     // Closed sessions stay as listening history. `language` is the
     // language the session plays (normalized, `en`) when its files hold a
-    // stream per language, else `''`.
+    // stream per language, else `''`. `run_from_ms` is where the part
+    // being heard without a jump began: the furthest place heard moves only
+    // past a place the person listened up to, not one they skipped to.
+    // `run_skipped_ms` is how much of that part they passed faster than a
+    // player plays, which may only be a little in all.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS playback_sessions (
         id TEXT PRIMARY KEY NOT NULL,
@@ -2937,11 +2976,59 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         closed_at TEXT,
         language TEXT NOT NULL DEFAULT '',
         lead_in_cut_ms INTEGER,
-        tail_cut_ms INTEGER
+        tail_cut_ms INTEGER,
+        run_from_ms INTEGER NOT NULL DEFAULT 0,
+        run_skipped_ms INTEGER NOT NULL DEFAULT 0
     )",
     ),
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_playback_sessions_user ON playback_sessions(user_id, started_at)",
+    ),
+    // When each person listened, by quarter hour: `slot` is the Unix time in
+    // seconds over 900, so the days of any time zone can be added up from
+    // whole rows. `session_id` is the play session that heard it, or
+    // `<source>:<id>` for one another program kept (an app that played
+    // offline, an Audiobookshelf server); such a session is written again
+    // as a whole when it is reported again.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS listening_slots (
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        session_id TEXT NOT NULL,
+        slot INTEGER NOT NULL,
+        edition_id TEXT NOT NULL REFERENCES editions(id) ON DELETE CASCADE,
+        listened_ms INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (session_id, user_id, slot)
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_listening_slots_user ON listening_slots(user_id, slot)",
+    ),
+    // What a patron set for their listening stats: the time zone their days
+    // are counted in, their goal for the year (`goal_kind` with
+    // `goal_target` books or hours, both `NULL` with no goal), and when
+    // they answered the note that patrons see each other's listening.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS listening_settings (
+        user_id INTEGER PRIMARY KEY NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        time_zone TEXT,
+        goal_kind TEXT CHECK (goal_kind IN ('books', 'hours')),
+        goal_target INTEGER,
+        notice_seen_at TEXT,
+        updated_at TEXT NOT NULL
+    )",
+    ),
+    // How far each integration's listening history was read: `cursor` is
+    // the plugin's own mark after the last page stored, `people` a digest
+    // of who was linked to a patron when the pass that began at `since`
+    // started.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS listening_history_reads (
+        provider TEXT PRIMARY KEY NOT NULL,
+        cursor TEXT NOT NULL DEFAULT '',
+        people TEXT NOT NULL DEFAULT '',
+        since TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )",
     ),
     // Places a person marked in an edition, listed in timeline order.
     MigrationOp::Schema(

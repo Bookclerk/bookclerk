@@ -267,6 +267,7 @@ async fn owning_the_narrated_book_leaves_a_wish_for_the_dramatisation_open() {
                     work_id: work.clone(),
                     edition_id: Some(dramatised_edition.clone()),
                 }),
+                bookclerk_library::ChangeOrigin::Patron,
             )
             .await
             .unwrap();
@@ -339,6 +340,7 @@ async fn owning_the_narrated_book_leaves_a_wish_for_the_dramatisation_open() {
                     work_id: work.clone(),
                     edition_id: Some(narrated_edition.clone()),
                 }),
+                bookclerk_library::ChangeOrigin::Patron,
             )
             .await
             .unwrap();
@@ -357,6 +359,7 @@ async fn owning_the_narrated_book_leaves_a_wish_for_the_dramatisation_open() {
                     work_id: work.clone(),
                     edition_id: None,
                 }),
+                bookclerk_library::ChangeOrigin::Patron,
             )
             .await
             .unwrap();
@@ -389,6 +392,7 @@ async fn owning_the_narrated_book_leaves_a_wish_for_the_dramatisation_open() {
                     work_id: work.clone(),
                     edition_id: Some(dramatised_edition.clone()),
                 }),
+                bookclerk_library::ChangeOrigin::Patron,
             )
             .await
             .unwrap();
@@ -470,6 +474,7 @@ async fn a_typed_wish_wants_any_recording_and_a_fold_keeps_the_track() {
                     work_id: work.clone(),
                     edition_id: None,
                 }),
+                bookclerk_library::ChangeOrigin::Patron,
             )
             .await
             .unwrap();
@@ -627,6 +632,7 @@ async fn an_intake_pass_never_overwrites_a_track_named_after_its_read() {
                     work_id: work.clone(),
                     edition_id: None,
                 }),
+                bookclerk_library::ChangeOrigin::Patron,
             )
             .await
             .unwrap();
@@ -776,6 +782,7 @@ async fn an_intake_pass_never_overwrites_a_track_named_after_its_read() {
                     work_id: work.clone(),
                     edition_id: Some(dramatised.clone()),
                 }),
+                bookclerk_library::ChangeOrigin::Patron,
             )
             .await
             .unwrap();
@@ -789,6 +796,7 @@ async fn an_intake_pass_never_overwrites_a_track_named_after_its_read() {
                     work_id: work.clone(),
                     edition_id: None,
                 }),
+                bookclerk_library::ChangeOrigin::Patron,
             )
             .await
             .unwrap();
@@ -830,11 +838,19 @@ async fn an_intake_pass_never_overwrites_a_track_named_after_its_read() {
             edition_id: None,
         };
         let first = store
-            .create_title_request_for(&unplaced(Some("9781250214720"), None), Some(&unknown))
+            .create_title_request_for(
+                &unplaced(Some("9781250214720"), None),
+                Some(&unknown),
+                bookclerk_library::ChangeOrigin::Patron,
+            )
             .await
             .unwrap();
         let other = store
-            .create_title_request_for(&unplaced(None, Some("B0UNPLACED1")), Some(&unknown))
+            .create_title_request_for(
+                &unplaced(None, Some("B0UNPLACED1")),
+                Some(&unknown),
+                bookclerk_library::ChangeOrigin::Patron,
+            )
             .await
             .unwrap();
         assert_ne!(first.uuid, other.uuid, "{profile:?}");
@@ -862,7 +878,11 @@ async fn an_intake_pass_never_overwrites_a_track_named_after_its_read() {
             ..request(title)
         };
         let erin_dramatised = store
-            .create_title_request_for(&erins("All Systems Red"), Some(&placed))
+            .create_title_request_for(
+                &erins("All Systems Red"),
+                Some(&placed),
+                bookclerk_library::ChangeOrigin::Patron,
+            )
             .await
             .unwrap();
         let erin_unlisted = store
@@ -875,6 +895,7 @@ async fn an_intake_pass_never_overwrites_a_track_named_after_its_read() {
                     work_id: work.clone(),
                     edition_id: Some(unlisted.clone()),
                 }),
+                bookclerk_library::ChangeOrigin::Patron,
             )
             .await
             .unwrap();
@@ -897,6 +918,7 @@ async fn an_intake_pass_never_overwrites_a_track_named_after_its_read() {
                     work_id: work.clone(),
                     edition_id: None,
                 }),
+                bookclerk_library::ChangeOrigin::Patron,
             )
             .await
             .unwrap();

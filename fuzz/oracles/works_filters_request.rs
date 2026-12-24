@@ -18,13 +18,19 @@
 //!   within a facet are dropped, where a `genre` counts once more for each
 //!   `,`, `;`, `|` or `>` in it.
 //!
+//! The same text is also read as the taste's part of a store search
+//! (`GET /api/discover/search`, [`ByTaste::parse`]): what comes before its
+//! first line break as `sort`, the rest as `min_match`, and a text with no
+//! line break as `min_match` alone. `for_you` alone orders by the taste;
+//! `min_match` is refused unless it is blank, `60` or `80`.
+//!
 //! The filters are checked against this file's own reading of the text,
 //! key by key as untyped JSON. Refused text is `Invalid`, never another
 //! error.
 
 use bookclerk_library::{
-    parse_works_filters, AcquireStatus, LibraryError, ListeningStage, MatchFloor, WorksFilters,
-    MAX_WORKS_FILTER_VALUES, MAX_WORKS_FILTER_VALUE_BYTES,
+    parse_works_filters, AcquireStatus, ByTaste, LibraryError, ListeningStage, MatchFloor,
+    WorksFilters, MAX_WORKS_FILTER_VALUES, MAX_WORKS_FILTER_VALUE_BYTES,
 };
 use bookclerk_resolve::{MediaKind, WorkKind};
 use serde_json::Value;
@@ -41,7 +47,7 @@ pub const MAX_INPUT_BYTES: usize = 16 * 1024;
 ///
 /// # Returns
 ///
-/// True when the parser accepted the input.
+/// True when the text was accepted as `filters`.
 ///
 /// # Panics
 ///
@@ -53,6 +59,7 @@ pub fn check(data: &[u8]) -> bool {
     let Ok(text) = std::str::from_utf8(data) else {
         return false;
     };
+    check_by_taste(text);
     let got = parse_works_filters(text);
     let Some(want) = expected(text) else {
         assert!(
@@ -83,6 +90,38 @@ pub fn check(data: &[u8]) -> bool {
         "{text:?}"
     );
     true
+}
+
+/// Reads `text` as the `sort` and `min_match` of a store search.
+fn check_by_taste(text: &str) {
+    let (sort, min_match) = match text.split_once('\n') {
+        Some((sort, min_match)) => (Some(sort), min_match),
+        None => (None, text),
+    };
+    let bare = |value: &str| value.trim_matches(char::is_whitespace).to_string();
+    let name = bare(min_match);
+    let got = ByTaste::parse(sort, Some(min_match));
+    if !name.is_empty() && floor(&name).is_none() {
+        assert!(
+            matches!(got, Err(LibraryError::Invalid(_))),
+            "{text:?}: {got:?}"
+        );
+        return;
+    }
+    let order = sort.is_some_and(|sort| bare(sort) == "for_you");
+    let want = ByTaste {
+        order,
+        floor: floor(&name),
+    };
+    let got = got.unwrap_or_else(|err| panic!("{text:?} refused: {err:?}"));
+    assert_eq!(got, want, "{text:?}");
+    assert_eq!(got.needs_all(), order || !name.is_empty(), "{text:?}");
+    // A search that does not name a least match filters by none.
+    let unnamed = ByTaste { order, floor: None };
+    assert!(
+        matches!(ByTaste::parse(sort, None), Ok(got) if got == unnamed),
+        "{text:?}"
+    );
 }
 
 /// A list of strings, repeats dropped after `read`, which refuses with

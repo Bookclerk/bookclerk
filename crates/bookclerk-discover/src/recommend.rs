@@ -29,7 +29,7 @@ use crate::precompute::{follows_writer_or_series, from_a_follow, only_pool_liste
 use crate::purchase::{
     purchase_hints_for, seed_purchase_hint, seed_source_is_trusted, PurchaseHint,
 };
-use crate::taste_profile::SemanticProfile;
+use crate::taste_profile::{BookFit, RowInterest, SemanticProfile};
 
 /// Per open wish on the global queue. Large enough that multi-user demand
 /// dominates typical local taste scores (~1–25) while recommend signals still
@@ -119,12 +119,13 @@ pub struct Recommendation {
     /// Kept only while a feed is built, not stored or served.
     #[serde(skip)]
     pub taste_points: f64,
-    /// The position, in the subject's taste profile, of the axis the card
-    /// fits best, when it fits one. The "Similar to your books and
-    /// wishes" shelf uses it so that one interest does not fill the row.
+    /// The interest of the subject's taste profile the card ranks by, when
+    /// it fits one. The "Similar to your books and wishes" shelf and the
+    /// store shelves share their rows out by it, so each interest has about
+    /// as much of a row as it has of the taste.
     /// Kept only while a feed is built, not stored or served.
     #[serde(skip)]
-    pub taste_axis: Option<usize>,
+    pub taste_interest: Option<RowInterest>,
     /// Whether only a genre the stores were browsed by brought the card
     /// here, and the subject's taste, measured by meaning, holds nothing
     /// like it; or it is for children, the taste holds next to no
@@ -976,7 +977,7 @@ pub(crate) async fn rank_candidates(
 
         let mut rec = listed_card(c, &opts.region);
         rec.taste_points = similar.map_or(0.0, |similar| similar.score) * f64::from(liking);
-        rec.taste_axis = similar.and_then(|similar| similar.axis);
+        rec.taste_interest = similar.and_then(|similar| similar.interest);
         rec.off_taste = off_taste;
         rec.passed_over = passed_over;
         rec.yields = passed_over || !continues;
@@ -1040,7 +1041,7 @@ pub(crate) async fn rank_candidates(
             work_id: Some(entry.work_id),
             expression_id: entry.expression_id,
             taste_points: similar.map_or(0.0, |similar| similar.score),
-            taste_axis: similar.and_then(|similar| similar.axis),
+            taste_interest: similar.and_then(|similar| similar.interest),
             title: entry.title,
             authors: entry.authors,
             narrators: entry.narrators,
@@ -1518,6 +1519,19 @@ pub(crate) fn liked_person_share(fit: f32) -> f64 {
     f64::from(((fit - AXIS_MIN_FIT) / (AXIS_FULL_FIT - AXIS_MIN_FIT)).clamp(0.0, 1.0))
 }
 
+/// A text against a taste's axes: its fit to the taste, its cosine to the
+/// closest axis, and the interest it ranks by.
+type AxisFitOf = (f32, f32, Option<RowInterest>);
+
+/// `fit`, of a book against `semantic`, as a ranking uses it; `None` when
+/// the book was measured on no axis.
+fn axis_fit(semantic: &SemanticProfile, fit: &BookFit) -> Option<AxisFitOf> {
+    let interest = fit
+        .best_axis()
+        .and_then(|at| Some(semantic.axes.get(at)?.row_interest(at)));
+    Some((fit.aggregate, fit.nearest()?, interest))
+}
+
 /// What a text's closeness to a taste's seed works adds to its score.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct SimilarityBoost {
@@ -1526,9 +1540,8 @@ struct SimilarityBoost {
     /// Cosine similarity between the text's vector and the seed centroid,
     /// or the axis the text fits best when the taste has axes.
     similarity: f32,
-    /// The position of the axis the text fits best, for a taste with
-    /// axes.
-    axis: Option<usize>,
+    /// The interest the text ranks by, for a taste with axes.
+    interest: Option<RowInterest>,
 }
 
 /// Least cosine similarity a hash vector needs to count as similar.
@@ -1578,10 +1591,9 @@ const TEXT_EMBED_BUDGET: std::time::Duration = std::time::Duration::from_secs(45
 /// so a fixed threshold on the cosine to the seed centroid is a scale of
 /// its own; it does not depend on the ranking either.
 struct TasteSimilarity {
-    /// Fit to the taste's axes, cosine to the closest axis and the
-    /// position of the best axis, by [`text_hash`]; empty for a taste
-    /// without axes.
-    fits: HashMap<String, (f32, f32, Option<usize>)>,
+    /// How each text fits the taste's axes, by [`text_hash`]; empty for a
+    /// taste without axes.
+    fits: HashMap<String, AxisFitOf>,
     /// The same, by work id, for works on one of the taste's axes: such a
     /// work is measured by its own stored vector against the axis without
     /// itself ([`SemanticProfile::fit_known`]), as the radar measures it,
@@ -1589,7 +1601,7 @@ struct TasteSimilarity {
     /// its vector is not the one its axis was built with, which is no fit
     /// until the profile is built again. A member with no stored vector is
     /// not here, and is measured by its text.
-    known: HashMap<String, Option<(f32, f32, Option<usize>)>>,
+    known: HashMap<String, Option<AxisFitOf>>,
     /// The stand-in's similarity to the seed centroid by [`text_hash`]; a
     /// text without a vector has none. Empty in a model's space.
     similarities: HashMap<String, f32>,
@@ -1732,8 +1744,7 @@ impl TasteSimilarity {
                     // A vector the profile cannot be compared with has no
                     // fit, which is not a fit of nothing.
                     let fit = semantic.fit(space, vector).ok()?;
-                    let nearest = fit.nearest()?;
-                    Some((hash.clone(), (fit.aggregate, nearest, fit.best_axis())))
+                    Some((hash.clone(), axis_fit(semantic, &fit)?))
                 })
                 .collect();
             let members: Vec<String> = works
@@ -1762,7 +1773,7 @@ impl TasteSimilarity {
                     let fit = semantic
                         .fit_known(space, &vector, &id)
                         .ok()
-                        .and_then(|fit| Some((fit.aggregate, fit.nearest()?, fit.best_axis())));
+                        .and_then(|fit| axis_fit(semantic, &fit));
                     Some((id, fit))
                 })
                 .collect();
@@ -1799,7 +1810,7 @@ impl TasteSimilarity {
     /// The axis fit of `text`, of work `work` when known: a work on one of
     /// the taste's axes answers by its own vector (`Some(None)` when it has
     /// no fit), any other text by its text's.
-    fn fit_of(&self, text: &str, work: Option<&str>) -> Option<Option<(f32, f32, Option<usize>)>> {
+    fn fit_of(&self, text: &str, work: Option<&str>) -> Option<Option<AxisFitOf>> {
         if let Some(known) = work.and_then(|work| self.known.get(work)) {
             return Some(*known);
         }
@@ -1834,11 +1845,11 @@ impl TasteSimilarity {
     /// known.
     fn boost_of(&self, text: &str, work: Option<&str>) -> Option<SimilarityBoost> {
         if let Some(found) = self.fit_of(text, work) {
-            let (fit, similarity, axis) = found?;
+            let (fit, similarity, interest) = found?;
             return (fit > AXIS_MIN_FIT).then(|| SimilarityBoost {
                 score: f64::from(fit) * AXIS_FIT_WEIGHT,
                 similarity,
-                axis,
+                interest,
             });
         }
         // Only the stand-in has these.
@@ -1846,7 +1857,7 @@ impl TasteSimilarity {
         (similarity > STAND_IN_MIN_SIMILARITY).then(|| SimilarityBoost {
             score: f64::from(similarity) * STAND_IN_SIMILARITY_WEIGHT,
             similarity,
-            axis: None,
+            interest: None,
         })
     }
 }
@@ -4563,7 +4574,8 @@ mod tests {
         let radar = semantic
             .fit_known_stamped(&space, &works[0].1, "wished", &vector_stamp(&works[0].1))
             .unwrap();
-        let expected = (radar.aggregate, radar.nearest().unwrap(), radar.best_axis());
+        let expected = axis_fit(&semantic, &radar).unwrap();
+        assert_eq!(expected.2.map(|interest| interest.axis), radar.best_axis());
         assert_eq!(
             similarity.fit_of(&text, Some("wished")),
             Some(Some(expected))

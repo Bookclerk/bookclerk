@@ -144,6 +144,8 @@ import type {
   ExtensibleConfig,
   EventAckParams,
   EventPollParams,
+  ListeningSessionsParams,
+  ListeningSessionsResult,
   ExternalUser,
   FetchTitleParams,
   HealthOk,
@@ -3144,7 +3146,8 @@ export class StorefrontEntrypoint<
    * The host serves `params.signIn.path` (from `loginStart`'s
    * {@link LoginParams}) on the library's own origin and hands every request
    * under it here; answer with the page, a redirect under that path or to
-   * the provider's `https://` page, or the "you can close this tab" page.
+   * the provider's `https://` page, or the "you can close this tab" page
+   * with `finished` set, which the host replaces with its own.
    *
    * @param _params - Session id plus the browser request.
    * @returns The answer the host serves (it keeps only `content-type` and
@@ -3623,6 +3626,7 @@ const REMOTE_LIBRARY_METHODS = Object.freeze([
   "syncListening",
   "pollEvents",
   "ackEvents",
+  "listeningSessions",
 ]);
 
 /**
@@ -3707,6 +3711,20 @@ export class RemoteLibraryEntrypoint<
    */
   ackEvents(_params: EventAckParams): Promise<void> {
     return Promise.resolve();
+  }
+  /**
+   * One page of the listening sessions the remote library recorded: what is
+   * new or changed since `params.cursor`, which the host stores and sends
+   * back. A session sent again under its id replaces the stored one. Leave
+   * this out when the remote library keeps no sessions.
+   *
+   * @param _params - The cursor of the last page the host stored; empty to
+   *   begin.
+   * @returns The sessions, the cursor after them, and whether to ask again
+   *   now.
+   */
+  listeningSessions(_params: ListeningSessionsParams): Promise<ListeningSessionsResult> {
+    return Promise.reject(unsupported("listeningSessions"));
   }
 }
 

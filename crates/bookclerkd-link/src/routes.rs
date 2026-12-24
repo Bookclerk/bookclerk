@@ -68,7 +68,7 @@ fn operator_only_routes() -> OpenApiRouter<Arc<AppState>> {
 #[inline(never)]
 fn user_scoped_routes() -> OpenApiRouter<Arc<AppState>> {
     OpenApiRouter::new()
-        // Settings → Library's two sharing settings on a branch (operator
+        // Settings → Branches' two sharing settings on a branch (operator
         // or Owner; the handler checks).
         .routes(routes!(
             crate::library_link::join::get_join_sharing,
@@ -85,6 +85,11 @@ fn user_scoped_routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(crate::clerk_link::api::post_clerk_callback))
         .routes(routes!(crate::clerk_link::api::post_clerk_sign_out))
         .routes(routes!(crate::clerk_link::requests::post_clerk_request))
+        .routes(routes!(crate::clerk_link::stores::get_clerk_stores))
+        .routes(routes!(crate::clerk_link::stores::post_clerk_store_sign_in))
+        .routes(routes!(
+            crate::clerk_link::stores::post_clerk_store_password
+        ))
         // Linked libraries: a patron's own links to their accounts on the
         // libraries this branch joined (the signed-in patron; the
         // handlers check).
@@ -106,7 +111,7 @@ fn user_scoped_routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(
             crate::library_link::connections::post_join_connections_disconnect
         ))
-        // Settings → Library's job cap on a branch (operator or Owner; the
+        // Settings → Branches' job cap on a branch (operator or Owner; the
         // handler checks).
         .routes(routes!(crate::library_link::join::post_join_capacity))
 }

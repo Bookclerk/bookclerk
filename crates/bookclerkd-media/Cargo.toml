@@ -19,6 +19,7 @@ async-trait.workspace = true
 # `ws`: the player's live socket.
 axum = { workspace = true, features = ["ws"] }
 base64.workspace = true
+bookclerkd-auth.workspace = true
 bookclerkd-core.workspace = true
 bookclerkd-works.workspace = true
 bookclerk-acquire.workspace = true
@@ -28,6 +29,7 @@ bookclerk-config.workspace = true
 bookclerk-control-plane.workspace = true
 bookclerk-cover.workspace = true
 bookclerk-discover.workspace = true
+bookclerk-genres.workspace = true
 bookclerk-intake.workspace = true
 bookclerk-integrations.workspace = true
 bookclerk-library.workspace = true

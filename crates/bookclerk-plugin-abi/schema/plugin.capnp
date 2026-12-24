@@ -2210,6 +2210,14 @@ interface RemoteLibrary {
   ackEvents @7 (
       params :EventAckParams  # The acknowledged users.
   ) -> (result :EmptyReply);
+  # The listening sessions the remote library recorded, a page at a time,
+  # for the hours on the Stats page. The host keeps the returned cursor and
+  # sends it back, so each call hands over what is new or changed since. A
+  # remote library that keeps no sessions leaves this out; the SDK default
+  # answers `unsupported`.
+  listeningSessions @8 (
+      params :ListeningSessionsParams  # Where the last page ended.
+  ) -> (result :ListeningSessionsReply);
 }
 
 # `cli` entrypoint: guest commands under `bookclerk plugins <id> <command>`.
@@ -2968,6 +2976,12 @@ struct SignInResponse {
   headers @1 :List(OriginHeader);
   # Response body, at most `maxSignInResponseBodyBytes`.
   body @2 :Data;
+  # True when this answer ends the browser's part: the guest holds what
+  # `loginComplete` needs. The host then serves its own finish page in place
+  # of `headers` and `body`, so a person who came from a Bookclerk app finds
+  # the way back to it. A guest still sends its "you can close this tab"
+  # page, for hosts that do not know this field.
+  finished @3 :Bool;
 }
 
 # Result union of `ContentSource.loginRequest`.
@@ -5998,6 +6012,55 @@ struct EventPollParams {
 struct EventAckParams {
   # `ExternalUser.externalUserId` of each user the host passed on.
   externalUserIds @0 :List(Text);
+}
+
+# Params of `RemoteLibrary.listeningSessions`.
+struct ListeningSessionsParams {
+  # The cursor of the last page the host stored, as the guest wrote it.
+  # Empty asks from the beginning of the history.
+  cursor @0 :Text;
+}
+
+# One stretch of listening the remote library recorded.
+struct ListeningSession {
+  # Provider-scoped session id. The host stores one session per id: the same
+  # id sent again replaces what was stored.
+  sessionId @0 :Text;
+  # Provider-scoped user id, as `ListeningProgress.externalUserId` names it.
+  externalUserId @1 :Text;
+  # Amazon ASIN when known.
+  asin @2 :Text $optional;
+  # ISBN when known. A session with no identifier the library holds is not
+  # stored.
+  isbn @3 :Text $optional;
+  # When listening began, as unix milliseconds (UTC).
+  startedAtUnixMs @4 :UInt64;
+  # When it last moved on, as unix milliseconds (UTC); never before
+  # `startedAtUnixMs`.
+  endedAtUnixMs @5 :UInt64;
+  # Time spent listening in between, in seconds; pauses do not count.
+  listenedSeconds @6 :Float64;
+}
+
+# Success payload of `RemoteLibrary.listeningSessions`.
+struct ListeningSessionsResult {
+  # Sessions that are new or changed since the cursor; at most `maxListPage`.
+  items @0 :List(ListeningSession);
+  # Opaque position after this page, at most `maxScalarBytes`. The host
+  # stores it once the page is written.
+  cursor @1 :Text;
+  # True when the host should ask again now with the new cursor.
+  more @2 :Bool;
+}
+
+# Result union of `RemoteLibrary.listeningSessions`.
+struct ListeningSessionsReply {
+  union {
+    # Success: one page of sessions.
+    ok @0 :ListeningSessionsResult;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
 }
 
 # One of the three observability signals, as Cloudflare Workers
