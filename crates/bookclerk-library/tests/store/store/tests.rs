@@ -4536,6 +4536,8 @@ fn audible_v1_wake_grants() -> String {
     serde_json::to_string(&[EventWakeGrant {
         schema_versions: vec![1],
         filter: Some(serde_json::json!({"source": "audible"})),
+        identity: false,
+        from: Vec::new(),
     }])
     .unwrap()
 }
@@ -7282,6 +7284,63 @@ async fn wake_on_matching_event_makes_delivery_claimable() {
     assert!(woken.run_after <= chrono::Utc::now() + chrono::Duration::seconds(2));
     let resumed = claim_delivery(&store, "wake-resume").await;
     assert_eq!(resumed.id, claimed.id);
+}
+
+/// Registers Echo on one live node for `progress_updated`.
+async fn register_echo_progress(store: &LibraryStore, identity: bool) {
+    let mut subscription = crate::EventCatalogSubscription::new("progress_updated", vec![1]);
+    subscription.identity = identity;
+    store
+        .upsert_event_subscriber("n1", "echo", &[subscription], true)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn refusing_identity_stops_a_parked_wake_on_a_person() {
+    let store = kit_store().await;
+    let parked = park_echo_wake(
+        &store,
+        "book_acquired:person-wake",
+        r#"{"editionId":"one"}"#,
+        "progress_updated",
+        r#"{"userId":"u1"}"#,
+    )
+    .await;
+    let mut row: crate::entities::event_deliveries::ActiveModel =
+        crate::entities::event_deliveries::Entity::find_by_id(&parked.id)
+            .one(store.db())
+            .await
+            .unwrap()
+            .unwrap()
+            .into();
+    row.wake_grants_json = sea_orm::ActiveValue::Set(
+        r#"[{"schemaVersions":[1],"filter":{"userId":"u1"},"identity":true,"from":[]}]"#.into(),
+    );
+    row.update(store.db()).await.unwrap();
+
+    for (identity, wakes) in [(false, false), (true, true)] {
+        register_echo_progress(&store, identity).await;
+        let event = outbox_spec(
+            "progress_updated",
+            if identity { "person-yes" } else { "person-no" },
+            r#"{"userId":"u1","editionId":"e1"}"#,
+        );
+        expect_created(persist_outbox_event(&store, event).await.unwrap());
+        drain_pending_wakes(&store).await;
+        let after = store.get_event_delivery(&parked.id).await.unwrap().unwrap();
+        // Accepting a wake clears its registration and makes the row due.
+        assert_eq!(
+            after.wake_event_type.is_empty(),
+            wakes,
+            "identity allowed: {identity}"
+        );
+        assert_eq!(
+            after.run_after <= chrono::Utc::now() + chrono::Duration::seconds(2),
+            wakes,
+            "identity allowed: {identity}"
+        );
+    }
 }
 
 async fn park_echo_wake(

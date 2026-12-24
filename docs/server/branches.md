@@ -697,6 +697,8 @@ deployed plugin shows up as a **request**, with:
 - the version the owner wants to run;
 - what that version asks for: network mode and domains, TCP targets,
   address ranges, host bindings such as `config`, `secrets` or `kv`, the
+  [scopes](../plugins/capabilities.md#scopes-what-a-plugin-learns-and-sends)
+  of what it learns and sends, the
   hosts that keep the plugin's own
   [User-Agent](../plugins/capabilities.md#user-agent) with its reason, and
   memory, CPU and disk budgets;
@@ -707,13 +709,14 @@ deployed plugin shows up as a **request**, with:
 bookclerk libraries consents [--library <id>]
 bookclerk libraries approve <plugin_key> --request <request_digest> \
     [--deny-domain cdn.store.example]... [--deny-binding secrets]... \
-    [--deny-own-user-agent api.store.example]... [--deny-network]
+    [--deny-scope activity.progress:read]... \
+    [--deny-own-user-agent api.store.example]... [--deny-network] [--reset]
 bookclerk libraries revoke <plugin_key>
 ```
 
 The same is in the web UI under **Settings → Branches** (operator only; an
 Owner sees only the [sharing settings](#branches-of-branches)). It lists
-pending requests with their domains, bindings and own-agent hosts, a deny
+pending requests with their domains, bindings, scopes and own-agent hosts, a deny
 checkbox on each,
 a deny-network switch, and Approve and Revoke.
 
@@ -722,17 +725,24 @@ The HTTP routes behind it are operator-only:
 | Route | Body |
 | --- | --- |
 | `GET /api/config/library-consents` | → `{libraries, consents}` (links carry ids, origin, state and whether they are pinned; never keys) |
-| `POST /api/config/library-consents/approve` | `{library_id, plugin_key, request_digest, deny_domains?, deny_bindings?, deny_own_user_agent_hosts?, deny_network?}` |
+| `POST /api/config/library-consents/approve` | `{library_id, plugin_key, request_digest, deny_domains?, deny_bindings?, deny_scopes?, deny_own_user_agent_hosts?, deny_network?}` |
 | `POST /api/config/library-consents/revoke` | `{library_id, plugin_key}` |
 
 ### Consent rules
 
-- **Only what is asked for can be approved.** Denying a domain, binding or
-  own-agent host the request doesn't ask for is refused
+- **Only what is asked for can be approved.** Denying a domain, binding,
+  scope or own-agent host the request doesn't ask for is refused
   (`400 invalid_approval`, with the reason in `detail`). Unless network
   access is denied too, so is denying an own-agent host that an approved
   wildcard still covers. A host the owner stops asking for is dropped from
   the approval.
+- **A required scope can't be denied.** The plugin can't run without it, so
+  leave the request unapproved instead.
+- **A denied scope stays denied.** When you approve the plugin's next
+  request, the web UI leaves the scopes you denied before unticked, and
+  `libraries approve` denies them again and says so. `--reset` forgets them.
+  Over HTTP, leaving `deny_scopes` out keeps them denied, and an empty list
+  approves every scope the request asks for.
 - **You approve the request you reviewed.** `--request` (the UI always
   sends it) makes the approval a compare-and-swap. If the owner has since
   changed the request (another version, grant or archive), the approval
@@ -740,8 +750,9 @@ The HTTP routes behind it are operator-only:
 - **Asking for more waits again.** A later version that asks for anything
   outside what was approved is `awaiting_host_reapproval` and doesn't run
   until approved. That covers a domain, TCP target, address range,
-  binding, compatibility flag, entrypoint, a larger budget, or network at
-  all. Asking for less needs nothing. `libraries consents`, the web UI
+  binding, scope, compatibility flag, entrypoint, a larger budget, or network at
+  all. So does a version that can't run without a scope you denied. Asking
+  for less needs nothing. `libraries consents`, the web UI
   and the API (`pending` on each consent) list what changed since the
   approval, in the same words the
   [local consent flow](../plugins/capabilities.md#upgrades) uses.

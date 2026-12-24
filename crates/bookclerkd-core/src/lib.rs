@@ -39,6 +39,7 @@ pub mod capacity;
 pub mod catalog_lookup;
 pub mod clerk_token;
 pub mod config_authority;
+pub mod consent_scopes;
 pub mod covers;
 pub mod cross_origin;
 pub mod csrf;

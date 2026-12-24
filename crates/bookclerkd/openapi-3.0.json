@@ -14012,6 +14012,36 @@
             }
           }
         ],
+        "requestBody": {
+          "description": "What to leave out; no body approves everything but the scopes refused before.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "Body for `POST /api/config/plugins/{key}/versions/{version}/approve`.",
+                "properties": {
+                  "refuse_scopes": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Consent scopes to refuse, such as `activity.progress.identity:read`,\nbesides the ones refused in the plugin's earlier approval. Never one\nthe plugin cannot run without.",
+                    "example": [
+                      "activity.progress.identity:read"
+                    ]
+                  },
+                  "reset": {
+                    "type": "boolean",
+                    "description": "Forgets the scopes refused in the plugin's earlier approval, so that\nonly `refuse_scopes` is left out.",
+                    "example": false
+                  }
+                },
+                "additionalProperties": false,
+                "nullable": true
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "The version's grant was approved.",
@@ -14024,7 +14054,7 @@
             }
           },
           "400": {
-            "description": "The version's manifest does not parse.",
+            "description": "The version's manifest does not parse, or a scope to refuse is not asked for or is one the plugin cannot run without. As `text/plain`, when the body is not syntactically valid JSON.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14033,6 +14063,12 @@
                 "example": {
                   "error": "version plugin.toml: missing field `id`"
                 }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to parse the request body as JSON: expected value at line 1 column 1"
               }
             }
           },
@@ -14076,6 +14112,39 @@
                 "example": {
                   "error": "version source-libro 0.4.2"
                 }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than 2 MB.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to buffer the request body: length limit exceeded"
+              }
+            }
+          },
+          "415": {
+            "description": "The request declared a `Content-Type` other than JSON; one without the header is read as having no body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Expected request with `Content-Type: application/json`"
+              }
+            }
+          },
+          "422": {
+            "description": "The JSON does not fit the body: a missing field, a wrong type or an unknown shape.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize the JSON body into the target type: reset: invalid type: integer `1`, expected a boolean at line 1 column 10"
               }
             }
           },
@@ -14902,7 +14971,7 @@
         "tags": [
           "Plugins"
         ],
-        "summary": "Loads the consent dialog for one plugin, including coverage against the stored grant.",
+        "summary": "Loads the consent dialog for one plugin, including coverage against the\ngrant its guests run under.",
         "operationId": "get_plugin_consent",
         "parameters": [
           {
@@ -15051,7 +15120,7 @@
         "tags": [
           "Plugins"
         ],
-        "summary": "Persists an approved plugin grant after validating operator overrides.",
+        "summary": "Persists an approved plugin grant after validating operator overrides.\nFor a library-installed plugin, that is the active version's grant, which\napplies on every node.",
         "operationId": "post_plugin_consent",
         "parameters": [
           {
@@ -15095,15 +15164,15 @@
             }
           },
           "400": {
-            "description": "An override is not allowed. As `text/plain`, when the body is not syntactically valid JSON.",
+            "description": "An override is not allowed, or the approval leaves out a scope the plugin cannot run without (`required_scope`). As `text/plain`, when the body is not syntactically valid JSON.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorJson"
                 },
                 "example": {
-                  "error": "bad_request",
-                  "message": "The request could not be understood.",
+                  "error": "required_scope",
+                  "message": "The plugin cannot run without this: Know which books are downloaded or uploaded, and when. Allow it, or turn the plugin off.",
                   "status": 400
                 }
               },
@@ -71655,6 +71724,17 @@
             ],
             "uniqueItems": true
           },
+          "deny_scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Requested consent scopes to refuse. One the plugin cannot run\nwithout is not accepted here; leave the plugin unapproved instead.\nLeft out, the scopes refused in this host's last approval of the\nplugin stay refused; an empty list approves every requested scope.",
+            "example": [
+              "activity.progress.identity:read"
+            ],
+            "nullable": true
+          },
           "deny_network": {
             "type": "boolean",
             "description": "Deny all network access.",
@@ -75932,6 +76012,67 @@
             "type": "string",
             "description": "Where to send the browser: the branch's callback with a code, or with `error=access_denied`.",
             "example": "http://127.0.0.1:8787/api/config/join/callback?code=8f2c…&state=xyz"
+          }
+        }
+      },
+      "ConsentScopeView": {
+        "type": "object",
+        "description": "One consent scope a plugin asks for, as the consent screens show it.",
+        "required": [
+          "scope",
+          "sentence",
+          "sensitive",
+          "required",
+          "reasons",
+          "events"
+        ],
+        "properties": {
+          "scope": {
+            "type": "string",
+            "description": "The scope's name, sent back to approve it.",
+            "example": "activity.progress:read"
+          },
+          "sentence": {
+            "type": "string",
+            "description": "What it allows, as a sentence that starts with a verb.",
+            "example": "Know which books are started, finished or shelved, and how far along they are"
+          },
+          "sensitive": {
+            "type": "boolean",
+            "description": "True when it covers what patrons do, or names someone.",
+            "example": true
+          },
+          "required": {
+            "type": "boolean",
+            "description": "True when the plugin cannot run without it.",
+            "example": false
+          },
+          "extends": {
+            "type": "string",
+            "description": "The scope this one adds who the event is about to; approving it\nneeds that one too. Absent for a scope that names nobody.",
+            "example": "activity.progress:read",
+            "nullable": true
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The plugin author's reasons, from `plugin.toml`.",
+            "example": [
+              "Marks the book finished on your player."
+            ]
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Event types the scope lets through.",
+            "example": [
+              "progress_finished",
+              "progress_updated"
+            ]
           }
         }
       },
@@ -90654,12 +90795,24 @@
                 ],
                 "nullable": true
               },
+              "scopes": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "The consent scopes to approve, each one the request lists; one left\nout is refused and not asked again. When absent, every requested\nscope is approved except those refused before.",
+                "example": [
+                  "activity.progress:read",
+                  "library.downloads:read"
+                ],
+                "nullable": true
+              },
               "bindings": {
                 "type": "array",
                 "items": {
                   "type": "string"
                 },
-                "description": "Override approved bindings when set.\n\nEntries are host binding names (`config`, `secrets`, `plugin_kv`,\n`work_fs`, `oauth`) and the manifest tokens the consent request lists\n(`database:<NAME>`, `queue:<BINDING>`, `queue_consumer:<queue>`,\n`cron:<schedule>`). A manifest token must match one in the request\nexactly; leaving one out narrows the grant.",
+                "description": "Override approved bindings when set.\n\nEntries are host binding names (`config`, `secrets`, `plugin_kv`,\n`work_fs`, `oauth`) and the manifest tokens the consent request lists\n(`database:<NAME>`, `queue:<BINDING>`, `queue_consumer:<queue>`,\n`cron:<schedule>`, `webhook_respond:<name>`). A manifest token must match one in the request\nexactly; leaving one out narrows the grant.",
                 "example": [
                   "config",
                   "secrets",
@@ -90760,6 +90913,11 @@
               "$ref": "#/components/schemas/PluginSettingDestinationApproval"
             },
             "description": "Setting destinations to approve, from the response's\n`setting_destinations`. An approved destination stays approved while\na setting still names it; one left out stays pending, and one no\nsetting names any more is withdrawn."
+          },
+          "turn_off": {
+            "type": "boolean",
+            "description": "Accept an approval that leaves out a scope the plugin cannot run\nwithout: the plugin is turned off on every node. Without it such an\napproval is refused with `required_scope`.",
+            "example": false
           }
         }
       },
@@ -90992,6 +91150,7 @@
           "provenance",
           "runtime",
           "request",
+          "scopes",
           "covered",
           "summary",
           "limits",
@@ -91027,6 +91186,13 @@
             ],
             "description": "Manifest-derived grant the plugin is asking for."
           },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConsentScopeView"
+            },
+            "description": "What the request's consent scopes mean, one row per scope."
+          },
           "covered": {
             "type": "boolean",
             "description": "True when an existing on-disk grant already satisfies the request.",
@@ -91052,8 +91218,7 @@
               "pluginKey",
               "pluginId",
               "entrypoints",
-              "producers",
-              "consumers",
+              "scopes",
               "jobs",
               "networkMode",
               "domains",
@@ -91094,30 +91259,25 @@
                   "storefront"
                 ]
               },
-              "producers": {
+              "scopes": {
                 "type": "array",
                 "items": {
                   "type": "string"
                 },
-                "description": "Event types the operator approved the plugin to publish.",
+                "description": "Consent scopes: which events the plugin may receive and publish, and\nwhether it learns who they are about.",
                 "example": [
-                  "book_acquired"
+                  "activity.progress:read",
+                  "library.downloads:read"
                 ]
               },
-              "consumers": {
+              "refusedScopes": {
                 "type": "array",
                 "items": {
-                  "type": "object"
+                  "type": "string"
                 },
-                "description": "Approved event-consumer subscriptions.",
+                "description": "Scopes an Administrator reviewed and refused; they are not pending.",
                 "example": [
-                  {
-                    "eventType": "book_acquired",
-                    "schemaVersions": [
-                      1
-                    ],
-                    "supportsSuspend": false
-                  }
+                  "activity.progress.identity:read"
                 ]
               },
               "jobs": {
@@ -91668,12 +91828,24 @@
             ],
             "nullable": true
           },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The consent scopes to approve, each one the request lists; one left\nout is refused and not asked again. When absent, every requested\nscope is approved except those refused before.",
+            "example": [
+              "activity.progress:read",
+              "library.downloads:read"
+            ],
+            "nullable": true
+          },
           "bindings": {
             "type": "array",
             "items": {
               "type": "string"
             },
-            "description": "Override approved bindings when set.\n\nEntries are host binding names (`config`, `secrets`, `plugin_kv`,\n`work_fs`, `oauth`) and the manifest tokens the consent request lists\n(`database:<NAME>`, `queue:<BINDING>`, `queue_consumer:<queue>`,\n`cron:<schedule>`). A manifest token must match one in the request\nexactly; leaving one out narrows the grant.",
+            "description": "Override approved bindings when set.\n\nEntries are host binding names (`config`, `secrets`, `plugin_kv`,\n`work_fs`, `oauth`) and the manifest tokens the consent request lists\n(`database:<NAME>`, `queue:<BINDING>`, `queue_consumer:<queue>`,\n`cron:<schedule>`, `webhook_respond:<name>`). A manifest token must match one in the request\nexactly; leaving one out narrows the grant.",
             "example": [
               "config",
               "secrets",
@@ -91774,8 +91946,7 @@
           "pluginKey",
           "pluginId",
           "entrypoints",
-          "producers",
-          "consumers",
+          "scopes",
           "jobs",
           "networkMode",
           "domains",
@@ -91816,30 +91987,25 @@
               "storefront"
             ]
           },
-          "producers": {
+          "scopes": {
             "type": "array",
             "items": {
               "type": "string"
             },
-            "description": "Event types the operator approved the plugin to publish.",
+            "description": "Consent scopes: which events the plugin may receive and publish, and\nwhether it learns who they are about.",
             "example": [
-              "book_acquired"
+              "activity.progress:read",
+              "library.downloads:read"
             ]
           },
-          "consumers": {
+          "refusedScopes": {
             "type": "array",
             "items": {
-              "type": "object"
+              "type": "string"
             },
-            "description": "Approved event-consumer subscriptions.",
+            "description": "Scopes an Administrator reviewed and refused; they are not pending.",
             "example": [
-              {
-                "eventType": "book_acquired",
-                "schemaVersions": [
-                  1
-                ],
-                "supportsSuspend": false
-              }
+              "activity.progress.identity:read"
             ]
           },
           "jobs": {
@@ -93345,6 +93511,28 @@
           }
         }
       },
+      "PluginVersionApproval": {
+        "type": "object",
+        "description": "Body for `POST /api/config/plugins/{key}/versions/{version}/approve`.",
+        "properties": {
+          "refuse_scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Consent scopes to refuse, such as `activity.progress.identity:read`,\nbesides the ones refused in the plugin's earlier approval. Never one\nthe plugin cannot run without.",
+            "example": [
+              "activity.progress.identity:read"
+            ]
+          },
+          "reset": {
+            "type": "boolean",
+            "description": "Forgets the scopes refused in the plugin's earlier approval, so that\nonly `refuse_scopes` is left out.",
+            "example": false
+          }
+        },
+        "additionalProperties": false
+      },
       "PluginVersionApproved": {
         "type": "object",
         "description": "`POST /api/config/plugins/{key}/versions/{version}/approve` body.",
@@ -93382,7 +93570,6 @@
                 "secrets"
               ],
               "compatibilityFlags": [],
-              "consumers": [],
               "cpuRatePercent": 80,
               "diskMib": 512,
               "domains": [],
@@ -93412,8 +93599,8 @@
               "ownUserAgentHosts": [],
               "pluginId": "libro",
               "pluginKey": "cargo:https://crates.io#bookclerk-plugin-source-libro",
-              "producers": [],
               "schemaVersion": 2,
+              "scopes": [],
               "tcp": [
                 {
                   "host": "*.libro.fm",
@@ -96205,6 +96392,7 @@
           "plugin_key",
           "requested_version",
           "requested_grant",
+          "requested_scopes",
           "requested_artifact",
           "request_digest",
           "grant",
@@ -96239,7 +96427,6 @@
                 "secrets"
               ],
               "compatibilityFlags": [],
-              "consumers": [],
               "domains": [
                 "api.libro.fm",
                 "cdn.libro.fm"
@@ -96263,10 +96450,19 @@
               "operatorDeniedTcp": [],
               "pluginId": "libro",
               "pluginKey": "bookclerk:source-libro",
-              "producers": [],
               "schemaVersion": 2,
+              "scopes": [
+                "library.downloads:read"
+              ],
               "tcp": []
             }
+          },
+          "requested_scopes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConsentScopeView"
+            },
+            "description": "What the request's consent scopes mean, one row per scope."
           },
           "requested_artifact": {
             "allOf": [
@@ -96298,7 +96494,6 @@
                 "secrets"
               ],
               "compatibilityFlags": [],
-              "consumers": [],
               "domains": [
                 "api.libro.fm",
                 "cdn.libro.fm"
@@ -96322,8 +96517,10 @@
               "operatorDeniedTcp": [],
               "pluginId": "libro",
               "pluginKey": "bookclerk:source-libro",
-              "producers": [],
               "schemaVersion": 2,
+              "scopes": [
+                "library.downloads:read"
+              ],
               "tcp": []
             }
           },

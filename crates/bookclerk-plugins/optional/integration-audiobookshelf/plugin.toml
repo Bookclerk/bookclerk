@@ -191,11 +191,13 @@ binding = "LISTENING_STATE"
 
 [[events.consumers]]
 type = "book_acquired"
+reason = "Scans your Audiobookshelf library when a new book arrives."
 schema_versions = [1]
 supports_suspend = false
 
 [[events.consumers]]
 type = "book_acquire_reset"
+reason = "Scans your Audiobookshelf library when a book's files are gone."
 schema_versions = [1]
 supports_suspend = false
 

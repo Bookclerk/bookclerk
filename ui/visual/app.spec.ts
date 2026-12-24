@@ -3271,6 +3271,8 @@ test("a store search is in the address: its text, order and filters", async ({ p
   const done = page.getByRole("button", { name: /^Show \d+ results?/ });
   if (await done.isVisible()) await done.click();
   await expect(result("Treasure Island")).toBeVisible();
+  // A held book plays from here; a touch screen has the button on its page.
+  await expect(page.getByLabel("Play Treasure Island", { exact: true })).toHaveCount(1);
 
   // A book opens on its own page; Back finds the search as it was.
   await result("Kidnapped").click();

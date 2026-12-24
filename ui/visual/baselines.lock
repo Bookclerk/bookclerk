@@ -216,13 +216,13 @@ desktop/app--player-approve--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
 desktop/app--player-approve--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
-desktop/app--plugin-consent--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--plugin-consent--dark.png 8b637c07210bd142b4eb1bc57ea1b79254be6cb6
 
-desktop/app--plugin-consent--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--plugin-consent--light.png 8b637c07210bd142b4eb1bc57ea1b79254be6cb6
 
-desktop/app--plugin-consent--sideways--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--plugin-consent--sideways--light.png 8b637c07210bd142b4eb1bc57ea1b79254be6cb6
 
-desktop/app--plugin-consent--wide--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--plugin-consent--wide--light.png 8b637c07210bd142b4eb1bc57ea1b79254be6cb6
 
 desktop/app--recovery-started--dark.png 98ba8b5dd2b8269cc10f285971cb8010fa37e01a
 
@@ -1136,9 +1136,9 @@ phone/app--player-approve--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
 phone/app--player-approve--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
-phone/app--plugin-consent--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--plugin-consent--dark.png 8b637c07210bd142b4eb1bc57ea1b79254be6cb6
 
-phone/app--plugin-consent--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--plugin-consent--light.png 8b637c07210bd142b4eb1bc57ea1b79254be6cb6
 
 phone/app--recovery-started--dark.png 98ba8b5dd2b8269cc10f285971cb8010fa37e01a
 

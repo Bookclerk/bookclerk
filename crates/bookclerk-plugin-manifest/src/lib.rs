@@ -26,6 +26,7 @@
 //! | [`id`] | Strict plugin id grammar |
 //! | [`description`] | One-line `description` text validation |
 //! | [`logo`] | Remote URL vs embedded path logo validation |
+//! | [`scope`] | Consent scopes and the ones a manifest asks for |
 //! | [`types`] | `PluginManifest` and nested capability / workerd tables |
 //! | [`workerd_contract`] | Compatibility date, Python flag allowlist, module extensions |
 //!
@@ -59,6 +60,7 @@ pub mod fmt;
 pub mod host_paths;
 pub mod id;
 pub mod logo;
+pub mod scope;
 pub mod setting_network;
 pub mod types;
 pub mod webhooks;
@@ -88,6 +90,10 @@ pub use id::validate_plugin_id;
 pub use logo::{
     embedded_logo_api_path, logo_content_type, validate_logo, LogoKind, LOGO_EXTENSIONS,
     MAX_EMBEDDED_LOGO_BYTES,
+};
+pub use scope::{
+    event_access, event_identity_fields, scope_granted, validate_publisher_key, EventAccess,
+    IdentityRequest, Scope, ScopeAccess, ScopeArea, ScopeRequest, MAX_PUBLISHER_KEY_BYTES,
 };
 pub use setting_network::{
     derive_setting_destination, DestinationScope, SettingDestination, SettingDestinationError,

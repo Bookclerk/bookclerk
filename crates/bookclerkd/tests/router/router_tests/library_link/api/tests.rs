@@ -43,6 +43,11 @@ fn requested() -> PluginGrant {
         ]
         .into(),
         bindings: ["config".to_string(), "secrets".to_string()].into(),
+        scopes: [
+            "activity.progress:read".parse().unwrap(),
+            "library.downloads:read".parse().unwrap(),
+        ]
+        .into(),
         approved_at: "2026-10-01T00:00:00Z".into(),
         ..PluginGrant::empty()
     }
@@ -232,6 +237,15 @@ async fn the_operator_approves_narrowed_and_revokes() {
     let (status, refused) = approve(json!({
         "library_id": LIBRARY,
         "plugin_key": PLUGIN,
+        "request_digest": digest,
+        "deny_scopes": ["library.books:read"],
+    }))
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(refused["error"], "invalid_approval");
+    let (status, refused) = approve(json!({
+        "library_id": LIBRARY,
+        "plugin_key": PLUGIN,
         "surprise": true,
     }))
     .await;
@@ -255,6 +269,7 @@ async fn the_operator_approves_narrowed_and_revokes() {
         "request_digest": digest,
         "deny_domains": ["cdn.store.example"],
         "deny_bindings": ["secrets"],
+        "deny_scopes": ["activity.progress:read"],
     }))
     .await;
     assert_eq!(status, StatusCode::OK, "{approved}");
@@ -263,6 +278,36 @@ async fn the_operator_approves_narrowed_and_revokes() {
     assert_eq!(consent["approved_by"], "operator");
     assert_eq!(consent["grant"]["domains"], json!(["api.store.example"]));
     assert_eq!(consent["grant"]["bindings"], json!(["config"]));
+    assert_eq!(
+        consent["grant"]["scopes"],
+        json!(["library.downloads:read"])
+    );
+
+    // An approval that says nothing about scopes keeps the refusal; an
+    // empty list is a choice of its own.
+    let (status, kept) = approve(json!({
+        "library_id": LIBRARY,
+        "plugin_key": PLUGIN,
+        "request_digest": digest,
+    }))
+    .await;
+    assert_eq!(status, StatusCode::OK, "{kept}");
+    assert_eq!(
+        kept["consent"]["grant"]["scopes"],
+        json!(["library.downloads:read"])
+    );
+    let (status, all) = approve(json!({
+        "library_id": LIBRARY,
+        "plugin_key": PLUGIN,
+        "request_digest": digest,
+        "deny_scopes": [],
+    }))
+    .await;
+    assert_eq!(status, StatusCode::OK, "{all}");
+    assert_eq!(
+        all["consent"]["grant"]["scopes"],
+        json!(["library.downloads:read", "activity.progress:read"])
+    );
 
     let (status, revoked) = call(
         &app,
@@ -327,8 +372,14 @@ async fn the_consent_view_matches_the_shared_view() {
     let files = tempfile::tempdir().unwrap();
     let (_state, store, app) = daemon(&files).await;
     let bearer = format!("Bearer {TOKEN}");
+    // The route also explains each requested scope, for the web app.
+    let shared_part = |mut view: Value| {
+        let scopes = view.as_object_mut().unwrap().remove("requested_scopes");
+        assert!(scopes.is_some_and(|rows| rows.is_array()));
+        view
+    };
     let same_view = |row: &bookclerk_control_plane::RemotePluginConsent| {
-        let ours = serde_json::to_value(super::consent_json(row)).unwrap();
+        let ours = shared_part(serde_json::to_value(super::consent_json(row)).unwrap());
         let shared = bookclerk_plugin_host::remote_consent_view(row);
         assert_eq!(ours, shared);
         ours
@@ -361,7 +412,7 @@ async fn the_consent_view_matches_the_shared_view() {
         .unwrap()
         .unwrap();
     let view = same_view(&row);
-    assert_eq!(approved["consent"], view);
+    assert_eq!(shared_part(approved["consent"].clone()), view);
     assert_eq!(view["state"], "consented");
     assert_eq!(view["approved_by"], "operator");
     assert_eq!(view["grant"]["networkMode"], "outbound");
@@ -380,7 +431,7 @@ async fn the_consent_view_matches_the_shared_view() {
         .unwrap()
         .unwrap();
     let view = same_view(&row);
-    assert_eq!(revoked["consent"], view);
+    assert_eq!(shared_part(revoked["consent"].clone()), view);
     assert_eq!(view["state"], "awaiting_host_consent");
     assert!(view["revoked_at"].is_string(), "{view}");
 
