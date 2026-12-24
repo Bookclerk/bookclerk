@@ -24,6 +24,10 @@ export interface Rater {
   story: number | null;
   /** How many people rated. */
   ratings: number;
+  /** How many rated the narration; a site that splits its ratings gives one count for all. */
+  performanceRatings: number;
+  /** How many rated the story, as for the narration. */
+  storyRatings: number;
   /** How many wrote a review, when known. */
   reviews: number | null;
 }
@@ -63,6 +67,8 @@ export function ratersOf(
       performance: patrons.rating.performance,
       story: patrons.rating.story,
       ratings: patrons.rating.rating_count,
+      performanceRatings: patrons.rating.performance_count,
+      storyRatings: patrons.rating.story_count,
       reviews: patrons.total,
     });
   }
@@ -74,6 +80,8 @@ export function ratersOf(
       performance: s.performance ?? null,
       story: s.story ?? null,
       ratings: s.rating_count,
+      performanceRatings: s.rating_count,
+      storyRatings: s.rating_count,
       reviews: s.review_count ?? null,
     });
   }
@@ -86,16 +94,22 @@ export function ratersOf(
  *
  * @param raters - The raters.
  * @param score - Reads the score.
+ * @param count - Reads how many gave it.
  * @returns The mean, or null when none has it.
  */
-function weighed(raters: readonly Rater[], score: (r: Rater) => number | null): number | null {
+function weighed(
+  raters: readonly Rater[],
+  score: (r: Rater) => number | null,
+  count: (r: Rater) => number,
+): number | null {
   let sum = 0;
   let people = 0;
   for (const rater of raters) {
     const value = score(rater);
-    if (value === null || rater.ratings <= 0) continue;
-    sum += value * rater.ratings;
-    people += rater.ratings;
+    const gave = count(rater);
+    if (value === null || gave <= 0) continue;
+    sum += value * gave;
+    people += gave;
   }
   return people > 0 ? sum / people : null;
 }
@@ -108,9 +122,21 @@ function weighed(raters: readonly Rater[], score: (r: Rater) => number | null): 
  */
 export function combineRatings(raters: readonly Rater[]): CombinedRating {
   return {
-    overall: weighed(raters, (r) => r.overall),
-    performance: weighed(raters, (r) => r.performance),
-    story: weighed(raters, (r) => r.story),
+    overall: weighed(
+      raters,
+      (r) => r.overall,
+      (r) => r.ratings,
+    ),
+    performance: weighed(
+      raters,
+      (r) => r.performance,
+      (r) => r.performanceRatings,
+    ),
+    story: weighed(
+      raters,
+      (r) => r.story,
+      (r) => r.storyRatings,
+    ),
     ratings: raters.reduce((n, r) => n + (r.overall === null ? 0 : r.ratings), 0),
     reviews: raters.reduce((n, r) => n + (r.reviews ?? 0), 0),
   };

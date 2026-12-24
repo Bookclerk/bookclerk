@@ -283,12 +283,15 @@ async fn provider_ratings(
         return (Vec::new(), Settlement::Settled);
     }
     let answer = providers
-        .lookup(&MetadataLookupParams {
-            identifiers,
-            marketplace: Some(region.to_string()),
-            limit: None,
-            credential: Default::default(),
-        })
+        .lookup_within(
+            &MetadataLookupParams {
+                identifiers,
+                marketplace: Some(region.to_string()),
+                limit: None,
+                credential: Default::default(),
+            },
+            RATINGS_TIMEOUT,
+        )
         .await;
     let settlement = Settlement::from(answer.coverage());
     let found = answer
@@ -369,17 +372,10 @@ pub async fn resolve_title_ratings(
     let (audible, stores, books) = tokio::join!(
         tokio::time::timeout(RATINGS_TIMEOUT, audible_rating(asin.as_deref(), region)),
         store_ratings(query, sources),
-        tokio::time::timeout(
-            RATINGS_TIMEOUT,
-            provider_ratings(providers.as_ref(), asin.as_deref(), isbn, region)
-        ),
+        provider_ratings(providers.as_ref(), asin.as_deref(), isbn, region),
     );
     let (mut found, mut settlement) = (Vec::new(), Settlement::Settled);
-    for (ratings, settled) in [
-        audible.unwrap_or_else(late),
-        stores,
-        books.unwrap_or_else(late),
-    ] {
+    for (ratings, settled) in [audible.unwrap_or_else(late), stores, books] {
         found.extend(ratings);
         settlement = settlement.and(settled);
     }

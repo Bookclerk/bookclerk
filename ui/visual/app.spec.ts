@@ -2926,6 +2926,11 @@ test("a book's address opens it, and its links go on from there", async ({ page 
   await serveSamples(page, "owner");
   await page.goto(APP_ORIGIN + "/books/w-hound?from=library");
   await expect(page.getByRole("heading", { name: /Baskervilles/, level: 1 })).toBeVisible();
+  // The page scrolls inside the window; the window itself has nowhere to go.
+  await expect(page.getByRole("heading", { name: "Ratings and reviews" })).toBeAttached();
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollHeight - innerHeight))
+    .toBeLessThanOrEqual(0);
   // Another book, opened from this one, goes back to it.
   await page
     .getByRole("button", { name: /^Dracula/ })
@@ -3081,7 +3086,14 @@ test("the review form says when nobody else reads it", async ({ page }) => {
         sharing,
         reviews: [],
         total: 0,
-        rating: { overall: null, performance: null, story: null, rating_count: 0 },
+        rating: {
+          overall: null,
+          performance: null,
+          story: null,
+          rating_count: 0,
+          performance_count: 0,
+          story_count: 0,
+        },
         page: 1,
         has_more: false,
       },

@@ -27,9 +27,10 @@ function near(chapters: ChapterSpan[], current: number): number {
 export function BookChapters({ manifest }: { manifest: PlaybackManifest }) {
   const [all, setAll] = useState(false);
   const player = usePlayerState();
-  const { chapters } = manifest;
-  if (chapters.length === 0) return null;
   const playing = player.target?.editionId === manifest.edition_id;
+  // The player's are those of the language it plays, as its position is.
+  const chapters = playing && player.chapters.length > 0 ? player.chapters : manifest.chapters;
+  if (chapters.length === 0) return null;
   const position = playing ? player.positionMs : (manifest.progress?.position_ms ?? null);
   const current = position === null || position === 0 ? -1 : chapterAt(chapters, position);
   const from = all ? 0 : near(chapters, current);

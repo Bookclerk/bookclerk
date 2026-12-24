@@ -36352,28 +36352,22 @@
           },
           {
             "name": "page",
-            "in": "path",
+            "in": "query",
             "description": "1-based page; the first when left out.",
-            "required": true,
+            "required": false,
             "schema": {
-              "type": [
-                "integer",
-                "null"
-              ],
+              "type": "integer",
               "minimum": 0
             },
             "example": 1
           },
           {
             "name": "page_size",
-            "in": "path",
+            "in": "query",
             "description": "Reviews per page, at most 50; 10 when left out.",
-            "required": true,
+            "required": false,
             "schema": {
-              "type": [
-                "integer",
-                "null"
-              ],
+              "type": "integer",
               "minimum": 0
             },
             "example": 10
@@ -84294,7 +84288,9 @@
         "type": "object",
         "description": "The mean of the stars the reviews' writers gave. Each score is absent\nunless at least three of them gave it.",
         "required": [
-          "rating_count"
+          "rating_count",
+          "performance_count",
+          "story_count"
         ],
         "properties": {
           "overall": {
@@ -84328,6 +84324,18 @@
             "type": "integer",
             "description": "How many writers `overall` averages; 0 while it is absent.",
             "example": 3,
+            "minimum": 0
+          },
+          "performance_count": {
+            "type": "integer",
+            "description": "How many writers `performance` averages; 0 while it is absent.",
+            "example": 3,
+            "minimum": 0
+          },
+          "story_count": {
+            "type": "integer",
+            "description": "How many writers `story` averages; 0 while it is absent.",
+            "example": 4,
             "minimum": 0
           }
         }

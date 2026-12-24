@@ -66,6 +66,10 @@ export interface PatronRating {
   story: number | null;
   /** How many writers `overall` averages; 0 while it is null. */
   rating_count: number;
+  /** How many writers `performance` averages; 0 while it is null. */
+  performance_count: number;
+  /** How many writers `story` averages; 0 while it is null. */
+  story_count: number;
 }
 
 /** One page of a book's patron reviews. */

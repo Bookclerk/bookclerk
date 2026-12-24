@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { combineRatings, countsLine, PATRONS, ratersOf, reviewReaders } from "@/lib/bookRatings";
+import {
+  combineRatings,
+  countsLine,
+  formatCount,
+  PATRONS,
+  ratersOf,
+  reviewReaders,
+} from "@/lib/bookRatings";
 
 const audible = {
   source: "audible",
@@ -14,7 +21,14 @@ const libro = { source: "libro", overall: 5, rating_count: 100 };
 
 describe("ratersOf", () => {
   it("lists the patrons first, and only when one wrote", () => {
-    const rating = { overall: 3, performance: null, story: null, rating_count: 1 };
+    const rating = {
+      overall: 3,
+      performance: null,
+      story: null,
+      rating_count: 1,
+      performance_count: 0,
+      story_count: 0,
+    };
     expect(ratersOf([audible, libro], { rating, total: 2 }).map((r) => r.id)).toEqual([
       PATRONS,
       "audible",
@@ -34,8 +48,30 @@ describe("combineRatings", () => {
     expect(both).toMatchObject({ ratings: 400, reviews: 20 });
   });
 
+  it("weighs a split score by how many gave that score", () => {
+    const rating = {
+      overall: null,
+      performance: 1,
+      story: null,
+      rating_count: 0,
+      performance_count: 300,
+      story_count: 0,
+    };
+    const both = combineRatings(ratersOf([audible], { rating, total: 300 }));
+    expect(both.performance).toBe(3);
+    expect(both.story).toBe(4);
+    expect(both.overall).toBe(4);
+  });
+
   it("has no score without ratings, but counts reviews without stars", () => {
-    const rating = { overall: null, performance: null, story: null, rating_count: 0 };
+    const rating = {
+      overall: null,
+      performance: null,
+      story: null,
+      rating_count: 0,
+      performance_count: 0,
+      story_count: 0,
+    };
     const patrons = combineRatings(ratersOf([], { rating, total: 1 }));
     expect(patrons).toMatchObject({ overall: null, ratings: 0, reviews: 1 });
     expect(countsLine(patrons)).toBe("1 review");
@@ -45,7 +81,8 @@ describe("combineRatings", () => {
 
 it("writes the counts", () => {
   expect(countsLine({ ...combineRatings([]), ratings: 12_840, reviews: 2 })).toBe(
-    "12,840 ratings · 2 reviews",
+    // Grouped as the reader's language groups it.
+    `${formatCount(12_840)} ratings · 2 reviews`,
   );
   expect(countsLine({ ...combineRatings([]), ratings: 1 })).toBe("1 rating");
 });

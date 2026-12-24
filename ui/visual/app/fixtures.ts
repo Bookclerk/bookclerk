@@ -2457,6 +2457,8 @@ function bookPageAnswer(pathname: string): Answer | undefined {
           performance: null,
           story: null,
           rating_count: 0,
+          performance_count: 0,
+          story_count: 0,
         },
         page: 1,
         has_more: false,

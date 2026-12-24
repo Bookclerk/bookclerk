@@ -149,7 +149,7 @@ function BookBody({
   const own = work && detail.can_edit_state ? state : null;
   const manifest = useBookListening(work, library.canListen);
   const sources = useSourceRatings(detail);
-  const patrons = usePatronReviews(work?.id ?? null);
+  const patrons = usePatronReviews(data.workId);
   const audible = useAudibleReviews(audibleAsin(detail));
   const raters = ratersOf(ratingsOf(detail, sources), patrons.read);
   const offers = storeOffers(detail, data.hints);
@@ -307,7 +307,9 @@ export function BookPage(props: BookPageProps) {
           />
         </div>
       </header>
-      <div className="min-h-0 flex-1 overflow-auto">
+      {/* Positioned, so text only a screen reader gets scrolls with the page
+          instead of making the window itself scroll into nothing. */}
+      <div className="relative min-h-0 flex-1 overflow-auto">
         <main
           ref={main}
           tabIndex={-1}

@@ -24,6 +24,7 @@ const MIN_RATERS: usize = 3;
 
 /// Query string of `GET /api/works/{work_id}/reviews`.
 #[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub(crate) struct PatronReviewsQuery {
     /// 1-based page; the first when left out.
     #[param(example = 1)]
@@ -74,6 +75,12 @@ pub(crate) struct PatronRatingJson {
     /// How many writers `overall` averages; 0 while it is absent.
     #[schema(example = 3)]
     rating_count: usize,
+    /// How many writers `performance` averages; 0 while it is absent.
+    #[schema(example = 3)]
+    performance_count: usize,
+    /// How many writers `story` averages; 0 while it is absent.
+    #[schema(example = 4)]
+    story_count: usize,
 }
 
 /// `GET /api/works/{work_id}/reviews` answer.
@@ -137,8 +144,8 @@ fn page_of(all: Vec<PatronReview>, query: &PatronReviewsQuery, may: Sharing) -> 
     let start = (page - 1).saturating_mul(size);
     let total = all.len();
     let (overall, rating_count) = mean(all.iter().filter_map(|r| r.rating_overall));
-    let (performance, _) = mean(all.iter().filter_map(|r| r.rating_performance));
-    let (story, _) = mean(all.iter().filter_map(|r| r.rating_story));
+    let (performance, performance_count) = mean(all.iter().filter_map(|r| r.rating_performance));
+    let (story, story_count) = mean(all.iter().filter_map(|r| r.rating_story));
     PatronReviewsJson {
         enabled: may.enabled,
         sharing: may.sharing,
@@ -162,6 +169,8 @@ fn page_of(all: Vec<PatronReview>, query: &PatronReviewsQuery, may: Sharing) -> 
             performance,
             story,
             rating_count,
+            performance_count,
+            story_count,
         },
         page,
         has_more: start.saturating_add(size) < total,
@@ -232,6 +241,7 @@ pub(crate) async fn list_patron_reviews(
             files.as_deref(),
             &state.covers,
         );
+        review.author.drop_unshown_gravatar();
     }
     Ok(Json(page))
 }
@@ -283,6 +293,8 @@ mod tests {
             // Two gave more than four stars here: too few to average.
             story: None,
             rating_count: 3,
+            performance_count: 0,
+            story_count: 0,
         };
         assert_eq!(first.rating, rating);
         let last = page_of(all(), &asked(Some(2), Some(2)), may);

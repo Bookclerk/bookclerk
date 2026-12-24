@@ -12,13 +12,13 @@
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
 use super::library_model::{find_chunked_by, find_chunked_paged};
-use super::patron_places::PatronShare;
+use super::patron_places::{chosen_picture, PatronShare};
 use super::personal_merge::Review;
 use super::{parse_dt, LibraryStore};
-use crate::entities::{portal_identities, user_reviews, user_title_state};
+use crate::entities::{user_reviews, user_title_state};
 use crate::error::Result;
 use crate::models::{QueueWisher, UserStatus};
 
@@ -101,20 +101,7 @@ impl LibraryStore {
             .into_iter()
             .map(|s| (s.user_id, s))
             .collect();
-        // The picture of the first identity that has one, by id.
-        let mut pictures: HashMap<i64, (i64, String)> = HashMap::new();
-        for identity in find_chunked_by(self, &writers, 1, |part| {
-            portal_identities::Entity::find()
-                .filter(portal_identities::Column::UserId.is_in(part.iter().copied()))
-                .order_by_asc(portal_identities::Column::Id)
-        })
-        .await?
-        {
-            let picture = identity.picture_url.filter(|p| !p.trim().is_empty());
-            if let (Some(user), Some(picture)) = (identity.user_id, picture) {
-                pictures.entry(user).or_insert((identity.id, picture));
-            }
-        }
+        let pictures = self.pictures_of_users(&writers).await?;
         let mut out: Vec<PatronReview> = rows
             .into_iter()
             .filter_map(|row| {
@@ -125,11 +112,13 @@ impl LibraryStore {
                     .get(&row.user_id)
                     .filter(|u| u.status == UserStatus::Active)?;
                 let state = states.get(&row.user_id);
-                let picture = pictures.remove(&row.user_id);
+                let picture = pictures
+                    .get(&row.user_id)
+                    .and_then(|own| chosen_picture(user.avatar_source.as_deref(), own));
                 Some(PatronReview {
                     author: QueueWisher {
                         user_id: Some(user.id),
-                        identity_id: picture.as_ref().map(|(id, _)| *id),
+                        identity_id: picture.map(|(id, _)| *id),
                         display_name: user
                             .display_name
                             .clone()

@@ -1530,8 +1530,8 @@ library holds as works, expressions and editions:
 - `user_reviews`: one user's review of a work (headline and text),
   keyed `(user_id, work_id)`, with whether the user asked to post it on
   their store (`post_to_store`). Other patrons who can see the work read it
-  through `GET /api/works/{work_id}/reviews`, unless its writer or the
-  library hides reviews (`patron_sharing`). Written with
+  through `GET /api/works/{work_id}/reviews`, unless its writer, the reader
+  or the library hides reviews (`patron_sharing`). Written with
   `PUT /api/library/works/{id}/state` and by store sync. Removed with its
   user or work.
 - `store_personal_sync`: per store account (`plugin_key`, `account_id`),

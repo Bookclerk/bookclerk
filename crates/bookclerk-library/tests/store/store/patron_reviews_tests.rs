@@ -86,6 +86,26 @@ async fn other_active_patrons_written_reviews_are_listed_with_their_stars() {
             .await
             .unwrap();
 
+        // The identity Ben chose, not his first one, is his picture.
+        store
+            .link_portal_identity_to_user("oidc", "ben-2", ben, Some("Ben"))
+            .await
+            .unwrap();
+        store
+            .set_portal_identity_picture("oidc", "ben-2", Some("https://img.example/ben-2.png"))
+            .await
+            .unwrap();
+        let chosen = store
+            .get_portal_identity("oidc", "ben-2")
+            .await
+            .unwrap()
+            .expect("linked")
+            .id;
+        store
+            .set_user_avatar_source(ben, Some(&format!("sso:{chosen}")))
+            .await
+            .unwrap();
+
         let all = store.patron_reviews(&works[0], None).await.unwrap();
         let by: Vec<Option<i64>> = all.iter().map(|r| r.author.user_id).collect();
         assert_eq!(by, [Some(ben), Some(ana)], "{name}: newest first");
@@ -96,9 +116,10 @@ async fn other_active_patrons_written_reviews_are_listed_with_their_stars() {
         assert_eq!(ben_review.author.display_name.as_deref(), Some("Ben"));
         assert_eq!(
             ben_review.author.picture_url.as_deref(),
-            Some("https://img.example/ben.png"),
+            Some("https://img.example/ben-2.png"),
             "{name}"
         );
+        assert_eq!(ben_review.author.identity_id, Some(chosen), "{name}");
         assert_eq!(ben_review.review, review(&format!("By {ben}")), "{name}");
         assert_eq!(ben_review.rating_overall, Some(4.5), "{name}");
         assert_eq!(ben_review.rating_story, None, "{name}");

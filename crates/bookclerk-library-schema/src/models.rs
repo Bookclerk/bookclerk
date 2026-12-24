@@ -1267,6 +1267,24 @@ pub struct QueueWisher {
 }
 
 impl QueueWisher {
+    /// Clears [`Self::gravatar_hash`] unless the picture other patrons see
+    /// is the Gravatar one. The hash is made from the person's email, so it
+    /// is told only where it is needed.
+    ///
+    /// Call it once the daemon has filled `has_avatar`, `avatar_source` and
+    /// `picture_path`; the web app then picks an upload, then an identity
+    /// picture, then Gravatar, unless `avatar_source` names one it has.
+    pub fn drop_unshown_gravatar(&mut self) {
+        let shown = match self.avatar_source.as_deref() {
+            Some("gravatar") => true,
+            Some("monogram") => false,
+            _ => !self.has_avatar && self.picture_path.is_none(),
+        };
+        if !shown {
+            self.gravatar_hash = None;
+        }
+    }
+
     /// Returns true when both rows represent the same person for aggregation.
     ///
     /// # Arguments

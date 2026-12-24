@@ -213,7 +213,7 @@ export function BookOwnReview({
   const review = stored.review ?? null;
   const note = [
     reviewReaders(patrons.read),
-    review?.post_to_store ? `Also posted on ${store ?? "your store account"}.` : null,
+    review?.post_to_store ? `Set to be posted on ${store ?? "your store account"} too.` : null,
   ]
     .filter(Boolean)
     .join(" ");

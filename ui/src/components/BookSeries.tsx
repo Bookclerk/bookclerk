@@ -1,9 +1,11 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { CoverThumb } from "@/components/CoverThumb";
 import { fetchSeriesPage, type EntityLink, type SeriesPage } from "@/lib/api";
 import { useOpenEntity } from "@/lib/entityNav";
+import { useLoadOn, useNewestRead } from "@/lib/hooks";
 import { inAppClick } from "@/lib/links";
+import { useLiveRefresh } from "@/lib/live";
 import { pathForEntity } from "@/lib/routes";
 import { cn } from "@/lib/utils";
 
@@ -50,19 +52,19 @@ export function BookSeries({
 }) {
   const open = useOpenEntity();
   const [read, setRead] = useState<SeriesPage | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    void fetchSeriesPage(series.id)
-      .then((page) => {
-        if (!cancelled) setRead(page);
-      })
-      .catch(() => {
-        // Its name still opens it.
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [series.id]);
+  const newest = useNewestRead();
+  const reread = async () => {
+    const current = newest();
+    try {
+      const page = await fetchSeriesPage(series.id);
+      if (current()) setRead(page);
+    } catch {
+      // Its name still opens it.
+    }
+  };
+  useLoadOn(series.id, reread);
+  // A scan can add another of its books.
+  useLiveRefresh(["library"], reread, { pollMs: 0 });
   const others = (read?.entries ?? [])
     .map((e) => e.held?.cover_path ?? e.card?.cover_path ?? null)
     .filter((path): path is string => Boolean(path) && path !== coverPath);

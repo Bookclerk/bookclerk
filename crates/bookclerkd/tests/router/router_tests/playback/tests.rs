@@ -545,6 +545,28 @@ async fn the_window_listens_as_its_own_patron() {
     assert_eq!(close.status, StatusCode::OK, "{}", close.json());
     let sam = get(&world, "/api/playback/progress", Some(&world.sam)).await;
     assert_eq!(sam.json()["items"].as_array().unwrap().len(), 0);
+
+    // Riley's places are Riley's, but a review is written as Sam, so the
+    // choice about reviews is Sam's.
+    let answer = as_window(send(
+        &world,
+        Method::PATCH,
+        "/api/sharing/me",
+        Some(&elevated),
+        Some(json!({"places": false, "reviews": false})),
+        None,
+    ))
+    .await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+    assert_eq!(answer.json()["reviews"]["me"], false);
+    for (user, places, reviews) in [(world.riley_id, false, true), (sam_id, true, false)] {
+        for (share, shares) in [
+            (bookclerk_library::PatronShare::Places, places),
+            (bookclerk_library::PatronShare::Reviews, reviews),
+        ] {
+            assert_eq!(world.store.shares(user, share).await.unwrap(), shares);
+        }
+    }
 }
 
 /// One second of a 16-bit mono WAV at 8 kHz.

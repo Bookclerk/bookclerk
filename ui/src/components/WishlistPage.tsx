@@ -29,7 +29,7 @@ import { useBookChanges, useOpenBook } from "@/lib/bookNav";
 import { bookRouteFor } from "@/lib/bookRoute";
 import { myWishFor } from "@/lib/myWish";
 import { languagesDiffer, notableRecording } from "@/lib/recording";
-import { useLoadOn } from "@/lib/hooks";
+import { useLoadOn, useNewestRead } from "@/lib/hooks";
 
 /**
  * Wishlist view — personal wishes and the global request queue.
@@ -82,9 +82,12 @@ export function WishlistPage({ onLogout, nav }: { onLogout: () => void; nav: App
     }
   }
 
+  const newest = useNewestRead();
   async function read() {
+    const current = newest();
     try {
       const [w, q] = await Promise.all([fetchWishlist(), fetchRequestQueue()]);
+      if (!current()) return;
       setMine(w);
       setQueue(q);
       const baseMine = w.map((r) => attachWishersFromQueue(catalogTitleFromRequest(r), q, r));
@@ -98,13 +101,15 @@ export function WishlistPage({ onLogout, nav }: { onLogout: () => void; nav: App
         enrichTitles(baseMine),
         enrichTitles(baseQueue),
       ]);
+      if (!current()) return;
       setMineTitles(enrichedMine);
       setQueueTitles(enrichedQueue);
     } catch (err) {
+      if (!current()) return;
       setError(err instanceof Error ? err.message : "Failed to load wishlist");
       setLoaded(true);
     } finally {
-      setBusy(false);
+      if (current()) setBusy(false);
     }
   }
 

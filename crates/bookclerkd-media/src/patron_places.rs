@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::AppState;
 use crate::http_error::ErrorMessage;
-use crate::library_works::read_failed;
+use crate::library_works::{caller_user_id, read_failed};
 use crate::playback::{
     edition_in_scope, language_param, listener, played_here, timeline, write_failed, PlaybackError,
     PlayedHere,
@@ -383,7 +383,7 @@ fn face(
     files: Option<&Path>,
     covers: &crate::covers::CoverService,
 ) -> QueueWisher {
-    QueueWisher {
+    let mut shown = QueueWisher {
         user_id: Some(patron.user_id),
         display_name: patron.name,
         has_avatar: files.is_some_and(|dir| profile::avatar_exists(dir, patron.user_id)),
@@ -395,7 +395,9 @@ fn face(
             .and_then(|url| covers.thumb_src(url)),
         picture_url: patron.picture_url,
         ..QueueWisher::default()
-    }
+    };
+    shown.drop_unshown_gravatar();
+    shown
 }
 
 /// Reads where the patrons of the library are in the book an edition
@@ -480,26 +482,48 @@ pub(crate) async fn get_edition_patrons(
     Ok(Json(answer))
 }
 
+/// Whose choices the sharing routes read and write.
+#[derive(Debug, Clone, Copy)]
+struct Sharer {
+    /// The patron whose place is shared: the [`listener`].
+    places: i64,
+    /// The patron whose reviews are shared. A review is written as the
+    /// person impersonated, also in the desktop window, where the listener
+    /// stays the window's own patron.
+    reviews: i64,
+}
+
+/// Whose choices this request reads and writes.
+///
+/// # Errors
+///
+/// As [`listener`] and [`caller_user_id`].
+async fn sharer(state: &AppState, headers: &HeaderMap) -> Result<Sharer, PlaybackError> {
+    let places = listener(state, headers).await?;
+    let reviews = caller_user_id(state, headers).await?.unwrap_or(places);
+    Ok(Sharer { places, reviews })
+}
+
 /// The library's switches and the caller's choices, as the sharing routes
 /// answer them.
 ///
 /// # Arguments
 ///
 /// * `library` - The library database.
-/// * `user_id` - The caller; an operator has no user, and no choices.
+/// * `me` - The caller; an operator has no user, and no choices.
 ///
 /// # Errors
 ///
 /// Returns the read error.
 async fn sharing_json(
     library: &LibraryStore,
-    user_id: Option<i64>,
+    me: Option<Sharer>,
 ) -> Result<Json<SharingJson>, bookclerk_library::LibraryError> {
     let switches = patron_sharing(library).await?;
     let (mut places, mut reviews) = (None, None);
-    if let Some(user_id) = user_id {
-        places = Some(library.shares(user_id, PatronShare::Places).await?);
-        reviews = Some(library.shares(user_id, PatronShare::Reviews).await?);
+    if let Some(me) = me {
+        places = Some(library.shares(me.places, PatronShare::Places).await?);
+        reviews = Some(library.shares(me.reviews, PatronShare::Reviews).await?);
     }
     Ok(Json(SharingJson {
         places: SharedKindJson {
@@ -530,8 +554,8 @@ pub(crate) async fn get_sharing(
 ) -> Result<Json<SharingJson>, PlaybackError> {
     const ROUTE: &str = "GET /api/sharing";
     let library = state.library_snapshot().await;
-    let me = match listener(&state, &headers).await {
-        Ok(user_id) => Some(user_id),
+    let me = match sharer(&state, &headers).await {
+        Ok(me) => Some(me),
         Err((StatusCode::FORBIDDEN, _)) => None,
         Err(refusal) => return Err(refusal),
     };
@@ -562,7 +586,7 @@ pub(crate) async fn patch_my_sharing(
     Json(body): Json<PatchPatronSharing>,
 ) -> Result<Json<SharingJson>, PlaybackError> {
     const ROUTE: &str = "PATCH /api/sharing/me";
-    let user_id = listener(&state, &headers).await?;
+    let me = sharer(&state, &headers).await?;
     let library = state.library_snapshot().await;
     let choices: Vec<(PatronShare, bool)> = [
         (PatronShare::Places, body.places),
@@ -571,11 +595,32 @@ pub(crate) async fn patch_my_sharing(
     .into_iter()
     .filter_map(|(share, choice)| Some((share, choice?)))
     .collect();
-    library
-        .set_shares(user_id, &choices)
-        .await
-        .map_err(|err| write_failed(ROUTE, &err))?;
-    sharing_json(&library, Some(user_id))
+    // One write when both are the same person's, which is all but the
+    // desktop window's impersonation.
+    let written = if me.places == me.reviews {
+        library.set_shares(me.places, &choices).await
+    } else {
+        let of = |share| -> Vec<(PatronShare, bool)> {
+            choices
+                .iter()
+                .copied()
+                .filter(|(s, _)| *s == share)
+                .collect()
+        };
+        match library
+            .set_shares(me.places, &of(PatronShare::Places))
+            .await
+        {
+            Ok(()) => {
+                library
+                    .set_shares(me.reviews, &of(PatronShare::Reviews))
+                    .await
+            }
+            Err(err) => Err(err),
+        }
+    };
+    written.map_err(|err| write_failed(ROUTE, &err))?;
+    sharing_json(&library, Some(me))
         .await
         .map_err(|err| read_failed(ROUTE, &err))
 }

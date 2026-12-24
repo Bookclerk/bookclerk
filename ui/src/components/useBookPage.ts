@@ -232,8 +232,11 @@ export function useBookPage(route: BookRoute, seed: BookSeed | null): BookPageDa
   const recording = "store" in route;
   const seedTitle = useRef(seed?.title ?? null);
   const newest = useNewestRead();
+  // Whether a read is under way, whose answer a save would make stale.
+  const reading = useRef(false);
   const reload = async () => {
     const current = newest();
+    reading.current = true;
     try {
       const next = await ("work" in route
         ? readWork(route.work, seedTitle.current)
@@ -246,7 +249,10 @@ export function useBookPage(route: BookRoute, seed: BookSeed | null): BookPageDa
       // A title already on screen stays; only its fresher record is missing.
       setState((was) => (was === "ready" ? was : isMissing(err) ? "missing" : "failed"));
     } finally {
-      if (current()) setSettled(true);
+      if (current()) {
+        reading.current = false;
+        setSettled(true);
+      }
     }
   };
   const latestReload = useLatest(reload);
@@ -255,8 +261,11 @@ export function useBookPage(route: BookRoute, seed: BookSeed | null): BookPageDa
   // An acquire that finishes, or a scan that adds an edition, shows here.
   useLiveRefresh(["library"], () => latestReload.current(), { pollMs: 0 });
 
+  const newestWishes = useNewestRead();
   const readWishes = async () => {
+    const current = newestWishes();
     const [mine, everyone] = await Promise.allSettled([fetchWishlist(), fetchRequestQueue()]);
+    if (!current()) return;
     if (mine.status === "fulfilled") setWishes(mine.value);
     if (everyone.status === "fulfilled") setQueue(everyone.value);
   };
@@ -465,6 +474,8 @@ export function useBookPage(route: BookRoute, seed: BookSeed | null): BookPageDa
         announceBookChange("library");
       }, "Couldn't acquire this book."),
     setOwnState: (own) => {
+      // A read begun before the save may answer without it: ask again.
+      if (reading.current) void reload();
       setFound((was) => (was.work ? { ...was, work: { ...was.work, state: own } } : was));
       announceBookChange("library");
     },

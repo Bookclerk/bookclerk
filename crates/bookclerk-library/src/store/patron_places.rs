@@ -397,7 +397,7 @@ impl LibraryStore {
 
     /// The pictures the identity providers gave for each of `ids`, as
     /// `(identity id, URL)` in identity order.
-    async fn pictures_of_users(&self, ids: &[i64]) -> Result<HashMap<i64, Vec<(i64, String)>>> {
+    pub(super) async fn pictures_of_users(&self, ids: &[i64]) -> Result<HashMap<i64, Vec<(i64, String)>>> {
         let mut pictures: HashMap<i64, Vec<(i64, String)>> = HashMap::new();
         let rows = find_chunked_paged_by::<_, portal_identities::Entity, _>(
             self,
@@ -431,7 +431,8 @@ fn face(user: users::Model, pictures: &[(i64, String)]) -> PatronFace {
     PatronFace {
         user_id: user.id,
         name: user.display_name.filter(|name| !name.trim().is_empty()),
-        picture_url: chosen_picture(user.avatar_source.as_deref(), pictures),
+        picture_url: chosen_picture(user.avatar_source.as_deref(), pictures)
+            .map(|(_, url)| url.clone()),
         avatar_source: user.avatar_source,
         gravatar_hash: user
             .email
@@ -449,7 +450,10 @@ fn face(user: users::Model, pictures: &[(i64, String)]) -> PatronFace {
 ///
 /// * `source` - The stored choice (`sso:<identity id>`, `upload`, …).
 /// * `pictures` - Their identities' pictures, as `(identity id, URL)`.
-fn chosen_picture(source: Option<&str>, pictures: &[(i64, String)]) -> Option<String> {
+pub(super) fn chosen_picture<'a>(
+    source: Option<&str>,
+    pictures: &'a [(i64, String)],
+) -> Option<&'a (i64, String)> {
     let chosen = source
         .and_then(|source| source.strip_prefix("sso:"))
         .and_then(|id| id.parse::<i64>().ok());
@@ -457,5 +461,4 @@ fn chosen_picture(source: Option<&str>, pictures: &[(i64, String)]) -> Option<St
         .iter()
         .find(|(id, _)| Some(*id) == chosen)
         .or_else(|| pictures.first())
-        .map(|(_, url)| url.clone())
 }

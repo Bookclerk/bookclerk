@@ -72,6 +72,7 @@ import {
 import { readLibraryAddress, writeLibraryAddress, type BrowseMode } from "@/lib/libraryAddress";
 import { titleFromWork, useBookChanges, useOpenBook } from "@/lib/bookNav";
 import { bookFromPath } from "@/lib/bookRoute";
+import { viewFromPath } from "@/lib/routes";
 import { useWindowBooks } from "@/lib/useWindowBooks";
 import { canListenAs } from "@/lib/desktop";
 import { useLiveRefresh } from "@/lib/live";
@@ -201,11 +202,14 @@ export function LibraryPage({
   const [sentinelCheck, setSentinelCheck] = useState(0);
   // Books of the libraries this server is a branch of or holds a card for.
   const [place, setPlace] = useState<LibraryPlace>(opened.place);
+  // Whether the list changed while a book's page had the address.
+  const addressOwed = useRef(false);
   // The address follows without history entries, so Back leaves the Library.
-  useEffect(() => {
+  const writeAddress = useCallback(() => {
     const { pathname, search, hash } = window.location;
     // Loaded behind a book's page, the address is the book's.
-    if (bookFromPath(pathname)) return;
+    addressOwed.current = bookFromPath(pathname) !== null;
+    if (addressOwed.current) return;
     const next = writeLibraryAddress(search, {
       browse,
       q: debouncedQ,
@@ -219,6 +223,16 @@ export function LibraryPage({
       window.history.replaceState(window.history.state, "", `${pathname}${next}${hash}`);
     }
   }, [browse, debouncedQ, searchMode, filters, place, sortKey, everything]);
+  useEffect(writeAddress, [writeAddress]);
+  useEffect(() => {
+    const onPop = () => {
+      if (addressOwed.current && viewFromPath(window.location.pathname) === "library") {
+        writeAddress();
+      }
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, [writeAddress]);
   const [visibleIds, setVisibleIds] = useState("");
   const media = filters.media_kind ?? NO_VALUES;
   const narrowed = filterCount(filters) > media.length;
@@ -783,7 +797,11 @@ export function LibraryPage({
     );
 
   useBookChanges((change) => {
-    if (change === "library") void refresh();
+    if (change !== "library") return;
+    // The rows stay as far down as they were read, for the way back.
+    setFacetReads((n) => n + 1);
+    void loadWorks("reread");
+    void refreshMeta();
   });
 
   async function onScan() {

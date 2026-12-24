@@ -197,6 +197,44 @@ impl MetadataProviders for IntegrationRegistry {
         answer
     }
 
+    async fn lookup_within(
+        &self,
+        params: &MetadataLookupParams,
+        limit: Duration,
+    ) -> MetadataAnswer {
+        let asked = self
+            .metadata_providers()
+            .into_iter()
+            .map(|integration| async move {
+                let call = ask(
+                    integration.as_ref(),
+                    integration.metadata_lookup(params.clone()),
+                );
+                let found = tokio::time::timeout(limit, call).await.unwrap_or_else(|_| {
+                    Err(IntegrationError::message(format!(
+                        "no answer within {} s",
+                        limit.as_secs()
+                    )))
+                });
+                (integration, found)
+            });
+        let mut answer = MetadataAnswer::default();
+        for (integration, found) in futures::future::join_all(asked).await {
+            match found {
+                Ok(found) => {
+                    answer
+                        .records
+                        .extend(found.into_iter().map(|record| ProvidedRecord {
+                            provider: integration.plugin_key().to_string(),
+                            record,
+                        }))
+                }
+                Err(err) => failed(&mut answer.failures, integration.as_ref(), &err, "lookup"),
+            }
+        }
+        answer
+    }
+
     async fn search(&self, params: &MetadataSearchParams) -> MetadataAnswer {
         let mut answer = MetadataAnswer::default();
         for integration in self.metadata_providers() {
@@ -528,7 +566,16 @@ mod tests {
                 calls: Arc::default(),
             },
         ]);
+        let started = tokio::time::Instant::now();
+        let quick = registry
+            .lookup_within(
+                &MetadataLookupParams::default(),
+                std::time::Duration::from_secs(6),
+            )
+            .await;
+        assert_eq!(started.elapsed(), std::time::Duration::from_secs(6));
         for answer in [
+            quick,
             registry.lookup(&MetadataLookupParams::default()).await,
             registry.search(&MetadataSearchParams::default()).await,
         ] {

@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { WorkDetail } from "@/lib/api";
 import { audioEditions, playableEdition } from "@/lib/playTarget";
-import { CLOSE_WAIT_MS } from "@/lib/player";
 import { useLoadedEdition, webPlayer } from "@/lib/webPlayer";
 import {
   fetchPlaybackManifest,
@@ -41,6 +40,8 @@ export function useBookListening(
   const editions = work && canListen ? audioEditions(work).map((e) => e.id) : [];
   const key = editions.join(" ");
   const [read, setRead] = useState<{ key: string; manifest: PlaybackManifest } | null>(null);
+  // Where the player let one of the editions go, until the stored place is in.
+  const [left, setLeft] = useState<{ key: string; edition: string; place: number } | null>(null);
   useEffect(() => {
     if (!work || !key) return;
     let cancelled = false;
@@ -53,7 +54,8 @@ export function useBookListening(
         const edition = playableEdition(work, recent);
         if (!edition || cancelled) return;
         const manifest = await fetchPlaybackManifest(edition.id);
-        if (!cancelled) setRead({ key, manifest });
+        // One read after the player let the book go is newer than this.
+        if (!cancelled) setRead((was) => (was?.key === key ? was : { key, manifest }));
       } catch {
         // The page offers Play without the place or the chapters.
       }
@@ -64,47 +66,45 @@ export function useBookListening(
     // The same editions read the same; a new object of the same work is no reason.
     // oxlint-disable-next-line react/exhaustive-deps
   }, [key]);
-  const manifest = read && read.key === key ? read.manifest : null;
 
-  // While the player holds the edition it knows the place better than the
-  // read did. Once it lets go, its last place stands until the stored one
-  // is read again, which waits for the player's last report.
-  const [left, setLeft] = useState<{ edition: string; place: number } | null>(null);
-  const edition = manifest?.edition_id ?? null;
-  const loaded = useLoadedEdition() === edition && edition !== null;
+  // While the player holds an edition it knows the place better than the
+  // read did, also when it started before the read was in.
+  const loaded = useLoadedEdition();
+  const mine = loaded !== null && editions.includes(loaded) ? loaded : null;
   useEffect(() => {
-    if (!loaded || !edition) return;
+    if (mine === null) return;
     const player = webPlayer();
     let place = player.state.positionMs;
     const stop = player.subscribe(() => {
-      if (player.state.target?.editionId === edition) place = player.state.positionMs;
+      if (player.state.target?.editionId === mine) place = player.state.positionMs;
     });
     return () => {
       stop();
-      setLeft({ edition, place });
+      setLeft({ key, edition: mine, place });
     };
-  }, [loaded, edition]);
+  }, [mine, key]);
+  // Once it lets go, its last place stands until the server has the
+  // player's last report and the stored one is read again.
   useEffect(() => {
     if (!left) return;
     let cancelled = false;
-    const timer = window.setTimeout(() => {
-      void fetchPlaybackManifest(left.edition)
-        .then((fresh) => {
-          if (cancelled) return;
-          setRead((was) =>
-            was?.manifest.edition_id === left.edition ? { ...was, manifest: fresh } : was,
-          );
-          setLeft(null);
-        })
-        .catch(() => {
-          // The place the player left stands.
-        });
-    }, CLOSE_WAIT_MS);
+    void webPlayer()
+      .settled()
+      .then(() => fetchPlaybackManifest(left.edition))
+      .then((manifest) => {
+        if (cancelled) return;
+        setRead({ key: left.key, manifest });
+        setLeft(null);
+      })
+      .catch(() => {
+        // The place the player left stands.
+      });
     return () => {
       cancelled = true;
-      window.clearTimeout(timer);
     };
   }, [left]);
+
+  const manifest = read && read.key === key ? read.manifest : null;
   return useMemo(
     () =>
       manifest && left?.edition === manifest.edition_id

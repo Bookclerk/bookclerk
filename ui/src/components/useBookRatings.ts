@@ -12,7 +12,7 @@ import {
   type PatronReviewsPage,
   type SourceRating,
 } from "@/lib/bookPage";
-import { useKeyChanged } from "@/lib/hooks";
+import { useKeyChanged, useLoad, useNewestRead } from "@/lib/hooks";
 import type { TitleDetail } from "@/lib/titleDetail";
 
 /** Reviews one read of a store's reviews asks for. */
@@ -53,6 +53,21 @@ export function useSourceRatings(detail: TitleDetail | null): SourceRating[] | n
   return read;
 }
 
+/** What a patron who hides their reviews reads of the others'. */
+const NOBODYS: Pick<PatronReviewsPage, "reviews" | "total" | "rating" | "has_more"> = {
+  reviews: [],
+  total: 0,
+  rating: {
+    overall: null,
+    performance: null,
+    story: null,
+    rating_count: 0,
+    performance_count: 0,
+    story_count: 0,
+  },
+  has_more: false,
+};
+
 /** The other patrons' reviews of a book, a page at a time. */
 export interface PatronReviews {
   /** What was read so far, every page's reviews together; null until read. */
@@ -74,20 +89,19 @@ export interface PatronReviews {
 export function usePatronReviews(workId: string | null): PatronReviews {
   const [read, setRead] = useState<{ workId: string; page: PatronReviewsPage } | null>(null);
   const [loading, setLoading] = useState(false);
-  useEffect(() => {
+  // Any first page read later makes the pages asked for before it stale.
+  const newest = useNewestRead();
+  const readFirst = useCallback(async () => {
+    const current = newest();
     if (!workId) return;
-    let cancelled = false;
-    void fetchPatronReviews(workId)
-      .then((page) => {
-        if (!cancelled) setRead({ workId, page });
-      })
-      .catch(() => {
-        // The stores' reviews still show.
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [workId]);
+    try {
+      const page = await fetchPatronReviews(workId);
+      if (current()) setRead({ workId, page });
+    } catch {
+      // The stores' reviews still show.
+    }
+  }, [workId, newest]);
+  useLoad(readFirst);
   const page = read && read.workId === workId ? read.page : null;
   return {
     read: page,
@@ -95,8 +109,10 @@ export function usePatronReviews(workId: string | null): PatronReviews {
     more: async () => {
       if (!workId || !page?.has_more || loading) return;
       setLoading(true);
+      const current = newest();
       try {
         const next = await fetchPatronReviews(workId, page.page + 1);
+        if (!current()) return;
         setRead((was) =>
           was?.workId === workId
             ? { workId, page: { ...next, reviews: [...was.page.reviews, ...next.reviews] } }
@@ -110,11 +126,12 @@ export function usePatronReviews(workId: string | null): PatronReviews {
     },
     share: async (on) => {
       await saveReviewSharing(on);
-      // Who hides theirs reads nobody's: the list changes with the choice.
-      if (workId) {
-        const page = await fetchPatronReviews(workId);
-        setRead({ workId, page });
-      }
+      // The choice stands even if the list cannot be read again. Who hides
+      // theirs reads nobody's.
+      setRead(
+        (was) => was && { ...was, page: { ...was.page, sharing: on, ...(on ? {} : NOBODYS) } },
+      );
+      await readFirst();
     },
   };
 }

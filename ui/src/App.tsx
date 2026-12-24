@@ -139,6 +139,8 @@ function restoreApproveReturn(): void {
 interface BookEntry {
   /** The title as listed. */
   bookSeed?: BookSeed | null;
+  /** Who it was listed for; see {@link OpenedBook.seenBy}. */
+  seenBy?: string | null;
 }
 
 /** A book's page as the address names it. */
@@ -147,6 +149,11 @@ interface OpenedBook {
   route: BookRoute;
   /** What the page it was opened from knew of it. */
   seed: BookSeed | null;
+  /**
+   * Who `seed` was listed for. It can hold a patron's own notes and wish, and
+   * the browser keeps it past a sign-out, so nobody else is shown it.
+   */
+  seenBy: string | null;
 }
 
 /** The book the current address is the page of, or null on any other page. */
@@ -154,7 +161,7 @@ function bookAtAddress(): OpenedBook | null {
   const route = bookFromPath(window.location.pathname);
   if (!route) return null;
   const entry = window.history.state as BookEntry | null;
-  return { route, seed: entry?.bookSeed ?? null };
+  return { route, seed: entry?.bookSeed ?? null, seenBy: entry?.seenBy ?? null };
 }
 
 type AuthState = "loading" | "anon" | "authed";
@@ -452,9 +459,9 @@ export default function App() {
       opener.current = document.activeElement;
     }
     const from = view === "discover" ? "" : `?from=${view}`;
-    const entry: BookEntry = { bookSeed: seed ?? null };
+    const entry: BookEntry = { bookSeed: seed ?? null, seenBy: viewer };
     window.history.pushState(entry, "", `${pathForBook(route)}${from}`);
-    setBook({ route, seed: seed ?? null });
+    setBook({ route, seed: seed ?? null, seenBy: viewer });
   }
 
   /** Back to the page the book was opened from, or to its view on a direct visit. */
@@ -525,6 +532,10 @@ export default function App() {
     };
   }, [auth, join, session?.role, session?.impersonating]);
 
+  // Whose eyes the pages are read for, as the keys below say it.
+  const viewer = session
+    ? `${session.role}:${session.user?.id ?? ""}:${session.impersonating?.user_id ?? ""}`
+    : null;
   // Once signed in, load the Library, Wishlist and Accounts images into the
   // browser's cache behind the first page, so those pages open with their
   // thumbnails (see pageImageWarm.ts). Again for each person acted as.
@@ -882,8 +893,9 @@ export default function App() {
                 <PageSuspense>
                   <BookPage
                     // As for a series page: a new identity reads it afresh.
-                    key={`${pathForBook(book.route)}:${warmIdentity ?? ""}:${session.impersonating?.user_id ?? ""}`}
-                    {...book}
+                    key={`${pathForBook(book.route)}:${viewer}`}
+                    route={book.route}
+                    seed={book.seenBy === viewer ? book.seed : null}
                     nav={nav}
                     role={role}
                     library={library}
