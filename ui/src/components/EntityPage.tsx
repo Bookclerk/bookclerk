@@ -254,7 +254,8 @@ export function EntityPage({
   // Whether the open card is already on the patron's wishlist.
   const [cardWished, setCardWished] = useState(false);
   const [busy, setBusy] = useState(false);
-  // Books wished for since the page was read: a person's page does not say.
+  // Books wished for on a person's page, which does not say which are. A
+  // series says it itself, for each recording.
   const [wishedNow, setWishedNow] = useState<ReadonlySet<string>>(new Set());
   const [note, setNote] = useState<string | null>(null);
   // A confirmation after a follow or series wish.
@@ -352,7 +353,7 @@ export function EntityPage({
         notes: `Wishlisted from a ${ENTITY_NOUN[route.kind].toLowerCase()} page`,
       });
       setCardOpen(null);
-      if (workId) setWishedNow((before) => new Set(before).add(workId));
+      if (workId && route.kind !== "series") setWishedNow((before) => new Set(before).add(workId));
       await latestLoad.current();
     } catch {
       setNote("Couldn't add that title to your wishlist.");
@@ -457,7 +458,6 @@ export function EntityPage({
         onOpen={() => openCard(card, wished)}
       >
         <SampleIconButton
-          sampleKey={`entity-page|${card.work_id ?? card.title}`}
           query={{
             title: card.title,
             authors: card.authors,
@@ -559,7 +559,6 @@ export function EntityPage({
           {loaded.kind === "series" ? (
             <SeriesHead
               series={loaded.page}
-              wishedNow={wishedNow}
               busy={busy}
               onChange={changeFollow}
               controls={followControls}

@@ -3,7 +3,7 @@ import { Bookmark, Headphones, Loader2, Pause, Play } from "lucide-react";
 import { CoverThumb } from "@/components/CoverThumb";
 import { TasteMatch } from "@/components/TasteMatch";
 import type { TitleMetaQuery, WorkListening } from "@/lib/api";
-import { findSample, storeSampleFallback } from "@/lib/sample";
+import { findSample, sampleSourceKey, storeSampleFallback } from "@/lib/sample";
 import { useSampleState, webSamplePlayer } from "@/lib/webPlayer";
 import { cn } from "@/lib/utils";
 
@@ -120,17 +120,18 @@ export function WishIconButton({
  *   told why nothing plays.
  */
 export function SampleIconButton({
-  sampleKey,
   query,
   coverPath,
   onNote,
 }: {
-  sampleKey: string;
   query: TitleMetaQuery;
   coverPath?: string | null;
   onNote: (note: string) => void;
 }) {
   const [looking, setLooking] = useState(false);
+  // Names the recording, not the work: a series lists a work's recordings
+  // under different tabs, each with a sample of its own.
+  const sampleKey = `entity-page|${query.title}|${sampleSourceKey(null, query)}`;
   const state = useSampleState();
   const mine = state.target?.key === sampleKey;
   const playing = mine && state.status === "playing";

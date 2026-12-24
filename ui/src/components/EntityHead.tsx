@@ -227,20 +227,18 @@ export function FollowControls({
  * The top of a series page: its covers, name, people, how much of it the
  * library has and what to do about that.
  *
- * @param props - The page as read; `wishedNow` are works wished for since;
+ * @param props - The page as read;
  *   `busy` while a change runs; `onChange` runs one; `controls` are the
  *   follow buttons and `labels` the genres and themes.
  */
 export function SeriesHead({
   series,
-  wishedNow,
   busy,
   onChange,
   controls,
   labels,
 }: {
   series: SeriesPage;
-  wishedNow: ReadonlySet<string>;
   busy: boolean;
   onChange: ChangeFollow;
   controls: ReactNode;
@@ -253,7 +251,7 @@ export function SeriesHead({
   // them back.
   const wishing = series.follow?.wish_track === series.track;
   const lacking = series.entries.filter((e) => e.card);
-  const unwished = lacking.filter((e) => !e.wished && !wishedNow.has(e.work_id)).length;
+  const unwished = lacking.filter((e) => !e.wished).length;
   // The store's count is for the series as a whole, so it only stands in
   // for the total when the series has a single recording.
   const total =
