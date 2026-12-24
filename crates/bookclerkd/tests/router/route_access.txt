@@ -324,6 +324,7 @@ GET /api/stats/library OperatorOrPortal admit_clerk_token > require_operator_or_
 GET /api/stats/me OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/stats/patrons OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 PATCH /api/stats/settings OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/stats/taste OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/status OperatorOrAdministrator require_operator_or_administrator_auth
 GET /api/status/media OperatorOrAdministrator require_operator_or_administrator_auth
 GET /api/stores/{id}/icon OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth

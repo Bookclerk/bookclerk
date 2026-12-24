@@ -84,6 +84,7 @@ fn shared_routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(crate::patron_places::patch_my_sharing))
         .routes(routes!(crate::stats::me::my_stats))
         .routes(routes!(crate::stats::everyone::patron_stats))
+        .routes(routes!(crate::stats::taste::taste_stats))
         .routes(routes!(crate::stats::shelves::library_stats))
         .routes(routes!(crate::stats::settings::patch_stats_settings))
         .routes(routes!(crate::stats::settings::put_shared_goal))

@@ -30,6 +30,14 @@ const PATRONS = [
   { user_id: 3, display_name: "Kit Patron" },
 ].map((patron) => ({ ...patron, operator: false, has_avatar: false, avatar_source: "initials" }));
 
+/** How well the books others finished match the viewer's taste. */
+const FITTING: Record<string, number> = {
+  "w-war": 92,
+  "w-pride": 81,
+  "w-moby": 74,
+  "w-time": 66,
+};
+
 /**
  * The stats routes for the sample library.
  *
@@ -176,6 +184,29 @@ export function statsAnswers(
           ],
         },
         works,
+      },
+    }),
+    "GET /api/stats/taste": () => ({
+      json: {
+        state: "on",
+        closest: [
+          { user_id: 2, alike: 84, genre: "Gothic" },
+          { user_id: 3, alike: 61, genre: null },
+        ],
+        fitting: [
+          { work_id: "w-war", finished_by: [3] },
+          { work_id: "w-pride", finished_by: [3, 2] },
+          { work_id: "w-moby", finished_by: [2] },
+          { work_id: "w-time", finished_by: [2] },
+        ],
+        patrons: PATRONS.slice(1),
+        // What fits is not started, and its match is known.
+        works: works
+          .filter(({ id }) => FITTING[String(id)] !== undefined)
+          .map(({ listening: _heard, ...work }) => ({
+            ...work,
+            taste_match: FITTING[String(work.id)],
+          })),
       },
     }),
     "GET /api/stats/library": () => ({

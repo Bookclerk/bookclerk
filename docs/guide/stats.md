@@ -22,6 +22,13 @@ What the patrons who share their listening are up to:
 - **In the same book**: who is in a book you are in, and how many chapters
   you can all talk about without giving anything away. When someone plays an
   edition with other chapters, it says that their place is not known.
+- **Closest to your taste**: the three patrons whose
+  [taste](discover.md#my-taste) has the most in common with yours, and a genre you
+  both finish books of. 100% is the same taste. Patrons with only a few
+  books of their own are left out until there is enough to go by.
+- **Others finished these, and they fit you**: up to four books you have not
+  started that other patrons finished, with how well each matches your
+  taste. Only matches of 60% or more are here.
 - **Together**: the hours everyone listened this year, a goal for them, and
   the books the most patrons played. Owners set the goal, and so do
   Administrators whom an Owner lets set patron limits.

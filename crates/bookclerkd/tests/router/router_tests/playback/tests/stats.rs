@@ -383,6 +383,165 @@ async fn patrons_share_their_stats_until_one_of_them_hides() {
     assert_eq!(operator.status, StatusCode::FORBIDDEN);
 }
 
+/// Stores a taste for `user` in `space` with one interest for each of
+/// `interests`: the books they finished, and the direction they point in.
+async fn store_taste(
+    world: &World,
+    user: i64,
+    space: &bookclerk_library::VectorSpace,
+    interests: &[(&[String], [f32; 3])],
+) {
+    use bookclerk_discover::{AxisDraft, Evidence, ProfileMember, SeedCoverage, SemanticProfile};
+    let drafts = interests
+        .iter()
+        .map(|(works, direction)| AxisDraft {
+            name: "An interest".into(),
+            named_after: None,
+            members: works
+                .iter()
+                .map(|work| {
+                    let member = ProfileMember {
+                        work_id: work.clone(),
+                        weight: 1.0,
+                        evidence: vec![Evidence::Finished],
+                        also: Vec::new(),
+                        built_with: None,
+                    };
+                    (member, direction.as_slice())
+                })
+                .collect(),
+        })
+        .collect();
+    let wanted = interests.iter().map(|(works, _)| works.len()).sum();
+    let seeds = SeedCoverage {
+        wanted,
+        with_vector: wanted,
+    };
+    let profile = SemanticProfile::assemble(space, drafts, Vec::new(), None, seeds);
+    assert_eq!(profile.axes.len(), interests.len(), "each interest stands");
+    world
+        .store
+        .put_discover_taste(
+            &bookclerk_library::DiscoverSubject::User(user),
+            "{}",
+            Some(&profile.encode().unwrap()),
+            bookclerk_library::SeedScope::Own,
+        )
+        .await
+        .unwrap();
+}
+
+/// Patrons see whose taste is close to theirs and what those they may see
+/// finished that fits it, under the sharing rules of their listening.
+#[tokio::test]
+async fn patrons_find_who_reads_alike_and_what_they_finished() {
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let world = world().await;
+    let (riley, sam) = (world.riley.as_str(), world.sam.as_str());
+    let sam_id = sam_id(&world).await;
+    let uri = "/api/stats/taste";
+    let (ghosts, trains) = ([1.0, 0.0, 0.1], [0.0, 1.0, 0.1]);
+    let mut editions = Vec::new();
+    let mut works = Vec::new();
+    for nth in 0..14 {
+        // Twelve ghost stories, the last of them by another author, and two
+        // books about trains.
+        let author = if nth == 11 {
+            "Hidden Hand"
+        } else {
+            "Ann Author"
+        };
+        let id = format!("B0TASTE{nth:03}");
+        let edition = edition(&world, &id, &format!("Book {nth}"), author, None).await;
+        works.push(work(&world, &edition).await);
+        editions.push(edition);
+    }
+    // A model embedded the library; this node runs none.
+    let space = bookclerk_library::VectorSpace {
+        model: "@embedder/tiny".into(),
+        revision: "r1".into(),
+        packs: "en".into(),
+    };
+    let bytes = [ghosts, trains].map(|of| bookclerk_discover::vector_to_bytes(&of));
+    let vectors: Vec<bookclerk_library::NewVector<'_>> = works
+        .iter()
+        .enumerate()
+        .map(|(nth, id)| bookclerk_library::NewVector {
+            target_id: id,
+            vector: &bytes[usize::from(nth >= 12)],
+            text_hash: "h",
+        })
+        .collect();
+    world
+        .store
+        .put_vectors(bookclerk_library::VECTOR_KIND_WORK, &space, 3, &vectors)
+        .await
+        .unwrap();
+    // Sam finished the ghost stories from the sixth on and a train book;
+    // Riley has heard some of the seventh.
+    for at in [6, 7, 8, 9, 10, 11, 12] {
+        finish(&world, sam_id, &editions[at], Some(5.0)).await;
+    }
+    heard(&world, world.riley_id, &editions[7], ago(1, 12), 30).await;
+
+    let body = read(&world, uri, Some(riley)).await;
+    assert_eq!(body["state"], "on");
+    assert_eq!(body["closest"], json!([]), "no taste yet");
+    assert_eq!(body["fitting"], json!([]));
+
+    store_taste(&world, world.riley_id, &space, &[(&works[..6], ghosts)]).await;
+    let mut sams = works[6..11].to_vec();
+    sams.push(works[0].clone());
+    store_taste(&world, sam_id, &space, &[(&sams, ghosts)]).await;
+    let body = read(&world, uri, Some(riley)).await;
+    assert_eq!(body["closest"][0]["user_id"], sam_id, "{body}");
+    assert_eq!(body["closest"][0]["alike"], 100);
+    assert_eq!(body["patrons"].as_array().unwrap().len(), 1);
+    let fitting = body["fitting"].as_array().unwrap();
+    assert_eq!(fitting.len(), 4, "the best four: {body}");
+    for book in fitting {
+        assert_eq!(book["finished_by"], json!([sam_id]));
+        assert_ne!(book["work_id"], works[7], "they started it");
+        assert_ne!(book["work_id"], works[12], "about trains");
+    }
+    for work in body["works"].as_array().unwrap() {
+        assert!(work["taste_match"].as_u64().unwrap() >= 60, "{work}");
+    }
+    assert!(!body.to_string().contains("rating"), "stars are private");
+
+    // A book outside the patron's scope is not offered.
+    for at in [6, 8] {
+        finish(&world, world.riley_id, &editions[at], None).await;
+    }
+    let offered = |body: &Value| body["fitting"].to_string().contains(&works[11]);
+    assert!(offered(&read(&world, uri, Some(riley)).await));
+    hide_from_riley(&world, Some("Hidden Hand")).await;
+    assert!(!offered(&read(&world, uri, Some(riley)).await));
+    hide_from_riley(&world, None).await;
+
+    // Hiding works both ways, and the library's switch for everyone.
+    let hide = json!({"stats": false});
+    let hidden = |body: &Value, state: &str| {
+        assert_eq!(body["state"], state);
+        for list in ["closest", "fitting", "patrons", "works"] {
+            assert_eq!(body[list], json!([]), "{list}");
+        }
+    };
+    set(
+        &world,
+        Method::PATCH,
+        "/api/sharing/me",
+        Some(sam),
+        hide.clone(),
+    )
+    .await;
+    hidden(&read(&world, uri, Some(riley)).await, "on");
+    hidden(&read(&world, uri, Some(sam)).await, "hidden");
+    set(&world, Method::PATCH, "/api/sharing/library", None, hide).await;
+    hidden(&read(&world, uri, Some(riley)).await, "off");
+    assert_eq!(get(&world, uri, None).await.status, StatusCode::FORBIDDEN);
+}
+
 /// The library's own stats count what the reader may see; the operator
 /// reads them without the part about patrons.
 #[tokio::test]

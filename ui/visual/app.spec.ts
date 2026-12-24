@@ -2220,6 +2220,30 @@ test("a patron hides from Stats and joins in again", async ({ page }) => {
   expect(problems).toEqual([]);
 });
 
+test("Stats shows whose taste is close and what they finished, and does without", async ({
+  page,
+}) => {
+  const { problems } = await serveSamples(page, "owner");
+  await page.goto(APP_ORIGIN + "/stats");
+  const closest = page.getByRole("region", { name: "Closest to your taste" });
+  await expect(closest.getByRole("listitem")).toHaveCount(2);
+  await expect(closest.getByRole("listitem").first()).toContainText("You both like Gothic");
+  await expect(closest.getByRole("listitem").first()).toContainText("84% alike");
+  const fitting = page.getByRole("region", { name: "Others finished these, and they fit you" });
+  await expect(fitting.getByRole("listitem").nth(1)).toContainText("Kit Patron and Sam Shelver");
+  await expect(fitting.getByRole("listitem").first()).toContainText("match with your taste");
+  expect(problems).toEqual([]);
+
+  // The rest of the page does not need them.
+  await page.route("**/api/stats/taste", (route) =>
+    route.fulfill({ status: 500, json: { error: "the library could not be read" } }),
+  );
+  await page.reload();
+  await expect(page.getByRole("region", { name: "Leaderboard" })).toBeVisible();
+  await expect(closest).toHaveCount(0);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
 test("a patron sets a goal, and sees every book of their year", async ({ page }) => {
   const { problems } = await serveSamples(page, "owner");
   const goals: unknown[] = [];

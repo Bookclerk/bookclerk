@@ -230,6 +230,32 @@ export interface PatronStats {
   works: WorkSummary[];
 }
 
+/** Answer of `GET /api/stats/taste`. */
+export interface TasteStats {
+  /** Whether patrons are listed, and why not. */
+  state: "on" | "hidden" | "off";
+  /** The patrons whose taste is closest to the viewer's, the closest first. */
+  closest: {
+    /** The patron. */
+    user_id: number;
+    /** How alike the two tastes are, 0 to 100. */
+    alike: number;
+    /** A genre both finished books of. */
+    genre: string | null;
+  }[];
+  /** Books others finished that fit the viewer, the best match first. */
+  fitting: {
+    /** The book; its `taste_match` in `works` says how well it fits. */
+    work_id: string;
+    /** Who finished it, the last to do so first. */
+    finished_by: number[];
+  }[];
+  /** The patrons named above, each once. */
+  patrons: QueueWisher[];
+  /** The works named above, each once. */
+  works: WorkSummary[];
+}
+
 /** Something the library holds a number of books of. */
 export interface HeldName {
   /** The author, narrator, genre or store id. */
@@ -345,6 +371,16 @@ export function fetchMyStats(period: StatsPeriod): Promise<MyStats> {
  */
 export function fetchPatronStats(period: StatsPeriod): Promise<PatronStats> {
   return readStats("patrons", period);
+}
+
+/**
+ * Reads whose taste is closest to the viewer's, and what others finished
+ * that fits it.
+ *
+ * @returns The answer.
+ */
+export function fetchTasteStats(): Promise<TasteStats> {
+  return request<TasteStats>("/api/stats/taste");
 }
 
 /**

@@ -420,6 +420,7 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["PATCH", "/api/sharing/library", "deny"],
   ["GET", "/api/stats/me", "allow"],
   ["GET", "/api/stats/patrons", "allow"],
+  ["GET", "/api/stats/taste", "allow"],
   ["GET", "/api/stats/library", "allow"],
   ["PATCH", "/api/stats/settings", "allow"],
   ["PUT", "/api/stats/goal", "deny"],

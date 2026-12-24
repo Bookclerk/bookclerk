@@ -46353,6 +46353,172 @@
         "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
       }
     },
+    "/api/stats/taste": {
+      "get": {
+        "tags": [
+          "Stats"
+        ],
+        "summary": "Shows the patrons whose taste is closest to the caller's, and books\nothers finished that fit it. Only patrons who show their listening are\nin it, and a caller who hides theirs, or a library that turned it off,\ngets nobody (`state`). Both lists are empty until the caller has a taste\nof their own.",
+        "operationId": "taste_stats",
+        "responses": {
+          "200": {
+            "description": "The closest patrons and the books, or why there are none.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TasteStats"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The session ended since the request was admitted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in again"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is the operator, who has no listening. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A library card sent over plain HTTP from another machine gets `transport_insecure`. A library card sent where the node API is not mounted gets `clerk_sign_in_unavailable`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/ErrorMessage"
+                            },
+                            {
+                              "$ref": "#/components/schemas/ErrorJson"
+                            }
+                          ]
+                        },
+                        {
+                          "$ref": "#/components/schemas/ErrorJson"
+                        }
+                      ]
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "clerk_sign_in_unavailable": {
+                    "summary": "A library card on a listener without the node API",
+                    "value": {
+                      "error": "clerk_sign_in_unavailable",
+                      "message": "This library does not accept clerks on this address.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "route": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "error": "only a patron has listening of their own"
+                    }
+                  },
+                  "transport_insecure": {
+                    "summary": "A library card over plain HTTP from another machine",
+                    "value": {
+                      "error": "transport_insecure",
+                      "message": "A library card is only accepted over HTTPS, or on this machine.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be read"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          },
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
+      }
+    },
     "/api/stats/library": {
       "get": {
         "tags": [
@@ -70609,6 +70775,37 @@
           "leave"
         ]
       },
+      "AlikeJson": {
+        "type": "object",
+        "description": "A patron whose taste is close to the caller's.",
+        "required": [
+          "user_id",
+          "alike"
+        ],
+        "properties": {
+          "user_id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The patron (`user_id` in `patrons`).",
+            "example": 7
+          },
+          "alike": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How alike the two tastes are, from 0 to 100.",
+            "example": 84,
+            "minimum": 0
+          },
+          "genre": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The genre both finished the most books of; absent when there is none\nwith two books or more of each.",
+            "example": "Gothic"
+          }
+        }
+      },
       "ApiError": {
         "type": "object",
         "description": "An error. `error` is a stable slug; bodies the error middleware writes also carry `message` and `status`, and some routes add fields of their own.",
@@ -78124,6 +78321,33 @@
           }
         },
         "additionalProperties": false
+      },
+      "FittingJson": {
+        "type": "object",
+        "description": "A book others finished that fits the caller's taste.",
+        "required": [
+          "work_id",
+          "finished_by"
+        ],
+        "properties": {
+          "work_id": {
+            "type": "string",
+            "description": "The book. Its `taste_match` in `works` says how well it fits.",
+            "example": "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b"
+          },
+          "finished_by": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "The patrons who finished it, the last to do so first.",
+            "example": [
+              7,
+              9
+            ]
+          }
+        }
       },
       "Follow": {
         "type": "object",
@@ -96642,6 +96866,51 @@
           }
         },
         "additionalProperties": false
+      },
+      "TasteStats": {
+        "type": "object",
+        "description": "Answer of `GET /api/stats/taste`.",
+        "required": [
+          "state",
+          "closest",
+          "fitting",
+          "patrons",
+          "works"
+        ],
+        "properties": {
+          "state": {
+            "$ref": "#/components/schemas/PatronStatsState",
+            "description": "Why patrons are listed, or not."
+          },
+          "closest": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AlikeJson"
+            },
+            "description": "Up to 3 patrons whose taste has the most in common with the\ncaller's, the closest first."
+          },
+          "fitting": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FittingJson"
+            },
+            "description": "Up to 4 books other patrons finished and the caller has not started,\nthe best match first."
+          },
+          "patrons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/QueueWisher"
+            },
+            "description": "The patrons named above, each once."
+          },
+          "works": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkSummaryJson"
+            },
+            "description": "The books named above, each once."
+          }
+        }
       },
       "TasteWork": {
         "type": "object",

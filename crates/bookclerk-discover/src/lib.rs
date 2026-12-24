@@ -46,6 +46,7 @@ mod shelf_request;
 mod shelves;
 mod stored_feed;
 mod stored_taste;
+mod taste_alike;
 mod taste_axes;
 #[cfg(test)]
 mod taste_eval;
@@ -133,6 +134,7 @@ pub use shelves::{
     ROW_LEN, SERIES_CAP, SHELF_DEPTH,
 };
 pub use stored_feed::ScoringContext;
+pub use taste_alike::taste_alike;
 pub use taste_axes::{
     axis_centroid, cluster, genre_paths, genre_rungs, name_axes, narrowest_genres, taste_fit,
     AxisBook, AxisScale, AxisSeed, GenreRung, AXIS_MIN_WORKS, MAX_AXIS_SEEDS, MAX_TASTE_AXES,

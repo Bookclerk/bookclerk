@@ -13,6 +13,7 @@ import {
   statsGridClass,
   type OpenWork,
 } from "@/components/StatsParts";
+import { StatsTaste } from "@/components/StatsTaste";
 import { useStatsRead } from "@/components/statsRead";
 import { Button } from "@/components/ui/button";
 import type { QueueWisher, WorkSummary } from "@/lib/api";
@@ -521,6 +522,7 @@ export function StatsEveryone({
         <LatestListens {...part} />
         <Awards {...part} />
         <InTheSameBook {...part} />
+        <StatsTaste viewer={viewer} onOpen={onOpen} onLogout={onLogout} />
         <Together
           {...part}
           onGoal={async (hours) => {
