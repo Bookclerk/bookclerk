@@ -96,9 +96,15 @@ pub fn read_listening_history(reply: ListeningSessionsResult) -> Result<HeardPag
             {
                 return None;
             }
-            // Refuses a negative, infinite or missing (NaN) length.
-            let heard = std::time::Duration::try_from_secs_f64(session.listened_seconds).ok()?;
-            let listened_ms = u64::try_from(heard.as_millis())
+            // Leaves out a negative, infinite or missing (NaN) length.
+            if !session.listened_seconds.is_finite() || session.listened_seconds < 0.0 {
+                return None;
+            }
+            // What is left fails only by being longer than a `Duration`
+            // holds, so it is capped like any other length over the span.
+            let listened_ms = std::time::Duration::try_from_secs_f64(session.listened_seconds)
+                .ok()
+                .and_then(|heard| u64::try_from(heard.as_millis()).ok())
                 .unwrap_or(u64::MAX)
                 .min(to - from);
             (listened_ms > 0).then_some(HeardSession {

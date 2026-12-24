@@ -58,7 +58,7 @@ async fn visible(
         .library_works_by_ids(ids, &query)
         .await
         .map_err(|err| read_failed(route, &err))?;
-    summaries(state, library, None, rows, route).await
+    summaries(state, library, None, None, rows, route).await
 }
 
 /// Reads the books the caller put up next in the player.

@@ -2,7 +2,7 @@
   "name": "bookclerk-plugin-metadata-wikipedia",
   "version": "0.1.0",
   "private": true,
-  "description": "Wikipedia plot summary provider for Bookclerk (workerd guest)",
+  "description": "Wikipedia plot summary and biography provider for Bookclerk (workerd guest)",
   "type": "module",
   "scripts": {
     "build": "tsc -p tsconfig.json",

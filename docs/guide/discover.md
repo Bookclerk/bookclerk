@@ -107,6 +107,14 @@ shows their books in your library, their series, their other books and
 the narrators they work with; a narrator's page groups their other books
 by genre.
 
+Author and narrator pages show a picture and a biography when a source has
+one, with a line that says where each came from. They come from the store
+that sells the books, or from the Audnexus and Wikipedia plugins when your
+library runs them. An administrator can select **Write one** (or **Write our own**) to write the
+library's own biography, which everyone sees instead, and later **Edit** it or
+remove it with **Remove ours**. Without a picture, the page shows the
+person's initials.
+
 When a series is sold as more than one kind of recording, such as a
 narration and a full-cast dramatisation, its page shows one tab for each,
 with how many of that kind you have. It opens on the kind you have most
@@ -171,6 +179,23 @@ towards your taste at all.
 
 Your rows use the same groups: a book close to one of them ranks higher,
 and a book close to several ranks higher still.
+
+### How well a book matches
+
+In the Library, a small radar with a percentage says the same in one
+number: how well that book goes with your taste, from 0 to 100 %. It comes
+from the group the book is closest to, so a book does not have to suit all
+of your taste to score high. About 80 % and up is a strong match, and 60 % a
+good one.
+
+Books you started or finished show no percentage. Neither does a book
+Bookclerk has not read closely enough yet, and nobody sees one before they
+have a taste. The number changes as you finish, rate and wish for books.
+
+Sort the Library by **For you** to see the best matches first, or open
+**Filters** and pick **Match with your taste** to see only good ones. To hide
+the percentages, open the account menu, then **Preferences**, and turn off
+**Show how well books match my taste**.
 
 ## My taste
 

@@ -1655,6 +1655,13 @@ def check_commands(check: str, plan: Plan, ctx: Context, *, event: str = "", com
             Command("store-free host scan", ["./scripts/check-store-free-hosts.sh"]),
             Command("plugin architecture scan", ["./scripts/check-plugin-architecture.sh"]),
         ]
+    if check == "license_notices":
+        return [
+            Command(
+                "license notices of every package",
+                ["cargo", "run", "-p", "bookclerk-dev", "--", "package-notices", "--check"],
+            )
+        ]
     if check == "rust_test":
         if os.environ.get("BOOKCLERK_SKIP_WORKERD"):
             raise ExecError("CI must run the workerd contract (do not set BOOKCLERK_SKIP_WORKERD)")

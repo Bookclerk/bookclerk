@@ -1,12 +1,14 @@
 /**
- * Wikipedia plot summary provider (workerd guest).
+ * Wikipedia provider of plot summaries, biographies and pictures (workerd
+ * guest).
  *
  * Exports the `metadata` entrypoint `plugin.toml` declares. It answers only
- * `passages`; the work happens in `client.ts` and `wikipedia.ts`, and this
- * module only adapts their typed failures to `PluginError`.
+ * `passages` and `person`; the work happens in `client.ts`, `wikipedia.ts`
+ * and `people.ts`, and this module only adapts their typed failures to
+ * `PluginError`.
  */
 import { BookclerkEntrypoint, MetadataEntrypoint, PluginError, } from "@bookclerk/plugin-sdk/workerd";
-import { passages } from "./client.js";
+import { passages, person } from "./client.js";
 import { ProviderFailure } from "./wikipedia.js";
 import { VERSION } from "./version.js";
 /**
@@ -28,7 +30,7 @@ export async function guarded(call) {
         throw err;
     }
 }
-/** `metadata` entrypoint: plot summaries from Wikipedia, found through Wikidata ids. */
+/** `metadata` entrypoint: plot summaries and people from Wikipedia, found through Wikidata. */
 export class Metadata extends MetadataEntrypoint {
     /**
      * How this isolate reaches Wikimedia.
@@ -60,6 +62,16 @@ export class Metadata extends MetadataEntrypoint {
      */
     passages(params) {
         return guarded(() => passages(this.options(), params));
+    }
+    /**
+     * The introduction of the person's Wikipedia article and their picture on
+     * Wikimedia Commons.
+     *
+     * @param params - The person's name, roles, ids and works, and the wanted languages.
+     * @returns At most one biography and one picture.
+     */
+    person(params) {
+        return guarded(() => person(this.options(), params));
     }
 }
 /** Identity the host merges over `plugin.toml`. */

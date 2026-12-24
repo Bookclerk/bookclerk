@@ -28,15 +28,18 @@ use axum::Json;
 use bookclerk_library::{
     parse_works_filters, Abridgement, AcquireStatus, EditionDetail, EditionIdentifier,
     EditionListing, Entitlement, ExpressionKind, FacetValuesOf, HoldingAccess, HoldingHolder,
-    IdentifierScheme, LibraryWorkRow, ListeningStage, ListingHolding, MediaKind, UserTitleState,
-    WorkCursor, WorkDetail, WorkFacet, WorkFilter, WorkKind, WorkListening, WorkPageQuery,
-    WorkRowNames, WorkScope, WorkSort,
+    IdentifierScheme, LibraryWorkRow, ListeningStage, ListingHolding, MatchFloor, MatchPercent,
+    MediaKind, TastePageCursor, TastePageCursorError, UserTitleState, WorkCursor, WorkDetail,
+    WorkFacet, WorkFilter, WorkKind, WorkListening, WorkPageQuery, WorkRowNames, WorkScope,
+    WorkSort,
 };
-use bookclerk_search::{SearchError, WorkSearchIndex};
+use bookclerk_search::{SearchError, SearchText, WorkSearchIndex};
 use serde::{Deserialize, Serialize};
 
 use crate::api::AppState;
 use crate::http_error::ErrorMessage;
+use crate::taste_match::{best_first, measured, passes, shown};
+use crate::taste_radar::{taste_in_scope, KeptProfile};
 
 /// Default page size of `GET /api/library/works`.
 #[doc(hidden)]
@@ -49,20 +52,6 @@ pub const MAX_LIMIT: u64 = 200;
 /// An error answer of these routes: status and JSON message.
 #[doc(hidden)]
 pub type WorksError = (StatusCode, Json<ErrorMessage>);
-
-/// How `q` is matched against the library's works.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, utoipa::ToSchema)]
-#[serde(rename_all = "snake_case")]
-#[doc(hidden)]
-pub enum SearchModeParam {
-    /// By the words of `q`: titles, authors, narrators, series and store
-    /// ids that contain them.
-    #[default]
-    Words,
-    /// By what `q` means: works whose description is about it, in any
-    /// words and any language the library's embedding model knows.
-    Meaning,
-}
 
 /// How a page of works is ordered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, utoipa::ToSchema)]
@@ -84,12 +73,19 @@ pub enum WorkSortParam {
     Purchased,
     /// Longest runtime first; works with no known runtime last.
     Length,
+    /// Best match with the caller's taste first, as their shelves rank it;
+    /// works whose match is not known last, by title. All by title for a
+    /// caller with no taste yet.
+    ForYou,
 }
 
 impl From<WorkSortParam> for WorkSort {
+    /// The page index's order. It holds no one's taste, so
+    /// [`WorkSortParam::ForYou`] reads it by title, the order works of one
+    /// match keep.
     fn from(value: WorkSortParam) -> Self {
         match value {
-            WorkSortParam::Title => Self::Title,
+            WorkSortParam::Title | WorkSortParam::ForYou => Self::Title,
             WorkSortParam::Author => Self::Author,
             WorkSortParam::Added => Self::Added,
             WorkSortParam::Series => Self::Series,
@@ -380,16 +376,14 @@ impl From<HoldingAccess> for HoldingAccessJson {
 #[into_params(parameter_in = Query)]
 #[doc(hidden)]
 pub struct WorksQuery {
-    /// Search text (Lucene-style); matches titles, authors, narrators,
-    /// series and store ids. Works then come best match first and `sort`
-    /// is not used.
+    /// Search text. It finds works by their titles, authors, narrators,
+    /// series and store ids, forgiving case, accents, punctuation and small
+    /// typing mistakes, and, when `GET /api/library/works/meaning` says so,
+    /// by what they are about. `author:`, `narrator:`, `series:`, `title:`,
+    /// `asin:` and `isbn:` look in one place, quotes keep words together,
+    /// `-word` leaves out and `OR` takes either side; no text is refused.
+    /// Works then come best match of the text first and `sort` is not used.
     pub(crate) q: Option<String>,
-    /// How `q` is matched (default `words`). `meaning` needs the library's
-    /// embedding model on the node that answers and the library embedded
-    /// with it (`GET /api/library/works/meaning` says whether it is
-    /// ready); `q` is then plain text, not a Lucene query.
-    #[param(inline)]
-    pub(crate) search: Option<SearchModeParam>,
     /// Order of the page (default `title`).
     #[param(inline)]
     sort: Option<WorkSortParam>,
@@ -415,7 +409,9 @@ pub struct WorksQuery {
     /// `facet` and `value` take them. A work passes when it has any of the
     /// values of every facet named; an empty list does not filter. At most
     /// 40 values in all, beside the other filters; a `genre` listing
-    /// several labels (`Fiction, Fantasy`) counts once for each.
+    /// several labels (`Fiction, Fantasy`) counts once for each. `match`
+    /// takes `60` or `80`: only works whose `taste_match` is at least that,
+    /// none for a caller with no taste yet.
     #[param(example = r#"{"genre":["fantasy","horror"],"status":["acquired"]}"#)]
     filters: Option<String>,
     /// `next_cursor` of the previous page, under the same `sort` (or the
@@ -492,6 +488,10 @@ pub struct WorkSummaryJson {
     /// started it, and for a caller with no listening of their own.
     #[serde(skip_serializing_if = "Option::is_none")]
     listening: Option<WorkListeningJson>,
+    /// How well the work goes with the caller's taste, 0 to 100, as their
+    /// shelves rank it; absent when that is not known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) taste_match: Option<MatchPercent>,
 }
 
 /// How far the caller is in a listed work.
@@ -878,6 +878,10 @@ pub struct WorkDetailJson {
     /// The genre labels each source gave, as stored ("What the stores
     /// say"): the work's own metadata first, then each store listing.
     store_genres: Vec<StoreGenresJson>,
+    /// How well the work goes with the caller's taste, 0 to 100, as their
+    /// shelves rank it; absent when that is not known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    taste_match: Option<MatchPercent>,
 }
 
 /// The genre labels one source gave a work.
@@ -1067,6 +1071,7 @@ fn summary(
     names: WorkRowNames,
     listening: Option<WorkListening>,
     store_ids: &StoreIds,
+    taste_match: Option<MatchPercent>,
 ) -> WorkSummaryJson {
     let mut stores: Vec<String> = names
         .sources
@@ -1095,6 +1100,7 @@ fn summary(
         narrators: names.narrators,
         stores,
         listening: listening.map(Into::into),
+        taste_match,
     }
 }
 
@@ -1198,8 +1204,10 @@ fn detail_json(
     can_edit_state: bool,
     covers: &crate::covers::CoverService,
     stores: &StoreIds,
+    taste_match: Option<MatchPercent>,
 ) -> WorkDetailJson {
     WorkDetailJson {
+        taste_match,
         id: detail.id,
         kind: detail.kind.into(),
         title: detail.title,
@@ -1339,6 +1347,60 @@ where
     Ok((rows, used))
 }
 
+/// What a page of search results was ordered by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Order {
+    /// The query's words alone.
+    Words,
+    /// Its words and its meaning.
+    Blend,
+}
+
+/// Every work `q` finds by its words and its meaning, best first.
+///
+/// # Arguments
+///
+/// * `state` - The daemon.
+/// * `library` - The library searched.
+/// * `q` - The query as typed.
+/// * `dir` - Directory of the works index.
+/// * `later_page` - Whether an earlier page was ordered this way, so the
+///   answer is worth waiting for.
+///
+/// # Returns
+///
+/// `None` when the query asks for names only or its meaning cannot be read
+/// now: the words order the page then.
+///
+/// # Errors
+///
+/// Returns the index's error.
+async fn blended_ids(
+    state: &Arc<AppState>,
+    library: &bookclerk_library::LibraryStore,
+    q: &str,
+    dir: std::path::PathBuf,
+    later_page: bool,
+) -> bookclerk_search::Result<Option<Vec<String>>> {
+    use crate::library_meaning::{about, ready_model, BRIEFLY, PATIENTLY};
+    let text = SearchText::parse(q);
+    let Some(meaning) = text.meaning.clone() else {
+        return Ok(None);
+    };
+    let Some(model) = ready_model(state, library).await else {
+        return Ok(None);
+    };
+    let words = WorkSearchIndex::cached_ranking(dir, text).await?;
+    let patience = if words.every_word && !later_page {
+        BRIEFLY
+    } else {
+        PATIENTLY
+    };
+    Ok(about(state, library, model, &meaning, patience)
+        .await
+        .map(|found| bookclerk_search::blend(&words, &found)))
+}
+
 /// One page of `q`'s matches that pass `filters`, best first.
 ///
 /// A window of at most [`SEARCH_SCAN_BUDGET`] matches is read from the
@@ -1347,29 +1409,53 @@ where
 /// cursor points just past the last match it used, or past the window
 /// when the filters rejected too many to fill the page.
 ///
+/// Works come in one order blended from the query's words and its meaning
+/// ([`bookclerk_search::blend`]), or by the words alone when this node
+/// cannot read meanings now. A cursor says which of the two its page was,
+/// so the pages of one search never mix them.
+///
 /// # Errors
 ///
-/// A 400 for a query that does not parse or a cursor of another query or
-/// other filters, a 503 before the node's works index is first built, a
-/// 500 when the index or the library cannot be read.
+/// A 400 for a cursor of another query or other filters, a 503 before the
+/// node's works index is first built or when a later page needs the meaning
+/// and the model does not answer, a 500 when the index or the library cannot
+/// be read.
 #[doc(hidden)]
 pub async fn search_page(
-    state: &AppState,
+    state: &Arc<AppState>,
     library: &bookclerk_library::LibraryStore,
     q: &str,
-    mode: SearchModeParam,
     cursor: Option<&str>,
     filters: &WorkPageQuery,
 ) -> Result<(Vec<LibraryWorkRow>, Option<String>), WorksError> {
-    let filter_key = match mode {
-        SearchModeParam::Words => search_filter_key(filters),
-        // A cursor of one mode is a position in other matches than the
-        // other mode's.
-        SearchModeParam::Meaning => format!("meaning|{}", search_filter_key(filters)),
-    };
-    let start = match cursor {
+    search_page_matching(state, library, q, cursor, filters, None).await
+}
+
+/// [`search_page`] of the works that also match `least`'s taste at least
+/// as well as its floor; the order stays the search's.
+///
+/// # Errors
+///
+/// As [`search_page`]; a cursor belongs to one floor as to one filter.
+async fn search_page_matching(
+    state: &Arc<AppState>,
+    library: &bookclerk_library::LibraryStore,
+    q: &str,
+    cursor: Option<&str>,
+    filters: &WorkPageQuery,
+    least: Option<(&KeptProfile, MatchFloor)>,
+) -> Result<(Vec<LibraryWorkRow>, Option<String>), WorksError> {
+    let floor = least.map_or("", |(_, floor)| floor.as_str());
+    let words_key = format!("words|{floor}|{}", search_filter_key(filters));
+    let blend_key = format!("blend|{floor}|{}", search_filter_key(filters));
+    let (start, went_by) = match cursor {
         Some(token) => match SearchCursor::decode(token) {
-            Some(cursor) if cursor.q == q && cursor.filters == filter_key => cursor.at,
+            Some(cursor) if cursor.q == q && cursor.filters == words_key => {
+                (cursor.at, Some(Order::Words))
+            }
+            Some(cursor) if cursor.q == q && cursor.filters == blend_key => {
+                (cursor.at, Some(Order::Blend))
+            }
             Some(_) => {
                 return Err(bad_request(
                     "page cursor belongs to another query or other filters",
@@ -1377,10 +1463,9 @@ pub async fn search_page(
             }
             None => return Err(bad_request("invalid page cursor")),
         },
-        None => 0,
+        None => (0, None),
     };
     let search_error = |err| match err {
-        SearchError::Query(message) => bad_request(format!("invalid search query: {message}")),
         SearchError::NotReady => (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(ErrorMessage::new(
@@ -1399,22 +1484,32 @@ pub async fn search_page(
     enum Candidates {
         /// Stored document addresses from this generation of the keyword index.
         Words(bookclerk_search::WorkMatchWindow),
-        /// Cached semantic ranking for this generation of the vector matrix.
-        Meaning(Arc<Vec<String>>),
+        /// The works in blended order.
+        Blend(Vec<String>),
     }
-    let (candidates, total) = match mode {
-        SearchModeParam::Words => {
-            let dir = state.config.read().await.paths().search_index_dir.clone();
+    let dir = state.config.read().await.paths().search_index_dir.clone();
+    let blended = match went_by {
+        Some(Order::Words) => None,
+        Some(Order::Blend) | None => blended_ids(state, library, q, dir.clone(), went_by.is_some())
+            .await
+            .map_err(search_error)?,
+    };
+    let (candidates, total, filter_key) = match blended {
+        Some(ids) => {
+            let total = ids.len();
+            (Candidates::Blend(ids), total, blend_key)
+        }
+        None if went_by == Some(Order::Blend) => {
+            return Err(crate::library_meaning::unavailable(
+                "the embedding model did not answer; try again shortly",
+            ));
+        }
+        None => {
             let window = WorkSearchIndex::cached_window(dir, q.into(), start, SEARCH_SCAN_BUDGET)
                 .await
                 .map_err(search_error)?;
             let total = window.total;
-            (Candidates::Words(window), total)
-        }
-        SearchModeParam::Meaning => {
-            let matches = crate::library_meaning::matches(state, library, q).await?;
-            let total = matches.len();
-            (Candidates::Meaning(matches), total)
+            (Candidates::Words(window), total, words_key)
         }
     };
     let limit = usize::try_from(filters.limit).unwrap_or(usize::MAX).max(1);
@@ -1426,7 +1521,7 @@ pub async fn search_page(
         let take = size.min(budget - consumed);
         let ids = match &candidates {
             Candidates::Words(window) => window.ids(consumed, take).await.map_err(search_error)?,
-            Candidates::Meaning(matches) => matches
+            Candidates::Blend(ids) => ids
                 .iter()
                 .skip(start + consumed)
                 .take(take)
@@ -1441,7 +1536,12 @@ pub async fn search_page(
             limit - rows.len(),
             ids.len(),
             |row: &LibraryWorkRow| row.work_id.as_str(),
-            |chunk| async move { library.library_works_by_ids(&chunk, filters).await },
+            |mut chunk| async move {
+                if let Some((taste, floor)) = least {
+                    chunk.retain(|id| passes(taste.work_fit(id), floor));
+                }
+                library.library_works_by_ids(&chunk, filters).await
+            },
         )
         .await
         .map_err(|err| read_failed("GET /api/library/works", &err))?;
@@ -1461,6 +1561,115 @@ pub async fn search_page(
     Ok((rows, next))
 }
 
+/// How a page is ordered and filtered by the caller's taste.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TasteOrder {
+    /// Best match first; otherwise the page index's order.
+    for_you: bool,
+    /// The least match a work must have.
+    floor: Option<MatchFloor>,
+}
+
+/// Names the order, the least match and the filters of a page read from
+/// the caller's taste, so its cursor is refused under others.
+fn taste_page_key(order: TasteOrder, filters: &WorkPageQuery) -> String {
+    use sha2::{Digest, Sha256};
+    // Hashed: the filters name what the caller may not see.
+    hex::encode(Sha256::digest(format!(
+        "{order:?}|{:?}|{}",
+        filters.sort,
+        search_filter_key(filters)
+    )))
+}
+
+/// A page of works ordered or filtered by the caller's taste, the cursor of
+/// the next one, and how many works there are in all.
+///
+/// The page index knows nobody's taste. So the ids of every work the
+/// other filters let through are read in the index's order, measured in
+/// memory, filtered and put in order, and one page of them is read as
+/// rows. With no taste known, nothing matches a floor and `for_you` keeps
+/// the index's order.
+///
+/// # Errors
+///
+/// A 400 for a cursor of another order or other filters, a 500 when the
+/// library cannot be read.
+async fn taste_page(
+    library: &bookclerk_library::LibraryStore,
+    taste: Option<&Arc<KeptProfile>>,
+    order: TasteOrder,
+    cursor: Option<&str>,
+    filters: &WorkPageQuery,
+) -> Result<(Vec<LibraryWorkRow>, Option<String>, u64), WorksError> {
+    /// The route these errors are logged under.
+    const ROUTE: &str = "GET /api/library/works";
+    let key = taste_page_key(order, filters);
+    let from = cursor
+        .map(|token| {
+            TastePageCursor::decode(token, &key).map_err(|refused| match refused {
+                TastePageCursorError::Invalid => bad_request("invalid page cursor"),
+                TastePageCursorError::OtherPage => {
+                    bad_request("page cursor belongs to another sort order or other filters")
+                }
+            })
+        })
+        .transpose()?;
+    let ids = async {
+        if order.floor.is_some() && taste.is_none() {
+            return Ok(Vec::new());
+        }
+        library.library_work_ids(filters).await
+    };
+    let measuring = async {
+        if let Some(taste) = taste {
+            measured(taste).await;
+        }
+    };
+    let (ids, ()) = tokio::join!(ids, measuring);
+    let mut works: Vec<(Option<f32>, String)> = ids
+        .map_err(|err| read_failed(ROUTE, &err))?
+        .into_iter()
+        .map(|id| (taste.and_then(|taste| taste.work_fit(&id)), id))
+        .collect();
+    if let Some(floor) = order.floor {
+        works.retain(|(fit, _)| passes(*fit, floor));
+    }
+    if order.for_you {
+        best_first(&mut works, |(fit, _)| *fit);
+    }
+    let start = from.map_or(0, |from| {
+        works
+            .iter()
+            .position(|(_, id)| *id == from.after)
+            .map_or_else(
+                || usize::try_from(from.position).unwrap_or(usize::MAX),
+                |last| last + 1,
+            )
+    });
+    let limit = usize::try_from(filters.limit).unwrap_or(usize::MAX);
+    let page: Vec<String> = works
+        .iter()
+        .skip(start)
+        .take(limit)
+        .map(|(_, id)| id.clone())
+        .collect();
+    let at = start.saturating_add(page.len());
+    let next = page.last().filter(|_| at < works.len()).map(|last| {
+        let cursor = TastePageCursor {
+            after: last.clone(),
+            position: u64::try_from(at).unwrap_or(u64::MAX),
+        };
+        cursor.encode(&key)
+    });
+    let rows = library
+        .library_works_by_ids(&page, filters)
+        .await
+        .map_err(|err| read_failed(ROUTE, &err))?;
+    let total = u64::try_from(works.len()).unwrap_or(u64::MAX);
+    Ok((rows, next, total))
+}
+
 /// Lists the library's works, one page at a time.
 ///
 /// Each work appears once however many editions, stores and accounts hold
@@ -1473,9 +1682,9 @@ pub async fn search_page(
     params(WorksQuery),
     responses(
         (status = 200, description = "A page of works.", body = WorksPage),
-        (status = 400, description = "A filter, the query or the cursor is invalid.", body = ErrorMessage, example = json!({"error": "invalid page cursor"})),
+        (status = 400, description = "A filter or the cursor is invalid.", body = ErrorMessage, example = json!({"error": "invalid page cursor"})),
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
-        (status = 503, description = "A search (`q`) arrived before the node's works search index was first built; that answer carries no `Retry-After`.", body = ErrorMessage, headers(("Retry-After" = u64, description = "Seconds to wait before asking again; sent only when the sign-in could not be checked.")), example = json!({"error": "the search index is being built; try again shortly"})),
+        (status = 503, description = "A search (`q`) arrived before the node's works search index was first built, or its next page needs the embedding model and the model did not answer; those answers carry no `Retry-After`.", body = ErrorMessage, headers(("Retry-After" = u64, description = "Seconds to wait before asking again; sent only when the sign-in could not be checked.")), example = json!({"error": "the search index is being built; try again shortly"})),
     ),
 )]
 pub(crate) async fn list_works(
@@ -1495,6 +1704,11 @@ pub(crate) async fn list_works(
     let library = state.library_snapshot().await;
     let (user_id, scope) =
         caller_view(&state, &library, &headers, "GET /api/library/works").await?;
+    let order = TasteOrder {
+        for_you: query.sort == Some(WorkSortParam::ForYou),
+        floor: several.match_floor(),
+    };
+    let by_taste = order.for_you || order.floor.is_some();
     let mut every = several.page_filters(user_id);
     every.extend(work_filter(query.facet, query.value.as_deref(), user_id)?);
     let filter = (!every.is_empty()).then_some(WorkFilter::All(every));
@@ -1515,13 +1729,26 @@ pub(crate) async fn list_works(
     // of a page-index refresh. Always re-read those queries.
     let since = query.since.as_deref().filter(|_| {
         query.q.as_deref().unwrap_or("").trim().is_empty()
+            && !by_taste
             && !filters.filter.as_ref().is_some_and(WorkFilter::is_personal)
     });
-    let reusable = since.is_some()
-        && library
-            .pin_browse_accounts(&mut filters)
-            .await
-            .map_err(|err| read_failed("GET /api/library/works", &err))?;
+    let caller_scope = filters.scope.clone();
+    let (taste, reusable) = tokio::join!(
+        taste_in_scope(
+            &state,
+            &library,
+            &headers,
+            caller_scope.as_ref(),
+            "GET /api/library/works",
+        ),
+        async {
+            match since {
+                Some(_) => library.pin_browse_accounts(&mut filters).await,
+                None => Ok(false),
+            }
+        },
+    );
+    let reusable = reusable.map_err(|err| read_failed("GET /api/library/works", &err))?;
     if let Some(since) = since.filter(|_| reusable) {
         use bookclerk_library::BrowseRevisionDecision;
         use sha2::{Digest, Sha256};
@@ -1529,10 +1756,12 @@ pub(crate) async fn list_works(
         #[cfg(any(test, feature = "test-support"))]
         crate::test_support::after_browse_revision_read().await;
         let context = hex::encode(Sha256::digest(format!(
-            "{}|{:?}|{:?}|{}|{:?}|{}",
+            "{}|{:?}|{:?}|{:?}|{}|{:?}|{}",
             library.browse_epoch(),
-            // The rows carry this person's place in each work.
+            // The rows carry this person's place in each work and how well
+            // it matches their taste.
             user_id,
+            taste.as_ref().map(|taste| taste.fits_key()),
             filters.sort,
             search_filter_key(&filters),
             filters.owner_accounts,
@@ -1570,6 +1799,7 @@ pub(crate) async fn list_works(
                             &state,
                             &library,
                             user_id,
+                            taste.as_deref(),
                             visible,
                             "GET /api/library/works",
                         ),
@@ -1594,17 +1824,24 @@ pub(crate) async fn list_works(
         revision = Some((current, token));
     }
     let mut counted = false;
+    let mut taste_total = None;
     let (rows, next_cursor) = match query.q.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
-        Some(q) => {
-            search_page(
-                &state,
-                &library,
-                q,
-                query.search.unwrap_or_default(),
-                cursor,
-                &filters,
-            )
-            .await?
+        // A search is ordered by what was searched for; the least match
+        // still narrows it.
+        Some(q) => match (order.floor, &taste) {
+            (Some(floor), Some(taste)) => {
+                measured(taste).await;
+                let least = Some((&**taste, floor));
+                search_page_matching(&state, &library, q, cursor, &filters, least).await?
+            }
+            (Some(_), None) => (Vec::new(), None),
+            (None, _) => search_page(&state, &library, q, cursor, &filters).await?,
+        },
+        None if by_taste => {
+            let (rows, next, total) =
+                taste_page(&library, taste.as_ref(), order, cursor, &filters).await?;
+            taste_total = cursor.is_none().then_some(total);
+            (rows, next)
         }
         None => {
             if let Some(token) = cursor {
@@ -1635,11 +1872,18 @@ pub(crate) async fn list_works(
         match whole {
             Some(rows) => Ok(u64::try_from(rows).ok()),
             None if counted => works_total(&library, &filters).await.map(Some),
-            None => Ok(None),
+            None => Ok(taste_total),
         }
     };
     let ((works, covers), total) = tokio::try_join!(
-        summaries_with_covers(&state, &library, user_id, rows, "GET /api/library/works"),
+        summaries_with_covers(
+            &state,
+            &library,
+            user_id,
+            taste.as_deref(),
+            rows,
+            "GET /api/library/works"
+        ),
         total,
     )?;
     // Warmed before the browser asks, as the Discover feed's are.
@@ -1693,7 +1937,8 @@ async fn read_browse_revision(
 }
 
 /// `rows` as the API lists works, each with the path of its cover, its
-/// narrators and stores, and how far `user_id` is in it.
+/// narrators and stores, how far `user_id` is in it and how well it matches
+/// `taste`.
 ///
 /// # Errors
 ///
@@ -1703,10 +1948,11 @@ pub async fn summaries(
     state: &AppState,
     library: &bookclerk_library::LibraryStore,
     user_id: Option<i64>,
+    taste: Option<&KeptProfile>,
     rows: Vec<LibraryWorkRow>,
     route: &str,
 ) -> Result<Vec<WorkSummaryJson>, WorksError> {
-    let (works, _) = summaries_with_covers(state, library, user_id, rows, route).await?;
+    let (works, _) = summaries_with_covers(state, library, user_id, taste, rows, route).await?;
     Ok(works)
 }
 
@@ -1723,6 +1969,7 @@ pub(crate) async fn summaries_with_covers(
     state: &AppState,
     library: &bookclerk_library::LibraryStore,
     user_id: Option<i64>,
+    taste: Option<&KeptProfile>,
     rows: Vec<LibraryWorkRow>,
     route: &str,
 ) -> Result<(Vec<WorkSummaryJson>, Vec<String>), WorksError> {
@@ -1758,7 +2005,8 @@ pub(crate) async fn summaries_with_covers(
                 .and_then(|url| state.covers.path_for(url));
             let names = names.remove(&row.work_id).unwrap_or_default();
             let listening = listening.remove(&row.work_id);
-            summary(row, cover_path, names, listening, &store_ids)
+            let matched = shown(taste.and_then(|taste| taste.work_fit(&row.work_id)));
+            summary(row, cover_path, names, listening, &store_ids, matched)
         })
         .collect();
     Ok((works, covers))
@@ -1807,6 +2055,14 @@ pub(crate) async fn get_work(
         "GET /api/library/works/{id}",
     )
     .await?;
+    let taste = taste_in_scope(
+        &state,
+        &library,
+        &headers,
+        scope.as_ref(),
+        "GET /api/library/works/{id}",
+    )
+    .await;
     let user_id = caller_user_id(&state, &headers).await?;
     let (user_state, user_review) = match user_id {
         Some(user_id) => (
@@ -1829,6 +2085,7 @@ pub(crate) async fn get_work(
         user_id.is_some(),
         &state.covers,
         &stores,
+        shown(taste.and_then(|taste| taste.work_fit(&id))),
     )))
 }
 

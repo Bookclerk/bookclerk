@@ -606,6 +606,36 @@ export const MAX_PASSAGE_BYTES = 65536 as const;
 /** Longest `MetadataPassage.sourceUrl`, `title` or `revision`, in UTF-8 bytes. */
 export const MAX_PASSAGE_FIELD_BYTES = 2048 as const;
 
+/** Most `PersonId` entries one `MetadataProvider.person` call sends. */
+export const MAX_PERSON_IDS = 16 as const;
+
+/** Most work identifiers one `MetadataProvider.person` call sends. */
+export const MAX_PERSON_WORK_IDS = 32 as const;
+
+/** Most language tags one `MetadataProvider.person` call asks for. */
+export const MAX_PERSON_LANGUAGES = 8 as const;
+
+/**
+ * Most biographies, and most pictures, one `MetadataProvider.person` reply
+ * carries.
+ */
+export const MAX_PERSON_ENTRIES = 8 as const;
+
+/** Longest biography text, in UTF-8 bytes. */
+export const MAX_BIOGRAPHY_BYTES = 32768 as const;
+
+/**
+ * Longest address, revision, title, name or credit in a
+ * `MetadataProvider.person` call or reply, in UTF-8 bytes.
+ */
+export const MAX_PERSON_FIELD_BYTES = 2048 as const;
+
+/**
+ * Longest `PersonBiography.sourceName`, `PersonPicture.sourceName` and
+ * `PersonPicture.licence`, in UTF-8 bytes.
+ */
+export const MAX_PERSON_LABEL_BYTES = 128 as const;
+
 /** Maximum already-separated operations in one plugin-owned migration. */
 export const MAX_PLUGIN_MIGRATION_OPS = 256 as const;
 

@@ -2,8 +2,8 @@
 //!
 //! | Request | Answer |
 //! |---|---|
-//! | `copy.grant {store, marketplace?, product_id}` (node socket) | `copy.granted {copy_id, sealed_token, expires_in_secs, copy, files}` or `error {code: "refused" \| "not_found" \| "invalid" \| "unavailable"}` |
-//! | `copy.grant {store, marketplace?, product_id}` (clerk socket) | `copy.granted {store, marketplace?, product_id, copy_id, token, expires_in_secs, copy, files}` or `error {code: "not_found" \| "invalid" \| "unavailable"}` |
+//! | `copy.grant {store, marketplace?, product_id, languages?}` (node socket) | `copy.granted {copy_id, sealed_token, expires_in_secs, copy, files}` or `error {code: "refused" \| "not_found" \| "invalid" \| "unavailable"}` |
+//! | `copy.grant {store, marketplace?, product_id, languages?}` (clerk socket) | `copy.granted {store, marketplace?, product_id, copy_id, token, expires_in_secs, copy, files}` or `error {code: "not_found" \| "invalid" \| "unavailable"}` |
 //! | `GET /api/copies/v1/{copy_id}/files/{n}` | 200 or 206 with the file's bytes |
 //!
 //! The grant names an edition by its store listing and no person: the

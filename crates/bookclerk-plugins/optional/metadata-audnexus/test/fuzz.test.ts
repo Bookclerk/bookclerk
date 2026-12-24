@@ -3,9 +3,10 @@
  * boundaries outside the Rust workspace (docs/adr/untrusted-input-fuzzing.md,
  * decision 6).
  *
- * Two targets, each with a seed corpus under `fuzz/`: `book` (a
- * `/books/{asin}` body through `recordFromBook`) and `chapters` (a
- * `/books/{asin}/chapters` body through `chaptersFromBody`). Each seed is
+ * Three targets, each with a seed corpus under `fuzz/`: `book` (a
+ * `/books/{asin}` body through `recordFromBook`), `chapters` (a
+ * `/books/{asin}/chapters` body through `chaptersFromBody`) and `author`
+ * (an `/authors/{asin}` body through `personFromAuthor`). Each seed is
  * replayed, then seeded mutations of the seeds (edits to the parsed JSON tree
  * and to its text) are checked against an independent oracle. `FUZZ_SEED` and
  * `FUZZ_ITERATIONS` pick another run; a failure prints the seed, iteration and
@@ -19,12 +20,15 @@ import { test } from "node:test";
 import type { MetadataChapters, MetadataRecord } from "@bookclerk/plugin-sdk/workerd";
 
 import {
+  MAX_ADDRESS_BYTES,
+  MAX_BIOGRAPHY_BYTES,
   MAX_CHAPTERS,
   MAX_DEPTH,
   MAX_GENRES,
   MAX_PEOPLE,
   MAX_TEXT,
   chaptersFromBody,
+  personFromAuthor,
   recordFromBook,
   type AsinRequest,
 } from "../src/audnexus.ts";
@@ -123,6 +127,7 @@ const KEYS: readonly string[] = [
   "brandIntroDurationMs",
   "brandOutroDurationMs",
   "runtimeLengthMs",
+  "description",
 ];
 
 /** Fragments a text mutation splices into the JSON. */
@@ -444,6 +449,45 @@ function checkChapters(body: unknown): void {
   }
 }
 
+/** The request an author body is mapped under. */
+const AUTHOR: AsinRequest = { asin: "B000AP9A6K", region: "de" };
+
+/**
+ * The oracle for `personFromAuthor`: the ABI's rules for a `person` reply
+ * (`validate_metadata_person`), restated.
+ *
+ * @param body - Parsed body.
+ */
+function checkAuthor(body: unknown): void {
+  const person = personFromAuthor(body, AUTHOR, ["de-AT"]);
+  assert.deepEqual(JSON.parse(JSON.stringify(person)), person, "person does not survive JSON");
+  assert.deepEqual(personFromAuthor(body, AUTHOR, ["de-AT"]), person, "not deterministic");
+  const asked =
+    isObject(body) &&
+    typeof body["asin"] === "string" &&
+    body["asin"].trim().toUpperCase() === AUTHOR.asin;
+  if (!asked) assert.deepEqual(person, { biographies: [], pictures: [] });
+  assert.ok(person.biographies.length <= 1 && person.pictures.length <= 1);
+  const other = personFromAuthor(body, AUTHOR, ["en"]);
+  assert.deepEqual(other, { biographies: [], pictures: person.pictures }, "unasked language");
+  const encoder = new TextEncoder();
+  for (const b of person.biographies) {
+    assert.equal(b.language, "de");
+    assert.ok(b.text.trim() === b.text && b.text !== "", "blank or untrimmed text");
+    assert.ok(encoder.encode(b.text).length <= MAX_BIOGRAPHY_BYTES, "text too long");
+    assert.ok(wellFormed(b.text), "lone surrogate");
+    assert.doesNotMatch(b.text.replaceAll("\n", ""), /\p{Cc}/u);
+    assert.ok(!b.text.includes("\n\n\n"), "two blank lines in a row");
+  }
+  for (const p of person.pictures) {
+    const url = new URL(p.imageUrl);
+    assert.equal(url.protocol, "https:");
+    assert.equal(url.username, "");
+    assert.doesNotMatch(p.imageUrl, /[\s\p{Cc}]/u);
+    assert.ok(encoder.encode(p.imageUrl).length <= MAX_ADDRESS_BYTES);
+  }
+}
+
 /**
  * Runs an oracle and names the input when it fails.
  *
@@ -495,4 +539,8 @@ test("book corpus replays and mutations hold the oracle", () => {
 
 test("chapters corpus replays and mutations hold the oracle", () => {
   fuzz("chapters", checkChapters, 1);
+});
+
+test("author corpus replays and mutations hold the oracle", () => {
+  fuzz("author", checkAuthor, 2);
 });

@@ -349,7 +349,9 @@ To build them:
    This stages the host's runtime in `target/desktop-runtime/`: the
    `cargo package-platform` bundle (the `bookclerk` command, the helpers,
    `workerd` and the platform plugins, without the `bookclerkd` binary the
-   app doesn't use) plus `ui/dist`. It then runs `cargo tauri build` with
+   app doesn't use, and the
+   [license files](../licensing.md#license-files-in-packages)) plus
+   `ui/dist`. It then runs `cargo tauri build` with
    `crates/bookclerk-desktop/tauri.packaging.json`, which bundles that folder
    as the app's `runtime/` resource (on macOS,
    `tauri.packaging.macos.json` lists only the 16 to 512 px icons, since the

@@ -305,6 +305,7 @@ async fn answer(
             store,
             marketplace,
             product_id,
+            languages,
         } => {
             let (frame, granted) = super::copies::grant_to_card(
                 &library,
@@ -314,7 +315,7 @@ async fn answer(
                     store: &store,
                     marketplace: &marketplace,
                     product_id: &product_id,
-                    languages: &[],
+                    languages: &languages,
                 },
             )
             .await;

@@ -45,6 +45,12 @@ fn user_scoped_routes() -> OpenApiRouter<Arc<AppState>> {
         ))
         .routes(routes!(crate::library_overrides::list_conflicts))
         .routes(routes!(crate::library_overrides::post_work_split))
+        // This library's own biographies: the handlers admit only the
+        // operator, an Owner or an Administrator who may fix the catalog.
+        .routes(routes!(
+            crate::entity_pages::put_person_biography,
+            crate::entity_pages::delete_person_biography
+        ))
         // Library tags: the handlers admit only the operator, an Owner or
         // an Administrator.
         .routes(routes!(
@@ -73,6 +79,7 @@ fn shared_routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(crate::library_meaning::get_meaning_status))
         .routes(routes!(crate::library_meaning::list_similar_works))
         .routes(routes!(crate::taste_radar::taste_radar))
+        .routes(routes!(crate::taste_match::taste_matches))
         .routes(routes!(
             crate::my_taste::get_my_taste,
             crate::my_taste::patch_my_taste

@@ -37,9 +37,11 @@ on:
       - "scripts/ci/install-debs.sh"
       - "crates/bookclerk-desktop/tauri.packaging.json"
       - "crates/bookclerk-desktop/tauri.packaging.macos.json"
+      - "crates/bookclerk-dev/src/notices.rs"
       - "crates/bookclerk-dev/src/package.rs"
       - "crates/bookclerk-dev/src/server_package.rs"
       - "packaging/desktop/**"
+      - "packaging/notices/**"
       - "packaging/server/**"
       - "packaging/systemd/**"
   workflow_dispatch:

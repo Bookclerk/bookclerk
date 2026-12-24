@@ -24928,6 +24928,368 @@
         "x-bookclerk-access": "The operator, a signed-in Owner, or a signed-in Administrator whose switch for it is on."
       }
     },
+    "/api/contributors/{id}/biography": {
+      "put": {
+        "tags": [
+          "Discover"
+        ],
+        "summary": "Writes this library's own biography of an author or narrator.",
+        "description": "The person's page shows it instead of what the stores and metadata\nproviders say. Only the operator, an Owner, or an Administrator whom an\nOwner lets fix the catalog may call it.",
+        "operationId": "put_person_biography",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The person's id, as their page gives it.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BiographyBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The biography is saved."
+          },
+          "400": {
+            "description": "The text is blank, too long or has control characters. As `text/plain`, when the body is not syntactically valid JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "a biography needs some text"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to parse the request body as JSON: expected value at line 1 column 1"
+              }
+            }
+          },
+          "401": {
+            "description": "No one is signed in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in first"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not an Administrator, or an Owner turned off fixing the catalog for them. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorMessage"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "route": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "error": "only an Administrator whom an Owner lets fix the catalog can write biographies"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such person.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "person not found"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than 2 MB.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to buffer the request body: length limit exceeded"
+              }
+            }
+          },
+          "415": {
+            "description": "The request did not declare a JSON body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Expected request with `Content-Type: application/json`"
+              }
+            }
+          },
+          "422": {
+            "description": "The JSON does not fit the body: a missing field, a wrong type or an unknown shape.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize the JSON body into the target type: missing field `text` at line 1 column 2"
+              }
+            }
+          },
+          "500": {
+            "description": "The biography could not be saved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the biography could not be saved"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, a signed-in Owner, or a signed-in Administrator whose switch for it is on."
+      },
+      "delete": {
+        "tags": [
+          "Discover"
+        ],
+        "summary": "Removes this library's own biography of an author or narrator, so their\npage shows what the stores and metadata providers say again.",
+        "description": "Also answers 204 when there was none. Only the operator, an Owner, or an\nAdministrator whom an Owner lets fix the catalog may call it.",
+        "operationId": "delete_person_biography",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The person's id, as their page gives it.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "This library has no biography of its own for the person."
+          },
+          "401": {
+            "description": "No one is signed in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in first"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not an Administrator, or an Owner turned off fixing the catalog for them. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorMessage"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "route": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "error": "only an Administrator whom an Owner lets fix the catalog can write biographies"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such person.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "person not found"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The biography could not be removed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the biography could not be saved"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, a signed-in Owner, or a signed-in Administrator whose switch for it is on."
+      }
+    },
     "/api/library/works/{id}/tags": {
       "get": {
         "tags": [
@@ -27780,7 +28142,8 @@
                 "added",
                 "series",
                 "purchased",
-                "length"
+                "length",
+                "for_you"
               ]
             }
           },
@@ -35578,7 +35941,16 @@
           {
             "name": "sort",
             "in": "query",
-            "description": "`relevance` / `popularity` / `rating` / `title` / `author` / `price` / `length`.",
+            "description": "`relevance` / `popularity` / `rating` / `title` / `author` / `price` / `length`,\nor `for_you`: each page of the stores' own order put in the order\nthe caller's shelves would rank it, results whose match is not known\nlast. It orders one page at a time, as the stores give them.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "min_match",
+            "in": "query",
+            "description": "`60` or `80`: leave out results whose `taste_match` is lower or not\nknown. A page may then hold fewer than `page_size`, or none, while\n`has_more` is true.",
             "required": false,
             "schema": {
               "type": "string"
@@ -35758,7 +36130,7 @@
             }
           },
           "400": {
-            "description": "The query is malformed or too large.",
+            "description": "The query is malformed or too large, or `min_match` is neither 60 nor 80.",
             "content": {
               "text/plain": {
                 "schema": {
@@ -37180,7 +37552,7 @@
           "Wishlist"
         ],
         "summary": "Reads the shared open-request queue from its stored ranking.",
-        "description": "The `discover_request_queue` job ranks the queue against household taste\nwhen a taste event says it may have moved; this route joins that stored\nranking with the open requests and the live wish counts, so it reads no\nbooks, listening history or embedder. When an entry has no stored ranking\nyet, or the ranking is older than a day, the route queues a pass and\nanswers with what it has.",
+        "description": "The `discover_request_queue` job ranks the queue against household taste\nwhen a taste event says it may have moved; this route joins that stored\nranking with the open requests and the live wish counts, so it reads no\nbooks, listening history or embedder. When an entry has no stored ranking\nyet, or the ranking is older than a day, the route queues a pass and\nanswers with what it has. Each entry also carries how well it matches\nthe caller's own taste, which changes nothing of the order.",
         "operationId": "list_request_queue",
         "responses": {
           "200": {
@@ -39900,24 +40272,10 @@
           {
             "name": "q",
             "in": "query",
-            "description": "Search text (Lucene-style); matches titles, authors, narrators,\nseries and store ids. Works then come best match first and `sort`\nis not used.",
+            "description": "Search text. It finds works by their titles, authors, narrators,\nseries and store ids, forgiving case, accents, punctuation and small\ntyping mistakes, and, when `GET /api/library/works/meaning` says so,\nby what they are about. `author:`, `narrator:`, `series:`, `title:`,\n`asin:` and `isbn:` look in one place, quotes keep words together,\n`-word` leaves out and `OR` takes either side; no text is refused.\nWorks then come best match of the text first and `sort` is not used.",
             "required": false,
             "schema": {
               "type": "string"
-            }
-          },
-          {
-            "name": "search",
-            "in": "query",
-            "description": "How `q` is matched (default `words`). `meaning` needs the library's\nembedding model on the node that answers and the library embedded\nwith it (`GET /api/library/works/meaning` says whether it is\nready); `q` is then plain text, not a Lucene query.",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "description": "How `q` is matched against the library's works.",
-              "enum": [
-                "words",
-                "meaning"
-              ]
             }
           },
           {
@@ -39934,7 +40292,8 @@
                 "added",
                 "series",
                 "purchased",
-                "length"
+                "length",
+                "for_you"
               ]
             }
           },
@@ -40030,7 +40389,7 @@
           {
             "name": "filters",
             "in": "query",
-            "description": "Several filters at once: a JSON object from facet to values, as\n`facet` and `value` take them. A work passes when it has any of the\nvalues of every facet named; an empty list does not filter. At most\n40 values in all, beside the other filters; a `genre` listing\nseveral labels (`Fiction, Fantasy`) counts once for each.",
+            "description": "Several filters at once: a JSON object from facet to values, as\n`facet` and `value` take them. A work passes when it has any of the\nvalues of every facet named; an empty list does not filter. At most\n40 values in all, beside the other filters; a `genre` listing\nseveral labels (`Fiction, Fantasy`) counts once for each. `match`\ntakes `60` or `80`: only works whose `taste_match` is at least that,\nnone for a caller with no taste yet.",
             "required": false,
             "schema": {
               "type": "string"
@@ -40080,7 +40439,7 @@
             }
           },
           "400": {
-            "description": "A filter, the query or the cursor is invalid.",
+            "description": "A filter or the cursor is invalid.",
             "content": {
               "application/json": {
                 "schema": {
@@ -40157,7 +40516,7 @@
             }
           },
           "503": {
-            "description": "A search (`q`) arrived before the node's works search index was first built; that answer carries no `Retry-After`. When the sign-in could not be checked because the library did not answer in time, the answer is `session_check_unavailable` instead, with `Retry-After`; ask again rather than treating the caller as signed out.",
+            "description": "A search (`q`) arrived before the node's works search index was first built, or its next page needs the embedding model and the model did not answer; those answers carry no `Retry-After`. When the sign-in could not be checked because the library did not answer in time, the answer is `session_check_unavailable` instead, with `Retry-After`; ask again rather than treating the caller as signed out.",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -40739,6 +41098,216 @@
                       "error": "the embedding model did not answer; try again shortly"
                     }
                   },
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          },
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
+      }
+    },
+    "/api/discover/taste/matches": {
+      "post": {
+        "tags": [
+          "Discover"
+        ],
+        "summary": "Says how well each book of a list matches the caller's taste.",
+        "description": "For the books a list shows without a `taste_match`: store results\nnever seen before have none until their text is embedded. The ones not\nknown yet are embedded here within a few seconds; `pending` says that\nmore will be known shortly. A book scores the same as on a shelf, on\nits page and in the Library.",
+        "operationId": "taste_matches",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MatchesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Each book's match, in the order asked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TasteMatches"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "More than 48 books were sent. As `text/plain`, when the body is not syntactically valid JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "at most 48 books are matched at once"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to parse the request body as JSON: expected value at line 1 column 1"
+              }
+            }
+          },
+          "401": {
+            "description": "The caller's session ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in again"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A library card sent over plain HTTP from another machine gets `transport_insecure`. A library card sent where the node API is not mounted gets `clerk_sign_in_unavailable`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "clerk_sign_in_unavailable": {
+                    "summary": "A library card on a listener without the node API",
+                    "value": {
+                      "error": "clerk_sign_in_unavailable",
+                      "message": "This library does not accept clerks on this address.",
+                      "status": 403
+                    }
+                  },
+                  "forbidden": {
+                    "summary": "The caller may not do this",
+                    "value": {
+                      "error": "forbidden",
+                      "message": "You do not have access to this resource.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "transport_insecure": {
+                    "summary": "A library card over plain HTTP from another machine",
+                    "value": {
+                      "error": "transport_insecure",
+                      "message": "A library card is only accepted over HTTPS, or on this machine.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than 2 MB.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to buffer the request body: length limit exceeded"
+              }
+            }
+          },
+          "415": {
+            "description": "The request did not declare a JSON body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Expected request with `Content-Type: application/json`"
+              }
+            }
+          },
+          "422": {
+            "description": "The body is not a list of books.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize the JSON body into the target type: missing field `books` at line 1 column 2"
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be read"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
                   "session_check_unavailable": {
                     "summary": "The sign-in could not be checked in time",
                     "value": {
@@ -43207,7 +43776,7 @@
           "Discover"
         ],
         "summary": "Reads an author or narrator page: their held books, their series,\ntheir other books the pool knows and, on an author page, the narrators\nthey work with (on a narrator page, the top genres of their books).",
-        "description": "Reads stored data only. When the person's store text is missing or more\nthan a week old, a catalog fill is queued and `store.filling` is true.",
+        "description": "Reads stored data only. When the person's store text is missing or more\nthan a week old, a catalog fill is queued and `store.filling` is true;\nwhen the metadata providers were never asked about them, or more than a\nmonth ago, a person lookup is queued and `about.filling` is true.",
         "operationId": "get_person_page",
         "parameters": [
           {
@@ -72004,6 +72573,21 @@
         "format": "binary",
         "description": "A request body of raw bytes (a file upload), documented as\n`type: string, format: binary` so generated clients send the bytes\nrather than a JSON array."
       },
+      "BiographyBody": {
+        "type": "object",
+        "description": "`PUT /api/contributors/{id}/biography` body: the biography an\nAdministrator writes.",
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "The biography as plain text; paragraphs are separated by a blank\nline. At most 32,768 bytes once trimmed.",
+            "example": "James S. A. Corey is the pen name of Daniel Abraham and Ty Franck."
+          }
+        },
+        "additionalProperties": false
+      },
       "BoardRow": {
         "type": "object",
         "description": "One patron's place on the leaderboard.",
@@ -73432,6 +74016,15 @@
             "type": "string",
             "description": "Same-origin path of this cover's processed images, set by the daemon\nwhen `cover_url` is an `https` URL. Append `/128`\n(thumbnail), `/360` (card) or `/full`, so a client can show covers\nwithout loading `cover_url` from another site.",
             "example": "/api/covers/aHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYy5qcGc.q2fW1n4bJm0Rg9xV3kTzPA",
+            "nullable": true
+          },
+          "taste_match": {
+            "description": "How well the book goes with the caller's taste, 0 to 100, as its\nshelves rank it; absent when that is not known. Set when the result is\nserved, never stored.",
+            "type": "integer",
+            "format": "int32",
+            "example": 83,
+            "maximum": 100,
+            "minimum": 0,
             "nullable": true
           },
           "store_editions": {
@@ -77725,6 +78318,21 @@
             "description": "Same-origin path of one of those works' covers.",
             "example": "/api/covers/eyJ1IjoiaHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYy5qcGcifQ",
             "nullable": true
+          },
+          "picture_path": {
+            "type": "string",
+            "description": "Same-origin path of the person's picture; absent for a series, and\nfor a person no source has a picture of.",
+            "example": "/api/covers/eyJ1IjoiaHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYS5qcGcifQ",
+            "nullable": true
+          },
+          "taste_match": {
+            "description": "How well the held works it names go with the caller's taste together, 0 to 100:\nthe average of the matches known among those the caller may see; absent\nwhen fewer than two are.",
+            "type": "integer",
+            "format": "int32",
+            "example": 83,
+            "maximum": 100,
+            "minimum": 0,
+            "nullable": true
           }
         }
       },
@@ -80140,6 +80748,7 @@
           "file_probe",
           "edition_lookup",
           "passage_lookup",
+          "person_lookup",
           "personal_sync",
           "invalid"
         ]
@@ -82534,6 +83143,31 @@
           "systemd_creds"
         ]
       },
+      "MatchPercent": {
+        "type": "integer",
+        "format": "int32",
+        "description": "How well a book goes with a person's taste, as the percent shown beside\nit: 0 to 100.\n\nAbsent wherever the match is not known (no taste yet, no embedding\nmodel, a book that has no vector). Unknown is never 0.",
+        "example": 83,
+        "maximum": 100,
+        "minimum": 0
+      },
+      "MatchesRequest": {
+        "type": "object",
+        "description": "Body of `POST /api/discover/taste/matches`: the books of a list whose\nmatch with the caller's taste is asked for, each as a radar names one.",
+        "required": [
+          "books"
+        ],
+        "properties": {
+          "books": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RadarRequest"
+            },
+            "description": "At most 48 books, answered in this order. One that names neither a\nwork nor a title, or whose text is too long for a radar, has no\nknown match; the others are still answered."
+          }
+        },
+        "additionalProperties": false
+      },
       "MeResponse": {
         "type": "object",
         "description": "JSON body for `GET /me`.",
@@ -82583,7 +83217,7 @@
                 "$ref": "#/components/schemas/MeaningState"
               }
             ],
-            "description": "Whether `search=meaning` answers on this node."
+            "description": "Whether a search (`q`) also finds works by what they are about on\nthis node; until it does, a search goes by its words."
           },
           "similar": {
             "allOf": [
@@ -87366,6 +88000,12 @@
               null
             ],
             "nullable": true
+          },
+          "show_taste_match": {
+            "type": "boolean",
+            "description": "Whether books show how well they match the caller's taste, when\nset.",
+            "example": true,
+            "nullable": true
           }
         }
       },
@@ -87918,6 +88558,195 @@
           }
         }
       },
+      "PersonAboutJson": {
+        "type": "object",
+        "description": "Who a person is: the biography and picture to show, each from the first\nsource that has one. This library's own biography comes first, then a\nstore's, then the metadata providers' by plugin key.",
+        "required": [
+          "filling",
+          "editable"
+        ],
+        "properties": {
+          "biography": {
+            "description": "The biography; absent when no source has one.",
+            "type": "object",
+            "required": [
+              "text"
+            ],
+            "properties": {
+              "text": {
+                "type": "string",
+                "description": "The biography as plain text; a blank line separates paragraphs.",
+                "example": "James S. A. Corey is the pen name of Daniel Abraham and Ty Franck."
+              },
+              "source": {
+                "description": "Where it came from; absent for one this library wrote.",
+                "type": "object",
+                "required": [
+                  "provider"
+                ],
+                "properties": {
+                  "provider": {
+                    "type": "string",
+                    "description": "PluginKey of the store or metadata provider that gave it.",
+                    "example": "wikipedia"
+                  },
+                  "name": {
+                    "type": "string",
+                    "description": "Who wrote or publishes it, as the provider names them; absent for a\nstore's own text, which goes by the store's name.",
+                    "example": "Wikipedia",
+                    "nullable": true
+                  },
+                  "url": {
+                    "type": "string",
+                    "description": "The page it was read from. A store's page is absent for a caller\nwho may not see store links.",
+                    "example": "https://en.wikipedia.org/w/index.php?title=James_S._A._Corey&oldid=1",
+                    "nullable": true
+                  },
+                  "credit": {
+                    "type": "string",
+                    "description": "Who made the picture, when the source says; show it with the\npicture.",
+                    "example": "Gage Skidmore",
+                    "nullable": true
+                  },
+                  "licence": {
+                    "type": "string",
+                    "description": "The licence it is shared under: an SPDX identifier for a biography,\na plain name for a picture.",
+                    "example": "CC-BY-SA-4.0",
+                    "nullable": true
+                  }
+                },
+                "nullable": true
+              }
+            },
+            "nullable": true
+          },
+          "picture": {
+            "description": "The picture; absent when no source has one.",
+            "type": "object",
+            "required": [
+              "image_path",
+              "source"
+            ],
+            "properties": {
+              "image_path": {
+                "type": "string",
+                "description": "Same-origin path of the picture.",
+                "example": "/api/covers/eyJ1IjoiaHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYy5qcGcifQ"
+              },
+              "source": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/PersonCreditJson"
+                  }
+                ],
+                "description": "Where it came from."
+              }
+            },
+            "nullable": true
+          },
+          "filling": {
+            "type": "boolean",
+            "description": "True while a lookup queued for this page has not finished: read the\npage again when the caller's jobs change.",
+            "example": false
+          },
+          "editable": {
+            "type": "boolean",
+            "description": "True when the caller may write this library's own biography\n(`PUT /api/contributors/{id}/biography`).",
+            "example": true
+          }
+        }
+      },
+      "PersonBiographyJson": {
+        "type": "object",
+        "description": "The biography a person page shows.",
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "The biography as plain text; a blank line separates paragraphs.",
+            "example": "James S. A. Corey is the pen name of Daniel Abraham and Ty Franck."
+          },
+          "source": {
+            "description": "Where it came from; absent for one this library wrote.",
+            "type": "object",
+            "required": [
+              "provider"
+            ],
+            "properties": {
+              "provider": {
+                "type": "string",
+                "description": "PluginKey of the store or metadata provider that gave it.",
+                "example": "wikipedia"
+              },
+              "name": {
+                "type": "string",
+                "description": "Who wrote or publishes it, as the provider names them; absent for a\nstore's own text, which goes by the store's name.",
+                "example": "Wikipedia",
+                "nullable": true
+              },
+              "url": {
+                "type": "string",
+                "description": "The page it was read from. A store's page is absent for a caller\nwho may not see store links.",
+                "example": "https://en.wikipedia.org/w/index.php?title=James_S._A._Corey&oldid=1",
+                "nullable": true
+              },
+              "credit": {
+                "type": "string",
+                "description": "Who made the picture, when the source says; show it with the\npicture.",
+                "example": "Gage Skidmore",
+                "nullable": true
+              },
+              "licence": {
+                "type": "string",
+                "description": "The licence it is shared under: an SPDX identifier for a biography,\na plain name for a picture.",
+                "example": "CC-BY-SA-4.0",
+                "nullable": true
+              }
+            },
+            "nullable": true
+          }
+        }
+      },
+      "PersonCreditJson": {
+        "type": "object",
+        "description": "Where a biography or picture came from, for its credit line.",
+        "required": [
+          "provider"
+        ],
+        "properties": {
+          "provider": {
+            "type": "string",
+            "description": "PluginKey of the store or metadata provider that gave it.",
+            "example": "wikipedia"
+          },
+          "name": {
+            "type": "string",
+            "description": "Who wrote or publishes it, as the provider names them; absent for a\nstore's own text, which goes by the store's name.",
+            "example": "Wikipedia",
+            "nullable": true
+          },
+          "url": {
+            "type": "string",
+            "description": "The page it was read from. A store's page is absent for a caller\nwho may not see store links.",
+            "example": "https://en.wikipedia.org/w/index.php?title=James_S._A._Corey&oldid=1",
+            "nullable": true
+          },
+          "credit": {
+            "type": "string",
+            "description": "Who made the picture, when the source says; show it with the\npicture.",
+            "example": "Gage Skidmore",
+            "nullable": true
+          },
+          "licence": {
+            "type": "string",
+            "description": "The licence it is shared under: an SPDX identifier for a biography,\na plain name for a picture.",
+            "example": "CC-BY-SA-4.0",
+            "nullable": true
+          }
+        }
+      },
       "PersonPageJson": {
         "type": "object",
         "description": "`GET /api/contributors/{id}`.",
@@ -87926,6 +88755,7 @@
           "name",
           "role",
           "store",
+          "about",
           "held",
           "series",
           "others",
@@ -87958,6 +88788,14 @@
               }
             ],
             "description": "What a store says about the person."
+          },
+          "about": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PersonAboutJson"
+              }
+            ],
+            "description": "Their biography and picture, with where each came from."
           },
           "held": {
             "type": "array",
@@ -88041,6 +88879,38 @@
               }
             },
             "nullable": true
+          },
+          "taste_match": {
+            "description": "How well the person's books go with the caller's taste together, 0 to 100:\nthe average of the matches known among `held` and `others`; absent\nwhen fewer than two are.",
+            "type": "integer",
+            "format": "int32",
+            "example": 83,
+            "maximum": 100,
+            "minimum": 0,
+            "nullable": true
+          }
+        }
+      },
+      "PersonPictureJson": {
+        "type": "object",
+        "description": "The picture a person page shows.",
+        "required": [
+          "image_path",
+          "source"
+        ],
+        "properties": {
+          "image_path": {
+            "type": "string",
+            "description": "Same-origin path of the picture.",
+            "example": "/api/covers/eyJ1IjoiaHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYy5qcGcifQ"
+          },
+          "source": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PersonCreditJson"
+              }
+            ],
+            "description": "Where it came from."
           }
         }
       },
@@ -92463,7 +93333,8 @@
           "discover_excluded_sources",
           "theme",
           "taste_chart",
-          "library_layout"
+          "library_layout",
+          "show_taste_match"
         ],
         "properties": {
           "default_view": {
@@ -92528,6 +93399,11 @@
               }
             ],
             "description": "How the Library shows its titles."
+          },
+          "show_taste_match": {
+            "type": "boolean",
+            "description": "Whether the web app shows how well books match the caller's taste.\n`taste_match` is sent either way.",
+            "example": true
           }
         }
       },
@@ -94077,6 +94953,15 @@
             "example": "/api/covers/aHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYy5qcGc.q2fW1n4bJm0Rg9xV3kTzPA",
             "nullable": true
           },
+          "taste_match": {
+            "description": "How well the book goes with the caller's taste, 0 to 100, as their\nshelves rank it; absent when that is not known. Set when the queue\nis served, never stored.",
+            "type": "integer",
+            "format": "int32",
+            "example": 83,
+            "maximum": 100,
+            "minimum": 0,
+            "nullable": true
+          },
           "wish_count": {
             "type": "integer",
             "format": "int64",
@@ -94429,6 +95314,15 @@
             "type": "string",
             "description": "Same-origin path of this cover's processed images, set by the daemon\nwhen `cover_url` is an `https` URL. Append `/128`\n(thumbnail), `/360` (card) or `/full`, so a client can show covers\nwithout loading `cover_url` from another site.",
             "example": "/api/covers/aHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYy5qcGc.q2fW1n4bJm0Rg9xV3kTzPA",
+            "nullable": true
+          },
+          "taste_match": {
+            "description": "How well the book goes with the caller's taste, 0 to 100, as its\nshelves rank it; absent when that is not known. Set when the card is\nserved, never stored.",
+            "type": "integer",
+            "format": "int32",
+            "example": 83,
+            "maximum": 100,
+            "minimum": 0,
             "nullable": true
           },
           "subtitle": {
@@ -96109,6 +97003,15 @@
                   }
                 },
                 "nullable": true
+              },
+              "taste_match": {
+                "description": "How well the work goes with the caller's taste, 0 to 100, as their\nshelves rank it; absent when that is not known.",
+                "type": "integer",
+                "format": "int32",
+                "example": 83,
+                "maximum": 100,
+                "minimum": 0,
+                "nullable": true
               }
             },
             "nullable": true
@@ -96302,6 +97205,15 @@
                 "type": "string",
                 "description": "Same-origin path of this cover's processed images, set by the daemon\nwhen `cover_url` is an `https` URL. Append `/128`\n(thumbnail), `/360` (card) or `/full`, so a client can show covers\nwithout loading `cover_url` from another site.",
                 "example": "/api/covers/aHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYy5qcGc.q2fW1n4bJm0Rg9xV3kTzPA",
+                "nullable": true
+              },
+              "taste_match": {
+                "description": "How well the book goes with the caller's taste, 0 to 100, as its\nshelves rank it; absent when that is not known. Set when the card is\nserved, never stored.",
+                "type": "integer",
+                "format": "int32",
+                "example": 83,
+                "maximum": 100,
+                "minimum": 0,
                 "nullable": true
               },
               "subtitle": {
@@ -96617,6 +97529,15 @@
                 "example": "2026-12-07T12:00:00Z"
               }
             },
+            "nullable": true
+          },
+          "taste_match": {
+            "description": "How well the series' books go with the caller's taste together, 0 to 100:\nthe average of the matches known among `entries`; absent\nwhen fewer than two are.",
+            "type": "integer",
+            "format": "int32",
+            "example": 83,
+            "maximum": 100,
+            "minimum": 0,
             "nullable": true
           }
         }
@@ -97970,6 +98891,14 @@
             "example": 2,
             "minimum": 0
           },
+          "taste_match": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How well its books match the caller's taste, 0 to 100: the average\nof those of them with a known match; absent with fewer than two.",
+            "example": 78,
+            "minimum": 0,
+            "nullable": true
+          },
           "covers": {
             "type": "array",
             "items": {
@@ -98882,6 +99811,36 @@
           "more"
         ]
       },
+      "TasteMatches": {
+        "type": "object",
+        "description": "Answer of `POST /api/discover/taste/matches`.",
+        "required": [
+          "matches",
+          "pending"
+        ],
+        "properties": {
+          "matches": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0,
+              "nullable": true
+            },
+            "description": "Each book's match with the caller's taste, 0 to 100, in the order\nasked; `null` where it is not known.",
+            "example": [
+              83,
+              null,
+              41
+            ]
+          },
+          "pending": {
+            "type": "boolean",
+            "description": "Whether some of the unknown ones are still being measured: ask\nagain in a few seconds. `false` when the rest stay unknown.",
+            "example": false
+          }
+        }
+      },
       "TasteRadar": {
         "type": "object",
         "description": "Answer of `POST /api/discover/taste/radar`.",
@@ -99627,6 +100586,15 @@
             "type": "string",
             "description": "BCP-47 or storefront language code when known.",
             "example": "en",
+            "nullable": true
+          },
+          "taste_match": {
+            "description": "How well the book goes with the caller's taste, 0 to 100, as its\nshelves rank it; absent when that is not known. Set when the row is\nserved, never stored.",
+            "type": "integer",
+            "format": "int32",
+            "example": 83,
+            "maximum": 100,
+            "minimum": 0,
             "nullable": true
           },
           "store_editions": {
@@ -102081,6 +103049,15 @@
               "$ref": "#/components/schemas/StoreGenresJson"
             },
             "description": "The genre labels each source gave, as stored (\"What the stores\nsay\"): the work's own metadata first, then each store listing."
+          },
+          "taste_match": {
+            "description": "How well the work goes with the caller's taste, 0 to 100, as their\nshelves rank it; absent when that is not known.",
+            "type": "integer",
+            "format": "int32",
+            "example": 83,
+            "maximum": 100,
+            "minimum": 0,
+            "nullable": true
           }
         }
       },
@@ -102593,6 +103570,15 @@
                 "nullable": true
               }
             },
+            "nullable": true
+          },
+          "taste_match": {
+            "description": "How well the work goes with the caller's taste, 0 to 100, as their\nshelves rank it; absent when that is not known.",
+            "type": "integer",
+            "format": "int32",
+            "example": 83,
+            "maximum": 100,
+            "minimum": 0,
             "nullable": true
           }
         }
