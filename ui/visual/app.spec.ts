@@ -3015,7 +3015,7 @@ test("Activity repeats a failed download, answers a delivery and opens what fail
   await page.goto(APP_ORIGIN + "/library");
   await page
     .getByRole("link", {
-      name: "Activity: 1 in progress, 1 to try again, 1 did not download, 1 delivery stopped",
+      name: "Activity: 1 in progress, 1 scan under way, 1 to try again, 1 did not download, 1 delivery stopped",
     })
     .click();
   await expect(page).toHaveURL(/\/activity$/);

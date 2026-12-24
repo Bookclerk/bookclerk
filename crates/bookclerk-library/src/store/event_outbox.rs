@@ -1816,7 +1816,7 @@ impl LibraryStore {
             .collect()
     }
 
-    /// Every delivery that is not finished: the newest `limit` dead-lettered
+    /// Deliveries that are not finished: the newest `limit` dead-lettered
     /// ones, then the newest `limit` pending or running ones. Neither a busy
     /// queue nor finished deliveries push a dead letter off the list.
     ///

@@ -21,13 +21,23 @@ use crate::entities::{edition_acquisitions, edition_identifiers, editions, holdi
 use crate::error::{LibraryError, Result};
 use crate::models::{AcquireStatus, JobKind, JobRecord, JobState};
 
-/// Most waiting and running jobs listed; the queue's own limit is lower by
-/// default.
+/// Most running jobs listed, and most waiting ones; the queue's own limit is
+/// lower by default.
 const ACTIVE_JOBS: u64 = 500;
 
-/// Most kinds of failed work (one per dedup key) looked through for what
-/// still needs someone.
+/// Most open failures listed, and how many kinds of failed work (one per
+/// dedup key) are read at a time to find them.
 const FAILED_WORK: u64 = 200;
+
+/// Most reads of [`FAILED_WORK`] kinds of failed work, so a library where
+/// thousands of downloads failed and then succeeded still answers quickly.
+/// Finished jobs are pruned with age, so few libraries need a second read.
+const FAILED_READS: u64 = 10;
+
+/// True when `count` fills one read of [`FAILED_WORK`].
+fn fills_a_read(count: usize) -> bool {
+    u64::try_from(count).is_ok_and(|count| count >= FAILED_WORK)
+}
 
 /// One job as the Activity page lists it.
 #[derive(Debug, Clone)]
@@ -36,6 +46,10 @@ pub struct ActivityJob {
     pub job: JobRecord,
     /// The library's book it is about, when it names exactly one.
     pub book: Option<JobBook>,
+    /// True for a failed job planned for exactly one account whose id, given
+    /// as a name, no longer picks that account alone: asking for the work by
+    /// that name would reach another account too, or none.
+    pub account_unclear: bool,
     /// True for a failed job when the same work was asked for again later or
     /// its book was downloaded since, so nobody has to act on it any more.
     pub superseded: bool,
@@ -54,8 +68,10 @@ struct NewestOfKey {
 ///
 /// A download is the same work whether the library paced it or someone asked
 /// for it by hand, and a scan or download whether the plan named the account
-/// by its exact id or a person by its name.
-fn repeat_keys(job: &JobRecord) -> BTreeSet<String> {
+/// by its exact id or a person by its name. The exact id covers only that
+/// account, so it repeats what a person asked for only when the name they
+/// used is in `plain_ids`.
+fn repeat_keys(job: &JobRecord, plain_ids: &BTreeSet<String>) -> BTreeSet<String> {
     let mut keys = BTreeSet::from([job.dedup_key.clone()]);
     if !matches!(job.kind, JobKind::Acquire | JobKind::Scan) {
         return keys;
@@ -65,11 +81,22 @@ fn repeat_keys(job: &JobRecord) -> BTreeSet<String> {
     } else {
         &[job.payload.paced]
     };
+    let exact_covers = job.payload.account_match == AccountMatch::ExactId
+        || job
+            .payload
+            .account
+            .as_ref()
+            .is_none_or(|account| plain_ids.contains(account));
+    let matches: &[AccountMatch] = if exact_covers {
+        &[AccountMatch::IdOrLabel, AccountMatch::ExactId]
+    } else {
+        &[AccountMatch::IdOrLabel]
+    };
     for paced in paces {
-        for account_match in [AccountMatch::ExactId, AccountMatch::IdOrLabel] {
+        for account_match in matches {
             let mut again = job.payload.clone();
             again.paced = *paced;
-            again.account_match = account_match;
+            again.account_match = *account_match;
             keys.insert(job.kind.dedup_key(&again));
         }
     }
@@ -89,25 +116,29 @@ fn is_plain_download(job: &JobRecord) -> bool {
 type EditionsOfTitles = BTreeMap<String, BTreeSet<String>>;
 
 /// What decides whether a failed job was made up for since.
-struct Repeats {
+struct Repeats<'a> {
     /// When the newest job of each dedup key was created.
     newest_of_key: HashMap<String, DateTime<Utc>>,
+    /// The account ids that, given as a name, pick no other account.
+    plain_ids: BTreeSet<String>,
     /// The editions the library has stored.
     acquired: BTreeSet<String>,
     /// When a plain download of each edition was last asked for, among the
     /// jobs listed.
-    asked: HashMap<String, DateTime<Utc>>,
+    asked: &'a HashMap<String, DateTime<Utc>>,
 }
 
-impl Repeats {
+impl Repeats<'_> {
     /// True when `job` failed and nobody has to act on it any more: the same
     /// work was asked for again later, or its book has been downloaded since.
+    /// An id that names several editions, such as one two stores share, may
+    /// mean any of them, so all of them count.
     fn supersede(&self, job: &JobRecord, editions_of: &EditionsOfTitles) -> bool {
         if job.state != JobState::Failed {
             return false;
         }
         let later = |newest: Option<&DateTime<Utc>>| newest.is_some_and(|at| *at > job.created_at);
-        if repeat_keys(job)
+        if repeat_keys(job, &self.plain_ids)
             .iter()
             .any(|key| later(self.newest_of_key.get(key)))
         {
@@ -118,7 +149,7 @@ impl Repeats {
             && title
                 .and_then(|title| editions_of.get(title))
                 .is_some_and(|editions| {
-                    editions.iter().any(|edition| {
+                    editions.iter().all(|edition| {
                         self.acquired.contains(edition) || later(self.asked.get(edition))
                     })
                 })
@@ -176,8 +207,8 @@ impl AskedIds {
 
 impl LibraryStore {
     /// The jobs the Activity page shows, newest first: the `newest` jobs,
-    /// every older one still waiting or running, and older failures nothing
-    /// has repeated since. Frequent upkeep jobs therefore never push a
+    /// older ones still waiting or running (at most 500 of each), and older
+    /// failures nothing has repeated since (at most 200). Frequent upkeep jobs therefore never push a
     /// failed download off the page.
     ///
     /// # Errors
@@ -186,10 +217,10 @@ impl LibraryStore {
     /// later lookup.
     pub async fn activity_jobs(&self, newest: u64) -> Result<Vec<ActivityJob>> {
         let recent = self.list_jobs(newest).await?;
-        let active = self
-            .list_jobs_in(&[JobState::Pending, JobState::Running], ACTIVE_JOBS)
-            .await?;
-        let failed = self.newest_failures().await?;
+        let active = self.active_jobs().await?;
+        let open = self.open_failures_beside(&active).await?;
+        let open_ids: BTreeSet<String> = open.iter().map(|row| row.job.id.clone()).collect();
+        let failed = open.into_iter().map(|row| row.job);
 
         let recent_ids: BTreeSet<String> = recent.iter().map(|job| job.id.clone()).collect();
         // A job read twice may have moved on between the reads: the later
@@ -201,37 +232,92 @@ impl LibraryStore {
         let mut jobs: Vec<JobRecord> = by_id.into_values().collect();
         jobs.sort_by(|a, b| (b.created_at, &b.id).cmp(&(a.created_at, &a.id)));
 
-        let mut rows = self.activity_rows(jobs).await?;
+        let mut rows = self.activity_rows(jobs, &mut HashMap::new()).await?;
+        // One judgement for this list and the count of open failures.
+        for row in &mut rows {
+            row.superseded = row.job.state == JobState::Failed && !open_ids.contains(&row.job.id);
+        }
         rows.retain(|row| !row.superseded || recent_ids.contains(&row.job.id));
         Ok(rows)
     }
 
-    /// The failed jobs whose work nothing has made up for since, newest
-    /// first.
+    /// The newest failed jobs whose work nothing has made up for since, at
+    /// most 200, newest first.
     ///
     /// # Errors
     ///
     /// Returns the read errors of [`Self::activity_jobs`].
     pub async fn open_failures(&self) -> Result<Vec<ActivityJob>> {
-        let failed = self.newest_failures().await?;
-        if failed.is_empty() {
-            return Ok(Vec::new());
-        }
-        // A download asked for again under another of the book's ids counts,
-        // and is among the active ones or has ended as stored or failed.
-        let active = self
-            .list_jobs_in(&[JobState::Pending, JobState::Running], ACTIVE_JOBS)
-            .await?;
-        let mut jobs: Vec<JobRecord> = failed.into_iter().chain(active).collect();
-        jobs.sort_by(|a, b| (b.created_at, &b.id).cmp(&(a.created_at, &a.id)));
-        let mut rows = self.activity_rows(jobs).await?;
-        rows.retain(|row| row.job.state == JobState::Failed && !row.superseded);
-        Ok(rows)
+        self.open_failures_beside(&self.active_jobs().await?).await
     }
 
-    /// The newest failed job of each kind of work that failed, at most
-    /// [`FAILED_WORK`]: one that fails every few minutes takes one place.
-    async fn newest_failures(&self) -> Result<Vec<JobRecord>> {
+    /// The running jobs, then the newest waiting ones. The running jobs are
+    /// the oldest, so a long queue must not push them off.
+    async fn active_jobs(&self) -> Result<Vec<JobRecord>> {
+        let waiting = self.list_jobs_in(&[JobState::Pending], ACTIVE_JOBS).await?;
+        let mut active = self.list_jobs_in(&[JobState::Running], ACTIVE_JOBS).await?;
+        let running: BTreeSet<String> = active.iter().map(|job| job.id.clone()).collect();
+        active.extend(waiting.into_iter().filter(|job| !running.contains(&job.id)));
+        Ok(active)
+    }
+
+    /// The account ids that, given as a name, pick no other account.
+    async fn plain_account_ids(&self) -> Result<BTreeSet<String>> {
+        let accounts = self.list_accounts().await?;
+        Ok(accounts
+            .iter()
+            .map(|account| &account.account_id)
+            .filter(|id| {
+                !accounts.iter().any(|other| {
+                    other.account_id != **id
+                        && AccountMatch::IdOrLabel.matches(
+                            id,
+                            &other.account_id,
+                            other.label.as_deref(),
+                        )
+                })
+            })
+            .cloned()
+            .collect())
+    }
+
+    /// [`Self::open_failures`], given the jobs waiting or running.
+    ///
+    /// Work that has been made up for does not count towards the limit: the
+    /// failures are read on until enough open ones are found.
+    async fn open_failures_beside(&self, active: &[JobRecord]) -> Result<Vec<ActivityJob>> {
+        let mut open = Vec::new();
+        // A download asked for again under another of the book's ids counts:
+        // it is among the active ones, a newer failure, or has ended as
+        // stored. The reads run from the newest failure back, so every newer
+        // one is known by the time an older one is judged.
+        let mut asked = HashMap::new();
+        for read in 0..FAILED_READS {
+            let (failed, last) = self.newest_failures(read * FAILED_WORK).await?;
+            if !failed.is_empty() {
+                let mut jobs = failed;
+                if read == 0 {
+                    jobs.extend_from_slice(active);
+                }
+                jobs.sort_by(|a, b| (b.created_at, &b.id).cmp(&(a.created_at, &a.id)));
+                let rows = self.activity_rows(jobs, &mut asked).await?;
+                open.extend(
+                    rows.into_iter()
+                        .filter(|row| row.job.state == JobState::Failed && !row.superseded),
+                );
+            }
+            if last || fills_a_read(open.len()) {
+                break;
+            }
+        }
+        open.truncate(usize::try_from(FAILED_WORK).unwrap_or(usize::MAX));
+        Ok(open)
+    }
+
+    /// The newest failed job of each kind of work that failed, newest first
+    /// from the `skip`th on, at most [`FAILED_WORK`]: one that fails every
+    /// few minutes takes one place. The flag is true when no more follow.
+    async fn newest_failures(&self, skip: u64) -> Result<(Vec<JobRecord>, bool)> {
         let newest = Alias::new("newest");
         let work = jobs::Entity::find()
             .select_only()
@@ -240,11 +326,14 @@ impl LibraryStore {
             .filter(jobs::Column::State.eq(JobState::Failed.as_str()))
             .group_by(jobs::Column::DedupKey)
             .order_by_desc(Expr::col(newest))
+            .order_by_asc(jobs::Column::DedupKey)
+            .offset(skip)
             .limit(FAILED_WORK)
             .into_model::<NewestOfKey>()
             .all(&self.db)
             .await
             .map_err(LibraryError::Orm)?;
+        let last = !fills_a_read(work.len());
         let newest_of: HashMap<String, String> = work
             .into_iter()
             .map(|row| (row.dedup_key, row.newest))
@@ -258,11 +347,18 @@ impl LibraryStore {
                 .filter(jobs::Column::CreatedAt.is_in(times))
         })
         .await?;
-        self.readable_jobs(rows).await
+        Ok((self.readable_jobs(rows).await?, last))
     }
 
     /// `jobs` with the books they are about, in the order given.
-    async fn activity_rows(&self, jobs: Vec<JobRecord>) -> Result<Vec<ActivityJob>> {
+    ///
+    /// `asked` says when a plain download of each edition was last asked
+    /// for; these jobs are added to it and judged by all of it.
+    async fn activity_rows(
+        &self,
+        jobs: Vec<JobRecord>,
+        asked: &mut HashMap<String, DateTime<Utc>>,
+    ) -> Result<Vec<ActivityJob>> {
         let titles = jobs.iter().filter_map(|job| job.payload.title.clone());
         let editions_of = self.editions_of_job_titles(&titles.collect()).await?;
         let by_title = self.books_of_editions(&editions_of).await?;
@@ -271,7 +367,6 @@ impl LibraryStore {
             .filter_map(|job| Some(job.payload.branch_request.as_ref()?.work_id.clone()));
         let by_work = self.job_books_by_work(&works.collect()).await?;
 
-        let mut asked: HashMap<String, DateTime<Utc>> = HashMap::new();
         let mut failed_editions = BTreeSet::new();
         for job in jobs.iter().filter(|job| is_plain_download(job)) {
             let title = job.payload.title.as_ref();
@@ -283,8 +378,14 @@ impl LibraryStore {
                 }
             }
         }
+        let plain_ids = if jobs.iter().any(|job| job.state == JobState::Failed) {
+            self.plain_account_ids().await?
+        } else {
+            BTreeSet::new()
+        };
         let repeats = Repeats {
-            newest_of_key: self.newest_of_keys(&jobs).await?,
+            newest_of_key: self.newest_of_keys(&jobs, &plain_ids).await?,
+            plain_ids,
             acquired: self.stored_editions(failed_editions).await?,
             asked,
         };
@@ -297,8 +398,13 @@ impl LibraryStore {
                     (None, Some(title)) => by_title.get(title),
                     (None, None) => None,
                 };
+                let exact = job.payload.account_match == AccountMatch::ExactId;
+                let account = job.payload.account.as_ref();
                 ActivityJob {
                     book: book.cloned(),
+                    account_unclear: exact
+                        && job.state == JobState::Failed
+                        && account.is_some_and(|id| !repeats.plain_ids.contains(id)),
                     superseded: repeats.supersede(&job, &editions_of),
                     job,
                 }
@@ -326,11 +432,15 @@ impl LibraryStore {
     }
 
     /// When the newest job of each failed job's work was created.
-    async fn newest_of_keys(&self, jobs: &[JobRecord]) -> Result<HashMap<String, DateTime<Utc>>> {
+    async fn newest_of_keys(
+        &self,
+        jobs: &[JobRecord],
+        plain_ids: &BTreeSet<String>,
+    ) -> Result<HashMap<String, DateTime<Utc>>> {
         let keys: BTreeSet<String> = jobs
             .iter()
             .filter(|job| job.state == JobState::Failed)
-            .flat_map(repeat_keys)
+            .flat_map(|job| repeat_keys(job, plain_ids))
             .collect();
         let keys: Vec<String> = keys.into_iter().collect();
         let query = |part: &[String]| {

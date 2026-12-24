@@ -1784,6 +1784,22 @@ impl LibraryStore {
         count_active_jobs_on(&self.db).await
     }
 
+    /// How many jobs of `kind` are waiting or running.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when the read fails.
+    pub async fn count_active_jobs_of(&self, kind: JobKind) -> Result<u64> {
+        jobs::Entity::find()
+            .filter(jobs::Column::Kind.eq(kind.as_str()))
+            .filter(
+                jobs::Column::State.is_in([JobState::Pending.as_str(), JobState::Running.as_str()]),
+            )
+            .count(&self.db)
+            .await
+            .map_err(LibraryError::Orm)
+    }
+
     /// True when a job with `dedup_key` was admitted at or after `since`
     /// and is waiting, running or has succeeded.
     ///

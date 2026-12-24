@@ -111,9 +111,10 @@ book downloads that one. Everyone else sees **Refresh**.
 ## See what the library is doing
 
 Administrators, Owners and the operator have a pulse icon at the top right
-of every page. A dot on it means that books are on their way; a red dot
-means that something needs you: a book or a scan that failed, or a plugin
-delivery that stopped. It opens **Activity**:
+of every page. A dot on it means that books are on their way or a store is
+being checked for new ones; a red dot means that something needs you: a book
+or a scan that failed, or a plugin delivery that stopped. It opens
+**Activity**:
 
 - At the top, how many books the library has, wait to be downloaded, are on
   their way and did not download, and where books are stored. Choose
@@ -123,12 +124,15 @@ delivery that stopped. It opens **Activity**:
   thing has been asked for again, or its book is in the library after all.
 - **Running** and **Waiting**: what the library is at now and what comes
   next. **Cancel** stops it.
-- **Done today** and **Earlier**: what ended, well or not. The library also looks after
-  itself, such as clearing out old pictures; choose **Show the library's own
-  upkeep** to list that too.
+- **Done today** and **Earlier**: what ended, well or not. The library also
+  looks after itself, such as clearing out old pictures; choose **Show the
+  library's own upkeep** to list that too.
 - **Plugin deliveries**: what the library is telling its plugins, such as a
   new book to announce. **Retry** or **Dismiss** one that stopped, and
   **Resume** or **Cancel** one that paused.
+
+A very long queue is cut short: the page lists the 500 newest waiting jobs,
+the 200 newest open failures and the 200 newest deliveries of each kind.
 
 **Details** on any row has what a report about it needs. **Scan stores** and
 **Acquire** are here as well as in the Library.

@@ -799,6 +799,20 @@ async fn the_job_list_names_the_book_its_error_and_how_to_try_again() {
         .unwrap();
     let (_, report) = get(&app, "/api/status").await;
     assert_eq!(report["failed_jobs"], 0);
+    assert_eq!(report["active_scans"], 0);
+    library
+        .enqueue_job(EnqueueJobSpec {
+            kind: JobKind::Scan,
+            payload: JobPayload::default(),
+            priority: 0,
+            max_attempts: 1,
+            max_pending: 10,
+            run_after: None,
+        })
+        .await
+        .unwrap();
+    let (_, report) = get(&app, "/api/status").await;
+    assert_eq!(report["active_scans"], 1);
 
     let (status, open) = get(&app, "/api/events/deliveries?open=true").await;
     assert_eq!(status, axum::http::StatusCode::OK);

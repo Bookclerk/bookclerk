@@ -517,6 +517,8 @@ export interface StatusResponse {
   in_progress: number;
   /** Failed scans and downloads nothing has made up for since. */
   failed_jobs: number;
+  /** Store scans waiting or running. */
+  active_scans: number;
   listen: string;
   storage_backend: string;
   events?: EventQueueStatus;

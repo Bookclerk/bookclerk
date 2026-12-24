@@ -1,7 +1,8 @@
-import { useCallback, useState } from "react";
+import { useMemo, useState } from "react";
 import { Activity } from "lucide-react";
 import { fetchStatus, type AppView, type StatusResponse } from "@/lib/api";
 import { useLoad } from "@/lib/hooks";
+import { coalesced } from "@/lib/latestRead";
 import { inAppClick } from "@/lib/links";
 import { useLiveRefresh } from "@/lib/live";
 import { pathForView } from "@/lib/routes";
@@ -14,8 +15,8 @@ const POLL_MS = 60_000;
 const OPEN_POLL_MS = 300_000;
 
 /**
- * The top bar's link to Activity. A dot says that books are on their way,
- * and turns red when something stopped and needs a person.
+ * The top bar's link to Activity. A dot says that books are on their way or
+ * a store is being checked, and turns red when something stopped and needs a person.
  *
  * @param props - The page showing and the navigate callback.
  */
@@ -27,13 +28,17 @@ export function ActivityButton({
   onNavigate: (view: AppView) => void;
 }) {
   const [status, setStatus] = useState<StatusResponse | null>(null);
-  const read = useCallback(async () => {
-    try {
-      setStatus(await fetchStatus());
-    } catch {
-      /* the next read tries again; the link works without counts */
-    }
-  }, []);
+  const read = useMemo(
+    () =>
+      coalesced(async () => {
+        try {
+          setStatus(await fetchStatus());
+        } catch {
+          /* the next read tries again; the link works without counts */
+        }
+      }),
+    [],
+  );
   useLoad(read);
   useLiveRefresh(["jobs", "deliveries", "library"], read, {
     pollMs: POLL_MS,
@@ -41,12 +46,14 @@ export function ActivityButton({
   });
 
   const active = status?.in_progress ?? 0;
+  const scans = status?.active_scans ?? 0;
   const failedJobs = status?.failed_jobs ?? 0;
   const failedBooks = status?.error ?? 0;
   const stopped = status?.events?.dead_letter ?? 0;
   const alarm = failedJobs + failedBooks + stopped > 0;
   const label = [
     active > 0 ? `${active} in progress` : null,
+    scans > 0 ? `${scans} ${scans === 1 ? "scan" : "scans"} under way` : null,
     failedJobs > 0 ? `${failedJobs} to try again` : null,
     failedBooks > 0 ? `${failedBooks} did not download` : null,
     stopped > 0 ? `${stopped} ${stopped === 1 ? "delivery" : "deliveries"} stopped` : null,

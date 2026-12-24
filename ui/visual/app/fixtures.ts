@@ -1597,6 +1597,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         error: 1,
         in_progress: 1,
         failed_jobs: 1,
+        active_scans: 1,
         listen: "127.0.0.1:8787",
         storage_backend: "local",
         auth_enabled: true,

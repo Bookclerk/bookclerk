@@ -1,4 +1,4 @@
-import { useCallback, useId, useState, type ReactNode } from "react";
+import { useId, useMemo, useState, type ReactNode } from "react";
 import { Download, RefreshCw } from "lucide-react";
 import type { AppNavProps } from "@/components/AppNav";
 import { AppTopBar } from "@/components/AppTopBar";
@@ -35,7 +35,8 @@ import {
   type StatusResponse,
 } from "@/lib/api";
 import { storeLabel } from "@/lib/catalogTitle";
-import { useLatest, useLoad, useNewestRead } from "@/lib/hooks";
+import { useLatest, useLoad } from "@/lib/hooks";
+import { coalesced } from "@/lib/latestRead";
 import { inAppClick } from "@/lib/links";
 import { useLiveRefresh } from "@/lib/live";
 import { cn, pageHeaderClass, pageWidthClass } from "@/lib/utils";
@@ -257,28 +258,31 @@ export function ActivityPage({ onLogout, nav }: { onLogout: () => void; nav: App
     new URLSearchParams(window.location.search).has(UPKEEP_PARAM),
   );
   const logout = useLatest(onLogout);
-  const newestRead = useNewestRead();
 
-  const refresh = useCallback(async () => {
-    const current = newestRead();
-    try {
-      const [status, jobs, deliveries] = await Promise.all([
-        fetchStatus(),
-        fetchJobs(),
-        fetchEventDeliveries(),
-      ]);
-      if (!current()) return;
-      setSnapshot({ status, jobs, deliveries, at: new Date() });
-      setReadError(null);
-    } catch (err) {
-      if (!current()) return;
-      if (isApiError(err) && err.status === 401) {
-        logout.current();
-        return;
-      }
-      setReadError(err instanceof Error ? err.message : "Could not read the library's activity");
-    }
-  }, [logout, newestRead]);
+  // A busy library announces changes faster than three reads answer.
+  const refresh = useMemo(
+    () =>
+      coalesced(async () => {
+        try {
+          const [status, jobs, deliveries] = await Promise.all([
+            fetchStatus(),
+            fetchJobs(),
+            fetchEventDeliveries(),
+          ]);
+          setSnapshot({ status, jobs, deliveries, at: new Date() });
+          setReadError(null);
+        } catch (err) {
+          if (isApiError(err) && err.status === 401) {
+            logout.current();
+            return;
+          }
+          setReadError(
+            err instanceof Error ? err.message : "Could not read the library's activity",
+          );
+        }
+      }),
+    [logout],
+  );
 
   useLoad(refresh);
   useLiveRefresh(["jobs", "deliveries", "library"], refresh, {
@@ -353,7 +357,9 @@ export function ActivityPage({ onLogout, nav }: { onLogout: () => void; nav: App
             className="h-8"
             disabled={busy !== null}
             aria-label={`Cancel: ${title}`}
-            onClick={() => void act(job.id, `Cancelled: ${title}`, () => cancelJob(job.id))}
+            onClick={() =>
+              void act(job.id, `Cancellation requested: ${title}`, () => cancelJob(job.id))
+            }
           >
             Cancel
           </Button>

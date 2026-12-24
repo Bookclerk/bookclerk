@@ -257,3 +257,95 @@ async fn work_that_keeps_failing_does_not_push_another_failure_off() {
     let listed = store.activity_jobs(100).await.unwrap();
     assert!(listed.iter().any(|row| row.job.id == book));
 }
+
+#[tokio::test]
+async fn work_made_up_for_does_not_push_an_open_failure_off() {
+    let store = library(crate::test_support::Profile::ALL[0]).await;
+    let book = queue(&store, "B0HOUND001", false).await;
+    assert_eq!(fail_next(&store).await, book);
+    // More kinds of failed work than one read holds, each done since.
+    for n in 0..205 {
+        let account = format!("acct-{n}");
+        let failed = queue_scan(&store, &account, AccountMatch::ExactId).await;
+        assert_eq!(fail_next(&store).await, failed);
+        let again = queue_scan(&store, &account, AccountMatch::ExactId).await;
+        let job = store
+            .claim_next_job(JobResourceClass::Network, "test", 60)
+            .await
+            .unwrap()
+            .expect("the scan asked for again");
+        assert_eq!(job.id, again);
+        assert!(store
+            .complete_job(&job.fence().unwrap(), None)
+            .await
+            .unwrap());
+    }
+    assert_eq!(open(&store).await, [book.as_str()]);
+    let listed = store.activity_jobs(10).await.unwrap();
+    assert!(listed.iter().any(|row| row.job.id == book));
+}
+
+#[tokio::test]
+async fn a_planned_scan_makes_up_for_a_named_one_only_when_the_name_is_plain() {
+    for profile in crate::test_support::Profile::ALL {
+        let store = library(profile).await;
+        let name = profile.name();
+        let by_name = queue_scan(&store, "acct", AccountMatch::IdOrLabel).await;
+        assert_eq!(fail_next(&store).await, by_name, "{name}");
+        queue_scan(&store, "acct", AccountMatch::ExactId).await;
+        assert!(open(&store).await.is_empty(), "{name}");
+
+        // Once another account is labeled so, the name asked for both.
+        store
+            .upsert_account("libro", "other", "us", Some("Acct"), true, "libro")
+            .await
+            .unwrap();
+        assert_eq!(open(&store).await, [by_name.as_str()], "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_planned_job_says_when_its_account_name_reaches_another() {
+    let store = library(crate::test_support::Profile::ALL[0]).await;
+    let planned = queue_scan(&store, "acct", AccountMatch::ExactId).await;
+    assert_eq!(fail_next(&store).await, planned);
+    assert!(!store.open_failures().await.unwrap()[0].account_unclear);
+    store
+        .upsert_account("libro", "other", "us", Some("Acct"), true, "libro")
+        .await
+        .unwrap();
+    assert!(store.open_failures().await.unwrap()[0].account_unclear);
+}
+
+#[tokio::test]
+async fn an_id_two_books_share_needs_both_downloaded() {
+    let store = library(crate::test_support::Profile::ALL[0]).await;
+    store
+        .upsert_account("libro", "other", "us", None, true, "libro")
+        .await
+        .unwrap();
+    let one = store
+        .upsert_book(&NewBook::minimal("SAME01", "acct", "us", "One book"))
+        .await
+        .unwrap();
+    let mut other = NewBook::minimal("SAME01", "other", "us", "Quite another");
+    other.source = "libro".into();
+    other.plugin_key = "libro".into();
+    other.asin = None;
+    let two = store.upsert_book(&other).await.unwrap();
+    let failed = queue(&store, "SAME01", false).await;
+    assert_eq!(fail_next(&store).await, failed);
+    for (book, account, left) in [(&one, "acct", 1), (&two, "other", 0)] {
+        store
+            .set_acquire_status(
+                &book.holding_id,
+                account,
+                crate::models::AcquireStatus::Acquired,
+                Some("Book.m4b"),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(open(&store).await.len(), left, "{account}");
+    }
+}

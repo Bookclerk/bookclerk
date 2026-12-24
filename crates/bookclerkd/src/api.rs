@@ -352,6 +352,9 @@ struct StatusResponse {
     /// `GET /api/jobs` lists with a `retry` and without `superseded`.
     #[schema(example = 0)]
     failed_jobs: usize,
+    /// Store scans waiting or running.
+    #[schema(example = 1)]
+    active_scans: u64,
     /// Comma-joined `daemon.listen` addresses from live config.
     #[schema(example = "127.0.0.1:8787,[::1]:8787")]
     listen: String,
@@ -5516,8 +5519,12 @@ async fn status(State(state): State<Arc<AppState>>) -> Result<Json<StatusRespons
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .iter()
-        .filter(|row| job_retry(&row.job).is_some())
+        .filter(|row| job_retry(row).is_some())
         .count();
+    let active_scans = library
+        .count_active_jobs_of(bookclerk_library::JobKind::Scan)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let (listen, storage_backend) = {
         let cfg = state.config.read().await;
         let destinations = state.destinations.read().await;
@@ -5548,6 +5555,7 @@ async fn status(State(state): State<Arc<AppState>>) -> Result<Json<StatusRespons
         error,
         in_progress,
         failed_jobs,
+        active_scans,
         listen,
         storage_backend,
         auth_enabled,
@@ -6010,12 +6018,13 @@ fn planner_error_response(status: Option<StatusCode>, message: &str) -> Response
 
 /// Maps one listed job onto the control-plane `JobInfo` JSON.
 fn job_info(row: ActivityJob) -> JobInfo {
+    let retry = job_retry(&row);
     let ActivityJob {
         job,
         book,
         superseded,
+        ..
     } = row;
-    let retry = job_retry(&job);
     JobInfo {
         id: job.id,
         kind: job.kind,
@@ -6046,9 +6055,14 @@ fn job_info(row: ActivityJob) -> JobInfo {
 ///
 /// # Returns
 ///
-/// `None` for a job that did not fail, another kind of job, or a convert,
-/// which its book's page asks for with a copy to make.
-fn job_retry(job: &JobRecord) -> Option<JobRetry> {
+/// `None` for a job that did not fail, another kind of job, a convert, which
+/// its book's page asks for with a copy to make, or a job for one account
+/// that its name alone would not reach.
+fn job_retry(row: &ActivityJob) -> Option<JobRetry> {
+    if row.account_unclear {
+        return None;
+    }
+    let job = &row.job;
     if job.state != bookclerk_library::JobState::Failed || job.payload.convert.is_some() {
         return None;
     }
@@ -6134,7 +6148,8 @@ pub fn enqueue_error_response(err: anyhow::Error) -> Response {
 }
 
 /// Returns the library's jobs, newest first: the newest 100, older ones still
-/// waiting or running, and older failures nothing has repeated since.
+/// waiting or running (at most 500 of each), and older failures nothing has
+/// repeated since (at most 200).
 #[utoipa::path(
     get,
     path = "/api/jobs",
@@ -6293,8 +6308,9 @@ struct EventDeliveryInfo {
 struct EventDeliveryQuery {
     /// Delivery state (`dead_letter`, `pending`, …).
     state: Option<String>,
-    /// `true` for every delivery that is not finished, the dead-lettered
-    /// ones first; `state` is then ignored.
+    /// `true` for deliveries that are not finished: the newest 200
+    /// dead-lettered ones, then the newest 200 pending or running ones;
+    /// `state` is then ignored.
     #[serde(default)]
     #[param(required = false)]
     open: bool,
@@ -6606,8 +6622,8 @@ fn event_delivery_info(d: bookclerk_library::EventDeliveryRecord) -> EventDelive
     }
 }
 
-/// Returns event deliveries: the newest 200, those in one `state`, or every
-/// `open` one.
+/// Returns event deliveries: the newest 200, the newest 200 in one `state`,
+/// or the `open` ones.
 #[utoipa::path(
     get,
     path = "/api/events/deliveries",

@@ -37,3 +37,30 @@ export class LatestRead {
     return true;
   }
 }
+
+/**
+ * Shares one read among callers that ask faster than it answers.
+ *
+ * While a read runs, every further call waits for one more read that starts
+ * after it, so reads never overlap, an older answer never lands last, and
+ * each caller still gets data read after it asked.
+ *
+ * @param read - Reads the resource and stores the answer.
+ * @returns A call that settles when a read started after it has settled.
+ */
+export function coalesced(read: () => Promise<void>): () => Promise<void> {
+  let running: Promise<void> | null = null;
+  let next: Promise<void> | null = null;
+  const start = (): Promise<void> => {
+    next = null;
+    running = read().finally(() => {
+      running = null;
+    });
+    return running;
+  };
+  return () => {
+    if (!running) return start();
+    next ??= running.then(start, start);
+    return next;
+  };
+}
