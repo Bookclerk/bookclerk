@@ -289,7 +289,8 @@ async fn a_long_report_fills_every_slot_it_covers_under_every_profile() {
 }
 
 /// A session kept elsewhere is counted once however often it is reported,
-/// is placed where it was heard, and never holds more time than it ran.
+/// keeps the longer of an app's reports whatever order they arrive in, is
+/// placed where it was heard, and never holds more time than it ran.
 #[tokio::test]
 async fn an_outside_session_replaces_itself_under_every_profile() {
     for profile in Profile::ALL {
@@ -312,6 +313,17 @@ async fn an_outside_session_replaces_itself_under_every_profile() {
         };
         for _ in 0..2 {
             assert!(store.record_outside_listening(&longer).await.unwrap());
+        }
+        // The app's earlier upload arrives late, and so does one that only
+        // knows its end.
+        for late in [
+            first.clone(),
+            OutsideSession {
+                started_at: None,
+                ..first.clone()
+            },
+        ] {
+            assert!(store.record_outside_listening(&late).await.unwrap());
         }
         let paris = zone("Europe/Paris");
         let days = store
@@ -344,7 +356,8 @@ async fn an_outside_session_replaces_itself_under_every_profile() {
                 ..first.clone()
             },
         ] {
-            assert!(store.record_outside_listening(&session).await.unwrap());
+            // Its keeper's latest word counts, even when it is less.
+            assert_eq!(store.record_outside_sessions(&[session]).await.unwrap(), 1);
             let heard = store.listening_slots(&[user], ALL).await.unwrap();
             assert_eq!(
                 heard

@@ -26,7 +26,9 @@ The rows come from three places:
 - **A play session's reports.** Each report adds the time heard since the
   one before.
 - **A session an app played offline.** It counts when it was heard, not
-  when the app sent it. Sending it again replaces it.
+  when the app sent it. Sending it again replaces it, unless the library
+  already holds more of it: uploads can arrive out of order, and a session
+  only grows.
 - **A session an integration kept**, such as an Audiobookshelf server's
   (see [Listening history](integrations.md#listening-history)).
 

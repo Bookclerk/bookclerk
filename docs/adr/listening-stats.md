@@ -34,7 +34,9 @@ SQL-v1 has no date functions, so the database cannot group by a local day.
    nobody listened. Those sessions stay out of the totals.
 3. **A session kept elsewhere is written as a whole.** A session an app
    played offline, or a server kept, carries its keeper's id. Reporting it
-   again replaces its rows, so nothing is counted twice.
+   again replaces its rows, so nothing is counted twice. An app's shorter
+   report never replaces a longer one, because its uploads can arrive out
+   of order.
 4. **An integration hands its history over through its plugin.**
    `RemoteLibrary.listeningSessions` answers pages behind a cursor the
    plugin writes and the host keeps. The host has no code for any one

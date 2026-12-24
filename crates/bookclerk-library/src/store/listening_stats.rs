@@ -8,10 +8,11 @@
 //!
 //! - a play session's report ([`LibraryStore::sync_playback_session`]),
 //!   which adds the time heard since the last one;
-//! - a session an app played offline, and a session an integration
-//!   imported, each written as a whole by
-//!   [`LibraryStore::record_outside_listening`], so reporting it again
-//!   replaces it rather than counting it twice.
+//! - a session an app played offline
+//!   ([`LibraryStore::record_outside_listening`]), and a session an
+//!   integration imported ([`LibraryStore::record_outside_sessions`]), each
+//!   written as a whole, so reporting it again replaces it rather than
+//!   counting it twice.
 //!
 //! The counting itself ([`StatsZone`], [`longest_run`], [`current_run`],
 //! [`longest_sitting`]) is plain arithmetic on what the reads return.
@@ -165,6 +166,18 @@ pub(crate) fn add_slots(
         ));
     }
     statements
+}
+
+/// What a report of a session another program kept may replace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Replaces {
+    /// Whatever is stored of the session: the report is its keeper's
+    /// latest word.
+    Anything,
+    /// Only a report of no more listening. An app's session only grows and
+    /// its uploads can arrive out of order, so a shorter one is an older
+    /// one.
+    Shorter,
 }
 
 /// A session of listening another program kept: an app that played
@@ -610,25 +623,28 @@ fn past(user: i64, key: SimpleExpr, seen: SimpleExpr) -> Condition {
 }
 
 impl LibraryStore {
-    /// Records a session another program kept, replacing what it said of
-    /// the same session before. Only the hours are recorded here: the
-    /// position and the shelves have their own writes.
+    /// Records a session an app kept while it was offline, replacing what
+    /// it said of the same session before unless that was more: its uploads
+    /// can arrive out of order, and a session only grows. Only the hours are
+    /// recorded here: the position and the shelves have their own writes.
     ///
     /// # Returns
     ///
-    /// False, with nothing written, for a session with no usable id.
+    /// False, with nothing written, for a session with no usable id. True
+    /// also when a longer report of it is stored already.
     ///
     /// # Errors
     ///
     /// Returns the database error.
     pub async fn record_outside_listening(&self, session: &OutsideSession<'_>) -> Result<bool> {
-        self.record_outside_sessions(std::slice::from_ref(session))
+        self.write_outside_sessions(std::slice::from_ref(session), Replaces::Shorter)
             .await
             .map(|written| written > 0)
     }
 
-    /// [`Self::record_outside_listening`] for several sessions, in as few
-    /// batches as the database's limits allow.
+    /// Records listening from the server that keeps it, whose latest word
+    /// replaces what was stored even when it is less, in as few batches as
+    /// the database's limits allow.
     ///
     /// # Returns
     ///
@@ -638,6 +654,26 @@ impl LibraryStore {
     ///
     /// Returns the database error; sessions in batches before it are kept.
     pub async fn record_outside_sessions(&self, sessions: &[OutsideSession<'_>]) -> Result<usize> {
+        self.write_outside_sessions(sessions, Replaces::Anything)
+            .await
+    }
+
+    /// Replaces what is stored of each session, as far as `replaces` lets
+    /// it. The database compares and writes in one batch, so two reports of
+    /// a session at once cannot shorten it either.
+    ///
+    /// # Returns
+    ///
+    /// How many had a usable id.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error; sessions in batches before it are kept.
+    async fn write_outside_sessions(
+        &self,
+        sessions: &[OutsideSession<'_>],
+        replaces: Replaces,
+    ) -> Result<usize> {
         let now = Utc::now();
         let mut batches = WriteBatches::new(self.db_capabilities(), "outside listening session");
         let mut full = Vec::new();
@@ -645,22 +681,46 @@ impl LibraryStore {
         for session in sessions {
             let Some(key) = session.key() else { continue };
             written = written.saturating_add(1);
-            let mut statements = vec![batch::exec(
-                "DELETE FROM listening_slots WHERE user_id = ? AND session_id = ?",
-                vec![batch::int(session.user_id), batch::text(&key)],
-            )];
-            for (slot, ms) in session.slots(now) {
-                statements.push(batch::exec(
-                    "INSERT OR IGNORE INTO listening_slots \
-                     (user_id, session_id, slot, edition_id, listened_ms) \
-                     VALUES (?, ?, ?, ?, ?)",
+            let slots = session.slots(now);
+            let total = slots
+                .iter()
+                .fold(0i64, |sum, (_, ms)| sum.saturating_add(*ms));
+            // Holds while no more than this report is stored: before the
+            // rows are replaced, and while its own go in.
+            let (guard, guarded) = match replaces {
+                Replaces::Anything => ("", Vec::new()),
+                Replaces::Shorter => (
+                    " AND (SELECT COALESCE(SUM(s.listened_ms), 0) FROM listening_slots s \
+                     WHERE s.user_id = ? AND s.session_id = ?) <= ?",
                     vec![
                         batch::int(session.user_id),
                         batch::text(&key),
-                        batch::int(slot),
-                        batch::text(session.edition_id),
-                        batch::int(ms),
+                        batch::int(total),
                     ],
+                ),
+            };
+            let mut params = vec![batch::int(session.user_id), batch::text(&key)];
+            params.extend(guarded.iter().cloned());
+            let mut statements = vec![batch::exec(
+                &format!("DELETE FROM listening_slots WHERE user_id = ? AND session_id = ?{guard}"),
+                params,
+            )];
+            for (slot, ms) in slots {
+                let mut params = vec![
+                    batch::int(session.user_id),
+                    batch::text(&key),
+                    batch::int(slot),
+                    batch::text(session.edition_id),
+                    batch::int(ms),
+                ];
+                params.extend(guarded.iter().cloned());
+                statements.push(batch::exec(
+                    &format!(
+                        "INSERT OR IGNORE INTO listening_slots \
+                         (user_id, session_id, slot, edition_id, listened_ms) \
+                         SELECT ?, ?, ?, ?, ? WHERE 1 = 1{guard}"
+                    ),
+                    params,
                 ));
             }
             for statement in statements {

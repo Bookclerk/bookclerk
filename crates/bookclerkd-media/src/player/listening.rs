@@ -1142,7 +1142,8 @@ async fn apply_local(
         listened: timeline(local.listened_ms)?,
     };
     // The hours count whatever happens to the position. An app sends the
-    // session again as it grows, which replaces it.
+    // session again as it grows, which replaces it; an older upload that
+    // arrives late does not.
     patron
         .library
         .record_outside_listening(&OutsideSession {
