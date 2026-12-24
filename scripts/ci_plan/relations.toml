@@ -906,6 +906,9 @@ checks = ["workerd_guests"]
 # hand-kept components and license texts, and with the pins they describe.
 paths = [
     "packaging/notices/**",
+    # The `ui` check, which these select too, builds the web app before.
+    "ui/package-lock.json",
+    "ui/vite.config.ts",
     "ui/public/fonts/OFL-*",
     "third_party/sentencepiece-lite/**/LICENSE",
     "crates/bookclerk-workerd/workerd-pin.json",

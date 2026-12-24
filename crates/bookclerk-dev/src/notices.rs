@@ -53,6 +53,10 @@ const STANDARD_TEXTS: [(&str, &str); 5] = [
     ("MPL-2.0", "mpl-2.0.txt"),
 ];
 
+/// Bytes a file with a license's terms has at least. Shorter ones only name
+/// the files that hold the terms, which a crate may have left out.
+const SHORTEST_LICENSE: usize = 500;
+
 /// The targets packages and images are published for, which
 /// [`check_notices`] covers.
 const SHIPPED_TARGETS: [&str; 4] = [
@@ -461,12 +465,15 @@ fn crate_item(root: &Path, krate: &CratePackage) -> Result<Item> {
         .with_context(|| format!("{} has no folder", krate.manifest_path.display()))?;
     let license = krate.license.clone().unwrap_or_default();
     let mut texts = Vec::new();
+    let mut has_terms = false;
     for path in license_files(dir, &license)? {
         let bytes = fs::read(&path).with_context(|| format!("read {}", path.display()))?;
-        texts.push(String::from_utf8_lossy(&bytes).into_owned());
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        has_terms |= is_own(dir, &path) && holds_terms(&path, &text);
+        texts.push(text);
     }
     let mut copyright = String::new();
-    if !dir_has_license(dir)? {
+    if !has_terms {
         // Vendored C sources may still have brought texts of their own.
         texts.extend(standard_texts(root, &license).with_context(|| {
             format!(
@@ -510,30 +517,44 @@ fn crate_item(root: &Path, krate: &CratePackage) -> Result<Item> {
 
 /// Whether `name` is what projects call a file with license terms.
 fn is_license_name(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    let code = [".rs", ".c", ".h", ".py", ".toml", ".json", ".html"];
+    let lower = name.to_ascii_lowercase();
     ["licen", "copying", "copyright", "notice", "unlicense"]
         .iter()
-        .any(|start| name.starts_with(start) || name.contains("-licen"))
-        && !code.iter().any(|end| name.ends_with(end))
+        .any(|start| lower.starts_with(start) || lower.contains("-licen"))
+        && is_code_free(name)
 }
 
-/// Whether the crate in `dir` has a license file of its own at the top.
-///
-/// # Errors
-///
-/// Returns an error when the folder can't be read.
-fn dir_has_license(dir: &Path) -> Result<bool> {
-    for entry in fs::read_dir(dir).with_context(|| format!("read {}", dir.display()))? {
-        let entry = entry?;
-        let name = entry.file_name().to_string_lossy().to_lowercase();
-        // A notice or copyright file adds to a license; it isn't one.
-        let extra = name.starts_with("notice") || name.starts_with("copyright");
-        if entry.path().is_file() && is_license_name(&name) && !extra {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+/// Whether `name` is not that of source code or data.
+fn is_code_free(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let code = [".rs", ".c", ".h", ".py", ".toml", ".json", ".html"];
+    !code.iter().any(|end| name.ends_with(end))
+}
+
+/// Whether `dir` is a folder of license texts, as in the REUSE layout.
+fn is_license_dir(dir: &Path) -> bool {
+    dir.file_name().is_some_and(|name| {
+        ["license", "licenses"].contains(&&*name.to_string_lossy().to_lowercase())
+    })
+}
+
+/// Whether `path` is one of the crate's own license files: at the top of the
+/// crate in `dir`, or in its folder of license texts.
+fn is_own(dir: &Path, path: &Path) -> bool {
+    path.parent().is_some_and(|parent| {
+        parent == dir || (parent.parent() == Some(dir) && is_license_dir(parent))
+    })
+}
+
+/// Whether `text`, from the file `path`, holds the terms of a license rather
+/// than adding to them or naming files that do.
+fn holds_terms(path: &Path, text: &str) -> bool {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let extra = name.starts_with("notice") || name.starts_with("copyright");
+    !extra && text.trim().len() >= SHORTEST_LICENSE
 }
 
 /// The license files in a crate's source, those of the C libraries it
@@ -551,12 +572,14 @@ fn license_files(dir: &Path, license: &str) -> Result<Vec<PathBuf>> {
         let entry = entry.with_context(|| format!("walk {}", dir.display()))?;
         let name = entry.file_name().to_string_lossy().into_owned();
         let empty = entry.metadata().is_ok_and(|meta| meta.len() == 0);
-        if entry.file_type().is_file() && is_license_name(&name) && !empty {
+        let listed = is_license_name(&name)
+            || (is_code_free(&name) && entry.path().parent().is_some_and(is_license_dir));
+        if entry.file_type().is_file() && listed && !empty {
             files.push(entry.into_path());
         }
     }
     let named = |path: &PathBuf, word: &str| {
-        path.parent() == Some(dir)
+        is_own(dir, path)
             && path
                 .file_name()
                 .is_some_and(|name| name.to_string_lossy().to_lowercase().contains(word))
@@ -685,7 +708,8 @@ impl Component {
     ///
     /// # Errors
     ///
-    /// Returns an error when a text or the pin can't be read.
+    /// Returns an error when it lists no text, or a text or the pin can't be
+    /// read.
     fn into_item(self, root: &Path) -> Result<Item> {
         let version = match &self.pin {
             Some(pin) => {
@@ -699,6 +723,12 @@ impl Component {
             }
             None => self.version,
         };
+        if self.texts.is_empty() {
+            bail!(
+                "{COMPONENTS_FILE} lists no license text for `{}`",
+                self.name
+            );
+        }
         let texts = self
             .texts
             .iter()

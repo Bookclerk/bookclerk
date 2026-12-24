@@ -26,6 +26,18 @@ fn krate(dir: &Path, license: Option<&str>, files: &[(&str, &str)]) -> CratePack
     }
 }
 
+/// A text of a license's length that begins with the word `name`.
+fn terms(name: &str) -> String {
+    format!("{name} {}", "terms ".repeat(100))
+}
+
+/// The first word of each of the crate's license texts.
+fn first_words(krate: &CratePackage) -> Vec<String> {
+    let item = crate_item(&workspace(), krate).unwrap();
+    let word = |text: &String| text.split_whitespace().next().unwrap().to_owned();
+    item.texts.iter().map(word).collect()
+}
+
 /// An item with one text.
 fn item(name: &str, version: &str, text: &str) -> Item {
     Item {
@@ -45,7 +57,7 @@ fn a_crate_keeps_its_own_texts_and_those_it_vendors() {
         dir.path(),
         Some("MIT"),
         &[
-            ("LICENSE", "top"),
+            ("LICENSE", &terms("top")),
             ("vendor/lib/COPYING", "vendored"),
             ("vendor/lib/MODULE_LICENSE_X", ""),
             ("vendor/lib/NOTICE", "notice"),
@@ -54,21 +66,35 @@ fn a_crate_keeps_its_own_texts_and_those_it_vendors() {
         ],
     );
     let item = crate_item(&workspace(), &krate).unwrap();
-    assert_eq!(item.texts, ["top", "vendored", "notice"]);
+    assert_eq!(first_words(&krate), ["top", "vendored", "notice"]);
     assert_eq!(item.copyright, "");
     assert_eq!(item.url, "https://crates.io/crates/thing/1.2.3");
 }
 
 #[test]
 fn a_choice_with_mit_keeps_the_mit_text_only() {
-    let files = [("LICENSE-MIT", "mit"), ("LICENSE-APACHE", "apache")];
-    let texts = |license| {
-        let dir = tempfile::tempdir().unwrap();
-        let krate = krate(dir.path(), Some(license), &files);
-        crate_item(&workspace(), &krate).unwrap().texts
-    };
-    assert_eq!(texts("MIT OR Apache-2.0"), ["mit"]);
-    assert_eq!(texts("MIT AND Apache-2.0"), ["apache", "mit"]);
+    let (mit, apache) = (terms("mit"), terms("apache"));
+    for paths in [
+        ["LICENSE-APACHE", "LICENSE-MIT"],
+        // The REUSE layout.
+        ["LICENSES/Apache-2.0.txt", "LICENSES/MIT.txt"],
+    ] {
+        let files = [(paths[0], apache.as_str()), (paths[1], mit.as_str())];
+        let texts = |license| {
+            let dir = tempfile::tempdir().unwrap();
+            first_words(&krate(dir.path(), Some(license), &files))
+        };
+        assert_eq!(texts("MIT OR Apache-2.0"), ["mit"]);
+        assert_eq!(texts("MIT AND Apache-2.0"), ["apache", "mit"]);
+    }
+}
+
+#[test]
+fn a_file_that_only_names_missing_texts_gets_the_standard_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = [("COPYING", "See LICENSE-MIT or LICENSE-APACHE.")];
+    let krate = krate(dir.path(), Some("MIT OR Apache-2.0"), &files);
+    assert_eq!(first_words(&krate), ["See", "MIT"]);
 }
 
 #[test]
@@ -101,7 +127,7 @@ fn a_crate_without_a_file_gets_the_standard_text_and_its_authors() {
 #[test]
 fn a_crate_outside_the_registry_names_its_repository() {
     let dir = tempfile::tempdir().unwrap();
-    let mut krate = krate(dir.path(), None, &[("LICENSE", "own terms")]);
+    let mut krate = krate(dir.path(), None, &[("LICENSE", &terms("own"))]);
     krate.source = None;
     let item = crate_item(&workspace(), &krate).unwrap();
     assert_eq!(item.url, "https://example.com/thing");
@@ -189,15 +215,13 @@ fn a_component_ships_with_its_crates_on_its_system() {
 #[test]
 fn every_hand_kept_component_has_its_texts() {
     let root = workspace();
+    let mut bare = read_components(&root).unwrap().remove(0);
+    bare.texts.clear();
+    assert!(bare.into_item(&root).is_err());
     let mut names = BTreeSet::new();
     for component in read_components(&root).unwrap() {
         let item = component.into_item(&root).unwrap();
         assert!(item.url.starts_with("https://"), "{}", item.name);
-        assert!(
-            !item.texts.is_empty() || item.name.starts_with("Thema"),
-            "{} has no license text",
-            item.name
-        );
         assert!(
             names.insert(item.name.clone()),
             "{} is there twice",

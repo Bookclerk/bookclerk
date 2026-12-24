@@ -20,6 +20,7 @@ may be used. The reasons behind these choices are in
 | `match_score` in `bookclerk-enrich`, ported from audiobookshelf | GPL-3.0-only |
 | `normalize` in `bookclerk-resolve`, ported from audiobookshelf (title and author cleaning moved out of `match_score`) | GPL-3.0-only |
 | Vendored code under `third_party/` and fonts under `ui/public/fonts/` | Their own licenses, next to them |
+| The Thema subject codes and headings, and the BISAC to Thema pairs, in `crates/bookclerk-genres/vocab/` | [EDItEUR's licence](https://doi.org/10.4400/nwgj) |
 | FFmpeg, which `bookclerk-libav` downloads, builds and links statically into the media worker of release builds | LGPL-2.1-or-later |
 | The ONNX Runtime shared library that packages carry beside the `embedder` plugin (downloaded at build time, not in the repository) | MIT |
 | The embedding models published as model packs (built from upstream files by `scripts/model_packs.py`, not in the repository): bekko-a8m and Harrier 270m | MIT |
@@ -76,8 +77,8 @@ built, from what that package contains:
 
 - **Rust crates** linked for the package's target and features, from
   `cargo tree`, with every license file in the crate's source. That includes
-  the C libraries a crate carries. A crate without a license file gets the
-  standard text of its license and a line with its authors.
+  the C libraries a crate carries. A crate whose files hold no license terms
+  gets the standard text of its license and a line with its authors.
 - **npm packages** in the web app, from the list Vite writes to
   `ui/dist/third-party-licenses.json`.
 - **Everything no lockfile names**, such as `workerd`, ONNX Runtime, FFmpeg

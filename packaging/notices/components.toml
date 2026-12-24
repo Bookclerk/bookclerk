@@ -33,11 +33,11 @@ texts = ["packaging/notices/texts/gpl-3.0.txt"]
 
 [[component]]
 name = "Thema subject categories, and the BISAC to Thema mapping"
-license = "EDItEUR's terms for Thema"
+license = "Licence to use EDItEUR standards (https://doi.org/10.4400/nwgj)"
 url = "https://www.editeur.org/151/Thema/"
 copyright = "Copyright (c) EDItEUR Limited"
 with = ["bookclerk-genres"]
-texts = []
+texts = ["packaging/notices/texts/editeur.txt"]
 
 [[component]]
 name = "FFmpeg (decoders only; crates/bookclerk-libav/build.rs names the exact source and how it is built)"

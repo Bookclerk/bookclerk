@@ -567,7 +567,11 @@ class ScenarioTests(unittest.TestCase):
         # download each change what the notices must cover.
         for path in (
             "crates/bookclerk-library/src/lib.rs",
+            "crates/bookclerk-desktop/Cargo.toml",
+            "crates/bookclerk-media-worker/Cargo.toml",
+            "crates/bookclerk-demo-seed/Cargo.toml",
             "crates/bookclerk-dev/src/notices.rs",
+            "ui/package-lock.json",
             "packaging/notices/components.toml",
             "ui/public/fonts/OFL-literata.txt",
             "crates/bookclerk-onnxruntime/onnxruntime-pin.json",
