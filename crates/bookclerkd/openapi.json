@@ -92700,6 +92700,16 @@
             "example": 2,
             "minimum": 0
           },
+          "taste_match": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "How well its books match the caller's taste, 0 to 100: the average\nof those of them with a known match; absent with fewer than two.",
+            "example": 78,
+            "minimum": 0
+          },
           "covers": {
             "type": "array",
             "items": {

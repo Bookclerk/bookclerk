@@ -2115,7 +2115,7 @@ Every list of books says how well each goes with the viewer's taste, as one
 percentage: `taste_match`, 0 to 100, on the Library's works, store search
 results, shelf cards, wishes, the request queue and the books of a series or
 person page (`crates/bookclerkd-works/src/taste_match.rs`). A series, a
-person and their tiles carry the average of the matches known among their
+person, their tiles and the similar ones carry the average of the matches known among their
 books, when at least two are. The field is absent when the match is not
 known; it is never 0 for that.
 
@@ -2914,7 +2914,8 @@ library's own first.
    minute, when it is left alone. The books then stay out of the list.
 
 The closest 12 are listed, each with how many of its books the caller may
-see and how many the library holds, up to five covers, and `shared`: up to
+see and how many the library holds, its average
+[taste match](#the-taste-match), up to five covers, and `shared`: up to
 three genres and themes both are known for. A series names its authors, a
 person has the picture a store gave.
 

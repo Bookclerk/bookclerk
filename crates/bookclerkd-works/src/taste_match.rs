@@ -19,7 +19,7 @@
 //! read: a taste holding a work they may no longer see measures nothing.
 //! See `docs/internals/discovery.md`, *The taste match*.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -33,30 +33,20 @@ use bookclerk_discover::{
 };
 use bookclerk_library::{
     LibraryStore, MatchFloor, MatchPercent, MatchesRequest, RadarBook, RadarRequest,
-    TitleRequestRecord, WorkScope, VECTOR_KIND_TEXT,
+    TitleRequestRecord, WorkScope,
 };
 use serde::Serialize;
 
 use crate::api::AppState;
-use crate::embedding::ModelEmbedder;
 use crate::http_error::ErrorMessage;
 use crate::library_works::{caller_scope, read_failed};
+use crate::listing_vectors::{embed_texts, text_vectors};
 use crate::taste_radar::KeptProfile;
 
 /// The longest a request waits for the model to embed the books whose
 /// match is not known yet. What it embeds later is kept for the next
 /// request.
 const EMBED_BUDGET: Duration = Duration::from_secs(3);
-
-/// Below this much time the model is not asked at all.
-const LEAST_BUDGET: Duration = Duration::from_millis(250);
-
-/// The longest the model may take for one batch.
-const MODEL_DEADLINE: Duration = bookclerk_integrations::AI_RUN_TIMEOUT;
-
-/// Books embedded in one call to the model. Each batch is kept as it is
-/// done, so a request that stops waiting still shows the first ones.
-const EMBED_BATCH: usize = 4;
 
 /// Fewest books with a known match a series or person is given an average
 /// of: one book's match says nothing about the rest.
@@ -254,41 +244,7 @@ pub async fn book_fits(
         .collect::<HashSet<_>>()
         .into_iter()
         .collect();
-    let mut vectors: HashMap<String, Arc<Vec<f32>>> = HashMap::with_capacity(texts.len());
-    let mut missing: HashMap<String, String> = HashMap::new();
-    if !texts.is_empty() {
-        let kept = state.work_vectors.cached_hits(&space, &texts).await;
-        for (text, vector) in texts.into_iter().zip(kept) {
-            match vector {
-                Some(vector) => {
-                    vectors.insert(text, vector);
-                }
-                None => {
-                    missing.insert(bookclerk_discover::text_hash(&text), text);
-                }
-            }
-        }
-    }
-    if !missing.is_empty() {
-        let mut hashes: Vec<String> = missing.keys().cloned().collect();
-        hashes.sort();
-        match library.vectors(VECTOR_KIND_TEXT, &space, &hashes).await {
-            Ok(stored) => {
-                let found: Vec<(String, Arc<Vec<f32>>)> = stored
-                    .into_iter()
-                    .filter_map(|(hash, bytes)| {
-                        let text = missing.remove(&hash)?;
-                        Some((text, Arc::new(bookclerk_discover::bytes_to_vector(&bytes))))
-                    })
-                    .collect();
-                vectors.extend(found.iter().cloned());
-                state.work_vectors.cache_hits(&space, found).await;
-            }
-            Err(err) => {
-                tracing::debug!(error = %err, "could not read stored vectors for a taste match");
-            }
-        }
-    }
+    let vectors = text_vectors(state, library, &space, texts).await;
     books
         .iter()
         .map(|book| match measured_text(taste, book) {
@@ -456,18 +412,12 @@ pub(crate) fn best_first<T>(items: &mut [T], fit: impl Fn(&T) -> Option<f32>) {
 }
 
 /// Has this node's model embed the texts of the books whose fit is not
-/// known, and keeps the vectors in memory for [`book_fits`].
-///
-/// The model works in a task of its own that holds one of the slots store
-/// searches share ([`crate::work_vectors::SEARCH_WORK_SLOTS`]) until it has
-/// answered, so a request that stops waiting leaves its work to the next
-/// one. When every slot is taken, the model is asked for nothing.
+/// known, for up to `budget`, and keeps the vectors in memory for
+/// [`book_fits`]. See [`embed_texts`].
 ///
 /// # Returns
 ///
-/// Whether books are still being embedded, or wait for a slot: asking
-/// again shortly may know more. `false` when nothing more will come (all
-/// were embedded, no model is here, or it failed).
+/// Whether asking again shortly may know more.
 async fn embed_unknown(
     state: &Arc<AppState>,
     taste: &KeptProfile,
@@ -484,42 +434,7 @@ async fn embed_unknown(
         .filter(|text| seen.insert(text.as_str()))
         .cloned()
         .collect();
-    let budget = budget.min(EMBED_BUDGET);
-    if texts.is_empty() || budget < LEAST_BUDGET {
-        return !texts.is_empty();
-    }
-    let space = taste.space();
-    let router = Arc::clone(&state.deployment_runtime().ai);
-    let Some(model) = ModelEmbedder::current(&router)
-        .await
-        .filter(|model| model.vector_space().same_as(&space))
-    else {
-        return false;
-    };
-    let Ok(slot) = Arc::clone(&state.work_vectors.search_work.0).try_acquire_owned() else {
-        return true;
-    };
-    let state = Arc::clone(state);
-    let work = bookclerk_config::task::spawn(async move {
-        let _slot = slot;
-        for batch in texts.chunks(EMBED_BATCH) {
-            match model.embed_documents(batch, MODEL_DEADLINE).await {
-                Ok(vectors) => {
-                    let made = batch
-                        .iter()
-                        .cloned()
-                        .zip(vectors.into_iter().map(Arc::new))
-                        .collect();
-                    state.work_vectors.cache_hits(&space, made).await;
-                }
-                Err(err) => {
-                    tracing::debug!(error = %err, "the model did not embed books for a taste match");
-                    return;
-                }
-            }
-        }
-    });
-    tokio::time::timeout(budget, work).await.is_err()
+    embed_texts(state, taste.space(), texts, budget.min(EMBED_BUDGET)).await
 }
 
 /// Answer of `POST /api/discover/taste/matches`.
