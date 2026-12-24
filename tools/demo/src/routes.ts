@@ -253,7 +253,9 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   // visitor's own library and the store pool (a stale page queues the
   // store's daily-capped catalog fill, as Discover refreshes do).
   ["GET", "/api/series/{id}", "allow"],
+  ["GET", "/api/series/{id}/similar", "allow"],
   ["GET", "/api/contributors/{id}", "allow"],
+  ["GET", "/api/contributors/{id}/similar", "allow"],
   ["GET", "/api/works/{work_id}/entities", "allow"],
   // Follows and a series wish: the visitor's own follows and wishes, as
   // the wishlist is (a follow queues the same capped catalog fill).
