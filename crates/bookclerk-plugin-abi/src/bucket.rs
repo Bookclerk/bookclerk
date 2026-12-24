@@ -38,13 +38,15 @@ pub const MAX_BUCKET_PREFIX_BYTES: usize = 512;
 /// End of the names a destination keeps for itself: a local one writes the
 /// digest and dates of `<key>` to `<key>.bookclerk-meta.json` beside it.
 ///
-/// Compared without regard to ASCII case, since the file systems of macOS
-/// and Windows take both spellings for one file.
+/// Compared without regard to ASCII case or to dots and spaces after it:
+/// the file systems of macOS and Windows take both cases for one file, and
+/// Windows drops dots and spaces at the end of a name.
 pub const RESERVED_KEY_SUFFIX: &str = ".bookclerk-meta.json";
 
-/// Whether `segment` ends in [`RESERVED_KEY_SUFFIX`], in any ASCII case.
+/// Whether `segment` ends in [`RESERVED_KEY_SUFFIX`], in any ASCII case and
+/// with any dots and spaces after it.
 fn is_reserved(segment: &str) -> bool {
-    let bytes = segment.as_bytes();
+    let bytes = segment.trim_end_matches(['.', ' ']).as_bytes();
     bytes
         .len()
         .checked_sub(RESERVED_KEY_SUFFIX.len())
@@ -93,8 +95,9 @@ impl BucketPrefix {
     /// # Errors
     ///
     /// Returns `invalid_params` when the prefix is empty, longer than
-    /// [`MAX_BUCKET_PREFIX_BYTES`] with its `/`, starts with `/`, or has a
-    /// segment [`BucketKey::parse`] would refuse.
+    /// [`MAX_BUCKET_PREFIX_BYTES`] with its `/`, starts with `/`, or has an
+    /// empty or dot segment or one holding a backslash or a control
+    /// character. [`RESERVED_KEY_SUFFIX`] is reserved in keys only.
     pub fn parse(text: &str) -> Result<Self, PluginError> {
         let body = text.strip_suffix('/').unwrap_or(text);
         if body.is_empty() {
@@ -313,6 +316,8 @@ mod tests {
             ".bookclerk-meta.json",
             "logs/a.BookClerk-Meta.JSON",
             "a.bookclerk-meta.json/b",
+            "a.bookclerk-meta.json.",
+            "a.bookclerk-meta.json . ",
         ] {
             assert!(BucketKey::parse(bad).is_err(), "{bad:?}");
         }

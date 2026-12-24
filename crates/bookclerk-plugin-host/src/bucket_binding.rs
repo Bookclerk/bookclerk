@@ -154,6 +154,7 @@ impl BucketDestination {
                     return Ok(page);
                 }
                 cursor = ahead.next_cursor;
+                page.next_cursor.clone_from(&cursor);
             } else {
                 let listed = backend
                     .list_page(prefix, cursor.as_deref(), missing)

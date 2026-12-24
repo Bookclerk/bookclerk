@@ -459,7 +459,8 @@ The rules:
   segment. Anything else fails with `invalid_params` before the host
   touches storage.
 - **Reserved names.** No segment of a key may end in
-  `.bookclerk-meta.json`, in upper or lower case. A local-disk destination
+  `.bookclerk-meta.json`, in upper or lower case, with or without dots and
+  spaces after it (Windows drops those). A local-disk destination
   keeps its own record of `<key>` in `<key>.bookclerk-meta.json`, and a
   plugin can neither open nor overwrite it. The name is reserved on every
   destination, and `list` leaves such objects out.

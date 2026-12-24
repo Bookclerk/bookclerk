@@ -37,6 +37,8 @@
       "a.bookclerk-meta.json",
       "logs/a.BookClerk-Meta.JSON",
       "a.bookclerk-meta.json/b",
+      "a.bookclerk-meta.json.",
+      "a.bookclerk-meta.json . ",
       {
         "repeat": "k",
         "times": 1025

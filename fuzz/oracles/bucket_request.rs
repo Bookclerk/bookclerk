@@ -19,8 +19,9 @@
 //! - a key is accepted exactly when the independent scan below finds 1 to
 //!   1024 bytes of segments joined by `/`, none empty, `.` or `..`, none
 //!   holding a backslash or a control character, and none ending in
-//!   `.bookclerk-meta.json` in any ASCII case; a list prefix and an
-//!   operator prefix by the matching rules, without the reserved ending;
+//!   `.bookclerk-meta.json` in any ASCII case, with or without dots and
+//!   spaces after it; a list prefix and an operator prefix by the matching
+//!   rules, without the reserved ending;
 //! - every accepted key, joined to an accepted operator prefix, starts with
 //!   that prefix, has no dot segment, and strips back to the key, so no key
 //!   a guest sends can name an object outside its prefix;
@@ -190,9 +191,15 @@ fn bad_char(c: char) -> bool {
 /// keeps for itself.
 fn valid_key(text: &str) -> bool {
     let folded = text.to_ascii_lowercase();
-    valid_segments(text)
-        && !folded.ends_with(".bookclerk-meta.json")
-        && !folded.contains(".bookclerk-meta.json/")
+    let ending = ".bookclerk-meta.json";
+    let reserved = folded.split('/').any(|segment| {
+        segment.rfind(ending).is_some_and(|at| {
+            segment[at + ending.len()..]
+                .chars()
+                .all(|c| c == '.' || c == ' ')
+        })
+    });
+    valid_segments(text) && !reserved
 }
 
 /// The segment rules, restated as one pass over the characters.

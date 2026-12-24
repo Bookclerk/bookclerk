@@ -856,6 +856,30 @@ async fn a_long_run_of_records_ends_a_page_early_and_the_listing_goes_on() {
     assert_eq!(last.next_cursor, None);
 }
 
+/// A full page looks ahead past records too, and its cursor keeps the
+/// distance covered when the look ahead stops at the cap.
+#[tokio::test]
+async fn the_look_ahead_over_records_is_not_repeated() {
+    let (_dir, backend, bucket) = bucket("p");
+    let records = (0..70).map(|n| format!("p/m{n:02}.bookclerk-meta.json"));
+    for key in records.chain(["p/a".into(), "p/z".into()]) {
+        backend
+            .put(&key, bytes::Bytes::from_static(b"x"), Default::default())
+            .await
+            .expect("seed");
+    }
+    let mut options = ListOptions {
+        limit: 1,
+        ..ListOptions::default()
+    };
+    let first = bucket.list(options.clone()).await.expect("first page");
+    assert_eq!(page_keys(&first), ["a"]);
+    options.cursor = first.next_cursor;
+    let last = bucket.list(options).await.expect("last page");
+    assert_eq!(page_keys(&last), ["z"]);
+    assert_eq!(last.next_cursor, None);
+}
+
 /// The testkit's bucket is held to the answers the host's binding gives, so
 /// a plugin tested against the fake meets no surprise on a host. The
 /// TypeScript and Python testkits run the same cases.

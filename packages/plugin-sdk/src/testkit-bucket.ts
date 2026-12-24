@@ -32,8 +32,11 @@ import { validateManifest } from "./tools/validate.js";
 /** Longest key or list prefix, in UTF-8 bytes (R2's object-key limit). */
 const MAX_BUCKET_KEY_BYTES = 1024;
 
-/** End of the names a destination keeps for itself, in any ASCII case. */
-const RESERVED_KEY_SEGMENT = /\.bookclerk-meta\.json$/i;
+/**
+ * End of the names a destination keeps for itself, in any ASCII case and with
+ * the dots and spaces Windows would drop.
+ */
+const RESERVED_KEY_SEGMENT = /\.bookclerk-meta\.json[. ]*$/i;
 
 /** Longest list cursor the host's bucket route forwards, in bytes. */
 const MAX_BUCKET_CURSOR_BYTES = 4096;
