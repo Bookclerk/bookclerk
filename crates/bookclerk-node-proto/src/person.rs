@@ -613,7 +613,7 @@ pub struct Present {}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PersonState {
-    /// Listening progress in one edition (`playback_progress`).
+    /// Listening progress in one edition (`edition_progress`).
     Progress {
         /// The edition.
         edition: ItemRef,

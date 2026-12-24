@@ -72,6 +72,7 @@ pub mod routes;
 pub mod samples;
 pub mod second_factor;
 pub mod single_flight;
+pub mod store_sync;
 pub mod taste_profiles;
 pub mod work_vectors;
 

@@ -87,7 +87,10 @@ web app in a Tauri window. The window itself never uses a port.
 - A request on the port is an ordinary browser's: it gets none of the
   window's credentials below. Code that treats the window differently asks
   `bookclerkd_core::embedded::in_window()`, which is true only inside a
-  request the window made.
+  request the window made. A store sign-in is one: started in the window, it
+  answers a one-use address on the port for the system browser
+  ([ADR](../../adr/store-sign-in-from-apps.md)), or `503` while the port
+  isn't served on localhost.
 - When no address is free, that is logged and they are tried again. An address beyond this
   computer with operator auth off is refused. The window works either way.
 
@@ -122,12 +125,15 @@ See the [install setup ADR](../../adr/install-setup.md). In the window:
   return (to `http://localhost/join/callback` or
   `http://localhost/clerk/callback`) is handed to the app scheme. Navigation
   anywhere else is refused.
-- The page may call five Tauri commands: `live`, which takes nothing from
+- The page may call six Tauri commands: `live`, which takes nothing from
   the page but its channel, `notify`, which posts one system notification
   for a new inbox entry (below), `pick_host_path`, which opens the
   system's own file or folder picker (`tauri-plugin-dialog`, called from
   Rust only) for the plugin consent form's "Read from" field and returns
-  the chosen path (`ui/src/lib/hostPathPicker.ts`), and `player` and
+  the chosen path (`ui/src/lib/hostPathPicker.ts`), `open_in_browser`,
+  which opens an address in the system's default browser
+  (`ui/src/lib/openInBrowser.ts`; only `https` addresses and `http` ones on
+  this computer pass), and `player` and
   `player_events` for the window's own audio player (below). The capability in
   `crates/bookclerk-desktop/capabilities/main.json` allows them for the
   main window's own pages only, so the library's sign-in pages, which are
@@ -158,7 +164,8 @@ See the [install setup ADR](../../adr/install-setup.md). In the window:
   The title and text were bounded by the library's notification rules
   before they reached the inbox.
 - These rules (which requests are refused, the headers the router sees,
-  where the window may go, who may start the live feed) live in the `bookclerk-window-policy` crate,
+  where the window may go, which addresses the system browser is handed, who
+  may start the live feed) live in the `bookclerk-window-policy` crate,
   which the `window_policy` fuzz target checks (see
   [Fuzzing](../fuzzing.md)). It also decides which seek and position
   requests from the Linux session bus reach the player
@@ -348,6 +355,15 @@ To build them:
    `tauri.packaging.macos.json` lists only the 16 to 512 px icons, since the
    `.icns` has no slot for a 1024 px image at 1x). The packages land in
    `target/release/bundle/`.
+
+The packages register the `bookclerk` link scheme with the system
+(`plugins.deep-link` in `tauri.packaging.json`), so the last page of a
+store sign-in can bring the app forward with `bookclerk://open` (see the
+[ADR](../../adr/store-sign-in-from-apps.md)). The app never reads the link:
+any page can open one. An AppImage registers it only once it is integrated
+with the desktop, and `cargo dev` doesn't register it. The scheme the window
+loads its own pages from has the same name but exists only inside the
+window.
 
 A Linux package installs the executable in `/usr/bin` and its resources in
 `/usr/lib/Bookclerk/`, and a macOS app keeps them in `Contents/Resources/`, so

@@ -141,7 +141,7 @@ async fn account_and_book_roundtrip() {
 }
 
 #[tokio::test]
-async fn a_status_other_than_acquired_publishes_its_edition_change() {
+async fn each_acquire_status_publishes_its_own_event() {
     for store in [kit_store().await, in_process_store().await] {
         store
             .upsert_account("audible", "user-1", "us", None, true, "audible")
@@ -156,19 +156,27 @@ async fn a_status_other_than_acquired_publishes_its_edition_change() {
             .await
             .unwrap()
             .unwrap();
-        for status in [AcquireStatus::Queued, AcquireStatus::Error] {
+        for (status, event_type) in [
+            (AcquireStatus::Queued, crate::BOOK_QUEUED),
+            (AcquireStatus::Downloading, crate::BOOK_DOWNLOAD_STARTED),
+            (AcquireStatus::Error, crate::BOOK_ACQUIRE_FAILED),
+            (AcquireStatus::NotAcquired, crate::BOOK_ACQUIRE_RESET),
+        ] {
             store
                 .set_acquire_status("B00Q", "user-1", status, None, Some("x"))
                 .await
                 .unwrap();
-            let event = next_event_of(&store, crate::EDITION_ACQUIRE_CHANGED).await;
+            let event = next_event_of(&store, event_type).await;
             assert_eq!(event.ordering_key, edition);
             assert_eq!(event.correlation_id, edition);
             assert_names_no_holding(&event, &book.holding_id);
             assert_eq!(event.source, "audible");
             let payload: serde_json::Value = serde_json::from_str(&event.payload).unwrap();
             assert_eq!(payload["editionId"], edition.as_str());
-            assert_eq!(payload["status"], status.as_str());
+            assert_eq!(payload["asin"], "B00Q");
+            // Only a failure says why, whatever message a write carries.
+            let failed = status == AcquireStatus::Error;
+            assert_eq!(payload.get("reason"), failed.then_some(&"x".into()));
             store
                 .dispatch_event_deliveries(&event.id, &[], &Uuid::new_v4().to_string())
                 .await
@@ -1672,7 +1680,12 @@ async fn scoped_wishlist_pages_and_hydrates_under_every_profile() {
         assert_eq!(shared.work_id, wishes[1].work_id);
         assert_eq!(shared.work_id, wishes[5].work_id);
         store
-            .update_title_request_status(&wishes[5].uuid, RequestStatus::Cancelled, None)
+            .update_title_request_status(
+                &wishes[5].uuid,
+                RequestStatus::Cancelled,
+                None,
+                bookclerk_library::ChangeOrigin::Patron,
+            )
             .await
             .unwrap();
         let offers: Vec<_> = ["audible", "chirp", "libro"]
@@ -8859,7 +8872,7 @@ async fn a_claim_with_a_past_cutoff_leaves_freshly_due_deliveries_to_better_node
 }
 
 #[tokio::test]
-async fn wishlist_writes_publish_wishlist_changed() {
+async fn each_wishlist_write_publishes_its_own_event() {
     let store = kit_store().await;
     let alice = store
         .upsert_portal_identity("audiobookshelf", "u1", Some("alice"))
@@ -8881,7 +8894,12 @@ async fn wishlist_writes_publish_wishlist_changed() {
     // Wishing for the same title again changes nothing, so publishes nothing.
     store.create_title_request(&wish).await.unwrap();
     store
-        .update_title_request_status(&row.uuid, RequestStatus::Cancelled, None)
+        .update_title_request_status(
+            &row.uuid,
+            RequestStatus::Cancelled,
+            None,
+            bookclerk_library::ChangeOrigin::Patron,
+        )
         .await
         .unwrap();
     let events: Vec<_> = store
@@ -8889,22 +8907,33 @@ async fn wishlist_writes_publish_wishlist_changed() {
         .await
         .unwrap()
         .into_iter()
-        .filter(|e| e.event_type == crate::WISHLIST_CHANGED)
+        .filter(|e| e.event_type.starts_with("wishlist_"))
         .collect();
     assert_eq!(events.len(), 2, "one per write: {events:?}");
-    let statuses: Vec<serde_json::Value> = events
+    let patron = store
+        .get_portal_identity_by_id(alice.id)
+        .await
+        .unwrap()
+        .and_then(|identity| identity.user_id)
+        .expect("alice's patron");
+    let payloads: Vec<serde_json::Value> = events
         .iter()
         .map(|e| serde_json::from_str::<serde_json::Value>(&e.payload).unwrap())
         .collect();
-    assert!(statuses
-        .iter()
-        .all(|p| p["requestId"] == row.uuid.as_str() && p["identityId"] == alice.id));
-    let mut seen: Vec<&str> = statuses
-        .iter()
-        .filter_map(|p| p["status"].as_str())
-        .collect();
+    for payload in &payloads {
+        assert_eq!(payload["requestId"], row.uuid.as_str());
+        assert_eq!(payload["identityId"], alice.id);
+        assert_eq!(payload["userId"], patron);
+        assert_eq!(payload["originPlugin"], serde_json::Value::Null);
+        assert_eq!(payload["workId"], row.work_id.as_str());
+        assert_eq!(payload["previousWorkId"], serde_json::Value::Null);
+        assert_eq!(payload["title"], "Hail Mary");
+        assert_eq!(payload["authors"], "Andy Weir");
+        assert_eq!(payload["asin"], "B00HAIL");
+    }
+    let mut seen: Vec<&str> = events.iter().map(|e| e.event_type.as_str()).collect();
     seen.sort_unstable();
-    assert_eq!(seen, vec!["cancelled", "open"]);
+    assert_eq!(seen, [crate::WISHLIST_ADDED, crate::WISHLIST_REMOVED]);
 
     // Deleting a user drops their open wishes from everyone's ranking, so
     // each one publishes a change; their cancelled wish does not.
@@ -8939,7 +8968,12 @@ async fn wishlist_writes_publish_wishlist_changed() {
         .await
         .unwrap();
     store
-        .update_title_request_status(&cancelled.uuid, RequestStatus::Cancelled, None)
+        .update_title_request_status(
+            &cancelled.uuid,
+            RequestStatus::Cancelled,
+            None,
+            bookclerk_library::ChangeOrigin::Patron,
+        )
         .await
         .unwrap();
     store.delete_user(doomed.id).await.unwrap();
@@ -8948,12 +8982,12 @@ async fn wishlist_writes_publish_wishlist_changed() {
         .await
         .unwrap()
         .into_iter()
-        .filter(|e| e.event_type == crate::WISHLIST_CHANGED)
+        .filter(|e| e.event_type == crate::WISHLIST_REMOVED)
         .map(|e| serde_json::from_str::<serde_json::Value>(&e.payload).unwrap())
-        .filter(|p| p["status"] == "deleted")
+        .filter(|p| p["requestId"] == open.uuid.as_str())
         .collect();
     assert_eq!(deleted.len(), 1, "{deleted:?}");
-    assert_eq!(deleted[0]["requestId"], open.uuid.as_str());
+    assert_eq!(deleted[0]["title"], "Artemis", "read before the delete");
 }
 
 /// A cap the in-process executor reports in its message becomes the typed
@@ -10471,7 +10505,12 @@ async fn missing_rows_name_their_kind() {
     );
     assert_missing(
         store
-            .update_title_request_status("no-such-request", RequestStatus::Cancelled, None)
+            .update_title_request_status(
+                "no-such-request",
+                RequestStatus::Cancelled,
+                None,
+                bookclerk_library::ChangeOrigin::Patron,
+            )
             .await,
         EntityKind::TitleRequest,
     );

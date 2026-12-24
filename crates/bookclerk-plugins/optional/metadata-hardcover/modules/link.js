@@ -118,7 +118,8 @@ function donePage(message) {
  *
  * @param sessionId - The session `start` returned.
  * @param target - Path and query.
- * @returns HTTP status and an HTML body.
+ * @returns HTTP status, an HTML body, and whether the code arrived, which
+ *   ends the browser's part.
  */
 export function request(sessionId, target) {
     const session = pending.get(sessionId);
@@ -126,7 +127,11 @@ export function request(sessionId, target) {
         ? undefined
         : parseCallbackTarget(target, session.path, session.relay.session);
     if (session === undefined || callback === undefined) {
-        return { status: 404, body: donePage("This sign-in link is not known here.") };
+        return {
+            status: 404,
+            body: donePage("This sign-in link is not known here."),
+            finished: false,
+        };
     }
     session.arrive(callback);
     return {
@@ -134,6 +139,7 @@ export function request(sessionId, target) {
         body: donePage(callback.kind === "code"
             ? "Hardcover is linked. You can close this tab."
             : "The sign-in was not finished. You can close this tab."),
+        finished: callback.kind === "code",
     };
 }
 /**

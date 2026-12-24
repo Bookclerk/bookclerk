@@ -20,7 +20,7 @@ use super::library_model::{find_chunked_by, find_chunked_paged, find_chunked_pag
 use super::playback::{map_furthest, FurthestHeard, READING_AFTER_MS};
 use super::{now_str, LibraryStore};
 use crate::entities::{
-    editions, expressions, patron_sharing, playback_furthest, playback_progress, portal_identities,
+    edition_progress, editions, expressions, patron_sharing, playback_furthest, portal_identities,
     user_title_state, users,
 };
 use crate::error::Result;
@@ -219,9 +219,11 @@ impl LibraryStore {
     /// included, with the furthest place each has heard in every edition of
     /// it.
     ///
-    /// Started means a minute heard (`READING_AFTER_MS`), as it does for
-    /// the shelves, or finished. Only active patrons count, and nobody is
-    /// answered to a reader who hides their own place.
+    /// Started means the first minute of the recording (`READING_AFTER_MS`)
+    /// is behind their furthest place, at any speed, or finished. The
+    /// shelves count the time spent listening instead, which a place from a
+    /// store or a linked library does not carry. Only active patrons count,
+    /// and nobody is answered to a reader who hides their own place.
     ///
     /// # Arguments
     ///
@@ -253,17 +255,17 @@ impl LibraryStore {
             },
         )
         .await?;
-        let completed = find_chunked_paged::<playback_progress::Entity, _>(
+        let completed = find_chunked_paged::<edition_progress::Entity, _>(
             self,
             &edition_ids,
             &[
-                playback_progress::Column::EditionId,
-                playback_progress::Column::UserId,
+                edition_progress::Column::EditionId,
+                edition_progress::Column::UserId,
             ],
             |part| {
-                playback_progress::Entity::find()
-                    .filter(playback_progress::Column::EditionId.is_in(part.iter().cloned()))
-                    .filter(playback_progress::Column::IsFinished.eq(1))
+                edition_progress::Entity::find()
+                    .filter(edition_progress::Column::EditionId.is_in(part.iter().cloned()))
+                    .filter(edition_progress::Column::IsFinished.eq(1))
             },
         )
         .await?;

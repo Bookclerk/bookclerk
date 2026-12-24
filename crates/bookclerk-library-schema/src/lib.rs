@@ -58,6 +58,7 @@ pub mod commit_signal;
 pub mod entities;
 #[doc(hidden)]
 pub mod error;
+pub mod host_events;
 #[doc(hidden)]
 pub mod host_schema;
 #[doc(hidden)]
@@ -131,6 +132,14 @@ pub use binding_schema::{apply_binding_bootstrap, binding_bootstrap_plan};
 /// library's `secrets` module defines, from the shared executor crate.
 pub(crate) use bookclerk_db_exec::b64_string_to_bytes;
 pub use error::{EntityKind, LibraryError, Missing, Result};
+pub use host_events::{
+    acquire_event_type, BOOK_ACQUIRED, BOOK_ACQUIRE_FAILED, BOOK_ACQUIRE_RESET,
+    BOOK_DOWNLOAD_STARTED, BOOK_QUEUED, FOLLOW_ADDED, FOLLOW_REMOVED, FOLLOW_UPDATED,
+    HOLDING_ACCESS_ENDED, HOLDING_ACCESS_RESTORED, HOLDING_ADDED, HOLDING_REMOVED,
+    INGEST_BATCH_FINISHED, PROGRESS_FINISHED, PROGRESS_STARTED, PROGRESS_SYNCED, PROGRESS_UPDATED,
+    RATING_REMOVED, RATING_SAVED, READING_STATUS_CHANGED, REVIEW_REMOVED, REVIEW_SAVED,
+    WISHLIST_ADDED, WISHLIST_REMOVED, WISHLIST_UPDATED,
+};
 pub use host_schema::{
     apply_host_schema, apply_host_schema_with_batch, apply_host_schema_with_batch_opts,
     apply_host_schema_with_options, current_schema_state, current_schema_state_in,
@@ -168,12 +177,11 @@ pub use models::{
     TasteChart, TasteHolder, TasteTitle, TitleRequestRecord, TitleRequestSourceRecord,
     UserIntegrationHint, UserInviteRecord, UserListeningHint, UserPreferences, UserPresenceExtras,
     UserRecord, UserRole, UserSsoPicture, UserStatus, UserTitleState, WishlistPurchaseHint,
-    WishlistStoreEdition, WorkRecord, CORE_EVENTS_QUEUE, EDITION_ACQUIRE_CHANGED,
-    EVENT_DELIVERY_DEFAULT_RETENTION_SECS, EVENT_DELIVERY_MAX_ATTEMPTS,
-    EVENT_RESOURCE_CLASS_NETWORK, EVENT_SUBSCRIBER_HEARTBEAT_TTL_SECS, FOLLOW_CHANGED,
-    HOST_CONSUMER_PREFIX, INGEST_BATCH_FINISHED, JOB_PAYLOAD_VERSION, LISTENING_SYNCED,
-    MAX_QUEUE_NAME_LEN, MAX_QUEUE_WISHERS, NODE_QUEUE_PREFIX, OPERATOR_PREFS_KEY,
-    QUEUE_CONTENT_TYPE_BYTES, QUEUE_CONTENT_TYPE_JSON, QUEUE_CONTENT_TYPE_TEXT, WISHLIST_CHANGED,
+    WishlistStoreEdition, WorkRecord, CORE_EVENTS_QUEUE, EVENT_DELIVERY_DEFAULT_RETENTION_SECS,
+    EVENT_DELIVERY_MAX_ATTEMPTS, EVENT_RESOURCE_CLASS_NETWORK, EVENT_SUBSCRIBER_HEARTBEAT_TTL_SECS,
+    HOST_CONSUMER_PREFIX, JOB_PAYLOAD_VERSION, MAX_QUEUE_NAME_LEN, MAX_QUEUE_WISHERS,
+    NODE_QUEUE_PREFIX, OPERATOR_PREFS_KEY, QUEUE_CONTENT_TYPE_BYTES, QUEUE_CONTENT_TYPE_JSON,
+    QUEUE_CONTENT_TYPE_TEXT,
 };
 pub use plugin_databases::PluginDatabaseRecord;
 pub use proxy_txn::{

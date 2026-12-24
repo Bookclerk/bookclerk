@@ -15,7 +15,7 @@ calls and the rules behind them. The decisions are in the
 
 | Table               | One row per          | Holds                                                                                    |
 | ------------------- | -------------------- | ---------------------------------------------------------------------------------------- |
-| `playback_progress` | Person and edition   | Position, the language it was measured in, the runtime the player reported, finished flag and times |
+| `edition_progress` | Person and edition   | Position, the language it was measured in, the runtime the player reported, finished flag and times |
 | `playback_furthest` | Person, edition and language | The furthest place heard, which only rises                                              |
 | `playback_sessions` | Stretch of listening | The edition, the language it plays, the player's kind and name, where it started and stopped, and time listened |
 | `bookmarks`         | Marked place         | Position and a note                                                                      |
@@ -231,8 +231,9 @@ chapter counts as heard only by those who finished it.
 A patron is named by their display name. One without a display name is
 listed with a null name; their sign-in name is not told to others.
 
-**Who is listed.** Active patrons who have heard a minute of the book, in
-any edition of it, or have finished it. Nobody is listed when:
+**Who is listed.** Active patrons whose furthest place is at least a
+minute into the recording, in any edition of the book, or who have
+finished it. The playing speed does not matter. Nobody is listed when:
 
 - the library's switch is off (`enabled` is false): an Owner, an
   Administrator who may set patron limits, or the operator turns it with
@@ -251,6 +252,10 @@ not line up with a full reading, nor do two different abridged ones. Such
 a patron is listed with `comparable` false and no chapter, and does not
 count toward `safe_chapters`. Someone who finished any edition has
 finished the book.
+
+A place heard in another language is matched by chapter in the same way.
+It is not comparable when the library has no chapters for that language,
+or does not know which language the edition's own chapters are in.
 
 ## Sharing reviews
 
@@ -421,9 +426,10 @@ nothing recorded.
 ## Events and live updates
 
 Plugins can consume three host events (see
-[Plugin ABI](../plugins/abi.md)): `playback_started`,
-`playback_progress` and `playback_finished`. Periodic sync reports
-publish nothing.
+[Reading events](../plugins/abi.md#reading-events)): `progress_started`
+when a session opens, `progress_updated` when one closes or progress is
+set outright, and `progress_finished` when an edition is finished.
+Periodic sync reports publish nothing.
 
 The web app's live socket has a `playback` topic. It moves when a session
 opens or closes, an edition is finished, progress is set outright, a book

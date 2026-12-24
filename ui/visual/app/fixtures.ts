@@ -2757,6 +2757,38 @@ export const SCENARIOS = {
       },
     }),
   },
+  /** An install that is only a clerk: its stores are its library's. */
+  clerk: {
+    "GET /api/portal/sources": () => ({ json: { sources: [] } }),
+    "GET /api/portal/connections": () => ({ json: { signing_in: [], connections: [] } }),
+    "GET /api/config/clerk": () => ({
+      json: {
+        cards: [
+          {
+            library_id: "lib-ana",
+            origin: "https://ana.example.net",
+            library_name: "Ana's library",
+            pinned: false,
+            display_name: "Robin",
+            clerk_name: "Living room server",
+            state: "active",
+            signed_in_at: "2026-01-10T12:00:00Z",
+          },
+        ],
+        default_clerk_name: "Living room server",
+      },
+    }),
+    "GET /api/config/clerk/stores": () => ({
+      json: {
+        may_connect: true,
+        stores: [
+          { id: "echo", name: "Echo Books", auth: "browser", signing_in: false },
+          { id: "libro", name: "Libro.fm", auth: "password", signing_in: false },
+        ],
+        accounts: [{ store: "echo", account_id: "robin@echo", label: "Robin", active: true }],
+      },
+    }),
+  },
   /**
    * A branch patron's linked libraries, and a library's consent page for
    * a patron link (`person:sync`).

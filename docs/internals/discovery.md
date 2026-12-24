@@ -590,19 +590,20 @@ and queues nothing, and the page shows the error.
 
 Shelves also refresh when someone's taste changes, without waiting for a
 read or the daily fetch. The daemon registers one host consumer,
-`host:discover`, on the [durable event outbox](jobs.md) for six host
+`host:discover`, on the [durable event outbox](jobs.md) for these host
 events:
 
 | Event | Published when | Discover queues |
 | --- | --- | --- |
-| `wishlist_changed` | A wishlist entry is added or changes status, or an open one is deleted with its user. | A fetch for the person who wished (their seeds changed), and a ranking for everyone else with shelves (wish counts changed). |
-| `listening_synced` | A listening sync changed, for some stored row, whose it is, which owned book or work it matched, its authors, whether they started it, which quarter they are in, or whether they finished it. | A fetch for everyone with shelves. |
+| `wishlist_added`, `wishlist_updated`, `wishlist_removed` | Someone wishes for a book, an open wish changes, or a wish is withdrawn or deleted with its user. | A fetch for the person who wished (their seeds changed), and a ranking for everyone else with shelves (wish counts changed). |
+| `progress_synced` | A listening sync changed, for some stored row, whose it is, which owned book or work it matched, its authors, whether they started it, which quarter they are in, or whether they finished it. | A fetch for everyone with shelves. |
 | `book_acquired` | The household acquires a book. | A fetch for everyone with shelves. |
 | `holding_added` | An account or a branch comes to hold a listing. | A fetch for everyone with shelves. |
 | `holding_removed` | An account or a branch stops holding a listing. | A fetch for everyone with shelves. |
-| `follow_changed` | Someone follows a series or person, changes a follow, or stops following. | A fetch for that person alone (their [follows](#follows) are seeds), after 2 seconds. |
+| `progress_finished`, `rating_saved`, `rating_removed` | A patron finishes, rates or clears their rating of a book. | A fetch for that patron, when they have shelves. |
+| `follow_added`, `follow_updated`, `follow_removed` | Someone follows a series or person, changes a follow, or stops following. | A fetch for that person alone (their [follows](#follows) are seeds), after 2 seconds. |
 
-Every event but `follow_changed` also queues one ranking of the shared
+Every event but the follow events also queues one ranking of the shared
 [request queue](#request-queue).
 
 Each job it queues may only run 30 seconds later, so the changes of one
@@ -637,15 +638,14 @@ A ranking job checks the newest candidate fetch again when it finishes. A
 fetch that finished while it ranked had its follow-up ranking folded into the
 running job, so the job ranks again, up to three passes in all.
 
-Ratings have no event. Discover weighs a book's own rating, but ratings
-change only when a Libation library is imported or arrive from a linked
-library (below), and the next daily refresh picks them up.
+A finish or a rating counts whoever recorded it: the patron, a store sync,
+an import or a linked library. Each moves only that patron's own shelves.
 
 A person's state from a linked library or branch
 ([State that follows the person](../adr/person-state.md)) needs nothing
 of its own here. A received record is written through the same store
 writes the web app uses (progress, bookmarks, title state, follows and
-taste exclusions), so a follow still publishes `follow_changed` and an
+taste exclusions), so a follow still publishes `follow_added` and an
 exclusion still moves the taste choices. Discover on each library reads
 the person's state from that library's own tables, and no vector or
 event crosses a link.
@@ -2627,7 +2627,7 @@ run later in one job with every other wish made meanwhile:
    fold is one atomic batch: the wish is cancelled and a surviving wish
    for any recording takes its track together, or neither changes.
 5. It writes the store rows it found to the wish that stands (the
-   survivor of a fold) and publishes `wishlist_changed`, so the wishlist
+   survivor of a fold) and publishes `wishlist_updated`, so the wishlist
    and Discover read the new sources and prices. A wish removed or closed
    meanwhile is skipped. A wish the person changed after the job read it
    (naming a track, say) is left as they made it, and the rows found for
@@ -2653,7 +2653,7 @@ holds or wishes for, through each store that can list them (see
    `Credit.storeContributorId`; see
    [Series and contributor identity](../adr/entity-identity.md)). Discover's
    event consumer does this when a holding is added (`holding_added`) or a
-   wish opens (`wishlist_changed`), and the scheduler does it for every
+   wish opens (`wishlist_added`), and the scheduler does it for every
    held and wished book once a week, and every six hours for the books
    held since its last check (a scan writes store ids after the holding,
    so its event can arrive before them). A row that exists stays as it is.
@@ -2993,8 +2993,7 @@ held the Discover gate and slowed every Wishlist load as libraries grew.
    a branch holds a listing of one of its editions). It copies no title, cover or price:
    those stay with the wishes.
 2. Discover's consumer (see [Taste events](#taste-events)) queues the job
-   on every taste event (`wishlist_changed`, `listening_synced`,
-   `book_acquired`, `holding_added` and `holding_removed`),
+   on every taste event but the follow events,
    after the same 30-second debounce. The queue is not personalized, so one
    job serves everyone, and its dedup key folds a burst of events into one
    pass.

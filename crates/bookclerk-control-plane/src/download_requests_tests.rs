@@ -192,15 +192,16 @@ async fn an_ended_holding_stays_in_the_library_with_nothing_to_acquire() {
         let announced = bookclerk_library::entities::domain_events::Entity::find()
             .filter(
                 bookclerk_library::entities::domain_events::Column::EventType
-                    .eq("holding_access_changed"),
+                    .eq(bookclerk_library::HOLDING_ACCESS_ENDED),
             )
             .all(store.db())
             .await
             .unwrap();
         assert_eq!(announced.len(), 1, "{profile:?}");
         let payload: serde_json::Value = serde_json::from_str(&announced[0].payload).unwrap();
-        assert_eq!(payload["access"], "ended", "{profile:?}");
         assert_eq!(payload["holder"], "account:acct-1", "{profile:?}");
+        assert!(payload["productId"].is_string(), "{profile:?}: {payload}");
+        assert!(payload["editionId"].is_string(), "{profile:?}: {payload}");
         assert_eq!(announced[0].account_id, "acct-1", "{profile:?}");
         let plan = crate::plan_download_request(&store, &work).await;
         assert!(

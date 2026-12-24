@@ -57,12 +57,13 @@ use axum::Json;
 use bookclerk_control_plane::{
     authorize_playback, load_or_create_node_identity, plan_playback, PlaybackPlan, PlaybackTrack,
 };
+use bookclerk_library::ChangeOrigin;
 use bookclerk_library::{
     parse_progress_cursor, parse_track_path, progress_cursor_token, Bookmark, BookmarkEditBody,
-    CopyTimelineCut, EntityKind, LibraryError, LibraryStore, NewBookmarkBody, NewPlaybackSession,
-    OfflineListening, OpenSessionBody, PlaybackChange, PlaybackEdition, PlaybackEvent, PlaybackMs,
-    PlaybackProgress, PlaybackProgressEdit, PlaybackSession, PlaybackSyncBody, PlayedCopy,
-    PositionCopy, ProgressEditBody, MAX_PLAYBACK_BODY_BYTES, MAX_PLAYBACK_SYNC_BYTES,
+    CopyTimelineCut, EditionProgress, EditionProgressEdit, EntityKind, LibraryError, LibraryStore,
+    NewBookmarkBody, NewPlaybackSession, OfflineListening, OpenSessionBody, PlaybackChange,
+    PlaybackEdition, PlaybackMs, PlaybackSession, PlaybackSyncBody, PlayedCopy, PositionCopy,
+    ProgressEditBody, ProgressEvent, MAX_PLAYBACK_BODY_BYTES, MAX_PLAYBACK_SYNC_BYTES,
     MAX_PLAYBACK_TRACKS,
 };
 use serde::{Deserialize, Serialize};
@@ -261,7 +262,7 @@ pub(crate) async fn store_progress(
     user_id: i64,
     edition_id: &str,
     work_id: Option<&str>,
-    edit: &PlaybackProgressEdit,
+    edit: &EditionProgressEdit,
     heard: Option<OfflineListening>,
 ) -> Result<PlaybackChange, LibraryError> {
     let plan = match edit.position {
@@ -291,7 +292,7 @@ pub(crate) async fn store_progress(
         (_, Ok(_)) => PositionCopy::AsStored,
     };
     library
-        .store_playback_progress(user_id, edition_id, work_id, edit, copy, heard)
+        .store_edition_progress(user_id, edition_id, work_id, edit, copy, heard)
         .await
 }
 
@@ -381,7 +382,7 @@ pub(crate) struct ProgressJson {
 }
 
 /// The wire form of a progress row.
-fn progress_json(progress: PlaybackProgress, work_id: Option<String>) -> ProgressJson {
+fn progress_json(progress: EditionProgress, work_id: Option<String>) -> ProgressJson {
     ProgressJson {
         edition_id: progress.edition_id,
         work_id,
@@ -547,7 +548,7 @@ pub(crate) async fn timeline(
     copy: Option<(&str, &[String])>,
     languages: &CopyLanguages,
     language: Option<&str>,
-    stored: Option<&PlaybackProgress>,
+    stored: Option<&EditionProgress>,
 ) -> Result<(Option<PlaybackMs>, Vec<bookclerk_library::ChapterSpan>), LibraryError> {
     // A position recorded with no language was measured on the default
     // stream, and so was its runtime.
@@ -607,7 +608,7 @@ pub(crate) async fn language_move(
     edition: &PlaybackEdition,
     copy: Option<(&str, &[String])>,
     languages: &CopyLanguages,
-    stored: Option<&PlaybackProgress>,
+    stored: Option<&EditionProgress>,
     language: Option<&str>,
 ) -> Result<Option<(Option<String>, PlaybackMs, Option<PlaybackMs>)>, LibraryError> {
     let (Some(stored), Some(language)) = (stored, language) else {
@@ -660,7 +661,7 @@ pub(crate) struct PlayedHere {
     /// The copy's tracks in play order; empty when nothing plays here.
     tracks: Vec<TrackJson>,
     /// The listener's progress, on the copy's timeline.
-    progress: Option<PlaybackProgress>,
+    progress: Option<EditionProgress>,
     /// The copy's destination and its files' keys; `None` when nothing
     /// plays here.
     pub copy: Option<(String, Vec<String>)>,
@@ -738,14 +739,10 @@ pub(crate) async fn played_here(
                 key: keys.first().map(String::as_str),
             };
             library
-                .playback_progress_on(user_id, &edition.edition_id, played)
+                .edition_progress_on(user_id, &edition.edition_id, played)
                 .await
         }
-        None => {
-            library
-                .playback_progress(user_id, &edition.edition_id)
-                .await
-        }
+        None => library.edition_progress(user_id, &edition.edition_id).await,
     }
     .map_err(|err| read_failed(route, &err))?;
     let played = copy
@@ -964,7 +961,7 @@ pub(crate) async fn post_session(
         key: keys.first().map(String::as_str),
     };
     let stored = library
-        .playback_progress_on(user_id, &edition.edition_id, played)
+        .edition_progress_on(user_id, &edition.edition_id, played)
         .await
         .map_err(|err| read_failed(ROUTE, &err))?;
     let language = languages.choose(
@@ -1001,16 +998,17 @@ pub(crate) async fn post_session(
         .await
         .map_err(|err| write_failed(ROUTE, &err))?;
     let progress = library
-        .playback_progress(user_id, &edition.edition_id)
+        .edition_progress(user_id, &edition.edition_id)
         .await
         .map_err(|err| read_failed(ROUTE, &err))?;
     if let Some(progress) = &progress {
         library
-            .publish_playback_event(
-                PlaybackEvent::Started,
+            .publish_progress_event(
+                ProgressEvent::Started,
                 progress,
                 edition.work_id.as_deref(),
                 Some(&session.id),
+                ChangeOrigin::Patron,
             )
             .await;
     }
@@ -1081,7 +1079,7 @@ async fn own_session(
         .ok_or_else(unknown)
 }
 
-/// Records one report of a session and publishes what it changed.
+/// Records one report of a session.
 ///
 /// # Errors
 ///
@@ -1113,36 +1111,16 @@ async fn report(
         .await
         .map_err(|err| write_failed(route, &err))?
         .ok_or_else(|| refuse(StatusCode::CONFLICT, "session_ended"))?;
-    if close {
-        library
-            .publish_playback_event(
-                PlaybackEvent::Progress,
-                &progress,
-                work_id.as_deref(),
-                Some(&session.id),
-            )
-            .await;
-    }
-    if became_finished {
-        library
-            .publish_playback_event(
-                PlaybackEvent::Finished,
-                &progress,
-                work_id.as_deref(),
-                Some(&session.id),
-            )
-            .await;
-    }
     if close || became_finished {
         crate::live::poke(bookclerk_control_plane::LiveTopic::Playback);
     }
     if let Some(work_id) = work_id.as_deref() {
-        let reason = if close || became_finished {
-            crate::personal_sync::SyncReason::Close
+        if close || became_finished {
+            // The store sync hears of it from the progress events.
+            crate::personal_sync::drop_listening_sync(user_id, work_id);
         } else {
-            crate::personal_sync::SyncReason::Listening
-        };
-        crate::personal_sync::queue_personal_sync(state, user_id, work_id, reason);
+            crate::personal_sync::queue_listening_sync(state, user_id, work_id);
+        }
     }
     Ok(Json(SyncJson {
         progress: progress_json(progress, work_id),
@@ -1425,7 +1403,7 @@ pub(crate) async fn list_progress(
     let library = state.library_snapshot().await;
     let scope = caller_scope(&state, &library, &headers, ROUTE).await?;
     let (rows, next) = library
-        .list_playback_progress(
+        .list_edition_progress(
             user_id,
             query.include_finished.unwrap_or(false),
             after.as_ref(),
@@ -1510,35 +1488,7 @@ pub(crate) async fn put_progress(
     )
     .await
     .map_err(|err| write_failed(ROUTE, &err))?;
-    // Every outright write is a progress event; one that finishes the
-    // edition is a finished event as well, as a finishing close is.
-    library
-        .publish_playback_event(
-            PlaybackEvent::Progress,
-            &progress,
-            edition.work_id.as_deref(),
-            None,
-        )
-        .await;
-    if became_finished {
-        library
-            .publish_playback_event(
-                PlaybackEvent::Finished,
-                &progress,
-                edition.work_id.as_deref(),
-                None,
-            )
-            .await;
-    }
     crate::live::poke(bookclerk_control_plane::LiveTopic::Playback);
-    if let Some(work_id) = edition.work_id.as_deref() {
-        crate::personal_sync::queue_personal_sync(
-            &state,
-            user_id,
-            work_id,
-            crate::personal_sync::SyncReason::Close,
-        );
-    }
     Ok(Json(SyncJson {
         progress: progress_json(progress, edition.work_id),
         finished_now: became_finished,
@@ -1568,7 +1518,7 @@ pub(crate) async fn delete_progress(
     // The caller's own row, by its key: nothing of the edition is shown,
     // so a row for an edition since hidden can still be removed.
     library
-        .delete_playback_progress(user_id, &edition_id)
+        .delete_edition_progress(user_id, &edition_id)
         .await
         .map_err(|err| write_failed(ROUTE, &err))?;
     crate::live::poke(bookclerk_control_plane::LiveTopic::Playback);

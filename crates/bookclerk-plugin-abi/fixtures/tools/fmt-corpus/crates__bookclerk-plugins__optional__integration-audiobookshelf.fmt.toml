@@ -96,6 +96,12 @@ schema_versions = [1]
 supports_suspend = false
 resource_class = "network"
 
+[[events.consumers]]
+type = "book_acquire_reset"
+schema_versions = [1]
+supports_suspend = false
+resource_class = "network"
+
 [[databases]]
 binding = "LISTENING_STATE"
 

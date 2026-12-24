@@ -947,17 +947,14 @@ impl TitleRows {
                 .contains(&(id.clone(), listing.edition_id.clone()))
         };
 
-        let asins = || identifiers.iter().filter(|m| m.scheme == "asin");
-        let asin = asins()
-            .find(|m| m.marketplace == listing.marketplace)
-            .or_else(|| asins().find(|m| m.marketplace.is_empty()))
-            .or_else(|| asins().next())
-            .map(|m| m.value.clone());
-        let isbn = identifiers
-            .iter()
-            .filter(|m| m.scheme == "isbn")
-            .map(|m| m.value.clone())
-            .min();
+        let of = |scheme: &'static str| {
+            identifiers
+                .iter()
+                .filter(move |m| m.scheme == scheme)
+                .map(|m| (m.marketplace.as_str(), m.value.as_str()))
+        };
+        let asin = super::listing_ids::preferred_asin(of("asin"), &listing.marketplace);
+        let isbn = super::listing_ids::lowest(of("isbn"));
         let (status, storage_key, acquired_by, pdf_status, pdf_storage_key, pdf_acquired_by) =
             match acquisition {
                 Some(row) => (

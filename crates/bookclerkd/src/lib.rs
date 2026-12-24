@@ -93,7 +93,7 @@ pub mod embedded;
 // files name them by.
 pub(crate) use bookclerkd_core::{
     cache_policy, clerk_token, covers, cross_origin, csrf, http_error, idle_wait, live, node_queue,
-    origin, registry, request_queue_job, restart,
+    origin, registry, request_queue_job, restart, store_sync,
 };
 
 // Modules that moved to `bookclerkd-media`, under the paths the daemon's

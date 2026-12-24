@@ -1128,7 +1128,7 @@ pub(crate) async fn get_library_personalized(
         .collect();
     let shelf_len = usize::try_from(SHELF_ITEMS).unwrap_or(usize::MAX);
     let (finished, started): (Vec<_>, Vec<_>) = rows.iter().partition(|p| p.is_finished);
-    let ids = |rows: Vec<&bookclerk_library::PlaybackProgress>| -> Vec<String> {
+    let ids = |rows: Vec<&bookclerk_library::EditionProgress>| -> Vec<String> {
         rows.into_iter()
             .take(shelf_len)
             .map(|p| p.edition_id.clone())
@@ -1335,7 +1335,7 @@ pub(crate) async fn get_item(
     let progress = if query.include_progress {
         patron
             .library
-            .playback_progress(patron.user_id(), &item.edition_id)
+            .edition_progress(patron.user_id(), &item.edition_id)
             .await
             .map_err(|err| PlayerError::failed(ROUTE, &err))?
             .map(|p| progress_wire(patron.user_id(), p))

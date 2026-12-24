@@ -1867,6 +1867,7 @@ impl ContentSource for ExternalSource {
                 .map(|header| (header.name, header.value))
                 .collect(),
             body: answer.body,
+            finished: answer.finished,
         })
     }
 

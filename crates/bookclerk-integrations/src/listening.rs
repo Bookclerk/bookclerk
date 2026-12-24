@@ -27,7 +27,7 @@ use crate::types::ListeningProgressSnapshot;
 ///
 /// When the sync changes what Discover reads from any stored row (see
 /// `TasteState`: who the row belongs to, which work it is about, and how far
-/// they got), publishes one `listening_synced`; a sync that changes nothing
+/// they got), publishes one `progress_synced`; a sync that changes nothing
 /// Discover reads queues no refresh.
 ///
 /// # Arguments
@@ -45,7 +45,7 @@ use crate::types::ListeningProgressSnapshot;
 ///
 /// Returns an error when a store read or write fails. Batches written
 /// before the failure stay, so a failed write still publishes
-/// `listening_synced` (naming no identity: everyone refreshes).
+/// `progress_synced` (naming no identity: everyone refreshes).
 pub async fn upsert_listening_snapshots(
     library: &LibraryStore,
     provider: &str,
@@ -98,7 +98,7 @@ pub async fn upsert_listening_snapshots(
             // Batches before the failing one stay written, and the next sync
             // would see those rows as unchanged: tell Discover now, for
             // everyone, rather than lose the change.
-            publish_listening_synced(library, provider, &BTreeSet::new()).await;
+            publish_progress_synced(library, provider, &BTreeSet::new()).await;
             return Err(err.into());
         }
     };
@@ -115,7 +115,7 @@ pub async fn upsert_listening_snapshots(
         }
     }
     if changed {
-        publish_listening_synced(library, provider, &identities).await;
+        publish_progress_synced(library, provider, &identities).await;
     }
     Ok(rows.len())
 }
@@ -211,7 +211,7 @@ fn listening_stage(
     }
 }
 
-/// Publishes `listening_synced` for one sync, best effort (the rows are
+/// Publishes `progress_synced` for one sync, best effort (the rows are
 /// already written; Discover's daily refresh still catches up on failure).
 ///
 /// Every publication is a new event (the dedup key carries a fresh UUID):
@@ -222,7 +222,7 @@ fn listening_stage(
 /// * `library` - Open library store.
 /// * `provider` - Integration id that synced.
 /// * `identities` - Portal identities whose rows changed, before or after.
-async fn publish_listening_synced(
+async fn publish_progress_synced(
     library: &LibraryStore,
     provider: &str,
     identities: &BTreeSet<i64>,
@@ -232,12 +232,12 @@ async fn publish_listening_synced(
         "identityIds": identities.iter().collect::<Vec<_>>(),
     });
     let spec = PublishDomainEventSpec {
-        event_type: bookclerk_library::LISTENING_SYNCED.into(),
+        event_type: bookclerk_library::PROGRESS_SYNCED.into(),
         schema_version: 1,
         source: provider.to_string(),
         dedup_key: format!(
             "{}:{provider}:{}",
-            bookclerk_library::LISTENING_SYNCED,
+            bookclerk_library::PROGRESS_SYNCED,
             uuid::Uuid::new_v4()
         ),
         payload: payload.to_string(),
@@ -245,7 +245,7 @@ async fn publish_listening_synced(
         ..PublishDomainEventSpec::default()
     };
     if let Err(err) = library.publish_domain_event(spec).await {
-        tracing::warn!(provider, error = %err, "could not publish listening_synced");
+        tracing::warn!(provider, error = %err, "could not publish progress_synced");
     }
 }
 
@@ -296,14 +296,14 @@ mod tests {
         library
     }
 
-    /// `listening_synced` rows in the outbox.
+    /// `progress_synced` rows in the outbox.
     async fn synced_events(library: &LibraryStore) -> Vec<bookclerk_library::DomainEventRecord> {
         library
             .list_domain_events_for_queue(bookclerk_library::CORE_EVENTS_QUEUE, 50)
             .await
             .expect("events")
             .into_iter()
-            .filter(|e| e.event_type == bookclerk_library::LISTENING_SYNCED)
+            .filter(|e| e.event_type == bookclerk_library::PROGRESS_SYNCED)
             .collect()
     }
 
