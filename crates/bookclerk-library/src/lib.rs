@@ -299,7 +299,17 @@ pub use store::{
         call_number, edition_id_for_listing, holding_from_book, listing_from_book, TitleQuery,
         WorkEnrichment,
     },
+    library_stats::{
+        FurthestPlace, PatronRating, PlayingNow, SeriesShelf, ShelfWork, WorkFacetValue,
+    },
     listening::{ListeningIdentifiers, ListeningMatch, ListeningProgressWrite},
+    listening_history::{HistoryPeople, HistoryRead},
+    listening_stats::{
+        current_run, longest_run, longest_sitting, slot_of, slot_start, DayListening,
+        EditionListening, FinishedWork, GoalKind, ListeningGoal, ListeningSettings,
+        ListeningSettingsEdit, OutsideSession, Run, Sitting, SlotListening, StatsZone,
+        LISTENED_DAY_MS, MAX_GOAL_TARGET, MAX_OUTSIDE_SESSION_ID_BYTES, SLOT_SECS,
+    },
     other_language_files,
     overrides::{ConflictCursor, PinOutcome, ResolutionConflict, MAX_CONFLICT_PAGE},
     pacing::{AccountPaceState, DownloadId, DownloadStarter},
@@ -390,6 +400,10 @@ pub use store::{
     SeriesWishRequest, MAX_FOLLOW_ID_BYTES, MAX_TRACK_KEY_BYTES,
 };
 pub use store::{parse_preferences_patch, PatchPreferencesBody};
+pub use store::{
+    parse_shared_goal_request, parse_stats_query, parse_stats_settings_request, GoalBody,
+    SharedGoalBody, StatsAsk, StatsPeriod, StatsSettingsBody, MAX_SHARED_GOAL_HOURS,
+};
 pub use store::{
     parse_taste_axis_request, parse_taste_radar_request, parse_taste_settings_request,
     AxisChoiceBody, RadarBook, RadarRequest, TasteSettingsBody, MAX_RADAR_TITLE_BYTES,
