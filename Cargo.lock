@@ -3070,6 +3070,7 @@ dependencies = [
  "bookclerk-source",
  "bookclerk-storage",
  "bookclerk-tags",
+ "bookclerkd-auth",
  "bookclerkd-core",
  "bookclerkd-works",
  "bytes",
