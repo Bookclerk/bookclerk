@@ -53,7 +53,7 @@ export class AbsFailure extends Error {
 
 /**
  * Thrown before a request when the invocation's request budget is spent,
- * so a long sync stops cleanly instead of failing on the host's cap.
+ * so a long sync stops cleanly and the next one goes on.
  */
 export class BudgetSpent extends Error {
   /** Creates the error. */

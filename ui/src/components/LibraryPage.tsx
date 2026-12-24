@@ -24,15 +24,12 @@ import { LibraryShelf } from "@/components/LibraryShelf";
 import { LibraryHeading, LibraryToolbar } from "@/components/LibraryToolbar";
 import { WorkListHeading, WorkRow } from "@/components/WorkRow";
 import { WorkTile } from "@/components/WorkTile";
-import { JobsStrip } from "@/components/JobsStrip";
 import { WaveformThrobber } from "@/components/WaveformThrobber";
 import { ElsewhereNote, RemoteWorkRow, RemoteWorkTile } from "@/components/OtherLibraryRows";
 import { Button } from "@/components/ui/button";
 import {
   ApiError,
   acquirableEditions,
-  fetchEventDeliveries,
-  fetchJobs,
   fetchMeaningStatus,
   fetchStatus,
   fetchWork,
@@ -42,14 +39,11 @@ import {
   triggerAcquire,
   triggerScan,
   type AuthRole,
-  type EventDeliveryInfo,
-  type JobInfo,
   type MeaningStatus,
   type LibraryLayout,
   type ListeningStage,
   type StatusResponse,
   type WorkDetail,
-  type WorkSearchMode,
   type WorkSort,
   type WorkSummary,
   type WorksFilters,
@@ -154,20 +148,17 @@ export function LibraryPage({
   // Cursor of the page after those shown; null once the last is shown.
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [status, setStatus] = useState<StatusResponse | null>(null);
-  const [jobs, setJobs] = useState<JobInfo[]>([]);
-  const [deliveries, setDeliveries] = useState<EventDeliveryInfo[]>([]);
   const [q, setQ] = useState(opened.q);
   const [debouncedQ, setDebouncedQ] = useState(opened.q.trim());
-  // Whether the search reads the words of `q` or what it means; the
-  // choice is offered once the library has an embedding model.
-  const [searchMode, setSearchMode] = useState<WorkSearchMode>(opened.searchMode);
   const [meaning, setMeaning] = useState<MeaningStatus | null>(null);
-  const byMeaning = searchMode === "meaning" && meaning?.search === "ready";
+  // A search then also finds books by what they are about.
+  const findsByMeaning = meaning?.search === "ready";
   // The operator is no library user, so it has nothing to play as. In the
   // desktop window a patron who elevated keeps listening as themselves.
   const canListen = canListenAs(role, elevated);
   const [picked, setFilters] = useState<WorksFilters>(opened.filters);
-  // A shared address can name tags or progress that the viewer has none of.
+  // A shared address can name tags, progress or a taste match that the viewer
+  // has none of.
   const filters = useMemo(
     () => (canListen ? picked : withoutPersonal(picked)),
     [canListen, picked],
@@ -181,7 +172,8 @@ export function LibraryPage({
   // How many works pass the filters; null while the server has not said.
   const [total, setTotal] = useState<number | null>(null);
   const [browse, setBrowse] = useState<BrowseMode>(opened.browse);
-  const [sortKey, setSortKey] = useState<WorkSort>(opened.sort);
+  const [pickedSort, setSortKey] = useState<WorkSort>(opened.sort);
+  const sortKey = pickedSort === "for_you" && !canListen ? "title" : pickedSort;
   // Bumped by Refresh to read the filters' values again.
   const [facetReads, setFacetReads] = useState(0);
   const [selected, setSelected] = useState<WorkSummary | null>(null);
@@ -217,7 +209,6 @@ export function LibraryPage({
     const next = writeLibraryAddress(search, {
       browse,
       q: debouncedQ,
-      searchMode,
       filters,
       place,
       sort: sortKey,
@@ -226,7 +217,7 @@ export function LibraryPage({
     if (next !== search) {
       window.history.replaceState(window.history.state, "", `${pathname}${next}${hash}`);
     }
-  }, [browse, debouncedQ, searchMode, filters, place, sortKey, everything]);
+  }, [browse, debouncedQ, filters, place, sortKey, everything]);
   const [visibleIds, setVisibleIds] = useState("");
   const media = filters.media_kind ?? NO_VALUES;
   const narrowed = filterCount(filters) > media.length;
@@ -363,16 +354,15 @@ export function LibraryPage({
       : 0;
 
   useEffect(() => {
-    // A search by meaning runs the model once per query, so it waits for
-    // a longer pause in typing.
-    const t = window.setTimeout(() => setDebouncedQ(q.trim()), byMeaning ? 600 : 250);
+    // Such a search runs the model once per query, so it waits for a longer
+    // pause in typing.
+    const t = window.setTimeout(() => setDebouncedQ(q.trim()), findsByMeaning ? 400 : 250);
     return () => window.clearTimeout(t);
-  }, [q, byMeaning]);
+  }, [q, findsByMeaning]);
 
-  // Whether the library can be searched by meaning. A daemon that cannot
-  // say (an older one, or a failed read) offers the search by words only.
-  // Read again on Refresh and whenever the library changes, so the switch
-  // turns on when the library's embedding ends.
+  // Whether a search also reads what its text means. When the daemon cannot
+  // say, the box promises names only. Read again on Refresh and whenever the
+  // library changes, so it notices when the library's embedding ends.
   const refreshMeaning = useCallback(async () => {
     try {
       setMeaning(await fetchMeaningStatus());
@@ -407,8 +397,8 @@ export function LibraryPage({
    * `replace` reads the first page (a new search or filter, or an explicit
    * refresh) and supersedes a load in flight. `reload` re-reads the works
    * conditionally and keeps the loaded list at an unchanged revision. A
-   * changed revision starts at a new first page in the current order. Search
-   * and personal facets reread their loaded range since they have no revision.
+   * changed revision starts at a new first page in the current order. Search,
+   * the order by taste and personal facets reread their loaded range since they have no revision.
    * `reread` reads the loaded range whatever its revision, for what rows say
    * of the caller alone.
    * `append` reads the next page and is dropped while another load runs
@@ -439,7 +429,8 @@ export function LibraryPage({
       const generation = kind === "append" ? generationRef.current : ++generationRef.current;
       // A changed order or expired revision starts a new bounded page. An
       // unchanged reply retains every loaded row and the current cursor.
-      const unversionedQuery = Boolean(debouncedQ) || isPersonalFilter(filters);
+      const unversionedQuery =
+        Boolean(debouncedQ) || sortKey === "for_you" || isPersonalFilter(filters);
       const wanted =
         kind === "reread" || (kind === "reload" && unversionedQuery)
           ? Math.max(PAGE_SIZE, worksRef.current.length)
@@ -452,7 +443,6 @@ export function LibraryPage({
           {
             since: kind === "reload" ? (revisionRef.current ?? "") : "",
             q: debouncedQ || undefined,
-            search: byMeaning ? "meaning" : undefined,
             sort: sortKey,
             filters,
           },
@@ -525,7 +515,7 @@ export function LibraryPage({
         }
       }
     },
-    [debouncedQ, byMeaning, sortKey, filters, clearWorks],
+    [debouncedQ, sortKey, filters, clearWorks],
   );
   // Declared before the effects that load, so a queued load runs the
   // version for the current search and filter.
@@ -540,14 +530,7 @@ export function LibraryPage({
   const refreshMeta = useCallback(async () => {
     if (!canAcquire) return;
     try {
-      const [statusRes, jobsRes, deliveriesRes] = await Promise.all([
-        fetchStatus(),
-        fetchJobs(),
-        fetchEventDeliveries(),
-      ]);
-      setStatus(statusRes);
-      setJobs(jobsRes);
-      setDeliveries(deliveriesRes);
+      setStatus(await fetchStatus());
     } catch {
       // operator-only endpoints; ignore for portal
     }
@@ -572,11 +555,11 @@ export function LibraryPage({
     };
   }, [refresh]);
 
-  // Job and delivery strips follow the live socket; while it is down they
-  // poll as before. While it is up a slow poll still runs, so a refresh
+  // The count of books to acquire follows the live socket; while it is down
+  // it is polled. While it is up a slow poll still runs, so a refresh
   // that failed once (it keeps the last snapshot) is retried even when no
   // watched topic changes again.
-  useLiveRefresh(["jobs", "deliveries", "library"], refreshMeta, {
+  useLiveRefresh(["jobs", "library"], refreshMeta, {
     pollMs: 4000,
     openPollMs: 30_000,
     enabled: canAcquire,
@@ -954,14 +937,13 @@ export function LibraryPage({
               <LibraryToolbar
                 q={q}
                 onQ={setQ}
-                byMeaning={byMeaning}
-                meaning={meaning}
-                onSearchMode={setSearchMode}
+                findsByMeaning={findsByMeaning}
                 filtersOn={filtersOn}
                 filtersOpen={filtersOpen}
                 onFilters={() => setFiltersOpen((open) => !open)}
                 sort={shownAs === "shelves" ? null : sortKey}
                 onSort={setSortKey}
+                personal={canListen}
                 searching={searching}
                 stage={stage}
                 onStage={
@@ -1051,7 +1033,11 @@ export function LibraryPage({
                         shownAs !== "list" &&
                           "grid grid-cols-[repeat(auto-fill,minmax(min(var(--cover),calc(50%-0.5rem)),1fr))] gap-x-4 gap-y-6 sm:gap-x-5",
                       )}
-                      style={{ "--cover": `${coverPx}px` } as CSSProperties}
+                      style={
+                        {
+                          "--cover": `calc(${coverPx / 16}rem + var(--cover-growth))`,
+                        } as CSSProperties
+                      }
                     >
                       {failure ? (
                         <ListNotice>
@@ -1211,20 +1197,9 @@ export function LibraryPage({
               // The filter's values are concept ids; a raw label still filters.
               setFilters({ genre: [conceptId ?? value] });
             } else {
-              // A field query (`author:"…"`) is read by its words.
-              setSearchMode("words");
               setQ(metaSearchQuery(kind, value));
             }
           }}
-        />
-      ) : null}
-
-      {canAcquire ? (
-        <JobsStrip
-          status={status}
-          jobs={jobs}
-          deliveries={deliveries}
-          onChanged={() => void refreshMeta()}
         />
       ) : null}
     </div>

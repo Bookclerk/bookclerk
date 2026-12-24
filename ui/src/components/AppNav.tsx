@@ -42,13 +42,14 @@ function currentState(view: AppView, link: AppView): "page" | "true" | undefined
 }
 
 /**
- * The primary links across the top bar on a wide screen.
+ * The primary links across the top bar on a wide screen, and on a phone
+ * held sideways, which has no height to spare for a bar along the bottom.
  *
  * @param props - Current view and navigate callback.
  */
 export function AppNav({ view, onNavigate }: Pick<AppNavProps, "view" | "onNavigate">) {
   return (
-    <nav aria-label="Main" className="hidden items-center gap-1 md:flex">
+    <nav aria-label="Main" className="hidden items-center gap-1 md:flex short:flex">
       {PRIMARY_LINKS.map((link) => {
         const current = currentState(view, link.id);
         return (
@@ -58,7 +59,7 @@ export function AppNav({ view, onNavigate }: Pick<AppNavProps, "view" | "onNavig
             onClick={inAppClick(() => onNavigate(link.id))}
             aria-current={current}
             className={cn(
-              "rounded-t-md border-b-2 px-3 py-1.5 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal",
+              "rounded-t-md border-b-2 px-3 py-1.5 short:px-2 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal",
               current
                 ? "border-teal font-semibold text-ink"
                 : "border-transparent text-ink/70 hover:bg-ink/5 hover:text-ink",
@@ -73,8 +74,8 @@ export function AppNav({ view, onNavigate }: Pick<AppNavProps, "view" | "onNavig
 }
 
 /**
- * The primary links along the bottom of a phone's screen, within reach of
- * the thumb.
+ * The primary links along the bottom of an upright phone's screen, within
+ * reach of the thumb.
  *
  * @param props - Current view and navigate callback.
  */
@@ -82,7 +83,7 @@ export function AppTabBar({ view, onNavigate }: Pick<AppNavProps, "view" | "onNa
   return (
     <nav
       aria-label="Main"
-      className="flex shrink-0 border-t border-ink/15 bg-bar pb-[env(safe-area-inset-bottom)] md:hidden"
+      className="flex shrink-0 border-t border-ink/15 bg-bar pb-[env(safe-area-inset-bottom)] md:hidden short:hidden"
     >
       {PRIMARY_LINKS.map((link) => {
         const current = currentState(view, link.id);

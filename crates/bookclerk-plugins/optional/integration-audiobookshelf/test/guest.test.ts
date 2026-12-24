@@ -360,6 +360,32 @@ test("syncListening returns the changed rows", async () => {
   ]);
 });
 
+test("a sync out of requests says whether the next one goes on", async (t) => {
+  const mediaProgress = Array.from({ length: guest.SYNC_REQUEST_BUDGET }, (_, index) => ({
+    libraryItemId: `i${index}`,
+    progress: 0.5,
+  }));
+  const server = fakeServer((seen) => {
+    if (seen.path === "/api/users") return json({ users: [{ id: "u1" }] });
+    if (seen.path === "/api/users/u1") return json({ id: "u1", mediaProgress });
+    return json({ media: { metadata: { title: "A" } } });
+  });
+  const info = t.mock.method(console, "info", () => undefined);
+  const said = (): string => String(info.mock.calls.at(-1)?.arguments.at(0));
+
+  await guest.syncListening(guest.newState(), ctxFor(server), 1_800_000_000_000);
+  assert.match(said(), /without its database the next sync starts over/);
+
+  const db = await createTestDatabase({ migrations: migrationsFor("LISTENING_STATE") });
+  try {
+    const ctx = ctxFor(server, { db: db.binding });
+    await guest.syncListening(guest.newState(), ctx, 1_800_000_000_000);
+    assert.match(said(), /the next sync goes on from there/);
+  } finally {
+    await db.close();
+  }
+});
+
 test("credential sign-in can be turned off", async () => {
   const server = fakeServer({
     "POST /login": () => json({ user: { id: "u1", username: "", token: null } }),

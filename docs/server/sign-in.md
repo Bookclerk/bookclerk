@@ -370,7 +370,11 @@ library never sends work on it.
 4. The clerk asks for the library's copy of an edition with
    `{"v":1,"type":"copy.grant","store":"…","marketplace":"…","product_id":"…"}`,
    naming the edition by a store listing from a page (`marketplace` is
-   left out for a store without marketplaces). The library answers
+   left out for a store without marketplaces). It may add `languages`, the
+   languages it keeps, best first (at most 16 codes such as `es` or
+   `pt-BR`): a library that wrote the copy once per language then lists the
+   recording in the first of them it holds. Without it, or when the library
+   holds none of them, the copy comes as the library plays it. The library answers
    `copy.granted` with the same listing, a `copy_id`, a `token`,
    `expires_in_secs` (one hour), `copy` (as on a page) and `files`: each
    file's `name`, `role` and `size`, the primary audio first, and the
@@ -712,7 +716,7 @@ A branch in Settings → Branches has **Use a library card instead**. See
 | Recovery codes | `GET /api/auth/recovery-codes` (`{ remaining }`), `POST /api/auth/recovery-codes` `{ current_password? }` (a new set, `{ codes }`); TOTP enrollment and passkey registration answer `recovery_codes` for a first second factor |
 | Recovery | `POST /api/auth/password-reset/recovery` `{ token, password }` (starts one; `{ completes_at }`), `POST /api/auth/recovery/cancel` `{ token }` (no sign-in), `GET /api/users/recoveries?after&limit`, `POST /api/users/{id}/recovery/approve?started_at=…`, `DELETE /api/users/{id}/recovery?started_at=…` (operator, Owner or Administrator; `started_at` names the recovery reviewed, and one that started again since, or a refusal whose account changed role after its permission check, answers `409` `recovery_changed`), `GET`/`PUT /api/auth/recovery-policy` `{ member_delay_days, administrator_delay_days }` (operator or Owner) |
 | Second-factor policy | `GET`/`PUT /api/auth/mfa-policy` `{ require_second_factor }` (Owner or operator reads, operator changes) |
-| Preferences | `GET`/`PATCH /api/preferences`: `default_view`, `disabled_shelves`, `theme`, `taste_chart`, `library_layout` (subject `user:{id}`, `portal:{identity_id}` or `operator`) |
+| Preferences | `GET`/`PATCH /api/preferences`: `default_view`, `disabled_shelves`, `theme`, `taste_chart`, `library_layout`, `show_taste_match` (subject `user:{id}`, `portal:{identity_id}` or `operator`) |
 | Portal | `/api/portal/*` (Accounts, invite claims) |
 | Library cards | `GET`/`POST /api/auth/clerk-consent` (the consent page, any signed-in user), `POST /api/clerk/v1/token` (the clerk redeems its code), `GET /api/clerk/v1/connect` (the clerk socket), `GET /api/clerk/v1/stores`, `POST /api/clerk/v1/stores/sign-in`, `/stores/password` (connect the person's store accounts), `POST /api/clerk/v1/sign-out` (ends the card or patron link sent) |
 | Library cards (clerk side) | `GET /api/config/clerk`, `POST /api/config/clerk/inspect`, `/start`, `/callback`, `/sign-out`, `GET /api/config/clerk/stores`, `POST /api/config/clerk/stores/sign-in`, `/stores/password` (operator or Owner) |

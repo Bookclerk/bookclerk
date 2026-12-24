@@ -3,6 +3,7 @@ id = "email"
 name = "Email (SMTP)"
 description = "Sends notifications by email through your mail server."
 version = "0.2.0"
+logo = "assets/logo.svg"
 runtime = "workerd"
 entrypoints = ["notifier"]
 

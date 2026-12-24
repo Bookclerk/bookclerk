@@ -1,6 +1,7 @@
 import { useId, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { Check, ChevronDown, Globe, HardDrive, Layers, Shield, X } from "lucide-react";
 import { CpuCoresSlider } from "@/components/CpuCoresSlider";
+import { LogoTile } from "@/components/LogoTile";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type {
@@ -806,7 +807,7 @@ export function PluginConsentDialog({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-scrim px-4 py-8 sm:py-10"
+      className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-scrim px-4 py-8 sm:py-10 short:py-3"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && !busy) onCancel();
       }}
@@ -833,23 +834,15 @@ export function PluginConsentDialog({
           </Button>
 
           <div className="flex items-center gap-3 pr-8">
-            {brand?.logo ? (
-              <img
-                src={brand.logo}
-                alt=""
-                className="h-12 w-12 shrink-0 rounded-full border border-ink/10 bg-paper object-contain p-1.5"
-              />
-            ) : (
-              <div
-                className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full text-sm font-semibold uppercase"
-                style={{
-                  background: brand?.bg || "var(--color-ink)",
-                  color: brand?.fg || "var(--color-paper)",
-                }}
-              >
-                {brandName.slice(0, 2)}
-              </div>
-            )}
+            <LogoTile
+              sources={[brand?.logo]}
+              name={brandName}
+              brand={{
+                bg: brand?.bg || "var(--color-ink)",
+                fg: brand?.fg || "var(--color-paper)",
+              }}
+              className="h-12 w-12"
+            />
             <div className="min-w-0">
               <p className="truncate text-base font-semibold text-ink">{brandName}</p>
               <p className="truncate text-xs text-ink/70">

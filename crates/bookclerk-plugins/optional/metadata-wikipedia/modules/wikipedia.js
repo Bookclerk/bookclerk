@@ -381,11 +381,11 @@ export function itemsFromIsbnQuery(body, plan) {
     return out;
 }
 /** Whether `value` is a Wikidata item id (`Q42`). */
-function isItemId(value) {
+export function isItemId(value) {
     return typeof value === "string" && /^Q\d{1,12}$/.test(value);
 }
 /** Whether `value` is a plain JSON object. */
-function isObject(value) {
+export function isObject(value) {
     return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 /**
@@ -478,7 +478,7 @@ function itemValues(claims, property) {
  *
  * @param title - A sitelink title (untrusted).
  */
-function titleOk(title) {
+export function titleOk(title) {
     return (typeof title === "string" &&
         title.trim().length > 0 &&
         title.length <= 255 &&
@@ -621,7 +621,35 @@ const HEADING = /^(={2,6})\s*(.*?)\s*\1\s*$/;
 /** Characters other than line breaks and tabs that a passage must not carry. */
 const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g;
 /** A UTF-16 surrogate with no partner. */
-const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+export const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+/**
+ * Lines of plain text as paragraphs separated by one blank line, with
+ * control characters and lone surrogates replaced, cut at a paragraph end to
+ * stay within `max` bytes.
+ *
+ * @param lines - The lines (untrusted).
+ * @param max - Longest result, in UTF-8 bytes.
+ * @returns The text; empty when no paragraph is left.
+ */
+export function plainParagraphs(lines, max) {
+    const paragraphs = lines
+        .map((line) => line.replace(LONE_SURROGATE, "\uFFFD").replace(CONTROL, " "))
+        .join("\n")
+        .split(/\n{2,}/)
+        .map((p) => p.trim())
+        .filter((p) => p.length > 0);
+    const encoder = new TextEncoder();
+    const kept = [];
+    let size = 0;
+    for (const paragraph of paragraphs) {
+        const more = encoder.encode(paragraph).length + (kept.length > 0 ? 2 : 0);
+        if (size + more > max)
+            break;
+        kept.push(paragraph);
+        size += more;
+    }
+    return kept.join("\n\n");
+}
 /**
  * The plot section of an article's plain text: the body under the first
  * level-2 heading named as a plot in `lang`, with its subsections, up to
@@ -635,7 +663,7 @@ const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[
  */
 export function plotSection(extract, lang) {
     const names = PLOT_HEADINGS[lang] ?? PLOT_HEADINGS["en"] ?? [];
-    const lines = extract.replace(LONE_SURROGATE, "\uFFFD").split(/\r?\n/);
+    const lines = extract.split(/\r?\n/);
     let inside = false;
     const body = [];
     for (const line of lines) {
@@ -651,24 +679,9 @@ export function plotSection(extract, lang) {
             continue;
         }
         if (inside)
-            body.push(line.replace(CONTROL, " "));
+            body.push(line);
     }
-    const paragraphs = body
-        .join("\n")
-        .split(/\n{2,}/)
-        .map((p) => p.trim())
-        .filter((p) => p.length > 0);
-    const encoder = new TextEncoder();
-    const kept = [];
-    let bytes = 0;
-    for (const paragraph of paragraphs) {
-        const size = encoder.encode(paragraph).length + (kept.length > 0 ? 2 : 0);
-        if (bytes + size > MAX_PASSAGE_BYTES)
-            break;
-        kept.push(paragraph);
-        bytes += size;
-    }
-    const text = kept.join("\n\n");
+    const text = plainParagraphs(body, MAX_PASSAGE_BYTES);
     return text.length >= MIN_PLOT_CHARS ? text : undefined;
 }
 /**

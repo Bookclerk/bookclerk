@@ -7,8 +7,10 @@
 //! copies the old one's title, match key, description, work-level credits
 //! and series, its library tags, and each person's own state, tags and
 //! review for it. A copied review is not posted to a store: the original
-//! keeps its "Also post on" choice and the copy starts without it, so one
-//! text is never posted twice. The batch also
+//! keeps its "Also post on" choice and the copy starts without one, so one
+//! text is never posted twice. Both works' rows are marked for the
+//! person's linked libraries, which hear of a state they have no record of
+//! (`docs/adr/person-state.md`). The batch also
 //! records an `isolate` override on the new work, so the work matcher keeps
 //! joining new listings with the same title to the original work, and
 //! publishes `edition_updated` for one edition on each side so the library
@@ -16,11 +18,13 @@
 
 use std::collections::BTreeSet;
 
+use bookclerk_node_proto::PersonKind;
 use bookclerk_plugin_abi::{DbValue, TypedDbStatement};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QuerySelect};
 use serde::Deserialize;
 use uuid::Uuid;
 
+use super::person_records::split_change_markers;
 use super::{now_str, LibraryStore};
 use crate::entities::{editions, expressions, store_listings, works};
 use crate::error::{LibraryError, Result};
@@ -434,14 +438,16 @@ pub fn split_statements(p: &SplitWrite<'_>) -> Vec<TypedDbStatement> {
               ? FROM user_title_state \
              WHERE work_id = ?",
         ),
-        // `post_to_store` starts at 0: the original keeps the choice, and
-        // two ticked copies would post the same text twice. A row from
+        // `post_to_store` starts with no choice made: the original keeps
+        // the patron's, two ticked copies would post the same text twice,
+        // and a "no" would cross to a library that holds both titles as one
+        // work and untick the original there. A row from
         // before `changed_at` was kept is dated by its last write, which
         // the split's own write time must not replace.
         copy(
             "INSERT OR IGNORE INTO user_reviews \
              (user_id, work_id, title, body, post_to_store, updated_at, changed_at) \
-             SELECT user_id, ?, title, body, 0, ?, COALESCE(changed_at, updated_at) \
+             SELECT user_id, ?, title, body, NULL, ?, COALESCE(changed_at, updated_at) \
               FROM user_reviews \
              WHERE work_id = ?",
         ),
@@ -490,6 +496,12 @@ pub fn split_statements(p: &SplitWrite<'_>) -> Vec<TypedDbStatement> {
             ],
         ),
     ];
+    for (kind, table) in [
+        (PersonKind::TitleState, "user_title_state"),
+        (PersonKind::Review, "user_reviews"),
+    ] {
+        out.extend(split_change_markers(kind, table, p.work_id, p.new_id));
+    }
     for (edition_id, source) in &p.published {
         out.push(split_event(p, edition_id, source));
     }

@@ -5,4 +5,6 @@ Source: https://github.com/Bookclerk/bookclerk
 Files: *
 Copyright: The Bookclerk contributors
 License: AGPL-3.0-or-later
- The full text is in /usr/share/doc/bookclerk-server/LICENSE.
+ The full text is in /usr/lib/bookclerk/LICENSE, and the third-party software
+ in this package, with its licenses, in
+ /usr/lib/bookclerk/THIRD-PARTY-NOTICES.txt.

@@ -10,6 +10,7 @@ authors.workspace = true
 
 [dependencies]
 directories.workspace = true
+gethostname = "1.1"
 getrandom = "0.4"
 regex.workspace = true
 serde.workspace = true

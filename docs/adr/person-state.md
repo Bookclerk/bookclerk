@@ -5,7 +5,8 @@
   ratings, tags, follows, taste exclusions, wishes, held evidence and
   follow notices), linked recommendations, and patron links for every
   other patron of a branch. Amended 2026-12-22: reading status and days,
-  reviews, and the language of a position cross too.
+  reviews, and the language of a position cross too. Amended 2026-12-24:
+  a work split carries its copies to linked libraries.
 - **Date:** 2026-12-09
 - **Related:** [Library catalog network](library-catalog-network.md)
   (libraries are boundaries), [Event delivery model](event-delivery-model.md),
@@ -98,7 +99,9 @@ as their store connections already do.
   written on a branch reaches the library's store sync and posts there
   only if the person ticked it. The person's other library is trusted
   with that choice, as it is with their ratings: whoever runs it could
-  tick it for them. Removing the review crosses as a tombstone.
+  tick it for them. Removing the review crosses as a tombstone. A review
+  the person made no choice for (a work split copied it) says so, and the
+  receiver keeps the choice it has, or posts nothing when it has none.
 - A progress record names the language of the recording its position was
   measured on, when the files hold a stream per language. The receiver
   keeps it with the position, so a session in another language maps the
@@ -218,6 +221,24 @@ as their store connections already do.
   that still carries a marker. So a local write and a record that crossed
   meanwhile settle by version: the newer of the two wins on both sides.
   On a first link, existing state is marked with the time of binding.
+- When an Administrator splits a work, each person's title state and
+  review are copied to the new work, and both works' rows are marked. The
+  identifier that keyed the old records may now name the new work, so
+  either book can be the one the other libraries never heard of. The
+  person said nothing about it on its own, so what they did say comes
+  first. A record held under the row's key moves to the row with its book,
+  and is written there again when it says something else (their word
+  from before the titles were joined). Otherwise the row becomes a record
+  that repeats the joined work's last one, with its version and its link
+  and without a choice about posting the review. So any change made since
+  wins, a library is not sent back its own words, and one that holds both
+  titles as one work keeps its "Also post on" tick. Removing such a copy
+  leaves the state of a joined work alone while the other book's record
+  stands, and removing the state of the joined work also removes a copy
+  that still says the same. Two works that share their only name (one
+  ISBN) share its record, which stays the first one's. The work's waiting
+  markers become records before the split, and the two works' markers
+  right after it.
 - A backend migration copies the queued records and the markers with
   the links and records, so nothing waiting to cross is lost.
 - Every stored record is queued in `person_outbox` for each of the

@@ -255,6 +255,8 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["GET", "/api/series/{id}", "allow"],
   ["GET", "/api/series/{id}/similar", "allow"],
   ["GET", "/api/contributors/{id}", "allow"],
+  ["PUT", "/api/contributors/{id}/biography", "allow"],
+  ["DELETE", "/api/contributors/{id}/biography", "allow"],
   ["GET", "/api/contributors/{id}/similar", "allow"],
   ["GET", "/api/works/{work_id}/entities", "allow"],
   // Follows and a series wish: the visitor's own follows and wishes, as
@@ -274,8 +276,10 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["DELETE", "/api/discover/taste/choices", "allow"],
   ["PUT", "/api/discover/taste/exclusions/{work_id}", "allow"],
   ["DELETE", "/api/discover/taste/exclusions/{work_id}", "allow"],
-  // A read: places one book on the visitor's taste radar.
+  // Reads: one book on the visitor's taste radar, and how well a list
+  // of books matches their taste.
   ["POST", "/api/discover/taste/radar", "allow"],
+  ["POST", "/api/discover/taste/matches", "allow"],
   ["POST", "/api/discover/title-meta", "allow"],
   ["POST", "/api/discover/title-meta/batch", "allow"],
   // A store's public sample for a title: answers a signed same-origin path.

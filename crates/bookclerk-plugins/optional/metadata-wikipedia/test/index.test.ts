@@ -108,6 +108,21 @@ test("passages goes through global fetch with the contact email", async () => {
   assert.match(seen[0]?.agent ?? "", /^Bookclerk-Wikipedia\/.* \(ops@example\.org; /);
 });
 
+test("person goes through global fetch", async () => {
+  seen.length = 0;
+  assert.deepEqual(
+    await metadata.person({
+      name: "Scott Brick",
+      roles: ["narrator"],
+      ids: [],
+      workIdentifiers: [],
+      languages: ["en"],
+    }),
+    { biographies: [], pictures: [] },
+  );
+  assert.equal(new URL(seen[0]?.url ?? "").hostname, "query.wikidata.org");
+});
+
 test("rate limits become rate_limited PluginErrors with the wait", async () => {
   reply = () => new Response("", { status: 429, headers: { "retry-after": "3" } });
   await assert.rejects(

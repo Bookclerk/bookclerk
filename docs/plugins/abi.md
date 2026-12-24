@@ -458,6 +458,12 @@ The rules:
   `list` prefix follows the same rules but may end part way through a
   segment. Anything else fails with `invalid_params` before the host
   touches storage.
+- **Reserved names.** No segment of a key may end in
+  `.bookclerk-meta.json`, in upper or lower case, with or without dots and
+  spaces after it (Windows drops those). A local-disk destination
+  keeps its own record of `<key>` in `<key>.bookclerk-meta.json`, and a
+  plugin can neither open nor overwrite it. The name is reserved on every
+  destination, and `list` leaves such objects out.
 - **Scope.** The host joins each key to the operator's folder and calls
   the destination's storage backend itself, the one the library writes
   books with. A listed key outside the folder is left out. A destination
@@ -468,7 +474,9 @@ The rules:
 - **Operations.** `head`, `list`, `get` (optionally a byte range), `put`
   and `delete`. A `put` streams; it can't stage, carry a SHA-256 or be
   conditional (each answers `unsupported`), and `copy` is `unsupported`. A page holds at most
-  `maxListPage` keys.
+  `maxListPage` keys. The host fills a page past the names it leaves out,
+  so a page is shorter than its limit only at the end or after a long run
+  of them: list on while there is a `nextCursor`.
 - **Transports.** Native guests receive `Bindings.buckets`
   (`NamedBucket`), each a Cap'n Proto `Destination` that serves the
   operations above (Rust: `Bindings::take_named_bucket`). Under workerd,
@@ -510,9 +518,7 @@ on its own in a fake: queue one with `failNext` (`fail_next`).
 > A fake accepts both `a` and `a/b` as keys. A local-disk destination can't
 > hold both, because `a` would be a file and a folder at once. It answers
 > `unavailable` for a key that makes a longer path than its disk takes, such
-> as one near 1,024 bytes on macOS. Its listing also names the
-> `<key>.bookclerk-meta.json` file it keeps beside an object, which a fake
-> and an object store never list.
+> as one near 1,024 bytes on macOS.
 
 ## Metrics datasets
 
@@ -1571,7 +1577,7 @@ methods on [`ContentSource`](../../packages/plugin-sdk/src/plugin.ts) and
 | `readPersonalState` | `{ accountId, credential, productIds, syncToken, cursor, fields }` → `{ entries, nextCursor, syncToken, refreshedCredentials? }`: the account holder's own listening position, finished flag, ratings, review, reading status and reading dates per title (see [Personal state](#personal-state)). The host calls it only on a store that declares `catalog.personalReads` |
 | `writePersonalState` | `{ accountId, credential, changes }` → `{ outcomes, refreshedCredentials? }`: save the account holder's changes on the store, one outcome per change. The host calls it only for fields the store declares in `catalog.personalWrites` |
 | `listWantedTitles` | `{ accountId, credential, cursor }` → `{ titles, nextCursor, refreshedCredentials? }`: one page of the titles the account holder wants to read, which the host keeps in step with that patron's wishlist (see [Wanted titles](#wanted-titles)). The host calls it only on a store that declares `catalog.wantedTitles` |
-| `refreshCredentials` | `{ accountId, credentials, sourceConfig, refreshWithinMs }` → `{ refreshedCredentials?, validUntilUnixMs? }`: renew the sign-in now when its access token expires within `refreshWithinMs` (`0` only an expired one; the largest value always), and say when the token now held expires. The install that keeps a single-keeper account calls it ahead of expiry (see [Refreshed credentials](#refreshed-credentials)). It must not license or download. The default in every SDK fails with `unsupported`; fail with `unauthorized` when the store refuses the sign-in |
+| `refreshCredentials` | `{ accountId, credentials, sourceConfig, refreshWithinMs }` → `{ refreshedCredentials?, validUntilUnixMs? }`: renew the sign-in now when its access token expires within `refreshWithinMs` (`0` only an expired one; the largest value always), and say when the token now held expires. The host calls it ahead of expiry, before it uses an account it signs in itself, one call at a time per account (see [Refreshed credentials](#refreshed-credentials)). It must not license or download. The default in every SDK fails with `unsupported`; fail with `unauthorized` when the store refuses the sign-in |
 
 #### Browser sign-in
 
@@ -1824,8 +1830,37 @@ stored on the member's computer.
 The host registers the renewed values for log redaction as it receives
 them. A plugin should still never log them.
 
+Implement **`refreshCredentials`** when the store's sign-in expires, and
+above all when each renewal replaces the refresh token: two calls that
+renew with the same old token would sign the account out. The host calls it
+before a scan of the account, between a scan's pages, and before each
+download, quality check and personal-state or wanted-titles call, when the
+token expires within 30 minutes. Only one refresh of an account runs at a
+time across every server that shares the library. Later calls get its
+result, so they have nothing to renew, and a scan or a download never holds
+up another one's refresh.
+
+1. Renew the token when it expires within `refreshWithinMs`, and hand the
+   renewed credentials back in `refreshedCredentials` (the same rules as
+   above).
+2. Set `validUntilUnixMs` to the expiry of the token now held when the
+   store says it, so the host knows when to ask again. Without it the host
+   asks again after 15 minutes.
+3. Answer quickly. The call that needs the sign-in waits at most two and a
+   half minutes, then goes ahead with the stored one. The host still stores
+   an answer that comes later, and drops the call after three minutes with
+   `deadline_exceeded`.
+4. Expect it while another call, such as a scan page or a download, is
+   still running: it does not wait for its turn.
+
+A plugin that leaves the default (`unsupported`) is not asked again before
+calls while it runs. A branch that keeps the account still asks every 15
+minutes. The plugin may still renew the sign-in inside a call and hand it
+back as above, but nothing then stops two calls from renewing at the same
+moment.
+
 A single-keeper storefront (see
-[`credentials`](manifest.md#credentials-storefronts)) has two more parts:
+[`credentials`](manifest.md#credentials-storefronts)) has two differences:
 
 1. **`refreshKeptElsewhere`.** `scan` (on its `credential`), `fetchTitle`
    and `qualityOffers` carry this flag when another install keeps the
@@ -1834,11 +1869,8 @@ A single-keeper storefront (see
    with `unauthorized` and `details.reason = "refresh_kept_elsewhere"`
    (`PluginError::refresh_kept_elsewhere` in Rust); the host then asks the
    keeper to refresh it, and the call fails with a sign-in error.
-2. **`refreshCredentials`.** The keeper calls it ahead of expiry. Renew the
-   token when it expires within `refreshWithinMs`, hand the renewed
-   credentials back in `refreshedCredentials` (the same rules as above),
-   and set `validUntilUnixMs` to the new token's expiry when the store says
-   it, so the keeper knows when to ask again.
+2. **`refreshCredentials`.** Only the keeper calls it, on a schedule of its
+   own as well as before its calls.
 
 #### Catalog search capabilities
 
@@ -2360,6 +2392,7 @@ The typed methods on `MetadataProvider` and `MetadataEntrypoint` are:
 | `chapters` | `{ identifiers, marketplace? }` → `MetadataChapters`: `found`, chapters in pre-order with `startMs`, `lengthMs?` and `depth` (0 for top level), `brandIntroMs?`, `brandOutroMs?`, `runtimeMs?`, and `accurate` when the offsets are exact |
 | `editions` | `{ identifiers, mediaKinds }` → `MetadataEditions`: for each identifier you place, one group `{ identifier, workIdentifiers, editions, otherIdentifiers }`, naming the work its edition belongs to (an Open Library work id), the work's other editions of the asked media kinds (empty asks for any) and the identifiers of its other editions. Leave out identifiers you do not know |
 | `passages` | `{ identifiers, languages }` → `MetadataPassages`: free-licensed text about the one work the identifiers name, such as its plot summary, best first. Each passage is `{ kind, language, text, sourceUrl, revision, licence, title }`. Answer `[]` when you know no passage |
+| `person` | `{ name, roles, ids, workIdentifiers, languages }` → `MetadataPerson`: `{ biographies, pictures }` of one author or narrator, best first. Answer two empty lists when you don't know the person |
 
 A `MetadataRecord` carries the same [book record](#book-records) fields as
 a `CatalogHit` (kinds, identifiers, credits, series, language,
@@ -2408,6 +2441,36 @@ The host's `passage_lookup` job calls it for each work and keeps the
 passage it embeds with its title, address, revision and licence (see
 [Plot summaries](../internals/discovery.md#plot-summaries)). As with
 `editions`, there is no manifest flag: `unsupported` is no answer.
+
+`person` answers a biography and a picture the host shows on the
+person's page with their credit. `name` is how the library writes the
+name, and `roles` says whether they are credited as `author`, `narrator`
+or both. `ids` holds up to `MAX_PERSON_IDS` (16) ids of theirs, each
+`{ source, value, marketplace? }`, where `source` is the plugin key of
+the store that gave it (`audible`) or a catalog (`openlibrary`).
+`workIdentifiers` names up to `MAX_PERSON_WORK_IDS` (32) of their books,
+and `languages` works as for `passages`. Find the person by an id or
+through a book. A name alone is not enough: when two people could be
+meant, answer nobody. The host refuses a reply with more than
+`MAX_PERSON_ENTRIES` (8) biographies or pictures, or an entry that breaks
+a rule:
+
+- a biography is `{ language, text, sourceName, sourceUrl?, revision?,
+  licence? }`: plain text of at most `MAX_BIOGRAPHY_BYTES` (32 KiB) in a
+  language that was asked, with the same language, control character and
+  licence rules as a passage;
+- a picture is `{ imageUrl, sourceName, sourceUrl?, credit?, licence? }`:
+  an `https://` address the host downloads through the media downloader.
+  `credit` names who made it, and `licence` is a short name such as
+  `CC BY 2.0`, not an SPDX identifier;
+- `sourceName` and a picture's `licence` are at most
+  `MAX_PERSON_LABEL_BYTES` (128), other fields at most
+  `MAX_PERSON_FIELD_BYTES` (2,048), none with control characters.
+
+Fill in every credit the source's licence asks to be shown. The host's
+`person_lookup` job calls the method (see
+[Biographies and pictures](../internals/discovery.md#biographies-and-pictures)),
+and `unsupported` is no answer.
 
 A provider that serves only some methods leaves the others to the base
 class, which answers typed `unsupported`. Declare the catalog hosts you
@@ -2470,16 +2533,15 @@ lookups as one account it links itself:
    `editions`. It is an `AccountCredential` (`accountId`, `credentials`,
    `refreshKeptElsewhere`), the same the host sends on `scan`. With no
    account picked, `accountId` is empty and `credentials` has no bytes:
-   fail with `unauthorized`. `passages` carries no credential.
+   fail with `unauthorized`. `passages` and `person` carry no credential.
 
 The host keeps the lookup account signed in, so a provider never renews
 it on a metadata call. `refreshKeptElsewhere` is always true on these
 calls: use the access token as it is. Before each call, when the stored
 sign-in expires within 30 minutes, the host calls the plugin's
 `refreshCredentials` and stores the answer, under the same per-account
-lock that a [single-keeper](#refreshed-credentials) refresh takes and a
-library lease shared by every node, so two refreshes never race on a
-rotating refresh token. The refresh finishes and stores its answer even
+lease as every other [refresh](#refreshed-credentials), so two refreshes
+never race on a rotating refresh token. The refresh finishes and stores its answer even
 when the call stops waiting for it. A call that fails with
 `unauthorized` makes the host check the account again before the next
 call.

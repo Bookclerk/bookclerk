@@ -3,11 +3,11 @@
 //! Uses [`bookclerk_audible_catalog`] public catalog HTTP — no account required.
 
 use bookclerk_audible_catalog::{
-    catalog_origin, fetch_products_by_asins, fetch_series_listing, is_valid_asin, normalize_region,
-    public_http_client, region_tld, search_catalog_by_genre_name, search_catalog_by_narrator,
-    search_catalog_by_series_asin, search_catalog_products, search_catalog_products_paged,
-    search_catalog_storefront, search_category_bestsellers_at, search_similar_products,
-    CatalogProduct, GenreRung,
+    catalog_origin, fetch_contributor, fetch_products_by_asins, fetch_series_listing,
+    is_valid_asin, normalize_region, public_http_client, region_tld, search_catalog_by_genre_name,
+    search_catalog_by_narrator, search_catalog_by_series_asin, search_catalog_products,
+    search_catalog_products_paged, search_catalog_storefront, search_category_bestsellers_at,
+    search_similar_products, CatalogProduct, ContributorProfile, GenreRung,
 };
 use bookclerk_plugin_sdk::{GenreLabel, GenreLabelPiece};
 use bookclerk_storefront::records::{self, CreditRole, IdentifierScheme};
@@ -1208,12 +1208,19 @@ pub async fn list_author(
     // books, so a full page keeps the listing going (and an author the
     // search has not ruled out stays found).
     let found = profile_name.is_some() || page > 1 || full;
+    // The host keeps the first page's profile, so only that page asks.
+    let about = if found && page <= 1 {
+        author_profile(&http, &catalog_origin(&region), &region, &asin).await
+    } else {
+        ContributorProfile::default()
+    };
     Ok(bookclerk_storefront::EntityPage {
         found,
         profile: bookclerk_plugin_sdk::EntityProfile {
-            name: profile_name,
+            name: profile_name.or(about.name),
+            description: about.biography,
+            image_url: about.image_url,
             url: found.then(|| format!("https://www.audible{}/author/{asin}", region_tld(&region))),
-            ..Default::default()
         },
         hits: credited
             .into_iter()
@@ -1222,6 +1229,24 @@ pub async fn list_author(
         next_page: full.then(|| page.max(1) + 1),
         total: None,
     })
+}
+
+/// Audible's biography and photo of an author. The books are what the page
+/// needs, so a failed request leaves the profile empty instead of failing
+/// the listing.
+async fn author_profile(
+    http: &bookclerk_plugin_sdk::http::Client,
+    origin: &str,
+    region: &str,
+    asin: &str,
+) -> ContributorProfile {
+    match fetch_contributor(http, origin, region, asin).await {
+        Ok(profile) => profile.unwrap_or_default(),
+        Err(err) => {
+            tracing::warn!(error = %err, "audible: author profile unavailable");
+            ContributorProfile::default()
+        }
+    }
 }
 
 /// Maps an Audible catalog product to a [`CatalogHit`] (the ASIN is both `product_id` and an identifier).
@@ -2125,6 +2150,38 @@ mod tests {
             .await
             .unwrap();
         assert!(!invalid.found);
+    }
+
+    /// A failed or unknown profile leaves the author's books listed without
+    /// one.
+    #[tokio::test]
+    async fn an_author_profile_is_optional() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(wiremock::matchers::path(
+                "/1.0/catalog/contributors/B0AUTHOR01",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "contributor": { "bio": "Writes.", "name": "Ann" }
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(wiremock::matchers::path(
+                "/1.0/catalog/contributors/B0AUTHOR02",
+            ))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        let http = public_http_client().unwrap();
+        let known = author_profile(&http, &server.uri(), "us", "B0AUTHOR01").await;
+        assert_eq!(known.biography.as_deref(), Some("Writes."));
+        for asin in ["B0AUTHOR02", "B0AUTHOR03"] {
+            assert_eq!(
+                author_profile(&http, &server.uri(), "us", asin).await,
+                ContributorProfile::default()
+            );
+        }
     }
 
     #[tokio::test]

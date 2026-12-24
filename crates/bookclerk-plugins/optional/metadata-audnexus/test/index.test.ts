@@ -97,6 +97,21 @@ test("lookup and chapters go through global fetch", async () => {
   ]);
 });
 
+test("person goes through global fetch", async () => {
+  seen.length = 0;
+  assert.deepEqual(
+    await metadata.person({
+      name: "Ann Author",
+      roles: ["author"],
+      ids: [{ source: "audible", value: "B000AP9A6K", marketplace: "de" }],
+      workIdentifiers: [],
+      languages: [],
+    }),
+    { biographies: [], pictures: [] },
+  );
+  assert.deepEqual(seen, ["https://api.audnex.us/authors/B000AP9A6K?region=de"]);
+});
+
 test("provider failures become PluginErrors with the same code", async () => {
   await assert.rejects(
     metadata.lookup({ credential: NO_ACCOUNT, identifiers: [] }),

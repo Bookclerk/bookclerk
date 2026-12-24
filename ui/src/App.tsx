@@ -46,12 +46,15 @@ import {
 } from "@/lib/routes";
 import { EntityNavContext } from "@/lib/entityNav";
 import { canListenAs } from "@/lib/desktop";
-import { showObservabilityNav, showStatusNav } from "@/lib/nav";
+import { showActivityNav, showObservabilityNav, showStatusNav } from "@/lib/nav";
 import { announceReturn, announceSessionChange, onSessionChange } from "@/lib/sessionSync";
 import { setPricesVisible } from "@/lib/pricesVisible";
 import { warmPageImages } from "@/lib/pageImageWarm";
 import { settingsFromPath, type SettingsPageId, type SettingsRoute } from "@/lib/settingsPages";
 
+const ActivityPage = lazy(() =>
+  import("@/components/ActivityPage").then((m) => ({ default: m.ActivityPage })),
+);
 const AccountsPage = lazy(() =>
   import("@/components/AccountsPage").then((m) => ({ default: m.AccountsPage })),
 );
@@ -336,20 +339,32 @@ export default function App() {
     };
   }, [impersonating]);
 
+  // Whether books show their taste match, and whose choice that is: starting or
+  // ending an impersonation reads the preferences of the person now viewed.
+  const viewer = session
+    ? `${session.user?.id ?? ""}:${session.impersonating?.user_id ?? "self"}`
+    : null;
+  const [tasteMatchRead, setTasteMatchRead] = useState<{ viewer: string; shown: boolean } | null>(
+    null,
+  );
+  const storedTasteMatch = tasteMatchRead?.viewer === viewer ? tasteMatchRead.shown : null;
   useEffect(() => {
-    if (auth !== "authed") return;
+    if (auth !== "authed" || viewer === null) return;
     let cancelled = false;
     void fetchPreferences()
       .then((prefs) => {
-        if (!cancelled) setThemePreference(prefs.theme);
+        if (cancelled) return;
+        setThemePreference(prefs.theme);
+        setTasteMatchRead({ viewer, shown: prefs.show_taste_match });
       })
       .catch(() => {
-        /* keep local / FOUC theme */
+        // Keep the local theme, and show the match as it starts out.
+        if (!cancelled) setTasteMatchRead({ viewer, shown: true });
       });
     return () => {
       cancelled = true;
     };
-  }, [auth, setThemePreference]);
+  }, [auth, viewer, setThemePreference]);
 
   useEffect(() => {
     if (!knownPath || auth !== "authed") return;
@@ -687,6 +702,8 @@ export default function App() {
     page = <StatusPage onLogout={onLogout} nav={nav} />;
   } else if (view === "observability" && showObservabilityNav(role)) {
     page = <ObservabilityPage onLogout={onLogout} nav={nav} />;
+  } else if (view === "activity" && showActivityNav(role)) {
+    page = <ActivityPage onLogout={onLogout} nav={nav} />;
   }
   if (entity) {
     // A new identity (sign-in or impersonation) reads the page afresh.
@@ -706,6 +723,8 @@ export default function App() {
   return (
     <PreferencesProvider
       defaultView={session.default_view}
+      viewer={viewer ?? ""}
+      storedTasteMatch={storedTasteMatch}
       onDefaultViewChange={(v) => setSession((s) => (s ? { ...s, default_view: v } : s))}
     >
       <div className="flex h-full min-h-0 flex-col">

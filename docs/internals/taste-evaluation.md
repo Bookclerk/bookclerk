@@ -581,6 +581,39 @@ line, which is also part of the text the model read.
 To measure another export: `BOOKCLERK_SEARCH_EVAL_FIXTURE=<file>` with
 the same six-field rows (`work`, `candidate` and `query`).
 
+### The Library's blended search
+
+The Library's search adds a score for the words to one for the meaning
+([Library search](library-search.md#the-blend)). The same fixture
+measures the blend with the code the daemon runs
+(`the_librarys_blended_search_is_measured`): the books are put in a real
+search index, and each query is answered from both sides.
+
+| Measure | Result |
+| --- | --- |
+| Judged queries, NDCG@10 by meaning alone | 0.828 |
+| Judged queries, NDCG@10 blended | 0.806 |
+| Titles typed in full, the book first (528) | 0.998 |
+
+The judged queries are descriptions, so they show what the words cost.
+The titles are asked with the vector of an unrelated query, the worst a
+model can do, so they show what the words are for.
+
+What it shows:
+
+- **Words cost a description little.** Two of 37 queries lose places:
+  "war stories" lifts titles that hold *war* or *stories*, and one book
+  drops from first to second behind another by the same kind of author.
+- **A partial match has to count for less.** With a book's word score
+  added in full when it holds only some of the words, the blend measured
+  0.776. Counting it for the share of the query it holds gives 0.806.
+- **A title that is the query has to count as meant.** Without that rule
+  0.991 of the titles came first: a one-word title such as *James* lost
+  to a book that has the word in its title and stood out for the stray
+  vector.
+- The one title that is not first is led by the same dramatization
+  under a name that differs only in its brackets.
+
 ## Whole descriptions
 
 Text format 4 embeds a book's whole description where format 3 kept its
@@ -792,6 +825,10 @@ The test fails when, over all 71 tastes on the committed fixture:
 - the shared row shows fewer of a taste's interests than the plain
   order, or costs more than 0.02 of NDCG;
 - the same taste gives two different profile revisions.
+
+The search tests fail when search by meaning falls to an NDCG@10 of 0.75,
+when the Library's blend is 0.03 or more under it, or when 0.99 or less of
+the titles typed in full come first.
 
 > [!NOTE]
 > The fixture is one model and one seeded library, and kinds come from

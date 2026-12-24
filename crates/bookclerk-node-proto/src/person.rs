@@ -573,9 +573,10 @@ pub struct ReviewState {
     /// line breaks and tabs.
     pub text: String,
     /// Whether the person lets the store sync post it on their store
-    /// account.
-    #[serde(default)]
-    pub post_to_store: bool,
+    /// account; `None` when they made no choice for this work, so the
+    /// receiver keeps the one it has (off when it has none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_to_store: Option<bool>,
     /// When the text last changed, in milliseconds since the Unix epoch, at
     /// most the record's own version time; `None` when not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1479,13 +1480,25 @@ mod tests {
     }
 
     #[test]
+    fn a_review_without_a_posting_choice_says_so() {
+        let read = |json: &str| serde_json::from_str::<ReviewState>(json).unwrap();
+        let open = read(r#"{"text":"Good."}"#);
+        assert_eq!(open.post_to_store, None);
+        assert_eq!(serde_json::to_string(&open).unwrap(), r#"{"text":"Good."}"#);
+        assert_eq!(
+            read(r#"{"text":"Good.","post_to_store":false}"#).post_to_store,
+            Some(false)
+        );
+    }
+
+    #[test]
     fn a_review_has_plain_bounded_text() {
         let review = |title: Option<&str>, text: &str| PersonState::Review {
             work: asin("B0001"),
             state: Some(ReviewState {
                 title: title.map(str::to_string),
                 text: text.into(),
-                post_to_store: true,
+                post_to_store: Some(true),
                 changed_at_ms: None,
             }),
         };

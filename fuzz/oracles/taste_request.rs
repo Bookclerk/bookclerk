@@ -16,6 +16,13 @@
 //!   title trimmed. A body that names a work also has the fallback title
 //!   of a `title` that is not blank, trimmed, when the five text fields
 //!   take at most 16,384 bytes together.
+//! - `m`: the rest is the body of `POST /api/discover/taste/matches`,
+//!   read by [`parse_taste_matches_request`]. Accepted exactly when it is
+//!   one JSON object whose one key `books`, written once, is a list of at
+//!   most 48 objects, each with the six fields of a radar body absent,
+//!   `null` or a string and written at most once (other keys are not
+//!   read). Each book is then the one a radar body with those fields would
+//!   name, or none where a radar would refuse it.
 //! - `a`: the rest is the body of
 //!   `PATCH /api/discover/taste/axes/{axis_id}`, read by
 //!   [`parse_taste_axis_request`]. Accepted exactly when it is one JSON
@@ -43,11 +50,11 @@
 //! and an id that is not UTF-8 (a path part always is), is not checked.
 
 use bookclerk_library::{
-    parse_taste_axis_request, parse_taste_radar_request, parse_taste_settings_request,
-    LibraryError, LibraryPrior, RadarBook, TasteAxisChange, TasteAxisId, TasteImportance,
-    TasteWorkId,
+    parse_taste_axis_request, parse_taste_matches_request, parse_taste_radar_request,
+    parse_taste_settings_request, LibraryError, LibraryPrior, RadarBook, RadarRequest,
+    TasteAxisChange, TasteAxisId, TasteImportance, TasteWorkId,
 };
-use serde::de::{Deserializer as _, IgnoredAny, MapAccess, Visitor};
+use serde::de::{Deserialize, Deserializer, Error as _, IgnoredAny, MapAccess, Visitor};
 use serde_json::Value;
 
 /// Largest input worth checking: a radar body at its bound, with room
@@ -56,6 +63,9 @@ pub const MAX_INPUT_BYTES: usize = 64 * 1024;
 
 /// Most bytes the route documents for a store title's five text fields.
 const DOCUMENTED_RADAR_BYTES: usize = 16 * 1024;
+
+/// Most books the route documents for one list of matches.
+const DOCUMENTED_MATCH_BOOKS: usize = 48;
 
 /// Most characters the route documents for an axis name.
 const DOCUMENTED_NAME_CHARS: usize = 60;
@@ -92,6 +102,7 @@ pub fn check(data: &[u8]) -> bool {
     };
     match selector {
         b'r' => check_radar(rest),
+        b'm' => check_matches(rest),
         b'a' => check_axis(rest),
         b's' => check_settings(rest),
         b'x' => check_axis_id(rest),
@@ -128,23 +139,95 @@ fn check_radar(data: &[u8]) -> bool {
     };
     let request =
         got.unwrap_or_else(|err| panic!("{:?} refused: {err:?}", String::from_utf8_lossy(data)));
-    let book = match request.book() {
-        Ok(RadarBook::Work(id)) => {
-            Book::Work(id.to_string(), request.fallback_title().map(str::to_string))
+    assert_eq!(
+        book_of(&request),
+        Some(want),
+        "{:?}",
+        String::from_utf8_lossy(data)
+    );
+    true
+}
+
+/// The book `request` names; `None` when it names none.
+fn book_of(request: &RadarRequest) -> Option<Book> {
+    match request.book() {
+        Ok(RadarBook::Work(id)) => Some(Book::Work(
+            id.to_string(),
+            request.fallback_title().map(str::to_string),
+        )),
+        Ok(RadarBook::Title(title)) => Some(Book::Title(title.to_string())),
+        Err(LibraryError::Invalid(_)) => None,
+        Err(err) => panic!("a request that names no book is invalid, not {err:?}"),
+    }
+}
+
+/// Checks one body that asks for the matches of a list.
+fn check_matches(data: &[u8]) -> bool {
+    /// The object with its one list, each book as its entries.
+    struct Books(Vec<BookEntries>);
+
+    impl<'de> Visitor<'de> for Books {
+        type Value = Self;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an object with books")
         }
-        Ok(RadarBook::Title(title)) => Book::Title(title.to_string()),
-        Err(err) => panic!("an accepted radar names no book: {err:?}"),
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self, A::Error> {
+            let mut books = None;
+            while let Some(key) = map.next_key::<String>()? {
+                if key != "books" || books.is_some() {
+                    return Err(A::Error::custom("another or a repeated key"));
+                }
+                books = Some(map.next_value::<Vec<BookEntries>>()?);
+            }
+            books.map(Self).ok_or_else(|| A::Error::custom("no books"))
+        }
+    }
+
+    /// One book's entries, repeats included.
+    struct BookEntries(Vec<(String, Option<Value>)>);
+
+    impl<'de> Deserialize<'de> for BookEntries {
+        fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+            de.deserialize_map(Entries(&RADAR_KEYS)).map(Self)
+        }
+    }
+
+    let read = || {
+        let mut de = serde_json::Deserializer::from_slice(data);
+        let books = de.deserialize_map(Books(Vec::new())).ok()?;
+        de.end().ok()?;
+        let books: Vec<Option<Book>> = books
+            .0
+            .iter()
+            .map(|book| radar_fields(&book.0).map(|fields| named_book(&fields)))
+            .collect::<Option<_>>()?;
+        (books.len() <= DOCUMENTED_MATCH_BOOKS).then_some(books)
     };
-    assert_eq!(book, want, "{:?}", String::from_utf8_lossy(data));
+    let got = parse_taste_matches_request(data);
+    let Some(want) = read() else {
+        assert_refused(&got, data);
+        return false;
+    };
+    let request =
+        got.unwrap_or_else(|err| panic!("{:?} refused: {err:?}", String::from_utf8_lossy(data)));
+    let books: Vec<Option<Book>> = request.books.iter().map(book_of).collect();
+    assert_eq!(books, want, "{:?}", String::from_utf8_lossy(data));
     true
 }
 
 /// The book a radar body asks about by the documented rules; `None` when
 /// it must be refused.
 fn expected_radar(data: &[u8]) -> Option<Book> {
-    let entries = entries(data, &RADAR_KEYS)?;
+    named_book(&radar_fields(&entries(data, &RADAR_KEYS)?)?)
+}
+
+/// The fields of a radar body from its entries; `None` when one is written
+/// twice or is neither `null` nor a string.
+fn radar_fields(entries: &[(String, Option<Value>)]) -> Option<Vec<(&str, Option<&str>)>> {
     let mut fields: Vec<(&str, Option<&str>)> = Vec::new();
-    for (key, value) in &entries {
+    for (key, value) in entries {
         // A key the body does not have is not read, however often written.
         let Some(value) = value else { continue };
         if fields.iter().any(|(seen, _)| seen == key) {
@@ -156,6 +239,12 @@ fn expected_radar(data: &[u8]) -> Option<Book> {
             _ => return None,
         }
     }
+    Some(fields)
+}
+
+/// The book a radar body with `fields` names by the documented rules;
+/// `None` when it names none.
+fn named_book(fields: &[(&str, Option<&str>)]) -> Option<Book> {
     let text = |name: &str| {
         fields
             .iter()
@@ -303,33 +392,33 @@ fn known_once(data: &[u8], known: &[&str]) -> Option<Vec<(String, Value)>> {
 /// `None` for any other key, whose value is skipped unread as a typed
 /// body skips it. `None` when `data` is not one JSON object.
 fn entries(data: &[u8], known: &[&str]) -> Option<Vec<(String, Option<Value>)>> {
-    /// Collects an object's entries.
-    struct Entries<'a>(&'a [&'a str]);
-
-    impl<'de> Visitor<'de> for Entries<'_> {
-        type Value = Vec<(String, Option<Value>)>;
-
-        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("an object")
-        }
-
-        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-            let mut entries = Vec::new();
-            while let Some(key) = map.next_key::<String>()? {
-                let value = if self.0.contains(&key.as_str()) {
-                    Some(map.next_value::<Value>()?)
-                } else {
-                    map.next_value::<IgnoredAny>()?;
-                    None
-                };
-                entries.push((key, value));
-            }
-            Ok(entries)
-        }
-    }
-
     let mut de = serde_json::Deserializer::from_slice(data);
     let entries = de.deserialize_map(Entries(known)).ok()?;
     de.end().ok()?;
     Some(entries)
+}
+
+/// Collects an object's entries.
+struct Entries<'a>(&'a [&'a str]);
+
+impl<'de> Visitor<'de> for Entries<'_> {
+    type Value = Vec<(String, Option<Value>)>;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("an object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut entries = Vec::new();
+        while let Some(key) = map.next_key::<String>()? {
+            let value = if self.0.contains(&key.as_str()) {
+                Some(map.next_value::<Value>()?)
+            } else {
+                map.next_value::<IgnoredAny>()?;
+                None
+            };
+            entries.push((key, value));
+        }
+        Ok(entries)
+    }
 }

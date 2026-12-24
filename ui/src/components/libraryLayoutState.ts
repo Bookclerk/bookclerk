@@ -2,9 +2,9 @@ import { lookupGeneration } from "@/lib/lookupCache";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchPreferences, patchPreferences, type LibraryLayout } from "@/lib/api";
 
-/** Narrowest a cover may be in the Library's grid, in CSS pixels. */
+/** Narrowest a cover may be in the Library's grid, in CSS pixels at 1440 px or less; a wider window adds to it. */
 export const MIN_COVER_PX = 120;
-/** Widest a cover may be in the Library's grid, in CSS pixels. */
+/** Widest a cover may be in the Library's grid, in CSS pixels at 1440 px or less; a wider window adds to it. */
 export const MAX_COVER_PX = 280;
 /** A cover's width until the viewer picks another. */
 const DEFAULT_COVER_PX = 160;

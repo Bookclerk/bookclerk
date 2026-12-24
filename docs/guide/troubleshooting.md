@@ -66,7 +66,7 @@ off for scans.
 
 Downloads happen only when someone chooses **Acquire pending**, or when
 **Acquire new books on its own** is on in **Settings → Getting books**. Check
-the job list for errors.
+[Activity](web-app.md#see-what-the-library-is-doing) for errors.
 
 ### Downloads fail straight away
 

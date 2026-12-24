@@ -1,11 +1,12 @@
 //! What a signed-in caller's `filters` on `GET /api/library/works` says,
-//! read sans IO.
+//! and what their `sort` and `min_match` on `GET /api/discover/search` say
+//! of their taste, read sans IO.
 //!
 //! The value is a caller's bytes: one JSON object naming, per facet, the
 //! values a work may have (`{"genre":["fantasy","horror"],
 //! "status":["acquired"]}`). A work passes when it has any value of every
 //! facet named. The `works_filters_request` fuzz target and its corpus
-//! replay drive [`parse_works_filters`] (`docs/contributing/fuzzing.md`).
+//! replay drive [`parse_works_filters`] and [`ByTaste::parse`] (`docs/contributing/fuzzing.md`).
 
 use std::marker::PhantomData;
 
@@ -91,6 +92,96 @@ impl ListeningStage {
     }
 }
 
+/// The least match with the caller's taste a filter lets through, in the
+/// percent a match is shown as.
+///
+/// The page index holds no match: the taste is the caller's own and is
+/// measured on the node, so this is not a [`WorkFilter`]. The reader of a
+/// page applies it to the ids the other filters let through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum MatchFloor {
+    /// 60% or more: most of what the caller has chosen themselves.
+    Good,
+    /// 80% or more: as close as the books at the heart of their taste.
+    Strong,
+}
+
+impl MatchFloor {
+    /// Every floor, lowest first.
+    pub const ALL: [Self; 2] = [Self::Good, Self::Strong];
+
+    /// The wire name: the percent.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Good => "60",
+            Self::Strong => "80",
+        }
+    }
+
+    /// The least percent let through.
+    #[must_use]
+    pub const fn percent(self) -> u8 {
+        match self {
+            Self::Good => 60,
+            Self::Strong => 80,
+        }
+    }
+
+    /// The floor a wire name names.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|floor| floor.as_str() == name)
+    }
+}
+
+/// What a page of store results is ordered or filtered by, of the
+/// searcher's taste.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ByTaste {
+    /// Order the page best match first, the unknown last.
+    pub order: bool,
+    /// Leave out results below this match, and those with none known.
+    pub floor: Option<MatchFloor>,
+}
+
+impl ByTaste {
+    /// The `sort` that orders a page by the caller's taste.
+    pub const SORT: &'static str = "for_you";
+
+    /// Reads the taste's part of a store search's query.
+    ///
+    /// # Arguments
+    ///
+    /// * `sort` - The `sort` value; every other name is one of the stores'
+    ///   own orders and is not judged here.
+    /// * `min_match` - The `min_match` value; absent and blank filter by
+    ///   nothing. White space around either value is dropped.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Invalid`] when `min_match` names no floor.
+    pub fn parse(sort: Option<&str>, min_match: Option<&str>) -> Result<Self> {
+        let floor = match min_match.map(str::trim) {
+            None | Some("") => None,
+            Some(name) => Some(MatchFloor::parse(name).ok_or_else(|| {
+                LibraryError::Invalid(String::from("min_match must be 60 or 80"))
+            })?),
+        };
+        Ok(Self {
+            order: sort.map(str::trim) == Some(Self::SORT),
+            floor,
+        })
+    }
+
+    /// Whether the page needs every result's match, so that the unknown
+    /// ones are worth asking the model for.
+    #[must_use]
+    pub const fn needs_all(self) -> bool {
+        self.order || self.floor.is_some()
+    }
+}
+
 /// The filters one Library page applies together: values under one facet
 /// widen it, facets narrow each other. An empty list does not filter.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -121,6 +212,9 @@ pub struct WorksFilters {
     pub media_kind: Vec<MediaKind>,
     /// Kinds of work.
     pub kind: Vec<WorkKind>,
+    /// Least matches with the caller's taste (`match` on the wire); the
+    /// lowest named counts ([`Self::match_floor`]).
+    pub taste_match: Vec<MatchFloor>,
 }
 
 impl WorksFilters {
@@ -150,12 +244,20 @@ impl WorksFilters {
             + self.status.len()
             + self.media_kind.len()
             + self.kind.len()
+            + self.taste_match.len()
     }
 
-    /// Whether the filters read the caller's own tags or listening.
+    /// Whether the filters read the caller's own tags, listening or taste.
     #[must_use]
     pub fn is_personal(&self) -> bool {
-        !self.tag.is_empty() || !self.progress.is_empty()
+        !self.tag.is_empty() || !self.progress.is_empty() || !self.taste_match.is_empty()
+    }
+
+    /// The least match with the caller's taste a work must have: a work
+    /// passes with any value of a facet, so the lowest floor named.
+    #[must_use]
+    pub fn match_floor(&self) -> Option<MatchFloor> {
+        self.taste_match.iter().min().copied()
     }
 
     /// The page filter these make.
@@ -166,7 +268,8 @@ impl WorksFilters {
     ///
     /// # Returns
     ///
-    /// One [`WorkFilter`] per facet named; empty when none is.
+    /// One [`WorkFilter`] per facet named, but for the taste match
+    /// ([`Self::match_floor`]); empty when none is.
     #[must_use]
     pub fn page_filters(&self, user_id: Option<i64>) -> Vec<WorkFilter> {
         let mut filters: Vec<WorkFilter> = self
@@ -246,6 +349,9 @@ struct FiltersFields {
     media_kind: Vec<String>,
     /// See [`WorksFilters::kind`].
     kind: Vec<String>,
+    /// See [`WorksFilters::taste_match`].
+    #[serde(rename = "match")]
+    taste_match: Vec<String>,
 }
 
 /// Accepts a JSON object only, never the array form serde would also take
@@ -333,8 +439,8 @@ fn names<T: PartialEq>(
 /// [`MAX_WORKS_FILTER_VALUES`] values (a genre counts once for each label
 /// it lists), a value over
 /// [`MAX_WORKS_FILTER_VALUE_BYTES`], an empty value of a facet other than
-/// `series`, or a name `progress`, `status`, `media_kind` or `kind` does
-/// not have.
+/// `series`, or a name `progress`, `status`, `media_kind`, `kind` or
+/// `match` does not have.
 pub fn parse_works_filters(text: &str) -> Result<WorksFilters> {
     let invalid = |err: serde_json::Error| LibraryError::Invalid(format!("`filters`: {err}"));
     let mut de = serde_json::Deserializer::from_str(text);
@@ -356,6 +462,7 @@ pub fn parse_works_filters(text: &str) -> Result<WorksFilters> {
         status: names("status", fields.status, AcquireStatus::parse)?,
         media_kind: names("media_kind", fields.media_kind, MediaKind::parse)?,
         kind: names("kind", fields.kind, WorkKind::parse)?,
+        taste_match: names("match", fields.taste_match, MatchFloor::parse)?,
     };
     let labels: usize = filters.genre.iter().map(|genre| more_labels(genre)).sum();
     if filters.values().saturating_add(labels) > MAX_WORKS_FILTER_VALUES {
@@ -406,6 +513,34 @@ mod tests {
     }
 
     #[test]
+    fn a_match_is_a_floor_and_the_lowest_named_counts() {
+        let filters = parse_works_filters(r#"{"match":["80","60","80"]}"#).unwrap();
+        assert_eq!(filters.values(), 2);
+        assert!(filters.is_personal());
+        assert_eq!(filters.match_floor(), Some(MatchFloor::Good));
+        // The page index cannot apply it, so it makes no page filter.
+        assert!(filters.page_filters(Some(7)).is_empty());
+        let one = parse_works_filters(r#"{"match":["80"]}"#).unwrap();
+        assert_eq!(one.match_floor().map(MatchFloor::percent), Some(80));
+        assert_eq!(WorksFilters::default().match_floor(), None);
+    }
+
+    #[test]
+    fn a_store_search_reads_its_order_and_floor_by_taste() {
+        let read = |sort, min_match| ByTaste::parse(sort, min_match).unwrap();
+        assert_eq!(read(None, None), ByTaste::default());
+        assert_eq!(read(Some("price"), Some(" ")), ByTaste::default());
+        assert!(!read(Some("For_You"), Some("")).needs_all());
+        let both = read(Some(" for_you "), Some(" 80 "));
+        assert!(both.order && both.needs_all());
+        assert_eq!(both.floor, Some(MatchFloor::Strong));
+        for name in ["70", "060", "60%", "6 0"] {
+            let refused = ByTaste::parse(None, Some(name));
+            assert!(matches!(refused, Err(LibraryError::Invalid(_))), "{name}");
+        }
+    }
+
+    #[test]
     fn anything_else_is_refused() {
         let many = format!(
             r#"{{"author":[{}]}}"#,
@@ -431,6 +566,8 @@ mod tests {
             r#"{"colour":["red"]}"#,
             r#"{"status":["Acquired"]}"#,
             r#"{"progress":["halfway"]}"#,
+            r#"{"match":["70"]}"#,
+            r#"{"match":[80]}"#,
             &many,
             &long,
             &labels,

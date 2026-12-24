@@ -13,6 +13,7 @@ use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
 
 use crate::ensure_ui_dist;
+use crate::notices::{require_license_files, write_license_files, Contents};
 use crate::plugins::{self, BuildSelection};
 
 /// `(cargo package, on-disk binary name)` for host + helper archives from default-members.
@@ -200,6 +201,7 @@ pub fn package_hosts(root: &Path, out_dir: &Path, version: &str) -> Result<()> {
         eprintln!("copied {} -> {}", src.display(), dest.display());
     }
     copy_pinned_workerd(root, &bundle)?;
+    write_license_files(root, &bundle, &Contents::platform(root, &[])?, version)?;
 
     let archive = archive_path(out_dir, "bookclerk", version, bookclerk_target());
     write_dir_archive(&bundle, &archive)?;
@@ -271,6 +273,7 @@ pub fn package_platform(root: &Path, out_dir: &Path, version: &str) -> Result<()
         set_executable(&dest)?;
     }
     copy_pinned_workerd(root, &bundle)?;
+    write_license_files(root, &bundle, &Contents::platform(root, &[])?, version)?;
 
     let plugins_root = bundle.join("plugins");
     fs::create_dir_all(&plugins_root)
@@ -335,7 +338,8 @@ pub const DESKTOP_RUNTIME_STAGE: &str = "desktop-runtime";
 /// the container image does: the app's files directory keeps its own. So
 /// is `bookclerkd`, since the app runs the host in-process. The `bookclerk`
 /// command stays, beside the helpers it needs; each package puts it on the
-/// `PATH` where it can. On Windows the script that does so
+/// `PATH` where it can. The license files name the window's own crates too.
+/// On Windows the script that does so
 /// (`packaging/desktop/path.ps1`) goes in too.
 ///
 /// # Arguments
@@ -361,6 +365,8 @@ pub fn stage_desktop_runtime(root: &Path, version: &str) -> Result<PathBuf> {
     )?;
     let daemon = runtime.join(exe_name("bookclerkd"));
     fs::remove_file(&daemon).with_context(|| format!("remove {}", daemon.display()))?;
+    // The platform bundle's notices don't know the window's crates.
+    write_license_files(root, &runtime, &Contents::desktop(root)?, version)?;
     if cfg!(target_os = "windows") {
         let script = root.join("packaging").join("desktop").join("path.ps1");
         fs::copy(&script, runtime.join("path.ps1"))
@@ -390,7 +396,8 @@ pub fn stage_desktop_runtime(root: &Path, version: &str) -> Result<PathBuf> {
 /// # Errors
 ///
 /// Returns an error when a move, removal or copy fails, or the result lacks
-/// the `bookclerk` command, a helper, `plugins/` or the web app.
+/// the `bookclerk` command, a helper, `plugins/`, the web app or the license
+/// files.
 pub(crate) fn finish_runtime(bundle: &Path, runtime: &Path, ui_dist: &Path) -> Result<PathBuf> {
     if runtime.exists() {
         fs::remove_dir_all(runtime).with_context(|| format!("remove {}", runtime.display()))?;
@@ -459,8 +466,8 @@ pub fn tauri_build_command(root: &Path) -> std::process::Command {
 ///
 /// # Errors
 ///
-/// Returns an error naming the first missing command or helper, `plugins/` or the web
-/// app.
+/// Returns an error naming the first missing command or helper, `plugins/`,
+/// the web app or a license file.
 fn check_runtime(runtime: &Path) -> Result<()> {
     for helper in [
         "bookclerk",
@@ -482,7 +489,7 @@ fn check_runtime(runtime: &Path) -> Result<()> {
             );
         }
     }
-    Ok(())
+    require_license_files(runtime)
 }
 
 /// Directory name inside a platform archive (`bookclerk-{version}-{target}`).
@@ -784,6 +791,11 @@ mod tests {
         let err = check_runtime(root).unwrap_err();
         assert!(err.to_string().contains("ui/dist"), "{err}");
         fs::create_dir_all(root.join("ui/dist")).unwrap();
+        for file in ["LICENSE", "TRADEMARK.md", "THIRD-PARTY-NOTICES.txt"] {
+            let err = check_runtime(root).unwrap_err();
+            assert!(err.to_string().contains(file), "{err}");
+            fs::write(root.join(file), b"THIRD-PARTY NOTICES").unwrap();
+        }
         check_runtime(root).unwrap();
     }
 
@@ -804,6 +816,9 @@ mod tests {
             "install-ledger.json".to_owned(),
         ] {
             fs::write(bundle.join(file), b"").unwrap();
+        }
+        for file in ["LICENSE", "TRADEMARK.md", "THIRD-PARTY-NOTICES.txt"] {
+            fs::write(bundle.join(file), b"THIRD-PARTY NOTICES").unwrap();
         }
         fs::create_dir_all(&ui).unwrap();
         fs::write(ui.join("index.html"), b"<!doctype html>").unwrap();

@@ -10,15 +10,16 @@
 //! The matrix is rebuilt from the table when the space's row count or its
 //! newest write changed ([`WorkVectors::current`] looks at most every
 //! `REVALIDATE_EVERY`; the `discover_embed` job of this node asks for a
-//! look at once when it ends). Search by meaning and "more like this" in
+//! look at once when it ends). The Library's search and "more like this" in
 //! `crate::library_works` read it. See `docs/internals/discovery.md`,
-//! *Searching by meaning*.
+//! *Searching by meaning*, and `docs/internals/library-search.md`.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bookclerk_library::{LibraryStore, VectorSpace};
+use bookclerk_search::MeaningMatch;
 use chrono::{DateTime, Utc};
 use futures::{
     future::{BoxFuture, Shared},
@@ -47,10 +48,11 @@ const HIT_CACHE_ENTRIES: usize = 4096;
 const MEAN_LEAST_WORKS: usize = 20;
 
 /// How many standard deviations above the library's mean similarity a
-/// work must stand to be a match of a search by meaning. A model's
+/// work must stand to be a match of a query's meaning. A model's
 /// cosines sit in a narrow band, so a fixed cosine would admit everything
 /// or nothing; standing within this library is what tells a match from
-/// the rest. A first setting, not yet measured on real libraries.
+/// the rest. The blend with the words (`bookclerk_search::blend`) asks for
+/// more where a loose likeness would be noise.
 pub(crate) const MATCH_STANDING: f32 = 1.0;
 
 /// The work vectors of one space, unit length, row by row.
@@ -69,6 +71,8 @@ pub struct WorkMatrix {
     rows: HashMap<String, usize>,
     /// `ids.len() * dims` numbers; each row has length 1 (or is all zero).
     data: Vec<f32>,
+    /// Tells this matrix from every other one this process built.
+    generation: u64,
     /// Recent ordered searches in exactly this matrix generation.
     searches: std::sync::Mutex<RankingCache>,
 }
@@ -79,7 +83,7 @@ struct Ranking {
     /// Exact query embedded in this vector space.
     text: String,
     /// Results above the standing threshold in descending order.
-    ids: Arc<Vec<String>>,
+    ids: Arc<Vec<MeaningMatch>>,
     /// Bytes of variable-sized allocations counted against the cache budget.
     bytes: usize,
 }
@@ -95,7 +99,7 @@ pub enum RankError {
 }
 
 /// One result that every concurrent reader of this query can await.
-type RankFuture = Shared<BoxFuture<'static, Result<Arc<Vec<String>>, RankError>>>;
+type RankFuture = Shared<BoxFuture<'static, Result<Arc<Vec<MeaningMatch>>, RankError>>>;
 
 /// Recently read searches, ordered from oldest to most recently used.
 #[derive(Debug, Default)]
@@ -110,7 +114,7 @@ struct RankingCache {
 
 impl RankingCache {
     /// Reuses a result and moves it to the most recently read end of the queue.
-    fn get(&mut self, text: &str) -> Option<Arc<Vec<String>>> {
+    fn get(&mut self, text: &str) -> Option<Arc<Vec<MeaningMatch>>> {
         let position = self.entries.iter().position(|entry| entry.text == text)?;
         let ranking = self.entries.remove(position)?;
         let ids = Arc::clone(&ranking.ids);
@@ -146,10 +150,13 @@ impl RankingCache {
 
 impl Ranking {
     /// Accounts for the stored query and ids on the scoring thread.
-    fn new(text: String, ids: Arc<Vec<String>>) -> Self {
+    fn new(text: String, ids: Arc<Vec<MeaningMatch>>) -> Self {
         let bytes = text.capacity()
-            + ids.capacity() * size_of::<String>()
-            + ids.iter().map(String::capacity).sum::<usize>();
+            + ids.capacity() * size_of::<MeaningMatch>()
+            + ids
+                .iter()
+                .map(|found| found.work_id.capacity())
+                .sum::<usize>();
         Self { text, ids, bytes }
     }
 }
@@ -186,7 +193,10 @@ impl WorkMatrix {
     /// Builds the matrix from stored vectors (little-endian `f32` bytes).
     /// A vector whose length differs from the first one's is left out.
     fn build(space: VectorSpace, stored: Vec<(String, Vec<u8>)>) -> Self {
+        /// Matrices built by this process so far.
+        static BUILT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let mut matrix = Self {
+            generation: BUILT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             space,
             dims: 0,
             ids: Vec::with_capacity(stored.len()),
@@ -223,6 +233,17 @@ impl WorkMatrix {
     /// How many works have a vector.
     pub(crate) fn len(&self) -> usize {
         self.ids.len()
+    }
+
+    /// The space every vector is in.
+    pub fn space(&self) -> &VectorSpace {
+        &self.space
+    }
+
+    /// A number no other matrix of this process has: a rebuild gives the
+    /// new matrix another one. It means nothing after a restart.
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// The works that have a vector, in no particular order.
@@ -290,8 +311,8 @@ impl WorkMatrix {
         self: &Arc<Self>,
         text: String,
         slots: &SearchSlots,
-        score: impl FnOnce(&Self) -> Vec<String> + Send + 'static,
-    ) -> Result<Arc<Vec<String>>, RankError> {
+        score: impl FnOnce(&Self) -> Vec<MeaningMatch> + Send + 'static,
+    ) -> Result<Arc<Vec<MeaningMatch>>, RankError> {
         let existing = self.query_cache().lookup(&text);
         if let Some(existing) = existing {
             return existing.await;
@@ -341,7 +362,8 @@ impl WorkMatrix {
         result.await
     }
 
-    /// Returns ids above the standing threshold, sharing cached or concurrent rankings.
+    /// Returns the works above the standing threshold with how far each
+    /// stands out, sharing cached or concurrent rankings.
     ///
     /// # Errors
     ///
@@ -352,12 +374,9 @@ impl WorkMatrix {
         text: String,
         query: Arc<Vec<f32>>,
         slots: &SearchSlots,
-    ) -> Result<Arc<Vec<String>>, RankError> {
+    ) -> Result<Arc<Vec<MeaningMatch>>, RankError> {
         self.get_or_score(text, slots, move |matrix| {
             standing_out(matrix.ranked(&query, None), MATCH_STANDING)
-                .into_iter()
-                .map(|scored| scored.work_id)
-                .collect()
         })
         .await
     }
@@ -396,24 +415,28 @@ impl WorkMatrix {
 }
 
 /// The leading rows of `ranked` (best first) that stand at least
-/// `standing` standard deviations above the mean of all its scores.
+/// `standing` standard deviations above the mean of all its scores, with
+/// how far each does.
 ///
-/// With fewer than three rows there is no spread to stand out from, and
-/// every row is kept.
-pub(crate) fn standing_out(ranked: Vec<Scored>, standing: f32) -> Vec<Scored> {
-    if ranked.len() < 3 {
-        return ranked;
-    }
+/// With fewer than three rows, or rows that are all alike, there is no
+/// spread to stand out from: every row is kept, at `standing`.
+pub(crate) fn standing_out(ranked: Vec<Scored>, standing: f32) -> Vec<MeaningMatch> {
     let n = ranked.iter().fold(0.0_f32, |n, _| n + 1.0);
-    let mean = ranked.iter().map(|s| s.score).sum::<f32>() / n;
-    let deviation = (ranked.iter().map(|s| (s.score - mean).powi(2)).sum::<f32>() / n).sqrt();
-    if deviation <= f32::EPSILON {
-        return ranked;
-    }
-    let floor = mean + standing * deviation;
+    let mean = ranked.iter().map(|s| s.score).sum::<f32>() / n.max(1.0);
+    let deviation =
+        (ranked.iter().map(|s| (s.score - mean).powi(2)).sum::<f32>() / n.max(1.0)).sqrt();
+    let spread = ranked.len() >= 3 && deviation > f32::EPSILON;
     ranked
         .into_iter()
-        .take_while(|s| s.score >= floor)
+        .map(|scored| MeaningMatch {
+            work_id: scored.work_id,
+            standing: if spread {
+                (scored.score - mean) / deviation
+            } else {
+                standing
+            },
+        })
+        .take_while(|found| found.standing >= standing)
         .collect()
 }
 
@@ -691,6 +714,14 @@ mod tests {
         )
     }
 
+    /// A work that stands out by one deviation.
+    fn found(work_id: &str) -> MeaningMatch {
+        MeaningMatch {
+            work_id: work_id.to_string(),
+            standing: 1.0,
+        }
+    }
+
     #[test]
     fn ranks_by_cosine_whatever_the_stored_length() {
         let matrix = WorkMatrix::build(
@@ -762,7 +793,7 @@ mod tests {
                 .await
                 .unwrap()
                 .as_slice(),
-            ["b"]
+            [found("b")]
         );
     }
 
@@ -771,7 +802,7 @@ mod tests {
         let matrix = Arc::new(WorkMatrix::build(space("m"), Vec::new()));
         let slots = Arc::new(SearchSlots::default());
         let warm = matrix
-            .get_or_score("warm".into(), &slots, |_| vec!["hit".into()])
+            .get_or_score("warm".into(), &slots, |_| vec![found("hit")])
             .await
             .unwrap();
         // Both unrelated cold queries reach their blocking computation concurrently.
@@ -785,7 +816,7 @@ mod tests {
                 node.get_or_score(key.into(), &pool, move |_| {
                     entered.send(()).unwrap();
                     frozen.recv_timeout(Duration::from_secs(10)).unwrap();
-                    vec![key.into()]
+                    vec![found(key)]
                 })
                 .await
                 .unwrap()
@@ -821,7 +852,7 @@ mod tests {
     #[test]
     fn ranking_cache_evicts_by_recency_and_heap_payload() {
         let mut cache = RankingCache::default();
-        let tiny = Arc::new(vec!["small".to_string()]);
+        let tiny = Arc::new(vec![found("small")]);
         for key in 0..RANKING_CACHE_ENTRIES {
             cache.remember(Ranking::new(key.to_string(), Arc::clone(&tiny)));
         }
@@ -830,11 +861,11 @@ mod tests {
         assert!(cache.get("1").is_none());
         assert!(cache.get("0").is_some());
 
-        let half = Arc::new(vec!["x".repeat(RANKING_CACHE_BYTES / 2)]);
+        let half = Arc::new(vec![found(&"x".repeat(RANKING_CACHE_BYTES / 2))]);
         cache.remember(Ranking::new("first half".into(), Arc::clone(&half)));
         cache.remember(Ranking::new("second half".into(), Arc::clone(&half)));
         assert!(cache.get("first half").is_none());
-        let huge = Arc::new(vec!["x".repeat(RANKING_CACHE_BYTES)]);
+        let huge = Arc::new(vec![found(&"x".repeat(RANKING_CACHE_BYTES))]);
         cache.remember(Ranking::new("too big".into(), Arc::clone(&huge)));
         assert!(cache.get("too big").is_none());
         assert!(cache.get("second half").is_some());

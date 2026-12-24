@@ -62,6 +62,7 @@ target "demo" {
   args = {
     BUILDER               = "builder"
     RUNTIME               = "runtime"
+    BUILD_COMMIT          = BUILD_COMMIT
     RELEASE_LTO           = RELEASE_LTO
     RELEASE_CODEGEN_UNITS = RELEASE_CODEGEN_UNITS
   }

@@ -709,3 +709,113 @@ async fn the_page_reads_stored_shelves_and_queues_what_is_stale() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn the_job_list_names_the_book_its_error_and_how_to_try_again() {
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    use bookclerk_library::{EnqueueJobSpec, EnqueueOutcome, JobPayload};
+
+    let files = tempfile::tempdir().unwrap();
+    let (state, library) = crate::node_api::tests::test_state(&files).await;
+    let app = crate::api::router(std::sync::Arc::clone(&state), None);
+    library
+        .upsert_account("audible", "acct", "us", None, true, "audible")
+        .await
+        .unwrap();
+    library
+        .upsert_book(&bookclerk_library::NewBook::minimal(
+            "B0HOUND001",
+            "acct",
+            "us",
+            "The Hound",
+        ))
+        .await
+        .unwrap();
+    let queued = library
+        .enqueue_job(EnqueueJobSpec {
+            kind: JobKind::Acquire,
+            payload: JobPayload {
+                title: Some("B0HOUND001".into()),
+                account: Some("acct".into()),
+                force: true,
+                ..Default::default()
+            },
+            priority: 0,
+            max_attempts: 3,
+            max_pending: 10,
+            run_after: None,
+        })
+        .await
+        .unwrap();
+    let EnqueueOutcome::Created { id } = queued else {
+        panic!("not queued: {queued:?}");
+    };
+    let claimed = library
+        .claim_next_job(bookclerk_library::JobResourceClass::Network, "test", 60)
+        .await
+        .unwrap()
+        .expect("the job");
+    let fence = claimed.fence().unwrap();
+    library
+        .set_job_progress(&fence, "1/1 acquiring The Hound")
+        .await
+        .unwrap();
+    library
+        .fail_job_without_retry(&fence, "store", "the store stopped answering")
+        .await
+        .unwrap();
+
+    let (status, jobs) = get(&app, "/api/jobs").await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    let job = &jobs[0];
+    assert_eq!(job["id"], id.as_str());
+    assert_eq!(job["error"], "the store stopped answering");
+    assert_eq!(job["book"]["title"], "The Hound");
+    assert_eq!(job["title_id"], "B0HOUND001");
+    assert_eq!(job["superseded"], false);
+    assert_eq!(
+        job["retry"],
+        serde_json::json!({
+            "action": "acquire",
+            "account": "acct",
+            "titles": ["B0HOUND001"],
+            "force": true,
+            "pdf_only": false,
+        })
+    );
+
+    // The top bar's dot counts it until it is asked for again.
+    let (_, report) = get(&app, "/api/status").await;
+    assert_eq!(report["failed_jobs"], 1);
+    library
+        .enqueue_job(EnqueueJobSpec {
+            kind: JobKind::Acquire,
+            payload: claimed.payload.clone(),
+            priority: 0,
+            max_attempts: 3,
+            max_pending: 10,
+            run_after: None,
+        })
+        .await
+        .unwrap();
+    let (_, report) = get(&app, "/api/status").await;
+    assert_eq!(report["failed_jobs"], 0);
+    assert_eq!(report["active_scans"], 0);
+    library
+        .enqueue_job(EnqueueJobSpec {
+            kind: JobKind::Scan,
+            payload: JobPayload::default(),
+            priority: 0,
+            max_attempts: 1,
+            max_pending: 10,
+            run_after: None,
+        })
+        .await
+        .unwrap();
+    let (_, report) = get(&app, "/api/status").await;
+    assert_eq!(report["active_scans"], 1);
+
+    let (status, open) = get(&app, "/api/events/deliveries?open=true").await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(open, serde_json::json!([]));
+}

@@ -178,14 +178,6 @@ impl RefreshSchedule {
     }
 }
 
-/// The refresh lock of one kept account, shared by every link's pusher
-/// and every other caller that refreshes it
-/// ([`bookclerk_source::account_refresh_lock`]): a branch that keeps an
-/// account for two libraries must not refresh it twice at once.
-fn account_refresh_lock(key: &(String, String)) -> Arc<tokio::sync::Mutex<()>> {
-    bookclerk_source::account_refresh_lock(&key.0, &key.1)
-}
-
 /// How waiting for one refresh ended.
 enum RefreshWait {
     /// The storefront answered within the wait (or just as it ended).
@@ -193,6 +185,42 @@ enum RefreshWait {
     /// The wait gave up and the refresh is still running; it records its
     /// own outcome when it ends.
     StillRunning,
+}
+
+/// Refreshes a kept account's sign-in under its
+/// [`bookclerk_plugin_host::RefreshLease`], held through reading, refreshing
+/// and storing it: another link of this branch, or a scan or download here
+/// that needs the account, waits and then reads the refreshed sign-in.
+///
+/// # Returns
+///
+/// What the refresh did. When another node is still refreshing after the
+/// wait, nothing was done and the expiry is `0`, so the keeper looks again on
+/// its next pass instead of backing off.
+///
+/// # Errors
+///
+/// As [`bookclerk_source::ContentSource::refresh_credentials`], or when the
+/// lease cannot be read.
+async fn refresh_under_lease(
+    source: &dyn bookclerk_source::ContentSource,
+    scope: &bookclerk_library::SourceScope,
+    account_id: &str,
+    within: Duration,
+) -> Result<Option<bookclerk_source::CredentialRefresh>, bookclerk_source::SourceError> {
+    let Some(lease) =
+        bookclerk_plugin_host::RefreshLease::take(scope.store(), scope.plugin_key(), account_id)
+            .await
+            .map_err(|err| bookclerk_source::SourceError::api(err.to_string()))?
+    else {
+        return Ok(Some(bookclerk_source::CredentialRefresh {
+            refreshed: false,
+            valid_until_unix_ms: Some(0),
+        }));
+    };
+    let refreshed = source.refresh_credentials(scope, account_id, within).await;
+    lease.release().await;
+    refreshed
 }
 
 /// Works out when to look at a kept account again after a refresh, and
@@ -256,7 +284,10 @@ fn settle(
                 account_id,
                 "refreshing a kept store sign-in is taking long; its result is stored when it finishes"
             );
-            (now + REFRESH_RECHECK, None)
+            // Looked at again once it ends (`still_running` holds it back
+            // until then): it may have found the lease taken and done
+            // nothing, and a stored sign-in says when it expires.
+            (now, None)
         }
     }
 }
@@ -592,14 +623,10 @@ impl SignInPusher {
         // it inside `refresh_credentials`) even when this wait gives up.
         let (sender, answer) = tokio::sync::oneshot::channel();
         let account = account_id.to_owned();
-        let lock = account_refresh_lock(key);
         let failed_until = Arc::clone(&self.schedule.failed_until);
         let late_key = key.clone();
         let task = bookclerk_config::task::spawn(async move {
-            // Held through reading, refreshing and storing the sign-in: a
-            // second link waits, then reads the refreshed one.
-            let _held = lock.lock().await;
-            let refreshed = source.refresh_credentials(&scope, &account, within).await;
+            let refreshed = refresh_under_lease(source.as_ref(), &scope, &account, within).await;
             // Nobody waits any more after a timeout: the result is already
             // stored, and a late failure still backs the account off.
             if let Err(late) = sender.send(refreshed) {
@@ -632,6 +659,10 @@ impl SignInPusher {
 }
 
 #[cfg(test)]
+#[path = "keeper_lease_tests.rs"]
+mod lease_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -656,20 +687,6 @@ mod tests {
         assert_eq!(next_check(now, unix, Some(unix - hour)), now + PUSH_POLL);
         // No expiry said: the recheck interval.
         assert_eq!(next_check(now, unix, None), now + REFRESH_RECHECK);
-    }
-
-    #[test]
-    fn every_link_shares_one_refresh_lock_per_account() {
-        let key = ("p-lock".to_string(), "a".to_string());
-        let other = ("p-lock".to_string(), "b".to_string());
-        assert!(Arc::ptr_eq(
-            &account_refresh_lock(&key),
-            &account_refresh_lock(&key)
-        ));
-        assert!(!Arc::ptr_eq(
-            &account_refresh_lock(&key),
-            &account_refresh_lock(&other)
-        ));
     }
 
     #[test]
@@ -759,7 +776,7 @@ mod tests {
             (now + REFRESH_RECHECK, Some(Some(now + REFRESH_RECHECK)))
         );
         let (next, outcome) = settle("lib", &key, false, now, now_ms, RefreshWait::StillRunning);
-        assert_eq!((next, outcome), (now + REFRESH_RECHECK, None));
+        assert_eq!((next, outcome), (now, None));
     }
 
     #[test]

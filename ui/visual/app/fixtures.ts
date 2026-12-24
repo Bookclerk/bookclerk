@@ -278,6 +278,19 @@ function storeIcon(id: string): Answer {
   };
 }
 
+/** Deliveries in every state the Activity page lists: the plugin, the state, and what differs. */
+const DELIVERIES: [string, string, Record<string, unknown>][] = [
+  ["hardcover", "running", {}],
+  ["audiobookshelf", "pending", { attemptCount: 0 }],
+  [
+    "discord",
+    "dead_letter",
+    { attemptCount: 5, errorMessage: "the server refused the message (404)" },
+  ],
+  ["podcast-feed", "pending", { hasCheckpoint: true, invocationSequence: 2 }],
+  ["finished", "acked", { outcome: "ack" }],
+];
+
 /** The storefronts the sample library uses. */
 const SOURCES = [
   {
@@ -1172,8 +1185,21 @@ function workSummary(b: Book): Record<string, unknown> {
     narrators: b.narrators.split(", "),
     stores: [b.store],
     ...(LISTENING[b.id] ? { listening: LISTENING[b.id] } : {}),
+    ...(MATCHES[b.id] === undefined ? {} : { taste_match: MATCHES[b.id] }),
   };
 }
+
+/** How well the sample books match the owner's taste; a missing one is not known. */
+const MATCHES: Record<string, number> = {
+  "w-dracula": 91,
+  "w-frankenstein": 94,
+  "w-time": 88,
+  "w-war": 83,
+  "w-sherlock": 77,
+  "w-treasure": 64,
+  "w-moby": 58,
+  "w-alice": 31,
+};
 
 /** Where the owner is in the books they started; the operator listens to none. */
 const LISTENING: Record<
@@ -1240,6 +1266,7 @@ const FACETS: Record<string, (b: Book) => string[]> = {
   library_tag: () => ["Classics"],
   collection: () => [],
   tag: () => [],
+  match: (b) => ["60", "80"].filter((floor) => (MATCHES[b.id] ?? -1) >= Number(floor)),
   progress: (b) => {
     const at = LISTENING[b.id];
     const stage = at?.position_ms ? "listening" : at?.is_finished ? "finished" : "not_started";
@@ -1281,6 +1308,9 @@ function libraryAnswer(pathname: string, search: string): Answer | undefined {
       ) &&
       (!q || `${b.title} ${b.authors}`.toLowerCase().includes(q)),
   );
+  if (params.get("sort") === "for_you") {
+    found.sort((a, b) => (MATCHES[b.id] ?? -1) - (MATCHES[a.id] ?? -1));
+  }
   if (params.get("sort") === "added") found.sort((a, b) => a.boughtDaysAgo - b.boughtDaysAgo);
   return {
     json: {
@@ -1549,6 +1579,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         discover_excluded_sources: [],
         theme: "system",
         taste_chart: "treemap",
+        show_taste_match: true,
         library_layout: "shelves",
       },
     }),
@@ -1562,6 +1593,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         discover_excluded_sources: [],
         theme: "system",
         taste_chart: "treemap",
+        show_taste_match: true,
         library_layout: "shelves",
       },
     }),
@@ -1745,16 +1777,18 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         pending: 1,
         error: 1,
         in_progress: 1,
+        failed_jobs: 1,
+        active_scans: 1,
         listen: "127.0.0.1:8787",
         storage_backend: "local",
         auth_enabled: true,
         events: {
-          pending: 0,
+          pending: 1,
           running: 1,
-          suspended: 0,
-          dead_letter: 0,
+          suspended: 1,
+          dead_letter: 1,
           acked: 1840,
-          oldest_pending_age_secs: null,
+          oldest_pending_age_secs: 40,
           retries_total: 3,
           suspensions_total: 0,
           dead_letters_total: 0,
@@ -1769,17 +1803,40 @@ function signedIn(viewer: "owner" | "operator"): Routes {
           id: "job-3",
           kind: "acquire",
           status: "running",
-          detail: "Frankenstein; or, The Modern Prometheus",
+          detail: "62%",
           progress: "62%",
           attempt_count: 1,
           max_attempts: 3,
           created_at: ago(4),
+          title_id: "B0SAMPLE02",
+          book: { work_id: "wrk-frankenstein", title: "Frankenstein; or, The Modern Prometheus" },
+          pdf_only: false,
+          superseded: false,
+        },
+        {
+          id: "job-4",
+          kind: "acquire",
+          status: "pending",
+          detail: null,
+          attempt_count: 0,
+          max_attempts: 3,
+          created_at: ago(3),
+          title_id: "B0SAMPLE03",
+          book: { work_id: "wrk-adventures", title: "The Adventures of Sherlock Holmes" },
+          pdf_only: false,
+          superseded: false,
         },
         {
           id: "job-2",
           kind: "acquire",
           status: "failed",
-          detail: "The Time Machine",
+          detail: "Echo Books stopped answering",
+          error: "Echo Books stopped answering",
+          title_id: "B0SAMPLE04",
+          book: { work_id: "wrk-time-machine", title: "The Time Machine" },
+          pdf_only: false,
+          superseded: false,
+          retry: { action: "acquire", titles: ["B0SAMPLE04"], force: false, pdf_only: false },
           attempt_count: 3,
           max_attempts: 3,
           error_kind: "store_unavailable",
@@ -1795,10 +1852,59 @@ function signedIn(viewer: "owner" | "operator"): Routes {
           max_attempts: 3,
           created_at: ago(90),
           finished_at: ago(88),
+          pdf_only: false,
+          superseded: false,
+        },
+        {
+          id: "job-0",
+          kind: "acquire",
+          status: "succeeded",
+          detail: "acquired=1 matched=0 failed=0",
+          progress: "acquired=1 matched=0 failed=0",
+          attempt_count: 1,
+          max_attempts: 3,
+          created_at: ago(1500),
+          finished_at: ago(1490),
+          title_id: "B0SAMPLE05",
+          book: { work_id: "wrk-dracula", title: "Dracula" },
+          pdf_only: false,
+          superseded: false,
+        },
+        {
+          id: "sweep-1",
+          kind: "cache_sweep",
+          status: "succeeded",
+          detail: null,
+          attempt_count: 1,
+          max_attempts: 3,
+          created_at: ago(120),
+          finished_at: ago(120),
+          pdf_only: false,
+          superseded: false,
         },
       ],
     }),
-    "GET /api/events/deliveries": () => ({ json: [] }),
+    "GET /api/events/deliveries": () => ({
+      json: DELIVERIES.map(([pluginId, state, more]) => ({
+        id: `evt-${pluginId}:${pluginId}`,
+        eventId: `evt-${pluginId}`,
+        pluginId,
+        queueName: pluginId,
+        state,
+        attemptCount: 1,
+        leaseGeneration: 1,
+        invocationSequence: 0,
+        outcome: null,
+        errorMessage: null,
+        runAfter: ago(1),
+        updatedAt: ago(1),
+        cancelRequested: false,
+        resourceClass: "network",
+        resumePending: false,
+        hasCheckpoint: false,
+        ...more,
+      })),
+    }),
     "GET /api/config/join/sharing": () => ({ json: { libraries: [] } }),
     "GET /api/portal/connections": () => ({
       json: {
@@ -2595,6 +2701,31 @@ function entityAnswer(pathname: string, role: string | null): Answer | undefined
         name,
         role: narrator ? "narrator" : "author",
         store: { filling: false },
+        about: narrator
+          ? { filling: false, editable: true }
+          : {
+              biography: {
+                text: `${name} wrote for magazines before the first of the novels found its readers, and kept both going for the rest of a long career.\n\nThe books have been read aloud since the earliest days of recording, by dozens of narrators in many languages.`,
+                source: {
+                  provider: "wikipedia",
+                  name: "Wikipedia",
+                  url: "https://en.wikipedia.example/wiki/Sample",
+                  licence: "CC-BY-SA-4.0",
+                },
+              },
+              picture: {
+                image_path: `/api/covers/${held[0]?.edition ?? "sign"}`,
+                source: {
+                  provider: "wikipedia",
+                  name: "Wikimedia Commons",
+                  url: "https://commons.wikimedia.example/wiki/File:Sample.jpg",
+                  credit: "A. Photographer",
+                  licence: "Public domain",
+                },
+              },
+              filling: false,
+              editable: true,
+            },
         held: held.map((b) => ({ ...workSummary(b), cover_path: `/api/covers/${b.edition}` })),
         series: seriesNames.map((n) => ({
           id: entityId("ser", n),

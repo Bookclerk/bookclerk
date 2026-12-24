@@ -65,6 +65,7 @@ pub const METHOD_NAMES: &[&str] = &[
     chapters::NAME,
     editions::NAME,
     passages::NAME,
+    person::NAME,
     download_media::NAME,
     parse::NAME,
     render::NAME,
@@ -268,6 +269,15 @@ pub mod editions {
 pub mod passages {
     /// Wire method name `"passages"`.
     pub const NAME: &str = "passages";
+}
+
+/// A biography and a picture of one author or narrator (Cap'n Proto
+/// `MetadataProvider.person`).
+///
+/// Params: [`crate::MetadataPersonParams`]. Result: [`crate::MetadataPerson`].
+pub mod person {
+    /// Wire method name `"person"`.
+    pub const NAME: &str = "person";
 }
 
 /// Cover image bodies streamed into a host sink (Cap'n Proto

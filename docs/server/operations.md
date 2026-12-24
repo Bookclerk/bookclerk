@@ -93,7 +93,7 @@ them in.
 | `POST /api/library/scan` (also `/scan`) | Yes | Queue a scan. Any user may call `/api/library/scan`; a Member or an Administrator whose library-wide switch is off scans only the store accounts linked to them. The `/scan` alias stays with Administrators |
 | `POST /api/library/acquire` (also `/acquire`) | Yes | Queue an acquire. Any user may call `/api/library/acquire`; a Member or an Administrator whose library-wide switch is off acquires only from the store accounts linked to them. `editions` queues editions from a work's detail. The `/acquire` alias stays with Administrators |
 | `POST /api/library/convert` | Yes | Queue a convert: add a copy (`copy`, such as `{"format": "mp3", "quality": "64k-mono"}`) to stored books named by `titles` or `editions`, beside the original (see [Adding a copy to a stored book](output.md#adding-a-copy-to-a-stored-book)). Operator, Owners and Administrators only |
-| `GET /api/library/works` | Yes | The library's works, one row per work, paged by cursor and filterable by media kind, kind, acquire status, account, any facet, or several facets at once (`filters`); each carries its narrators, stores and the caller's place in it; `q` searches titles, people, series and store identifiers |
+| `GET /api/library/works` | Yes | The library's works, one row per work, paged by cursor and filterable by media kind, kind, acquire status, account, any facet, or several facets at once (`filters`); each carries its narrators, stores and the caller's place in it; `q` searches titles, people, series and store identifiers and, with an embedding model, what the works are about ([Library search](../internals/library-search.md)) |
 | `GET /api/library/works/{id}` | Yes | One work with its editions, store listings, holdings and the caller's own state |
 | `GET`/`PUT /api/library/works/{id}/tags` | Provisioner | A work's library tags, or replace the ones set in Bookclerk (sidecar tags stay); `facet=library_tag` filters the works list by one |
 | `GET`/`PUT /api/library/collections` | Provisioner | The library's collections (names and storage folder prefixes), or replace them; a change re-indexes the Library, and `facet=collection` filters the works list by one |
@@ -101,7 +101,7 @@ them in.
 | `POST /api/library/works/{id}/split` | Provisioner | Split a wrongly merged work: up to 256 of its expressions move, with their editions, listings and holdings, to a new work that copies its title, credits, series and each person's own state (finished, ratings, tags, reading status and dates, and review); a copied review starts with "Also post on" off, so it is not posted twice; new listings with the same title keep joining the original |
 | `GET /api/library/conflicts` | Provisioner | The identifier clashes and ambiguous matches the resolver left for an Administrator, paged by cursor |
 | `GET /api/library/editions/{id}/cover` | Yes | The JPEG cover written beside an acquired edition's file, when this node runs a local destination |
-| `GET /api/jobs` (also `/jobs`) | Yes | The durable job list: progress, attempts, times |
+| `GET /api/jobs` (also `/jobs`) | Yes | The durable job list: the newest 100, older ones that still wait or run (at most 500 of each), and older failures nothing has repeated (at most 200); each with its progress, error, attempts, times, the book it is about and how to ask for it again |
 | `POST /api/jobs/{id}/cancel` | Yes | Cancel pending work, or ask running work to stop |
 | `/` | None | The web app, when `ui/dist` is present |
 
@@ -625,7 +625,9 @@ The image holds the same bundle as a platform release
 `bookclerkd`, `bookclerk-media-worker`, `bookclerk-jail`,
 `bookclerk-workerd`, the pinned `workerd`, the web app, and the `sqlite`,
 `local`, `embedder`, `media_download` and `metadata_files` platform plugins
-in `/opt/bookclerk/plugins/`.
+in `/opt/bookclerk/plugins/`. `LICENSE` and `THIRD-PARTY-NOTICES.txt` there
+give the license of Bookclerk and of the software it bundles; Debian's own
+packages keep theirs in `/usr/share/doc/`.
 
 ### Published images
 

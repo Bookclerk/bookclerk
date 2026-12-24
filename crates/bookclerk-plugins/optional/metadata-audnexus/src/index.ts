@@ -15,12 +15,14 @@ import {
   type MetadataChapters,
   type MetadataChaptersParams,
   type MetadataLookupParams,
+  type MetadataPerson,
+  type MetadataPersonParams,
   type MetadataRecord,
   type PluginDescribe,
 } from "@bookclerk/plugin-sdk/workerd";
 import type { Env } from "../bookclerk-configuration.js";
 import { ProviderFailure } from "./audnexus.ts";
-import { chapters, lookup, type ClientOptions } from "./client.ts";
+import { chapters, lookup, person, type ClientOptions } from "./client.ts";
 import { VERSION } from "./version.ts";
 
 /**
@@ -42,7 +44,7 @@ export async function guarded<T>(call: () => Promise<T>): Promise<T> {
 /** How the isolate reaches Audnexus. */
 const OPTIONS: ClientOptions = { fetch: (url, init) => fetch(url, init), version: VERSION };
 
-/** `metadata` entrypoint: book records and chapter layouts by ASIN. */
+/** `metadata` entrypoint: book records, chapter layouts and authors by ASIN. */
 export class Metadata extends MetadataEntrypoint<Env> {
   /**
    * Reports ready without a request, so a probe never spends Audnexus's
@@ -72,6 +74,16 @@ export class Metadata extends MetadataEntrypoint<Env> {
    */
   override chapters(params: MetadataChaptersParams): Promise<MetadataChapters> {
     return guarded(() => chapters(OPTIONS, params));
+  }
+
+  /**
+   * Biography and picture of a person with an Audible author ASIN.
+   *
+   * @param params - The person's ids and the wanted languages.
+   * @returns What the author page says; empty lists for everyone else.
+   */
+  override person(params: MetadataPersonParams): Promise<MetadataPerson> {
+    return guarded(() => person(OPTIONS, params));
   }
 }
 
