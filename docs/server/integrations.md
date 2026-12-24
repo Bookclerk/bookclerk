@@ -108,7 +108,8 @@ as the sign-in issuer and in shareable invite links:
 - Reports health through `integrations status` and `integrations test`.
 - On `book_acquired`, asks Audiobookshelf to scan the library
   `library_id` names, when `notify_scan_on_acquire` is on. A scan request
-  that fails is retried.
+  that fails is retried. It asks again on `book_acquire_reset`, so a book
+  whose files are gone leaves Audiobookshelf too.
 - Can watch Audiobookshelf users with `pollEvents`, so the host can mint
   claim tickets. See [Watching users](#watching-users).
 - Lets people sign back in with Audiobookshelf credentials
@@ -389,33 +390,30 @@ bookclerk plugins deploy wikipedia
 
 ## Cover images and samples
 
-The optional `media_download` plugin downloads cover art and storefronts'
-audio samples for Bookclerk. Bookclerk never fetches a cover or sample URL
-from a store or catalog itself; it asks a deployed media downloader, which
-streams each body back to the host. Bookclerk treats every body as
+The `media_download` plugin downloads cover art and storefronts'
+audio samples for Bookclerk. It ships with every install and is on by
+default, so there is nothing to set up. Bookclerk never fetches a cover or
+sample URL from a store or catalog itself; it asks a deployed media
+downloader, which streams each body back to the host. Bookclerk treats every body as
 untrusted: it checks the real file type, decodes it with size limits and
 re-encodes it before storing or playing it.
 
-Cover art and samples live on each store's and catalog's own servers, so this plugin
-asks for **any public website** (`*`) rather than a list of hosts. That
+Cover art and samples live on each store's and catalog's own servers, so
+this plugin asks for **any public website** (`*`) rather than a list of hosts. That
 grant never reaches IP addresses, `localhost`, or private, loopback or
 cloud-metadata addresses, even through a public name that resolves to
 one.
 
-To turn it on, install it as
-[Installing plugins](plugins.md#installing-plugins) describes, then:
+As a [platform plugin](../plugins/capabilities.md#platform-guests) it
+gets that access without asking. To stop a node from downloading covers
+and samples, turn the plugin off there; titles then show placeholder
+covers and offer no samples:
 
-1. Approve its network access:
+```sh
+bookclerk plugins undeploy media_download
+```
 
-   ```sh
-   bookclerk plugins approve media_download --yes
-   ```
-
-2. Deploy it:
-
-   ```sh
-   bookclerk plugins deploy media_download
-   ```
+`bookclerk plugins deploy media_download` turns it back on.
 
 Each call fetches at most 32 URLs, four at a time, each capped in size
 and time: 10 MiB and 15 seconds for an image, 32 MiB and 60 seconds for
@@ -613,8 +611,9 @@ bookclerk nodes set --library-cache-budget           # back to the library's
 
 ## Metadata files
 
-The optional `metadata_files` plugin reads and writes the metadata files
-that tools without a plugin of their own keep next to a book's audio:
+The `metadata_files` plugin reads and writes the metadata files that tools
+without a plugin of their own keep next to a book's audio. It ships with
+every install and is on by default. It handles:
 
 - **OPF** (`*.opf`, such as Calibre's `metadata.opf`): title,
   description, publisher, date, language, genres, ISBN and ASIN,
@@ -644,16 +643,14 @@ and checks every answer, so a damaged or hostile file can at most be
 reported as unreadable.
 
 > [!NOTE]
-> Bookclerk does not look for these files yet. The plugin can be
-> installed and deployed now, and the metadata file sync work will start
-> using it to read files on storage.
+> Bookclerk does not look for these files yet. The plugin is on and ready,
+> and the metadata file sync work will start using it to read files on
+> storage. Until then it changes nothing in your library.
 
-To turn it on, install it as
-[Installing plugins](plugins.md#installing-plugins) describes, then deploy
-it. There is no network access to approve:
+To turn it off on a node:
 
 ```sh
-bookclerk plugins deploy metadata_files
+bookclerk plugins undeploy metadata_files
 ```
 
 ## Claim tickets and Accounts

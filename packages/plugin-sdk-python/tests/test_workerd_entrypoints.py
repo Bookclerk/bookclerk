@@ -295,6 +295,16 @@ class LoginRequestDefaultTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ctx.exception.code, "unsupported")
 
 
+class SignInFinishedTests(unittest.TestCase):
+    def test_the_last_answer_says_so_on_the_wire(self) -> None:
+        from bookclerk_plugin_sdk import _wire
+
+        for finished in (False, True):
+            answer = {"status": 200, "headers": [], "body": b"done", "finished": finished}
+            sent = _wire._encode_message(_wire._sign_in_response_codec, answer)
+            self.assertEqual(_wire._decode_message(_wire._sign_in_response_codec, sent), answer)
+
+
 class EntityListingDefaultTests(unittest.IsolatedAsyncioTestCase):
     async def test_listed_and_unsupported_by_default(self) -> None:
         self.assertIn("listSeries", workerd_module.STOREFRONT_METHODS)

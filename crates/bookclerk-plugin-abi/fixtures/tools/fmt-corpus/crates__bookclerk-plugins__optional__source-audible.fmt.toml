@@ -1,6 +1,7 @@
 api_version = 3
 id = "audible"
 name = "Audible"
+description = "Connects Audible accounts: lists their books, searches the store and downloads what they own."
 version = "0.1.0"
 logo = "https://www.google.com/s2/favicons?domain=audible.com&sz=128"
 runtime = "native"

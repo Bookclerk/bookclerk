@@ -17,7 +17,7 @@
 use serde::Deserialize;
 
 use super::playback::{
-    PlaybackMs, PlaybackProgressEdit, PlaybackSync, PlayerKind, ProgressCursor,
+    PlaybackMs, EditionProgressEdit, PlaybackSync, PlayerKind, ProgressCursor,
     MAX_BOOKMARK_TITLE_BYTES, MAX_PLAYBACK_MS, MAX_PLAYER_NAME_BYTES,
 };
 use crate::error::{LibraryError, Result};
@@ -415,8 +415,8 @@ impl ProgressEditBody {
     ///
     /// Returns [`LibraryError::Invalid`] naming the field that is too
     /// large.
-    pub fn validate(self) -> Result<PlaybackProgressEdit> {
-        Ok(PlaybackProgressEdit {
+    pub fn validate(self) -> Result<EditionProgressEdit> {
+        Ok(EditionProgressEdit {
             position: self
                 .position_ms
                 .map(|ms| length("position_ms", ms))
@@ -438,7 +438,7 @@ impl ProgressEditBody {
 /// Returns [`LibraryError::Invalid`] for a body over
 /// [`MAX_PLAYBACK_BODY_BYTES`], bytes that are not the body's JSON shape
 /// or a length past [`MAX_PLAYBACK_MS`].
-pub fn parse_progress_edit_request(body: &[u8]) -> Result<PlaybackProgressEdit> {
+pub fn parse_progress_edit_request(body: &[u8]) -> Result<EditionProgressEdit> {
     read_body::<ProgressEditBody>(body, "progress body")?.validate()
 }
 
@@ -869,7 +869,7 @@ mod tests {
     fn a_progress_body_sets_only_what_it_names() {
         assert_eq!(
             parse_progress_edit_request(b"{}").unwrap(),
-            PlaybackProgressEdit {
+            EditionProgressEdit {
                 position: None,
                 duration: None,
                 finished: None

@@ -46,6 +46,23 @@ fn request_outcomes_split_slowness_from_faults() {
     );
 }
 
+/// A clerk waits longer than the library's client does, and the library
+/// answers before that client gives up (30 s).
+#[test]
+fn clerk_store_routes_outlast_the_library_call() {
+    use bookclerk_node_proto::{CLERK_STORE_PASSWORD_PATH, CLERK_STORE_SIGN_IN_PATH};
+    let client = std::time::Duration::from_secs(30);
+    for path in ["", "/sign-in", "/password"] {
+        let path = format!("/api/config/clerk/stores{path}");
+        assert!(super::api_timeout_for_path(&path) > client, "{path}");
+    }
+    for path in [CLERK_STORE_SIGN_IN_PATH, CLERK_STORE_PASSWORD_PATH] {
+        let budget = super::api_timeout_for_path(path);
+        assert!(budget < client, "{path}");
+        assert!(budget > std::time::Duration::from_secs(8), "{path}");
+    }
+}
+
 /// Sample routes outlast the media worker's own limit, and the
 /// title-sample lookup outlasts its store calls.
 #[test]

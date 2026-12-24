@@ -1,6 +1,7 @@
 api_version = 3
 id = "local"
 name = "Local output"
+description = "Stores your audiobooks in a folder on this computer."
 version = "0.1.0"
 logo = "assets/logo.svg"
 runtime = "native"

@@ -14,6 +14,7 @@ use bookclerk_plugin_abi::{DbType, DbValue, TypedDbStatement};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 
 use super::person_records::person_change;
+use super::personal_events::ChangeOrigin;
 use super::{now_str, parse_dt, LibraryStore};
 use crate::entities::{account_links, portal_identities, user_title_state};
 use crate::error::Result;
@@ -24,7 +25,8 @@ use crate::store_support::batch;
 use bookclerk_node_proto::PersonKind;
 
 impl LibraryStore {
-    /// Records `fields` as `user_id`'s state for `work_id`.
+    /// Records `fields`, read from another program's library, as
+    /// `user_id`'s state for `work_id`.
     ///
     /// Fields left `None` keep their stored value (a new row starts
     /// unfinished, unrated and untagged). New tags also replace the work's
@@ -47,6 +49,7 @@ impl LibraryStore {
         work_id: &str,
         fields: &UserBookFields,
     ) -> Result<()> {
+        let before = self.personal_state(user_id, work_id).await?;
         let mut statements = user_title_state_upsert(user_id, work_id, fields, &now_str()).to_vec();
         if let Some(tags) = fields.tags.as_deref() {
             statements.extend(user_work_tags_replace(user_id, work_id, tags));
@@ -76,6 +79,8 @@ impl LibraryStore {
         if let Some(bump_index) = bump_index {
             self.record_browse_change(&reply, bump_index, work_id);
         }
+        self.publish_personal_changes(user_id, work_id, &before, ChangeOrigin::Import)
+            .await;
         Ok(())
     }
 
@@ -107,6 +112,7 @@ impl LibraryStore {
         work_id: &str,
         edit: &UserStateEdit,
     ) -> Result<Option<UserTitleState>> {
+        let before = self.personal_state(user_id, work_id).await?;
         let (mut statements, bump_index) = title_state_edit_statements(user_id, work_id, edit);
         statements.extend(person_change(
             user_id,
@@ -121,6 +127,8 @@ impl LibraryStore {
         if let Some(bump_index) = bump_index {
             self.record_browse_change(&reply, bump_index, work_id);
         }
+        self.publish_personal_changes(user_id, work_id, &before, ChangeOrigin::Patron)
+            .await;
         self.user_title_state(user_id, work_id).await
     }
 

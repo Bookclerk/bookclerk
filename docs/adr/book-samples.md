@@ -36,7 +36,7 @@ own sample player and audio element, never the book player, and pauses a
 book that is playing before it starts. The sample player shows in the
 page's player bar in place of the book, so a sample carries on while the
 patron moves around the app, and drives the system's media controls while
-it is loaded (amended 2026-11-30). Nothing a sample does reaches `playback_progress`,
+it is loaded (amended 2026-11-30). Nothing a sample does reaches `edition_progress`,
 `playback_sessions`, listening history or Discover.
 
 ### 2. Cut and encoded by the media worker

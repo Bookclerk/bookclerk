@@ -59,7 +59,8 @@ pub enum BundledSyncAction {
     Updated,
     /// The installed tree is trusted and byte-identical to the bundled copy.
     Current,
-    /// Another directory under `$FILES_DIR/plugins` claims this alias; nothing was touched.
+    /// Another directory under `$FILES_DIR/plugins` or another plugin search
+    /// folder claims this alias; nothing was touched.
     AliasOccupied {
         /// The occupying directory.
         path: PathBuf,
@@ -114,6 +115,9 @@ pub fn bundled_plugins_dir_beside(exe: &Path) -> Option<PathBuf> {
 ///
 /// * `bundle` - Directory holding `<PluginKey fs-id>/plugin.toml` trees.
 /// * `files_dir` - Host `$BOOKCLERK_FILES_DIR` that owns `install-ledger.json`.
+/// * `search_dirs` - Every folder this host discovers plugins in. A plugin
+///   there that already uses a bundled plugin's alias keeps it: two plugins
+///   with one alias stop discovery, and with it the library database.
 ///
 /// # Returns
 ///
@@ -123,7 +127,11 @@ pub fn bundled_plugins_dir_beside(exe: &Path) -> Option<PathBuf> {
 ///
 /// Returns an error only when the bundle or `files_dir/plugins` cannot be
 /// resolved, or the mutation lock cannot be taken.
-pub fn sync_bundled_platform(bundle: &Path, files_dir: &Path) -> Result<Vec<BundledSync>> {
+pub fn sync_bundled_platform(
+    bundle: &Path,
+    files_dir: &Path,
+    search_dirs: &[PathBuf],
+) -> Result<Vec<BundledSync>> {
     if !bundle.is_dir() {
         return Ok(Vec::new());
     }
@@ -135,7 +143,7 @@ pub fn sync_bundled_platform(bundle: &Path, files_dir: &Path) -> Result<Vec<Bund
     let mut rows = Vec::new();
     let mut pending = Vec::new();
     for artifact in PLATFORM_ARTIFACTS {
-        match inspect(artifact, bundle, files_dir, &plugins_root) {
+        match inspect(artifact, bundle, files_dir, &plugins_root, search_dirs) {
             Ok(None) => {}
             Ok(Some(Inspection {
                 plan: Plan::Install { .. },
@@ -158,7 +166,7 @@ pub fn sync_bundled_platform(bundle: &Path, files_dir: &Path) -> Result<Vec<Bund
     sweep_leftovers(&plugins_root);
     for artifact in pending {
         // Another process may have installed it while we waited for the lock.
-        let row = match inspect(artifact, bundle, files_dir, &plugins_root) {
+        let row = match inspect(artifact, bundle, files_dir, &plugins_root, search_dirs) {
             Ok(None) => continue,
             Ok(Some(found)) => match found.plan {
                 Plan::Install { existed } => match install(&found, files_dir, &plugins_root) {
@@ -245,6 +253,7 @@ fn inspect(
     bundle: &Path,
     files_dir: &Path,
     plugins_root: &Path,
+    search_dirs: &[PathBuf],
 ) -> Result<Option<Inspection>> {
     let leaf = artifact.plugin_key().fs_id();
     let src = bundle.join(&leaf);
@@ -271,7 +280,9 @@ fn inspect(
     let payload_sha = payload_root_sha256(&src)?;
 
     let dest = plugins_root.join(&leaf);
-    let plan = if let Some(path) = alias_occupant(plugins_root, &leaf, artifact.manifest_id)? {
+    let plan = if let Some(path) = alias_occupant(plugins_root, &leaf, artifact.manifest_id)?
+        .or_else(|| alias_elsewhere(search_dirs, plugins_root, artifact.manifest_id))
+    {
         Plan::AliasOccupied(path)
     } else if fs::symlink_metadata(&dest).is_err() {
         Plan::Install { existed: false }
@@ -346,6 +357,29 @@ fn alias_occupant(plugins_root: &Path, own_leaf: &str, alias: &str) -> Result<Op
         }
     }
     Ok(None)
+}
+
+/// A plugin outside `plugins_root` that claims `alias`: a search folder that
+/// is one plugin itself, or a plugin folder inside one, as discovery reads
+/// them. A folder that cannot be read, or whose manifest does not parse, is
+/// skipped, because discovery cannot load a plugin from it either.
+fn alias_elsewhere(search_dirs: &[PathBuf], plugins_root: &Path, alias: &str) -> Option<PathBuf> {
+    let own = plugins_root.canonicalize().ok();
+    let claims = |dir: &Path| {
+        read_manifest(dir).is_ok_and(|manifest| manifest.id.eq_ignore_ascii_case(alias))
+    };
+    search_dirs
+        .iter()
+        .filter(|dir| dir.as_path() != plugins_root && dir.canonicalize().ok() != own)
+        .find_map(|dir| {
+            if claims(dir) {
+                return Some(dir.clone());
+            }
+            fs::read_dir(dir)
+                .ok()?
+                .filter_map(|entry| Some(entry.ok()?.path()))
+                .find(|path| claims(path))
+        })
 }
 
 /// Parses `<root>/plugin.toml`.
@@ -613,7 +647,7 @@ mode = "deny"
     fn installs_missing_tree_and_stamps_the_ledger() {
         let bundle = bundle_with_sqlite("0.1.0", b"guest-v1");
         let files = tempfile::tempdir().unwrap();
-        let rows = sync_bundled_platform(bundle.path(), files.path()).unwrap();
+        let rows = sync_bundled_platform(bundle.path(), files.path(), &[]).unwrap();
         assert_eq!(rows[0].artifact, sqlite());
         assert_eq!(only_action(&rows), &BundledSyncAction::Installed);
         assert_eq!(provenance(files.path()), PluginProvenance::PlatformBundled);
@@ -632,7 +666,7 @@ mode = "deny"
             .unwrap();
         let relative = PathBuf::from(dir.path().file_name().unwrap());
         assert!(relative.is_relative());
-        let rows = sync_bundled_platform(bundle.path(), &relative).unwrap();
+        let rows = sync_bundled_platform(bundle.path(), &relative, &[]).unwrap();
         assert_eq!(only_action(&rows), &BundledSyncAction::Installed);
         assert_eq!(provenance(dir.path()), PluginProvenance::PlatformBundled);
     }
@@ -641,19 +675,28 @@ mode = "deny"
     fn second_sync_is_current_and_takes_no_lock() {
         let bundle = bundle_with_sqlite("0.1.0", b"guest-v1");
         let files = tempfile::tempdir().unwrap();
-        sync_bundled_platform(bundle.path(), files.path()).unwrap();
+        sync_bundled_platform(bundle.path(), files.path(), &[]).unwrap();
         // Holding the lock would deadlock a sync that tried to take it.
         let _held = PluginMutationLock::acquire(files.path()).unwrap();
-        let rows = sync_bundled_platform(bundle.path(), files.path()).unwrap();
+        let rows = sync_bundled_platform(bundle.path(), files.path(), &[]).unwrap();
         assert_eq!(only_action(&rows), &BundledSyncAction::Current);
     }
 
     #[test]
     fn different_build_replaces_the_install() {
         let files = tempfile::tempdir().unwrap();
-        sync_bundled_platform(bundle_with_sqlite("0.1.0", b"old").path(), files.path()).unwrap();
-        let rows = sync_bundled_platform(bundle_with_sqlite("0.1.0", b"new").path(), files.path())
-            .unwrap();
+        sync_bundled_platform(
+            bundle_with_sqlite("0.1.0", b"old").path(),
+            files.path(),
+            &[],
+        )
+        .unwrap();
+        let rows = sync_bundled_platform(
+            bundle_with_sqlite("0.1.0", b"new").path(),
+            files.path(),
+            &[],
+        )
+        .unwrap();
         assert_eq!(only_action(&rows), &BundledSyncAction::Updated);
         assert_eq!(
             fs::read(sqlite_dest(files.path()).join("guest")).unwrap(),
@@ -665,10 +708,18 @@ mode = "deny"
     #[test]
     fn bundle_is_authoritative_over_a_newer_install() {
         let files = tempfile::tempdir().unwrap();
-        sync_bundled_platform(bundle_with_sqlite("0.2.0", b"newer").path(), files.path()).unwrap();
-        let rows =
-            sync_bundled_platform(bundle_with_sqlite("0.1.0", b"older").path(), files.path())
-                .unwrap();
+        sync_bundled_platform(
+            bundle_with_sqlite("0.2.0", b"newer").path(),
+            files.path(),
+            &[],
+        )
+        .unwrap();
+        let rows = sync_bundled_platform(
+            bundle_with_sqlite("0.1.0", b"older").path(),
+            files.path(),
+            &[],
+        )
+        .unwrap();
         assert_eq!(only_action(&rows), &BundledSyncAction::Updated);
         assert_eq!(
             fs::read(sqlite_dest(files.path()).join("guest")).unwrap(),
@@ -680,14 +731,39 @@ mode = "deny"
     fn modified_install_is_repaired() {
         let files = tempfile::tempdir().unwrap();
         let bundle = bundle_with_sqlite("0.1.0", b"bundled");
-        sync_bundled_platform(bundle.path(), files.path()).unwrap();
+        sync_bundled_platform(bundle.path(), files.path(), &[]).unwrap();
         let dest = sqlite_dest(files.path());
         fs::write(dest.join("guest"), b"tampered").unwrap();
         assert_eq!(provenance(files.path()), PluginProvenance::Modified);
-        let rows = sync_bundled_platform(bundle.path(), files.path()).unwrap();
+        let rows = sync_bundled_platform(bundle.path(), files.path(), &[]).unwrap();
         assert_eq!(only_action(&rows), &BundledSyncAction::Updated);
         assert_eq!(fs::read(dest.join("guest")).unwrap(), b"bundled");
         assert_eq!(provenance(files.path()), PluginProvenance::PlatformBundled);
+    }
+
+    #[test]
+    fn alias_used_in_another_search_folder_is_left_alone() {
+        let bundle = bundle_with_sqlite("0.1.0", b"bundled");
+        let staged = tempfile::tempdir().unwrap();
+        let old = staged.path().join("older-copy");
+        write_sqlite(&old, "0.0.9", b"older");
+        for search in [staged.path().to_path_buf(), old.clone()] {
+            let files = tempfile::tempdir().unwrap();
+            let dirs = [search, files.path().join("plugins")];
+            let rows = sync_bundled_platform(bundle.path(), files.path(), &dirs).unwrap();
+            assert_eq!(
+                only_action(&rows),
+                &BundledSyncAction::AliasOccupied { path: old.clone() }
+            );
+            assert!(!sqlite_dest(files.path()).exists());
+        }
+        // Another plugin's folder, or a missing one, is no obstacle.
+        let files = tempfile::tempdir().unwrap();
+        let dirs = [staged.path().join("missing"), files.path().join("plugins")];
+        let rows = sync_bundled_platform(bundle.path(), files.path(), &dirs).unwrap();
+        assert_eq!(only_action(&rows), &BundledSyncAction::Installed);
+        let rows = sync_bundled_platform(bundle.path(), files.path(), &dirs).unwrap();
+        assert_eq!(only_action(&rows), &BundledSyncAction::Current);
     }
 
     #[test]
@@ -695,9 +771,12 @@ mode = "deny"
         let files = tempfile::tempdir().unwrap();
         let other = files.path().join("plugins").join("third-party-db");
         write_sqlite(&other, "9.9.9", b"third-party");
-        let rows =
-            sync_bundled_platform(bundle_with_sqlite("0.1.0", b"guest").path(), files.path())
-                .unwrap();
+        let rows = sync_bundled_platform(
+            bundle_with_sqlite("0.1.0", b"guest").path(),
+            files.path(),
+            &[],
+        )
+        .unwrap();
         assert_eq!(
             only_action(&rows),
             &BundledSyncAction::AliasOccupied { path: other }
@@ -714,9 +793,12 @@ mode = "deny"
         let files = tempfile::tempdir().unwrap();
         let legacy = files.path().join("plugins").join("sqlite");
         fs::create_dir_all(&legacy).unwrap();
-        let rows =
-            sync_bundled_platform(bundle_with_sqlite("0.1.0", b"guest").path(), files.path())
-                .unwrap();
+        let rows = sync_bundled_platform(
+            bundle_with_sqlite("0.1.0", b"guest").path(),
+            files.path(),
+            &[],
+        )
+        .unwrap();
         assert_eq!(
             only_action(&rows),
             &BundledSyncAction::AliasOccupied { path: legacy }
@@ -740,7 +822,7 @@ mode = "deny"
             b"guest",
         );
         let files = tempfile::tempdir().unwrap();
-        let rows = sync_bundled_platform(bundle.path(), files.path()).unwrap();
+        let rows = sync_bundled_platform(bundle.path(), files.path(), &[]).unwrap();
         assert_eq!(rows.len(), 2, "{rows:?}");
         let by = |a: &PlatformArtifact| rows.iter().find(|r| r.artifact == a).unwrap();
         assert!(matches!(
@@ -759,7 +841,7 @@ mode = "deny"
         let key = PluginKey::platform("bookclerk-plugin-source-echo", "echo").unwrap();
         write_sqlite(&bundle.path().join(key.fs_id()), "0.1.0", b"guest");
         let files = tempfile::tempdir().unwrap();
-        let rows = sync_bundled_platform(bundle.path(), files.path()).unwrap();
+        let rows = sync_bundled_platform(bundle.path(), files.path(), &[]).unwrap();
         assert!(rows.is_empty());
         assert!(InstallLedger::load(files.path())
             .unwrap()
@@ -772,7 +854,7 @@ mode = "deny"
         let files = tempfile::tempdir().unwrap();
         let plugins = files.path().join("plugins");
         write_sqlite(&plugins.join(sqlite().plugin_key().fs_id()), "0.1.0", b"g");
-        let rows = sync_bundled_platform(&plugins, files.path()).unwrap();
+        let rows = sync_bundled_platform(&plugins, files.path(), &[]).unwrap();
         assert!(rows.is_empty());
     }
 
@@ -786,7 +868,7 @@ mode = "deny"
         for dir in [&stale, &backup, &foreign] {
             fs::create_dir_all(dir).unwrap();
         }
-        sync_bundled_platform(bundle_with_sqlite("0.1.0", b"g").path(), files.path()).unwrap();
+        sync_bundled_platform(bundle_with_sqlite("0.1.0", b"g").path(), files.path(), &[]).unwrap();
         assert!(!stale.exists());
         assert!(!backup.exists());
         assert!(foreign.exists(), "the installer's own staging is not ours");
@@ -799,7 +881,7 @@ mode = "deny"
         let leaf = bundle.path().join(sqlite().plugin_key().fs_id());
         std::os::unix::fs::symlink("/etc/passwd", leaf.join("link")).unwrap();
         let files = tempfile::tempdir().unwrap();
-        let rows = sync_bundled_platform(bundle.path(), files.path()).unwrap();
+        let rows = sync_bundled_platform(bundle.path(), files.path(), &[]).unwrap();
         assert!(matches!(
             only_action(&rows),
             BundledSyncAction::Failed { .. }

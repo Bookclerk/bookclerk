@@ -1,6 +1,7 @@
 api_version = 3
 id = "openlibrary"
 name = "Open Library"
+description = "Looks up book details on Open Library, which needs no account."
 version = "0.1.0"
 runtime = "workerd"
 entrypoints = ["metadata"]

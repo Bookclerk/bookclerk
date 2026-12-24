@@ -1,5 +1,12 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
+  "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": ["bookclerk"]
+      }
+    }
+  },
   "bundle": {
     "active": true,
     "publisher": "Bookclerk",

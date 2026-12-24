@@ -11,6 +11,15 @@
 //! the plugin (cookies and credentials are removed), and the answer runs in
 //! a sandbox with an opaque origin, so the page cannot act as the person on
 //! the library ([`bookclerk_plugin_abi::sign_in`]).
+//!
+//! The last page is the library's own: when the storefront says the
+//! browser's part is over, [`finish_page`] answers in its place, with the
+//! way back to the app for a person who came from one.
+//!
+//! A sign-in a clerk starts is opened through a [hand-off](SignInRoutes::hand_off),
+//! a one-use path under the same mount: a system starts its browser with the
+//! address on a command line, so that address must be worth nothing once the
+//! browser has used it.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -18,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::extract::{OriginalUri, Path, Request, State};
-use axum::http::{header, HeaderName, HeaderValue, StatusCode};
+use axum::http::{header, HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use bookclerk_plugin_abi::sign_in::{
     check_sign_in_response, check_sign_in_target, forwarded_request_headers,
@@ -32,7 +41,19 @@ use super::routes::PortalState;
 
 /// Where browser sign-ins are served on the library's origin; each one is
 /// `{SIGN_IN_MOUNT}/{token}`.
-pub const SIGN_IN_MOUNT: &str = "/api/portal/sign-in";
+pub const SIGN_IN_MOUNT: &str = bookclerk_node_proto::STORE_SIGN_IN_MOUNT;
+
+/// The link that brings a Bookclerk app back to the front. It carries
+/// nothing: the app only shows itself, and finds the account on its own.
+const APP_LINK: &str = "bookclerk://open";
+
+/// Content-Security-Policy of the library's own finish page: no script, no
+/// request, no form and no frame around it.
+const FINISH_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; \
+     form-action 'none'; frame-ancestors 'none'";
+
+/// How long a hand-off waits for the browser to open it.
+const HAND_OFF_TTL: Duration = Duration::from_secs(120);
 
 /// How long a sign-in path keeps answering after the login's own time limit,
 /// so the last page (the "you can close this tab" page) still loads.
@@ -43,6 +64,36 @@ const SIGN_IN_GRACE: Duration = Duration::from_secs(60);
 /// without it the handler uses the routed URI.
 #[derive(Debug, Clone)]
 pub struct RawSignInTarget(pub String);
+
+/// Where a sign-in was started, which decides what its last page offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StartedFrom {
+    /// A browser tab, which the person can close.
+    Browser,
+    /// A Bookclerk app that [`APP_LINK`] opens.
+    App,
+}
+
+/// A one-use path that leads the browser to a sign-in.
+struct HandOff {
+    /// Where the sign-in starts: its own path, or the store's `https://`
+    /// page.
+    url: String,
+    /// When the path stops answering.
+    expires_at: Instant,
+}
+
+/// A live sign-in, as one request needs it.
+pub(crate) struct LiveSignIn {
+    /// The storefront that answers its requests.
+    source: Arc<dyn ContentSource>,
+    /// The storefront's session id, once `loginStart` answered.
+    session_id: Option<String>,
+    /// The full path served.
+    path: String,
+    /// Where it was started.
+    from: StartedFrom,
+}
 
 /// One sign-in the library serves.
 struct SignInEntry {
@@ -58,6 +109,8 @@ struct SignInEntry {
     session_id: Option<String>,
     /// The full path served, `{SIGN_IN_MOUNT}/{token}`.
     path: String,
+    /// Where it was started.
+    from: StartedFrom,
     /// When the path stops answering.
     expires_at: Instant,
 }
@@ -67,6 +120,14 @@ struct SignInEntry {
 pub struct SignInRoutes {
     /// Live sign-ins by token.
     inner: Arc<Mutex<HashMap<String, SignInEntry>>>,
+    /// Unused hand-offs by token.
+    hand_offs: Arc<Mutex<HashMap<String, HandOff>>>,
+}
+
+/// A fresh token of 128 random bits, 32 lowercase hexadecimal digits.
+fn fresh_token() -> String {
+    let bytes: [u8; 16] = std::array::from_fn(|_| rand::random::<u8>());
+    hex::encode(bytes)
 }
 
 impl SignInRoutes {
@@ -79,6 +140,7 @@ impl SignInRoutes {
     /// * `identity_id` - The portal identity signing in.
     /// * `ttl` - The login's own time limit.
     /// * `origin` - The library's pinned public origin, if any.
+    /// * `from` - Where the person started it.
     ///
     /// # Returns
     ///
@@ -89,9 +151,9 @@ impl SignInRoutes {
         identity_id: i64,
         ttl: Duration,
         origin: Option<String>,
+        from: StartedFrom,
     ) -> (String, SignInRoute) {
-        let bytes: [u8; 16] = std::array::from_fn(|_| rand::random::<u8>());
-        let token = hex::encode(bytes);
+        let token = fresh_token();
         let path = format!("{SIGN_IN_MOUNT}/{token}");
         let entry = SignInEntry {
             source,
@@ -99,6 +161,7 @@ impl SignInRoutes {
             superseded: false,
             session_id: None,
             path: path.clone(),
+            from,
             expires_at: Instant::now() + ttl + SIGN_IN_GRACE,
         };
         if let Ok(mut map) = self.inner.lock() {
@@ -111,6 +174,41 @@ impl SignInRoutes {
             map.insert(token.clone(), entry);
         }
         (token, SignInRoute { path, origin })
+    }
+
+    /// Makes a path under [`SIGN_IN_MOUNT`] that leads one browser to `url`
+    /// once, within [`HAND_OFF_TTL`].
+    ///
+    /// # Arguments
+    ///
+    /// * `url` - Where the sign-in starts, as the storefront answered and
+    ///   the host checked it.
+    ///
+    /// # Returns
+    ///
+    /// The path, `{SIGN_IN_MOUNT}/{token}`.
+    pub(crate) fn hand_off(&self, url: String) -> String {
+        let token = fresh_token();
+        let path = format!("{SIGN_IN_MOUNT}/{token}");
+        if let Ok(mut map) = self.hand_offs.lock() {
+            let now = Instant::now();
+            map.retain(|_, waiting| waiting.expires_at > now);
+            map.insert(
+                token,
+                HandOff {
+                    url,
+                    expires_at: now + HAND_OFF_TTL,
+                },
+            );
+        }
+        path
+    }
+
+    /// Spends the hand-off `token`: where it leads, or `None` when it is
+    /// unknown, already used or too old.
+    fn take_hand_off(&self, token: &str) -> Option<String> {
+        let waiting = self.hand_offs.lock().ok()?.remove(token)?;
+        (waiting.expires_at > Instant::now()).then_some(waiting.url)
     }
 
     /// Records the storefront's session id for `token`.
@@ -145,20 +243,16 @@ impl SignInRoutes {
             .collect()
     }
 
-    /// The live sign-in for `token`: its storefront, session id and path.
-    pub(crate) fn lookup(
-        &self,
-        token: &str,
-    ) -> Option<(Arc<dyn ContentSource>, Option<String>, String)> {
+    /// The live sign-in for `token`, or `None` when there is none.
+    pub(crate) fn lookup(&self, token: &str) -> Option<LiveSignIn> {
         let mut map = self.inner.lock().ok()?;
         let now = Instant::now();
         map.retain(|_, live| live.expires_at > now);
-        map.get(token).map(|entry| {
-            (
-                Arc::clone(&entry.source),
-                entry.session_id.clone(),
-                entry.path.clone(),
-            )
+        map.get(token).map(|entry| LiveSignIn {
+            source: Arc::clone(&entry.source),
+            session_id: entry.session_id.clone(),
+            path: entry.path.clone(),
+            from: entry.from,
         })
     }
 }
@@ -179,6 +273,65 @@ fn page(status: StatusCode, title: &str, text: &str) -> Response {
         )
             .into_response(),
     )
+}
+
+/// The library's own last page of a sign-in, in place of the storefront's:
+/// its part in the browser is over, and the library connects the account
+/// now. A person who came from an app gets a link back to it; the page is
+/// outside the store's sandbox because a browser starts no app from there,
+/// and holds nothing the store wrote but its declared name.
+///
+/// # Arguments
+///
+/// * `store` - The storefront's name.
+/// * `from` - Where the person started the sign-in.
+fn finish_page(store: &str, from: StartedFrom) -> Response {
+    let store = escape_html(store);
+    let next = match from {
+        StartedFrom::Browser => "<p>You can close this tab.</p>".to_owned(),
+        StartedFrom::App => format!(
+            "<p><a href=\"{APP_LINK}\" style=\"display:inline-block;padding:.7rem 1.4rem;\
+             border-radius:.5rem;background:#1f4e3d;color:#fff;text-decoration:none\">\
+             Back to Bookclerk</a></p><p>You can close this tab.</p>"
+        ),
+    };
+    let body = format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width\">\
+         <title>{store} sign-in is done</title></head><body style=\"font-family:sans-serif;\
+         text-align:center;padding-top:3rem\"><h2>{store} sign-in is done</h2>\
+         <p>Bookclerk is connecting your account now.</p>{next}</body></html>"
+    );
+    let mut response =
+        secure(([(header::CONTENT_TYPE, "text/html; charset=utf-8")], body).into_response());
+    response.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(FINISH_CSP),
+    );
+    response
+}
+
+/// `text` with the characters HTML gives a meaning replaced.
+fn escape_html(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+/// Leads the browser from a spent hand-off to where its sign-in starts.
+fn lead_to(url: &str) -> Response {
+    let Ok(location) = HeaderValue::from_str(url) else {
+        return page(
+            StatusCode::BAD_GATEWAY,
+            "The store answered something Bookclerk does not serve",
+            "Start the sign-in again from Accounts.",
+        );
+    };
+    let mut response = StatusCode::SEE_OTHER.into_response();
+    response.headers_mut().insert(header::LOCATION, location);
+    secure(response)
 }
 
 /// Adds the sign-in security headers to `response`, replacing any of the same
@@ -210,7 +363,13 @@ pub(crate) async fn forward(
     uri: &OriginalUri,
     request: Request,
 ) -> Response {
-    let Some((source, session_id, path)) = state.sign_ins.lookup(token) else {
+    let Some(LiveSignIn {
+        source,
+        session_id,
+        path,
+        from,
+    }) = state.sign_ins.lookup(token)
+    else {
         return page(
             StatusCode::NOT_FOUND,
             "This sign-in link has ended",
@@ -284,6 +443,7 @@ pub(crate) async fn forward(
                 .map(|(name, value)| bookclerk_plugin_abi::OriginHeader { name, value })
                 .collect(),
             body: answer.body,
+            finished: answer.finished,
         },
         &path,
     );
@@ -298,6 +458,9 @@ pub(crate) async fn forward(
             );
         }
     };
+    if served.finished {
+        return finish_page(source.display_name(), from);
+    }
     let mut response = Response::new(Body::from(served.body));
     *response.status_mut() = StatusCode::from_u16(served.status).unwrap_or(StatusCode::OK);
     for kept in served.headers {
@@ -311,7 +474,8 @@ pub(crate) async fn forward(
     secure(response)
 }
 
-/// Serves the sign-in page at the token's own path.
+/// Serves the sign-in page at the token's own path, or, for the one-use
+/// path a clerk opened, leads the browser to where its sign-in starts.
 #[utoipa::path(
     operation_id = "portal_sign_in_page",
     get,
@@ -320,6 +484,7 @@ pub(crate) async fn forward(
     responses(
         (status = 200, description = "A page of the store's sign-in, in a sandbox with no access to the library.", content_type = "text/html"),
         (status = 302, description = "A redirect within the sign-in, or to the store's own `https://` page."),
+        (status = 303, description = "The one-use path a clerk was given: the way to where the sign-in starts. A second request for it gets 404."),
         (status = 400, description = "The address is not part of the sign-in.", content_type = "text/html"),
         (status = 404, description = "No sign-in has this token, or it has ended.", content_type = "text/html"),
         (status = 502, description = "The store failed to answer, or answered something the library does not serve.", content_type = "text/html"),
@@ -332,6 +497,12 @@ pub(crate) async fn sign_in_page(
     uri: OriginalUri,
     request: Request,
 ) -> Response {
+    // A HEAD request is routed here too; only a real visit spends the path.
+    if request.method() == Method::GET {
+        if let Some(url) = state.sign_ins.take_hand_off(&token) {
+            return lead_to(&url);
+        }
+    }
     forward(&state, &token, &uri, request).await
 }
 

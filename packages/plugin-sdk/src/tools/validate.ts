@@ -26,6 +26,8 @@ export type Manifest = {
   id: string;
   /** Optional operator-facing display name when it differs from `id`. */
   name?: string;
+  /** One plain sentence saying what the plugin is for, shown in Settings (at most 300 characters). */
+  description?: string;
   /** Semver-ish package version embedded in release archive filenames. */
   version?: string;
   /** Remote `http(s)` URL or relative image path under the plugin root for the brand logo. */
@@ -433,29 +435,42 @@ function validateQueueName(field: string, name: unknown): void {
 }
 
 /**
- * Domain event types only the host emits (`book_acquired` is written by the
- * acquire pipeline once a source's acquire handler returns; `edition_linked`,
- * `edition_updated`, `holding_added`, `holding_removed` and
- * `holding_access_changed` by the library model; `edition_acquire_changed` when an edition's acquire state moves to
- * anything but acquired;
- * `wishlist_changed` and `listening_synced` by the library when a wishlist
- * entry or someone's listening changes; `playback_started`,
- * `playback_progress` and `playback_finished` by the built-in player).
- * Plugins consume them but cannot declare them under `[[events.producers]]`.
+ * Domain event types only the host emits, one fact each: an edition's acquire
+ * state (`book_*`), the library model (`edition_*`, `holding_*`), an upload or
+ * storage intake batch (`ingest_batch_finished`), a patron's wishlist and
+ * follows (`wishlist_*`, `follow_*`), how far they got in a book
+ * (`progress_*`), and their shelf, ratings and reviews
+ * (`reading_status_changed`, `rating_*`, `review_*`). Plugins consume them but
+ * cannot declare them under `[[events.producers]]`.
  */
 export const HOST_EVENT_TYPES: ReadonlySet<string> = new Set([
+  "book_queued",
+  "book_download_started",
   "book_acquired",
-  "edition_acquire_changed",
+  "book_acquire_failed",
+  "book_acquire_reset",
   "edition_linked",
   "edition_updated",
   "holding_added",
   "holding_removed",
-  "holding_access_changed",
-  "wishlist_changed",
-  "listening_synced",
-  "playback_started",
-  "playback_progress",
-  "playback_finished",
+  "holding_access_ended",
+  "holding_access_restored",
+  "ingest_batch_finished",
+  "wishlist_added",
+  "wishlist_updated",
+  "wishlist_removed",
+  "follow_added",
+  "follow_updated",
+  "follow_removed",
+  "progress_started",
+  "progress_updated",
+  "progress_finished",
+  "progress_synced",
+  "reading_status_changed",
+  "rating_saved",
+  "rating_removed",
+  "review_saved",
+  "review_removed",
 ]);
 
 /** Event type grammar: snake_case `[a-z][a-z0-9_]*`, as the host checks it. */
@@ -1835,6 +1850,32 @@ export function validateLogo(
   return validateParsedUrl(parsed, trimmed);
 }
 
+/** Longest `description` a manifest may carry, in Unicode code points. */
+const MAX_DESCRIPTION_CHARS = 300;
+
+/**
+ * Validates a `plugin.toml` `description` value.
+ *
+ * Mirrors Rust `validate_description`: one line of plain text.
+ *
+ * @param raw - Raw description string from the manifest.
+ * @throws {Error} When the text has a line break or another control
+ *   character, is blank, or is too long.
+ */
+export function validateDescription(raw: string): void {
+  if (/[\p{Cc}\u2028\u2029]/u.test(raw)) {
+    throw new Error("plugin.toml: `description` must be one line without control characters");
+  }
+  if (/^\p{White_Space}*$/u.test(raw)) {
+    throw new Error("plugin.toml: `description` must not be empty (omit the key instead)");
+  }
+  if ([...raw].length > MAX_DESCRIPTION_CHARS) {
+    throw new Error(
+      `plugin.toml: \`description\` must be at most ${MAX_DESCRIPTION_CHARS} characters`,
+    );
+  }
+}
+
 /**
  * The logo text as a WHATWG URL parser reads it: ASCII tab, LF and CR
  * removed, then leading and trailing C0 controls and spaces stripped.
@@ -1940,6 +1981,11 @@ export function validateManifest(m: Manifest): void {
   if (credentials != null && credentials !== "shareable" && credentials !== "single_keeper") {
     throw new Error("plugin.toml: `credentials` must be `shareable` or `single_keeper`");
   }
+  // So is a `description` of another type.
+  const description: unknown = m.description;
+  if (description != null && typeof description !== "string") {
+    throw new Error("plugin.toml: `description` must be a string");
+  }
   // Schedules decode with the rest of the manifest, so a bad one is reported
   // before any rule.
   decodeCrons(m.triggers?.crons ?? []);
@@ -1959,6 +2005,9 @@ export function validateManifest(m: Manifest): void {
   validateEntrypointNames(m);
   if (m.logo != null) {
     validateLogo(String(m.logo));
+  }
+  if (description != null) {
+    validateDescription(description);
   }
   validateMedia(m);
   validateAcquire(m);

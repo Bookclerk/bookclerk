@@ -952,8 +952,8 @@ async fn a_member_keeps_progress_and_bookmarks_of_their_own() {
         }
     };
     let (progress_before, finished_before) = (
-        events("playback_progress").await,
-        events("playback_finished").await,
+        events("progress_updated").await,
+        events("progress_finished").await,
     );
     let answer = put(
         format!("/api/playback/progress/{first}"),
@@ -962,8 +962,8 @@ async fn a_member_keeps_progress_and_bookmarks_of_their_own() {
     )
     .await;
     assert_eq!(answer.json()["finished_now"], true);
-    assert_eq!(events("playback_progress").await, progress_before + 1);
-    assert_eq!(events("playback_finished").await, finished_before + 1);
+    assert_eq!(events("progress_updated").await, progress_before + 1);
+    assert_eq!(events("progress_finished").await, finished_before + 1);
     let answer = send(
         &world,
         Method::DELETE,
@@ -1451,7 +1451,7 @@ async fn each_language_of_a_file_plays_on_its_own() {
     // stream's (English); the Spanish session went unheard, so it stays.
     let stored = world
         .store
-        .playback_progress(world.riley_id, &id)
+        .edition_progress(world.riley_id, &id)
         .await
         .unwrap()
         .unwrap();

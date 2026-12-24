@@ -744,7 +744,8 @@ The HTTP routes behind it are operator-only:
 - **Platform plugins** are approved automatically
   (`approved_by = "platform"`) only when this host's own install of the
   same platform key is bundled with the same payload digest as the
-  owner's artifact, the request stays inside the platform envelope, and
+  owner's artifact, the request stays inside the
+  [platform envelope](../plugins/capabilities.md#platform-guests), and
   it asks for no larger budget (memory, disk, CPU, processes, workerd
   CPU time or subrequests) than this host gives its own install of the
   plugin. A request with a larger budget waits for this host's operator

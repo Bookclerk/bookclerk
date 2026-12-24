@@ -297,11 +297,12 @@ test("the socket handshake joins, authenticates, and closes on a rejected key", 
   assert.deepEqual(socket.closed, [1000]);
 });
 
-test("book_acquired asks for a rescan; other events and switches only acknowledge", async () => {
+test("an acquire or its reset asks for a rescan; other events and switches only acknowledge", async () => {
   const server = fakeServer({
     "POST /api/libraries/lib1/scan": () => new Response(null, { status: 200 }),
   });
   assert.deepEqual(await guest.onEvent(ctxFor(server), "book_acquired"), { kind: "ack" });
+  assert.deepEqual(await guest.onEvent(ctxFor(server), "book_acquire_reset"), { kind: "ack" });
   assert.deepEqual(await guest.onEvent(ctxFor(server), "work_updated"), { kind: "ack" });
   assert.deepEqual(
     await guest.onEvent(ctxFor(server, { notifyScanOnAcquire: false }), "book_acquired"),
@@ -320,7 +321,7 @@ test("book_acquired asks for a rescan; other events and switches only acknowledg
   );
   assert.deepEqual(
     server.seen.map((s) => `${s.method} ${s.path}`),
-    ["POST /api/libraries/lib1/scan"],
+    ["POST /api/libraries/lib1/scan", "POST /api/libraries/lib1/scan"],
   );
 });
 

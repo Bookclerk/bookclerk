@@ -57,7 +57,12 @@ async fn cancel_from(slot: &Mutex<Option<(LibraryStore, String)>>) {
     let taken = slot.lock().unwrap().take();
     if let Some((store, uuid)) = taken {
         store
-            .update_title_request_status(&uuid, RequestStatus::Cancelled, None)
+            .update_title_request_status(
+                &uuid,
+                RequestStatus::Cancelled,
+                None,
+                bookclerk_library::ChangeOrigin::Patron,
+            )
             .await
             .unwrap();
     }
@@ -387,7 +392,12 @@ impl Setup {
             .find(|w| w.title == title)
             .unwrap();
         self.store
-            .update_title_request_status(&wish.uuid, RequestStatus::Cancelled, None)
+            .update_title_request_status(
+                &wish.uuid,
+                RequestStatus::Cancelled,
+                None,
+                bookclerk_library::ChangeOrigin::Patron,
+            )
             .await
             .unwrap();
         wish

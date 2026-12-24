@@ -740,6 +740,7 @@ const PLUGINS = [
     family: "destination",
     plugin_key: "s3",
     provenance: "bundled",
+    description: "Stores your audiobooks in an Amazon S3 bucket or any S3-compatible storage.",
     display_name: "S3 storage",
     plugin_instance_id: "s3-default",
     is_default: true,
@@ -811,6 +812,7 @@ const PLUGINS = [
     family: "destination",
     plugin_key: "local",
     provenance: "bundled",
+    description: "Stores your audiobooks in a folder on this computer.",
     display_name: "Local folder",
     plugin_instance_id: "local-default",
     is_default: true,
@@ -2464,6 +2466,38 @@ export const SCENARIOS = {
         secret: "JBSWY3DPEHPK3PXP",
         otpauth_url: "otpauth://totp/Bookclerk:robin?secret=JBSWY3DPEHPK3PXP&issuer=Bookclerk",
         qr_svg: QR_SVG,
+      },
+    }),
+  },
+  /** An install that is only a clerk: its stores are its library's. */
+  clerk: {
+    "GET /api/portal/sources": () => ({ json: { sources: [] } }),
+    "GET /api/portal/connections": () => ({ json: { signing_in: [], connections: [] } }),
+    "GET /api/config/clerk": () => ({
+      json: {
+        cards: [
+          {
+            library_id: "lib-ana",
+            origin: "https://ana.example.net",
+            library_name: "Ana's library",
+            pinned: false,
+            display_name: "Robin",
+            clerk_name: "Living room server",
+            state: "active",
+            signed_in_at: "2026-01-10T12:00:00Z",
+          },
+        ],
+        default_clerk_name: "Living room server",
+      },
+    }),
+    "GET /api/config/clerk/stores": () => ({
+      json: {
+        may_connect: true,
+        stores: [
+          { id: "echo", name: "Echo Books", auth: "browser", signing_in: false },
+          { id: "libro", name: "Libro.fm", auth: "password", signing_in: false },
+        ],
+        accounts: [{ store: "echo", account_id: "robin@echo", label: "Robin", active: true }],
       },
     }),
   },
