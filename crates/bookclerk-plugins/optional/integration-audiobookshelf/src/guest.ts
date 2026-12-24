@@ -24,8 +24,12 @@ import { PROVIDER, type Settings } from "./settings.ts";
 import { UserWatch } from "./watch.ts";
 
 /**
- * Requests one listening sync may make: the host's cap (`subrequests` in
- * `plugin.toml`) less a margin for the calls around it.
+ * Requests one listening sync makes at most, so that a large server does
+ * not hold the call open; the next sync goes on from there.
+ *
+ * This is the plugin's own bound. The host counts the approved
+ * `subrequests` for each `fetch` with its redirects, not for the whole
+ * call, so a lower approved number does not shorten a sync.
  */
 export const SYNC_REQUEST_BUDGET = 990;
 
@@ -326,7 +330,7 @@ export async function syncListening(
     const sync = await collectListeningChanges(client, ctx.db, nowMs);
     if (!sync.complete) {
       console.info(
-        "Audiobookshelf listening sync reached its request budget; some progress was not sent",
+        "Audiobookshelf listening sync reached its request budget; the next sync goes on from there",
       );
     }
     return sync.rows;

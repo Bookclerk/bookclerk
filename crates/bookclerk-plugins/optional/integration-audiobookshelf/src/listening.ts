@@ -11,12 +11,15 @@
  * yet) and any write the host lost. Without the database every row is
  * sent.
  *
- * One sync may make at most the requests its budget allows (the host caps
- * each call; see `plugin.toml`). When the budget runs low the sync returns
- * what it collected: the rows it skipped are not remembered as sent, so a
- * later sync may send them. Each sync starts again from the first user, so
- * on a server large enough to spend the budget before a user, that user
- * can still be missed.
+ * One sync makes at most the requests its budget allows, so that a large
+ * server does not hold the call open. When the budget runs out the sync
+ * returns what it collected, and the memory is the place the next one goes
+ * on from: users are read in the order they were last synced, the longest
+ * ago first, and a user's rows already sent are skipped. A user cut short
+ * goes behind the users not reached and ahead of those done, and a whole
+ * send that takes several syncs keeps its place however long it takes. So
+ * every user and row has its turn. Without the database each sync starts
+ * from the first user again.
  */
 
 import type {
@@ -26,6 +29,7 @@ import type {
   PreparedStatement,
 } from "@bookclerk/plugin-sdk/workerd";
 import {
+  AbsFailure,
   BudgetSpent,
   type AbsClient,
   type AbsItemMetadata,
@@ -34,6 +38,20 @@ import {
 import { FINGERPRINT_TAG, LISTENING_KEY_TAG, fingerprint64, hexKey } from "./hash.ts";
 import { int64, int64At, readKeyed, text, textAt, writeAll, type Row } from "./keyed.ts";
 import { WATCH_MIGRATION, WATCH_PENDING_MIGRATION } from "./watch.ts";
+
+/**
+ * The `full_at_ms` of a user whose whole snapshot has not all been sent yet.
+ *
+ * It lies after every sync time, so {@link readMemory} never takes the
+ * memory for a day old and starts the snapshot over.
+ */
+export const UNFINISHED = 0x7fff_ffff_ffff_ffffn;
+
+/**
+ * Requests that must be left to begin a user: the user and one item lookup,
+ * so that beginning a user always gets at least one row further.
+ */
+const USER_REQUESTS = 2;
 
 /** `[[databases]]` binding the plugin keeps its memory in. */
 export const LISTENING_STATE_BINDING = "LISTENING_STATE";
@@ -91,7 +109,10 @@ export function migrationsFor(binding: string): PluginMigration[] {
 
 /** What one user's rows looked like when they were last sent. */
 export interface UserMemory {
-  /** When this user's whole snapshot was last sent, UTC Unix milliseconds. */
+  /**
+   * When this user's whole snapshot was last sent, UTC Unix milliseconds;
+   * {@link UNFINISHED} while part of it is still to be sent.
+   */
   readonly fullAtMs: bigint;
   /** Fingerprint of each library item's row as last sent. */
   readonly items: ReadonlyMap<string, bigint>;
@@ -101,7 +122,7 @@ export interface UserMemory {
 export interface ListeningSync {
   /** Rows to hand the host. */
   readonly rows: ListeningProgress[];
-  /** `false` when the request budget ran out and rows were left for the next sync. */
+  /** `false` when the request budget ran out and users or rows were left for the next sync. */
   readonly complete: boolean;
 }
 
@@ -169,6 +190,9 @@ export function hostRow(
   return out;
 }
 
+/** The matching fields of an item Audiobookshelf no longer has. */
+const NO_METADATA: AbsItemMetadata = { title: null, authorName: null, asin: null, isbn: null };
+
 /** One user's rows and the memory to keep for them. */
 interface Collected {
   /** Rows to send. */
@@ -190,7 +214,7 @@ interface Collected {
  * @param nowMs - The time of this sync.
  * @param items - Item lookups already made by this sync, by item id; `undefined` for one that failed.
  * @returns The rows and memory; `undefined` when Audiobookshelf could not
- *   return the user (their memory then stays as it was).
+ *   return the user (what was sent for them then stays remembered as it was).
  * @throws {BudgetSpent} When the budget ran out before the user was read.
  */
 async function collectUser(
@@ -234,6 +258,9 @@ async function collectUser(
           continue;
         }
         console.debug(`Audiobookshelf item lookup failed: ${String(err)}`);
+        // An item the server no longer has is an answer, not a failure:
+        // looking it up again in every sync would use up the budget.
+        if (err instanceof AbsFailure && err.status === 404) meta = NO_METADATA;
       }
       items.set(row.libraryItemId, meta);
     }
@@ -245,9 +272,12 @@ async function collectUser(
     else forget.push(row.libraryItemId);
     rows.push(hostRow(detail.id, row, meta));
   }
+  // A whole send counts as done, and its day starts, once every row went out.
+  const whole = previous === undefined || previous.fullAtMs === UNFINISHED;
+  const fullAtMs = !whole ? previous.fullAtMs : complete ? nowMs : UNFINISHED;
   return {
     rows,
-    next: { fullAtMs: previous?.fullAtMs ?? nowMs, items: remembered },
+    next: { fullAtMs, items: remembered },
     complete,
     forget,
   };
@@ -315,19 +345,95 @@ export async function readMemory(
 }
 
 /**
+ * `users` in the order to sync them: those never synced first, then by when
+ * they were last synced, the longest ago first. Users who tie keep the
+ * server's order.
+ *
+ * @param db - The plugin database.
+ * @param users - Users with their listening keys, in the server's order.
+ * @returns The same users, ordered.
+ * @throws The binding's error, and an `Error` for a row of the wrong shape.
+ */
+export async function inTurn<T extends { readonly person: string }>(
+  db: DatabaseBinding,
+  users: readonly T[],
+): Promise<T[]> {
+  const rows = await readKeyed(
+    db,
+    "SELECT person, touched_at_ms FROM abs_listening_users WHERE person > ? ORDER BY person LIMIT ?",
+    [],
+    "person",
+  );
+  const touched = new Map<string, bigint>();
+  for (const row of rows) {
+    const person = textAt(row, "person");
+    const at = int64At(row, "touched_at_ms");
+    if (person === undefined || at === undefined) {
+      throw new Error("listening user row has the wrong shape");
+    }
+    touched.set(person, at);
+  }
+  return [...users].sort((a, b) => {
+    const [x, y] = [touched.get(a.person), touched.get(b.person)];
+    if (x === y) return 0;
+    if (x === undefined) return -1;
+    if (y === undefined) return 1;
+    return x < y ? -1 : 1;
+  });
+}
+
+/**
+ * The statements that record a user's turn: when the user was last synced
+ * and, when given, when their whole snapshot was last sent.
+ *
+ * @param db - The plugin database.
+ * @param person - The user's listening key.
+ * @param touchedAtMs - The time that decides the user's next turn.
+ * @param fullAtMs - The whole-send time; left as it is when `undefined`,
+ *   and {@link UNFINISHED} for a user without a row.
+ * @returns The statements.
+ */
+function turnStatements(
+  db: DatabaseBinding,
+  person: string,
+  touchedAtMs: bigint,
+  fullAtMs: bigint | undefined,
+): PreparedStatement[] {
+  const update =
+    fullAtMs === undefined
+      ? db
+          .prepare("UPDATE abs_listening_users SET touched_at_ms = ? WHERE person = ?")
+          .bind(int64(touchedAtMs), text(person))
+      : db
+          .prepare(
+            "UPDATE abs_listening_users SET full_at_ms = ?, touched_at_ms = ? WHERE person = ?",
+          )
+          .bind(int64(fullAtMs), int64(touchedAtMs), text(person));
+  return [
+    update.asRun(),
+    db
+      .prepare(
+        "INSERT OR IGNORE INTO abs_listening_users (person, full_at_ms, touched_at_ms) VALUES (?, ?, ?)",
+      )
+      .bind(text(person), int64(fullAtMs ?? UNFINISHED), int64(touchedAtMs))
+      .asRun(),
+  ];
+}
+
+/**
  * Records what this sync sent for one user.
  *
  * After a whole send (`previous` is `undefined`) the user's rows are
- * replaced and the whole-send time moves to `nowMs`; after a partial one
- * only the rows that changed are written. The user row is written last, so
- * a sync cut short leaves either the old whole-send time or none, and a row
- * the memory holds is never newer than what was sent.
+ * replaced; after a partial one only the rows that changed are written.
+ * The user row is written last, so a sync cut short leaves either the old
+ * whole-send time or none, and a row the memory holds is never newer than
+ * what was sent.
  *
  * @param db - The plugin database.
  * @param person - The user's listening key.
  * @param previous - The memory the sync started from.
  * @param next - The memory to keep.
- * @param nowMs - The time of this sync.
+ * @param touchedAtMs - The time that decides the user's next turn.
  * @param forget - Items sent this sync without being remembered; their
  *   old fingerprints are deleted.
  * @throws The binding's error.
@@ -337,7 +443,7 @@ export async function writeMemory(
   person: string,
   previous: UserMemory | undefined,
   next: UserMemory,
-  nowMs: bigint,
+  touchedAtMs: bigint,
   forget: readonly string[] = [],
 ): Promise<void> {
   const statements: PreparedStatement[] = [];
@@ -378,18 +484,7 @@ export async function writeMemory(
         .asRun(),
     );
   }
-  statements.push(
-    db
-      .prepare("UPDATE abs_listening_users SET full_at_ms = ?, touched_at_ms = ? WHERE person = ?")
-      .bind(int64(next.fullAtMs), int64(nowMs), text(person))
-      .asRun(),
-    db
-      .prepare(
-        "INSERT OR IGNORE INTO abs_listening_users (person, full_at_ms, touched_at_ms) VALUES (?, ?, ?)",
-      )
-      .bind(text(person), int64(next.fullAtMs), int64(nowMs))
-      .asRun(),
-  );
+  statements.push(...turnStatements(db, person, touchedAtMs, next.fullAtMs));
   await writeAll(db, statements);
 }
 
@@ -422,13 +517,26 @@ export async function collectListeningChanges(
       console.warn(`Audiobookshelf listening memory prune failed: ${String(err)}`);
     }
   }
-  const users = await client.listUsers();
+  let users: { readonly id: string; readonly person: string }[] = [];
+  for (const user of await client.listUsers()) {
+    users.push({ id: user.id, person: await listeningKey(user.id) });
+  }
+  if (memory !== undefined) {
+    try {
+      users = await inTurn(memory, users);
+    } catch (err) {
+      console.warn(`Audiobookshelf listening order read failed: ${String(err)}`);
+    }
+  }
   const rows: ListeningProgress[] = [];
-  const remembered: Array<[string, UserMemory | undefined, UserMemory, readonly string[]]> = [];
+  const writes: ((db: DatabaseBinding) => Promise<void>)[] = [];
   const items = new Map<string, AbsItemMetadata | undefined>();
   let complete = true;
-  for (const user of users) {
-    const person = await listeningKey(user.id);
+  for (const { id, person } of users) {
+    if (client.budget.left < USER_REQUESTS) {
+      complete = false;
+      break;
+    }
     let previous: UserMemory | undefined;
     if (memory !== undefined) {
       try {
@@ -437,26 +545,28 @@ export async function collectListeningChanges(
         console.warn(`Audiobookshelf listening memory read failed: ${String(err)}`);
       }
     }
-    let collected: Collected | undefined;
-    try {
-      collected = await collectUser(client, user.id, previous, now, items);
-    } catch (err) {
-      if (!(err instanceof BudgetSpent)) throw err;
-      complete = false;
-      break;
+    const collected = await collectUser(client, id, previous, now, items);
+    if (collected === undefined) {
+      // The turn is used up, so users the server cannot return never hold
+      // the others back.
+      writes.push((db) => writeAll(db, turnStatements(db, person, now, undefined)));
+      continue;
     }
-    if (collected === undefined) continue;
     rows.push(...collected.rows);
-    remembered.push([person, previous, collected.next, collected.forget]);
+    // Behind every user not reached, ahead of every user done.
+    const touchedAt = collected.complete ? now : now - 1n;
+    writes.push((db) =>
+      writeMemory(db, person, previous, collected.next, touchedAt, collected.forget),
+    );
     if (!collected.complete) {
       complete = false;
       break;
     }
   }
   if (memory !== undefined) {
-    for (const [person, previous, next, forget] of remembered) {
+    for (const write of writes) {
       try {
-        await writeMemory(memory, person, previous, next, now, forget);
+        await write(memory);
       } catch (err) {
         console.warn(`Audiobookshelf listening memory write failed: ${String(err)}`);
       }
