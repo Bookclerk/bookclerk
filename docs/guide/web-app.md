@@ -144,7 +144,8 @@ or a scan that failed, or a plugin delivery that stopped. It opens
   **Resume** or **Cancel** one that paused.
 
 A very long queue is cut short: the page lists the 500 newest waiting jobs,
-the 200 newest open failures and the 200 newest deliveries of each kind.
+the 200 newest open failures, the 200 newest deliveries still being made and
+the 200 newest that stopped.
 
 **Details** on any row has what a report about it needs. **Scan stores** and
 **Acquire** are here as well as in the Library.
