@@ -16,7 +16,9 @@
 //!
 //! No match is known without a stored taste of the space the library is
 //! read in. The caller's scope is checked as the radar checks it, on every
-//! read: a taste holding a work they may no longer see measures nothing.
+//! read: a taste holding a work they may no longer see measures nothing,
+//! and a listed book whose work they may not see is measured by its text
+//! (`books_in_scope`).
 //! See `docs/internals/discovery.md`, *The taste match*.
 
 use std::collections::HashSet;
@@ -32,7 +34,7 @@ use bookclerk_discover::{
     Recommendation,
 };
 use bookclerk_library::{
-    LibraryStore, MatchFloor, MatchPercent, MatchesRequest, RadarBook, RadarRequest,
+    LibraryError, LibraryStore, MatchFloor, MatchPercent, MatchesRequest, RadarBook, RadarRequest,
     TitleRequestRecord, WorkScope,
 };
 use serde::Serialize;
@@ -255,11 +257,12 @@ pub async fn book_fits(
 }
 
 /// Gives each of `items` its match with `taste`; without a taste every one
-/// stays unknown.
+/// stays unknown. `scope` is what the caller may see ([`books_in_scope`]).
 async fn match_items<'a, T: 'a>(
     state: &AppState,
     library: &LibraryStore,
     taste: Option<&KeptProfile>,
+    scope: Option<&WorkScope>,
     items: Vec<&'a mut T>,
     set: impl Fn(&mut T, Option<MatchPercent>),
 ) where
@@ -268,19 +271,21 @@ async fn match_items<'a, T: 'a>(
     let Some(taste) = taste else {
         return;
     };
-    let books: Vec<MatchBook> = items.iter().map(|item| MatchBook::from(&**item)).collect();
+    let books = books_in_scope(library, scope, items.iter().map(|item| &**item)).await;
     let fits = book_fits(state, library, taste, &books).await;
     for (item, fit) in items.into_iter().zip(fits) {
         set(item, shown(fit));
     }
 }
 
-/// Gives every card of `feed` its match with `taste`.
+/// Gives every card of `feed` its match with `taste`, for a caller of
+/// `scope`.
 #[doc(hidden)]
 pub async fn match_feed(
     state: &AppState,
     library: &LibraryStore,
     taste: Option<&KeptProfile>,
+    scope: Option<&WorkScope>,
     feed: &mut DiscoverFeed,
 ) {
     let cards = feed
@@ -288,47 +293,55 @@ pub async fn match_feed(
         .iter_mut()
         .flat_map(|shelf| shelf.items.iter_mut())
         .collect();
-    match_cards(state, library, taste, cards).await;
+    match_items(state, library, taste, scope, cards, |card, percent| {
+        card.taste_match = percent;
+    })
+    .await;
 }
 
-/// Gives each store card its match with `taste`.
+/// Gives each store card its match with `taste`. The cards are those of
+/// `scoped_works`, which already left out every work the caller may not
+/// see.
 pub(crate) async fn match_cards(
     state: &AppState,
     library: &LibraryStore,
     taste: Option<&KeptProfile>,
     cards: Vec<&mut Recommendation>,
 ) {
-    match_items(state, library, taste, cards, |card, percent| {
+    match_items(state, library, taste, None, cards, |card, percent| {
         card.taste_match = percent;
     })
     .await;
 }
 
-/// Gives each wish its match with `taste`.
+/// Gives each wish its match with `taste`, for a caller of `scope`.
 #[doc(hidden)]
 pub async fn match_wishes(
     state: &AppState,
     library: &LibraryStore,
     taste: Option<&KeptProfile>,
+    scope: Option<&WorkScope>,
     wishes: &mut [TitleRequestRecord],
 ) {
     let wishes = wishes.iter_mut().collect();
-    match_items(state, library, taste, wishes, |wish, percent| {
+    match_items(state, library, taste, scope, wishes, |wish, percent| {
         wish.taste_match = percent;
     })
     .await;
 }
 
-/// Gives each entry of everyone's wishes its match with `taste`.
+/// Gives each entry of everyone's wishes its match with `taste`, for a
+/// caller of `scope`.
 #[doc(hidden)]
 pub async fn match_queue(
     state: &AppState,
     library: &LibraryStore,
     taste: Option<&KeptProfile>,
+    scope: Option<&WorkScope>,
     entries: &mut [RankedQueueEntry],
 ) {
     let entries = entries.iter_mut().collect();
-    match_items(state, library, taste, entries, |entry, percent| {
+    match_items(state, library, taste, scope, entries, |entry, percent| {
         entry.taste_match = percent;
     })
     .await;
@@ -365,6 +378,7 @@ impl ByTaste {
 /// * `library` - The library the stored vectors are read from.
 /// * `taste` - The searcher's taste; without one nothing is known: the
 ///   order stays the stores', and a filter leaves nothing.
+/// * `scope` - What the searcher may see ([`books_in_scope`]).
 /// * `hits` - The page, changed in place.
 /// * `by` - What to order and filter by.
 /// * `budget` - Time left in the search's own budget.
@@ -373,13 +387,14 @@ pub async fn match_hits(
     state: &Arc<AppState>,
     library: &LibraryStore,
     taste: Option<&Arc<KeptProfile>>,
+    scope: Option<&WorkScope>,
     hits: &mut Vec<CatalogSearchHit>,
     by: ByTaste,
     budget: Duration,
 ) {
     let mut fits = vec![None; hits.len()];
     if let Some(taste) = taste {
-        let books: Vec<MatchBook> = hits.iter().map(MatchBook::from).collect();
+        let books = books_in_scope(library, scope, hits.iter()).await;
         fits = book_fits(state, library, taste, &books).await;
         if by.needs_all() && fits.iter().any(Option::is_none) {
             embed_unknown(state, taste, &books, &fits, budget).await;
@@ -458,44 +473,61 @@ pub struct TasteMatches {
 ///
 /// # Errors
 ///
-/// A 500 when the works cannot be read.
+/// Returns the library's error when the works cannot be read.
 async fn without_hidden_works(
     library: &LibraryStore,
     scope: Option<&WorkScope>,
-    mut books: Vec<Option<MatchBook>>,
-    route: &str,
-) -> Result<Vec<Option<MatchBook>>, Response> {
+    mut books: Vec<MatchBook>,
+) -> Result<Vec<MatchBook>, LibraryError> {
     let Some(scope) = scope else {
         return Ok(books);
     };
     let ids: Vec<String> = books
         .iter()
-        .flatten()
         .filter_map(|book| book.work_id.clone())
         .collect();
     if ids.is_empty() {
         return Ok(books);
     }
-    let failed = |err: &bookclerk_library::LibraryError| read_failed(route, err).into_response();
     let hidden: Vec<String> = library
         .works_hidden_by(scope, ids)
-        .await
-        .map_err(|err| failed(&err))?
+        .await?
         .into_iter()
         .collect();
     if hidden.is_empty() {
         return Ok(books);
     }
-    let held = library
-        .held_works(&hidden)
-        .await
-        .map_err(|err| failed(&err))?;
-    for book in books.iter_mut().flatten() {
+    let held = library.held_works(&hidden).await?;
+    for book in &mut books {
         if book.work_id.as_ref().is_some_and(|id| held.contains(id)) {
             book.work_id = None;
         }
     }
     Ok(books)
+}
+
+/// `items` as a list measures them for a caller of `scope`: a work they
+/// may not see is never read by its own vector ([`without_hidden_works`]).
+/// When that cannot be told, every book is measured by its text.
+pub(crate) async fn books_in_scope(
+    library: &LibraryStore,
+    scope: Option<&WorkScope>,
+    items: impl IntoIterator<Item = impl Into<MatchBook>>,
+) -> Vec<MatchBook> {
+    let books: Vec<MatchBook> = items.into_iter().map(Into::into).collect();
+    match without_hidden_works(library, scope, books.clone()).await {
+        Ok(books) => books,
+        Err(err) => {
+            tracing::warn!(error = %err, "could not tell which books of a list the caller may see");
+            books
+                .into_iter()
+                .map(|book| MatchBook {
+                    work_id: None,
+                    ..book
+                })
+                .collect()
+        }
+    }
 }
 
 /// Says how well each book of a list matches the caller's taste.
@@ -548,9 +580,8 @@ pub(crate) async fn taste_matches(
     else {
         return Ok(unknown(asked.len()));
     };
-    let asked = without_hidden_works(&library, scope.as_ref(), asked, ROUTE).await?;
     // A book that names none keeps its place, with nothing to measure.
-    let books: Vec<MatchBook> = asked
+    let books = asked
         .into_iter()
         .map(|book| {
             book.unwrap_or(MatchBook {
@@ -559,6 +590,9 @@ pub(crate) async fn taste_matches(
             })
         })
         .collect();
+    let books = without_hidden_works(&library, scope.as_ref(), books)
+        .await
+        .map_err(|err| read_failed(ROUTE, &err).into_response())?;
     let mut fits = book_fits(&state, &library, &taste, &books).await;
     let mut pending = false;
     if fits.iter().any(Option::is_none) {

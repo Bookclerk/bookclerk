@@ -2167,7 +2167,9 @@ catalog of its own, a better match can still be on a later page.
 **Who sees one.** The numbers are the caller's own, under the rules of
 [What a taste may show](#what-a-taste-may-show), checked on every read: a
 patron whose taste holds a work they may no longer see gets none until it is
-built again. A caller with no taste, and a node without the library's
+built again. A listed book whose work the library holds but the patron's scope hides
+is measured by the text the list shows, as one the library does not have,
+never by the hidden work's own vector (`books_in_scope`). A caller with no taste, and a node without the library's
 embedding model, get none; the order is then by title and the filter leaves
 nothing. The web app leaves the match out for a book the viewer started or
 finished, and everywhere with `show_taste_match` off.

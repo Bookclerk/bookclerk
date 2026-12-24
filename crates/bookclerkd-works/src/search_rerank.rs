@@ -43,7 +43,7 @@ use bookclerk_discover::{embed_text, CatalogSearchHit, DiscoverError, EmbedField
 
 use crate::api::AppState;
 use crate::embedding::ModelEmbedder;
-use crate::taste_match::{book_fits, MatchBook};
+use crate::taste_match::{book_fits, books_in_scope};
 use crate::taste_radar::KeptProfile;
 
 /// The longest a page waits for the model. A page of 24 results never seen
@@ -235,6 +235,7 @@ async fn scores(
 /// * `taste` - The searcher's taste profile, which decides between
 ///   results that match the query equally well; `None` to leave that to
 ///   the store's order.
+/// * `scope` - What the searcher may see ([`books_in_scope`]).
 /// * `budget` - Time left in the search's own budget.
 ///
 /// # Returns
@@ -247,6 +248,7 @@ pub async fn by_meaning(
     query: &str,
     hits: &mut Vec<CatalogSearchHit>,
     taste: Option<&Arc<KeptProfile>>,
+    scope: Option<&bookclerk_library::WorkScope>,
     budget: Duration,
 ) -> bool {
     let budget = budget.min(RERANK_BUDGET);
@@ -291,7 +293,7 @@ pub async fn by_meaning(
         let fits = match &scores {
             Ok(Some(_)) => match taste {
                 Some(taste) => {
-                    let books: Vec<MatchBook> = hits.iter().map(MatchBook::from).collect();
+                    let books = books_in_scope(library, scope, hits.iter()).await;
                     book_fits(state, library, taste, &books).await
                 }
                 None => Vec::new(),
@@ -421,6 +423,7 @@ mod tests {
                 "Dragon",
                 &mut hits,
                 None,
+                None,
                 Duration::from_secs(5)
             )
             .await
@@ -449,6 +452,7 @@ mod tests {
                 "Dragon tales",
                 &mut hits,
                 None,
+                None,
                 Duration::from_secs(5)
             )
             .await
@@ -469,6 +473,7 @@ mod tests {
                 &library,
                 "Dragon tales",
                 &mut again,
+                None,
                 None,
                 Duration::from_secs(5)
             )
@@ -493,13 +498,35 @@ mod tests {
             .await
             .unwrap();
         let mut hits = page();
-        assert!(!by_meaning(&state, &library, "Dragon tales", &mut hits, None, budget).await);
+        assert!(
+            !by_meaning(
+                &state,
+                &library,
+                "Dragon tales",
+                &mut hits,
+                None,
+                None,
+                budget
+            )
+            .await
+        );
         assert_eq!(titles(&hits), ["Emma", "Dragon Flight", "Dragon Song"]);
         assert_eq!(model.texts_embedded(), 0);
         drop(held);
         // With a slot free the page is ordered, and the slot comes back.
         let mut hits = page();
-        assert!(by_meaning(&state, &library, "Dragon tales", &mut hits, None, budget).await);
+        assert!(
+            by_meaning(
+                &state,
+                &library,
+                "Dragon tales",
+                &mut hits,
+                None,
+                None,
+                budget
+            )
+            .await
+        );
         let asked = model.texts_embedded();
         assert_eq!(asked, 4);
         assert_eq!(
@@ -512,7 +539,18 @@ mod tests {
             .await
             .unwrap();
         let mut again = page();
-        assert!(by_meaning(&state, &library, "Dragon tales", &mut again, None, budget).await);
+        assert!(
+            by_meaning(
+                &state,
+                &library,
+                "Dragon tales",
+                &mut again,
+                None,
+                None,
+                budget
+            )
+            .await
+        );
         assert_eq!(titles(&again), titles(&hits));
         assert_eq!(model.texts_embedded(), asked);
         drop(held);
@@ -531,6 +569,7 @@ mod tests {
                 "Dragon",
                 &mut hits,
                 None,
+                None,
                 Duration::from_millis(10)
             )
             .await
@@ -542,6 +581,7 @@ mod tests {
                 &library,
                 "Dragon",
                 &mut one,
+                None,
                 None,
                 Duration::from_secs(5)
             )

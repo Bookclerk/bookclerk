@@ -7156,7 +7156,8 @@ async fn read_caller_feed(
     }
     let taste =
         crate::taste_radar::taste_in_scope(state, &library, headers, scope.as_ref(), route).await;
-    crate::taste_match::match_feed(state, &library, taste.as_deref(), &mut feed).await;
+    crate::taste_match::match_feed(state, &library, taste.as_deref(), scope.as_ref(), &mut feed)
+        .await;
     crate::covers::prefetch(
         state,
         feed.shelves
@@ -7767,6 +7768,7 @@ async fn discover_catalog_search(
             &query,
             &mut page.items,
             taste.as_ref(),
+            scope.as_ref(),
             CATALOG_SEARCH_TIMEOUT.saturating_sub(started.elapsed()),
         )
         .await;
@@ -7775,6 +7777,7 @@ async fn discover_catalog_search(
         &state,
         &library,
         taste.as_ref(),
+        scope.as_ref(),
         &mut page.items,
         crate::taste_match::ByTaste {
             order: for_you,
@@ -7835,8 +7838,15 @@ async fn list_wishlist(
         .list_wishlist(identity_id)
         .await
         .map_err(internal_err)?;
-    let taste = crate::taste_radar::caller_profile(&state, &library, &headers).await;
-    crate::taste_match::match_wishes(&state, &library, taste.as_deref(), &mut rows).await;
+    let (taste, scope) = crate::taste_radar::caller_taste(&state, &library, &headers).await;
+    crate::taste_match::match_wishes(
+        &state,
+        &library,
+        taste.as_deref(),
+        scope.as_ref(),
+        &mut rows,
+    )
+    .await;
     let sees_prices = caller_sees_prices(&state, &headers).await;
     for row in &mut rows {
         state
@@ -7868,9 +7878,10 @@ async fn create_wishlist(
 ) -> Result<(StatusCode, Json<TitleRequestRecord>), auth::TextRefusal> {
     let mut row = crate::wish_intake::accept_wish(&state, &headers, body).await?;
     let library = state.library_snapshot().await;
-    let taste = crate::taste_radar::caller_profile(&state, &library, &headers).await;
+    let (taste, scope) = crate::taste_radar::caller_taste(&state, &library, &headers).await;
     let wish = std::slice::from_mut(&mut row);
-    crate::taste_match::match_wishes(&state, &library, taste.as_deref(), wish).await;
+    crate::taste_match::match_wishes(&state, &library, taste.as_deref(), scope.as_ref(), wish)
+        .await;
     state
         .covers
         .decorate(row.cover_url.as_deref(), &mut row.cover_path);
@@ -8027,8 +8038,15 @@ pub async fn list_request_queue(
         }
     }
     let mut rows = queue.entries;
-    let taste = crate::taste_radar::caller_profile(&state, &library, &headers).await;
-    crate::taste_match::match_queue(&state, &library, taste.as_deref(), &mut rows).await;
+    let (taste, scope) = crate::taste_radar::caller_taste(&state, &library, &headers).await;
+    crate::taste_match::match_queue(
+        &state,
+        &library,
+        taste.as_deref(),
+        scope.as_ref(),
+        &mut rows,
+    )
+    .await;
     let files = crate::profile::files_dir(&state).await;
     for row in &mut rows {
         hydrate_queue_wishers(&mut row.wishers, files.as_deref(), &state.covers);
