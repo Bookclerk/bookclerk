@@ -9,9 +9,11 @@ use id3::frame::{
     Chapter as Id3Chapter, Comment, ExtendedText, Frame, Picture, PictureType, TableOfContents,
 };
 use id3::{Tag as Id3Tag, TagLike, Version as Id3Version};
-use mp4ameta::{Data, FreeformIdent, Img, ImgFmt, MediaType, Tag as Mp4Tag, WriteConfig};
+use mp4ameta::{
+    Data, FreeformIdent, Img, ImgFmt, MediaType, ReadConfig, Tag as Mp4Tag, WriteConfig,
+};
 
-use crate::chapters_mp4::write_audiobook_chapters;
+use crate::chapters_mp4::{main_stream_has_chapters, write_audiobook_chapters};
 use crate::error::{MediaError, Result};
 use crate::MediaOutcome;
 
@@ -47,6 +49,9 @@ pub struct FixupRequest {
     /// When true, replace any chapters the file already has (an M4B chapter
     /// list/track, or MP3 `CHAP`/`CTOC` frames) with [`Self::chapters`]
     /// (used when overlaying Audible chapter trees onto Libro packaged M4Bs).
+    /// In an M4B of several audio streams the list is the main stream's (the
+    /// enabled one, else the first); another stream's own chapter track is
+    /// kept either way.
     /// When false, preserve existing chapters if the file already has them.
     pub replace_chapters: bool,
     /// Subtitle / album subtitle when known.
@@ -206,7 +211,14 @@ fn set_freeform(tag: &mut Mp4Tag, mean: &'static str, name: &'static str, value:
 
 /// Writes audiobook MP4 tags and optional QuickTime chapters onto an existing M4B.
 fn fixup_m4b(req: &FixupRequest) -> Result<()> {
-    let mut tag = Mp4Tag::read_from_path(&req.output)
+    // mp4ameta decodes the first chapter track it finds and fails on a title
+    // it cannot read, so another stream's list could stop the tagging. Whose
+    // chapters the file has is asked below instead.
+    let read_cfg = ReadConfig {
+        read_chapter_track: false,
+        ..ReadConfig::DEFAULT
+    };
+    let mut tag = Mp4Tag::read_with_path(&req.output, &read_cfg)
         .map_err(|err| MediaError::Native(format!("mp4ameta read failed: {err}")))?;
 
     let tool = tool_string(req);
@@ -282,13 +294,15 @@ fn fixup_m4b(req: &FixupRequest) -> Result<()> {
     // chapter tracks that are track-boundary placeholders, not literary chapters.
     // Preserve those by default; callers that supply a preferred chapter list
     // (e.g. Audible tree overlaid onto Libro) set `replace_chapters`.
-    let has_existing_chapters = !tag.chapter_list().is_empty() || !tag.chapter_track().is_empty();
+    // A list only another stream has (a dub on another timeline, which a remux
+    // keeps) is not the main stream's: that one still needs its own.
+    let has_existing_chapters =
+        !tag.chapter_list().is_empty() || main_stream_has_chapters(&req.output)?;
     let write_chapters =
         !req.chapters.is_empty() && (req.replace_chapters || !has_existing_chapters);
     if !req.chapters.is_empty() && has_existing_chapters && !req.replace_chapters {
         tracing::debug!(
             existing_list = tag.chapter_list().len(),
-            existing_track = tag.chapter_track().len(),
             incoming = req.chapters.len(),
             "preserving existing M4B chapters; skipping manifest rewrite"
         );
@@ -298,7 +312,6 @@ fn fixup_m4b(req: &FixupRequest) -> Result<()> {
     // conformant (wrong tkhd flags / timescale / sample entry), so chapters are
     // written once below by `write_audiobook_chapters`.
     tag.chapter_list_mut().clear();
-    tag.chapter_track_mut().clear();
     let write_cfg = WriteConfig {
         write_chapter_list: false,
         write_chapter_track: false,

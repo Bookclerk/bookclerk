@@ -667,6 +667,27 @@ class Metadata extends MetadataEntrypoint {
       ],
     };
   }
+  async person(params) {
+    // The wire envelope needs both lists.
+    if (params.name === "wrapped") return { biographies: [] };
+    return {
+      biographies: [
+        {
+          language: params.languages[0] ?? "en",
+          text: `${params.name} writes.`,
+          sourceName: "Wikipedia",
+          licence: "CC-BY-SA-4.0",
+        },
+      ],
+      pictures: [
+        {
+          imageUrl: "https://upload.wikimedia.org/a.jpg",
+          sourceName: "Wikimedia Commons",
+          credit: params.ids[0]?.value,
+        },
+      ],
+    };
+  }
 }
 
 class MediaDownload extends MediaDownloadEntrypoint {
@@ -2815,7 +2836,7 @@ const jobParams = (commandType) => ({
 // --- RemoteLibrary: pollEvents carries ackFollows; ackEvents reaches the author --
 
 {
-  const seen = { polls: [], acks: [] };
+  const seen = { polls: [], acks: [], cursors: [] };
   class Library extends RemoteLibraryEntrypoint {
     async pollEvents(params) {
       seen.polls.push(params);
@@ -2823,6 +2844,23 @@ const jobParams = (commandType) => ({
     }
     async ackEvents(params) {
       seen.acks.push(params);
+    }
+    async listeningSessions(params) {
+      seen.cursors.push(params.cursor);
+      return {
+        items: [
+          {
+            sessionId: "s1",
+            externalUserId: "u1",
+            asin: "B00TEST001",
+            startedAtUnixMs: 1_798_000_000_000,
+            endedAtUnixMs: 1_798_000_060_000,
+            listenedSeconds: 59.5,
+          },
+        ],
+        cursor: "next",
+        more: true,
+      };
     }
   }
   const withLibrary = new Adapter({}, { ...env, PLUGIN_REMOTE_LIBRARY: new Library({}, {}) });
@@ -2860,6 +2898,24 @@ const jobParams = (commandType) => ({
   );
   assert.equal(acked.kind, "ok");
   assert.deepEqual(seen.acks, [{ externalUserIds: ["u1"] }]);
+  const history = decodeReply(
+    await call("listeningSessions", W.RemoteLibraryListeningSessionsParamsCodec, {
+      params: { cursor: "last" },
+    }),
+    W.RemoteLibraryListeningSessionsResultsCodec,
+  );
+  assert.equal(history.kind, "ok");
+  assert.deepEqual(seen.cursors, ["last"]);
+  assert.equal(history.value.cursor, "next");
+  assert.equal(history.value.more, true);
+  assert.equal(history.value.items[0].sessionId, "s1");
+  assert.equal(history.value.items[0].isbn, undefined);
+  assert.equal(history.value.items[0].listenedSeconds, 59.5);
+  // A library that keeps no sessions says so.
+  await assert.rejects(
+    new RemoteLibraryEntrypoint({}, {}).listeningSessions({ cursor: "" }),
+    (err) => err.code === "unsupported",
+  );
   // The base class acknowledges nothing and succeeds.
   class Draining extends RemoteLibraryEntrypoint {}
   assert.equal(await new Draining({}, {}).ackEvents({ externalUserIds: ["u1"] }), undefined);
@@ -2997,6 +3053,39 @@ const jobParams = (commandType) => ({
   );
   assert.equal(noPassages.kind, "err", "a reply without passages is an error, not an empty answer");
   assert.equal(noPassages.value.code, "internal");
+
+  const person = decodeReply(
+    await invoke("MetadataProvider", "person", W.MetadataProviderPersonParamsCodec, {
+      params: {
+        name: "Andy Weir",
+        roles: ["author"],
+        ids: [{ source: "audible", value: "B00G0WYW92", marketplace: "us" }],
+        workIdentifiers: [{ scheme: "openLibraryWork", value: "OL21745884W" }],
+        languages: ["en"],
+      },
+    }),
+    W.MetadataProviderPersonResultsCodec,
+  );
+  assert.equal(person.kind, "ok");
+  assert.equal(person.value.biographies[0].text, "Andy Weir writes.");
+  assert.equal(person.value.biographies[0].licence, "CC-BY-SA-4.0");
+  assert.equal(person.value.biographies[0].sourceUrl, undefined);
+  assert.equal(person.value.pictures[0].credit, "B00G0WYW92");
+
+  const noPictures = decodeReply(
+    await invoke("MetadataProvider", "person", W.MetadataProviderPersonParamsCodec, {
+      params: {
+        name: "wrapped",
+        roles: ["narrator"],
+        ids: [],
+        workIdentifiers: [],
+        languages: [],
+      },
+    }),
+    W.MetadataProviderPersonResultsCodec,
+  );
+  assert.equal(noPictures.kind, "err", "a reply without pictures is an error, not an empty answer");
+  assert.equal(noPictures.value.code, "internal");
 }
 
 // --- AiModels -------------------------------------------------------------

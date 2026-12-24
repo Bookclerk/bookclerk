@@ -9,9 +9,9 @@ use std::sync::{Arc, Mutex};
 
 use bookclerk_library::{LibraryStore, WorkSearchDoc};
 use tantivy::collector::{Count, TopDocs};
-use tantivy::query::{Query, QueryParser};
+use tantivy::query::Query;
 use tantivy::schema::{
-    Field, IndexRecordOption, Schema, TextFieldIndexing, TextOptions, Value, STORED, STRING, TEXT,
+    Field, IndexRecordOption, Schema, TextFieldIndexing, TextOptions, Value, STORED, STRING,
 };
 use tantivy::tokenizer::{LowerCaser, RawTokenizer, TextAnalyzer};
 use tantivy::{doc, Index, IndexWriter, ReloadPolicy, TantivyDocument, TantivyError, Term};
@@ -20,15 +20,20 @@ use crate::index_dir::{
     discard_index, open_index, writer_error, BUSY_PAUSE_FIRST, BUSY_PAUSE_MAX, REFRESH_WRITER_HEAP,
     REPLACE_LOCK,
 };
-use crate::{Result, SearchError};
+use crate::matching::{Fields, Matcher, Strictness};
+use crate::text::{Folder, NameTokenizer};
+use crate::{Result, SearchError, SearchText, WordMatch, WordRanking};
 
 /// Version of the works document layout; a rebuild marker of another
 /// version does not count.
-const WORKS_SCHEMA_VERSION: u32 = 3;
+const WORKS_SCHEMA_VERSION: u32 = 4;
 
 /// Tokenizer of the identifiers field: the whole value, lowercased, so a
 /// query's `B0DUNE` matches the stored `b0dune`.
 const IDENTIFIER_TOKENIZER: &str = "raw_lower";
+
+/// Tokenizer of the name fields ([`NameTokenizer`]).
+const NAME_TOKENIZER: &str = "names";
 
 /// Works read per page by a rebuild.
 const REBUILD_PAGE: u64 = 100;
@@ -69,42 +74,31 @@ pub struct WorkMatches {
     pub total: usize,
 }
 
-/// Rewrites the field names people type into the works index's own:
-/// `author:` and `narrator:` (the title search's spellings) and the store
-/// identifier names, which all search `identifiers`.
-fn normalize_work_query(input: &str) -> String {
-    let mut out = input.trim().to_string();
-    for (from, to) in [
-        ("author:", "authors:"),
-        ("narrator:", "narrators:"),
-        ("productid:", "identifiers:"),
-        ("product_id:", "identifiers:"),
-        ("asin:", "identifiers:"),
-        ("isbn:", "identifiers:"),
-    ] {
-        out = out.replace(from, to);
-    }
-    out
-}
-
 /// The works schema and its fields, in [`WorkSearchIndex`] field order.
 fn works_schema() -> (Schema, [Field; 8]) {
     let mut builder = Schema::builder();
-    let work_id = builder.add_text_field("work_id", STRING | STORED);
-    let title = builder.add_text_field("title", TEXT | STORED);
-    let other_titles = builder.add_text_field("other_titles", TEXT);
-    let authors = builder.add_text_field("authors", TEXT);
-    let narrators = builder.add_text_field("narrators", TEXT);
-    let series = builder.add_text_field("series", TEXT);
-    let identifiers = builder.add_text_field(
-        "identifiers",
+    let names = || {
+        TextOptions::default().set_indexing_options(
+            TextFieldIndexing::default()
+                .set_tokenizer(NAME_TOKENIZER)
+                .set_index_option(IndexRecordOption::WithFreqsAndPositions),
+        )
+    };
+    let whole = || {
         TextOptions::default().set_indexing_options(
             TextFieldIndexing::default()
                 .set_tokenizer(IDENTIFIER_TOKENIZER)
                 .set_index_option(IndexRecordOption::Basic),
-        ),
-    );
-    let all = builder.add_text_field("all", TEXT);
+        )
+    };
+    let work_id = builder.add_text_field("work_id", STRING | STORED);
+    let title = builder.add_text_field("title", names() | STORED);
+    let other_titles = builder.add_text_field("other_titles", names());
+    let authors = builder.add_text_field("authors", names());
+    let narrators = builder.add_text_field("narrators", names());
+    let series = builder.add_text_field("series", names());
+    let identifiers = builder.add_text_field("identifiers", whole());
+    let whole_titles = builder.add_text_field("whole_titles", whole());
     (
         builder.build(),
         [
@@ -115,7 +109,7 @@ fn works_schema() -> (Schema, [Field; 8]) {
             narrators,
             series,
             identifiers,
-            all,
+            whole_titles,
         ],
     )
 }
@@ -201,21 +195,8 @@ pub struct WorkSearchIndex {
     index: Index,
     /// Stored work id; refreshes delete by it.
     work_id: Field,
-    /// The work's title.
-    title: Field,
-    /// Edition, listing and episode titles and subtitles.
-    other_titles: Field,
-    /// Authors or hosts.
-    authors: Field,
-    /// Narrators.
-    narrators: Field,
-    /// Series names.
-    series: Field,
-    /// Product ids, ISBNs, ASINs and other identifiers, lowercased, one
-    /// term each.
-    identifiers: Field,
-    /// Catch-all text field over everything above.
-    all: Field,
+    /// The fields a query reads.
+    fields: Fields,
 }
 
 impl WorkSearchIndex {
@@ -278,19 +259,24 @@ impl WorkSearchIndex {
                 .filter(LowerCaser)
                 .build(),
         );
-        let (_, [work_id, title, other_titles, authors, narrators, series, identifiers, all]) =
-            works_schema();
+        index.tokenizers().register(NAME_TOKENIZER, NameTokenizer);
+        let (
+            _,
+            [work_id, title, other_titles, authors, narrators, series, identifiers, whole_titles],
+        ) = works_schema();
         Self {
             dir: dir.to_path_buf(),
             index,
             work_id,
-            title,
-            other_titles,
-            authors,
-            narrators,
-            series,
-            identifiers,
-            all,
+            fields: Fields {
+                title,
+                other_titles,
+                authors,
+                narrators,
+                series,
+                identifiers,
+                whole_titles,
+            },
         }
     }
 
@@ -431,28 +417,44 @@ impl WorkSearchIndex {
         }
     }
 
+    /// Writes `works` as the whole index, for works that come from
+    /// somewhere else than a library.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SearchError::Busy`] when another writer holds the index,
+    /// or [`SearchError::Index`] when it cannot be written.
+    pub fn replace_with(&self, works: &[WorkSearchDoc]) -> Result<()> {
+        let mut writer = self
+            .index
+            .writer_with_num_threads(1, REFRESH_WRITER_HEAP)
+            .map_err(writer_error)?;
+        writer.delete_all_documents().map_err(index_error)?;
+        for work in works {
+            self.add(&mut writer, work)?;
+        }
+        writer.commit().map_err(index_error)?;
+        writer.wait_merging_threads().map_err(index_error)?;
+        std::fs::write(self.dir.join(built_marker()), b"").map_err(index_error)
+    }
+
     /// Adds one work's document.
     fn add(&self, writer: &mut IndexWriter, work: &WorkSearchDoc) -> Result<()> {
-        let all = [
-            work.title.as_str(),
-            &work.other_titles.join(" "),
-            &work.authors.join(" "),
-            &work.narrators.join(" "),
-            &work.series.join(" "),
-            &work.identifiers.join(" "),
-        ]
-        .join(" ");
+        let fields = &self.fields;
         let mut document = doc!(
             self.work_id => work.work_id.clone(),
-            self.title => work.title.clone(),
-            self.other_titles => work.other_titles.join("\n"),
-            self.authors => work.authors.join("\n"),
-            self.narrators => work.narrators.join("\n"),
-            self.series => work.series.join("\n"),
-            self.all => all,
+            fields.title => work.title.clone(),
+            fields.other_titles => work.other_titles.join("\n"),
+            fields.authors => work.authors.join("\n"),
+            fields.narrators => work.narrators.join("\n"),
+            fields.series => work.series.join("\n"),
         );
+        let mut folder = Folder::new();
         for id in &work.identifiers {
-            document.add_text(self.identifiers, id);
+            document.add_text(fields.identifiers, folder.code(id));
+        }
+        for title in std::iter::once(&work.title).chain(&work.other_titles) {
+            document.add_text(fields.whole_titles, folder.name_key(title));
         }
         writer.add_document(document).map_err(index_error)?;
         Ok(())
@@ -464,7 +466,7 @@ impl WorkSearchIndex {
     ///
     /// # Errors
     ///
-    /// Propagates open and query failures.
+    /// Propagates open and read failures.
     pub async fn open_and_match_ids(
         dir: PathBuf,
         query: String,
@@ -484,8 +486,7 @@ impl WorkSearchIndex {
     ///
     /// # Errors
     ///
-    /// Returns [`SearchError::Query`] for a query that does not parse, or
-    /// [`SearchError::Index`] when the index cannot be read.
+    /// Returns [`SearchError::Index`] when the index cannot be read.
     pub fn match_ids(&self, raw_query: &str, offset: usize, limit: usize) -> Result<WorkMatches> {
         let searcher = self.searcher()?;
         let window = self.window(searcher, raw_query, offset, limit)?;
@@ -513,7 +514,8 @@ impl WorkSearchIndex {
         offset: usize,
         limit: usize,
     ) -> Result<WorkMatchWindow> {
-        let Some(query) = self.parse(raw_query)? else {
+        let read = SearchText::parse(raw_query);
+        let Some((query, _)) = self.best_query(&searcher, &read)? else {
             return Ok(WorkMatchWindow {
                 searcher,
                 field: self.work_id,
@@ -548,7 +550,7 @@ impl WorkSearchIndex {
     ///
     /// # Errors
     ///
-    /// Returns a readiness, index or query error.
+    /// Returns a readiness or index error.
     pub async fn cached_window(
         dir: PathBuf,
         query: String,
@@ -556,37 +558,7 @@ impl WorkSearchIndex {
         limit: usize,
     ) -> Result<WorkMatchWindow> {
         tokio::task::spawn_blocking(move || {
-            let generation = {
-                let mut current = CURRENT_READER
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if !dir.join(built_marker()).is_file() {
-                    return Err(SearchError::NotReady);
-                }
-                let metadata = std::fs::read(dir.join("meta.json")).map_err(|err| {
-                    if err.kind() == std::io::ErrorKind::NotFound {
-                        SearchError::NotReady
-                    } else {
-                        index_error(err)
-                    }
-                })?;
-                if let Some(held) = current
-                    .as_ref()
-                    .filter(|held| held.works.dir == dir && held.metadata == metadata)
-                {
-                    Arc::clone(held)
-                } else {
-                    let works = Self::open_for_search(&dir)?;
-                    let searcher = works.searcher()?;
-                    let generation = Arc::new(ReadGeneration {
-                        metadata,
-                        works,
-                        searcher,
-                    });
-                    *current = Some(Arc::clone(&generation));
-                    generation
-                }
-            };
+            let generation = Self::current_generation(&dir)?;
             generation
                 .works
                 .window(generation.searcher.clone(), &query, offset, limit)
@@ -595,24 +567,163 @@ impl WorkSearchIndex {
         .map_err(index_error)?
     }
 
+    /// Everything the words of `text` find, scored, read from the shared
+    /// committed reader on a blocking thread.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SearchError::NotReady`] before the first build, or
+    /// [`SearchError::Index`] when the index cannot be read.
+    pub async fn cached_ranking(dir: PathBuf, text: SearchText) -> Result<WordRanking> {
+        tokio::task::spawn_blocking(move || {
+            let generation = Self::current_generation(&dir)?;
+            generation.works.ranking_in(&generation.searcher, &text)
+        })
+        .await
+        .map_err(index_error)?
+    }
+
+    /// The shared reader of `dir`'s last commit, opened when it changed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SearchError::NotReady`] before the first build, or
+    /// [`SearchError::Index`] when the index cannot be opened.
+    fn current_generation(dir: &Path) -> Result<Arc<ReadGeneration>> {
+        let mut current = CURRENT_READER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !dir.join(built_marker()).is_file() {
+            return Err(SearchError::NotReady);
+        }
+        let metadata = std::fs::read(dir.join("meta.json")).map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                SearchError::NotReady
+            } else {
+                index_error(err)
+            }
+        })?;
+        if let Some(held) = current
+            .as_ref()
+            .filter(|held| held.works.dir == dir && held.metadata == metadata)
+        {
+            return Ok(Arc::clone(held));
+        }
+        let works = Self::open_for_search(dir)?;
+        let searcher = works.searcher()?;
+        let generation = Arc::new(ReadGeneration {
+            metadata,
+            works,
+            searcher,
+        });
+        *current = Some(Arc::clone(&generation));
+        Ok(generation)
+    }
+
+    /// Everything the words of `text` find, scored. Blocking.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SearchError::Index`] when the index cannot be read.
+    pub fn ranking(&self, text: &SearchText) -> Result<WordRanking> {
+        self.ranking_in(&self.searcher()?, text)
+    }
+
+    /// [`Self::ranking`] over an open generation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SearchError::Index`] when the index cannot be read.
+    fn ranking_in(&self, searcher: &tantivy::Searcher, text: &SearchText) -> Result<WordRanking> {
+        let conditions = Matcher::new(searcher, self.fields).conditions(text)?;
+        let allowed = match conditions {
+            Some(query) => Some(
+                self.scores(searcher, query.as_ref())?
+                    .into_iter()
+                    .map(|found| found.work_id)
+                    .collect(),
+            ),
+            None => None,
+        };
+        let Some((query, strictness)) = self.best_query(searcher, text)? else {
+            return Ok(WordRanking {
+                allowed,
+                ..WordRanking::default()
+            });
+        };
+        Ok(WordRanking {
+            matches: self.scores(searcher, query.as_ref())?,
+            every_word: strictness == Strictness::EveryWord,
+            allowed,
+        })
+    }
+
+    /// Every match of `query` with its score, best first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SearchError::Index`] when the index cannot be read.
+    fn scores(&self, searcher: &tantivy::Searcher, query: &dyn Query) -> Result<Vec<WordMatch>> {
+        let all = usize::try_from(searcher.num_docs()).unwrap_or(usize::MAX);
+        let mut docs = searcher
+            .search(query, &TopDocs::with_limit(all.max(1)).order_by_score())
+            .map_err(index_error)?;
+        // Stored documents are compressed in blocks; in address order each
+        // block is opened once.
+        docs.sort_by_key(|(_, address)| *address);
+        let mut found = Vec::with_capacity(docs.len());
+        for (score, address) in docs {
+            let document: TantivyDocument = searcher.doc(address).map_err(index_error)?;
+            let work_id = document
+                .get_first(self.work_id)
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| SearchError::Index("missing stored work id".into()))?
+                .to_owned();
+            found.push(WordMatch { work_id, score });
+        }
+        found.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| a.work_id.cmp(&b.work_id))
+        });
+        Ok(found)
+    }
+
+    /// The index query of `text`: works that hold every word, or any of
+    /// them when none holds all. `None` when it asks for nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SearchError::Index`] when the index cannot be read.
+    fn best_query(
+        &self,
+        searcher: &tantivy::Searcher,
+        text: &SearchText,
+    ) -> Result<Option<(Box<dyn Query>, Strictness)>> {
+        let mut matcher = Matcher::new(searcher, self.fields);
+        let Some(every) = matcher.query(text, Strictness::EveryWord)? else {
+            return Ok(None);
+        };
+        if searcher.search(&every, &Count).map_err(index_error)? > 0 {
+            return Ok(Some((every, Strictness::EveryWord)));
+        }
+        Ok(matcher
+            .query(text, Strictness::AnyWord)?
+            .map(|any| (any, Strictness::AnyWord)))
+    }
+
     /// The best `limit` matches of `raw_query` with their titles, best
     /// first; a `limit` of 0 returns every match. Blocking.
     ///
     /// # Errors
     ///
-    /// Returns [`SearchError::Query`] for a query that does not parse, or
-    /// [`SearchError::Index`] when the index cannot be read.
+    /// Returns [`SearchError::Index`] when the index cannot be read.
     pub fn search(&self, raw_query: &str, limit: usize) -> Result<Vec<WorkHit>> {
-        let Some(query) = self.parse(raw_query)? else {
+        let searcher = self.searcher()?;
+        let read = SearchText::parse(raw_query);
+        let Some((query, _)) = self.best_query(&searcher, &read)? else {
             return Ok(Vec::new());
         };
-        let searcher = self
-            .index
-            .reader_builder()
-            .reload_policy(ReloadPolicy::Manual)
-            .try_into()
-            .map(|reader: tantivy::IndexReader| reader.searcher())
-            .map_err(index_error)?;
         // `TopDocs` refuses a zero limit, so "every match" is capped at the
         // index size instead.
         let top = match limit {
@@ -636,42 +747,11 @@ impl WorkSearchIndex {
             };
             hits.push(WorkHit {
                 work_id: text(self.work_id),
-                title: text(self.title),
+                title: text(self.fields.title),
                 score,
             });
         }
         Ok(hits)
-    }
-
-    /// Parses a Lucene-style query over the searchable fields, or `None`
-    /// when it normalizes to nothing.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SearchError::Query`] when the query does not parse.
-    fn parse(&self, raw_query: &str) -> Result<Option<Box<dyn Query>>> {
-        let query = normalize_work_query(raw_query);
-        if query.is_empty() {
-            return Ok(None);
-        }
-        let mut parser = QueryParser::for_index(
-            &self.index,
-            vec![
-                self.all,
-                self.title,
-                self.other_titles,
-                self.authors,
-                self.narrators,
-                self.series,
-                self.identifiers,
-            ],
-        );
-        parser.set_field_boost(self.title, 3.0);
-        parser.set_field_boost(self.authors, 2.0);
-        parser
-            .parse_query(&query)
-            .map(Some)
-            .map_err(|err| SearchError::Query(format!("{err}")))
     }
 }
 
@@ -737,13 +817,7 @@ mod tests {
             [works[1].clone()],
             "the title search's shortcuts are plain words here"
         );
-        // Works carry no tags: the title search's `[tag]` is not rewritten,
-        // and a bare bracket is query syntax the parser refuses.
-        assert!(
-            matches!(index.match_ids("[bio]", 0, 10), Err(SearchError::Query(_))),
-            "{:?}",
-            index.match_ids("[bio]", 0, 10)
-        );
+        assert!(ids(&index, "[bio]").is_empty(), "brackets are not syntax");
         let found = WorkSearchIndex::open_and_match_ids(
             dir.path().to_path_buf(),
             "tolkien OR herbert".into(),
@@ -770,7 +844,7 @@ mod tests {
         for n in 0..1_040 {
             let mut document = TantivyDocument::default();
             document.add_text(index.work_id, format!("work-{n:04}"));
-            document.add_text(index.title, "Tale");
+            document.add_text(index.fields.title, "Tale");
             writer.add_document(document).unwrap();
         }
         writer.commit().unwrap();
@@ -904,5 +978,79 @@ mod tests {
         let empty = tempfile::tempdir().unwrap();
         let none = WorkSearchIndex::open(empty.path()).unwrap();
         assert!(none.search("tolkien", 0).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_name_is_found_however_it_is_typed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (library, works) = library_with(&[
+            (
+                "B0STONE",
+                "Harry Potter and the Sorcerer's Stone",
+                "J.K. Rowling",
+            ),
+            ("B0MESSIAH", "Dune: Messiah", "Frank Herbert"),
+            ("B0MIS", "Les Mis\u{e9}rables", "Victor Hugo"),
+            ("B0SPIDER", "Spider-Man", "Stan Lee"),
+            ("B0FOUND", "Foundation", "Isaac Asimov"),
+        ])
+        .await;
+        let index = WorkSearchIndex::open(dir.path()).unwrap();
+        index.rebuild(&library).await.unwrap();
+        for (typed, wanted) in [
+            ("Sorcerer's Stone", 0),
+            ("sorcerers stone", 0),
+            ("author:\"JK Rowling\"", 0),
+            ("j k rowling", 0),
+            ("Dune: Messiah", 1),
+            ("dune mess", 1),
+            ("les miserables", 2),
+            ("spiderman", 3),
+            ("foundatio", 4),
+            ("foundations", 4),
+            ("asimof", 4),
+            ("the foundation of", 4),
+            ("Herbert, Frank", 1),
+        ] {
+            assert_eq!(ids(&index, typed), [works[wanted].clone()], "{typed}");
+        }
+        assert!(ids(&index, "dune -messiah").is_empty());
+        assert!(ids(&index, "title:herbert").is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_title_that_is_the_query_leads_and_every_word_is_wanted() {
+        let dir = tempfile::tempdir().unwrap();
+        let (library, works) = library_with(&[
+            ("B0ENC", "The Dune Encyclopedia", "Willis McNelly"),
+            ("B0DUNE", "Dune", "Frank Herbert"),
+            ("B0JUNE", "June", "Gerbrand Bakker"),
+            ("B0WHITE", "White Sand", "Brandon Sanderson"),
+        ])
+        .await;
+        let index = WorkSearchIndex::open(dir.path()).unwrap();
+        index.rebuild(&library).await.unwrap();
+        assert_eq!(
+            ids(&index, "dune"),
+            [works[1].clone(), works[0].clone()],
+            "a word the library has is never read as a typo"
+        );
+        let read = |q: &str| index.ranking(&SearchText::parse(q)).unwrap();
+        let whole = read("dune");
+        assert!(whole.every_word);
+        assert!(whole.matches[0].score > 0.95, "{whole:?}");
+        assert!(whole.matches[1].score < 0.95, "{whole:?}");
+        // No work holds all of it: the ones that hold some, by how much.
+        let some = read("white desert dune herbert");
+        assert!(!some.every_word);
+        assert_eq!(some.matches[0].work_id, works[1]);
+        assert!(some.matches[0].score < 0.9, "{some:?}");
+        // What a work found by meaning has to pass too.
+        let fielded = read("desert author:herbert");
+        assert_eq!(
+            fielded.allowed,
+            Some(std::collections::HashSet::from([works[1].clone()]))
+        );
+        assert!(read("desert").allowed.is_none());
     }
 }

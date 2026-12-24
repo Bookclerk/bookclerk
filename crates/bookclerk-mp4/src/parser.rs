@@ -6,9 +6,9 @@ use std::path::Path;
 
 use crate::boxutil::{
     ensure_table_entries, find_child, read_box_header, read_fourcc, read_full_box_version_flags,
-    read_u32, read_u64, walk_children, BoxHeader, FourCC, AAVD, CO64, ENCA, FTYP, HDLR,
+    read_u32, read_u64, walk_children, BoxHeader, FourCC, AAVD, CHAP, CO64, ENCA, FTYP, HDLR,
     MAX_MP4_TABLE_ENTRIES, MDAT, MDHD, MDIA, MINF, MOOV, MP4A, MVHD, STBL, STCO, STSC, STSD, STSZ,
-    STTS, STZ2, TKHD, TRAK,
+    STTS, STZ2, TKHD, TRAK, TREF,
 };
 use crate::edit::find_child_in_range;
 use crate::error::{Mp4Error, Result};
@@ -56,6 +56,12 @@ pub struct Mp4File {
     /// not parse is left out here (a remux then drops it), and at most
     /// [`MAX_AUDIO_TRACKS`] tracks are read in all.
     pub more_audio: Vec<AudioTrack>,
+    /// The chapter `text` tracks the audio tracks name
+    /// ([`AudioTrack::chapter_track`]), in `moov` order. Read only for a
+    /// file of several audio tracks, whose languages may each follow a
+    /// timeline of their own; a remux of one track writes its chapters
+    /// again from the caller's list.
+    pub chapter_tracks: Vec<ChapterTrack>,
     /// Raw moov bytes (including header) — used when rewriting with patched stsd.
     pub moov_bytes: Vec<u8>,
     /// Raw `ftyp` box bytes (including header) for remux / patch.
@@ -67,6 +73,31 @@ pub struct Mp4File {
 /// remux keeps every stream the library recorded.
 pub const MAX_AUDIO_TRACKS: usize = 32;
 
+/// The most samples (chapters) [`parse_mp4`] reads from one chapter track; a
+/// track with more is left out. Matches the tag reader's chapter cap.
+pub const MAX_CHAPTER_SAMPLES: usize = 4096;
+
+/// The largest chapter title sample [`parse_mp4`] takes, in bytes; a track
+/// with a larger one is left out. Matches the tag reader's cap.
+pub const MAX_CHAPTER_SAMPLE_BYTES: u32 = 16 * 1024;
+
+/// A chapter `text` track: one title per sample, each lasting as long as its
+/// chapter.
+#[derive(Debug)]
+pub struct ChapterTrack {
+    /// The track's id from `tkhd`, which `tref`/`chap` names it by; never 0,
+    /// and never the id of an audio track.
+    pub track_id: u32,
+    /// Media timescale (ticks per second) for this track; never 0.
+    pub timescale: u32,
+    /// Absolute file offset of the 4-byte sample-entry type inside `stsd`.
+    pub sample_entry_type_offset: u64,
+    /// The titles' places and times, at most [`MAX_CHAPTER_SAMPLES`] of at
+    /// most [`MAX_CHAPTER_SAMPLE_BYTES`] each, all inside the file and
+    /// outside its `moov`.
+    pub samples: Vec<SampleInfo>,
+}
+
 /// Parsed audio track summary (timescale, samples, codec).
 #[derive(Debug)]
 pub struct AudioTrack {
@@ -76,6 +107,12 @@ pub struct AudioTrack {
     /// by (the tag reader's `track_ref`); `None` when the track has no
     /// readable `tkhd`.
     pub track_id: Option<u32>,
+    /// Whether `tkhd` marks the track enabled, so a player that is told
+    /// nothing else plays it; false when it has no readable `tkhd`.
+    pub enabled: bool,
+    /// The id of the chapter track this one names by `tref`/`chap`: the first
+    /// named that is among [`Mp4File::chapter_tracks`].
+    pub chapter_track: Option<u32>,
     /// Media timescale (ticks per second) for this track.
     pub timescale: u32,
     /// Track duration in media timescale ticks.
@@ -132,7 +169,15 @@ pub fn parse_mp4(path: &Path) -> Result<Mp4File> {
 
     let (major_brand, compatible_brands) = parse_ftyp(&mut file, &ftyp)?;
     let (mvhd_timescale, mvhd_duration) = parse_mvhd(&mut file, &moov)?;
-    let (audio, more_audio) = parse_audio_tracks(&mut file, &moov, file_size)?;
+    let (mut audio, mut more_audio) = parse_audio_tracks(&mut file, &moov, file_size)?;
+    let chapter_tracks = if more_audio.is_empty() {
+        Vec::new()
+    } else {
+        let mut tracks: Vec<&mut AudioTrack> = std::iter::once(&mut audio)
+            .chain(more_audio.iter_mut())
+            .collect();
+        parse_chapter_tracks(&mut file, &moov, file_size, &mut tracks)?
+    };
 
     let file_len = file.seek(SeekFrom::End(0))?;
     let ftyp_end = ftyp
@@ -167,6 +212,7 @@ pub fn parse_mp4(path: &Path) -> Result<Mp4File> {
         mvhd_duration,
         audio,
         more_audio,
+        chapter_tracks,
         moov_bytes,
         ftyp_bytes,
     })
@@ -246,8 +292,8 @@ fn parse_audio_tracks(
                 return Ok(());
             }
             if first.is_none() {
-                first = try_parse_audio_trak(file, header, &mut budget)?;
-            } else if let Ok(Some(track)) = try_parse_audio_trak(file, header, &mut budget) {
+                first = try_parse_trak(file, header, *b"soun", &mut budget)?;
+            } else if let Ok(Some(track)) = try_parse_trak(file, header, *b"soun", &mut budget) {
                 if track.samples.iter().all(|sample| {
                     sample
                         .offset
@@ -263,6 +309,118 @@ fn parse_audio_tracks(
     )?;
     let first = first.ok_or_else(|| Mp4Error::container("no audio track found in moov"))?;
     Ok((first, more))
+}
+
+/// Reads the chapter `text` tracks `audio` names, and sets each audio
+/// track's [`AudioTrack::chapter_track`].
+///
+/// A chapter track that does not parse, is larger than a chapter list gets,
+/// has a sample outside the file or inside `moov`, shares its id with an
+/// earlier or an audio track, or uses a header form the `moov` editor does
+/// not rewrite is left out: a remux then drops it, and never fails for it.
+///
+/// # Arguments
+///
+/// * `file` - The MP4 being read.
+/// * `moov` - Its movie box.
+/// * `file_size` - The file's length in bytes.
+/// * `audio` - The audio tracks read, at most [`MAX_AUDIO_TRACKS`].
+///
+/// # Returns
+///
+/// The chapter tracks, in `moov` order.
+///
+/// # Errors
+///
+/// A `moov` whose children do not walk.
+fn parse_chapter_tracks(
+    file: &mut File,
+    moov: &BoxHeader,
+    file_size: u64,
+    audio: &mut [&mut AudioTrack],
+) -> Result<Vec<ChapterTrack>> {
+    let named: Vec<Vec<u32>> = audio
+        .iter()
+        .map(|track| read_chapter_refs(file, &track.trak).unwrap_or_default())
+        .collect();
+    let taken: Vec<u32> = audio.iter().filter_map(|track| track.track_id).collect();
+    let mut found: Vec<ChapterTrack> = Vec::new();
+    walk_children(
+        file,
+        moov.content_start(),
+        moov.end(),
+        |file, header| -> Result<()> {
+            if header.kind != TRAK {
+                return Ok(());
+            }
+            let Ok(Some(id)) = read_track_id(file, header) else {
+                return Ok(());
+            };
+            if id == 0
+                || !named.iter().any(|ids| ids.contains(&id))
+                || taken.contains(&id)
+                || found.iter().any(|track| track.track_id == id)
+            {
+                return Ok(());
+            }
+            let mut budget = MAX_CHAPTER_SAMPLES;
+            let Ok(Some(track)) = try_parse_trak(file, header, *b"text", &mut budget) else {
+                return Ok(());
+            };
+            let placed = track.samples.iter().all(|sample| {
+                sample.size <= MAX_CHAPTER_SAMPLE_BYTES
+                    && sample
+                        .offset
+                        .checked_add(u64::from(sample.size))
+                        .is_some_and(|end| {
+                            end <= file_size && (end <= moov.start || sample.offset >= moov.end())
+                        })
+            });
+            // An audio sample entry in a text track is no chapter list.
+            let text = matches!(track.sample_entry_kind, SampleEntryKind::Other(_));
+            if placed
+                && text
+                && track.timescale != 0
+                && !track.samples.is_empty()
+                && matches!(editable_trak(file, header), Ok(true))
+            {
+                found.push(ChapterTrack {
+                    track_id: id,
+                    timescale: track.timescale,
+                    sample_entry_type_offset: track.sample_entry_type_offset,
+                    samples: track.samples,
+                });
+            }
+            Ok(())
+        },
+    )?;
+    for (track, ids) in audio.iter_mut().zip(named) {
+        track.chapter_track = ids
+            .into_iter()
+            .find(|id| found.iter().any(|chapters| chapters.track_id == *id));
+    }
+    Ok(found)
+}
+
+/// The track ids `trak` names as its chapters (`tref`/`chap`), the first
+/// [`MAX_AUDIO_TRACKS`] of them; empty when it names none.
+///
+/// # Errors
+///
+/// An I/O error, or a box header that does not parse.
+fn read_chapter_refs(file: &mut File, trak: &BoxHeader) -> Result<Vec<u32>> {
+    let Some(tref) = find_child(file, trak.content_start(), trak.end(), TREF)? else {
+        return Ok(Vec::new());
+    };
+    let Some(chap) = find_child(file, tref.content_start(), tref.end(), CHAP)? else {
+        return Ok(Vec::new());
+    };
+    file.seek(SeekFrom::Start(chap.content_start()))?;
+    let mut ids = Vec::new();
+    while ids.len() < MAX_AUDIO_TRACKS && file.stream_position()?.saturating_add(4) <= chap.end() {
+        ids.push(read_u32(file)?);
+    }
+    Ok(ids)
 }
 
 /// Whether every box of `trak` that a remux edits (the track and its
@@ -300,21 +458,25 @@ fn editable_trak(file: &mut File, trak: &BoxHeader) -> Result<bool> {
     Ok(true)
 }
 
-/// Parses one `trak` when its handler is audio; `Ok(None)` for non-audio or incomplete tracks.
+/// Parses one `trak` when its handler is `handler`; `Ok(None)` for another handler or an
+/// incomplete track.
 ///
 /// # Arguments
 ///
 /// * `file` - The MP4 being read.
 /// * `trak` - The track's box.
+/// * `handler` - The `hdlr` type wanted: `soun` for audio, `text` for
+///   chapters.
 /// * `budget` - The samples left to expand; the track's declared count is
 ///   taken from it before expansion, and a larger count is refused.
 ///
 /// # Errors
 ///
 /// A track that does not parse, or one over `budget`.
-fn try_parse_audio_trak(
+fn try_parse_trak(
     file: &mut File,
     trak: &BoxHeader,
+    handler: [u8; 4],
     budget: &mut usize,
 ) -> Result<Option<AudioTrack>> {
     let mdia = match find_child(file, trak.content_start(), trak.end(), MDIA)? {
@@ -328,12 +490,12 @@ fn try_parse_audio_trak(
     file.seek(SeekFrom::Start(hdlr.content_start()))?;
     let (_version, _) = read_full_box_version_flags(file)?;
     let _pre = read_u32(file)?;
-    let handler = read_fourcc(file)?;
-    if handler.0 != *b"soun" {
+    if read_fourcc(file)?.0 != handler {
         return Ok(None);
     }
 
     let track_id = read_track_id(file, trak)?;
+    let enabled = track_id.is_some() && read_enabled(file, trak)?;
     let mdhd = find_child(file, mdia.content_start(), mdia.end(), MDHD)?
         .ok_or_else(|| Mp4Error::container("audio track missing mdhd"))?;
     file.seek(SeekFrom::Start(mdhd.content_start()))?;
@@ -364,6 +526,8 @@ fn try_parse_audio_trak(
     Ok(Some(AudioTrack {
         trak: trak.clone(),
         track_id,
+        enabled,
+        chapter_track: None,
         timescale,
         duration,
         sample_entry_kind,
@@ -397,6 +561,20 @@ fn read_track_id(file: &mut File, trak: &BoxHeader) -> Result<Option<u32>> {
     }
     file.seek(SeekFrom::Current(i64::from(times)))?;
     Ok(Some(read_u32(file)?))
+}
+
+/// Reads the `track_enabled` flag from `trak`'s `tkhd`; false without one.
+///
+/// # Errors
+///
+/// An I/O error, or a box header that does not parse.
+fn read_enabled(file: &mut File, trak: &BoxHeader) -> Result<bool> {
+    let Some(tkhd) = find_child(file, trak.content_start(), trak.end(), TKHD)? else {
+        return Ok(false);
+    };
+    file.seek(SeekFrom::Start(tkhd.content_start()))?;
+    let (_version, flags) = read_full_box_version_flags(file)?;
+    Ok(flags & 0x01 != 0)
 }
 
 /// Reads the first sample-entry FourCC and its absolute type-field offset from `stsd`.

@@ -32,6 +32,7 @@ pub const METHOD_NAMES: &[&str] = &[
     ack_events::NAME,
     scan_library::NAME,
     sync_listening::NAME,
+    listening_sessions::NAME,
     authenticate_user::NAME,
     clients::NAME,
     describe::NAME,
@@ -64,6 +65,7 @@ pub const METHOD_NAMES: &[&str] = &[
     chapters::NAME,
     editions::NAME,
     passages::NAME,
+    person::NAME,
     download_media::NAME,
     parse::NAME,
     render::NAME,
@@ -207,6 +209,15 @@ pub mod sync_listening {
     pub const NAME: &str = "syncListening";
 }
 
+/// Read the listening sessions the remote library recorded, a page at a time.
+///
+/// Params: [`crate::ListeningSessionsParams`].
+/// Result: [`crate::ListeningSessionsResult`].
+pub mod listening_sessions {
+    /// Wire method name `"listeningSessions"`.
+    pub const NAME: &str = "listeningSessions";
+}
+
 /// Validate a username/password against a remote IdP (Cap'n Proto
 /// `Oidc.authenticateUser`) and return an external user.
 ///
@@ -258,6 +269,15 @@ pub mod editions {
 pub mod passages {
     /// Wire method name `"passages"`.
     pub const NAME: &str = "passages";
+}
+
+/// A biography and a picture of one author or narrator (Cap'n Proto
+/// `MetadataProvider.person`).
+///
+/// Params: [`crate::MetadataPersonParams`]. Result: [`crate::MetadataPerson`].
+pub mod person {
+    /// Wire method name `"person"`.
+    pub const NAME: &str = "person";
 }
 
 /// Cover image bodies streamed into a host sink (Cap'n Proto
@@ -687,6 +707,8 @@ pub mod names {
     pub use super::list_series::NAME as LIST_SERIES;
     /// Alias of [`super::list_wanted_titles::NAME`] (`"listWantedTitles"`).
     pub use super::list_wanted_titles::NAME as LIST_WANTED_TITLES;
+    /// Alias of [`super::listening_sessions::NAME`] (`"listeningSessions"`).
+    pub use super::listening_sessions::NAME as LISTENING_SESSIONS;
     /// Alias of [`super::login::NAME`] (`"login"`).
     pub use super::login::NAME as LOGIN;
     /// Alias of [`super::login_complete::NAME`] (`"loginComplete"`).

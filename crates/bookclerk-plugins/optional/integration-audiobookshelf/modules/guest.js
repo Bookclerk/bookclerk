@@ -6,13 +6,18 @@
  * code the isolate runs. The module imports only types from the SDK.
  */
 import { AbsClient, AbsFailure, RequestBudget } from "./client.js";
+import { readHistory } from "./history.js";
 import { collectListeningChanges } from "./listening.js";
 import { PING, PONG, onFrame, socketUrl } from "./push.js";
 import { PROVIDER } from "./settings.js";
 import { UserWatch } from "./watch.js";
 /**
- * Requests one listening sync may make: the host's cap (`subrequests` in
- * `plugin.toml`) less a margin for the calls around it.
+ * Requests one listening sync makes at most, so that a large server does
+ * not hold the call open; the next sync goes on from there.
+ *
+ * This is the plugin's own bound. The host counts the approved
+ * `subrequests` for each `fetch` with its redirects, not for the whole
+ * call, so a lower approved number does not shorten a sync.
  */
 export const SYNC_REQUEST_BUDGET = 990;
 /** Message for a missing API key, naming the command that sets it. */
@@ -273,10 +278,34 @@ export async function syncListening(state, ctx, nowMs) {
     return serialized(state, async () => {
         const sync = await collectListeningChanges(client, ctx.db, nowMs);
         if (!sync.complete) {
-            console.info("Audiobookshelf listening sync reached its request budget; some progress was not sent");
+            console.info(ctx.db === undefined
+                ? "Audiobookshelf listening sync reached its request budget; without its database the next sync starts over"
+                : "Audiobookshelf listening sync reached its request budget; the next sync goes on from there");
         }
         return sync.rows;
     });
+}
+/**
+ * `RemoteLibrary.listeningSessions`: one page of the sessions that are new
+ * or changed since the host's cursor. A server with no sessions route
+ * (404) has none.
+ *
+ * @param ctx - Settings and `fetch`.
+ * @param cursor - The host's cursor; empty to begin.
+ * @returns The page.
+ * @throws {AbsFailure} When the plugin is misconfigured or the sessions
+ *   cannot be listed.
+ */
+export async function listeningSessions(ctx, cursor) {
+    try {
+        return await readHistory(clientFor(ctx), cursor);
+    }
+    catch (err) {
+        if (err instanceof AbsFailure && err.status === 404) {
+            return { items: [], cursor, more: false };
+        }
+        throw err;
+    }
 }
 /**
  * `Oidc.authenticateUser`: signs a person in with their Audiobookshelf

@@ -31,6 +31,7 @@ use bookclerk_plugin_abi::{DbType, DbValue, TypedDbStatement};
 use chrono::{DateTime, Utc};
 use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder};
 
+use super::listening_stats::{add_slots, heard_until};
 use super::person_records::{person_change, person_change_if};
 use super::personal_events::ChangeOrigin;
 use super::personal_merge::CopyTimelineCut;
@@ -518,6 +519,9 @@ pub fn truncated(text: &str, max: usize) -> &str {
 /// batch's timestamp. Binds the session id, then that timestamp.
 const SESSION_MOVED: &str =
     "EXISTS (SELECT 1 FROM playback_sessions WHERE id = ? AND updated_at = ?)";
+
+/// How many quarter hours of listening a report writes in its own batch.
+const SLOTS_IN_REPORT: usize = 2;
 
 /// [`READING_AFTER_MS`] as a length.
 const READING_AFTER: PlaybackMs = PlaybackMs(READING_AFTER_MS);
@@ -2416,6 +2420,20 @@ impl LibraryStore {
                 &moved,
             ));
         }
+        // When it was heard, by quarter hour. A report covers a few
+        // seconds, so nearly always one slot or two; the rest of a long
+        // one, sent after the player was cut off, follows in batches of
+        // its own once the report is known to count.
+        let heard = heard_until(parse_dt(&now), session.started_at, sync.listened);
+        let (caught_up, latest) = heard.split_at(heard.len().saturating_sub(SLOTS_IN_REPORT));
+        statements.extend(add_slots(
+            session.user_id,
+            &session.id,
+            &session.edition_id,
+            latest,
+            SESSION_MOVED,
+            &moved,
+        ));
         let operation_id = format!("playback-sync-{}", uuid::Uuid::new_v4());
         let reply = self
             .execute_host_batch(batch::request(&operation_id, statements))
@@ -2423,6 +2441,26 @@ impl LibraryStore {
         // Statement 1 is the session's own update.
         if batch::rows_affected(&reply, 1) == 0 {
             return Ok(None);
+        }
+        if !caught_up.is_empty() {
+            let kept = self.write_slots(add_slots(
+                session.user_id,
+                &session.id,
+                &session.edition_id,
+                caught_up,
+                "EXISTS (SELECT 1 FROM playback_sessions WHERE id = ?)",
+                &moved[..1],
+            ))
+            .await;
+            // The report itself is stored: a player told that it failed
+            // would send it again, and its time would count twice.
+            if let Err(err) = kept {
+                tracing::warn!(
+                    error = %err,
+                    session = %session.id,
+                    "part of a long listening report is missing from the stats"
+                );
+            }
         }
         if let Some(work_id) = work_id {
             self.record_browse_change(&reply, browse, work_id);

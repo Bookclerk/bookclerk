@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { Download, Play } from "lucide-react";
+import { TasteMatch } from "@/components/TasteMatch";
 import { WorkCover } from "@/components/WorkCover";
 import type { WorkSummary } from "@/lib/api";
 import { formatDuration } from "@/lib/libraryFilters";
@@ -16,7 +17,8 @@ const cornerClass =
 
 /**
  * One work as a cover, for the Library's shelves and cover grid: the cover,
- * title, authors, and its length or state. Play (or Acquire) sits over the
+ * title, authors, its length or state, and how well it matches the viewer's
+ * taste. Play (or Acquire) sits over the
  * cover's corner while it is pointed at or has the keyboard; pressing the
  * cover opens the details, which offer both too (a touch screen's only way).
  *
@@ -98,13 +100,11 @@ export function WorkTile({
         </button>
       </h3>
       {work.authors ? <p className="truncate text-sm text-ink/70">{work.authors}</p> : null}
-      <p
-        className={cn(
-          "truncate text-sm",
-          status.tone === "bad" ? "text-brick-text" : "text-ink/70",
-        )}
-      >
-        {line}
+      <p className="flex items-center justify-between gap-2 text-sm">
+        <span className={cn("truncate", status.tone === "bad" ? "text-brick-text" : "text-ink/70")}>
+          {line}
+        </span>
+        <TasteMatch match={work.taste_match} progress={work.listening} />
       </p>
       {note}
     </div>

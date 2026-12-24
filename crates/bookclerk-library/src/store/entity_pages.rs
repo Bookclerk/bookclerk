@@ -90,6 +90,11 @@ pub struct EntityStoreText {
     /// description, else the first found at all; `None` when no store id
     /// was listed yet or none was found.
     pub profile: Option<StoreEntityProfile>,
+    /// The store id `profile` was listed under; `None` without one.
+    pub profile_key: Option<StoreEntityKey>,
+    /// The first listed image, by store id, with the id it was listed
+    /// under. It may be another store's than `profile`.
+    pub image: Option<(StoreEntityKey, String)>,
     /// When the oldest of the ids was last listed; `None` when one never
     /// was (or there are no ids).
     pub oldest_fill: Option<DateTime<Utc>>,
@@ -215,6 +220,74 @@ impl EntityBrowseCursor {
     }
 }
 
+/// Where the next page of the Library ordered or filtered by the caller's
+/// taste starts.
+///
+/// Its token is an [`EntityBrowseCursor`]'s, with `position:page key` in
+/// place of a name key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TastePageCursor {
+    /// Id of the last work of the page before; the next page starts after
+    /// it while it is still listed.
+    pub after: String,
+    /// How many works came before the next page, where that page starts
+    /// when `after` is no longer listed.
+    pub position: u64,
+}
+
+/// Why a token is no [`TastePageCursor`] of a page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TastePageCursorError {
+    /// The token was not made by [`TastePageCursor::encode`].
+    Invalid,
+    /// The token belongs to a page with another key: another order, least
+    /// match or filter.
+    OtherPage,
+}
+
+impl TastePageCursor {
+    /// The opaque token the page whose order and filters `key` names
+    /// carries as `next_cursor`.
+    ///
+    /// # Arguments
+    ///
+    /// * `key` - Names the page's order and filters: a hash in hex, well
+    ///   within a cursor field.
+    #[must_use]
+    pub fn encode(&self, key: &str) -> String {
+        EntityBrowseCursor::after(&format!("{}:{key}", self.position), &self.after).encode()
+    }
+
+    /// Reads a token made by [`Self::encode`], as the `cursor` query
+    /// parameter of `GET /api/library/works` sends it back.
+    ///
+    /// # Errors
+    ///
+    /// [`TastePageCursorError::Invalid`] when [`EntityBrowseCursor::decode`]
+    /// refuses the token or what stands for its name key is not a position
+    /// (a `u64` in decimal digits as written by [`Self::encode`]), a colon
+    /// and a key; [`TastePageCursorError::OtherPage`] when that key is not
+    /// `key`.
+    pub fn decode(token: &str, key: &str) -> std::result::Result<Self, TastePageCursorError> {
+        let invalid = TastePageCursorError::Invalid;
+        let read = EntityBrowseCursor::decode(token).map_err(|_| invalid)?;
+        let named = read.name_key.ok_or(invalid)?;
+        let (digits, of) = named.split_once(':').ok_or(invalid)?;
+        let position: u64 = digits.parse().map_err(|_| invalid)?;
+        // A sign or leading zeros parse too, and `encode` writes neither.
+        if position.to_string() != digits {
+            return Err(invalid);
+        }
+        if of != key {
+            return Err(TastePageCursorError::OtherPage);
+        }
+        Ok(Self {
+            after: read.id,
+            position,
+        })
+    }
+}
+
 /// One tile of a Library browse list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntityBrowseRow {
@@ -222,6 +295,8 @@ pub struct EntityBrowseRow {
     pub entity: EntityRef,
     /// Held works (inside the scope) it names.
     pub works: u64,
+    /// The ids of those works, in id order.
+    pub work_ids: Vec<String>,
     /// One of those works, whose cover the tile shows.
     pub cover_work_id: Option<String>,
 }
@@ -468,7 +543,7 @@ impl LibraryStore {
     }
 
     /// The works of credit targets at each level.
-    async fn works_of_targets(
+    pub(super) async fn works_of_targets(
         &self,
         works: &[String],
         expression_ids: &[String],
@@ -492,6 +567,8 @@ impl LibraryStore {
     /// The stored store text of `keys`.
     async fn entity_store_text(&self, keys: Vec<StoreEntityKey>) -> Result<EntityStoreText> {
         let mut profile: Option<StoreEntityProfile> = None;
+        let mut profile_key: Option<StoreEntityKey> = None;
+        let mut image: Option<(StoreEntityKey, String)> = None;
         let mut oldest: Option<Option<DateTime<Utc>>> = None;
         let mut keys = keys;
         keys.sort();
@@ -526,17 +603,23 @@ impl LibraryStore {
                 page_url: row.page_url,
                 book_count: row.book_count.and_then(|n| u32::try_from(n).ok()),
             };
+            if image.is_none() {
+                image = listed.image_url.clone().map(|url| (key.clone(), url));
+            }
             let better = match &profile {
                 None => true,
                 Some(current) => current.description.is_none() && listed.description.is_some(),
             };
             if better {
                 profile = Some(listed);
+                profile_key = Some(key.clone());
             }
         }
         Ok(EntityStoreText {
             keys,
             profile,
+            profile_key,
+            image,
             oldest_fill: oldest.flatten(),
         })
     }
@@ -1241,6 +1324,7 @@ impl LibraryStore {
                 let works = held.get(&id);
                 EntityBrowseRow {
                     works: works.map_or(0, |w| u64::try_from(w.len()).unwrap_or(u64::MAX)),
+                    work_ids: works.map_or_else(Vec::new, |w| w.iter().cloned().collect()),
                     cover_work_id: works.and_then(|w| w.iter().next().cloned()),
                     entity: EntityRef { id, name },
                 }
@@ -1440,7 +1524,7 @@ fn credited_on_held(scope: Option<&WorkScope>) -> Condition {
 
 /// The people credited in `role` on the held works inside `scope`, as a
 /// subquery.
-fn people_of_held(role: PersonRole, scope: Option<&WorkScope>) -> SelectStatement {
+pub(super) fn people_of_held(role: PersonRole, scope: Option<&WorkScope>) -> SelectStatement {
     Query::select()
         .column(credits::Column::ContributorId)
         .from(credits::Entity)

@@ -391,6 +391,23 @@ outside service and whose `acked`, `retried` and `markMissed` let a test
 check how a plugin settles its leases. `failNext(op, error)` makes one KV
 call fail.
 
+`createTestBuckets()` reads the `[[buckets]]` rows of a `plugin.toml` and
+returns an in-memory bucket for each, by binding name:
+
+```ts
+import { readFileSync } from "node:fs";
+import { createTestBuckets } from "@bookclerk/plugin-sdk/testkit";
+
+const buckets = createTestBuckets(readFileSync("plugin.toml", "utf8"));
+const env = { ...buckets }; // env.FILES for `binding = "FILES"`
+// Run the plugin with `env`, then check what it stored.
+assert.ok(buckets.FILES.snapshot().has("logs/a.parquet"));
+```
+
+Each one takes the same calls as a granted bucket and gives the answers in
+[Testing with buckets](../../abi.md#testing-with-buckets).
+`failNext(op, error)` makes one call fail.
+
 ## Author tools
 
 ```bash

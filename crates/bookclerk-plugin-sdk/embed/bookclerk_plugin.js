@@ -6935,6 +6935,199 @@ var MetadataPassagesReplyCodec = {
     }
   }
 };
+var PersonIdCodec = {
+  dataWords: 0,
+  pointerCount: 3,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.source ?? "");
+    s.setText(1, v.value ?? "");
+    if (v.marketplace !== void 0) {
+      s.setText(2, v.marketplace ?? "");
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out = {
+      source: s.getText(0),
+      value: s.getText(1)
+    };
+    const marketplaceValue = s.getText(2);
+    if (!(marketplaceValue === "")) {
+      out.marketplace = marketplaceValue;
+    }
+    return out;
+  }
+};
+var MetadataPersonParamsCodec = {
+  dataWords: 0,
+  pointerCount: 5,
+  write(s, v, caps) {
+    s.setText(0, v.name ?? "");
+    s.setUint16List(1, (v.roles ?? []).map((v2) => ord(CREDIT_ROLES, v2, "CreditRole")));
+    {
+      const list = v.ids ?? [];
+      const items = s.initStructList(2, list.length, 0, 3);
+      for (let i = 0; i < items.length; i++) {
+        PersonIdCodec.write(items[i], list[i], caps);
+      }
+    }
+    {
+      const list = v.workIdentifiers ?? [];
+      const items = s.initStructList(3, list.length, 1, 2);
+      for (let i = 0; i < items.length; i++) {
+        IdentifierCodec.write(items[i], list[i], caps);
+      }
+    }
+    s.setTextList(4, v.languages ?? []);
+  },
+  read(s, caps) {
+    return {
+      name: s.getText(0),
+      roles: s.getUint16List(1).map((v) => fromOrd(CREDIT_ROLES, v, "CreditRole")),
+      ids: s.getStructList(2, 0, 3).map((item) => PersonIdCodec.read(item, caps)),
+      workIdentifiers: s.getStructList(3, 1, 2).map((item) => IdentifierCodec.read(item, caps)),
+      languages: s.getTextList(4)
+    };
+  }
+};
+var PersonBiographyCodec = {
+  dataWords: 0,
+  pointerCount: 6,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.language ?? "");
+    s.setText(1, v.text ?? "");
+    s.setText(2, v.sourceName ?? "");
+    if (v.sourceUrl !== void 0) {
+      s.setText(3, v.sourceUrl ?? "");
+    }
+    if (v.revision !== void 0) {
+      s.setText(4, v.revision ?? "");
+    }
+    if (v.licence !== void 0) {
+      s.setText(5, v.licence ?? "");
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out = {
+      language: s.getText(0),
+      text: s.getText(1),
+      sourceName: s.getText(2)
+    };
+    const sourceUrlValue = s.getText(3);
+    if (!(sourceUrlValue === "")) {
+      out.sourceUrl = sourceUrlValue;
+    }
+    const revisionValue = s.getText(4);
+    if (!(revisionValue === "")) {
+      out.revision = revisionValue;
+    }
+    const licenceValue = s.getText(5);
+    if (!(licenceValue === "")) {
+      out.licence = licenceValue;
+    }
+    return out;
+  }
+};
+var PersonPictureCodec = {
+  dataWords: 0,
+  pointerCount: 5,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.imageUrl ?? "");
+    s.setText(1, v.sourceName ?? "");
+    if (v.sourceUrl !== void 0) {
+      s.setText(2, v.sourceUrl ?? "");
+    }
+    if (v.credit !== void 0) {
+      s.setText(3, v.credit ?? "");
+    }
+    if (v.licence !== void 0) {
+      s.setText(4, v.licence ?? "");
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out = {
+      imageUrl: s.getText(0),
+      sourceName: s.getText(1)
+    };
+    const sourceUrlValue = s.getText(2);
+    if (!(sourceUrlValue === "")) {
+      out.sourceUrl = sourceUrlValue;
+    }
+    const creditValue = s.getText(3);
+    if (!(creditValue === "")) {
+      out.credit = creditValue;
+    }
+    const licenceValue = s.getText(4);
+    if (!(licenceValue === "")) {
+      out.licence = licenceValue;
+    }
+    return out;
+  }
+};
+var MetadataPersonCodec = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    {
+      const list = v.biographies ?? [];
+      const items = s.initStructList(0, list.length, 0, 6);
+      for (let i = 0; i < items.length; i++) {
+        PersonBiographyCodec.write(items[i], list[i], caps);
+      }
+    }
+    {
+      const list = v.pictures ?? [];
+      const items = s.initStructList(1, list.length, 0, 5);
+      for (let i = 0; i < items.length; i++) {
+        PersonPictureCodec.write(items[i], list[i], caps);
+      }
+    }
+  },
+  read(s, caps) {
+    return {
+      biographies: s.getStructList(0, 0, 6).map((item) => PersonBiographyCodec.read(item, caps)),
+      pictures: s.getStructList(1, 0, 5).map((item) => PersonPictureCodec.read(item, caps))
+    };
+  }
+};
+var MetadataPersonReplyCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          MetadataPersonCodec.write(s.initStruct(0, 0, 2), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("MetadataPersonReply", v.kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: MetadataPersonCodec.read(s.getStruct(0, 0, 2), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("MetadataPersonReply", disc);
+    }
+  }
+};
 var MediaDownloadParamsCodec = {
   dataWords: 1,
   pointerCount: 2,
@@ -8585,6 +8778,112 @@ var EventAckParamsCodec = {
     return {
       externalUserIds: s.getTextList(0)
     };
+  }
+};
+var ListeningSessionsParamsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.cursor ?? "");
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      cursor: s.getText(0)
+    };
+  }
+};
+var ListeningSessionCodec = {
+  dataWords: 3,
+  pointerCount: 4,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.sessionId ?? "");
+    s.setText(1, v.externalUserId ?? "");
+    if (v.asin !== void 0) {
+      s.setText(2, v.asin ?? "");
+    }
+    if (v.isbn !== void 0) {
+      s.setText(3, v.isbn ?? "");
+    }
+    s.setUint64(0, BigInt(v.startedAtUnixMs ?? 0));
+    s.setUint64(1, BigInt(v.endedAtUnixMs ?? 0));
+    s.setFloat64(2, v.listenedSeconds ?? 0);
+  },
+  read(s, caps) {
+    void caps;
+    const out = {
+      sessionId: s.getText(0),
+      externalUserId: s.getText(1),
+      startedAtUnixMs: Number(s.getUint64(0)),
+      endedAtUnixMs: Number(s.getUint64(1)),
+      listenedSeconds: s.getFloat64(2)
+    };
+    const asinValue = s.getText(2);
+    if (!(asinValue === "")) {
+      out.asin = asinValue;
+    }
+    const isbnValue = s.getText(3);
+    if (!(isbnValue === "")) {
+      out.isbn = isbnValue;
+    }
+    return out;
+  }
+};
+var ListeningSessionsResultCodec = {
+  dataWords: 1,
+  pointerCount: 2,
+  write(s, v, caps) {
+    {
+      const list = v.items ?? [];
+      const items = s.initStructList(0, list.length, 3, 4);
+      for (let i = 0; i < items.length; i++) {
+        ListeningSessionCodec.write(items[i], list[i], caps);
+      }
+    }
+    s.setText(1, v.cursor ?? "");
+    s.setBool(0, v.more ?? false);
+  },
+  read(s, caps) {
+    return {
+      items: s.getStructList(0, 3, 4).map((item) => ListeningSessionCodec.read(item, caps)),
+      cursor: s.getText(1),
+      more: s.getBool(0)
+    };
+  }
+};
+var ListeningSessionsReplyCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          ListeningSessionsResultCodec.write(s.initStruct(0, 1, 2), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("ListeningSessionsReply", v.kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: ListeningSessionsResultCodec.read(s.getStruct(0, 1, 2), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("ListeningSessionsReply", disc);
+    }
   }
 };
 var ObservabilityBatchCodec = {
@@ -12894,6 +13193,34 @@ var RemoteLibraryAckEventsResultsCodec = {
     };
   }
 };
+var RemoteLibraryListeningSessionsParamsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.params != null) {
+      ListeningSessionsParamsCodec.write(s.initStruct(0, 0, 1), v.params, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      params: ListeningSessionsParamsCodec.read(s.getStruct(0, 0, 1), caps)
+    };
+  }
+};
+var RemoteLibraryListeningSessionsResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      ListeningSessionsReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: ListeningSessionsReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
 var PluginCliDescribeParamsCodec = {
   dataWords: 0,
   pointerCount: 0,
@@ -13171,6 +13498,34 @@ var MetadataProviderPassagesResultsCodec = {
   read(s, caps) {
     return {
       result: MetadataPassagesReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
+var MetadataProviderPersonParamsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.params != null) {
+      MetadataPersonParamsCodec.write(s.initStruct(0, 0, 5), v.params, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      params: MetadataPersonParamsCodec.read(s.getStruct(0, 0, 5), caps)
+    };
+  }
+};
+var MetadataProviderPersonResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      MetadataPersonReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: MetadataPersonReplyCodec.read(s.getStruct(0, 1, 1), caps)
     };
   }
 };
@@ -16627,6 +16982,14 @@ function hintResult(value) {
   }
   return { found: value != null, hint: value ?? void 0, records: [] };
 }
+var okListeningSessions = (value) => {
+  const page = value ?? {};
+  return okValue({
+    items: asList(page.items),
+    cursor: page.cursor ?? "",
+    more: page.more === true
+  });
+};
 var okHits = (value) => okValue({ hits: asList(value) });
 var okRecords = (value) => {
   if (!Array.isArray(value)) {
@@ -16701,6 +17064,13 @@ var okPassages = (value) => {
   const v = value ?? {};
   if (!Array.isArray(v.passages)) {
     throw PluginError.fromWire("internal", "passages must return an object with a passages list");
+  }
+  return okPass(value);
+};
+var okPerson = (value) => {
+  const v = value ?? {};
+  if (!Array.isArray(v.biographies) || !Array.isArray(v.pictures)) {
+    throw PluginError.fromWire("internal", "person must return an object with biographies and pictures lists");
   }
   return okPass(value);
 };
@@ -17266,7 +17636,8 @@ var METHODS = {
     scanLibrary: withParams("remoteLibrary", "scanLibrary", RemoteLibraryScanLibraryParamsCodec, RemoteLibraryScanLibraryResultsCodec, okEmpty),
     syncListening: withoutParams("remoteLibrary", "syncListening", RemoteLibrarySyncListeningParamsCodec, RemoteLibrarySyncListeningResultsCodec, (value) => okValue({ items: asList(value) })),
     pollEvents: withParams("remoteLibrary", "pollEvents", RemoteLibraryPollEventsParamsCodec, RemoteLibraryPollEventsResultsCodec, (value) => okValue({ users: asList(value) })),
-    ackEvents: withParams("remoteLibrary", "ackEvents", RemoteLibraryAckEventsParamsCodec, RemoteLibraryAckEventsResultsCodec, okEmpty)
+    ackEvents: withParams("remoteLibrary", "ackEvents", RemoteLibraryAckEventsParamsCodec, RemoteLibraryAckEventsResultsCodec, okEmpty),
+    listeningSessions: withParams("remoteLibrary", "listeningSessions", RemoteLibraryListeningSessionsParamsCodec, RemoteLibraryListeningSessionsResultsCodec, okListeningSessions)
   },
   EventConsumer: {
     event: spec({
@@ -17366,7 +17737,8 @@ var METHODS = {
     search: withParams("metadata", "search", MetadataProviderSearchParamsCodec, MetadataProviderSearchResultsCodec, okRecords),
     chapters: withParams("metadata", "chapters", MetadataProviderChaptersParamsCodec, MetadataProviderChaptersResultsCodec, okPass),
     editions: withParams("metadata", "editions", MetadataProviderEditionsParamsCodec, MetadataProviderEditionsResultsCodec, okEditions),
-    passages: withParams("metadata", "passages", MetadataProviderPassagesParamsCodec, MetadataProviderPassagesResultsCodec, okPassages)
+    passages: withParams("metadata", "passages", MetadataProviderPassagesParamsCodec, MetadataProviderPassagesResultsCodec, okPassages),
+    person: withParams("metadata", "person", MetadataProviderPersonParamsCodec, MetadataProviderPersonResultsCodec, okPerson)
   },
   MediaDownloader: {
     health: withoutParams("mediaDownload", "health", MediaDownloaderHealthParamsCodec, MediaDownloaderHealthResultsCodec, okHealth),
@@ -20305,7 +20677,8 @@ var REMOTE_LIBRARY_METHODS = Object.freeze([
   "scanLibrary",
   "syncListening",
   "pollEvents",
-  "ackEvents"
+  "ackEvents",
+  "listeningSessions"
 ]);
 var RemoteLibraryEntrypoint = class extends NamedEntrypoint {
   static bookclerkMethods = REMOTE_LIBRARY_METHODS;
@@ -20381,6 +20754,20 @@ var RemoteLibraryEntrypoint = class extends NamedEntrypoint {
    */
   ackEvents(_params) {
     return Promise.resolve();
+  }
+  /**
+   * One page of the listening sessions the remote library recorded: what is
+   * new or changed since `params.cursor`, which the host stores and sends
+   * back. A session sent again under its id replaces the stored one. Leave
+   * this out when the remote library keeps no sessions.
+   *
+   * @param _params - The cursor of the last page the host stored; empty to
+   *   begin.
+   * @returns The sessions, the cursor after them, and whether to ask again
+   *   now.
+   */
+  listeningSessions(_params) {
+    return Promise.reject(unsupported("listeningSessions"));
   }
 };
 var ADAPTER_SESSIONS = /* @__PURE__ */ new Map();
@@ -20548,7 +20935,8 @@ var MetadataEntrypoint = class extends NamedEntrypoint {
     "search",
     "chapters",
     "editions",
-    "passages"
+    "passages",
+    "person"
   ]);
   /**
    * Reports whether the provider can answer.
@@ -20611,6 +20999,21 @@ var MetadataEntrypoint = class extends NamedEntrypoint {
    */
   passages(_params) {
     return Promise.reject(unsupported("passages"));
+  }
+  /**
+   * Biographies and pictures of one author or narrator. Find the person by
+   * their own ids (`ids`, from the issuers you know) or by following
+   * `workIdentifiers` to the author or narrator with this name; a name alone
+   * answers only where one person is left it can be. Answer biographies only
+   * in `params.languages` (any when empty), as plain text, and give each
+   * entry the source name and licence its credit line needs.
+   *
+   * @param _params - The person's name, roles, ids and works, and the wanted languages.
+   * @returns Up to `MAX_PERSON_ENTRIES` biographies and pictures each, best
+   *   first (`{ biographies: [], pictures: [] }` when the person is not known).
+   */
+  person(_params) {
+    return Promise.reject(unsupported("person"));
   }
 };
 var MediaDownloadEntrypoint = class extends NamedEntrypoint {

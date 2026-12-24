@@ -516,7 +516,7 @@ class ScenarioTests(unittest.TestCase):
         e2e_cmd = [c for key, c in planned_commands(artifact(p), "e2e", CTX) if not key][0]
         self.assertEqual(
             e2e_cmd.argv,
-            ["cargo", "test", "-p", E2E_PACKAGE, "--lib", "--test", "staged_plugins", "--test", "installed_plugin_path", "--test", "cold_start", "--test", "workerd_isolate_egress", "--test", "workerd_email_notifier", "--test", "workerd_notifier_routes", "--test", "workerd_otlp_destination", "--test", "workerd_tail_consumer"],
+            ["cargo", "test", "-p", E2E_PACKAGE, "--lib", "--test", "staged_plugins", "--test", "installed_plugin_path", "--test", "cold_start", "--test", "workerd_isolate_egress", "--test", "workerd_email_notifier", "--test", "workerd_notifier_routes", "--test", "workerd_otlp_destination", "--test", "workerd_tail_consumer", "--test", "workerd_listening_history"],
         )
         self.assertEqual(e2e_cmd.env["BOOKCLERK_STAGED_PLUGINS"], "postgres")
         self.assertEqual(e2e_cmd.env["BOOKCLERK_REQUIRE_STAGED_PLUGINS"], "1")
@@ -561,6 +561,24 @@ class ScenarioTests(unittest.TestCase):
         self.assertTrue(p.selected("plugin_sdk_abi"))
         self.assertTrue(p.selected("python_sdk"))
         self.assertFalse(p.selected("e2e"))
+
+    def test_license_notices_follow_what_packages_contain(self) -> None:
+        # A linked crate, the generator, a hand-kept text and a pinned
+        # download each change what the notices must cover.
+        for path in (
+            "crates/bookclerk-library/src/lib.rs",
+            "crates/bookclerk-desktop/Cargo.toml",
+            "crates/bookclerk-media-worker/Cargo.toml",
+            "crates/bookclerk-demo-seed/Cargo.toml",
+            "crates/bookclerk-dev/src/notices.rs",
+            "ui/package-lock.json",
+            "packaging/notices/components.toml",
+            "ui/public/fonts/OFL-literata.txt",
+            "crates/bookclerk-onnxruntime/onnxruntime-pin.json",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(plan(path).selected("license_notices"))
+        self.assertFalse(plan("docs/contributing/licensing.md").selected("license_notices"))
 
     def test_check_input_selects_its_checks_on_top_of_the_owner(self) -> None:
         # The SDK test wrappers spawn the kit executable: a change to the kit

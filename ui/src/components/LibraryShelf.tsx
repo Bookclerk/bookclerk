@@ -89,7 +89,7 @@ export function LibraryShelf({
       <ShelfHeading id={id} title={title} onSeeAll={onSeeAll} />
       <ul className="-mx-3 flex gap-4 overflow-x-auto px-3 pb-3 sm:-mx-5 sm:gap-5 sm:px-5">
         {works.map((work) => (
-          <li key={work.id} className="w-36 shrink-0 sm:w-40">
+          <li key={work.id} className="w-36 shrink-0 sm:w-[calc(10rem+var(--cover-growth))]">
             {children(work)}
           </li>
         ))}

@@ -51,6 +51,20 @@ paths = [
 package = "bookclerk-sentencepiece"
 paths = ["third_party/sentencepiece-lite/**"]
 
+# The packaging tests check the installed files and the commands against the
+# packages that carry them. Building and installing the packages is
+# desktop-packages.yml's.
+[[test_input]]
+package = "bookclerk-dev"
+paths = [
+    "crates/bookclerk-desktop/Cargo.toml",
+    "crates/bookclerk-desktop/tauri.packaging.json",
+    "packaging/desktop/**",
+    "packaging/notices/**",
+    "packaging/server/**",
+    "packaging/systemd/**",
+]
+
 # Files outside a package directory read by that package's tests.
 # The OpenAPI route-coverage test scans the portal's route sources.
 [[test_input]]
@@ -76,11 +90,22 @@ paths = [
 package = "bookclerkd"
 paths = ["examples/plugins-echo-native-rust/plugin.toml"]
 
+# The bucket binding's tests hold the host's bucket and the Rust SDK
+# testkit's to the cases the TypeScript and Python testkits check too.
+[[test_input]]
+package = "bookclerk-plugin-host"
+paths = ["crates/bookclerk-plugin-abi/fixtures/bucket/cases.json"]
+
 # `cli_reference_is_current` compares the generated CLI reference with the
 # clap definitions.
 [[test_input]]
 package = "bookclerk-cli"
 paths = ["docs/server/cli-reference.md"]
+
+# `the_server_package_knows_the_reserved_subcommands` reads the wrapper.
+[[test_input]]
+package = "bookclerk-cli"
+paths = ["packaging/server/bookclerk.sh"]
 
 # `the_worker_signs_in_with_the_seeded_visitor` checks the demo Worker's
 # visitor login against the seed's, and its password against the one the
@@ -164,10 +189,14 @@ paths = [
     "fuzz/oracles/entity_listing.rs",
     "fuzz/corpus/feed_reply/**",
     "fuzz/oracles/feed_reply.rs",
+    "fuzz/corpus/listening_history_reply/**",
+    "fuzz/oracles/listening_history_reply.rs",
     "fuzz/corpus/metadata_editions_reply/**",
     "fuzz/oracles/metadata_editions_reply.rs",
     "fuzz/corpus/metadata_passages_reply/**",
     "fuzz/oracles/metadata_passages_reply.rs",
+    "fuzz/corpus/metadata_person_reply/**",
+    "fuzz/oracles/metadata_person_reply.rs",
     "fuzz/corpus/fetch_format/**",
     "fuzz/oracles/fetch_format.rs",
     "fuzz/corpus/fetch_resume/**",
@@ -302,12 +331,16 @@ paths = [
     "fuzz/oracles/chapter_request.rs",
     "fuzz/corpus/work_tags_request/**",
     "fuzz/oracles/work_tags_request.rs",
+    "fuzz/corpus/biography_request/**",
+    "fuzz/oracles/biography_request.rs",
     "fuzz/corpus/collections_request/**",
     "fuzz/oracles/collections_request.rs",
     "fuzz/corpus/follow_request/**",
     "fuzz/oracles/follow_request.rs",
     "fuzz/corpus/personal_request/**",
     "fuzz/oracles/personal_request.rs",
+    "fuzz/corpus/stats_request/**",
+    "fuzz/oracles/stats_request.rs",
     "fuzz/corpus/taste_request/**",
     "fuzz/oracles/taste_request.rs",
     "fuzz/corpus/works_filters_request/**",
@@ -352,6 +385,15 @@ paths = [
     "fuzz/corpus/linked_works_page/**",
     "fuzz/oracles/linked_works_page.rs",
     "fuzz/oracles/linked_works_search.rs",
+]
+
+# The Library's search text oracle, shared the same way with the
+# bookclerk-search replay test.
+[[test_input]]
+package = "bookclerk-search"
+paths = [
+    "fuzz/corpus/library_search_query/**",
+    "fuzz/oracles/library_search_query.rs",
 ]
 
 # The desktop window's custom-scheme and media-controls oracles, shared the
@@ -619,6 +661,14 @@ paths = [
 
 [[test_input]]
 package = "bookclerk-media"
+# The chapter_write oracle is shared with the replay test through `#[path]`.
+paths = [
+    "fuzz/corpus/chapter_write/**",
+    "fuzz/oracles/chapter_write.rs",
+]
+
+[[test_input]]
+package = "bookclerk-media"
 # The media_keep_codec oracle is shared with the replay test through `#[path]`.
 paths = [
     "fuzz/corpus/media_keep_codec/**",
@@ -643,6 +693,8 @@ package = "bookclerk-audible-catalog"
 paths = [
     "fuzz/corpus/audible_catalog/**",
     "fuzz/oracles/audible_catalog.rs",
+    "fuzz/corpus/audible_contributor/**",
+    "fuzz/oracles/audible_contributor.rs",
     "fuzz/corpus/audible_series/**",
     "fuzz/oracles/audible_series.rs",
     "fuzz/corpus/audible_personal/**",
@@ -876,6 +928,21 @@ checks = ["workerd_guests"]
 # guests' suites (and the others' entrypoint tests).
 paths = ["packages/cloud-telemetry/**"]
 checks = ["workerd_guests"]
+
+[[check_input]]
+# `cargo package-notices --check` matches what packages contain with the
+# hand-kept components and license texts, and with the pins they describe.
+paths = [
+    "packaging/notices/**",
+    # The `ui` check, which these select too, builds the web app before.
+    "ui/package-lock.json",
+    "ui/vite.config.ts",
+    "ui/public/fonts/OFL-*",
+    "third_party/sentencepiece-lite/**/LICENSE",
+    "crates/bookclerk-workerd/workerd-pin.json",
+    "crates/bookclerk-onnxruntime/onnxruntime-pin.json",
+]
+checks = ["license_notices"]
 
 [[check_input]]
 # `bookclerk-plugin test` runs each database example's suite per profile.

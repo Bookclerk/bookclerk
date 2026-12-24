@@ -61,6 +61,33 @@ Refresh button calls a wrapper that shows the read in progress, then reads.
 For a value React does not own, such as the OS color scheme or the live
 socket's state, use `useSyncExternalStore`.
 
+## Window sizes
+
+Every page uses the whole window, from 320 to 3440 px and beyond. No page
+has gutters or a widest size.
+
+- **Wide windows.** From 1440 to 3440 px the root text size in
+  `ui/src/index.css` grows smoothly to 1.18 times, so everything sized in
+  `rem` (every Tailwind size) grows with it. Size parts in `rem`, not `px`,
+  and let a wider window hold more parts or columns instead of stretching
+  one. A cover adds `var(--cover-growth)` to its width, because covers grow
+  more than text.
+- **A phone on its side.** It is short, not narrow. The `short:` Tailwind
+  variant is a window at least 560 px wide and at most 520 px high. There
+  the menu is in the top bar, headings are smaller, and a panel belongs at
+  the side rather than along the bottom.
+- **An upright phone.** Use Tailwind's `max-sm:`. The menu is a tab bar
+  along the bottom.
+
+Check a changed page at 320, 390, 768, 1024, 1440 and 3440 px, and at
+667 × 375 and 844 × 390.
+
+A store's or plugin's logo goes through `LogoTile` (`StoreLogo` for a store
+id), a rounded square with one rule. A square logo fills it to the edge. A
+round logo, or one with a clear background, sits on white with about 10%
+room. The tile measures the image to tell which it is, so a plugin declares
+nothing.
+
 ## Desktop shell path
 
 The product GUI is the authenticated React UI on `bookclerkd`. Native
@@ -347,9 +374,11 @@ To build them:
    ```
 
    This stages the host's runtime in `target/desktop-runtime/`: the
-   `cargo package-platform` bundle (the helpers, `workerd` and the platform
-   plugins, without the `bookclerk` and `bookclerkd` binaries the app
-   doesn't use) plus `ui/dist`. It then runs `cargo tauri build` with
+   `cargo package-platform` bundle (the `bookclerk` command, the helpers,
+   `workerd` and the platform plugins, without the `bookclerkd` binary the
+   app doesn't use, and the
+   [license files](../licensing.md#license-files-in-packages)) plus
+   `ui/dist`. It then runs `cargo tauri build` with
    `crates/bookclerk-desktop/tauri.packaging.json`, which bundles that folder
    as the app's `runtime/` resource (on macOS,
    `tauri.packaging.macos.json` lists only the 16 to 512 px icons, since the
@@ -375,9 +404,31 @@ plugins and `ui/dist` through `bookclerk_sandbox::packaged_runtime_dirs`.
 Every candidate is a fixed path relative to the executable, never one from
 the environment or the working directory.
 
+Every package carries the `bookclerk` command in that `runtime/` folder,
+beside the helpers it needs. It uses the same files folder as the app, so it
+works on the app's library. How to run it depends on the package:
+
+| Package                | How to run the command                                                                                       |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `.deb`                 | `bookclerk`                                                                                                  |
+| AppImage               | `./Bookclerk_<version>_amd64.AppImage cli <arguments>`, since an AppImage installs nothing                   |
+| Windows installer      | `bookclerk` in a new terminal: the installer adds the folder to your user `PATH`, and uninstalling removes it |
+| macOS app              | `/Applications/Bookclerk.app/Contents/MacOS/bookclerk-desktop cli <arguments>`, or put it on the `PATH` first |
+
+To put the command on the `PATH` on macOS, link it once:
+
+```sh
+sudo ln -s /Applications/Bookclerk.app/Contents/Resources/runtime/bookclerk /usr/local/bin/bookclerk
+```
+
+A command started through a link looks for its helpers beside the real file
+(`bookclerk_sandbox::current_host_exe`).
+
 The [Desktop packages](../packaging.md#desktop-packages) workflow builds
 missing platform archives nightly on `main`, and builds on demand. A published
-release builds all three platforms and attaches the packages. Nothing is signed yet.
+release builds all three platforms and attaches the packages. A Linux
+computer without a screen gets the [server package](../packaging.md#server-package)
+instead. Nothing is signed yet.
 
 ### Advisories the desktop window brings in
 

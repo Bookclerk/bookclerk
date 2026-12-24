@@ -1473,6 +1473,16 @@ impl LibraryStore {
             .exec(txn)
             .await
             .map_err(LibraryError::Orm)?;
+        crate::entities::listening_slots::Entity::delete_many()
+            .filter(crate::entities::listening_slots::Column::UserId.eq(id))
+            .exec(txn)
+            .await
+            .map_err(LibraryError::Orm)?;
+        crate::entities::listening_settings::Entity::delete_many()
+            .filter(crate::entities::listening_settings::Column::UserId.eq(id))
+            .exec(txn)
+            .await
+            .map_err(LibraryError::Orm)?;
         crate::entities::bookmarks::Entity::delete_many()
             .filter(crate::entities::bookmarks::Column::UserId.eq(id))
             .exec(txn)
@@ -6796,7 +6806,8 @@ impl LibraryStore {
                  discover_sort_dir = COALESCE(?, discover_sort_dir), \
                  discover_excluded_sources_json = COALESCE(?, discover_excluded_sources_json), \
                  theme = COALESCE(?, theme), taste_chart = COALESCE(?, taste_chart), \
-                 library_layout = COALESCE(?, library_layout), updated_at = ? \
+                 library_layout = COALESCE(?, library_layout), \
+                 show_taste_match = COALESCE(?, show_taste_match), updated_at = ? \
                  WHERE subject_key = ?",
                 vec![
                     batch::text_opt(edit.default_view.as_deref()),
@@ -6807,6 +6818,7 @@ impl LibraryStore {
                     batch::text_opt(appearance.as_deref()),
                     batch::text_opt(edit.taste_chart.map(TasteChart::as_str)),
                     batch::text_opt(edit.library_layout.map(LibraryLayout::as_str)),
+                    batch::int_opt(edit.show_taste_match.map(i64::from)),
                     batch::text(&now),
                     batch::text(subject_key),
                 ],
@@ -6987,7 +6999,7 @@ impl NewBook {
     }
 }
 
-/// Saved Lucene-style quick filter.
+/// Saved quick filter: a name for a search text.
 #[derive(Debug, Clone)]
 pub struct SavedFilterRecord {
     /// Surrogate primary key assigned by the database.
@@ -7659,6 +7671,7 @@ fn map_user_preferences(m: user_preferences::Model) -> UserPreferences {
         theme: crate::normalize_theme(&m.theme),
         taste_chart: TasteChart::from_stored(&m.taste_chart),
         library_layout: LibraryLayout::from_stored(&m.library_layout),
+        show_taste_match: m.show_taste_match != 0,
         updated_at: parse_dt(&m.updated_at),
     }
 }
@@ -7719,6 +7732,7 @@ fn map_listening(m: listening_progress::Model) -> ListeningProgressRecord {
 fn map_request(m: title_requests::Model) -> TitleRequestRecord {
     TitleRequestRecord {
         cover_path: None,
+        taste_match: None,
         id: m.id,
         uuid: m.uuid,
         identity_id: m.identity_id,
@@ -8008,6 +8022,7 @@ impl LibraryStore {
 test_visible_mod! {
     mod account_mail;
     mod acquire_title;
+    mod activity;
     mod acquired_keys;
     mod catalog_intake;
     mod chapters;
@@ -8023,7 +8038,10 @@ test_visible_mod! {
     mod stream_expressions;
     mod follow_request;
     mod follows;
+    mod library_stats;
     mod listening;
+    mod listening_history;
+    mod listening_stats;
     mod listing_ids;
     mod listing_reads;
     mod notifications;
@@ -8052,6 +8070,7 @@ test_visible_mod! {
     mod series_siblings;
     mod storage_scan;
     mod store_entities;
+    mod stats_request;
     mod store_feeds;
     mod store_personal;
     mod taste_choices;
@@ -8071,6 +8090,7 @@ test_visible_mod! {
     mod job_queue;
     mod feed_works;
     mod work_passages;
+    mod person_profiles;
 }
 #[doc(hidden)]
 pub use bookclerk_library_schema::acquire_state_sql;
@@ -8094,6 +8114,7 @@ pub(crate) mod usage;
 #[doc(hidden)]
 pub mod write_batches;
 pub use acquire_title::{AcquireTitle, AcquireTitlePage};
+pub use activity::{ActivityJob, JobBook};
 pub use destination_objects::{
     ChangedObject, DestinationFeed, FeedState, LostCopies, SeenObject, OBJECT_TOMBSTONE_DAYS,
 };
@@ -8128,6 +8149,10 @@ pub use follows::{
 };
 pub use holdings::{HoldingSelection, NodeHoldingSelection};
 pub use notifications::{FollowSeen, NotifyCursor, NotifyPage, NotifyQueueLimits, MAX_NOTIFY_PAGE};
+pub use person_profiles::{
+    parse_biography_request, BiographyBody, BiographyText, PersonProfile, PersonStoreId,
+    PersonToLookUp, WrittenBiography, MAX_WRITTEN_BIOGRAPHY_BYTES, PERSON_REFRESH,
+};
 pub use person_records::{
     linked_source, linked_store_key, parse_linked_store_key, LinkedRow, PersonLink,
     PersonOutboxPage, PersonReceipt, LINKED_CARD_TTL, LINKED_FEED_EVERY, LINKED_SOURCE_PREFIX,
@@ -8144,6 +8169,10 @@ pub use recovery_requests::{
     RECOVERY_NOTICE_INTERVAL,
 };
 pub use request_queue::{QueueRank, StoredQueueRank, MAX_QUEUE_REASONS};
+pub use stats_request::{
+    parse_shared_goal_request, parse_stats_query, parse_stats_settings_request, GoalBody,
+    SharedGoalBody, StatsAsk, StatsPeriod, StatsSettingsBody, MAX_SHARED_GOAL_HOURS,
+};
 pub use store_feeds::StoreFeed;
 pub use stream_expressions::{EditionLanguage, LinkedStreams, StreamCursor};
 pub use taste_choices::{
@@ -8151,8 +8180,9 @@ pub use taste_choices::{
     TasteWorkId, MAX_TASTE_AXIS_CHOICES, MAX_TASTE_AXIS_NAME_CHARS, MAX_TASTE_EXCLUSIONS,
 };
 pub use taste_request::{
-    parse_taste_axis_request, parse_taste_radar_request, parse_taste_settings_request,
-    AxisChoiceBody, RadarBook, RadarRequest, TasteSettingsBody, MAX_RADAR_TITLE_BYTES,
+    parse_taste_axis_request, parse_taste_matches_request, parse_taste_radar_request,
+    parse_taste_settings_request, AxisChoiceBody, MatchesRequest, RadarBook, RadarRequest,
+    TasteSettingsBody, MAX_MATCH_BOOKS, MAX_RADAR_TITLE_BYTES,
 };
 pub use taste_titles::{apply_user_states, HeldIdentifiers};
 pub use vectors::{
@@ -8165,8 +8195,8 @@ pub use work_passages::{
 };
 pub use work_row_extras::{WorkListening, WorkRowNames};
 pub use works_filters_request::{
-    parse_works_filters, ListeningStage, WorksFilters, MAX_WORKS_FILTER_VALUES,
-    MAX_WORKS_FILTER_VALUE_BYTES,
+    parse_works_filters, ByTaste, ListeningStage, MatchFloor, WorksFilters,
+    MAX_WORKS_FILTER_VALUES, MAX_WORKS_FILTER_VALUE_BYTES,
 };
 
 mod lock_retry;

@@ -11,12 +11,13 @@ use crate::generated::{
     DownloadResult, EntityListing, EventAckParams, EventPollParams, ExpandCandidatesParams,
     ExternalUser, FeedList, FeedPage, FetchTitleParams, IngressHealth, Invocation,
     ListContributorParams, ListDealsParams, ListSeriesParams, ListWantedTitlesParams,
-    ListeningProgress, LoginCompleteParams, LoginParams, LoginResult, LoginStartResult,
-    MediaDownloadParams, MetadataChapters, MetadataChaptersParams, MetadataEditions,
-    MetadataEditionsParams, MetadataFileParseParams, MetadataFileParsed, MetadataFileRenderParams,
-    MetadataFileRendered, MetadataLookupParams, MetadataPassages, MetadataPassagesParams,
-    MetadataRecord, MetadataSearchParams, NotifyRaiseParams, NotifyRaised, NotifySendParams,
-    NotifySent, NotifyValidateParams, NotifyValidated, ObservabilityBatch, ObservabilityHotReply,
+    ListeningProgress, ListeningSessionsParams, ListeningSessionsResult, LoginCompleteParams,
+    LoginParams, LoginResult, LoginStartResult, MediaDownloadParams, MetadataChapters,
+    MetadataChaptersParams, MetadataEditions, MetadataEditionsParams, MetadataFileParseParams,
+    MetadataFileParsed, MetadataFileRenderParams, MetadataFileRendered, MetadataLookupParams,
+    MetadataPassages, MetadataPassagesParams, MetadataPerson, MetadataPersonParams, MetadataRecord,
+    MetadataSearchParams, NotifyRaiseParams, NotifyRaised, NotifySendParams, NotifySent,
+    NotifyValidateParams, NotifyValidated, ObservabilityBatch, ObservabilityHotReply,
     ObservabilityHotRequest, ObservabilityOutcome, ObservabilityQuery, ObservabilityRows,
     OriginHeader, PluginEvent, ProvisionRequest, Provisioned, PublishOk, PurchaseHint,
     PurchaseHintParams, PurchaseHintResult, PurchaseHintsParams, QualityOffersParams,
@@ -1166,6 +1167,17 @@ pub trait RemoteLibrary {
     async fn ack_events(&self, _params: EventAckParams) -> Result<()> {
         Ok(())
     }
+
+    /// One page of the listening sessions the remote library recorded: what
+    /// is new or changed since `params.cursor`, which the host stores and
+    /// sends back. A session sent again under its id replaces the stored
+    /// one. Leave it out when the remote library keeps no sessions.
+    async fn listening_sessions(
+        &self,
+        _params: ListeningSessionsParams,
+    ) -> Result<ListeningSessionsResult> {
+        Err(PluginError::unsupported("listeningSessions"))
+    }
 }
 
 /// `oidc` entrypoint: relying-party client templates and credential
@@ -1238,6 +1250,18 @@ pub trait MetadataProvider {
     /// The default answers `unsupported`; the host then asks no further.
     async fn passages(&self, _params: MetadataPassagesParams) -> Result<MetadataPassages> {
         Err(PluginError::unsupported("passages"))
+    }
+
+    /// Biographies and pictures of the author or narrator `params` names,
+    /// found by the person's own ids or through their works, each with the
+    /// source and licence its credit line needs.
+    ///
+    /// # Errors
+    ///
+    /// The default answers `unsupported`; the host then treats the provider
+    /// as knowing no people.
+    async fn person(&self, _params: MetadataPersonParams) -> Result<MetadataPerson> {
+        Err(PluginError::unsupported("person"))
     }
 }
 

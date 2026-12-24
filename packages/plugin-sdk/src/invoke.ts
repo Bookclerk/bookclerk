@@ -47,6 +47,8 @@ import type {
   JobController as WireJobController,
   JobOutcome,
   ListeningProgress,
+  ListeningSession,
+  ListeningSessionsResult,
   DownloadResult,
   MetadataFileRecord,
   MetadataRecord,
@@ -275,6 +277,14 @@ function hintResult(value: unknown): PurchaseHintResult {
   return { found: value != null, hint: (value ?? undefined) as PurchaseHint, records: [] };
 }
 
+const okListeningSessions = (value: unknown) => {
+  const page = (value ?? {}) as Partial<ListeningSessionsResult>;
+  return okValue({
+    items: asList<ListeningSession>(page.items),
+    cursor: page.cursor ?? "",
+    more: page.more === true,
+  });
+};
 const okHits = (value: unknown) => okValue({ hits: asList<CatalogHit>(value) });
 /**
  * Wraps a metadata provider's `lookup` / `search` return as `MetadataRecords`.
@@ -464,6 +474,25 @@ const okPassages = <R>(value: unknown): R => {
   const v = (value ?? {}) as { passages?: unknown };
   if (!Array.isArray(v.passages)) {
     throw PluginError.fromWire("internal", "passages must return an object with a passages list");
+  }
+  return okPass<R>(value);
+};
+/**
+ * Passes a metadata provider's `person` return through as `MetadataPerson`,
+ * refusing one without both lists: a missing list would read as a provider
+ * that does not know the person.
+ *
+ * @param value - The author method's return value.
+ * @returns The `ok` arm carrying the biographies and pictures.
+ * @throws {PluginError} `internal` when `value` lacks a `biographies` or `pictures` list.
+ */
+const okPerson = <R>(value: unknown): R => {
+  const v = (value ?? {}) as { biographies?: unknown; pictures?: unknown };
+  if (!Array.isArray(v.biographies) || !Array.isArray(v.pictures)) {
+    throw PluginError.fromWire(
+      "internal",
+      "person must return an object with biographies and pictures lists",
+    );
   }
   return okPass<R>(value);
 };
@@ -1477,6 +1506,13 @@ const METHODS: Readonly<Record<string, Readonly<Record<string, AnySpec>>>> = {
       W.RemoteLibraryAckEventsResultsCodec,
       okEmpty,
     ),
+    listeningSessions: withParams(
+      "remoteLibrary",
+      "listeningSessions",
+      W.RemoteLibraryListeningSessionsParamsCodec,
+      W.RemoteLibraryListeningSessionsResultsCodec,
+      okListeningSessions,
+    ),
   },
   EventConsumer: {
     event: spec<W.EventConsumerEventParams, W.EventConsumerEventResults["result"]>({
@@ -1655,6 +1691,13 @@ const METHODS: Readonly<Record<string, Readonly<Record<string, AnySpec>>>> = {
       W.MetadataProviderPassagesParamsCodec,
       W.MetadataProviderPassagesResultsCodec,
       okPassages,
+    ),
+    person: withParams(
+      "metadata",
+      "person",
+      W.MetadataProviderPersonParamsCodec,
+      W.MetadataProviderPersonResultsCodec,
+      okPerson,
     ),
   },
   MediaDownloader: {

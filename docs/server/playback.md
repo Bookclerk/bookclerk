@@ -19,9 +19,10 @@ calls and the rules behind them. The decisions are in the
 | `playback_furthest` | Person, edition and language | The furthest place heard, which only rises                                              |
 | `playback_sessions` | Stretch of listening | The edition, the language it plays, the player's kind and name, where it started and stopped, and time listened |
 | `bookmarks`         | Marked place         | Position and a note                                                                      |
-| `patron_sharing`    | Person who chose     | Whether they show the other patrons their place in a book                                |
+| `patron_sharing`    | Person who chose     | Whether they show the other patrons their place in a book, and their [listening](stats.md) |
 
-All five belong to one library user and are removed with the user.
+All five belong to one library user and are removed with the user. The
+time heard is also kept by quarter hour, for the [stats](stats.md).
 Finishing an edition also marks its work finished for that person, and
 listening moves the work through their shelves (see
 [Rules worth knowing](#rules-worth-knowing)).
@@ -41,7 +42,7 @@ book may listen to it.
 | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
 | `GET /api/library/editions/{id}/playback`           | Whether this server can play the edition for the caller, its tracks and chapters, and the caller's progress and bookmarks |
 | `GET /api/library/editions/{id}/patrons`            | How far the caller and the other patrons are in the book (see [Other patrons' places](#other-patrons-places)) |
-| `GET /api/sharing`, `PATCH /api/sharing/me`         | Whether places are shown, and the caller's own choice                                                         |
+| `GET /api/sharing`, `PATCH /api/sharing/me`         | Whether places and listening are shown, and the caller's own choices |
 | `POST /api/playback/sessions`                       | Open a play session: tracks with stream paths, and where to start                                            |
 | `POST /api/playback/sessions/{id}/sync`             | Report the position while playing                                                                            |
 | `POST /api/playback/sessions/{id}/close`            | Send the last report and end the session                                                                     |
@@ -52,8 +53,9 @@ book may listen to it.
 | `PUT`, `DELETE /api/playback/bookmarks/{id}`        | Change or remove one                                                                                         |
 
 A book's **sample** (`GET /api/library/editions/{id}/sample`) follows
-the same rights check but is not playback: it opens no session, reads or
-writes no progress and publishes no event. See
+the same rights check but is not playback: it opens no session, changes
+no progress and publishes no event. A copy in several languages is sampled
+in the language the listener's position is in, else the edition's own. See
 [Book samples](../adr/book-samples.md).
 
 ## How a player uses them
@@ -193,7 +195,8 @@ download from `/player` keeps every stream.
   report (`sync` or `close`) is at most 1024 bytes and every other body
   at most 4096 bytes; a longer one gets `413`.
 - **Time listened** in a session is the sum of what its reports carry,
-  so reports that overlap all count.
+  so reports that overlap all count. The [stats](stats.md) count each
+  report in the quarter hours before it.
 - **Cross-site requests** are refused like every other cookie-signed
   write: `POST`, `PUT` and `DELETE` need the app's own `Origin`.
 
@@ -240,6 +243,9 @@ finished it. The playing speed does not matter. Nobody is listed when:
   `PATCH /api/sharing/library` and `{"places": false}`;
 - the caller hides their own place (`sharing` is false), with
   `PATCH /api/sharing/me`.
+
+`{"stats": false}` on the same two routes does this for
+[listening stats](stats.md#who-sees-what), on its own.
 
 Both start on. A patron who hides their place is in nobody's answer.
 The server leaves people out itself, and a book outside the caller's

@@ -12,18 +12,24 @@ import type {
   HealthOk,
   HostWebSocket,
   ListeningProgress,
+  ListeningSessionsResult,
   SocketMessageData,
   SocketsBinding,
 } from "@bookclerk/plugin-sdk/workerd";
 import { AbsClient, AbsFailure, RequestBudget, type Fetch } from "./client.ts";
+import { readHistory } from "./history.ts";
 import { collectListeningChanges } from "./listening.ts";
 import { PING, PONG, onFrame, socketUrl } from "./push.ts";
 import { PROVIDER, type Settings } from "./settings.ts";
 import { UserWatch } from "./watch.ts";
 
 /**
- * Requests one listening sync may make: the host's cap (`subrequests` in
- * `plugin.toml`) less a margin for the calls around it.
+ * Requests one listening sync makes at most, so that a large server does
+ * not hold the call open; the next sync goes on from there.
+ *
+ * This is the plugin's own bound. The host counts the approved
+ * `subrequests` for each `fetch` with its redirects, not for the whole
+ * call, so a lower approved number does not shorten a sync.
  */
 export const SYNC_REQUEST_BUDGET = 990;
 
@@ -324,11 +330,38 @@ export async function syncListening(
     const sync = await collectListeningChanges(client, ctx.db, nowMs);
     if (!sync.complete) {
       console.info(
-        "Audiobookshelf listening sync reached its request budget; some progress was not sent",
+        ctx.db === undefined
+          ? "Audiobookshelf listening sync reached its request budget; without its database the next sync starts over"
+          : "Audiobookshelf listening sync reached its request budget; the next sync goes on from there",
       );
     }
     return sync.rows;
   });
+}
+
+/**
+ * `RemoteLibrary.listeningSessions`: one page of the sessions that are new
+ * or changed since the host's cursor. A server with no sessions route
+ * (404) has none.
+ *
+ * @param ctx - Settings and `fetch`.
+ * @param cursor - The host's cursor; empty to begin.
+ * @returns The page.
+ * @throws {AbsFailure} When the plugin is misconfigured or the sessions
+ *   cannot be listed.
+ */
+export async function listeningSessions(
+  ctx: Context,
+  cursor: string,
+): Promise<ListeningSessionsResult> {
+  try {
+    return await readHistory(clientFor(ctx), cursor);
+  } catch (err) {
+    if (err instanceof AbsFailure && err.status === 404) {
+      return { items: [], cursor, more: false };
+    }
+    throw err;
+  }
 }
 
 /**

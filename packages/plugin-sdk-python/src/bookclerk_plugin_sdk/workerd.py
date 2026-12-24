@@ -3885,6 +3885,7 @@ REMOTE_LIBRARY_METHODS: tuple[str, ...] = (
     "syncListening",
     "pollEvents",
     "ackEvents",
+    "listeningSessions",
 )
 """RPC surface of the ``remoteLibrary`` entrypoint."""
 
@@ -3937,6 +3938,25 @@ class RemoteLibraryEntrypoint(NamedEntrypoint):
                 ``externalUserId`` of each user the host received.
         """
         return None
+
+    async def listeningSessions(
+        self, _params: abi.ListeningSessionsParams
+    ) -> abi.ListeningSessionsResult:
+        """One page of the listening sessions the remote library recorded.
+
+        Leave this out when the remote library keeps no sessions. A session
+        sent again under its id replaces the stored one.
+
+        Args:
+            _params: ``{"cursor": ...}``, the cursor of the last page the
+                host stored; empty to begin.
+
+        Returns:
+            ``{"items": [...], "cursor": ..., "more": ...}``: what is new or
+            changed since the cursor, the cursor after it, and whether the
+            host should ask again now.
+        """
+        raise _unsupported("listeningSessions")
 
     async def bookclerkInvoke(self, context=None, method="", *args):
         """Dispatch as the base adapter does, keeping old ``pollEvents`` overrides working.
@@ -4360,7 +4380,7 @@ class MetadataEntrypoint(NamedEntrypoint):
     Records describe editions; the host decides identity.
     """
 
-    bookclerk_methods = ("health", "lookup", "search", "chapters", "editions", "passages")
+    bookclerk_methods = ("health", "lookup", "search", "chapters", "editions", "passages", "person")
 
     async def health(self) -> abi.HealthOk:
         """Liveness / readiness probe (``HealthOk``)."""
@@ -4400,6 +4420,19 @@ class MetadataEntrypoint(NamedEntrypoint):
         (``MetadataPassagesParams`` → ``MetadataPassages``).
         """
         raise _unsupported("passages")
+
+    async def person(self, _params: abi.MetadataPersonParams) -> abi.MetadataPerson:
+        """Biographies and pictures of one author or narrator.
+
+        Find the person by their own ``ids`` or by following
+        ``workIdentifiers`` to the author or narrator with this name; a name
+        alone answers only where one person is left it can be. Answer
+        biographies only in ``languages`` (any when empty), as plain text,
+        and give each entry the source name and licence its credit line
+        needs. Return both lists, empty when the person is not known
+        (``MetadataPersonParams`` → ``MetadataPerson``).
+        """
+        raise _unsupported("person")
 
 
 class MediaDownloadEntrypoint(NamedEntrypoint):

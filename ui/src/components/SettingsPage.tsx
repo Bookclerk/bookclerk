@@ -11,6 +11,7 @@ import {
 import { ChevronDown, ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
 import type { AppNavProps } from "@/components/AppNav";
 import { AppTopBar } from "@/components/AppTopBar";
+import { LogoTile } from "@/components/LogoTile";
 import { ErrorStatePage } from "@/components/ErrorStatePage";
 import { BranchesPanel } from "@/components/BranchesPanel";
 import { SharedBranchesPanel } from "@/components/SharedBranchesPanel";
@@ -333,7 +334,7 @@ function effectiveLoaded(settings: SettingsResponse | null, plugin: PluginSettin
   return runtimeLoadedKeys(plugin).some((key) => effective[key] === "true");
 }
 
-/** Prefer the API's same-origin `logo`, then the store's icon; advance on load failure. */
+/** Prefer the API's same-origin `logo`, then the store's icon. */
 function pluginLogoCandidates(plugin: PluginSettingsGroup): string[] {
   const out: string[] = [];
   const push = (url: string | undefined) => {
@@ -345,31 +346,6 @@ function pluginLogoCandidates(plugin: PluginSettingsGroup): string[] {
     push(storeIconSrc(plugin.id));
   }
   return out;
-}
-
-function PluginLogo({ plugin }: { plugin: PluginSettingsGroup }) {
-  const candidates = pluginLogoCandidates(plugin);
-  const [index, setIndex] = useState(0);
-  // Another plugin, or a new logo, tries its first candidate again.
-  const logoChanged = useKeyChanged(`${plugin.family}|${plugin.id}|${plugin.logo}`);
-  if (logoChanged) setIndex(0);
-  const src = candidates[index];
-  if (!src) {
-    return (
-      <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded bg-fold text-[10px] font-semibold uppercase text-ink">
-        {plugin.id.slice(0, 2)}
-      </div>
-    );
-  }
-  return (
-    <img
-      key={src}
-      src={src}
-      alt=""
-      className="h-7 w-7 shrink-0 rounded bg-white object-contain p-0.5"
-      onError={() => setIndex((i) => i + 1)}
-    />
-  );
 }
 
 function ToggleRow({
@@ -2085,7 +2061,11 @@ export function SettingsPage({
                                           ) : (
                                             <span className="inline-block h-4 w-4 shrink-0" />
                                           )}
-                                          <PluginLogo plugin={plugin} />
+                                          <LogoTile
+                                            sources={pluginLogoCandidates(plugin)}
+                                            name={plugin.id}
+                                            className="h-7 w-7"
+                                          />
                                           <span className="truncate font-medium text-ink">
                                             {plugin.display_name?.trim() || plugin.id}
                                           </span>

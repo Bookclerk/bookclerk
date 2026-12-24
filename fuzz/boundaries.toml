@@ -231,6 +231,13 @@ input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.metadata_person_reply]
+crate = "bookclerk-plugin-abi"
+boundary = "One MetadataProvider.person reply: a bounded number of biographies, each in a language among those asked with bounded plain text, a source name and well-formed optional https address, revision and SPDX-style licence; and a bounded number of pictures, each with an https image address, a source name and well-formed optional credit fields"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.feed_reply]
 crate = "bookclerk-plugin-abi"
 boundary = "One ContentSource.listFeeds / readFeed reply: few enough feeds with unique valid ids and bounded text, codes and https attribution links; no more entries than the page asked for, ranks from 1 in order, a YYYY-MM-DD list date and a bounded next cursor that moves on"
@@ -371,6 +378,13 @@ input_from = "signed-in operator or owner"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.library_search_query]
+crate = "bookclerk-search"
+boundary = "The q search text of GET /api/library/works and of a listening app's search: its grammar and the index query it becomes"
+input_from = "signed-in patron"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.unsubscribe_token]
 crate = "bookclerk-library"
 boundary = "The token in the unsigned /unsubscribe/{token} routes: which patron, address and notification type one click turns off"
@@ -387,7 +401,7 @@ artifacts = ["bookclerk"]
 
 [targets.entity_browse_cursor]
 crate = "bookclerk-library"
-boundary = "The cursor query parameter of the Library's series, authors and narrators lists: a token the caller sends back"
+boundary = "The cursor query parameter of the Library's series, authors and narrators lists, and of its works ordered or filtered by taste: a token the caller sends back"
 input_from = "signed-in patron"
 side = "host"
 artifacts = ["bookclerk"]
@@ -529,6 +543,13 @@ artifacts = ["bookclerk"]
 [targets.media_decode]
 crate = "bookclerk-media"
 boundary = "Audio the media worker demuxes and decodes before encoding or repackaging it (store downloads and store samples, library copies, files on storage)"
+input_from = "store"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.chapter_write]
+crate = "bookclerk-media"
+boundary = "M4B files the media worker writes a chapter list into: track ids, chapter references and chunk offsets in moov, and the boxes around the media"
 input_from = "store"
 side = "host"
 artifacts = ["bookclerk"]
@@ -897,6 +918,13 @@ input_from = "Administrator, Owner or operator"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.biography_request]
+crate = "bookclerk-library"
+boundary = "The library's own biography of an author or narrator, from PUT /api/contributors/{id}/biography"
+input_from = "Administrator, Owner or operator"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.collections_request]
 crate = "bookclerk-library"
 boundary = "An Administrator's collections for the library, from PUT /api/library/collections and the stored core.collections document"
@@ -913,14 +941,14 @@ artifacts = ["bookclerk"]
 
 [targets.works_filters_request]
 crate = "bookclerk-library"
-boundary = "The filters a signed-in caller sends GET /api/library/works: a JSON object from facet to values"
+boundary = "The filters a signed-in caller sends GET /api/library/works: a JSON object from facet to values; and the sort and min_match of GET /api/discover/search, as far as they name the caller's taste"
 input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]
 
 [targets.preferences_request]
 crate = "bookclerk-library"
-boundary = "What a signed-in caller sends PATCH /api/preferences: the views, sorts, language, theme, shelf and store lists, My Taste chart and Library layout"
+boundary = "What a signed-in caller sends PATCH /api/preferences: the views, sorts, language, theme, shelf and store lists, My Taste chart, Library layout and whether the taste match shows"
 input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]
@@ -932,9 +960,23 @@ input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.stats_request]
+crate = "bookclerk-library"
+boundary = "What a caller sends the stats routes: the bodies of PATCH /api/stats/settings and PUT /api/stats/goal, and the period and tz of the stats pages"
+input_from = "signed-in user"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.listening_history_reply]
+crate = "bookclerk-plugin-abi"
+boundary = "An integration plugin's answer to listeningSessions: the pages of listening sessions a library server kept"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.taste_request]
 crate = "bookclerk-library"
-boundary = "What a patron sends the taste routes: the bodies of POST /api/discover/taste/radar, PATCH /api/discover/taste/axes/{axis_id} and PATCH /api/discover/taste, and the axis and work ids in their paths"
+boundary = "What a patron sends the taste routes: the bodies of POST /api/discover/taste/radar and POST /api/discover/taste/matches, PATCH /api/discover/taste/axes/{axis_id} and PATCH /api/discover/taste, and the axis and work ids in their paths"
 input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]
@@ -1003,6 +1045,14 @@ boundary = "Audible's signed replies about the account holder's own state: last 
 input_from = "store"
 # Only the audible guest's readPersonalState and writePersonalState parse it.
 side = "guest"
+artifacts = ["bookclerk"]
+
+[targets.audible_contributor]
+crate = "bookclerk-audible-catalog"
+boundary = "Audible's catalog reply for an author: the biography, photo address and name"
+input_from = "store"
+# The audible guest's listContributor parses it for the author's page.
+side = "host"
 artifacts = ["bookclerk"]
 
 [targets.audible_series]

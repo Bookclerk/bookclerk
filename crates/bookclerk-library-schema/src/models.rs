@@ -1075,6 +1075,63 @@ impl WishlistPurchaseHint {
     }
 }
 
+/// How well a book goes with a person's taste, as the percent shown beside
+/// it: 0 to 100.
+///
+/// Absent wherever the match is not known (no taste yet, no embedding
+/// model, a book that has no vector). Unknown is never 0.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    utoipa::ToSchema,
+)]
+#[serde(try_from = "u8", into = "u8")]
+#[schema(value_type = u8, minimum = 0, maximum = 100, example = 83)]
+pub struct MatchPercent(u8);
+
+impl MatchPercent {
+    /// The whole percent nearest `percent`, held within 0 to 100; 0 for a
+    /// value that is not a number.
+    #[must_use]
+    pub fn nearest(percent: f32) -> Self {
+        // Within 0..=100 after the clamp; not-a-number casts to 0.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let whole = percent.round().clamp(0.0, 100.0) as u8;
+        Self(whole)
+    }
+
+    /// The percent.
+    #[must_use]
+    pub const fn get(self) -> u8 {
+        self.0
+    }
+}
+
+impl From<MatchPercent> for u8 {
+    fn from(percent: MatchPercent) -> Self {
+        percent.0
+    }
+}
+
+impl TryFrom<u8> for MatchPercent {
+    type Error = String;
+
+    fn try_from(percent: u8) -> std::result::Result<Self, String> {
+        if percent > 100 {
+            return Err(format!("{percent} is not a percent"));
+        }
+        Ok(Self(percent))
+    }
+}
+
 /// Personal wishlist row (also contributes to the shared global queue while open).
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct TitleRequestRecord {
@@ -1184,6 +1241,11 @@ pub struct TitleRequestRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = "en")]
     pub language: Option<String>,
+    /// How well the book goes with the caller's taste, 0 to 100, as its
+    /// shelves rank it; absent when that is not known. Set when the row is
+    /// served, never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taste_match: Option<MatchPercent>,
     /// Distinct storefront editions contributing to this wishlist item.
     #[serde(default)]
     pub store_editions: Vec<WishlistStoreEdition>,
@@ -1508,6 +1570,8 @@ pub struct UserPreferences {
     pub taste_chart: TasteChart,
     /// How the Library shows its titles.
     pub library_layout: LibraryLayout,
+    /// Whether books show how well they match the person's taste.
+    pub show_taste_match: bool,
     /// RFC 3339 timestamp when the row was last modified.
     pub updated_at: DateTime<Utc>,
 }
@@ -1529,6 +1593,7 @@ impl UserPreferences {
             theme: String::from("system"),
             taste_chart: TasteChart::default(),
             library_layout: LibraryLayout::default(),
+            show_taste_match: true,
             updated_at: Utc::now(),
         }
     }
@@ -1556,6 +1621,8 @@ pub struct UserPreferencesEdit {
     pub taste_chart: Option<TasteChart>,
     /// New way for the Library to show its titles.
     pub library_layout: Option<LibraryLayout>,
+    /// New choice of whether books show how well they match the taste.
+    pub show_taste_match: Option<bool>,
 }
 
 /// Subject key for the shared operator account.
@@ -1759,6 +1826,12 @@ pub enum JobKind {
     /// node serves, so only the node named by [`JobPayload::node_id`]
     /// claims it.
     PassageLookup,
+    /// Read the biographies and pictures of authors and narrators from the
+    /// metadata providers' `MetadataProvider.person` (`person_lookup`), a
+    /// batch at a time, the people whose page is open first. It asks the
+    /// providers of the node named by [`JobPayload::node_id`], which alone
+    /// claims it.
+    PersonLookup,
     /// Sync one patron's reading state for one work with one store account
     /// (`personal_sync`), after the patron changed it: the account's id is
     /// in [`JobPayload::account`], the work's in [`JobPayload::title`].
@@ -1772,7 +1845,7 @@ pub enum JobKind {
 impl JobKind {
     /// Every kind, in declaration order; the SQL plans derive their kind
     /// lists from it so a new kind cannot be left unclaimable.
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 26] = [
         Self::Scan,
         Self::Acquire,
         Self::ListenSync,
@@ -1796,6 +1869,7 @@ impl JobKind {
         Self::FileProbe,
         Self::EditionLookup,
         Self::PassageLookup,
+        Self::PersonLookup,
         Self::PersonalSync,
         Self::Invalid,
     ];
@@ -1827,6 +1901,7 @@ impl JobKind {
             Self::FileProbe => "file_probe",
             Self::EditionLookup => "edition_lookup",
             Self::PassageLookup => "passage_lookup",
+            Self::PersonLookup => "person_lookup",
             Self::PersonalSync => "personal_sync",
             Self::Invalid => "invalid",
         }
@@ -1859,6 +1934,7 @@ impl JobKind {
             "file_probe" => Some(Self::FileProbe),
             "edition_lookup" => Some(Self::EditionLookup),
             "passage_lookup" => Some(Self::PassageLookup),
+            "person_lookup" => Some(Self::PersonLookup),
             "personal_sync" => Some(Self::PersonalSync),
             "invalid" => Some(Self::Invalid),
             _ => None,
@@ -1985,6 +2061,12 @@ impl JobKind {
             // One waiting lookup for the library: ISBNs queued while one
             // waits are read by it.
             Self::EditionLookup => "edition_lookup".into(),
+            // One waiting lookup per node, whose providers it asks: people
+            // whose page opens while one waits are read by it.
+            Self::PersonLookup => format!(
+                "person_lookup:node={}",
+                payload.node_id.as_deref().unwrap_or("-")
+            ),
             // One queued or running lookup per node: works that come due
             // while one waits are read by it.
             Self::PassageLookup => format!(

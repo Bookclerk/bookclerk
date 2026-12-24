@@ -151,7 +151,7 @@ pub use placement::{
     parse_destination_filter, DestinationFilter, FilterEffect, FilterError, FilterField,
     FilterRule, PlacementFacts, PlacementMediaKind, MAX_FILTER_RULES, MAX_FILTER_VALUE_BYTES,
 };
-pub use platform::{detect_distro, node_limits, NodeLimits};
+pub use platform::{detect_distro, host_name, node_limits, NodeLimits};
 pub use plugins::{
     host_cpu_rate_max, node_logical_cpus, IntegrationsConfig, PluginRegistryEntry, PluginsConfig,
     PluginsJailConfig, WebhooksExposure,

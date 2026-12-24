@@ -724,6 +724,7 @@ async fn a_card_downloads_the_librarys_copy_until_it_is_signed_out() {
         store: "audible".into(),
         marketplace: "us".into(),
         product_id: product_id.into(),
+        languages: Vec::new(),
     };
 
     // Not acquired, and not in the library at all: one answer.
@@ -835,6 +836,102 @@ async fn a_card_downloads_the_librarys_copy_until_it_is_signed_out() {
     );
 }
 
+/// A card that names the languages it keeps is given the recording in the
+/// first of them the library holds; one that names none, or none the
+/// library holds, gets the copy as the library plays it.
+#[tokio::test]
+async fn a_card_is_given_the_recording_in_a_language_it_keeps() {
+    use bookclerk_library::FileRole;
+
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let files = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let (_state, store, addr) = served(&files).await;
+    crate::node_api::uploads::set_test_destination(files.path(), out.path());
+    let (riley, token) = member_with_card(&store, "riley").await;
+    hold(&store, riley, "riley-acct", "B0RILEY001").await;
+
+    // The library wrote the book once per language and plays English.
+    const EN: &str = "Ann Author/Title/Title (en).opus";
+    const ES: &str = "Ann Author/Title/Title (es).opus";
+    std::fs::create_dir_all(out.path().join("Ann Author/Title")).unwrap();
+    std::fs::write(out.path().join(EN), b"english").unwrap();
+    std::fs::write(out.path().join(ES), b"espanol!").unwrap();
+    store
+        .set_acquire_status(
+            "B0RILEY001",
+            "riley-acct",
+            AcquireStatus::Acquired,
+            Some(EN),
+            None,
+        )
+        .await
+        .unwrap();
+    let book = store
+        .held_title("B0RILEY001", "riley-acct")
+        .await
+        .unwrap()
+        .unwrap();
+    let owner = store
+        .file_owner_of_holding(&book.holding_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let opus = bookclerk_config::OutputCopy::parse("opus:64k").unwrap();
+    let writer = bookclerk_library::AcquireWriter::for_run();
+    for (key, role, language) in [(EN, FileRole::Audio, "en"), (ES, FileRole::Part, "es")] {
+        store
+            .record_run_edition_file(
+                "local",
+                key,
+                &owner,
+                role,
+                Some(&opus),
+                Some(language),
+                None,
+                &writer,
+            )
+            .await
+            .unwrap();
+    }
+
+    let header = card(&token);
+    let mut socket = open(
+        addr,
+        &[
+            ("authorization", &header),
+            ("sec-websocket-protocol", CLERK_SUBPROTOCOL),
+        ],
+    )
+    .await
+    .expect("a card is admitted");
+    assert!(matches!(
+        next(&mut socket, Duration::from_secs(5)).await,
+        Next::Frame(LibraryFrame::Hello { .. })
+    ));
+    for (languages, name, size) in [
+        (vec![], "Title (en).opus", 7),
+        (vec!["de"], "Title (en).opus", 7),
+        (vec!["de", "es-MX", "en"], "Title (es).opus", 8),
+    ] {
+        let frame = ClerkFrame::CopyGrant {
+            store: "audible".into(),
+            marketplace: "us".into(),
+            product_id: "B0RILEY001".into(),
+            languages: languages.iter().map(ToString::to_string).collect(),
+        };
+        let Next::Frame(LibraryFrame::CopyGranted(granted)) = ask(&mut socket, &frame).await else {
+            panic!("a held copy is granted for {languages:?}");
+        };
+        let listed: Vec<(&str, u64)> = granted
+            .files
+            .iter()
+            .map(|file| (file.name.as_str(), file.size))
+            .collect();
+        assert_eq!(listed, [(name, size)], "{languages:?}");
+    }
+}
+
 /// A patron link is admitted and keeps its person's own records, but
 /// `books` and `copy.grant` are out of its scope.
 #[tokio::test]
@@ -900,6 +997,7 @@ async fn a_patron_link_exchanges_only_its_persons_records() {
                 store: "audible".into(),
                 marketplace: "us".into(),
                 product_id: "B0PATRON01".into(),
+                languages: Vec::new(),
             },
         )
         .await,

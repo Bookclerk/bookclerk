@@ -144,6 +144,8 @@ import type {
   ExtensibleConfig,
   EventAckParams,
   EventPollParams,
+  ListeningSessionsParams,
+  ListeningSessionsResult,
   ExternalUser,
   FetchTitleParams,
   HealthOk,
@@ -170,6 +172,8 @@ import type {
   MetadataLookupParams,
   MetadataPassages,
   MetadataPassagesParams,
+  MetadataPerson,
+  MetadataPersonParams,
   MetadataRecord,
   MetadataSearchParams,
   NetworkGrant,
@@ -300,7 +304,12 @@ export type {
   MetadataPassage,
   MetadataPassages,
   MetadataPassagesParams,
+  MetadataPerson,
+  MetadataPersonParams,
   PassageKind,
+  PersonBiography,
+  PersonId,
+  PersonPicture,
   MetadataField,
   MetadataFileParseParams,
   MetadataFileParsed,
@@ -3643,6 +3652,7 @@ const REMOTE_LIBRARY_METHODS = Object.freeze([
   "syncListening",
   "pollEvents",
   "ackEvents",
+  "listeningSessions",
 ]);
 
 /**
@@ -3727,6 +3737,20 @@ export class RemoteLibraryEntrypoint<
    */
   ackEvents(_params: EventAckParams): Promise<void> {
     return Promise.resolve();
+  }
+  /**
+   * One page of the listening sessions the remote library recorded: what is
+   * new or changed since `params.cursor`, which the host stores and sends
+   * back. A session sent again under its id replaces the stored one. Leave
+   * this out when the remote library keeps no sessions.
+   *
+   * @param _params - The cursor of the last page the host stored; empty to
+   *   begin.
+   * @returns The sessions, the cursor after them, and whether to ask again
+   *   now.
+   */
+  listeningSessions(_params: ListeningSessionsParams): Promise<ListeningSessionsResult> {
+    return Promise.reject(unsupported("listeningSessions"));
   }
 }
 
@@ -3944,6 +3968,7 @@ export class MetadataEntrypoint<
     "chapters",
     "editions",
     "passages",
+    "person",
   ]);
 
   /**
@@ -4007,6 +4032,21 @@ export class MetadataEntrypoint<
    */
   passages(_params: MetadataPassagesParams): Promise<MetadataPassages> {
     return Promise.reject(unsupported("passages"));
+  }
+  /**
+   * Biographies and pictures of one author or narrator. Find the person by
+   * their own ids (`ids`, from the issuers you know) or by following
+   * `workIdentifiers` to the author or narrator with this name; a name alone
+   * answers only where one person is left it can be. Answer biographies only
+   * in `params.languages` (any when empty), as plain text, and give each
+   * entry the source name and licence its credit line needs.
+   *
+   * @param _params - The person's name, roles, ids and works, and the wanted languages.
+   * @returns Up to `MAX_PERSON_ENTRIES` biographies and pictures each, best
+   *   first (`{ biographies: [], pictures: [] }` when the person is not known).
+   */
+  person(_params: MetadataPersonParams): Promise<MetadataPerson> {
+    return Promise.reject(unsupported("person"));
   }
 }
 

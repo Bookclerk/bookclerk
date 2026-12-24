@@ -304,6 +304,22 @@ pub struct SplitJson {
     split_from: String,
 }
 
+/// Turns the waiting changes of everyone's state and review of `work_id`
+/// into records for their linked libraries.
+async fn settle_changes(
+    library: &bookclerk_library::LibraryStore,
+    work_id: &str,
+) -> bookclerk_library::Result<()> {
+    let origin = bookclerk_control_plane::load_library_row(library)
+        .await?
+        .map_or_else(|| "library".to_string(), |row| row.library_id);
+    let now_ms = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or(0);
+    library
+        .settle_work_changes(work_id, &origin, now_ms)
+        .await?;
+    Ok(())
+}
+
 /// Splits a work an automatic merge joined wrongly.
 ///
 /// The named expressions move, with their editions, listings and holdings,
@@ -344,6 +360,12 @@ pub(crate) async fn post_work_split(
         Err(err) => return Err(failed("post_work_split", &err)),
     };
     let library = state.library_snapshot().await;
+    // What people changed just before the split becomes records while the
+    // work is still one, so each change crosses under the name it was made
+    // for. A person with no link has nothing waiting.
+    if let Err(err) = settle_changes(&library, &id).await {
+        return Err(failed("post_work_split", &err));
+    }
     let outcome = match library
         .split_work(&id, request.expression_ids(), user_id)
         .await
@@ -363,6 +385,14 @@ pub(crate) async fn post_work_split(
     match outcome {
         SplitOutcome::Split { work_id } => {
             tracing::info!(split_from = %id, %work_id, ?user_id, "work split");
+            // The two works' state is recorded at once, so leaving a library
+            // next also takes the copies of what came from it. The split
+            // itself stands; a marker left over settles in the usual pass.
+            for split in [&id, &work_id] {
+                if let Err(err) = settle_changes(&library, split).await {
+                    tracing::warn!(work_id = %split, error = %err, "recording a split's reading state");
+                }
+            }
             Ok(Json(SplitJson {
                 work_id,
                 split_from: id,

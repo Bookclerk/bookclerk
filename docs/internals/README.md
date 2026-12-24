@@ -8,6 +8,8 @@ confined. It assumes you can read Rust.
 
 - [Architecture](architecture.md): how the pieces fit.
 - [Discovery design](discovery.md): how suggestions are found and ranked.
+- [Library search](library-search.md): how one search box finds books by
+  their names and by what they are about.
 - [Embedding model benchmarks](embedding-benchmarks.md): how candidate
   models match taste across languages, and what they cost to run.
 - [Taste evaluation](taste-evaluation.md): how the taste profile's

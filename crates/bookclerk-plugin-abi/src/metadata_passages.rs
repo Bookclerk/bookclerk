@@ -118,14 +118,14 @@ pub fn primary_language(tag: &str) -> String {
 
 /// Whether `tag` looks like a language tag: 2 to 35 ASCII letters, digits
 /// and hyphens, starting with a letter.
-fn language_tag_ok(tag: &str) -> bool {
+pub(crate) fn language_tag_ok(tag: &str) -> bool {
     (2..=MAX_LANGUAGE_BYTES).contains(&tag.len())
         && tag.starts_with(|c: char| c.is_ascii_alphabetic())
         && tag.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
 /// Whether `value` is at most `max` bytes and free of control characters.
-fn plain_field_ok(value: &str, max: usize) -> bool {
+pub(crate) fn plain_field_ok(value: &str, max: usize) -> bool {
     value.len() <= max && !value.chars().any(char::is_control)
 }
 
@@ -144,7 +144,7 @@ fn source_url_ok(url: &str) -> bool {
 
 /// Whether `licence` is an SPDX-style identifier: 1 to 64 ASCII letters,
 /// digits, `.`, `+` and `-`.
-fn licence_ok(licence: &str) -> bool {
+pub(crate) fn licence_ok(licence: &str) -> bool {
     (1..=MAX_LICENCE_BYTES).contains(&licence.len())
         && licence
             .chars()
@@ -228,7 +228,7 @@ pub fn validate_metadata_passages(
 }
 
 /// Reader options for a fuzz input: a traversal budget derived from its size.
-fn reader_options(bytes: &[u8]) -> capnp::message::ReaderOptions {
+pub(crate) fn reader_options(bytes: &[u8]) -> capnp::message::ReaderOptions {
     let words = (bytes.len() / 8).saturating_add(16);
     let mut opts = capnp::message::ReaderOptions::new();
     opts.traversal_limit_in_words(Some(words));

@@ -200,12 +200,14 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     ),
     // What one patron shows the other patrons of themselves
     // (`store::patron_places`): `places` is their place in a book both
-    // play. No row means they show it. Hiding is mutual: a patron who hides
-    // sees nobody else's either.
+    // play, `stats` their listening on the Stats page. No row means they
+    // show both. Hiding is mutual: a patron who hides one sees nobody
+    // else's either.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS patron_sharing (
         user_id INTEGER PRIMARY KEY,
         places INTEGER NOT NULL DEFAULT 1 CHECK (places IN (0, 1)),
+        stats INTEGER NOT NULL DEFAULT 1 CHECK (stats IN (0, 1)),
         updated_at TEXT NOT NULL,
         FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
     )",
@@ -693,6 +695,9 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         r"CREATE INDEX IF NOT EXISTS idx_person_outbox_link ON person_outbox(link_id, id)",
     ),
     // Local writes to a linked person's state not yet turned into records.
+    // `split_with` is set for a row a work split wrote or renamed, to the
+    // other of its two works: the row fills in for a record no library has
+    // yet, and never replaces one. Empty for the person's own write.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS person_changes (
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -700,6 +705,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         local_ref TEXT NOT NULL,
         changed_at TEXT NOT NULL,
         token TEXT NOT NULL DEFAULT '',
+        split_with TEXT NOT NULL DEFAULT '',
         PRIMARY KEY (user_id, kind, local_ref)
     )",
     ),
@@ -953,6 +959,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         theme TEXT NOT NULL DEFAULT 'system',
         taste_chart TEXT NOT NULL DEFAULT 'treemap',
         library_layout TEXT NOT NULL DEFAULT 'shelves',
+        show_taste_match INTEGER NOT NULL DEFAULT 1,
         updated_at TEXT NOT NULL,
         FOREIGN KEY(identity_id) REFERENCES portal_identities(id) ON DELETE CASCADE
     )",
@@ -1116,6 +1123,55 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     ),
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_work_passages_retry ON work_passages(retry_at)",
+    ),
+    // When each author or narrator was last looked up with each metadata
+    // provider's `person` (docs/internals/discovery.md, *Biographies and
+    // pictures*); a provider with no row was never asked. `state` is `queued`, `found`, `none` or `failed`; a row
+    // is due again from `retry_at` (RFC 3339 in whole UTC seconds), and
+    // `wanted_at` is set while an opened page waits for the lookup.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS person_lookups (
+        contributor_id TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        state TEXT NOT NULL,
+        attempts INTEGER NOT NULL,
+        retry_at TEXT NOT NULL,
+        wanted_at TEXT,
+        PRIMARY KEY (contributor_id, provider)
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_person_lookups_retry ON person_lookups(retry_at)",
+    ),
+    // What each provider answered: a biography, a picture or both, with
+    // the credit each is shown with.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS person_profiles (
+        contributor_id TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        biography TEXT,
+        language TEXT,
+        biography_source TEXT,
+        biography_url TEXT,
+        biography_revision TEXT,
+        biography_licence TEXT,
+        picture_image TEXT,
+        picture_source TEXT,
+        picture_url TEXT,
+        picture_credit TEXT,
+        picture_licence TEXT,
+        PRIMARY KEY (contributor_id, provider)
+    )",
+    ),
+    // The biographies this library wrote itself, shown before any other.
+    // Written by people, so never pruned: after a merge the row keeps the
+    // retired id and is found through `entity_merges`.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS person_biographies (
+        contributor_id TEXT NOT NULL PRIMARY KEY,
+        biography TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )",
     ),
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS discover_feeds (
@@ -2979,6 +3035,52 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_playback_sessions_user ON playback_sessions(user_id, started_at)",
     ),
+    // When each person listened, by quarter hour: `slot` is the Unix time in
+    // seconds over 900, so the days of any time zone can be added up from
+    // whole rows. `session_id` is the play session that heard it, or
+    // `<source>:<id>` for one another program kept (an app that played
+    // offline, an Audiobookshelf server); such a session is written again
+    // as a whole when it is reported again.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS listening_slots (
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        session_id TEXT NOT NULL,
+        slot INTEGER NOT NULL,
+        edition_id TEXT NOT NULL REFERENCES editions(id) ON DELETE CASCADE,
+        listened_ms INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (session_id, user_id, slot)
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_listening_slots_user ON listening_slots(user_id, slot)",
+    ),
+    // What a patron set for their listening stats: the time zone their days
+    // are counted in, their goal for the year (`goal_kind` with
+    // `goal_target` books or hours, both `NULL` with no goal), and when
+    // they answered the note that patrons see each other's listening.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS listening_settings (
+        user_id INTEGER PRIMARY KEY NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        time_zone TEXT,
+        goal_kind TEXT CHECK (goal_kind IN ('books', 'hours')),
+        goal_target INTEGER,
+        notice_seen_at TEXT,
+        updated_at TEXT NOT NULL
+    )",
+    ),
+    // How far each integration's listening history was read: `cursor` is
+    // the plugin's own mark after the last page stored, `people` a digest
+    // of who was linked to a patron when the pass that began at `since`
+    // started.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS listening_history_reads (
+        provider TEXT PRIMARY KEY NOT NULL,
+        cursor TEXT NOT NULL DEFAULT '',
+        people TEXT NOT NULL DEFAULT '',
+        since TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )",
+    ),
     // Places a person marked in an edition, listed in timeline order.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS bookmarks (
@@ -3625,7 +3727,9 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     // One patron's own review of a work: a title and its text, and whether
     // the store personal-state sync may post it on the store account the
     // patron is linked to (docs/adr/store-personal-state.md). Off until
-    // the patron ticks it. `changed_at` is when the text was last written,
+    // the patron ticks it; NULL (also off) while they never chose for this
+    // work, so the row says nothing about it to their other libraries
+    // (docs/adr/person-state.md). `changed_at` is when the text was last written,
     // or the store's own change time for a review the sync pulled.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS user_reviews (
@@ -3633,7 +3737,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         work_id TEXT NOT NULL REFERENCES works(id) ON DELETE CASCADE,
         title TEXT,
         body TEXT NOT NULL,
-        post_to_store INTEGER NOT NULL DEFAULT 0,
+        post_to_store INTEGER,
         updated_at TEXT NOT NULL,
         changed_at TEXT,
         PRIMARY KEY (user_id, work_id)

@@ -3,7 +3,8 @@
  *
  * Contract pin: `openapi/PIN.md` in this package. Routes the committed
  * OpenAPI document does not describe (`POST /login`, `POST /api/authorize`,
- * `POST /api/libraries/{id}/scan`, `GET /api/users`) follow Audiobookshelf's
+ * `POST /api/libraries/{id}/scan`, `GET /api/users`, `GET /api/sessions`)
+ * follow Audiobookshelf's
  * `server/routers/ApiRouter.js` at the pinned release.
  *
  * `fetch` is passed in so the unit tests can answer it; in the isolate it is
@@ -52,7 +53,7 @@ export class AbsFailure extends Error {
 
 /**
  * Thrown before a request when the invocation's request budget is spent,
- * so a long sync stops cleanly instead of failing on the host's cap.
+ * so a long sync stops cleanly and the next one goes on.
  */
 export class BudgetSpent extends Error {
   /** Creates the error. */
@@ -383,6 +384,64 @@ interface Call {
   readonly body?: unknown;
 }
 
+/** One listening session of `GET /api/sessions`. */
+export interface AbsSession {
+  /** Session id. */
+  readonly id: string;
+  /** Who listened. */
+  readonly userId: string;
+  /** Amazon ASIN of the book, as Audiobookshelf stored it. */
+  readonly asin: string | null;
+  /** ISBN of the book. */
+  readonly isbn: string | null;
+  /** Whether it played a podcast episode, not a book. */
+  readonly podcast: boolean;
+  /** Seconds listened. */
+  readonly timeListening: number;
+  /** When it began, UTC Unix milliseconds. */
+  readonly startedAt: number;
+  /** When it last moved on, UTC Unix milliseconds. */
+  readonly updatedAt: number;
+}
+
+/** One page of `GET /api/sessions`. */
+export interface AbsSessionPage {
+  /** The sessions that could be read, in the server's order. */
+  readonly sessions: readonly AbsSession[];
+  /** How many the server sent, readable or not. */
+  readonly sent: number;
+}
+
+/**
+ * Reads one page of `GET /api/sessions`.
+ *
+ * @param raw - The decoded body.
+ * @returns The sessions; one without ids or times is left out.
+ */
+export function sessionPageFrom(raw: unknown): AbsSessionPage {
+  const rows = list(raw, "sessions");
+  const sessions: AbsSession[] = [];
+  for (const row of rows) {
+    const id = str(row, "id");
+    const userId = str(row, "userId");
+    const startedAt = num(row, "startedAt");
+    const updatedAt = num(row, "updatedAt");
+    if (id === null || userId === null || startedAt === null || updatedAt === null) continue;
+    const meta = (row as Record<string, unknown>)["mediaMetadata"];
+    sessions.push({
+      id,
+      userId,
+      asin: str(meta, "asin"),
+      isbn: str(meta, "isbn"),
+      podcast: str(row, "mediaType") === "podcast" || str(row, "episodeId") !== null,
+      timeListening: num(row, "timeListening") ?? 0,
+      startedAt,
+      updatedAt,
+    });
+  }
+  return { sessions, sent: rows.length };
+}
+
 /** Thin Audiobookshelf REST client with Bearer auth. */
 export class AbsClient {
   /** Scheme and host, without trailing slashes. */
@@ -597,6 +656,25 @@ export class AbsClient {
       await this.#json({
         method: "GET",
         path: `/api/items/${encodeURIComponent(itemId)}`,
+        auth: true,
+      }),
+    );
+  }
+
+  /**
+   * `GET /api/sessions` (admin): one page of everyone's listening sessions,
+   * last changed first.
+   *
+   * @param page - Page number from 0.
+   * @param size - Sessions on a page.
+   * @returns The page.
+   * @throws {AbsFailure} When the call fails.
+   */
+  async listSessions(page: number, size: number): Promise<AbsSessionPage> {
+    return sessionPageFrom(
+      await this.#json({
+        method: "GET",
+        path: `/api/sessions?itemsPerPage=${size}&page=${page}&sort=updatedAt&desc=1`,
         auth: true,
       }),
     );

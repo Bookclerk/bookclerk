@@ -1223,11 +1223,13 @@ Base statements use `CREATE TABLE/INDEX IF NOT EXISTS`. The tables are
 `operator_sessions`, `account_links`, `patron_controls`, `admin_controls`, `patron_scopes`,
 `patron_scope_keys`, `account_shares`, `account_credential_revisions`, `listening_progress`, `title_requests`, `title_request_sources`, `catalog_intake`,
 `store_entities`, `catalog_fill_calls`,
+`person_lookups`, `person_profiles`, `person_biographies`,
 `embeddings`, `discover_candidates`, `discover_store_calls`,
 `discover_store_call_hits`, `discover_feeds`, `discover_feed_parts`, `discover_tastes`, `discover_taste_generations`, `discover_taste_parts`, `discover_input_revisions`,
 `discover_taste_axis_choices`, `discover_taste_exclusions`, `discover_taste_settings`, `discover_fetches`,
 `discover_request_queue`, `patron_follows`,
 `edition_progress`, `playback_furthest`, `playback_sessions`, `bookmarks`, `patron_sharing`,
+`listening_slots`, `listening_settings`, `listening_history_reads`,
 `player_passwords`, `player_cards`, `player_card_tokens`,
 `user_preferences`, `encrypted_secrets`, `jobs`,
 `job_temp_paths`, `domain_events`, `event_deliveries`,
@@ -1249,6 +1251,14 @@ entity, and when the `catalog_fill` job wanted and last listed it;
 `catalog_fill_calls` counts that job's listing calls per store and day (see
 [Catalog fill](../internals/discovery.md#catalog-fill)). Both are derived,
 so a database migration does not copy them.
+
+`person_profiles` holds what each metadata provider says about an author
+or narrator: a biography, a picture's address or both, each with its
+source, page, licence and credit. `person_lookups` says when each person
+was last looked up with each provider and is due again. Both are derived too.
+`person_biographies` holds the biographies this library wrote itself, one
+per person, and is copied (see
+[Biographies and pictures](../internals/discovery.md#biographies-and-pictures)).
 
 A configuration document (`configuration_documents`) wider than one piece
 the database plugin carries (the smallest of its cell, statement and
@@ -1534,7 +1544,8 @@ library holds as works, expressions and editions:
   `PUT /api/library/works/{id}/state`. Discover reads its taste from here.
 - `user_reviews`: one user's review of a work (headline and text),
   keyed `(user_id, work_id)`, with whether the user asked to post it on
-  their store (`post_to_store`). Written with
+  their store (`post_to_store`, null while they never chose, which posts
+  nothing). Written with
   `PUT /api/library/works/{id}/state` and by store sync. Removed with its
   user or work.
 - `store_personal_sync`: per store account (`plugin_key`, `account_id`),
@@ -1591,10 +1602,16 @@ edition and language, which only rises),
 `playback_sessions` (one row per stretch of listening, with the language
 it plays and where its unbroken listening began, kept as history after
 it closes), `bookmarks` (places a user marked) and `patron_sharing`
-(whether a user shows the others their place in a book; a user with no row
-does). The library-wide switch for that is the `core.patron_sharing`
-configuration document (see
-[Other patrons' places](playback.md#other-patrons-places)). A position, a furthest place and a session also hold the timeline cut of the
+(whether a user shows the others their place in a book, and their
+listening; a user with no row does both). The library-wide switches for
+those are the `core.patron_sharing` configuration document (see
+[Other patrons' places](playback.md#other-patrons-places)). The
+[stats](stats.md) add up `listening_slots` (time heard, one row per
+session, user and quarter hour); `listening_settings` holds a user's time
+zone and goal, `listening_history_reads` how far each integration's
+history was read, and the `core.listening_goal` document the library's
+shared goal. A position, a furthest place and a session also
+hold the timeline cut of the
 copy they were measured on (`lead_in_cut_ms`, `tail_cut_ms`), which
 [store sync](stores.md#store-sync) shifts positions by. A new position
 that arrives from a linked library names no cut, so its cut is empty.

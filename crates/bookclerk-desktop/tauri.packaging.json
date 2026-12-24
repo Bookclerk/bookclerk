@@ -24,9 +24,20 @@
     "resources": {
       "../../target/desktop-runtime/": "runtime/"
     },
+    "linux": {
+      "deb": {
+        "conflicts": ["bookclerk-server"],
+        "depends": ["libasound2t64 | libasound2"],
+        "files": {
+          "/usr/bin/bookclerk": "../../packaging/desktop/bookclerk.sh",
+          "/usr/share/doc/bookclerk/copyright": "../../packaging/desktop/copyright"
+        }
+      }
+    },
     "windows": {
       "nsis": {
-        "installMode": "currentUser"
+        "installMode": "currentUser",
+        "installerHooks": "../../packaging/desktop/windows-hooks.nsh"
       }
     }
   }

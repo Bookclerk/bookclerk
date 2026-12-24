@@ -21,6 +21,7 @@
 //! | Workerd / Wasm guests | [`workerd`] + npm `@bookclerk/plugin-sdk` |
 //! | ABI DTOs / method names | [`protocol`] (re-exports `bookclerk-plugin-abi`) |
 //! | Database guest session / atomic execution | feature `db` → [`database_adapter`] |
+//! | In-memory `[[buckets]]` bindings for a plugin's tests | [`testkit::TestBucket`] |
 //! | Author CLI (`check` / `fmt` / `sync-embed` / `package` / `smoke`) | separate crate `bookclerk-plugin-tools` (`cargo plugin`) |
 //!
 //! Crate-root `pub use` items are the stable import surface for guests
@@ -62,6 +63,7 @@ pub mod resume;
 mod scan_page;
 pub mod sockets;
 pub mod tail;
+pub mod testkit;
 pub mod workerd;
 
 pub use bookclerk_plugin_abi::genre_labels;
@@ -98,11 +100,12 @@ pub use protocol::{
     FeedPage, FetchBody, FetchOptions, FetchReader, FetchResume, FetchTitleParams, FetchedFileRole,
     FetchedStream, FinishedState, HoldingAccess, Identifier, IdentifierScheme,
     ListContributorParams, ListDealsParams, ListSeriesParams, ListWantedTitlesParams,
-    ListeningProgress, LoginCompleteParams, LoginParams, LoginResult, LoginStartResult, MediaKind,
-    MediaSupport, OfferedAacProfile, OfferedCodec, OriginHeader, OutputLocalContextDto,
-    PersonalFields, PersonalMatch, PersonalStateChange, PersonalStateEntry, PersonalTitleRef,
-    PersonalWriteOutcome, PersonalWriteStatus, PlainFetch, PortalAuthMode, PurchaseHint,
-    PurchaseHintParams, PurchaseHintResult, PurchaseHintsParams, PurchaseHintsResult, QualityOffer,
+    ListeningProgress, ListeningSession, ListeningSessionsParams, ListeningSessionsResult,
+    LoginCompleteParams, LoginParams, LoginResult, LoginStartResult, MediaKind, MediaSupport,
+    OfferedAacProfile, OfferedCodec, OriginHeader, OutputLocalContextDto, PersonalFields,
+    PersonalMatch, PersonalStateChange, PersonalStateEntry, PersonalTitleRef, PersonalWriteOutcome,
+    PersonalWriteStatus, PlainFetch, PortalAuthMode, PurchaseHint, PurchaseHintParams,
+    PurchaseHintResult, PurchaseHintsParams, PurchaseHintsResult, QualityOffer,
     QualityOffersParams, QualityOffersResult, RatingScale, RatingScaleKind, ReadFeedParams,
     ReadPersonalStateParams, ReadPersonalStateResult, ReadingStatus, RefreshCredentialsParams,
     RefreshCredentialsResult, RevokeAccountParams, ScanBook, ScanEntitlement, ScanLibraryParams,
@@ -152,16 +155,17 @@ pub use bookclerk_plugin_abi::{
     MetadataEditions, MetadataEditionsParams, MetadataField, MetadataFileParseParams,
     MetadataFileParsed, MetadataFileRecord, MetadataFileRenderParams, MetadataFileRendered,
     MetadataFiles, MetadataFilesClient, MetadataLookupParams, MetadataPassage, MetadataPassages,
-    MetadataPassagesParams, MetadataProvider, MetadataProviderClient, MetadataRecord,
-    MetadataSearchParams, MoveManyPage, MoveManyRequest, MoveManyTarget, MoveOptions, MoveResult,
-    NamedBucketBinding, NamedKvBinding, NamedQueueBinding, NeverCancel, NotificationAlertAction,
-    NotificationAudience, NotificationField, NotificationMessage, NotificationRaiser,
-    NotificationRaiserClient, NotificationSeverity, Notifier, NotifierClient, NotifyCheckOutcome,
-    NotifyDeliverabilityAdvice, NotifyDeliverabilityCheck, NotifyDeliverabilityParams,
-    NotifyDeliverabilityReport, NotifyDestination, NotifyDestinationKind, NotifyRaiseParams,
-    NotifyRaised, NotifySendParams, NotifySent, NotifyValidateParams, NotifyValidated,
-    ObjectChange, ObjectChangeKind, ObjectInfo, ObjectMetadata, Oidc, OidcClient,
-    OidcClientTemplate, OpenedEntrypoints, PassageKind, PluginCli, PluginCliClient, PluginClient,
+    MetadataPassagesParams, MetadataPerson, MetadataPersonParams, MetadataProvider,
+    MetadataProviderClient, MetadataRecord, MetadataSearchParams, MoveManyPage, MoveManyRequest,
+    MoveManyTarget, MoveOptions, MoveResult, NamedBucketBinding, NamedKvBinding, NamedQueueBinding,
+    NeverCancel, NotificationAlertAction, NotificationAudience, NotificationField,
+    NotificationMessage, NotificationRaiser, NotificationRaiserClient, NotificationSeverity,
+    Notifier, NotifierClient, NotifyCheckOutcome, NotifyDeliverabilityAdvice,
+    NotifyDeliverabilityCheck, NotifyDeliverabilityParams, NotifyDeliverabilityReport,
+    NotifyDestination, NotifyDestinationKind, NotifyRaiseParams, NotifyRaised, NotifySendParams,
+    NotifySent, NotifyValidateParams, NotifyValidated, ObjectChange, ObjectChangeKind, ObjectInfo,
+    ObjectMetadata, Oidc, OidcClient, OidcClientTemplate, OpenedEntrypoints, PassageKind,
+    PersonBiography, PersonId, PersonPicture, PluginCli, PluginCliClient, PluginClient,
     PluginDescribe, PluginError, PluginErrorCode, PluginEvent, PluginMigration, PluginMigrationOp,
     PluginServer, PluginWorker, ProgressSink, PublishOk, PutResult, QueryPage, QueueBatch,
     QueueConsumer, QueueConsumerClient, QueueMessage, QueueProducer, QueueResult, QueueRetry,

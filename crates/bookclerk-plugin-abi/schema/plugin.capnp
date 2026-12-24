@@ -389,6 +389,23 @@ const maxPassages :UInt32 = 8;
 const maxPassageBytes :UInt32 = 65536;
 # Longest `MetadataPassage.sourceUrl`, `title` or `revision`, in UTF-8 bytes.
 const maxPassageFieldBytes :UInt32 = 2048;
+# Most `PersonId` entries one `MetadataProvider.person` call sends.
+const maxPersonIds :UInt32 = 16;
+# Most work identifiers one `MetadataProvider.person` call sends.
+const maxPersonWorkIds :UInt32 = 32;
+# Most language tags one `MetadataProvider.person` call asks for.
+const maxPersonLanguages :UInt32 = 8;
+# Most biographies, and most pictures, one `MetadataProvider.person` reply
+# carries.
+const maxPersonEntries :UInt32 = 8;
+# Longest biography text, in UTF-8 bytes.
+const maxBiographyBytes :UInt32 = 32768;
+# Longest address, revision, title, name or credit in a
+# `MetadataProvider.person` call or reply, in UTF-8 bytes.
+const maxPersonFieldBytes :UInt32 = 2048;
+# Longest `PersonBiography.sourceName`, `PersonPicture.sourceName` and
+# `PersonPicture.licence`, in UTF-8 bytes.
+const maxPersonLabelBytes :UInt32 = 128;
 # Plugin `databaseMigrations` is a startup-time scalar (not a stream). Count is
 # `maxListPage`. Each SQL text is `maxScalarBytes`. Ops-per-migration, total
 # operations across the registration, and the aggregate UTF-8 bytes of ids +
@@ -2215,6 +2232,14 @@ interface RemoteLibrary {
   ackEvents @7 (
       params :EventAckParams  # The acknowledged users.
   ) -> (result :EmptyReply);
+  # The listening sessions the remote library recorded, a page at a time,
+  # for the hours on the Stats page. The host keeps the returned cursor and
+  # sends it back, so each call hands over what is new or changed since. A
+  # remote library that keeps no sessions leaves this out; the SDK default
+  # answers `unsupported`.
+  listeningSessions @8 (
+      params :ListeningSessionsParams  # Where the last page ended.
+  ) -> (result :ListeningSessionsReply);
 }
 
 # `cli` entrypoint: guest commands under `bookclerk plugins <id> <command>`.
@@ -2273,6 +2298,15 @@ interface MetadataProvider {
   passages @5 (
       params :MetadataPassagesParams  # One work's identifiers and the languages wanted.
   ) -> (result :MetadataPassagesReply);
+  # A biography and a picture of one author or narrator, found by the
+  # person's own ids or through the works credited to them. A name alone
+  # answers only where the source leaves one person it can be
+  # (docs/adr/entity-identity.md). The host keeps each with its source and
+  # licence for the credit line. A provider that does not answer it keeps
+  # the default `unsupported`.
+  person @6 (
+      params :MetadataPersonParams  # The person's name, roles, ids and works, and the languages wanted.
+  ) -> (result :MetadataPersonReply);
 }
 
 # `mediaDownload` entrypoint: downloads public media (cover images and
@@ -4805,6 +4839,97 @@ struct MetadataPassagesReply {
   }
 }
 
+# One id a store or catalog gives a person.
+struct PersonId {
+  # Key of the plugin that issued the id (`audible`), as the host records it;
+  # a provider uses the issuers it knows and ignores the rest.
+  source @0 :Text;
+  # The id as the issuer prints it (an Audible author ASIN); never empty.
+  value @1 :Text;
+  # Marketplace the id is scoped to; absent for global ids.
+  marketplace @2 :Text $optional;
+}
+
+# Params of `MetadataProvider.person`.
+struct MetadataPersonParams {
+  # The person's name as the library shows it, 1 to `maxPersonFieldBytes`
+  # bytes.
+  name @0 :Text;
+  # What the person does in the library (`author`, `narrator`, or both);
+  # never empty.
+  roles @1 :List(CreditRole);
+  # Ids stores and catalogs give the person, at most `maxPersonIds`; empty
+  # when none is known.
+  ids @2 :List(PersonId);
+  # Identifiers of works credited to the person and of their editions, at
+  # most `maxPersonWorkIds`. A provider may follow a work to its author or
+  # narrator and accept the one whose name this is.
+  workIdentifiers @3 :List(Identifier);
+  # Language tags the library reads, most preferred first, at most
+  # `maxPersonLanguages`. Empty means any language.
+  languages @4 :List(Text);
+}
+
+# One biography of a person, with what its credit line needs.
+struct PersonBiography {
+  # Language tag of the text; one of the asked languages when any were
+  # asked.
+  language @0 :Text;
+  # Plain text without markup, 1 to `maxBiographyBytes` bytes; a blank line
+  # separates paragraphs.
+  text @1 :Text;
+  # Name of the source, as a reader knows it (`Wikipedia`); 1 to
+  # `maxPersonLabelBytes` bytes.
+  sourceName @2 :Text;
+  # `https://` address of the page the text comes from; absent when the
+  # source has no page for the person.
+  sourceUrl @3 :Text $optional;
+  # The source's id of the page version the text was read from; absent when
+  # the source keeps none.
+  revision @4 :Text $optional;
+  # SPDX identifier of the text's licence, such as `CC-BY-SA-4.0`; absent
+  # when the source states none.
+  licence @5 :Text $optional;
+}
+
+# One picture of a person, with what its credit line needs.
+struct PersonPicture {
+  # `https://` address of the image; the host downloads and re-encodes it.
+  imageUrl @0 :Text;
+  # Name of the source, as a reader knows it (`Wikimedia Commons`); 1 to
+  # `maxPersonLabelBytes` bytes.
+  sourceName @1 :Text;
+  # `https://` address of the page that describes the image; absent when
+  # there is none.
+  sourceUrl @2 :Text $optional;
+  # Who made the image, as plain text; absent when the source does not say.
+  credit @3 :Text $optional;
+  # The image's licence as a reader knows it (`CC BY-SA 4.0`, `Public
+  # domain`), at most `maxPersonLabelBytes` bytes; absent when the source
+  # states none.
+  licence @4 :Text $optional;
+}
+
+# Success payload of `MetadataProvider.person`.
+struct MetadataPerson {
+  # Biographies, at most `maxPersonEntries`, best first; empty when the
+  # provider found none.
+  biographies @0 :List(PersonBiography);
+  # Pictures, at most `maxPersonEntries`, best first; empty when the
+  # provider found none.
+  pictures @1 :List(PersonPicture);
+}
+
+# Result union of `MetadataProvider.person`.
+struct MetadataPersonReply {
+  union {
+    # Success: what the provider found.
+    ok @0 :MetadataPerson;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
 # Params of `MediaDownloader.downloadMedia`.
 struct MediaDownloadParams {
   # Absolute `https://` URLs to fetch, at most `maxDownloadUrls`; never empty.
@@ -6009,6 +6134,55 @@ struct EventPollParams {
 struct EventAckParams {
   # `ExternalUser.externalUserId` of each user the host passed on.
   externalUserIds @0 :List(Text);
+}
+
+# Params of `RemoteLibrary.listeningSessions`.
+struct ListeningSessionsParams {
+  # The cursor of the last page the host stored, as the guest wrote it.
+  # Empty asks from the beginning of the history.
+  cursor @0 :Text;
+}
+
+# One stretch of listening the remote library recorded.
+struct ListeningSession {
+  # Provider-scoped session id. The host stores one session per id: the same
+  # id sent again replaces what was stored.
+  sessionId @0 :Text;
+  # Provider-scoped user id, as `ListeningProgress.externalUserId` names it.
+  externalUserId @1 :Text;
+  # Amazon ASIN when known.
+  asin @2 :Text $optional;
+  # ISBN when known. A session with no identifier the library holds is not
+  # stored.
+  isbn @3 :Text $optional;
+  # When listening began, as unix milliseconds (UTC).
+  startedAtUnixMs @4 :UInt64;
+  # When it last moved on, as unix milliseconds (UTC); never before
+  # `startedAtUnixMs`.
+  endedAtUnixMs @5 :UInt64;
+  # Time spent listening in between, in seconds; pauses do not count.
+  listenedSeconds @6 :Float64;
+}
+
+# Success payload of `RemoteLibrary.listeningSessions`.
+struct ListeningSessionsResult {
+  # Sessions that are new or changed since the cursor; at most `maxListPage`.
+  items @0 :List(ListeningSession);
+  # Opaque position after this page, at most `maxScalarBytes`. The host
+  # stores it once the page is written.
+  cursor @1 :Text;
+  # True when the host should ask again now with the new cursor.
+  more @2 :Bool;
+}
+
+# Result union of `RemoteLibrary.listeningSessions`.
+struct ListeningSessionsReply {
+  union {
+    # Success: one page of sessions.
+    ok @0 :ListeningSessionsResult;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
 }
 
 # One of the three observability signals, as Cloudflare Workers

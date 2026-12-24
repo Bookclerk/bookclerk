@@ -3745,6 +3745,21 @@ class RemoteLibrary(Protocol):
         """
         ...
 
+    async def listening_sessions(self, params: ListeningSessionsParams) -> ListeningSessionsReply:
+        """The listening sessions the remote library recorded, a page at a time,
+        for the hours on the Stats page. The host keeps the returned cursor and
+        sends it back, so each call hands over what is new or changed since. A
+        remote library that keeps no sessions leaves this out; the SDK default
+        answers `unsupported`.
+
+        Args:
+            params: Where the last page ended.
+
+        Returns:
+            ``ListeningSessionsReply``
+        """
+        ...
+
 
 class PluginCli(Protocol):
     """`cli` entrypoint: guest commands under `bookclerk plugins <id> <command>`."""
@@ -3869,6 +3884,22 @@ class MetadataProvider(Protocol):
 
         Returns:
             ``MetadataPassagesReply``
+        """
+        ...
+
+    async def person(self, params: MetadataPersonParams) -> MetadataPersonReply:
+        """A biography and a picture of one author or narrator, found by the
+        person's own ids or through the works credited to them. A name alone
+        answers only where the source leaves one person it can be
+        (docs/adr/entity-identity.md). The host keeps each with its source and
+        licence for the credit line. A provider that does not answer it keeps
+        the default `unsupported`.
+
+        Args:
+            params: The person's name, roles, ids and works, and the languages wanted.
+
+        Returns:
+            ``MetadataPersonReply``
         """
         ...
 
@@ -7311,6 +7342,144 @@ MetadataPassagesReply = Union[
 """Result union of `MetadataProvider.passages`."""
 
 
+class PersonId(TypedDict):
+    """One id a store or catalog gives a person.
+
+    Attributes:
+        source: Key of the plugin that issued the id (`audible`), as the host records
+            it; a provider uses the issuers it knows and ignores the rest.
+        value: The id as the issuer prints it (an Audible author ASIN); never empty.
+        marketplace: Marketplace the id is scoped to; absent for global ids. Omitted
+            when absent (wire zero value).
+    """
+
+    source: str
+    value: str
+    marketplace: NotRequired[str]
+
+
+class MetadataPersonParams(TypedDict):
+    """Params of `MetadataProvider.person`.
+
+    Attributes:
+        name: The person's name as the library shows it, 1 to `maxPersonFieldBytes`
+            bytes.
+        roles: What the person does in the library (`author`, `narrator`, or both);
+            never empty.
+        ids: Ids stores and catalogs give the person, at most `maxPersonIds`; empty when
+            none is known.
+        workIdentifiers: Identifiers of works credited to the person and of their
+            editions, at most `maxPersonWorkIds`. A provider may follow a work to its
+            author or narrator and accept the one whose name this is.
+        languages: Language tags the library reads, most preferred first, at most
+            `maxPersonLanguages`. Empty means any language.
+    """
+
+    name: str
+    roles: list[CreditRole]
+    ids: list[PersonId]
+    workIdentifiers: list[Identifier]
+    languages: list[str]
+
+
+class PersonBiography(TypedDict):
+    """One biography of a person, with what its credit line needs.
+
+    Attributes:
+        language: Language tag of the text; one of the asked languages when any were
+            asked.
+        text: Plain text without markup, 1 to `maxBiographyBytes` bytes; a blank line
+            separates paragraphs.
+        sourceName: Name of the source, as a reader knows it (`Wikipedia`); 1 to
+            `maxPersonLabelBytes` bytes.
+        sourceUrl: `https://` address of the page the text comes from; absent when the
+            source has no page for the person. Omitted when absent (wire zero value).
+        revision: The source's id of the page version the text was read from; absent
+            when the source keeps none. Omitted when absent (wire zero value).
+        licence: SPDX identifier of the text's licence, such as `CC-BY-SA-4.0`; absent
+            when the source states none. Omitted when absent (wire zero value).
+    """
+
+    language: str
+    text: str
+    sourceName: str
+    sourceUrl: NotRequired[str]
+    revision: NotRequired[str]
+    licence: NotRequired[str]
+
+
+class PersonPicture(TypedDict):
+    """One picture of a person, with what its credit line needs.
+
+    Attributes:
+        imageUrl: `https://` address of the image; the host downloads and re-encodes it.
+        sourceName: Name of the source, as a reader knows it (`Wikimedia Commons`); 1 to
+            `maxPersonLabelBytes` bytes.
+        sourceUrl: `https://` address of the page that describes the image; absent when
+            there is none. Omitted when absent (wire zero value).
+        credit: Who made the image, as plain text; absent when the source does not say.
+            Omitted when absent (wire zero value).
+        licence: The image's licence as a reader knows it (`CC BY-SA 4.0`, `Public
+            domain`), at most `maxPersonLabelBytes` bytes; absent when the source states
+            none. Omitted when absent (wire zero value).
+    """
+
+    imageUrl: str
+    sourceName: str
+    sourceUrl: NotRequired[str]
+    credit: NotRequired[str]
+    licence: NotRequired[str]
+
+
+class MetadataPerson(TypedDict):
+    """Success payload of `MetadataProvider.person`.
+
+    Attributes:
+        biographies: Biographies, at most `maxPersonEntries`, best first; empty when the
+            provider found none.
+        pictures: Pictures, at most `maxPersonEntries`, best first; empty when the
+            provider found none.
+    """
+
+    biographies: list[PersonBiography]
+    pictures: list[PersonPicture]
+
+
+class MetadataPersonReplyOk(TypedDict):
+    """``MetadataPersonReply`` member ``ok``.
+
+    Success: what the provider found.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: Success: what the provider found.
+    """
+
+    kind: Literal["ok"]
+    value: MetadataPerson
+
+
+class MetadataPersonReplyErr(TypedDict):
+    """``MetadataPersonReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+MetadataPersonReply = Union[
+    MetadataPersonReplyOk,
+    MetadataPersonReplyErr,
+]
+"""Result union of `MetadataProvider.person`."""
+
+
 class MediaDownloadParams(TypedDict):
     """Params of `MediaDownloader.downloadMedia`.
 
@@ -9341,6 +9510,94 @@ class EventAckParams(TypedDict):
     """
 
     externalUserIds: list[str]
+
+
+class ListeningSessionsParams(TypedDict):
+    """Params of `RemoteLibrary.listeningSessions`.
+
+    Attributes:
+        cursor: The cursor of the last page the host stored, as the guest wrote it.
+            Empty asks from the beginning of the history.
+    """
+
+    cursor: str
+
+
+class ListeningSession(TypedDict):
+    """One stretch of listening the remote library recorded.
+
+    Attributes:
+        sessionId: Provider-scoped session id. The host stores one session per id: the
+            same id sent again replaces what was stored.
+        externalUserId: Provider-scoped user id, as `ListeningProgress.externalUserId`
+            names it.
+        asin: Amazon ASIN when known. Omitted when absent (wire zero value).
+        isbn: ISBN when known. A session with no identifier the library holds is not
+            stored. Omitted when absent (wire zero value).
+        startedAtUnixMs: When listening began, as unix milliseconds (UTC).
+        endedAtUnixMs: When it last moved on, as unix milliseconds (UTC); never before
+            `startedAtUnixMs`.
+        listenedSeconds: Time spent listening in between, in seconds; pauses do not
+            count.
+    """
+
+    sessionId: str
+    externalUserId: str
+    asin: NotRequired[str]
+    isbn: NotRequired[str]
+    startedAtUnixMs: int
+    endedAtUnixMs: int
+    listenedSeconds: float
+
+
+class ListeningSessionsResult(TypedDict):
+    """Success payload of `RemoteLibrary.listeningSessions`.
+
+    Attributes:
+        items: Sessions that are new or changed since the cursor; at most `maxListPage`.
+        cursor: Opaque position after this page, at most `maxScalarBytes`. The host
+            stores it once the page is written.
+        more: True when the host should ask again now with the new cursor.
+    """
+
+    items: list[ListeningSession]
+    cursor: str
+    more: bool
+
+
+class ListeningSessionsReplyOk(TypedDict):
+    """``ListeningSessionsReply`` member ``ok``.
+
+    Success: one page of sessions.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: Success: one page of sessions.
+    """
+
+    kind: Literal["ok"]
+    value: ListeningSessionsResult
+
+
+class ListeningSessionsReplyErr(TypedDict):
+    """``ListeningSessionsReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+ListeningSessionsReply = Union[
+    ListeningSessionsReplyOk,
+    ListeningSessionsReplyErr,
+]
+"""Result union of `RemoteLibrary.listeningSessions`."""
 
 
 class ObservabilityBatch(TypedDict):
@@ -12532,6 +12789,14 @@ __all__ = [
     "MetadataPassagesReplyOk",
     "MetadataPassagesReplyErr",
     "MetadataPassagesReply",
+    "PersonId",
+    "MetadataPersonParams",
+    "PersonBiography",
+    "PersonPicture",
+    "MetadataPerson",
+    "MetadataPersonReplyOk",
+    "MetadataPersonReplyErr",
+    "MetadataPersonReply",
     "MediaDownloadParams",
     "DownloadCondition",
     "DownloadResult",
@@ -12674,6 +12939,12 @@ __all__ = [
     "DeprovisionRequest",
     "EventPollParams",
     "EventAckParams",
+    "ListeningSessionsParams",
+    "ListeningSession",
+    "ListeningSessionsResult",
+    "ListeningSessionsReplyOk",
+    "ListeningSessionsReplyErr",
+    "ListeningSessionsReply",
     "ObservabilityBatch",
     "ObservabilityPartial",
     "ObservabilityRetry",

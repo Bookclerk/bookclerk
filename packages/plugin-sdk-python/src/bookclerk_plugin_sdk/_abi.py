@@ -555,6 +555,33 @@ MAX_PASSAGE_BYTES: int = 65536
 MAX_PASSAGE_FIELD_BYTES: int = 2048
 """Longest `MetadataPassage.sourceUrl`, `title` or `revision`, in UTF-8 bytes."""
 
+MAX_PERSON_IDS: int = 16
+"""Most `PersonId` entries one `MetadataProvider.person` call sends."""
+
+MAX_PERSON_WORK_IDS: int = 32
+"""Most work identifiers one `MetadataProvider.person` call sends."""
+
+MAX_PERSON_LANGUAGES: int = 8
+"""Most language tags one `MetadataProvider.person` call asks for."""
+
+MAX_PERSON_ENTRIES: int = 8
+"""Most biographies, and most pictures, one `MetadataProvider.person` reply
+carries.
+"""
+
+MAX_BIOGRAPHY_BYTES: int = 32768
+"""Longest biography text, in UTF-8 bytes."""
+
+MAX_PERSON_FIELD_BYTES: int = 2048
+"""Longest address, revision, title, name or credit in a
+`MetadataProvider.person` call or reply, in UTF-8 bytes.
+"""
+
+MAX_PERSON_LABEL_BYTES: int = 128
+"""Longest `PersonBiography.sourceName`, `PersonPicture.sourceName` and
+`PersonPicture.licence`, in UTF-8 bytes.
+"""
+
 MAX_PLUGIN_MIGRATION_OPS: int = 256
 """Maximum already-separated operations in one plugin-owned migration."""
 
@@ -1089,6 +1116,13 @@ __all__ = [
     "MAX_PASSAGES",
     "MAX_PASSAGE_BYTES",
     "MAX_PASSAGE_FIELD_BYTES",
+    "MAX_PERSON_IDS",
+    "MAX_PERSON_WORK_IDS",
+    "MAX_PERSON_LANGUAGES",
+    "MAX_PERSON_ENTRIES",
+    "MAX_BIOGRAPHY_BYTES",
+    "MAX_PERSON_FIELD_BYTES",
+    "MAX_PERSON_LABEL_BYTES",
     "MAX_PLUGIN_MIGRATION_OPS",
     "MAX_PLUGIN_MIGRATION_TOTAL_OPS",
     "MAX_PLUGIN_MIGRATION_REGISTRATION_BYTES",

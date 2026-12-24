@@ -286,7 +286,7 @@ bookclerk library search [OPTIONS] <QUERY>
 
 Arguments:
 
-- `<QUERY>`: Lucene-style query string
+- `<QUERY>`: Search text: names, `author:`, `series:` and other fields, quotes, `-word`, `OR`
 
 Options:
 
@@ -381,7 +381,7 @@ bookclerk library filters save [OPTIONS] <NAME> <QUERY>
 Arguments:
 
 - `<NAME>`: Saved filter name to create or overwrite
-- `<QUERY>`: Lucene-style query string
+- `<QUERY>`: Search text: names, `author:`, `series:` and other fields, quotes, `-word`, `OR`
 
 #### `bookclerk library filters delete`
 

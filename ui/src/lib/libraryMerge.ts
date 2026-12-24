@@ -265,6 +265,8 @@ interface SortFields {
   added: string | null | undefined;
   /** When it was bought (ISO-8601), if known. */
   purchased: string | null | undefined;
+  /** Whether it is a book only other libraries hold, whose taste match nobody knows. */
+  elsewhere: boolean;
 }
 
 /**
@@ -309,6 +311,12 @@ function ascending(a: string, b: string): number {
 export function compareRows(sort: WorkSort, a: SortFields, b: SortFields): number {
   const byTitle = () => ascending(sortTitle(a.title), sortTitle(b.title));
   switch (sort) {
+    case "for_you":
+      // The server ordered this library's works. A book it does not hold has
+      // no match, so those follow them all, by title.
+      return (
+        Number(a.elsewhere) - Number(b.elsewhere) || (a.elsewhere && b.elsewhere ? byTitle() : 0)
+      );
     case "title":
       return byTitle();
     case "author":
@@ -343,6 +351,7 @@ function workFields(work: WorkSummary): SortFields {
     length: work.length_minutes,
     added: work.added_at,
     purchased: work.purchased_at,
+    elsewhere: false,
   };
 }
 
@@ -365,6 +374,7 @@ function entryFields(entry: WindowEntryView): SortFields {
     length: lengths.length ? Math.max(...lengths) : null,
     added: null,
     purchased: null,
+    elsewhere: true,
   };
 }
 

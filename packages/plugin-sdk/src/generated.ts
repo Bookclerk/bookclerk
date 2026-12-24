@@ -2311,6 +2311,17 @@ export interface RemoteLibrary {
    * @returns {@link EmptyReply}
    */
   ackEvents(params: EventAckParams): Promise<EmptyReply>;
+  /**
+   * The listening sessions the remote library recorded, a page at a time,
+   * for the hours on the Stats page. The host keeps the returned cursor and
+   * sends it back, so each call hands over what is new or changed since. A
+   * remote library that keeps no sessions leaves this out; the SDK default
+   * answers `unsupported`.
+   *
+   * @param params - Where the last page ended.
+   * @returns {@link ListeningSessionsReply}
+   */
+  listeningSessions(params: ListeningSessionsParams): Promise<ListeningSessionsReply>;
 }
 
 /** `cli` entrypoint: guest commands under `bookclerk plugins <id> <command>`. */
@@ -2406,6 +2417,18 @@ export interface MetadataProvider {
    * @returns {@link MetadataPassagesReply}
    */
   passages(params: MetadataPassagesParams): Promise<MetadataPassagesReply>;
+  /**
+   * A biography and a picture of one author or narrator, found by the
+   * person's own ids or through the works credited to them. A name alone
+   * answers only where the source leaves one person it can be
+   * (docs/adr/entity-identity.md). The host keeps each with its source and
+   * licence for the credit line. A provider that does not answer it keeps
+   * the default `unsupported`.
+   *
+   * @param params - The person's name, roles, ids and works, and the languages wanted.
+   * @returns {@link MetadataPersonReply}
+   */
+  person(params: MetadataPersonParams): Promise<MetadataPersonReply>;
 }
 
 /**
@@ -4998,6 +5021,137 @@ export type MetadataPassagesReply =
   | { kind: "ok"; value: MetadataPassages } // Success: the passages found.
   | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
 
+/** One id a store or catalog gives a person. */
+export interface PersonId {
+  /**
+   * Key of the plugin that issued the id (`audible`), as the host records it;
+   * a provider uses the issuers it knows and ignores the rest.
+   */
+  source: string;
+  /** The id as the issuer prints it (an Audible author ASIN); never empty. */
+  value: string;
+  /**
+   * Marketplace the id is scoped to; absent for global ids.
+   * Omitted when absent (wire zero value).
+   */
+  marketplace?: string;
+}
+
+/** Params of `MetadataProvider.person`. */
+export interface MetadataPersonParams {
+  /**
+   * The person's name as the library shows it, 1 to `maxPersonFieldBytes`
+   * bytes.
+   */
+  name: string;
+  /**
+   * What the person does in the library (`author`, `narrator`, or both);
+   * never empty.
+   */
+  roles: CreditRole[];
+  /**
+   * Ids stores and catalogs give the person, at most `maxPersonIds`; empty
+   * when none is known.
+   */
+  ids: PersonId[];
+  /**
+   * Identifiers of works credited to the person and of their editions, at
+   * most `maxPersonWorkIds`. A provider may follow a work to its author or
+   * narrator and accept the one whose name this is.
+   */
+  workIdentifiers: Identifier[];
+  /**
+   * Language tags the library reads, most preferred first, at most
+   * `maxPersonLanguages`. Empty means any language.
+   */
+  languages: string[];
+}
+
+/** One biography of a person, with what its credit line needs. */
+export interface PersonBiography {
+  /**
+   * Language tag of the text; one of the asked languages when any were
+   * asked.
+   */
+  language: string;
+  /**
+   * Plain text without markup, 1 to `maxBiographyBytes` bytes; a blank line
+   * separates paragraphs.
+   */
+  text: string;
+  /**
+   * Name of the source, as a reader knows it (`Wikipedia`); 1 to
+   * `maxPersonLabelBytes` bytes.
+   */
+  sourceName: string;
+  /**
+   * `https://` address of the page the text comes from; absent when the
+   * source has no page for the person.
+   * Omitted when absent (wire zero value).
+   */
+  sourceUrl?: string;
+  /**
+   * The source's id of the page version the text was read from; absent when
+   * the source keeps none.
+   * Omitted when absent (wire zero value).
+   */
+  revision?: string;
+  /**
+   * SPDX identifier of the text's licence, such as `CC-BY-SA-4.0`; absent
+   * when the source states none.
+   * Omitted when absent (wire zero value).
+   */
+  licence?: string;
+}
+
+/** One picture of a person, with what its credit line needs. */
+export interface PersonPicture {
+  /** `https://` address of the image; the host downloads and re-encodes it. */
+  imageUrl: string;
+  /**
+   * Name of the source, as a reader knows it (`Wikimedia Commons`); 1 to
+   * `maxPersonLabelBytes` bytes.
+   */
+  sourceName: string;
+  /**
+   * `https://` address of the page that describes the image; absent when
+   * there is none.
+   * Omitted when absent (wire zero value).
+   */
+  sourceUrl?: string;
+  /**
+   * Who made the image, as plain text; absent when the source does not say.
+   * Omitted when absent (wire zero value).
+   */
+  credit?: string;
+  /**
+   * The image's licence as a reader knows it (`CC BY-SA 4.0`, `Public
+   * domain`), at most `maxPersonLabelBytes` bytes; absent when the source
+   * states none.
+   * Omitted when absent (wire zero value).
+   */
+  licence?: string;
+}
+
+/** Success payload of `MetadataProvider.person`. */
+export interface MetadataPerson {
+  /**
+   * Biographies, at most `maxPersonEntries`, best first; empty when the
+   * provider found none.
+   */
+  biographies: PersonBiography[];
+  /**
+   * Pictures, at most `maxPersonEntries`, best first; empty when the
+   * provider found none.
+   */
+  pictures: PersonPicture[];
+}
+
+/** Result union of `MetadataProvider.person`. */
+export type MetadataPersonReply =
+  | { kind: "ok"; value: MetadataPerson } // Success: what the provider found.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
 /** Params of `MediaDownloader.downloadMedia`. */
 export interface MediaDownloadParams {
   /**
@@ -6225,6 +6379,64 @@ export interface EventAckParams {
   /** `ExternalUser.externalUserId` of each user the host passed on. */
   externalUserIds: string[];
 }
+
+/** Params of `RemoteLibrary.listeningSessions`. */
+export interface ListeningSessionsParams {
+  /**
+   * The cursor of the last page the host stored, as the guest wrote it.
+   * Empty asks from the beginning of the history.
+   */
+  cursor: string;
+}
+
+/** One stretch of listening the remote library recorded. */
+export interface ListeningSession {
+  /**
+   * Provider-scoped session id. The host stores one session per id: the same
+   * id sent again replaces what was stored.
+   */
+  sessionId: string;
+  /** Provider-scoped user id, as `ListeningProgress.externalUserId` names it. */
+  externalUserId: string;
+  /**
+   * Amazon ASIN when known.
+   * Omitted when absent (wire zero value).
+   */
+  asin?: string;
+  /**
+   * ISBN when known. A session with no identifier the library holds is not
+   * stored.
+   * Omitted when absent (wire zero value).
+   */
+  isbn?: string;
+  /** When listening began, as unix milliseconds (UTC). */
+  startedAtUnixMs: number;
+  /**
+   * When it last moved on, as unix milliseconds (UTC); never before
+   * `startedAtUnixMs`.
+   */
+  endedAtUnixMs: number;
+  /** Time spent listening in between, in seconds; pauses do not count. */
+  listenedSeconds: number;
+}
+
+/** Success payload of `RemoteLibrary.listeningSessions`. */
+export interface ListeningSessionsResult {
+  /** Sessions that are new or changed since the cursor; at most `maxListPage`. */
+  items: ListeningSession[];
+  /**
+   * Opaque position after this page, at most `maxScalarBytes`. The host
+   * stores it once the page is written.
+   */
+  cursor: string;
+  /** True when the host should ask again now with the new cursor. */
+  more: boolean;
+}
+
+/** Result union of `RemoteLibrary.listeningSessions`. */
+export type ListeningSessionsReply =
+  | { kind: "ok"; value: ListeningSessionsResult } // Success: one page of sessions.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
 
 /**
  * One batch of one signal, handed to an `ObservabilityDestination`

@@ -1,7 +1,9 @@
 //! Dev workflow helpers for building and staging first-party plugin guests.
 
+pub mod notices;
 pub mod package;
 pub mod plugins;
+pub mod server_package;
 mod ui;
 
 pub use ui::ensure_ui_dist;

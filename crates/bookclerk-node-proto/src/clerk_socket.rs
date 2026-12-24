@@ -15,7 +15,7 @@
 //! | library → clerk | `changed` | `topics` | those topics changed; read again |
 //! | clerk → library | `books` | `after` | the page of the library's books after this cursor ([`WindowCursor`]; empty for the first) |
 //! | library → clerk | `books.page` | `after`, `works`, `next?` | that page ([`WindowWork`]); no `next` on the last page |
-//! | clerk → library | `copy.grant` | `store`, `marketplace?`, `product_id` | ask for the library's copy of the edition that store listing names ([`crate::copy_grant_problem`]) |
+//! | clerk → library | `copy.grant` | `store`, `marketplace?`, `product_id`, `languages?` | ask for the library's copy of the edition that store listing names ([`crate::copy_grant_problem`]), in the first of the languages it holds ([`crate::copy_languages_problem`]) |
 //! | library → clerk | `copy.granted` | `store`, `marketplace?`, `product_id`, `copy_id`, `token`, `expires_in_secs`, `copy`, `files` | the copy may be downloaded ([`ClerkCopy`]) |
 //! | clerk → library | `person.push` | `clerk`, `records` | records of the card's person's own state that changed on the clerk ([`PersonRecord`], at most [`MAX_CLERK_PERSON_BYTES`] of them) |
 //! | library → clerk | `person.applied` | `applied`, `stale` | the pushed records are stored |
@@ -58,9 +58,9 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    copy_grant_problem, copy_granted_problem, window_page_problem, ClerkScope, CopyFile,
-    CopyGrantedFrame, LinkedCard, PersonRecord, WindowCopy, WindowCursor, WindowWork,
-    MAX_FRAME_BYTES, MAX_LINKED_CARDS, MAX_PERSON_RECORDS,
+    copy_grant_problem, copy_granted_problem, copy_languages_problem, window_page_problem,
+    ClerkScope, CopyFile, CopyGrantedFrame, LinkedCard, PersonRecord, WindowCopy, WindowCursor,
+    WindowWork, MAX_FRAME_BYTES, MAX_LINKED_CARDS, MAX_PERSON_RECORDS,
 };
 
 /// Path of the clerk socket.
@@ -306,6 +306,11 @@ pub enum ClerkFrame {
         marketplace: String,
         /// The listing's product id.
         product_id: String,
+        /// The languages the clerk keeps, best first
+        /// ([`crate::copy_languages_problem`]): a library that wrote the
+        /// copy once per language lists the first of them it holds.
+        /// Empty for the copy as the library plays it.
+        languages: Vec<String>,
     },
     /// `person.push`: records of the card's person's own state.
     PersonPush {
@@ -411,6 +416,9 @@ struct ClerkWire {
     /// `copy.grant`: the listing's product id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     product_id: Option<String>,
+    /// `copy.grant`: the languages the clerk keeps, absent when empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    languages: Option<Vec<String>>,
     /// `person.push` and `person.pull`: the clerk install.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     clerk: Option<String>,
@@ -513,6 +521,7 @@ impl ClerkFrame {
             store: None,
             marketplace: None,
             product_id: None,
+            languages: None,
             clerk: None,
             records: None,
             cursor: None,
@@ -527,11 +536,13 @@ impl ClerkFrame {
                 store,
                 marketplace,
                 product_id,
+                languages,
             } => {
                 wire.kind = "copy.grant".into();
                 wire.store = Some(store.clone());
                 wire.marketplace = marketplace_field(marketplace);
                 wire.product_id = Some(product_id.clone());
+                wire.languages = (!languages.is_empty()).then(|| languages.clone());
             }
             Self::PersonPush { clerk, records } => {
                 wire.kind = "person.push".into();
@@ -648,7 +659,8 @@ impl LibraryFrame {
 ///
 /// - `books`: `after`, a string [`WindowCursor`].
 /// - `copy.grant`: `store`, `product_id` and, for a store with
-///   marketplaces, `marketplace`, passing [`copy_grant_problem`].
+///   marketplaces, `marketplace`, passing [`copy_grant_problem`]; and
+///   `languages`, when stated, passing [`copy_languages_problem`].
 /// - `person.push`: `clerk` ([`is_clerk_id`]) and `records`, at most
 ///   [`MAX_PERSON_RECORDS`]; the library checks each record with
 ///   [`crate::person_records_problem`] against its clock.
@@ -679,13 +691,15 @@ pub fn parse_clerk_frame(text: &[u8]) -> Option<ClerkFrame> {
         store,
         marketplace,
         product_id,
+        languages,
         clerk,
         records,
         cursor,
         cards,
         ..
     } = wire;
-    let listing = store.is_some() || marketplace.is_some() || product_id.is_some();
+    let listing =
+        store.is_some() || marketplace.is_some() || product_id.is_some() || languages.is_some();
     let person = clerk.is_some() || records.is_some() || cursor.is_some() || cards.is_some();
     match kind.as_str() {
         "books" => {
@@ -729,13 +743,18 @@ pub fn parse_clerk_frame(text: &[u8]) -> Option<ClerkFrame> {
             }
             let (store, product_id) = (store?, product_id?);
             let marketplace = marketplace.unwrap_or_default();
-            if copy_grant_problem(&store, &marketplace, &product_id).is_some() {
+            let languages = languages.unwrap_or_default();
+            if copy_grant_problem(&store, &marketplace, &product_id)
+                .or_else(|| copy_languages_problem(&languages))
+                .is_some()
+            {
                 return None;
             }
             Some(ClerkFrame::CopyGrant {
                 store,
                 marketplace,
                 product_id,
+                languages,
             })
         }
         _ => None,
@@ -1031,6 +1050,7 @@ mod tests {
             store: "audible".into(),
             marketplace: "us".into(),
             product_id: "B0TEST".into(),
+            languages: Vec::new(),
         };
         assert_eq!(
             frame.encode(),
@@ -1041,10 +1061,11 @@ mod tests {
             store: "libro".into(),
             marketplace: String::new(),
             product_id: "9781".into(),
+            languages: vec!["es".into(), "pt-BR".into()],
         };
         assert_eq!(
             bare.encode(),
-            r#"{"v":1,"type":"copy.grant","store":"libro","product_id":"9781"}"#
+            r#"{"v":1,"type":"copy.grant","store":"libro","product_id":"9781","languages":["es","pt-BR"]}"#
         );
         assert_eq!(parse_clerk_frame(bare.encode().as_bytes()), Some(bare));
         for refused in [
@@ -1055,6 +1076,10 @@ mod tests {
             r#"{"v":1,"type":"copy.grant","store":"audible","product_id":"B0TEST","user":"u"}"#,
             r#"{"v":1,"type":"copy.grant","store":"audible","product_id":7}"#,
             r#"{"v":1,"type":"books","after":"","store":"audible"}"#,
+            r#"{"v":1,"type":"books","after":"","languages":["es"]}"#,
+            r#"{"v":1,"type":"copy.grant","store":"libro","product_id":"9781","languages":"es"}"#,
+            r#"{"v":1,"type":"copy.grant","store":"libro","product_id":"9781","languages":["e s"]}"#,
+            r#"{"v":1,"type":"copy.grant","store":"libro","product_id":"9781","languages":["1","1","1","1","1","1","1","1","1","1","1","1","1","1","1","1","1"]}"#,
         ] {
             assert_eq!(parse_clerk_frame(refused.as_bytes()), None, "{refused}");
         }

@@ -7,7 +7,7 @@ gives you.
 ## Screens
 
 **Discover**, **Library** and **Wishlist** are across the top of every page,
-or along the bottom on a phone. Everything else is in the account menu: press
+or along the bottom on a phone held upright. Everything else is in the account menu: press
 your picture at the top right. It also holds **Preferences**, the light and
 dark switch, **Add a branch** and **Sign out**.
 
@@ -21,6 +21,9 @@ dark switch, **Add a branch** and **Sign out**.
 - **Wishlist**: your wishlist and the Global queue everyone shares.
 - **Accounts**: connect and disconnect your store accounts. See
   [Stores](stores.md).
+- **Activity**: for Administrators, Owners and the operator, what the
+  library is doing now. Press the pulse icon at the top right. See
+  [See what the library is doing](#see-what-the-library-is-doing).
 - **Status**: for Administrators, Owners, the operator, and Members who
   own a branch, the health of the server and of the branches they look
   after.
@@ -54,16 +57,24 @@ each of those; a tile opens its
 
 ### Find a book
 
-Search by title, or by `author:`, `narrator:`, `series:`, `asin:` or
-`isbn:`. When the library has an embedding model, switch the search from
-**Words** to **Meaning** and describe what you are after ("a slow mystery in
-a small town"); it finds books about that, whatever words their descriptions
-use.
+Type a title, an author, a narrator or a series. Accents, punctuation and
+small typing mistakes don't matter, and the start of a word is enough.
+
+When the library has an embedding model, you can also describe what you are
+after ("a slow mystery in a small town"). The same box finds books about
+that, whatever words their descriptions use, and puts the best matches of
+either kind first.
+
+To look in one place only, write `author:`, `narrator:`, `series:`,
+`title:`, `asin:` or `isbn:` before a word. Put quotes around words that
+belong together (`author:"Ursula K. Le Guin"`), and a `-` before a word to
+leave its books out.
 
 **Listening**, **Not started** and **Finished** beside the search show your
 own books at that stage. **Filters** has every other way to narrow the
 Library: status, format, type, genre, author, narrator, series, publisher,
-store, library tags, collection, your own tags and your progress.
+store, library tags, collection, your own tags, your progress and how well
+books match your taste.
 
 1. Press **Filters**, and open the part you want.
 2. Tick as many values as you like. Two values of one part show books with
@@ -78,9 +89,13 @@ lists genres, audiences (such as *Teen*), forms and themes, with each
 genre's narrower ones under it, and choosing one includes the narrower ones.
 
 In **Covers** and **List** you can sort by title, author, series, purchase
-date, date added or duration. A search or a filter shows its matches as one
+date, date added or duration, or **For you**: the books that match your taste
+best first. A search or a filter shows its matches as one
 list, so **Shelves** puts the shelves away until you press **Back to
 shelves**.
+
+A percentage beside a small radar says how well a book you have not started
+[matches your taste](discover.md#how-well-a-book-matches).
 
 ### Open a book
 
@@ -104,6 +119,36 @@ People allowed to download books also see **Scan stores**, which looks for
 new books in every connected account, and **Acquire pending**, which
 downloads every book that waits and says how many there are. **Acquire** on a
 book downloads that one. Everyone else sees **Refresh**.
+
+## See what the library is doing
+
+Administrators, Owners and the operator have a pulse icon at the top right
+of every page. A dot on it means that books are on their way or a store is
+being checked for new ones; a red dot means that something needs you: a book
+or a scan that failed, or a plugin delivery that stopped. It opens
+**Activity**:
+
+- At the top, how many books the library has, wait to be downloaded, are on
+  their way and did not download, and where books are stored. Choose
+  **did not download** to see those books in the Library.
+- **Needs you**: downloads and scans that failed for good, and why. **Try
+  again** asks for the same once more. A row leaves this list once the same
+  thing has been asked for again, or its book is in the library after all.
+- **Running** and **Waiting**: what the library is at now and what comes
+  next. **Cancel** stops it.
+- **Done today** and **Earlier**: what ended, well or not. The library also
+  looks after itself, such as clearing out old pictures; choose **Show the
+  library's own upkeep** to list that too.
+- **Plugin deliveries**: what the library is telling its plugins, such as a
+  new book to announce. **Retry** or **Dismiss** one that stopped, and
+  **Resume** or **Cancel** one that paused.
+
+A very long queue is cut short: the page lists the 500 newest waiting jobs,
+the 200 newest open failures, the 200 newest deliveries still being made and
+the 200 newest that stopped.
+
+**Details** on any row has what a report about it needs. **Scan stores** and
+**Acquire** are here as well as in the Library.
 
 ## Settings
 

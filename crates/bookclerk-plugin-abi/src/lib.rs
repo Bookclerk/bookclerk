@@ -103,10 +103,12 @@ mod jobs;
 pub use bookclerk_plugin_abi_wire::json_bytes;
 pub mod kind;
 mod limits;
+pub mod listening_history;
 pub mod media;
 pub mod metadata_editions;
 pub mod metadata_files;
 pub mod metadata_passages;
+pub mod metadata_person;
 pub mod methods;
 pub mod metrics_datasets;
 pub mod network_grant;
@@ -340,6 +342,11 @@ pub use limits::{
     MAX_WEBHOOK_VISIBILITY_MS, MIN_SOCKET_HEARTBEAT_MS, OBSERVABILITY_CALL_DEADLINE_MS,
     PRODUCT_API_VERSION,
 };
+pub use listening_history::{
+    decode_listening_sessions_bytes, encode_listening_sessions_bytes, read_listening_history,
+    HeardPage, HeardSession, MAX_LISTENING_IDENTIFIER_BYTES, MAX_LISTENING_ID_BYTES,
+    MAX_LISTENING_TIME_MS,
+};
 pub use media::{
     check_record_kinds, decode_plain_fetch_bytes, encode_plain_fetch_bytes, media_support_is_empty,
     same_media_support, valid_fetch_key, validate_media_support, validate_plain_fetch, FetchError,
@@ -360,6 +367,12 @@ pub use metadata_passages::{
     decode_metadata_passages_bytes, encode_metadata_passages_bytes, primary_language,
     validate_metadata_passages, PassagesField, PassagesReplyError, MAX_PASSAGES, MAX_PASSAGE_BYTES,
     MAX_PASSAGE_FIELD_BYTES, MAX_PASSAGE_IDS, MAX_PASSAGE_LANGUAGES,
+};
+pub use metadata_person::{
+    decode_metadata_person_bytes, encode_metadata_person_bytes, validate_metadata_person,
+    validate_metadata_person_params, PersonField, PersonList, PersonReplyError,
+    MAX_BIOGRAPHY_BYTES, MAX_PERSON_ENTRIES, MAX_PERSON_FIELD_BYTES, MAX_PERSON_IDS,
+    MAX_PERSON_LABEL_BYTES, MAX_PERSON_LANGUAGES, MAX_PERSON_WORK_IDS,
 };
 pub use network_grant::{
     NetworkGrant, SettingGrantState, SettingNetworkGrant, MAX_NETWORK_GRANT_ENTRIES,

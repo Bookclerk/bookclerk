@@ -1,0 +1,312 @@
+//! How a name becomes searchable words: the one rule the index and a
+//! query share, so what is stored and what is asked for always meet.
+//!
+//! A word ignores case and accents, drops its apostrophes (`Sorcerer's` is
+//! `sorcerers`) and joins initials (`J. K.` and `JK` are both `jk`). See
+//! `docs/internals/library-search.md`, *Words*.
+
+use tantivy::tokenizer::{
+    AsciiFoldingFilter, Language, LowerCaser, RawTokenizer, Stemmer, TextAnalyzer, Token,
+    TokenStream, Tokenizer,
+};
+
+/// Longest word kept, in characters. Longer runs are not names, and each
+/// would cost an index term of its own.
+pub(crate) const MAX_WORD_CHARS: usize = 40;
+
+/// First character of an indexed stem. No word holds it, so a word never
+/// matches another word's stem by accident.
+pub(crate) const STEM_MARK: char = '\u{1}';
+
+/// Positions left between two names of one field, so a phrase never spans
+/// the end of one title and the start of the next.
+const NAME_GAP: usize = 8;
+
+/// Characters written inside a word that are not part of it.
+const APOSTROPHES: [char; 5] = ['\'', '\u{2018}', '\u{2019}', '\u{2BC}', '`'];
+
+/// One word of a name and the other ways it may be typed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Piece {
+    /// The word itself.
+    pub(crate) word: String,
+    /// Other spellings indexed at the same place: `spiderman` for the
+    /// `spider` of `Spider-Man`, `etranger` for `L'Étranger`.
+    pub(crate) also: Vec<String>,
+}
+
+/// Folds case and accents of whole lines, and stems single words.
+pub(crate) struct Folder {
+    /// Lowercases and maps accented letters to plain ones.
+    fold: TextAnalyzer,
+    /// Cuts an English ending off a word.
+    stem: TextAnalyzer,
+}
+
+impl Folder {
+    /// A folder; cheap enough to make one per name or query.
+    pub(crate) fn new() -> Self {
+        Self {
+            fold: TextAnalyzer::builder(RawTokenizer::default())
+                .filter(LowerCaser)
+                .filter(AsciiFoldingFilter)
+                .build(),
+            stem: TextAnalyzer::builder(RawTokenizer::default())
+                .filter(Stemmer::new(Language::English))
+                .build(),
+        }
+    }
+
+    /// The one token `analyzer` makes of `text`.
+    fn whole(analyzer: &mut TextAnalyzer, text: &str) -> String {
+        let mut stream = analyzer.token_stream(text);
+        if stream.advance() {
+            std::mem::take(&mut stream.token_mut().text)
+        } else {
+            String::new()
+        }
+    }
+
+    /// `text` in lowercase without accents, whether they were written as
+    /// one character or as a letter and a combining mark.
+    pub(crate) fn fold(&mut self, text: &str) -> String {
+        let is_mark = |c: &char| ('\u{300}'..='\u{36F}').contains(c);
+        let bare: String = text.chars().filter(|c| !is_mark(c)).collect();
+        let folded = Self::whole(&mut self.fold, &bare);
+        // Lowercasing can itself write a mark (`İ`).
+        folded.chars().filter(|c| !is_mark(c)).collect()
+    }
+
+    /// The indexed form of `word`'s stem.
+    pub(crate) fn stem(&mut self, word: &str) -> String {
+        format!("{STEM_MARK}{}", Self::whole(&mut self.stem, word))
+    }
+
+    /// The words of one name, in order.
+    pub(crate) fn pieces(&mut self, name: &str) -> Vec<Piece> {
+        let folded = self.fold(name);
+        let mut pieces: Vec<Piece> = Vec::new();
+        // How many letters the run of initials that ends the list holds.
+        let mut initials = 0_usize;
+        for chunk in folded.split(char::is_whitespace) {
+            let start = pieces.len();
+            let mut joined = String::new();
+            let mut parts = 0_usize;
+            for part in chunk.split(|c: char| !c.is_alphanumeric() && !APOSTROPHES.contains(&c)) {
+                let word: String = part.chars().filter(|c| c.is_alphanumeric()).collect();
+                if word.is_empty() {
+                    continue;
+                }
+                parts += 1;
+                joined.push_str(&word);
+                if word.chars().count() > MAX_WORD_CHARS {
+                    initials = 0;
+                    continue;
+                }
+                let mut letters = word.chars();
+                let single =
+                    letters.next().is_some_and(char::is_alphabetic) && letters.next().is_none();
+                if single && initials > 0 {
+                    if let Some(last) = pieces.last_mut() {
+                        if last.word.chars().count() < MAX_WORD_CHARS {
+                            last.word.push_str(&word);
+                            initials += 1;
+                            continue;
+                        }
+                    }
+                }
+                initials = usize::from(single);
+                let also = Self::after_elision(part).into_iter().collect();
+                pieces.push(Piece { word, also });
+            }
+            if parts == 0 && !chunk.is_empty() {
+                // `X & Y` are two letters, not initials.
+                initials = 0;
+            }
+            // A compound is also found by its parts written as one word.
+            // Joined initials already are one.
+            if parts > 1 && pieces.len() > start + 1 && joined.chars().count() <= MAX_WORD_CHARS {
+                if let Some(first) = pieces.get_mut(start) {
+                    first.also.push(joined);
+                }
+            }
+        }
+        pieces
+    }
+
+    /// The words of one name without their other spellings.
+    pub(crate) fn words(&mut self, name: &str) -> Vec<String> {
+        self.pieces(name)
+            .into_iter()
+            .map(|piece| piece.word)
+            .collect()
+    }
+
+    /// A whole name as one term: its words, one space apart, without a
+    /// leading article. Two titles with the same key read the same.
+    pub(crate) fn name_key(&mut self, name: &str) -> String {
+        let words = self.words(name);
+        let rest = match words.split_first() {
+            Some((first, rest))
+                if !rest.is_empty() && ["the", "a", "an"].contains(&first.as_str()) =>
+            {
+                rest
+            }
+            _ => &words,
+        };
+        rest.join(" ")
+    }
+
+    /// `text` as one identifier: its letters and digits, folded, so an ISBN
+    /// is the same with and without hyphens.
+    pub(crate) fn code(&mut self, text: &str) -> String {
+        self.fold(text)
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect()
+    }
+
+    /// What follows a one- or two-letter elision (`l'étranger`,
+    /// `o'brien`), since people type the word without it.
+    fn after_elision(part: &str) -> Option<String> {
+        let (before, after) = part.split_once(APOSTROPHES)?;
+        let letters = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).count();
+        let rest: String = after.chars().filter(|c| c.is_alphanumeric()).collect();
+        ((1..=2).contains(&letters(before)) && (3..=MAX_WORD_CHARS).contains(&letters(&rest)))
+            .then_some(rest)
+    }
+}
+
+/// Tantivy tokenizer of the name fields: each word, its other spellings and
+/// their stems, all at the word's own position.
+#[derive(Clone, Default)]
+pub(crate) struct NameTokenizer;
+
+/// The tokens of one field value.
+pub(crate) struct NameTokens {
+    /// Tokens not read yet, in order.
+    tokens: std::vec::IntoIter<Token>,
+    /// The token last read.
+    current: Token,
+}
+
+impl Tokenizer for NameTokenizer {
+    type TokenStream<'a> = NameTokens;
+
+    fn token_stream<'a>(&'a mut self, text: &'a str) -> NameTokens {
+        let mut folder = Folder::new();
+        let mut tokens = Vec::new();
+        let mut position = 0_usize;
+        for name in text.lines() {
+            for piece in folder.pieces(name) {
+                let mut forms = vec![piece.word];
+                forms.extend(piece.also);
+                let stems: Vec<String> = forms.iter().map(|form| folder.stem(form)).collect();
+                forms.extend(stems);
+                for text in forms {
+                    tokens.push(Token {
+                        offset_from: 0,
+                        offset_to: 0,
+                        position,
+                        text,
+                        position_length: 1,
+                    });
+                }
+                position += 1;
+            }
+            position += NAME_GAP;
+        }
+        NameTokens {
+            tokens: tokens.into_iter(),
+            current: Token::default(),
+        }
+    }
+}
+
+impl TokenStream for NameTokens {
+    fn advance(&mut self) -> bool {
+        match self.tokens.next() {
+            Some(token) => {
+                self.current = token;
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn token(&self) -> &Token {
+        &self.current
+    }
+
+    fn token_mut(&mut self) -> &mut Token {
+        &mut self.current
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The words of `name`, space separated.
+    fn words(name: &str) -> String {
+        Folder::new().words(name).join(" ")
+    }
+
+    #[test]
+    fn a_name_and_what_people_type_for_it_are_the_same_words() {
+        for (written, typed) in [
+            (
+                "Harry Potter and the Sorcerer's Stone",
+                "harry potter and the sorcerers stone",
+            ),
+            (
+                "Harry Potter and the Sorcerer\u{2019}s Stone",
+                "Harry Potter and the Sorcerer's Stone",
+            ),
+            ("Les Mis\u{e9}rables", "les miserables"),
+            ("Les Mise\u{301}rables", "les miserables"),
+            ("J. K. Rowling", "JK Rowling"),
+            ("J.R.R. Tolkien", "j r r tolkien"),
+            ("Dune: Messiah", "dune messiah"),
+            ("Sm\u{f8}rrebr\u{f8}d", "smorrebrod"),
+            ("The A.B.C. Murders", "the abc murders"),
+        ] {
+            assert_eq!(words(written), words(typed), "{written}");
+        }
+        assert_eq!(words("I, Robot"), "i robot");
+        assert_eq!(words(" -- \u{1f41d} "), "");
+        assert_eq!(words(&"x".repeat(MAX_WORD_CHARS + 1)), "");
+    }
+
+    #[test]
+    fn compounds_and_elisions_keep_their_other_spelling() {
+        let mut folder = Folder::new();
+        assert_eq!(folder.pieces("Spider-Man")[0].also, ["spiderman"]);
+        assert_eq!(folder.pieces("L'\u{c9}tranger")[0].also, ["etranger"]);
+        assert_eq!(folder.pieces("O'Brien")[0].also, ["brien"]);
+        assert!(folder.pieces("Ender's Game")[0].also.is_empty());
+        assert!(folder.pieces("J.K.")[0].also.is_empty());
+    }
+
+    #[test]
+    fn a_name_key_drops_a_leading_article_but_never_the_whole_name() {
+        let mut folder = Folder::new();
+        assert_eq!(folder.name_key("The Stand"), "stand");
+        assert_eq!(folder.name_key("A"), "a");
+        assert_eq!(folder.name_key("It"), "it");
+    }
+
+    #[test]
+    fn words_of_one_name_are_apart_from_the_next_ones() {
+        let mut tokenizer = NameTokenizer;
+        let mut stream = tokenizer.token_stream("Dune\nMessiah");
+        let mut at = Vec::new();
+        while let Some(token) = stream.next() {
+            if !token.text.starts_with(STEM_MARK) {
+                at.push((token.text.clone(), token.position));
+            }
+        }
+        assert_eq!(at[0], ("dune".to_string(), 0));
+        assert!(at[1].1 > 1, "{at:?}");
+    }
+}

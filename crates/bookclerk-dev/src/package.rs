@@ -13,6 +13,7 @@ use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
 
 use crate::ensure_ui_dist;
+use crate::notices::{require_license_files, write_license_files, Contents};
 use crate::plugins::{self, BuildSelection};
 
 /// `(cargo package, on-disk binary name)` for host + helper archives from default-members.
@@ -200,6 +201,7 @@ pub fn package_hosts(root: &Path, out_dir: &Path, version: &str) -> Result<()> {
         eprintln!("copied {} -> {}", src.display(), dest.display());
     }
     copy_pinned_workerd(root, &bundle)?;
+    write_license_files(root, &bundle, &Contents::platform(root, &[])?, version)?;
 
     let archive = archive_path(out_dir, "bookclerk", version, bookclerk_target());
     write_dir_archive(&bundle, &archive)?;
@@ -271,6 +273,7 @@ pub fn package_platform(root: &Path, out_dir: &Path, version: &str) -> Result<()
         set_executable(&dest)?;
     }
     copy_pinned_workerd(root, &bundle)?;
+    write_license_files(root, &bundle, &Contents::platform(root, &[])?, version)?;
 
     let plugins_root = bundle.join("plugins");
     fs::create_dir_all(&plugins_root)
@@ -333,8 +336,11 @@ pub const DESKTOP_RUNTIME_STAGE: &str = "desktop-runtime";
 /// leaves the result in `target/desktop-runtime/`, where the packaging
 /// config picks it up. The bundle's install ledger and lock are dropped, as
 /// the container image does: the app's files directory keeps its own. So
-/// are the `bookclerk` and `bookclerkd` binaries: the app runs the host
-/// in-process, and nothing would put them on the `PATH`.
+/// is `bookclerkd`, since the app runs the host in-process. The `bookclerk`
+/// command stays, beside the helpers it needs; each package puts it on the
+/// `PATH` where it can. The license files name the window's own crates too.
+/// On Windows the script that does so
+/// (`packaging/desktop/path.ps1`) goes in too.
 ///
 /// # Arguments
 ///
@@ -352,20 +358,30 @@ pub const DESKTOP_RUNTIME_STAGE: &str = "desktop-runtime";
 pub fn stage_desktop_runtime(root: &Path, version: &str) -> Result<PathBuf> {
     let out = root.join("target").join("desktop-stage");
     package_platform(root, &out, version)?;
-    let runtime = finish_desktop_runtime(
+    let runtime = finish_runtime(
         &out.join(bundle_dir_name(version)),
         &root.join("target").join(DESKTOP_RUNTIME_STAGE),
         &root.join("ui").join("dist"),
     )?;
+    let daemon = runtime.join(exe_name("bookclerkd"));
+    fs::remove_file(&daemon).with_context(|| format!("remove {}", daemon.display()))?;
+    // The platform bundle's notices don't know the window's crates.
+    write_license_files(root, &runtime, &Contents::desktop(root)?, version)?;
+    if cfg!(target_os = "windows") {
+        let script = root.join("packaging").join("desktop").join("path.ps1");
+        fs::copy(&script, runtime.join("path.ps1"))
+            .with_context(|| format!("copy {}", script.display()))?;
+    }
     eprintln!("staged desktop runtime -> {}", runtime.display());
     Ok(runtime)
 }
 
-/// Turns a platform bundle into the desktop app's runtime folder.
+/// Turns a platform bundle into the runtime folder an installed package
+/// carries.
 ///
-/// Moves `bundle` to `runtime` (replacing an earlier one), drops what the
-/// app doesn't use (the install ledger and lock, `bookclerk`, `bookclerkd`),
-/// copies the web app in as `ui/dist`, and checks the result.
+/// Moves `bundle` to `runtime` (replacing an earlier one), drops the
+/// bundle's own install ledger and lock, copies the web app in as `ui/dist`,
+/// and checks the result.
 ///
 /// # Arguments
 ///
@@ -380,27 +396,22 @@ pub fn stage_desktop_runtime(root: &Path, version: &str) -> Result<PathBuf> {
 /// # Errors
 ///
 /// Returns an error when a move, removal or copy fails, or the result lacks
-/// a helper, `plugins/` or the web app.
-fn finish_desktop_runtime(bundle: &Path, runtime: &Path, ui_dist: &Path) -> Result<PathBuf> {
+/// the `bookclerk` command, a helper, `plugins/`, the web app or the license
+/// files.
+pub(crate) fn finish_runtime(bundle: &Path, runtime: &Path, ui_dist: &Path) -> Result<PathBuf> {
     if runtime.exists() {
         fs::remove_dir_all(runtime).with_context(|| format!("remove {}", runtime.display()))?;
     }
     fs::rename(bundle, runtime)
         .with_context(|| format!("move {} -> {}", bundle.display(), runtime.display()))?;
-    let unused = [
-        "install-ledger.json".to_owned(),
-        ".plugin-mutation.lock".to_owned(),
-        exe_name("bookclerk"),
-        exe_name("bookclerkd"),
-    ];
-    for leftover in &unused {
+    for leftover in ["install-ledger.json", ".plugin-mutation.lock"] {
         let path = runtime.join(leftover);
         if path.exists() {
             fs::remove_file(&path).with_context(|| format!("remove {}", path.display()))?;
         }
     }
     copy_dir_all(ui_dist, &runtime.join("ui").join("dist"))?;
-    check_desktop_runtime(runtime)?;
+    check_runtime(runtime)?;
     Ok(runtime.to_path_buf())
 }
 
@@ -451,14 +462,15 @@ pub fn tauri_build_command(root: &Path) -> std::process::Command {
     cmd
 }
 
-/// Checks that `runtime` holds what the desktop app needs from it.
+/// Checks that `runtime` holds what an installed package needs from it.
 ///
 /// # Errors
 ///
-/// Returns an error naming the first missing helper, `plugins/` or the web
-/// app.
-fn check_desktop_runtime(runtime: &Path) -> Result<()> {
+/// Returns an error naming the first missing command or helper, `plugins/`,
+/// the web app or a license file.
+fn check_runtime(runtime: &Path) -> Result<()> {
     for helper in [
+        "bookclerk",
         "bookclerk-jail",
         "bookclerk-workerd",
         "bookclerk-media-worker",
@@ -466,22 +478,22 @@ fn check_desktop_runtime(runtime: &Path) -> Result<()> {
     ] {
         let path = runtime.join(exe_name(helper));
         if !path.is_file() {
-            bail!("desktop runtime is missing {}", path.display());
+            bail!("packaged runtime is missing {}", path.display());
         }
     }
     for dir in ["plugins", "ui/dist"] {
         if !runtime.join(dir).is_dir() {
             bail!(
-                "desktop runtime is missing {}/",
+                "packaged runtime is missing {}/",
                 runtime.join(dir).display()
             );
         }
     }
-    Ok(())
+    require_license_files(runtime)
 }
 
 /// Directory name inside a platform archive (`bookclerk-{version}-{target}`).
-fn bundle_dir_name(version: &str) -> String {
+pub(crate) fn bundle_dir_name(version: &str) -> String {
     format!("bookclerk-{}-{}", version, bookclerk_target())
 }
 
@@ -674,20 +686,30 @@ fn copy_dir_all(src: &Path, dest: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(unix)]
-/// Sets Unix mode `0o755` on a packaged host or helper binary.
+/// Makes a packaged host or helper binary executable (Unix mode `0o755`).
 fn set_executable(path: &Path) -> Result<()> {
+    set_mode(path, 0o755)
+}
+
+/// Sets a packaged file's Unix permission bits; Windows has none.
+///
+/// # Errors
+///
+/// Returns an error when the permissions can't be read or changed.
+#[cfg(unix)]
+pub(crate) fn set_mode(path: &Path, mode: u32) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let mut perms = fs::metadata(path)
         .with_context(|| format!("metadata {}", path.display()))?
         .permissions();
-    perms.set_mode(0o755);
+    perms.set_mode(mode);
     fs::set_permissions(path, perms).with_context(|| format!("chmod {}", path.display()))?;
     Ok(())
 }
 
+/// Sets a packaged file's Unix permission bits; Windows has none.
 #[cfg(not(unix))]
-fn set_executable(_path: &Path) -> Result<()> {
+pub(crate) fn set_mode(_path: &Path, _mode: u32) -> Result<()> {
     Ok(())
 }
 
@@ -749,12 +771,13 @@ mod tests {
     }
 
     #[test]
-    fn a_desktop_runtime_needs_every_helper_plugins_and_the_web_app() {
+    fn a_packaged_runtime_needs_the_command_every_helper_plugins_and_the_web_app() {
         let runtime = tempfile::tempdir().unwrap();
         let root = runtime.path();
-        let err = check_desktop_runtime(root).unwrap_err();
-        assert!(err.to_string().contains("bookclerk-jail"), "{err}");
+        let err = check_runtime(root).unwrap_err();
+        assert!(err.to_string().contains("missing"), "{err}");
         for helper in [
+            "bookclerk",
             "bookclerk-jail",
             "bookclerk-workerd",
             "bookclerk-media-worker",
@@ -762,17 +785,22 @@ mod tests {
         ] {
             fs::write(root.join(exe_name(helper)), b"").unwrap();
         }
-        let err = check_desktop_runtime(root).unwrap_err();
+        let err = check_runtime(root).unwrap_err();
         assert!(err.to_string().contains("plugins"), "{err}");
         fs::create_dir_all(root.join("plugins")).unwrap();
-        let err = check_desktop_runtime(root).unwrap_err();
+        let err = check_runtime(root).unwrap_err();
         assert!(err.to_string().contains("ui/dist"), "{err}");
         fs::create_dir_all(root.join("ui/dist")).unwrap();
-        check_desktop_runtime(root).unwrap();
+        for file in ["LICENSE", "TRADEMARK.md", "THIRD-PARTY-NOTICES.txt"] {
+            let err = check_runtime(root).unwrap_err();
+            assert!(err.to_string().contains(file), "{err}");
+            fs::write(root.join(file), b"THIRD-PARTY NOTICES").unwrap();
+        }
+        check_runtime(root).unwrap();
     }
 
     #[test]
-    fn a_platform_bundle_becomes_the_desktop_runtime_without_what_the_app_skips() {
+    fn a_platform_bundle_becomes_a_packaged_runtime() {
         let dir = tempfile::tempdir().unwrap();
         let bundle = dir.path().join("bundle");
         let runtime = dir.path().join("desktop-runtime");
@@ -789,35 +817,33 @@ mod tests {
         ] {
             fs::write(bundle.join(file), b"").unwrap();
         }
+        for file in ["LICENSE", "TRADEMARK.md", "THIRD-PARTY-NOTICES.txt"] {
+            fs::write(bundle.join(file), b"THIRD-PARTY NOTICES").unwrap();
+        }
         fs::create_dir_all(&ui).unwrap();
         fs::write(ui.join("index.html"), b"<!doctype html>").unwrap();
         // An earlier runtime is replaced.
         fs::create_dir_all(runtime.join("stale")).unwrap();
 
-        let staged = finish_desktop_runtime(&bundle, &runtime, &ui).unwrap();
+        let staged = finish_runtime(&bundle, &runtime, &ui).unwrap();
         assert_eq!(staged, runtime);
         assert!(!bundle.exists());
         assert!(!runtime.join("stale").exists());
         assert!(runtime.join("ui").join("dist").join("index.html").is_file());
         assert!(runtime.join(exe_name("bookclerk-jail")).is_file());
-        for gone in [
-            exe_name("bookclerk"),
-            exe_name("bookclerkd"),
-            "install-ledger.json".to_owned(),
-        ] {
-            assert!(!runtime.join(&gone).exists(), "{gone} was kept");
-        }
+        assert!(runtime.join(exe_name("bookclerk")).is_file());
+        assert!(!runtime.join("install-ledger.json").exists());
     }
 
     #[test]
-    fn a_bundle_missing_a_helper_is_not_a_desktop_runtime() {
+    fn a_bundle_missing_a_helper_is_not_a_packaged_runtime() {
         let dir = tempfile::tempdir().unwrap();
         let bundle = dir.path().join("bundle");
         fs::create_dir_all(bundle.join("plugins")).unwrap();
         let ui = dir.path().join("dist");
         fs::create_dir_all(&ui).unwrap();
-        let err = finish_desktop_runtime(&bundle, &dir.path().join("runtime"), &ui).unwrap_err();
-        assert!(err.to_string().contains("bookclerk-jail"), "{err}");
+        let err = finish_runtime(&bundle, &dir.path().join("runtime"), &ui).unwrap_err();
+        assert!(err.to_string().contains("missing"), "{err}");
     }
 
     #[test]

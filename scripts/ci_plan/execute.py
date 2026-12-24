@@ -142,9 +142,10 @@ CUSTOM_HARNESS_TESTS: tuple[tuple[str, str], ...] = (("bookclerk-plugin-catalog"
 # measures (its one test is ignored); listing it keeps it compiling.
 # `workerd_isolate_egress` spawns a jailed isolate through the same helpers,
 # `workerd_email_notifier` the email notifier's committed bundle, and
-# `workerd_notifier_routes` the webhook notifier and a stalling fixture, and
+# `workerd_notifier_routes` the webhook notifier and a stalling fixture,
 # `workerd_otlp_destination` the otlp plugin against a loopback receiver,
-# and `workerd_tail_consumer` a fixture tail consumer.
+# `workerd_tail_consumer` a fixture tail consumer, and
+# `workerd_listening_history` a fixture remote library.
 E2E_STAGED_TARGETS = (
     "--lib",
     "--test",
@@ -163,6 +164,8 @@ E2E_STAGED_TARGETS = (
     "workerd_otlp_destination",
     "--test",
     "workerd_tail_consumer",
+    "--test",
+    "workerd_listening_history",
 )
 NATIVE_GATEWAY_TESTS = (
     "native_gateway",
@@ -1651,6 +1654,13 @@ def check_commands(check: str, plan: Plan, ctx: Context, *, event: str = "", com
             ),
             Command("store-free host scan", ["./scripts/check-store-free-hosts.sh"]),
             Command("plugin architecture scan", ["./scripts/check-plugin-architecture.sh"]),
+        ]
+    if check == "license_notices":
+        return [
+            Command(
+                "license notices of every package",
+                ["cargo", "run", "-p", "bookclerk-dev", "--", "package-notices", "--check"],
+            )
         ]
     if check == "rust_test":
         if os.environ.get("BOOKCLERK_SKIP_WORKERD"):

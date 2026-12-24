@@ -89,7 +89,7 @@ pub fn passage_languages(work: &[String], packs: &str) -> Vec<String> {
 }
 
 /// The ABI identifier of a library identifier.
-fn identifier(id: &LookupIdentifier) -> Identifier {
+pub(crate) fn identifier(id: &LookupIdentifier) -> Identifier {
     let scheme = match id.scheme {
         LookupScheme::Asin => IdentifierScheme::Asin,
         LookupScheme::Isbn => IdentifierScheme::Isbn,
@@ -103,21 +103,23 @@ fn identifier(id: &LookupIdentifier) -> Identifier {
     }
 }
 
+/// The lower-cased primary subtag of a language tag (`de` of `de-AT`).
+pub(crate) fn primary_subtag(tag: &str) -> String {
+    tag.split('-')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+}
+
 /// The passage to embed: the first in the most preferred language that
 /// any passage is in, else the first.
 fn best<'a>(passages: &'a [ProvidedPassage], languages: &[String]) -> Option<&'a ProvidedPassage> {
-    let primary = |tag: &str| {
-        tag.split('-')
-            .next()
-            .unwrap_or_default()
-            .to_ascii_lowercase()
-    };
     languages
         .iter()
         .find_map(|language| {
             passages
                 .iter()
-                .find(|p| primary(&p.passage.language) == *language)
+                .find(|p| primary_subtag(&p.passage.language) == *language)
         })
         .or_else(|| passages.first())
 }

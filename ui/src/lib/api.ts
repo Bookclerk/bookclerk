@@ -22,6 +22,7 @@ export type AppView =
   | "taste"
   | "status"
   | "observability"
+  | "activity"
   | "settings";
 /**
  * Session role returned by the daemon auth APIs.
@@ -129,14 +130,19 @@ export type Abridgement = "unknown" | "unabridged" | "abridged";
 /** How a holder came to hold a listing. */
 export type Entitlement = "purchase" | "plus" | "loan" | "free";
 
-/** How `/api/library/works` orders a page (ignored while searching). */
-export type WorkSort = "title" | "author" | "series" | "purchased" | "added" | "length";
+/**
+ * How `/api/library/works` orders a page (ignored while searching).
+ * `for_you` puts the best matches with the caller's taste first and works
+ * whose match is not known last.
+ */
+export type WorkSort = "for_you" | "title" | "author" | "series" | "purchased" | "added" | "length";
 
 /**
  * What `facet` and `value` filter works by: a value list of the page index
  * (`library_tag` is a library tag everyone sees), the caller's own tags
  * (`tag`), their progress (see {@link ListeningStage}), the acquire state,
- * the format, or book or podcast.
+ * the format, book or podcast, or the lowest match with the caller's taste
+ * (`match`: `60` or `80`, a percentage).
  */
 export type WorkFacet =
   | "author"
@@ -151,7 +157,11 @@ export type WorkFacet =
   | "progress"
   | "status"
   | "media_kind"
-  | "kind";
+  | "kind"
+  | "match";
+
+/** The facets whose values are fixed, so the server lists none. */
+export type FixedFacet = "progress" | "match";
 
 /** Where the caller is in a work, as the `progress` facet names it. */
 export type ListeningStage = "listening" | "not_started" | "finished" | "not_finished";
@@ -257,6 +267,8 @@ export interface WorkSummary {
   stores?: string[];
   /** How far the caller is in the work; absent when they never started it. */
   listening?: WorkListening;
+  /** How well it matches the caller's taste, 0 to 100; absent when not known. */
+  taste_match?: number;
 }
 
 /** How far the caller is in a listed work. */
@@ -474,6 +486,8 @@ export interface WorkDetail {
   genres?: WorkGenre[];
   /** The genre labels each source gave ("What the stores say"). */
   store_genres?: StoreGenres[];
+  /** How well it matches the viewer's taste, 0 to 100; absent when not known. */
+  taste_match?: number;
 }
 
 /**
@@ -514,6 +528,10 @@ export interface StatusResponse {
   pending: number;
   error: number;
   in_progress: number;
+  /** Failed scans and downloads nothing has made up for since. */
+  failed_jobs: number;
+  /** Store scans waiting or running. */
+  active_scans: number;
   listen: string;
   storage_backend: string;
   events?: EventQueueStatus;
@@ -571,6 +589,40 @@ export interface JobInfo {
   error_kind?: string | null;
   created_at?: string | null;
   finished_at?: string | null;
+  /** Why the last try failed, also when `detail` shows progress. */
+  error?: string | null;
+  /** The store account it is limited to, by id or label. */
+  account?: string | null;
+  /** The title it was asked for, as it was asked: an ASIN, ISBN or other id. */
+  title_id?: string | null;
+  /** The library's book it is about, when it names exactly one. */
+  book?: { work_id: string; title: string } | null;
+  /** The plugin it runs or fills from. */
+  plugin?: string | null;
+  /** The copy it makes from the stored book (`mp3:128k`) instead of downloading. */
+  convert?: string | null;
+  /** Whether it fetches only the companion PDF. */
+  pdf_only?: boolean;
+  /** For a failed job: the same work was asked for again later. */
+  superseded?: boolean;
+  /** How to ask for a failed scan or acquire again, when it can be. */
+  retry?: JobRetry | null;
+}
+
+/** What to send to repeat a failed job: a route, and that route's own fields. */
+export interface JobRetry {
+  /** `scan` or `acquire`: the library route that repeats it. */
+  action: "scan" | "acquire";
+  /** Limits it to this store account. */
+  account?: string | null;
+  /** The plugin instance the job was pinned to. */
+  plugin_instance_id?: string | null;
+  /** Title ids to acquire; empty for a scan or an acquire of everything. */
+  titles: string[];
+  /** Whether to download titles already acquired. */
+  force: boolean;
+  /** Whether to fetch only the companion PDF. */
+  pdf_only: boolean;
 }
 
 /**
@@ -846,14 +898,16 @@ async function parseJson<T>(res: Response): Promise<T> {
 }
 
 /**
- * Parses scan/acquire admission: 200 created, 409 existing job, other errors throw.
+ * Parses scan/acquire admission: 200 created, 409 existing job. Anything
+ * else throws, a 409 that queued nothing (no node can run the job) too.
  *
  * @param res - Fetch response from a job-enqueue endpoint.
  * @returns Action ack including `job_id` for both created and duplicate admits.
  */
 async function parseJobAdmit(res: Response): Promise<ActionResponse> {
   if (res.status === 409) {
-    const body = (await res.json()) as ActionResponse;
+    const body = (await res.clone().json()) as ActionResponse;
+    if (body.error && body.error !== "conflict") return parseJson(res);
     return {
       ok: true,
       message: body.message,
@@ -2461,6 +2515,8 @@ export interface UserPreferences {
   theme: ThemePreference;
   /** The chart My Taste draws the taste as. */
   taste_chart: TasteChart;
+  /** Whether books show how well they match the viewer's taste. */
+  show_taste_match: boolean;
   /** How the Library shows its titles. */
   library_layout: LibraryLayout;
 }
@@ -3100,6 +3156,7 @@ function parsePreferencesBody(body: {
   discover_excluded_sources?: string[];
   theme?: string;
   taste_chart?: string;
+  show_taste_match?: boolean;
   library_layout?: string;
 }): UserPreferences {
   return {
@@ -3118,6 +3175,7 @@ function parsePreferencesBody(body: {
       : [],
     theme: normalizeThemePreference(body.theme),
     taste_chart: normalizeTasteChart(body.taste_chart),
+    show_taste_match: body.show_taste_match !== false,
     library_layout: normalizeLibraryLayout(body.library_layout),
   };
 }
@@ -3153,6 +3211,7 @@ export async function patchPreferences(body: {
   discover_excluded_sources?: string[];
   theme?: ThemePreference;
   taste_chart?: TasteChart;
+  show_taste_match?: boolean;
   library_layout?: LibraryLayout;
 }): Promise<UserPreferences> {
   const res = await fetchWithTimeout(
@@ -4557,7 +4616,8 @@ export async function fetchStatus(): Promise<StatusResponse> {
 }
 
 /**
- * Lists recent background jobs for the jobs strip / status polling.
+ * Lists the library's jobs: recent ones, and older ones that still wait,
+ * run or need someone.
  *
  * @returns Job rows from `/api/jobs` (newest first as returned by the daemon).
  */
@@ -4566,20 +4626,12 @@ export async function fetchJobs(): Promise<JobInfo[]> {
   return parseJson(res);
 }
 
-/**
- * How a works search reads `q`: by its words, or by what it means (which
- * needs the library's embedding model; see {@link fetchMeaningStatus}).
- */
-export type WorkSearchMode = "words" | "meaning";
-
 /** Filters and paging for {@link fetchWorks}. */
 export interface WorksQuery {
   /** Ask for a revision or condition the read on a prior one. */
   since?: string;
   /** Search text; matches come best first and `sort` is ignored. */
   q?: string;
-  /** How `q` is matched; `words` when omitted. Only sent with `q`. */
-  search?: WorkSearchMode;
   /** Page order without `q`. */
   sort?: WorkSort;
   /** Only works with an edition of this media kind. */
@@ -4611,7 +4663,6 @@ export interface WorksQuery {
 export async function fetchWorks(query: WorksQuery): Promise<WorksPage> {
   const sp = new URLSearchParams();
   if (query.q) sp.set("q", query.q);
-  if (query.q && query.search === "meaning") sp.set("search", "meaning");
   if (query.sort && !query.q) sp.set("sort", query.sort);
   if (query.media_kind) sp.set("media_kind", query.media_kind);
   if (query.kind) sp.set("kind", query.kind);
@@ -4641,7 +4692,7 @@ export type MeaningState = "ready" | "no_model" | "embedding";
 
 /** What `GET /api/library/works/meaning` reports. */
 export interface MeaningStatus {
-  /** Whether a works search with `search: "meaning"` answers. */
+  /** Whether a works search also finds books by what they are about. */
   search: MeaningState;
   /** Whether {@link fetchSimilarWorks} lists works. */
   similar: MeaningState;
@@ -5042,12 +5093,12 @@ export async function resetTasteChoices(): Promise<MyTaste> {
 /**
  * Fetches one page of a facet's values across the library's held works.
  *
- * @param facet - The facet (not `progress`, whose values are fixed).
+ * @param facet - The facet (not one of {@link FixedFacet}).
  * @param cursor - The previous page's `next_cursor`; omitted for the first.
  * @returns The page and the next page's cursor.
  */
 export async function fetchFacetValues(
-  facet: Exclude<WorkFacet, "progress">,
+  facet: Exclude<WorkFacet, FixedFacet>,
   cursor?: string,
 ): Promise<FacetValuesPage> {
   const sp = new URLSearchParams({ limit: "500" });
@@ -5247,6 +5298,27 @@ export async function triggerScan(): Promise<ActionResponse> {
 }
 
 /**
+ * Asks for a failed scan or acquire again.
+ *
+ * @param retry - The job's `retry`.
+ * @returns Action ack from the daemon.
+ */
+export async function retryJob(retry: JobRetry): Promise<ActionResponse> {
+  const { action, account, plugin_instance_id, titles, force, pdf_only } = retry;
+  const scope = {
+    ...(account ? { account } : {}),
+    ...(plugin_instance_id ? { plugin_instance_id } : {}),
+  };
+  const res = await fetch(`/api/library/${action}`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(action === "scan" ? scope : { ...scope, titles, force, pdf_only }),
+  });
+  return parseJobAdmit(res);
+}
+
+/**
  * Queues an acquire: everything pending when the body names nothing, or
  * the named editions or title.
  *
@@ -5353,15 +5425,12 @@ export async function cancelJob(id: string): Promise<ActionResponse> {
 }
 
 /**
- * Lists recent event deliveries for the Library strip.
+ * Lists the plugin deliveries that are not finished, the stopped ones first.
  *
- * @param state - Optional lifecycle filter (`dead_letter`, `running`, …).
  * @returns Delivery rows from `/api/events/deliveries`.
  */
-export async function fetchEventDeliveries(state?: string): Promise<EventDeliveryInfo[]> {
-  const sp = new URLSearchParams();
-  if (state) sp.set("state", state);
-  const res = await fetch(`/api/events/deliveries?${sp}`, {
+export async function fetchEventDeliveries(): Promise<EventDeliveryInfo[]> {
+  const res = await fetch("/api/events/deliveries?open=true", {
     credentials: "include",
   });
   return parseJson(res);
@@ -5556,6 +5625,8 @@ export interface Recommendation {
   starter_genre?: string | null;
   /** Branches of this library that currently list this title. */
   available_through?: BranchAvailability[];
+  /** How well it matches the viewer's taste, 0 to 100; absent when not known. */
+  taste_match?: number;
 }
 
 /**
@@ -5836,6 +5907,8 @@ export interface TitleRequest {
   purchase_hints?: PurchaseHint[];
   created_at: string;
   updated_at: string;
+  /** How well it matches the viewer's taste, 0 to 100; absent when not known. */
+  taste_match?: number;
 }
 
 /**
@@ -5914,6 +5987,8 @@ export interface GlobalQueueEntry {
   score?: number;
   taste_score?: number;
   reasons?: string[];
+  /** How well it matches the viewer's taste, 0 to 100; absent when not known. */
+  taste_match?: number;
 }
 
 /**
@@ -5956,6 +6031,8 @@ export interface CatalogSearchHit {
    * language its stored audio reads in. Absent when it is not held.
    */
   library_languages?: string[];
+  /** How well it matches the viewer's taste, 0 to 100; absent when not known. */
+  taste_match?: number;
 }
 
 /**
@@ -7274,6 +7351,11 @@ export interface SeriesPage {
   missing?: MissingPrice;
   /** The caller's follow of the series; absent when they don't follow it. */
   follow?: Follow;
+  /**
+   * The average match of its books with the viewer's taste, 0 to 100;
+   * absent when fewer than two are known.
+   */
+  taste_match?: number;
 }
 
 /** A series on a person page. */
@@ -7290,6 +7372,42 @@ export interface Collaborator extends EntityLink {
   works: number;
 }
 
+/** Where a biography or picture came from, for its credit line. */
+export interface PersonCredit {
+  /** Plugin key of the store or metadata provider that gave it. */
+  provider: string;
+  /** Who publishes it, such as `Wikipedia`; absent for a store's own. */
+  name?: string;
+  /** The page it is from; absent for a patron who may not see store links. */
+  url?: string;
+  /** The person to credit for it, such as a photographer. */
+  credit?: string;
+  /** The licence it may be used under, such as `CC-BY-SA-4.0`. */
+  licence?: string;
+}
+
+/** Who an author or narrator is, each part from the first source that has one. */
+export interface PersonAbout {
+  /** The biography; absent when no source has one. */
+  biography?: {
+    /** Plain text; a blank line separates paragraphs. */
+    text: string;
+    /** Where it came from; absent for one this library wrote. */
+    source?: PersonCredit;
+  };
+  /** The picture; absent when no source has one. */
+  picture?: {
+    /** Same-origin path of the picture; see {@link coverSrc}. */
+    image_path: string;
+    /** Where it came from. */
+    source: PersonCredit;
+  };
+  /** True while a lookup queued for this page runs: read it again when jobs change. */
+  filling: boolean;
+  /** True when the caller may write this library's own biography. */
+  editable: boolean;
+}
+
 /** `GET /api/contributors/{id}`. */
 export interface PersonPage {
   /** The person's id (the one it merged into, for a retired id). */
@@ -7300,6 +7418,8 @@ export interface PersonPage {
   role: "author" | "narrator";
   /** What a store says about them. */
   store: EntityStoreText;
+  /** Their biography and picture, with where each came from. */
+  about: PersonAbout;
   /** Their books the library holds, by title. */
   held: WorkSummary[];
   /** The series of their books, by name. */
@@ -7312,6 +7432,11 @@ export interface PersonPage {
   genres: { name: string; work_ids: string[] }[];
   /** The caller's follow of the person in this role; absent when none. */
   follow?: Follow;
+  /**
+   * The average match of its books with the viewer's taste, 0 to 100;
+   * absent when fewer than two are known.
+   */
+  taste_match?: number;
 }
 
 /** What a patron can follow: a series, or a person as author or narrator. */
@@ -7350,6 +7475,13 @@ export interface EntityTile extends EntityLink {
   works: number;
   /** Same-origin path of one of those works' covers. */
   cover_path?: string;
+  /** Same-origin path of the person's picture; absent for a series. */
+  picture_path?: string;
+  /**
+   * The average match of its books with the viewer's taste, 0 to 100;
+   * absent when fewer than two are known.
+   */
+  taste_match?: number;
 }
 
 /** One page of a Library browse list. */
@@ -7401,6 +7533,39 @@ export async function fetchPersonPage(
     credentials: "include",
   });
   return parseJson(res);
+}
+
+/**
+ * Writes this library's own biography of an author or narrator, which their
+ * page shows before any other source's.
+ *
+ * @param id - The person's id.
+ * @param text - The biography, as plain text.
+ * @returns Resolves when it is saved.
+ */
+export async function saveBiography(id: string, text: string): Promise<void> {
+  const res = await fetch(`/api/contributors/${encodeURIComponent(id)}/biography`, {
+    method: "PUT",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text }),
+  });
+  if (!res.ok) await parseJson(res);
+}
+
+/**
+ * Removes this library's own biography of an author or narrator, so their
+ * page shows what the stores and metadata sources say again.
+ *
+ * @param id - The person's id.
+ * @returns Resolves when it is gone.
+ */
+export async function removeBiography(id: string): Promise<void> {
+  const res = await fetch(`/api/contributors/${encodeURIComponent(id)}/biography`, {
+    method: "DELETE",
+    credentials: "include",
+  });
+  if (!res.ok) await parseJson(res);
 }
 
 /**
