@@ -1532,6 +1532,7 @@ version = "0.1.0"
 dependencies = [
  "bookclerk-tls",
  "directories",
+ "gethostname",
  "getrandom 0.4.4",
  "log",
  "opentelemetry",
@@ -1777,6 +1778,7 @@ dependencies = [
  "bookclerk-plugin-abi",
  "bookclerk-plugin-sdk",
  "bookclerk-resolve",
+ "bookclerk-search",
  "bookclerk-source",
  "chrono",
  "hex",
@@ -2977,6 +2979,7 @@ dependencies = [
  "bookclerk-plugin-database-sqlite",
  "bookclerk-plugin-host",
  "bookclerk-sandbox",
+ "bookclerk-search",
  "bookclerk-source",
  "bookclerk-storage",
  "bookclerk-tray",

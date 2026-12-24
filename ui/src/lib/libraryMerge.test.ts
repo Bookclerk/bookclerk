@@ -113,7 +113,7 @@ describe("sort keys", () => {
   });
 
   it("order unknown runtimes and dates last", () => {
-    const base = { title: "x", authors: null, series: null, position: null };
+    const base = { title: "x", authors: null, series: null, position: null, elsewhere: false };
     const row = (length: number | null, added: string | null) => ({
       ...base,
       length,
@@ -141,6 +141,15 @@ describe("sort keys", () => {
         { ...row(null, null), series: null, title: "B" },
       ),
     ).toBeLessThan(0);
+    // The server ordered this library's works by taste; books it does not
+    // hold follow them all, by title.
+    const elsewhere = (title: string) => ({ ...row(null, null), title, elsewhere: true });
+    expect(
+      compareRows("for_you", { ...row(null, null), title: "Z" }, { ...base, ...row(1, null) }),
+    ).toBe(0);
+    expect(compareRows("for_you", row(null, null), elsewhere("A"))).toBeLessThan(0);
+    expect(compareRows("for_you", elsewhere("A"), row(null, null))).toBeGreaterThan(0);
+    expect(compareRows("for_you", elsewhere("A"), elsewhere("B"))).toBeLessThan(0);
   });
 });
 

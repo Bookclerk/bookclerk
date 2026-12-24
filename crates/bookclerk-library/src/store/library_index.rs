@@ -2692,8 +2692,7 @@ impl LibraryStore {
         limit: u64,
         reversed: bool,
     ) -> Result<(Vec<LibraryWorkRow>, u64)> {
-        use library_work_rows::Column as C;
-        use sea_orm::{Order, PaginatorTrait as _};
+        use sea_orm::PaginatorTrait as _;
         self.ensure_scope_keys(query.scope.as_ref()).await?;
         let total = filtered_rows(query)
             .count(self.db())
@@ -2702,30 +2701,9 @@ impl LibraryStore {
         if limit == 0 || offset >= total {
             return Ok((Vec::new(), total));
         }
-        let (asc, desc) = if reversed {
-            (Order::Desc, Order::Asc)
-        } else {
-            (Order::Asc, Order::Desc)
-        };
-        let columns: &[(C, &Order)] = match query.sort {
-            WorkSort::Title => &[(C::SortTitle, &asc), (C::WorkId, &asc)],
-            WorkSort::Author => &[
-                (C::SortAuthor, &asc),
-                (C::SortTitle, &asc),
-                (C::WorkId, &asc),
-            ],
-            WorkSort::Added => &[(C::AddedAt, &desc), (C::WorkId, &desc)],
-            WorkSort::Series => &[
-                (C::SortSeries, &asc),
-                (C::SortTitle, &asc),
-                (C::WorkId, &asc),
-            ],
-            WorkSort::Purchased => &[(C::PurchasedAt, &desc), (C::WorkId, &desc)],
-            WorkSort::Length => &[(C::LengthMinutes, &desc), (C::WorkId, &desc)],
-        };
         let mut select = filtered_rows(query);
-        for (column, order) in columns {
-            select = select.order_by(*column, (*order).clone());
+        for (column, order) in sort_columns(query.sort, reversed) {
+            select = select.order_by(column, order);
         }
         let page = u64::try_from(crate::store_support::paging::result_page(self)).unwrap_or(1);
         let models = crate::store_support::paging::read_shrinking(page, Some(limit), |at, n| {
@@ -2748,6 +2726,84 @@ impl LibraryStore {
             total,
         ))
     }
+
+    /// The id of every work `query` matches, in `query`'s order.
+    /// `query.after` and `query.limit` are not read.
+    ///
+    /// For an order or a filter the page index has no column for, such as
+    /// how well a work fits the caller's taste: the caller orders the ids
+    /// itself and reads one page's rows with
+    /// [`Self::library_works_by_ids`].
+    ///
+    /// # Arguments
+    ///
+    /// * `query` - Order and filters.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when a read fails.
+    pub async fn library_work_ids(&self, query: &WorkPageQuery) -> Result<Vec<String>> {
+        use library_work_rows::Column as C;
+        /// The one column read of a row.
+        #[derive(sea_orm::FromQueryResult)]
+        struct Id {
+            /// See `library_work_rows.work_id`.
+            work_id: String,
+        }
+        self.ensure_scope_keys(query.scope.as_ref()).await?;
+        let mut select = filtered_rows(query).select_only().column(C::WorkId);
+        for (column, order) in sort_columns(query.sort, false) {
+            select = select.order_by(column, order);
+        }
+        let page = u64::try_from(crate::store_support::paging::result_page(self)).unwrap_or(1);
+        let rows = crate::store_support::paging::read_shrinking(page, None, |at, n| {
+            let select = select.clone();
+            async move {
+                select
+                    .offset(at)
+                    .limit(n)
+                    .into_model::<Id>()
+                    .all(self.db())
+                    .await
+                    .map_err(LibraryError::Orm)
+            }
+        })
+        .await?;
+        // A row that moved between two pages could be read twice.
+        let mut seen = HashSet::with_capacity(rows.len());
+        Ok(rows
+            .into_iter()
+            .map(|row| row.work_id)
+            .filter(|id| seen.insert(id.clone()))
+            .collect())
+    }
+}
+
+/// The columns `sort` orders the page index by, with the work id last so
+/// the order is total; every one turned round when `reversed`.
+fn sort_columns(
+    sort: WorkSort,
+    reversed: bool,
+) -> Vec<(library_work_rows::Column, sea_orm::Order)> {
+    use library_work_rows::Column as C;
+    use sea_orm::Order;
+    let (asc, desc) = if reversed {
+        (Order::Desc, Order::Asc)
+    } else {
+        (Order::Asc, Order::Desc)
+    };
+    let (columns, order): (&[C], Order) = match sort {
+        WorkSort::Title => (&[C::SortTitle, C::WorkId], asc),
+        WorkSort::Author => (&[C::SortAuthor, C::SortTitle, C::WorkId], asc),
+        WorkSort::Added => (&[C::AddedAt, C::WorkId], desc),
+        WorkSort::Series => (&[C::SortSeries, C::SortTitle, C::WorkId], asc),
+        WorkSort::Purchased => (&[C::PurchasedAt, C::WorkId], desc),
+        WorkSort::Length => (&[C::LengthMinutes, C::WorkId], desc),
+    };
+    columns
+        .iter()
+        .map(|column| (*column, order.clone()))
+        .collect()
 }
 
 /// The rows a page of `query` reads from: held works that pass its media

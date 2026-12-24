@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Download, Play } from "lucide-react";
 import { StoreLogo } from "@/components/StoreLogo";
+import { TasteMatch } from "@/components/TasteMatch";
 import { WorkCover } from "@/components/WorkCover";
 import { Button } from "@/components/ui/button";
 import type { WorkSummary } from "@/lib/api";
@@ -17,7 +18,7 @@ import { cn } from "@/lib/utils";
  * buttons and says the rest under the book.
  */
 export const listColumnsClass =
-  "grid grid-cols-[3.25rem_minmax(0,1fr)_auto] items-center gap-x-3 @4xl:grid-cols-[3rem_minmax(0,2.4fr)_minmax(0,1.1fr)_minmax(0,1.3fr)_4.5rem_minmax(0,0.9fr)_minmax(0,0.9fr)_minmax(0,1.2fr)_7rem]";
+  "grid grid-cols-[3.25rem_minmax(0,1fr)_auto] items-center gap-x-3 @4xl:grid-cols-[3rem_minmax(0,2.3fr)_minmax(0,1.1fr)_minmax(0,1.1fr)_4.5rem_minmax(0,0.8fr)_minmax(0,0.8fr)_minmax(0,1.7fr)_7rem]";
 
 /** A cell only a wide list has a column for. */
 export const wideCellClass = "hidden min-w-0 truncate text-sm text-ink/75 @4xl:block";
@@ -52,11 +53,11 @@ const dotStyles: Record<WorkStatus["tone"], string> = {
 /**
  * A work's state: a coloured dot and the words for it.
  *
- * @param props - The state, and optional className.
+ * @param props - The state.
  */
-function StatusLine({ status, className }: { status: WorkStatus; className?: string }) {
+function StatusLine({ status }: { status: WorkStatus }) {
   return (
-    <span className={cn("flex min-w-0 items-center gap-2 text-sm", className)}>
+    <span className="flex min-w-0 items-center gap-2 text-sm">
       <span className={cn("h-2 w-2 shrink-0 rounded-full", dotStyles[status.tone])} aria-hidden />
       <span className={cn("truncate", status.tone === "bad" ? "text-brick-text" : "text-ink/75")}>
         {status.label}
@@ -67,7 +68,8 @@ function StatusLine({ status, className }: { status: WorkStatus; className?: str
 
 /**
  * One row of the Library's list: a work's cover, title, people, what it
- * comes as and where from, its state, and its play or acquire button.
+ * comes as and where from, its state, how well it matches the viewer's
+ * taste, and its play or acquire button.
  *
  * @param props - The work, its state line, handlers and busy flag. With
  *   `onPlay`, a work whose audio is acquired shows a play button; with
@@ -92,6 +94,7 @@ export function WorkRow({
   busy: boolean;
   note?: ReactNode;
 }) {
+  const match = <TasteMatch match={work.taste_match} progress={work.listening} />;
   const series = workSeries(work);
   const formats = workFormats(work);
   const editions = work.edition_count > 1 ? `${work.edition_count} editions` : null;
@@ -131,7 +134,10 @@ export function WorkRow({
         <p className="truncate text-xs text-ink/70 empty:hidden @4xl:hidden">
           {[series, formats === "Audio" ? null : formats, editions].filter(Boolean).join(" · ")}
         </p>
-        <StatusLine status={status} className="mt-0.5 @4xl:hidden" />
+        <span className="mt-0.5 flex items-center gap-3 text-sm @4xl:hidden">
+          <StatusLine status={status} />
+          {match}
+        </span>
         {note}
       </div>
       <span className={wideCellClass} title={narrators}>
@@ -153,7 +159,10 @@ export function WorkRow({
           </span>
         ))}
       </span>
-      <StatusLine status={status} className="hidden @4xl:flex" />
+      <span className="hidden min-w-0 flex-wrap items-center gap-x-3 text-sm @4xl:flex">
+        <StatusLine status={status} />
+        {match}
+      </span>
       <div className="flex shrink-0 items-center justify-end gap-1">
         {onPlay && rowOffersPlay(work) ? (
           <Button

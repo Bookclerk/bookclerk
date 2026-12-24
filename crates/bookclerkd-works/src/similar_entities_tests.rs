@@ -260,6 +260,36 @@ async fn series_alike_are_those_whose_books_are() {
     assert_eq!(genre["work_ids"].as_array().unwrap().len(), 2);
 }
 
+/// A listed series shows the match its own page shows.
+#[tokio::test]
+async fn one_listed_has_the_match_its_page_has() {
+    let files = tempfile::tempdir().unwrap();
+    let model = FakeModel::new();
+    let (state, library) = library(&files, Some(&model)).await;
+    stock(&library, &["W1", "W2", "F1", "F2", "S1", "S2"]).await;
+    embed(&state, &library).await;
+
+    let answer = series_like(&state, &library, "Wings").await;
+    let embers = answer["similar"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|one| one["name"] == "Embers")
+        .unwrap();
+    let id = embers["id"].as_str().unwrap().to_string();
+    let Json(page) = crate::entity_pages::get_series_page(
+        State(state.clone()),
+        HeaderMap::new(),
+        AxumPath(id),
+        Query::try_from_uri(&"/".parse().unwrap()).unwrap(),
+    )
+    .await
+    .unwrap();
+    let page = serde_json::to_value(page).unwrap();
+    assert!(embers["taste_match"].is_u64(), "{embers}");
+    assert_eq!(embers["taste_match"], page["taste_match"], "{page}");
+}
+
 #[tokio::test]
 async fn people_alike_are_told_by_role() {
     let files = tempfile::tempdir().unwrap();
@@ -330,6 +360,7 @@ async fn hidden_books_are_neither_listed_nor_measured() {
                 state,
                 library,
                 scope: Some(&scope),
+                taste: None,
                 kind: Kind::Series,
                 route: "test",
             };
@@ -493,6 +524,7 @@ async fn hidden_books_take_no_places() {
         state: &state,
         library: &library,
         scope: Some(&hides_horror),
+        taste: None,
         kind: Kind::Series,
         route: "test",
     };

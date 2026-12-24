@@ -32,6 +32,7 @@ mod known_for;
 mod library_copy;
 mod linked;
 mod listening;
+mod match_percent;
 mod metadata_enrich;
 mod passages;
 mod people;
@@ -93,6 +94,7 @@ pub use identity::{
 pub use known_for::{known_for, KnownFor, KnownLabel, LabelledBook};
 pub use library_copy::{join_search_library_copies, LibraryCopy};
 pub use linked::{linked_feed_for, LinkedFeed};
+pub use match_percent::match_percent;
 pub use metadata_enrich::{
     enrich_books_from_metadata, MetadataEnrichOptions, DEFAULT_MAX_REQUESTS_PER_RUN,
     METADATA_ENRICH_SOURCE_PREFIX,

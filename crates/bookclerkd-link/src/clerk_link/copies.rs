@@ -38,7 +38,7 @@ use bookclerk_control_plane::{
 };
 use bookclerk_library::{FileProbe, LibraryStore};
 use bookclerk_node_client::{fetch_copy_file, CopyFetchError, OwnerEndpoint};
-use bookclerk_node_proto::{ClerkCopy, COPY_AUTH_SCHEME};
+use bookclerk_node_proto::{ClerkCopy, ClerkFrame, COPY_AUTH_SCHEME};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::library_link::library_copies::{listed, LinkCopies};
@@ -64,12 +64,25 @@ pub struct GrantAsk {
     pub(super) marketplace: String,
     /// The listing's product id.
     pub(super) product_id: String,
+    /// The languages this install keeps, best first; empty for the copy as
+    /// the library plays it.
+    pub(super) languages: Vec<String>,
     /// Where the answer goes: the copy, or `None` when the library did not
     /// grant one.
     pub(super) reply: oneshot::Sender<Option<ClerkCopy>>,
 }
 
 impl GrantAsk {
+    /// The `copy.grant` that asks for it.
+    pub(super) fn frame(&self) -> ClerkFrame {
+        ClerkFrame::CopyGrant {
+            store: self.store.clone(),
+            marketplace: self.marketplace.clone(),
+            product_id: self.product_id.clone(),
+            languages: self.languages.clone(),
+        }
+    }
+
     /// True when `granted` echoes this ask's listing.
     pub(super) fn answered_by(&self, granted: &ClerkCopy) -> bool {
         granted.store == self.store
@@ -201,6 +214,7 @@ pub async fn ask_grant(
         store: listing.store.to_string(),
         marketplace: listing.marketplace.to_string(),
         product_id: listing.product_id.to_string(),
+        languages: bookclerk_node_proto::copy_grant_languages(listing.languages),
         reply,
     };
     // A reader with a full queue is busy; the title comes from its store.

@@ -2,6 +2,7 @@ import {
   MAX_WORKS_FILTER_VALUES,
   type FacetValue,
   type FacetValuesPage,
+  type FixedFacet,
   type GenreFacet,
   type WorkFacet,
   type WorkSummary,
@@ -9,6 +10,7 @@ import {
   type WorksPage,
   type WorksQuery,
 } from "@/lib/api";
+import { TASTE_MATCH_FILTERS } from "@/lib/tasteMatch";
 
 /** The detail dialog's clickable metadata kinds (see `TitleDetailModal`). */
 export type MetaSearchKind = "authors" | "narrators" | "series" | "genres";
@@ -247,7 +249,11 @@ export const FILTER_LISTS: readonly { facet: WorkFacet; label: string }[] = [
   { facet: "collection", label: "Collection" },
   { facet: "tag", label: "My tags" },
   { facet: "progress", label: "My progress" },
+  { facet: "match", label: "Match with your taste" },
 ];
+
+/** The filters that read something of the person's own. */
+export const PERSONAL_FACETS: readonly WorkFacet[] = ["tag", "progress", "match"];
 
 /** Most values {@link readFacetValues} reads for one list. */
 export const MAX_FACET_VALUES = 5000;
@@ -298,6 +304,7 @@ export const NAMED_VALUES: Partial<Record<WorkFacet, readonly NamedValue[]>> = {
     { value: "finished", label: "Finished" },
     { value: "not_finished", label: "Not finished" },
   ],
+  match: TASTE_MATCH_FILTERS,
 };
 
 /** Headings of the genre vocabulary's facets, in list order. */
@@ -347,7 +354,7 @@ export function genreMenu(values: FacetValue[]): FacetOption[] {
 /**
  * The choices of one filter list.
  *
- * Progress has fixed choices; series adds "No series" first; every other
+ * Progress and the taste match have fixed choices; series adds "No series" first; every other
  * facet lists the values the library's works have, read page by page (up
  * to {@link MAX_FACET_VALUES}), with how many have each. Genres come back
  * as the vocabulary tree (see {@link genreMenu}).
@@ -357,11 +364,11 @@ export function genreMenu(values: FacetValue[]): FacetOption[] {
  * @returns The choices, in list order.
  */
 export async function readFacetValues(
-  fetchPage: (facet: Exclude<WorkFacet, "progress">, cursor?: string) => Promise<FacetValuesPage>,
+  fetchPage: (facet: Exclude<WorkFacet, FixedFacet>, cursor?: string) => Promise<FacetValuesPage>,
   facet: WorkFacet,
 ): Promise<FacetOption[]> {
   const named = NAMED_VALUES[facet];
-  if (facet === "progress") return [...(named ?? [])];
+  if (facet === "progress" || facet === "match") return [...(named ?? [])];
   const values: FacetValue[] = [];
   let cursor: string | undefined;
   do {
@@ -449,24 +456,24 @@ export function withFilter(
 }
 
 /**
- * Whether the filters read the person's own tags or progress, which change
- * without a new revision of the works list.
+ * Whether the filters read the person's own tags, progress or taste, which
+ * change without a new revision of the works list.
  *
  * @param filters - The filters.
  * @returns True when a reload must read the loaded range again.
  */
 export function isPersonalFilter(filters: WorksFilters): boolean {
-  return Boolean(filters.tag?.length || filters.progress?.length);
+  return Boolean(PERSONAL_FACETS.some((facet) => filters[facet]?.length));
 }
 
 /**
- * The filters without those that read the person's own tags or progress.
+ * The filters without those that read the person's own tags, progress or taste.
  *
  * @param filters - The filters.
  * @returns The rest, or `filters` itself when there are none to take off.
  */
 export function withoutPersonal(filters: WorksFilters): WorksFilters {
   return isPersonalFilter(filters)
-    ? withFilter(withFilter(filters, "tag", []), "progress", [])
+    ? PERSONAL_FACETS.reduce((rest, facet) => withFilter(rest, facet, []), filters)
     : filters;
 }

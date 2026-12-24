@@ -79,6 +79,7 @@ fn shared_routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(crate::library_meaning::get_meaning_status))
         .routes(routes!(crate::library_meaning::list_similar_works))
         .routes(routes!(crate::taste_radar::taste_radar))
+        .routes(routes!(crate::taste_match::taste_matches))
         .routes(routes!(
             crate::my_taste::get_my_taste,
             crate::my_taste::patch_my_taste

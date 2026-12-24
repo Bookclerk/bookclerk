@@ -180,6 +180,23 @@ towards your taste at all.
 Your rows use the same groups: a book close to one of them ranks higher,
 and a book close to several ranks higher still.
 
+### How well a book matches
+
+In the Library, a small radar with a percentage says the same in one
+number: how well that book goes with your taste, from 0 to 100 %. It comes
+from the group the book is closest to, so a book does not have to suit all
+of your taste to score high. About 80 % and up is a strong match, and 60 % a
+good one.
+
+Books you started or finished show no percentage. Neither does a book
+Bookclerk has not read closely enough yet, and nobody sees one before they
+have a taste. The number changes as you finish, rate and wish for books.
+
+Sort the Library by **For you** to see the best matches first, or open
+**Filters** and pick **Match with your taste** to see only good ones. To hide
+the percentages, open the account menu, then **Preferences**, and turn off
+**Show how well books match my taste**.
+
 ## My taste
 
 Open **My taste** at the top of Discover, or in the account menu, to see the

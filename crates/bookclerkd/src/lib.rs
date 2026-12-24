@@ -106,7 +106,7 @@ pub(crate) use bookclerkd_media::{
 pub(crate) use bookclerkd_works::{
     catalog_fill, discover_events, discover_jobs, edition_lookup, embedding, follows,
     library_index, library_works, passage_lookup, person_lookup, search_index, search_rerank,
-    taste_radar, wish_intake,
+    taste_match, taste_radar, wish_intake,
 };
 
 // Modules that moved to `bookclerkd-node` and `bookclerkd-link`, under the

@@ -90,15 +90,7 @@ impl LibraryCopies for LinkCopies {
         // A copy from another store only replaces the store download when
         // it is the better one, so it is offered only when no library has
         // a copy from the title's own store.
-        // Only the languages a copy.grant can carry: a code the frame
-        // would refuse is left out rather than losing the whole request.
-        let languages: Vec<String> = listing
-            .languages
-            .iter()
-            .filter(|language| bookclerk_node_proto::is_probe_language(language))
-            .take(bookclerk_node_proto::MAX_COPY_LANGUAGES)
-            .cloned()
-            .collect();
+        let languages = bookclerk_node_proto::copy_grant_languages(listing.languages);
         let mut other_store = None;
         for link in links.into_iter().filter(takes_copies) {
             // A library that is not connected now is not waited for: the

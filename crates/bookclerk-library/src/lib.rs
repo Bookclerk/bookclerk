@@ -197,7 +197,7 @@ pub use models::{
     EventSubscriberCatalogRecord, EventSubscriberNodeRecord, EventWakeGrant, GlobalQueueEntry,
     HeldAs, JobClaimCursor, JobClaimPage, JobFence, JobKind, JobPayload, JobRecord,
     JobResourceClass, JobState, JobTempPath, JobTrigger, LibraryLayout, ListeningProgressRecord,
-    OidcClientRecord, OperatorSessionRecord, PendingWakeProgress, PortalIdentity,
+    MatchPercent, OidcClientRecord, OperatorSessionRecord, PendingWakeProgress, PortalIdentity,
     PortalSessionKind, PortalSessionRecord, PublishDomainEventOutcome, PublishDomainEventSpec,
     QueueWisher, ReadingShelf, RequestStatus, SecurityAuditEvent, StoredPasskey,
     StorefrontAllowance, TasteChart, TasteHolder, TasteTitle, TitleRequestRecord,
@@ -285,7 +285,8 @@ pub use store::{
     entity_pages::{
         BrowseKind, EntityBrowseCursor, EntityBrowsePage, EntityBrowseRow, EntityRef,
         EntityStoreText, EntityWorks, PersonPageRows, PersonRole, SeriesEntryRow, SeriesPageRows,
-        MAX_BROWSE_CURSOR_BYTES, MAX_BROWSE_CURSOR_FIELD_BYTES,
+        TastePageCursor, TastePageCursorError, MAX_BROWSE_CURSOR_BYTES,
+        MAX_BROWSE_CURSOR_FIELD_BYTES,
     },
     event_outbox::{deliver_after_for, prepare_publish_domain_event, EventPruneStep},
     evidence_checks::{
@@ -409,12 +410,13 @@ pub use store::{
     SharedGoalBody, StatsAsk, StatsPeriod, StatsSettingsBody, MAX_SHARED_GOAL_HOURS,
 };
 pub use store::{
-    parse_taste_axis_request, parse_taste_radar_request, parse_taste_settings_request,
-    AxisChoiceBody, RadarBook, RadarRequest, TasteSettingsBody, MAX_RADAR_TITLE_BYTES,
+    parse_taste_axis_request, parse_taste_matches_request, parse_taste_radar_request,
+    parse_taste_settings_request, AxisChoiceBody, MatchesRequest, RadarBook, RadarRequest,
+    TasteSettingsBody, MAX_MATCH_BOOKS, MAX_RADAR_TITLE_BYTES,
 };
 pub use store::{
-    parse_works_filters, ListeningStage, WorkListening, WorkRowNames, WorksFilters,
-    MAX_WORKS_FILTER_VALUES, MAX_WORKS_FILTER_VALUE_BYTES,
+    parse_works_filters, ByTaste, ListeningStage, MatchFloor, WorkListening, WorkRowNames,
+    WorksFilters, MAX_WORKS_FILTER_VALUES, MAX_WORKS_FILTER_VALUE_BYTES,
 };
 pub use store::{
     passage_backoff, NewVector, PassageWork, SpaceCoverage, StampedVector, StoredPassage,
