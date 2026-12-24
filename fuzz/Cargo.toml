@@ -217,6 +217,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "listening_history_reply"
+path = "fuzz_targets/listening_history_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "metadata_editions_reply"
 path = "fuzz_targets/metadata_editions_reply.rs"
 test = false
@@ -821,6 +828,13 @@ bench = false
 [[bin]]
 name = "follow_request"
 path = "fuzz_targets/follow_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "stats_request"
+path = "fuzz_targets/stats_request.rs"
 test = false
 doc = false
 bench = false

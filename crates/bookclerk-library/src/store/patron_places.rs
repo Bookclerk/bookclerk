@@ -71,6 +71,8 @@ pub struct EditionPlace {
 pub enum PatronShare {
     /// Where they are in a book.
     Places,
+    /// Their listening: how much, when and what.
+    Stats,
 }
 
 impl PatronShare {
@@ -78,6 +80,15 @@ impl PatronShare {
     fn column(self) -> patron_sharing::Column {
         match self {
             Self::Places => patron_sharing::Column::Places,
+            Self::Stats => patron_sharing::Column::Stats,
+        }
+    }
+
+    /// The choice a row holds.
+    fn of(self, row: &patron_sharing::Model) -> bool {
+        match self {
+            Self::Places => row.places != 0,
+            Self::Stats => row.stats != 0,
         }
     }
 }
@@ -122,49 +133,64 @@ pub struct WorkPlaces {
 }
 
 impl LibraryStore {
-    /// Whether a patron shows their place in a book to the patrons who play
-    /// it too, and so sees theirs. A patron who never chose does.
-    ///
-    /// # Errors
-    ///
-    /// Returns the read error; callers show nobody then.
-    pub async fn shares_places(&self, user_id: i64) -> Result<bool> {
-        Ok(patron_sharing::Entity::find_by_id(user_id)
-            .one(&self.db)
-            .await
-            .map_err(LibraryError::Orm)?
-            .is_none_or(|row| row.places != 0))
-    }
-
-    /// Stores whether a patron shows their place in a book, and tells open
-    /// players to read again.
+    /// Whether a patron shows one thing to the other patrons, and so sees
+    /// theirs. A patron who never chose does.
     ///
     /// # Arguments
     ///
     /// * `user_id` - The patron.
+    /// * `share` - What would be shown.
+    ///
+    /// # Errors
+    ///
+    /// Returns the read error; callers show nobody then.
+    pub async fn shares(&self, user_id: i64, share: PatronShare) -> Result<bool> {
+        Ok(patron_sharing::Entity::find_by_id(user_id)
+            .one(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?
+            .is_none_or(|row| share.of(&row)))
+    }
+
+    /// Stores whether a patron shows one thing to the other patrons, and
+    /// tells open pages to read again.
+    ///
+    /// # Arguments
+    ///
+    /// * `user_id` - The patron.
+    /// * `share` - What is shown.
     /// * `shares` - False hides them from the others, and the others from
     ///   them.
     ///
     /// # Errors
     ///
     /// Returns the database error.
-    pub async fn set_shares_places(&self, user_id: i64, shares: bool) -> Result<()> {
+    pub async fn set_shares(&self, user_id: i64, share: PatronShare, shares: bool) -> Result<()> {
         let now = now_str();
-        let places = i64::from(shares);
         let statements = vec![
             batch::exec(
-                "INSERT OR IGNORE INTO patron_sharing (user_id, places, updated_at) \
-                 SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM users WHERE id = ?)",
+                "INSERT OR IGNORE INTO patron_sharing (user_id, updated_at) \
+                 SELECT ?, ? WHERE EXISTS (SELECT 1 FROM users WHERE id = ?)",
                 vec![
                     batch::int(user_id),
-                    batch::int(places),
                     batch::text(&now),
                     batch::int(user_id),
                 ],
             ),
             batch::exec(
-                "UPDATE patron_sharing SET places = ?, updated_at = ? WHERE user_id = ?",
-                vec![batch::int(places), batch::text(&now), batch::int(user_id)],
+                match share {
+                    PatronShare::Places => {
+                        "UPDATE patron_sharing SET places = ?, updated_at = ? WHERE user_id = ?"
+                    }
+                    PatronShare::Stats => {
+                        "UPDATE patron_sharing SET stats = ?, updated_at = ? WHERE user_id = ?"
+                    }
+                },
+                vec![
+                    batch::int(i64::from(shares)),
+                    batch::text(&now),
+                    batch::int(user_id),
+                ],
             ),
             bump(LiveTopic::Playback),
         ];
@@ -193,7 +219,7 @@ impl LibraryStore {
     ///
     /// Returns the read error.
     pub async fn patron_places(&self, reader: i64, work_id: &str) -> Result<WorkPlaces> {
-        if !self.shares_places(reader).await? {
+        if !self.shares(reader, PatronShare::Places).await? {
             return Ok(WorkPlaces::default());
         }
         let tellings = self.tellings_of_work(work_id).await?;
