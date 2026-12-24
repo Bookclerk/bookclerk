@@ -262,10 +262,14 @@ The daemon offers the same operations to an operator session:
 - A line under the name says what the plugin is for, from the
   [`description`](../plugins/manifest.md#description) of the package
   installed on this node.
-- The Deployed switch writes this node's deployment (after consent, when
-  needed).
+- The switch beside a plugin writes this node's deployment (after consent,
+  when needed).
+- The shield beside it opens its consent again, to read or change.
+- Its page, `/settings/plugins/<id>`, has its settings, where it runs, its
+  permission and its version. An instance that is not the default has its
+  instance id in the address.
 - Secret fields are write-only.
-- Save writes the document with compare-and-swap.
+- Each setting is saved on its own, with compare-and-swap.
 
 `PATCH /api/settings` no longer edits plugin keys (see
 [Configuration](configuration.md) for the keys it takes).
@@ -494,7 +498,8 @@ A node is **live** while its last heartbeat is younger than three
 intervals (90 s). A node where only the CLI ran has no heartbeat and is
 never live.
 
-**Draining** a node (`nodes set --drain`, or the Drain button) stops the
+**Draining** a node (`nodes set --drain`, or **Take no new work** in
+**Settings → Branches**) stops the
 scheduler placing anything there and moves its scheduled replicas
 elsewhere. Deployments made by hand keep running.
 
@@ -600,7 +605,7 @@ over, a paused scheduler cannot replay its old plan.
 
 - `plugins deploy|undeploy` and the deployment API refuse a placed
   instance (409).
-- The Settings Deployed switch is read-only for it.
+- Its switch in Settings is read-only.
 - Enrollment records a new node `unplaced` for it, rather than `present`.
 
 `plugins deploy --manual` (or deleting the placement) hands the
@@ -624,11 +629,13 @@ In the web app:
 - `GET /api/config/plugin-instances` and the Settings plugin groups carry
   each instance's `placement` (requested and placed replicas,
   constraints, detail).
-- **Settings → Plugins** shows "Placed n/m" on the row. Expanded, it has
-  replica and label fields, and **Manage by hand**.
-- **Settings → Branches** shows each node's heartbeat, reservations and
-  measured use against its budget, and availability. It has fields for
-  the budgets and labels, and a Drain switch.
+- **Settings → Plugins** says "On 1 of 2 branches" on the row. Under **Where
+  it runs**, the plugin's page has **Chosen by** (you, on each branch, or
+  Bookclerk), and the number of branches and their label.
+- **Settings → Branches** shows each node's reservations and measured use
+  against its budget, with its heartbeat and availability under **About
+  this branch**. It has fields for the budgets and labels, and **Take no
+  new work** to drain it.
 
 ### Node-local instances
 

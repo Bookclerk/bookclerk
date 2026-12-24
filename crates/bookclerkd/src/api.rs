@@ -50,6 +50,7 @@ use crate::jobs::{
     enqueue_acquire, enqueue_integration_scan, enqueue_listen_sync, enqueue_scan, AdmitJob,
 };
 use crate::openapi::{Access, DocumentedGroup, RouteGroup};
+use crate::output_example::{output_example, OutputExample};
 
 pub use bookclerkd_core::api::*;
 
@@ -547,6 +548,21 @@ pub struct PluginSettingsGroup {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "Buys and downloads audiobooks from your Libro.fm account.")]
     description: Option<String>,
+    /// The plugin's own name, as its installed manifest says; absent when
+    /// the manifest names none or the plugin is not on this node.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "Libro.fm")]
+    name: Option<String>,
+    /// The installed version; absent when the plugin is not on this node.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "0.2.0")]
+    version: Option<String>,
+    /// What the plugin provides, as the wire names of its entrypoints
+    /// (`storefront`, `metadata`, `notifier`, and similar). Empty when the
+    /// plugin is not on this node.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schema(example = json!(["storefront"]))]
+    entrypoints: Vec<String>,
     /// Editable options for this plugin, including `.enabled`.
     pub settings: Vec<PluginSettingOption>,
     /// Plugin instance this group edits; absent for a bootstrap database adapter.
@@ -619,6 +635,10 @@ pub struct SettingsResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = 7)]
     pub output_revision: Option<i64>,
+    /// Where a sample book would be saved under the `output.*` values in
+    /// `settings`; absent when `core.output` could not be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output_example: Option<OutputExample>,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -3412,6 +3432,9 @@ pub fn build_database_settings_group(
         provenance: None,
         logo: None,
         description: None,
+        name: None,
+        version: None,
+        entrypoints: Vec::new(),
         settings: options,
         plugin_instance_id: None,
         display_name: None,
@@ -3424,6 +3447,16 @@ pub fn build_database_settings_group(
         deliverability_check: false,
         present_on: Vec::new(),
     }
+}
+
+/// The wire names of the entrypoints a plugin's manifest declares.
+fn entrypoint_names(plugin: &bookclerk_plugin_host::DiscoveredPlugin) -> Vec<String> {
+    plugin
+        .manifest
+        .entrypoints
+        .iter()
+        .map(|entrypoint| entrypoint.wire_name().to_string())
+        .collect()
 }
 
 /// Settings groups: one per plugin instance from the control plane, plus the
@@ -3451,6 +3484,9 @@ async fn plugin_settings_snapshot(
         let mut group = build_database_settings_group(config, &plugin.manifest.id, table);
         group.logo = settings_logo_from_manifest(plugin);
         group.description = plugin.manifest.description.clone();
+        group.name.clone_from(&plugin.manifest.name);
+        group.version.clone_from(&plugin.manifest.version);
+        group.entrypoints = entrypoint_names(plugin);
         let spec = config.database.plugin.trim();
         let enabled =
             !spec.is_empty() && bookclerk_plugin_host::plugin_matches_occupancy(plugin, spec);
@@ -3684,6 +3720,9 @@ pub fn instance_settings_group(
         provenance: plugin.map(|plugin| plugin.identity.provenance.to_string()),
         logo: plugin.and_then(settings_logo_from_manifest),
         description: plugin.and_then(|plugin| plugin.manifest.description.clone()),
+        name: plugin.and_then(|plugin| plugin.manifest.name.clone()),
+        version: plugin.and_then(|plugin| plugin.manifest.version.clone()),
+        entrypoints: plugin.map(entrypoint_names).unwrap_or_default(),
         settings: options,
         plugin_instance_id: Some(view.plugin_instance_id.clone()),
         display_name: (!view.display_name.is_empty()).then(|| view.display_name.clone()),
@@ -4840,16 +4879,19 @@ pub async fn get_settings(
     let mut settings = current_settings_snapshot(&cfg);
     // `output.*` comes from the `core.output` document itself, so a relative
     // `widevine_cdm` reads back as stored rather than resolved for this host.
-    let output_revision = match bookclerk_control_plane::load_output(&library).await {
-        Ok(doc) => {
-            insert_output_settings(&mut settings, &doc.body);
-            Some(doc.revision)
-        }
-        Err(err) => {
-            tracing::warn!(error = %err, "core.output unavailable for settings");
-            None
-        }
-    };
+    let (output_revision, output_example) =
+        match bookclerk_control_plane::load_output(&library).await {
+            Ok(doc) => {
+                insert_output_settings(&mut settings, &doc.body);
+                let mut output = cfg.output.clone();
+                doc.body.apply_to(&mut output, None);
+                (Some(doc.revision), Some(output_example(&output)))
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "core.output unavailable for settings");
+                (None, None)
+            }
+        };
     // `cache.*` comes from the `core.cache` document, or its defaults when
     // nobody has written one.
     match bookclerk_control_plane::load_cache_settings(&library).await {
@@ -4928,6 +4970,7 @@ pub async fn get_settings(
             .cpu_rate_percent
             .map(|n| effective_cpu_cores(Some(percent_to_cores(n)))),
         output_revision,
+        output_example,
     }))
 }
 

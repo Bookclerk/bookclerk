@@ -69,9 +69,10 @@ so you unlock the operator settings from your own account:
 1. As the Owner, open **Settings → Your account** and turn on **Operator
    access**. Confirm with your password or passkey.
 2. Open **Settings → Plugins**.
-3. Enable each store you buy from. Bookclerk first shows what the plugin
+3. Turn on each store you buy from. Bookclerk first shows what the plugin
    asks for, such as the store web addresses it needs to reach.
-4. Approve it to turn the store on.
+4. Accept it to turn the store on. The shield beside a plugin shows what you
+   allowed, at any time.
 
 ## 5. Connect a store
 
@@ -98,9 +99,9 @@ inside `BookclerkFiles`. To save them somewhere else, see
 [Where your books go](where-books-go.md).
 
 > [!IMPORTANT]
-> Bookclerk downloads nothing on its own until you turn on **Auto acquire**
-> in **Settings → Getting books**. Leave it off until you are happy with
-> where files land.
+> Bookclerk downloads nothing on its own until you turn on **Acquire new
+> books on its own** in **Settings → Getting books**. Leave it off until you
+> are happy with where files land.
 
 ## Next steps
 

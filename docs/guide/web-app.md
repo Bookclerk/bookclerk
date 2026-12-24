@@ -118,11 +118,14 @@ Settings is a list of pages in four groups. You see the ones you can use:
 
 - Not sure where something is? Type it in **Find a setting** at the top of
   the list, such as `passkey` or `explicit`.
-- Every page, and every patron's own page, has an address you can bookmark
+- Every page, and the page of every patron and plugin, has an address you can bookmark
   or send, and the browser's Back button returns to where you were.
 - On a phone, Settings opens on the list, and each page has a link back.
-- A red dot beside **All patrons** means someone is waiting to be let back
-  in.
+- A red dot beside a page means it needs you: under **All patrons** someone
+  waits to be let back in, under **Plugins** one asks for something you have
+  not allowed yet.
+- A switch or a choice is saved as soon as you make it. A text has its own
+  **Save**.
 - An Owner turns on the operator's pages with **Operator access** in **Your
   account**. It ends by itself after 15 minutes, or when you choose **End
   now**.

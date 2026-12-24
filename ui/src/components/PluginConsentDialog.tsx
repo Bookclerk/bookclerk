@@ -532,6 +532,11 @@ export function PluginConsentDialog({
   const limits = consent.limits;
   const isWorkerd = consent.runtime === "workerd";
   const brandName = brand?.name?.trim() || request.pluginId || consent.plugin_id;
+  // Opened again on a plugin already allowed: it says what holds now.
+  const accepted =
+    consent.covered && existing?.approvedAt
+      ? new Date(existing.approvedAt).toLocaleDateString(undefined, { dateStyle: "long" })
+      : null;
   const knownBindings = uniqueValues([
     ...(limits.known_bindings ?? []),
     ...request.bindings,
@@ -801,7 +806,7 @@ export function PluginConsentDialog({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-scrim px-4 py-8 sm:items-center sm:py-10"
+      className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-scrim px-4 py-8 sm:py-10"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && !busy) onCancel();
       }}
@@ -811,7 +816,7 @@ export function PluginConsentDialog({
         aria-modal="true"
         aria-labelledby={titleId}
         tabIndex={-1}
-        className="consent-dialog-enter w-full max-w-md overflow-hidden rounded-xl border border-ink/10 bg-paper shadow-xl outline-none"
+        className="consent-dialog-enter w-full sm:my-auto max-w-md overflow-hidden rounded-xl border border-ink/10 bg-paper shadow-xl outline-none"
       >
         <div className="h-1 bg-teal" style={accentStyle} />
 
@@ -871,11 +876,14 @@ export function PluginConsentDialog({
             id={titleId}
             className="mt-5 font-display text-2xl font-semibold tracking-tight text-ink"
           >
-            Permissions requested
+            {accepted ? `What ${brandName} may do` : "Permissions requested"}
           </h2>
           <p className="mt-1.5 text-sm text-ink/70">
-            Review the requested grants, then accept to enable. Expand a section to adjust advanced
-            configuration.
+            {accepted
+              ? `Accepted on ${accepted}. A change applies once you save it.`
+              : existing
+                ? "It asks for more than you accepted before. Open a section to change it."
+                : "Review what it asks for, then accept to turn it on. Open a section to change it."}
           </p>
         </div>
 
@@ -900,7 +908,7 @@ export function PluginConsentDialog({
             </div>
           ) : null}
           <p className="pb-1 pt-3 text-[11px] font-semibold uppercase tracking-[0.08em] text-ink/70">
-            This plugin would like to
+            {accepted ? "This plugin may" : "This plugin would like to"}
           </p>
 
           <ConsentSection
@@ -1416,14 +1424,10 @@ export function PluginConsentDialog({
           ) : null}
 
           <p className="border-t border-ink/10 py-4 text-xs leading-relaxed text-ink/70">
-            Approving enables this plugin under the grant you configure. Removing capabilities the
-            guest needs may break it. Bookclerk enforces the grant; it does not guarantee guest
-            behaviour afterward.
-            {consent.covered ? (
-              <span className="mt-1 block text-teal-text">
-                A covering grant is already stored; saving updates it.
-              </span>
-            ) : null}
+            {accepted
+              ? "Taking away something the plugin needs may break it."
+              : "Accepting lets this plugin run with what you allow here. Taking away something it needs may break it."}{" "}
+            Bookclerk holds the plugin to this; what it does within it is up to the plugin.
           </p>
         </div>
 
@@ -1499,7 +1503,7 @@ export function PluginConsentDialog({
               })
             }
           >
-            {busy ? "Approving..." : "Accept"}
+            {busy ? "Saving…" : accepted ? "Save" : "Accept"}
           </Button>
         </div>
       </div>

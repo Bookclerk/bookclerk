@@ -38,6 +38,19 @@ and make a new one.
 Each person connects their own store accounts on **Accounts**. Their books
 join the shared library; their passwords stay theirs.
 
+### What patrons see of each other
+
+Patrons who have started the same book can be told how far the others are,
+by chapter number, so nobody gives the story away. It starts on.
+
+- To hide your own place, open **Settings → Your account** and turn off
+  **Show my place in books** under **What other patrons see**. Others no
+  longer see yours, and you no longer see theirs.
+- To turn it off for everyone, an Owner, or an Administrator who may set
+  patron limits, opens **Settings → What patrons can do** and turns off
+  **Show each other's place in a book** under **Between patrons**. Each
+  patron's own choice is kept for when it is on again.
+
 ## Limit what a patron sees
 
 An Owner or Administrator can limit which books a Member sees, for

@@ -655,8 +655,8 @@ bootstrap files and asks you to restart `bookclerkd`.
 
 ### Listing and removing
 
-**Settings → Branches** on the library (operator or Owner) lists every owner
-node, this server first, and who approved it (`GET /api/config/shared-branches`).
+**Settings → Branches** on the library (operator or Owner) has a card for
+every owner node, this server first (`GET /api/config/shared-branches`).
 Another user sees only the ones they own.
 
 A shared branch that isn't running can be removed there
@@ -1370,7 +1370,7 @@ all on by default:
   and A no longer counts B as holding what it got from B. Files already
   delivered stay in A's outputs. B also lists nothing in answer to A's
   catalog questions.
-- **Include books from my own branches.** Off: B shares only books
+- **Pass on books from my own branches.** Off: B shares only books
   acquired on B itself, and C's titles are withdrawn from A on the next
   pass.
 - **List my members' books to <library>.** Off: B answers A's catalog
@@ -1419,9 +1419,9 @@ The same people may change them, through the same routes:
 
 ### Branch titles on the library
 
-**Settings → Branches** on A lists each branch with its owner, what it
-shares (read-only, because B's operator or an Owner of B sets it), counts
-of its titles, and A's **Acquire all of this branch's members' books**
+Under **Books it brings**, **Settings → Branches** on A says for each branch
+what it shares (read-only, because B's operator or an Owner of B sets it), counts
+of its titles, and A's **Acquire every member's books from this branch**
 (see [Acquiring all of a branch's members'
 books](#acquiring-all-of-a-branchs-members-books)).
 
@@ -1701,7 +1701,7 @@ stopping, or at once when it stops cleanly.
 
 ## Leaving
 
-Open **Settings → Branches → Leave library**, or run
+Open **Settings → Branches → Leave this library**, or run
 `bookclerk libraries leave [--library <id>]`.
 
 1. The branch tells the library first, with a `node.leaving` frame. The

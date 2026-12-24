@@ -81,6 +81,7 @@ use. Nothing runs on the branch until its operator approves each one in
 **Settings → Branches**.
 
 The same page shows what each plugin may reach, and lets you limit it.
+Under **Allowed plugins of those libraries**, you can take that back later.
 
 ## What the library can ask of a branch
 
@@ -292,7 +293,7 @@ A **clerk** is not a branch: it only shows a person their books (see
 
 ## Leave a library
 
-On the branch, open **Settings → Branches → Leave library**. To keep seeing
+On the branch, open **Settings → Branches → Leave this library**. To keep seeing
 your books there, choose **Use a library card instead** (see
 [Switch between a card and a branch](#switch-between-a-card-and-a-branch)).
 

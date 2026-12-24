@@ -10,8 +10,8 @@ Out of the box, books go to the `Audiobooks` folder inside Bookclerk's
 files folder. That is `BookclerkFiles` when you started with `cargo dev`.
 
 To use another folder, such as the one your Audiobookshelf or Plex server
-reads, the operator changes the **local** plugin's `root` setting in
-**Settings → Plugins**.
+reads, the operator opens **Local output** in **Settings → Plugins** and changes
+**Output root**.
 
 ## Cloud storage
 
@@ -20,8 +20,8 @@ same way, such as MinIO.
 
 1. Start Bookclerk with the optional plugins (`cargo dev --optional`),
    which include **s3**.
-2. The operator enables **s3** in **Settings → Plugins**.
-3. The operator fills in the bucket name and keys.
+2. The operator turns **s3** on in **Settings → Plugins**.
+3. The operator opens it there and fills in the bucket name and keys.
 
 You can use a folder and cloud storage at the same time. Each new book goes
 to every destination that is turned on, unless the operator gives a
@@ -42,7 +42,10 @@ to the places that want it (see
 - **audiobookshelf**, the default, puts each book in an author and series
   folder that Audiobookshelf understands.
 - **classic** matches Libation's defaults.
-- Or write your own folder and file templates.
+- Or turn to **Name it myself** and write your own folder and file
+  templates.
+
+The top of the page shows where the next book would be saved.
 
 The same page also sets:
 
