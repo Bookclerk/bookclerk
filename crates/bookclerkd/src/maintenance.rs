@@ -62,8 +62,8 @@ pub enum Duty {
     /// Every [`RecordPruneStep`]: expired OIDC codes and refresh tokens,
     /// portal sessions, spent claim tickets, invites and enrollment links,
     /// finished uploads, abandoned storage-scan inventories, audit rows and
-    /// notifications past their windows; then expired replay receipts in
-    /// bounded steps.
+    /// notifications past their windows; then chapter lists nothing names
+    /// and expired replay receipts, both in bounded steps.
     RecordRetention,
 }
 
@@ -214,10 +214,38 @@ async fn run_duty(
                 }
                 removed += library.prune_record_step(step, now).await?;
             }
+            removed += prune_chapter_lists(library, fence).await?;
             removed += prune_receipts(library, fence, now).await?;
             Ok(removed)
         }
     }
+}
+
+/// Most chapter-list steps one pass runs; a larger backlog waits for the
+/// next pass.
+const CHAPTER_LIST_PRUNE_STEPS: u32 = 20;
+
+/// Deletes chapter lists that nothing names any more in steps of
+/// [`bookclerk_library::CHAPTER_LIST_PRUNE_BATCH`], checking the lease
+/// before each, until a step finds less than a full batch or
+/// [`CHAPTER_LIST_PRUNE_STEPS`] have run. Returns how many lists it
+/// removed.
+async fn prune_chapter_lists(
+    library: &LibraryStore,
+    fence: &mut LeaseFence<'_>,
+) -> bookclerk_library::Result<u64> {
+    let mut removed = 0;
+    for _ in 0..CHAPTER_LIST_PRUNE_STEPS {
+        fence.check().await?;
+        let step = library
+            .prune_chapter_lists(bookclerk_library::CHAPTER_LIST_PRUNE_BATCH)
+            .await?;
+        removed += step.deleted;
+        if step.found < u64::from(bookclerk_library::CHAPTER_LIST_PRUNE_BATCH) {
+            break;
+        }
+    }
+    Ok(removed)
 }
 
 /// Most bounded receipt-expiry steps one pass runs; a larger backlog
