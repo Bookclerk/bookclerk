@@ -274,6 +274,9 @@ The daemon offers the same operations to an operator session:
 - The switch beside a plugin writes this node's deployment (after consent,
   when needed).
 - The shield beside it opens its consent again, to read or change.
+- For a plugin with an active installed version, the consent dialog shows
+  and changes that version's grant, as `plugins approve` does. It applies on
+  every node, and a running guest restarts under it.
 - Its page, `/settings/plugins/<id>`, has its settings, where it runs, its
   permission and its version. An instance that is not the default has its
   instance id in the address.

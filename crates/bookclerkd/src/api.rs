@@ -4410,7 +4410,120 @@ fn resolve_consent_plugin<'a>(
     })
 }
 
-/// Loads the consent dialog for one plugin, including coverage against the stored grant.
+/// What a plugin's consent dialog reads and writes.
+struct ConsentSubject {
+    /// The plugin, with the manifest of the version its guests run.
+    plugin: bookclerk_plugin_host::DiscoveredPlugin,
+    /// The active library version, whose recorded grant every node's guest
+    /// runs under; `None` for a plugin of this host alone, whose grant is in
+    /// the host's grant file.
+    version: Option<bookclerk_control_plane::PluginVersion>,
+    /// The approval in force or, for a version nobody approved yet, the
+    /// plugin's newest earlier one.
+    stored: Option<PluginGrant>,
+    /// Whether `stored` is the approval the plugin runs under.
+    in_force: bool,
+}
+
+/// Finds what the consent dialog of `plugin` speaks for.
+///
+/// A library install takes its approval from the version's row, so the dialog
+/// shows and changes that one, as `bookclerk plugins approve` does. The
+/// approved setting destinations always come from this host's `store`.
+///
+/// # Errors
+///
+/// A 500 when the library cannot be read or the version's manifest does not
+/// parse.
+async fn consent_subject(
+    state: &AppState,
+    plugin: &bookclerk_plugin_host::DiscoveredPlugin,
+    store: &PluginGrantStore,
+) -> Result<ConsentSubject, StatusCode> {
+    let key = plugin.plugin_key().canonical();
+    let local = store.get_by_plugin_key(key).cloned();
+    let failed = |err: &dyn std::fmt::Display| {
+        tracing::error!(error = %err, plugin_key = %key, "failed to read a plugin's installed version");
+        StatusCode::INTERNAL_SERVER_ERROR
+    };
+    let library = state.library_snapshot().await;
+    let version = bookclerk_control_plane::load_active_version(&library, key)
+        .await
+        .map_err(|err| failed(&err))?;
+    let mut plugin = plugin.clone();
+    let Some(version) = version else {
+        return Ok(ConsentSubject {
+            plugin,
+            version: None,
+            in_force: local.is_some(),
+            stored: local,
+        });
+    };
+    plugin.manifest = bookclerk_plugin_host::PluginManifest::parse(&version.manifest_toml)
+        .map_err(|err| failed(&err))?;
+    let in_force = bookclerk_plugin_host::version_grant(&version).is_ok();
+    let mut stored = bookclerk_plugin_host::earlier_version_grant(&library, &version)
+        .await
+        .map_err(|err| failed(&err))?;
+    if let (Some(stored), Some(local)) = (&mut stored, &local) {
+        stored
+            .setting_destinations
+            .clone_from(&local.setting_destinations);
+    }
+    Ok(ConsentSubject {
+        plugin,
+        version: Some(version),
+        stored,
+        in_force,
+    })
+}
+
+/// Records `approved` where the plugin's guests take their grant from: on
+/// the active library version when there is one, and in this host's `store`,
+/// which also keeps the approved setting destinations.
+///
+/// # Errors
+///
+/// A 500 when either cannot be written.
+async fn record_consent(
+    state: &AppState,
+    files_dir: &Path,
+    store: &mut PluginGrantStore,
+    version: Option<&bookclerk_control_plane::PluginVersion>,
+    approved: &PluginGrant,
+) -> Result<(), StatusCode> {
+    if let Some(version) = version {
+        let failed = |err: &dyn std::fmt::Display| {
+            tracing::error!(error = %err, plugin_key = %version.plugin_key, "failed to record a version's grant");
+            StatusCode::INTERNAL_SERVER_ERROR
+        };
+        // Destinations follow this host's instance values, so they are not
+        // part of what every node takes from the version.
+        let library_wide = PluginGrant {
+            setting_destinations: BTreeMap::new(),
+            ..approved.clone()
+        };
+        let grant_json = serde_json::to_string(&library_wide).map_err(|err| failed(&err))?;
+        let library = state.library_snapshot().await;
+        bookclerk_control_plane::approve_version_grant(
+            &library,
+            &crate::config_authority::operator_actor(),
+            &version.plugin_key,
+            &version.version,
+            &grant_json,
+        )
+        .await
+        .map_err(|err| failed(&err))?;
+    }
+    store.upsert(approved.clone());
+    store.save(files_dir).map_err(|err| {
+        tracing::error!(error = %err, "failed to save plugin grants");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })
+}
+
+/// Loads the consent dialog for one plugin, including coverage against the
+/// grant its guests run under.
 #[utoipa::path(
     get,
     path = "/api/plugins/{id}/consent",
@@ -4429,23 +4542,29 @@ pub async fn get_plugin_consent(
     let cfg = state.config.read().await.clone();
     let discovered = discover_plugins_for_settings(&cfg).await;
     let plugin = resolve_consent_plugin(&discovered, &id, query.plugin_key.as_deref())?;
-    let request = consent_request(&plugin.manifest, plugin.plugin_key());
-    let summary = consent_summary(&request);
     let store = PluginGrantStore::load(&cfg.paths().files_dir).map_err(|err| {
         tracing::error!(error = %err, "failed to load plugin grants");
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
-    let existing = store
-        .get_by_plugin_key(plugin.plugin_key().canonical())
-        .cloned();
+    let ConsentSubject {
+        plugin,
+        stored: existing,
+        in_force,
+        ..
+    } = consent_subject(&state, plugin, &store).await?;
+    let plugin = &plugin;
+    let request = consent_request(&plugin.manifest, plugin.plugin_key());
+    let summary = consent_summary(&request);
     let pending = existing
         .as_ref()
         .map(|grant| pending_structural(grant, &request));
     let (setting_destinations, _) =
         plugin_setting_destinations(&state, plugin, existing.as_ref()).await?;
-    let covered = existing.as_ref().is_some_and(|grant| {
-        grant_covers(grant, &request) && pending.as_ref().is_some_and(|p| p.is_empty())
-    }) && !any_setting_pending(&setting_destinations);
+    let covered = in_force
+        && existing.as_ref().is_some_and(|grant| {
+            grant_covers(grant, &request) && pending.as_ref().is_some_and(|p| p.is_empty())
+        })
+        && !any_setting_pending(&setting_destinations);
     let brand = plugin_consent_brand(&state, plugin).await;
     let limits = plugin_consent_limits(plugin, cfg.plugins.jail.cpu_rate_percent);
     let runtime = match plugin.manifest.runtime {
@@ -4803,6 +4922,8 @@ async fn turn_plugin_off(state: &AppState, key: &str) -> Result<(), StatusCode> 
 }
 
 /// Persists an approved plugin grant after validating operator overrides.
+/// For a library-installed plugin, that is the active version's grant, which
+/// applies on every node.
 #[utoipa::path(
     post,
     path = "/api/plugins/{id}/consent",
@@ -4828,6 +4949,17 @@ pub async fn post_plugin_consent(
     let cfg = state.config.read().await.clone();
     let discovered = discover_plugins_for_settings(&cfg).await;
     let plugin = resolve_consent_plugin(&discovered, &id, query.plugin_key.as_deref())?;
+    let mut store = PluginGrantStore::load(&cfg.paths().files_dir).map_err(|err| {
+        tracing::error!(error = %err, "failed to load plugin grants");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    let ConsentSubject {
+        plugin,
+        version,
+        stored,
+        ..
+    } = consent_subject(&state, plugin, &store).await?;
+    let (plugin, existing) = (&plugin, stored.as_ref());
     let request = consent_request(&plugin.manifest, plugin.plugin_key());
     let summary = consent_summary(&request);
     let targets_given = body
@@ -4838,11 +4970,6 @@ pub async fn post_plugin_consent(
         .grant
         .as_ref()
         .is_some_and(|grant| grant.bucket_targets.is_some());
-    let mut store = PluginGrantStore::load(&cfg.paths().files_dir).map_err(|err| {
-        tracing::error!(error = %err, "failed to load plugin grants");
-        StatusCode::INTERNAL_SERVER_ERROR
-    })?;
-    let existing = store.get_by_plugin_key(plugin.plugin_key().canonical());
     let mut grant_override = body.grant.unwrap_or_default();
     if grant_override.scopes.is_none() {
         // A body that says nothing about scopes keeps the refusals.
@@ -4910,11 +5037,8 @@ pub async fn post_plugin_consent(
         &in_use,
         &approve,
     );
-    store.upsert(approved.clone());
-    store.save(&cfg.paths().files_dir).map_err(|err| {
-        tracing::error!(error = %err, "failed to save plugin grants");
-        StatusCode::INTERNAL_SERVER_ERROR
-    })?;
+    let files_dir = &cfg.paths().files_dir;
+    record_consent(&state, files_dir, &mut store, version.as_ref(), &approved).await?;
     if !missing.is_empty() {
         turn_plugin_off(&state, plugin.plugin_key().canonical()).await?;
     }

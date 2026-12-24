@@ -1112,32 +1112,8 @@ async fn plugin_consent_reports_what_an_upgrade_adds() {
     assert_eq!(body["pending"]["lines"], serde_json::json!([]));
 }
 
-/// Turning down an optional scope is kept by a later approval; leaving out
-/// a required one is refused, or turns the plugin off when that is meant.
-#[tokio::test]
-async fn plugin_consent_approves_scope_by_scope() {
-    use axum::body::to_bytes;
-    use axum::extract::{Path, Query, State};
-    use axum::response::IntoResponse;
-    use axum::Json;
-    use bookclerk_control_plane::{
-        create_plugin_instance, ensure_plugin_deployment, list_deployments_for_instance,
-        ConfigActor, DesiredState,
-    };
-
-    let files = tempfile::tempdir().unwrap();
-    let root = files.path().join("plugins").join("scope_echo");
-    std::fs::create_dir_all(&root).unwrap();
-    let bin = root.join("guest");
-    std::fs::write(&bin, b"#!/bin/sh\nexit 0\n").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    std::fs::write(
-        root.join("plugin.toml"),
-        r#"
+/// A plugin that needs one scope and asks for two more.
+const SCOPE_ECHO_TOML: &str = r#"
 api_version = 3
 id = "scope_echo"
 version = "0.1.0"
@@ -1156,9 +1132,148 @@ reason = "Files the new book."
 [[events.consumers]]
 type = "progress_finished"
 identity = { reason = "Finds whose shelf it is on." }
-"#,
-    )
-    .unwrap();
+"#;
+
+/// Writes the [`SCOPE_ECHO_TOML`] plugin into the host's own plugin folder.
+fn stage_scope_echo(files: &std::path::Path) {
+    let root = files.join("plugins").join("scope_echo");
+    std::fs::create_dir_all(&root).unwrap();
+    let bin = root.join("guest");
+    std::fs::write(&bin, b"#!/bin/sh\nexit 0\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::fs::write(root.join("plugin.toml"), SCOPE_ECHO_TOML).unwrap();
+}
+
+/// A library install runs under its version's grant, so the dialog shows and
+/// changes that one: a scope turned down there is gone on every node.
+#[tokio::test]
+async fn plugin_consent_changes_the_installed_versions_grant() {
+    use axum::extract::{Path, Query, State};
+    use axum::Json;
+    use bookclerk_control_plane as cp;
+
+    let files = tempfile::tempdir().unwrap();
+    stage_scope_echo(files.path());
+    let cfg = Config::load(Some(files.path().to_path_buf()), None).unwrap();
+    let plugin = bookclerk_plugin_host::discover_plugins(&cfg)
+        .unwrap()
+        .remove(0);
+    let key = plugin.plugin_key().canonical().to_string();
+    let state = consent_test_state(cfg).await;
+    let library = state.library_snapshot().await;
+    let actor = cp::ConfigActor::Bootstrap;
+    let version = cp::PluginVersion {
+        plugin_key: key.clone(),
+        version: "0.1.0".into(),
+        manifest_id: "scope_echo".into(),
+        manifest_toml: SCOPE_ECHO_TOML.into(),
+        settings: bookclerk_plugin_abi::SettingsSchema::default(),
+        artifacts: vec![cp::PluginArtifact {
+            target: "any".into(),
+            url: format!("{}{}", cp::ARTIFACT_BLOB_SCHEME, "a".repeat(64)),
+            format: "tar.gz".into(),
+            archive_root: ".".into(),
+            archive_sha256: "a".repeat(64),
+            payload_root_sha256: "b".repeat(64),
+            executable: "guest".into(),
+        }],
+        publisher_verified: true,
+        grant_json: String::new(),
+        coordinate: String::new(),
+        installed_at: String::new(),
+        installed_by: String::new(),
+    };
+    cp::add_plugin_version(&library, &actor, version)
+        .await
+        .unwrap();
+    cp::activate_version(&library, &actor, &key, "0.1.0", "node-a")
+        .await
+        .unwrap();
+
+    let view = || async {
+        let Json(view) = super::get_plugin_consent(
+            State(state.clone()),
+            Path("scope_echo".to_string()),
+            Query(super::PluginConsentQuery::default()),
+        )
+        .await
+        .expect("consent");
+        serde_json::to_value(&view).unwrap()
+    };
+    let approve = |scopes: &[&str]| {
+        super::post_plugin_consent(
+            State(state.clone()),
+            Path("scope_echo".to_string()),
+            Query(super::PluginConsentQuery::default()),
+            Json(super::PluginConsentApproveRequest {
+                approve: true,
+                turn_off: false,
+                grant: Some(super::PluginGrantOverride {
+                    scopes: Some(scopes.iter().map(|s| s.parse().unwrap()).collect()),
+                    ..super::PluginGrantOverride::default()
+                }),
+                setting_destinations: Vec::new(),
+            }),
+        )
+    };
+    let recorded = || async {
+        let row = cp::load_active_version(&library, &key)
+            .await
+            .unwrap()
+            .unwrap();
+        let grant = bookclerk_plugin_host::version_grant(&row).unwrap();
+        let scopes = grant.scopes.iter().map(ToString::to_string);
+        scopes.collect::<std::collections::BTreeSet<String>>()
+    };
+
+    // An approval in this host's file does not cover the version.
+    let mut store = bookclerk_plugin_host::PluginGrantStore::load(files.path()).unwrap();
+    store.upsert(bookclerk_plugin_host::consent_request(
+        &plugin.manifest,
+        plugin.plugin_key(),
+    ));
+    store.save(files.path()).unwrap();
+    let before = view().await;
+    assert_eq!(before["covered"], false, "{before}");
+
+    let all = [
+        "library.downloads:read",
+        "activity.progress:read",
+        "activity.progress.identity:read",
+    ];
+    let _ = approve(&all).await.expect("approve everything");
+    assert_eq!(recorded().await, all.map(String::from).into());
+    assert_eq!(view().await["covered"], true);
+
+    let _ = approve(&all[..2]).await.expect("turn one down");
+    assert_eq!(recorded().await, [all[0], all[1]].map(String::from).into());
+    let after = view().await;
+    assert_eq!(after["covered"], true, "{after}");
+    assert_eq!(
+        after["existing"]["refusedScopes"],
+        serde_json::json!([all[2]])
+    );
+}
+
+/// Turning down an optional scope is kept by a later approval; leaving out
+/// a required one is refused, or turns the plugin off when that is meant.
+#[tokio::test]
+async fn plugin_consent_approves_scope_by_scope() {
+    use axum::body::to_bytes;
+    use axum::extract::{Path, Query, State};
+    use axum::response::IntoResponse;
+    use axum::Json;
+    use bookclerk_control_plane::{
+        create_plugin_instance, ensure_plugin_deployment, list_deployments_for_instance,
+        ConfigActor, DesiredState,
+    };
+
+    let files = tempfile::tempdir().unwrap();
+    stage_scope_echo(files.path());
     let cfg = Config::load(Some(files.path().to_path_buf()), None).unwrap();
     let state = consent_test_state(cfg).await;
     let Json(view) = super::get_plugin_consent(

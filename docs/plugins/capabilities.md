@@ -627,7 +627,8 @@ browser sign-in route (`oauth`).
 ### Approving in Settings
 
 **Operator Settings** shows a branded consent dialog when enabling a
-plugin that isn't covered yet. The dialog starts from the manifest
+plugin that isn't covered yet. It changes the grant the plugin runs under
+([where that is](#where-grants-are-stored)). The dialog starts from the manifest
 baseline, and lets the operator **widen or narrow**:
 
 - [scopes](#scopes-what-a-plugin-learns-and-sends) (only narrowed);
@@ -730,7 +731,7 @@ platform plugin's grant, and the host keeps what they removed removed.
 ### Where grants are stored
 
 An installed plugin's grant is stored on its version row, so one approval
-covers every node that runs that version. Approve it with
+covers every node that runs that version. Approve it in **Settings**, with
 `bookclerk plugins approve`, `plugins install --approve-capabilities`, or
 `POST /api/config/plugins/{key}/versions/{version}/approve` (see
 [Installing plugins](../server/plugins.md#installing-plugins)).
