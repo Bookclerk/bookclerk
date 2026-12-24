@@ -24,6 +24,7 @@ pub mod account_mail;
 pub mod admin_controls;
 pub mod auth;
 pub mod branch_authorize;
+pub mod connected_services;
 pub mod local_wake;
 pub mod master_key_recovery;
 pub mod notifications_api;

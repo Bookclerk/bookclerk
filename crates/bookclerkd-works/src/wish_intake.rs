@@ -55,6 +55,20 @@ const DRAIN_CONCURRENCY: usize = 4;
 struct WishIntake {
     /// The wish's body as the route accepted it.
     body: CreateRequestBody,
+    /// Store products a plugin's wish names, by the store's PluginKey; a
+    /// wish made on the web names its editions in the body.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    products: Vec<bookclerk_library::WishProduct>,
+}
+
+impl WishIntake {
+    /// The intake of a wish made on the web.
+    fn of_card(body: CreateRequestBody) -> Self {
+        Self {
+            body,
+            products: Vec::new(),
+        }
+    }
 }
 
 /// Encodes a wish's intake item within `room` bytes.
@@ -71,7 +85,7 @@ struct WishIntake {
 ///
 /// Returns the encoding error.
 fn intake_payload(mut body: CreateRequestBody, room: usize) -> serde_json::Result<String> {
-    let whole = serde_json::to_string(&WishIntake { body: body.clone() })?;
+    let whole = serde_json::to_string(&WishIntake::of_card(body.clone()))?;
     if whole.len() <= room {
         return Ok(whole);
     }
@@ -92,13 +106,13 @@ fn intake_payload(mut body: CreateRequestBody, room: usize) -> serde_json::Resul
             body.store_editions.push(edition);
         }
     }
-    let compact = serde_json::to_string(&WishIntake { body: body.clone() })?;
+    let compact = serde_json::to_string(&WishIntake::of_card(body.clone()))?;
     if compact.len() <= room {
         return Ok(compact);
     }
     body.genres = None;
     body.publisher = None;
-    serde_json::to_string(&WishIntake { body })
+    serde_json::to_string(&WishIntake::of_card(body))
 }
 
 /// Saves a wish for the caller and queues its store lookups.
@@ -416,7 +430,20 @@ async fn drain_wish(
     payload: &str,
 ) -> anyhow::Result<()> {
     let intake: WishIntake = serde_json::from_str(payload)?;
-    let body = intake.body;
+    let mut body = intake.body;
+    {
+        // One whose store is not loaded here has nobody to ask.
+        let registry = state.sources.read().await;
+        for product in intake.products {
+            if let Some(store) = registry.get(&product.plugin_key) {
+                body.store_editions.push(bookclerk_discover::StoreEdition {
+                    source: store.id().to_ascii_lowercase(),
+                    product_id: product.product_id,
+                });
+            }
+        }
+    }
+    let body = body;
     let Some(row) = library.get_title_request_by_uuid(uuid).await? else {
         return Ok(());
     };

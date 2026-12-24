@@ -146,16 +146,22 @@ fn is_global_v6(addr: Ipv6Addr) -> bool {
         || (first == 0x2001 && addr.segments()[1] == 0x0db8))
 }
 
-/// Publishes the webhook origin from `config` to the `WEBHOOKS` binding.
+/// Publishes the origins from `config`: the webhook origin to the `WEBHOOKS`
+/// binding, and the address patrons open the web app on to `PATRONS`.
 pub fn publish_origin(config: &Config) {
     let origin = webhook_origin(
         config.integrations.public_origin.as_deref(),
         config.plugins.webhooks,
     );
     bookclerk_plugin_host::set_webhook_public_origin(origin.as_deref());
+    let web_app = config
+        .integrations
+        .effective_public_origin()
+        .and_then(|origin| crate::origin::configured_public_origin(Some(origin)));
+    bookclerk_plugin_host::set_web_app_origin(web_app.as_deref());
 }
 
-/// Publishes the webhook origin now and keeps it current.
+/// Publishes the origins now and keeps them current.
 pub fn spawn_origin_publisher(state: Arc<AppState>) {
     bookclerk_config::task::spawn_service("webhooks.origin_publisher", async move {
         loop {

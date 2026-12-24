@@ -479,6 +479,42 @@ fn validate_manifest_matches_shared_cases() {
     }
 }
 
+/// Every source in `binding-scan-cases.json` gets the warnings the case
+/// names, in JavaScript and in Python. The Python and TypeScript checkers
+/// read the same file.
+#[test]
+fn binding_warnings_match_shared_cases() {
+    use bookclerk_plugin_tools::{binding_warnings, MainModuleLanguage};
+
+    let base = shared_cases("manifest-cases.json");
+    let text = |value: &serde_json::Value| value.as_str().expect("a string").to_owned();
+    for case in shared_cases("binding-scan-cases.json")["cases"]
+        .as_array()
+        .expect("an array of cases")
+    {
+        let manifest = bookclerk_plugin_tools::load_manifest(&format!(
+            "{}{}\n{}\n{}",
+            text(&base["prelude"]),
+            text(&base["top"]),
+            text(&base["base_tables"]),
+            text(&case["tables"])
+        ))
+        .expect("a valid manifest");
+        for (language, key) in [
+            (MainModuleLanguage::Js, "js"),
+            (MainModuleLanguage::Python, "py"),
+        ] {
+            let got = binding_warnings(&manifest, &[(language, text(&case[key]))]);
+            assert_eq!(
+                serde_json::json!(got),
+                case["warnings"],
+                "{} in {key}",
+                case["name"]
+            );
+        }
+    }
+}
+
 /// Every main module in `main-module-cases.json` passes the author-model
 /// check, or fails with the exact message the case names. The Python and
 /// TypeScript checkers read the same file.

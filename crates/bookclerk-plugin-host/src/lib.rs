@@ -56,11 +56,13 @@ mod enrollment_tests;
 static PROCESS_DEK_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 mod activation;
+mod activity_binding;
 mod ai_binding;
 mod authority;
 mod bucket_binding;
 mod bundled_platform;
 mod call_scope;
+mod call_window;
 mod consent;
 mod crates_io;
 mod db_stream;
@@ -117,6 +119,7 @@ pub use bookclerk_plugin_sdk::{
 };
 
 pub use activation::OnDemandStatus;
+pub use activity_binding::{set_web_app_origin, PATRON_LINK_PATH};
 pub use ai_binding::{AI_BINDING_RUN_TIMEOUT, AI_ITEMS_PER_MINUTE};
 pub use authority::{
     apply_grant_store, authority_revision, fence_plugin_key, fence_stale_grant_revisions,

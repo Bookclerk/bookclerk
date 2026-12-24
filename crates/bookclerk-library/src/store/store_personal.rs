@@ -646,7 +646,7 @@ impl LibraryStore {
     /// One edition for each of `works` that has any: the one `user_id`
     /// last played, or else the work's first by id. A work with no edition
     /// is left out.
-    async fn patron_editions(&self, user_id: i64, works: &[String]) -> Result<Vec<HeldTitle>> {
+    pub(super) async fn patron_editions(&self, user_id: i64, works: &[String]) -> Result<Vec<HeldTitle>> {
         let expressions: HashMap<String, String> =
             super::library_model::find_chunked_by::<_, expressions::Entity, _>(
                 self,
@@ -813,7 +813,7 @@ impl LibraryStore {
 
     /// The titles `held` names, with `user_id`'s state here and the
     /// account's baselines.
-    async fn personal_titles_for(
+    pub(super) async fn personal_titles_for(
         &self,
         plugin_key: &str,
         account_id: &str,
@@ -1093,16 +1093,21 @@ impl LibraryStore {
         Ok(out.into_values().collect())
     }
 
-    /// Writes the values a sync pulled from the store for one title.
+    /// Writes the values a sync pulled from a store, or a plugin set, for
+    /// one title.
     ///
     /// Each part (position, title state, review) is written only over the
     /// row `title` was read from: a patron's change that landed while the
     /// store was being read wins, and that field merges again next run.
     ///
+    /// A review a store holds keeps the patron's choice about posting. One a
+    /// plugin wrote is never posted: the patron did not write it, so it stays
+    /// in the library until they save it themselves.
+    ///
     /// # Arguments
     ///
     /// * `user_id` - The patron.
-    /// * `plugin_key` - The store's plugin, the origin of the events.
+    /// * `origin` - Who changed the values, for the events.
     /// * `title` - The title as it was read before the sync.
     /// * `pull` - The values the store holds.
     ///
@@ -1116,13 +1121,12 @@ impl LibraryStore {
     pub async fn apply_personal_pull(
         &self,
         user_id: i64,
-        plugin_key: &str,
+        origin: ChangeOrigin<'_>,
         title: &PersonalTitle,
         pull: &PersonalPull,
     ) -> Result<PulledFields> {
         let mut written = PulledFields::default();
         let before = self.personal_state(user_id, &title.work_id).await?;
-        let origin = ChangeOrigin::Store(plugin_key);
         if let Some(position) = pull.position.and_then(PlaybackMs::new) {
             let now = now_str();
             // Position only: no work is passed, so a pull to the end of the
@@ -1274,7 +1278,6 @@ impl LibraryStore {
         }
         if let Some(review) = pull.review.as_ref() {
             let now = now_str();
-            // A pulled review keeps the patron's choice about posting.
             let changed_at = store_time(pull.changed_at.review, &now);
             // The marker goes first: once a removal ran, the row the guard
             // reads is gone.
@@ -1284,7 +1287,14 @@ impl LibraryStore {
                 user_id,
                 &title.work_id,
                 review.as_ref(),
-                None,
+                match origin {
+                    ChangeOrigin::Plugin(_) => Some(false),
+                    ChangeOrigin::Patron
+                    | ChangeOrigin::Store(_)
+                    | ChangeOrigin::Library
+                    | ChangeOrigin::Import
+                    | ChangeOrigin::Host => None,
+                },
                 &now,
                 &changed_at,
             ));
@@ -1634,10 +1644,34 @@ pub(crate) fn review_statements(
 ) -> Vec<bookclerk_plugin_abi::TypedDbStatement> {
     let review = review.filter(|r| !r.text.trim().is_empty());
     match review {
-        None => vec![batch::exec(
-            "DELETE FROM user_reviews WHERE user_id = ? AND work_id = ?",
-            vec![batch::int(user_id), batch::text(work_id)],
-        )],
+        // The removal is dated only when there is a review to remove. The
+        // delete stays last: a guarded pull reads whether it wrote from it.
+        None => vec![
+            batch::exec(
+                "UPDATE removed_reviews SET removed_at = ? WHERE user_id = ? AND work_id = ? \
+                 AND EXISTS (SELECT 1 FROM user_reviews WHERE user_id = ? AND work_id = ?)",
+                vec![
+                    batch::text(changed_at),
+                    batch::int(user_id),
+                    batch::text(work_id),
+                    batch::int(user_id),
+                    batch::text(work_id),
+                ],
+            ),
+            batch::exec(
+                "INSERT OR IGNORE INTO removed_reviews (user_id, work_id, removed_at) \
+                 SELECT user_id, work_id, ? FROM user_reviews WHERE user_id = ? AND work_id = ?",
+                vec![
+                    batch::text(changed_at),
+                    batch::int(user_id),
+                    batch::text(work_id),
+                ],
+            ),
+            batch::exec(
+                "DELETE FROM user_reviews WHERE user_id = ? AND work_id = ?",
+                vec![batch::int(user_id), batch::text(work_id)],
+            ),
+        ],
         Some(review) => {
             let title = review
                 .title
@@ -1677,6 +1711,10 @@ pub(crate) fn review_statements(
                         batch::text(work_id),
                     ],
                 ),
+                batch::exec(
+                    "DELETE FROM removed_reviews WHERE user_id = ? AND work_id = ?",
+                    vec![batch::int(user_id), batch::text(work_id)],
+                ),
             ]
         }
     }
@@ -1697,15 +1735,15 @@ struct RowKey<'a> {
 
 /// One title a store account holds.
 #[derive(Debug, Clone)]
-struct HeldTitle {
+pub(super) struct HeldTitle {
     /// The store's product id.
-    product_id: String,
+    pub(super) product_id: String,
     /// The edition the listing is.
-    edition_id: String,
+    pub(super) edition_id: String,
     /// The edition's work.
-    work_id: String,
+    pub(super) work_id: String,
     /// The edition's catalog runtime, milliseconds.
-    runtime_ms: Option<u64>,
+    pub(super) runtime_ms: Option<u64>,
 }
 
 /// An identifier row as the ABI's [`bookclerk_plugin_abi::Identifier`];

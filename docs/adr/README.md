@@ -116,6 +116,9 @@ a later change supersedes one, its **Status** says so.
 - [Plugin consent scopes](plugin-consent-scopes.md): an Administrator
   approves what a plugin learns and sends scope by scope, and who an event is
   about is a scope of its own
+- [Plugin activity bindings](plugin-activity-bindings.md): a plugin looks
+  up and changes what patrons do with books through `env.ACTIVITY`, and a
+  patron links their outside account to themselves through `env.PATRONS`.
 - [Plugin host values](plugin-host-values.md): a plugin reads host
   variables (only under `BOOKCLERK_PLUGIN_<ID>_`) and files read-only,
   never inside a protected folder, through consent, and the host reads

@@ -8,6 +8,7 @@ use sea_orm::{EntityTrait as _, QueryFilter as _};
 use super::{FollowChoice, FollowKind, MAX_FOLLOWS};
 use crate::store::{DiscoverSubject, LibraryStore};
 use crate::test_support::Profile;
+use crate::ChangeOrigin;
 
 /// A store over a fresh in-memory library under `profile`.
 async fn store_under(profile: Profile) -> LibraryStore {
@@ -97,6 +98,7 @@ async fn a_follow_is_kept_once_and_announced() {
                     notify: Some(true),
                     wish_track: None,
                 },
+                ChangeOrigin::Patron,
             )
             .await
             .unwrap();
@@ -112,6 +114,7 @@ async fn a_follow_is_kept_once_and_announced() {
                     notify: Some(true),
                     wish_track: Some("narration:full:en"),
                 },
+                ChangeOrigin::Patron,
             )
             .await
             .unwrap()
@@ -133,6 +136,7 @@ async fn a_follow_is_kept_once_and_announced() {
                     notify: Some(false),
                     wish_track: None,
                 },
+                ChangeOrigin::Patron,
             )
             .await
             .unwrap()
@@ -155,11 +159,11 @@ async fn a_follow_is_kept_once_and_announced() {
         assert_eq!(rows[0].identity_id, Some(3));
 
         assert!(store
-            .remove_follow(&subject, FollowKind::Series, &series)
+            .remove_follow(&subject, FollowKind::Series, &series, ChangeOrigin::Patron)
             .await
             .unwrap());
         assert!(!store
-            .remove_follow(&subject, FollowKind::Series, &series)
+            .remove_follow(&subject, FollowKind::Series, &series, ChangeOrigin::Patron)
             .await
             .unwrap());
         assert!(store.list_follows(&subject).await.unwrap().is_empty());
@@ -279,6 +283,7 @@ async fn a_person_keeps_a_bounded_number_of_follows() {
                 notify: Some(true),
                 wish_track: None,
             },
+            ChangeOrigin::Patron,
         )
         .await;
     assert!(matches!(refused, Err(crate::LibraryError::Invalid(_))));
@@ -432,6 +437,7 @@ async fn a_follow_under_a_merged_id_is_changed_and_removed_as_one() {
                     notify: Some(false),
                     wish_track: Some("narration:full:en"),
                 },
+                ChangeOrigin::Patron,
             )
             .await
             .unwrap()
@@ -454,6 +460,7 @@ async fn a_follow_under_a_merged_id_is_changed_and_removed_as_one() {
                     notify: None,
                     wish_track: Some("narration:full:en"),
                 },
+                ChangeOrigin::Patron,
             )
             .await
             .unwrap()
@@ -504,6 +511,7 @@ async fn a_follow_under_a_merged_id_is_changed_and_removed_as_one() {
                     notify: None,
                     wish_track: Some("narration:full:en"),
                 },
+                ChangeOrigin::Patron,
             )
             .await
             .unwrap()
@@ -522,7 +530,7 @@ async fn a_follow_under_a_merged_id_is_changed_and_removed_as_one() {
         stored_follow(&store, &subject, "old-c", "2026-03-01T00:00:00.000000Z").await;
         merge_series(&store, "old-c", &series).await;
         assert!(store
-            .remove_follow(&subject, FollowKind::Series, &series)
+            .remove_follow(&subject, FollowKind::Series, &series, ChangeOrigin::Patron)
             .await
             .unwrap());
         assert!(
@@ -599,6 +607,7 @@ async fn an_interrupted_backlog_is_finished_without_the_dropped_entries() {
                             notify: None,
                             wish_track: track,
                         },
+                        ChangeOrigin::Patron,
                     )
                     .await
                     .unwrap()
@@ -725,6 +734,7 @@ async fn a_merged_follow_still_owes_what_either_did() {
                     notify: None,
                     wish_track: Some("narration:full:en"),
                 },
+                ChangeOrigin::Patron,
             )
             .await
             .unwrap()
@@ -773,6 +783,7 @@ async fn two_passes_over_one_backlog_wish_once() {
                     notify: None,
                     wish_track: Some(track),
                 },
+                ChangeOrigin::Patron,
             )
             .await
             .unwrap()

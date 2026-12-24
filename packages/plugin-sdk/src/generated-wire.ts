@@ -2237,6 +2237,114 @@ export interface AiRunnerRunResults {
 }
 
 /**
+ * Params envelope of `Activity.list`.
+ *
+ * @internal
+ */
+export interface ActivityListParams {
+  params: T.ActivityQuery;
+}
+
+/**
+ * Results envelope of `Activity.list`.
+ *
+ * @internal
+ */
+export interface ActivityListResults {
+  result: T.ActivityListReply;
+}
+
+/**
+ * Params envelope of `Activity.change`.
+ *
+ * @internal
+ */
+export interface ActivityChangeParams {
+  params: T.ActivityEdit;
+}
+
+/**
+ * Results envelope of `Activity.change`.
+ *
+ * @internal
+ */
+export interface ActivityChangeResults {
+  result: T.ActivityChangeReply;
+}
+
+/**
+ * Params envelope of `Patrons.list`.
+ *
+ * @internal
+ */
+export interface PatronsListParams {
+  params: T.PatronListParams;
+}
+
+/**
+ * Results envelope of `Patrons.list`.
+ *
+ * @internal
+ */
+export interface PatronsListResults {
+  result: T.PatronListReply;
+}
+
+/**
+ * Params envelope of `Patrons.linkUrl`.
+ *
+ * @internal
+ */
+export interface PatronsLinkUrlParams {
+  params: T.PatronLinkParams;
+}
+
+/**
+ * Results envelope of `Patrons.linkUrl`.
+ *
+ * @internal
+ */
+export interface PatronsLinkUrlResults {
+  result: T.PatronLinkUrlReply;
+}
+
+/**
+ * Params envelope of `Patrons.linked`.
+ *
+ * @internal
+ */
+export interface PatronsLinkedParams {
+  externalId: string;
+}
+
+/**
+ * Results envelope of `Patrons.linked`.
+ *
+ * @internal
+ */
+export interface PatronsLinkedResults {
+  result: T.PatronLinkedReply;
+}
+
+/**
+ * Params envelope of `Patrons.unlink`.
+ *
+ * @internal
+ */
+export interface PatronsUnlinkParams {
+  externalId: string;
+}
+
+/**
+ * Results envelope of `Patrons.unlink`.
+ *
+ * @internal
+ */
+export interface PatronsUnlinkResults {
+  result: T.EmptyReply;
+}
+
+/**
  * Params envelope of `Database.openSession`.
  *
  * @internal
@@ -3700,13 +3808,13 @@ export const ExtensibleConfigCodec: StructCodec<T.ExtensibleConfig> = {
 };
 
 /**
- * Wire codec for `Bindings` (0 data words, 20 pointers).
+ * Wire codec for `Bindings` (0 data words, 22 pointers).
  *
  * @internal
  */
 export const BindingsCodec: StructCodec<T.Bindings> = {
   dataWords: 0,
-  pointerCount: 20,
+  pointerCount: 22,
   write(s, v, caps) {
     if (v.config != null) {
       ExtensibleConfigCodec.write(s.initStruct(0, 1, 2), v.config, caps);
@@ -3794,6 +3902,12 @@ export const BindingsCodec: StructCodec<T.Bindings> = {
       }
     }
     s.setTextList(19, v.scopes ?? []);
+    if (v.activity != null) {
+      s.setCap(20, caps.exportCap(v.activity));
+    }
+    if (v.patrons != null) {
+      s.setCap(21, caps.exportCap(v.patrons));
+    }
   },
   read(s, caps) {
     const out: T.Bindings = {
@@ -3841,6 +3955,14 @@ export const BindingsCodec: StructCodec<T.Bindings> = {
     const webhooksValue = caps.importCap(s.getCapIndex(14)) as T.Webhooks;
     if (!(webhooksValue == null)) {
       out.webhooks = webhooksValue;
+    }
+    const activityValue = caps.importCap(s.getCapIndex(20)) as T.Activity;
+    if (!(activityValue == null)) {
+      out.activity = activityValue;
+    }
+    const patronsValue = caps.importCap(s.getCapIndex(21)) as T.Patrons;
+    if (!(patronsValue == null)) {
+      out.patrons = patronsValue;
     }
     return out;
   },
@@ -12541,6 +12663,1268 @@ export const AiRunReplyCodec: StructCodec<T.AiRunReply> = {
         return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
       default:
         throw unknownUnion("AiRunReply", disc);
+    }
+  },
+};
+
+/**
+ * Wire codec for `BookRef` (0 data words, 6 pointers).
+ *
+ * @internal
+ */
+export const BookRefCodec: StructCodec<T.BookRef> = {
+  dataWords: 0,
+  pointerCount: 6,
+  write(s, v, caps) {
+    void caps;
+    if (v.workId !== undefined) {
+      s.setText(0, v.workId ?? "");
+    }
+    if (v.editionId !== undefined) {
+      s.setText(1, v.editionId ?? "");
+    }
+    if (v.productId !== undefined) {
+      s.setText(2, v.productId ?? "");
+    }
+    if (v.pluginKey !== undefined) {
+      s.setText(3, v.pluginKey ?? "");
+    }
+    if (v.asin !== undefined) {
+      s.setText(4, v.asin ?? "");
+    }
+    if (v.isbn !== undefined) {
+      s.setText(5, v.isbn ?? "");
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out: T.BookRef = {
+    };
+    const workIdValue = s.getText(0);
+    if (!(workIdValue === "")) {
+      out.workId = workIdValue;
+    }
+    const editionIdValue = s.getText(1);
+    if (!(editionIdValue === "")) {
+      out.editionId = editionIdValue;
+    }
+    const productIdValue = s.getText(2);
+    if (!(productIdValue === "")) {
+      out.productId = productIdValue;
+    }
+    const pluginKeyValue = s.getText(3);
+    if (!(pluginKeyValue === "")) {
+      out.pluginKey = pluginKeyValue;
+    }
+    const asinValue = s.getText(4);
+    if (!(asinValue === "")) {
+      out.asin = asinValue;
+    }
+    const isbnValue = s.getText(5);
+    if (!(isbnValue === "")) {
+      out.isbn = isbnValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `WishAdd` (0 data words, 3 pointers).
+ *
+ * @internal
+ */
+export const WishAddCodec: StructCodec<T.WishAdd> = {
+  dataWords: 0,
+  pointerCount: 3,
+  write(s, v, caps) {
+    if (v.book != null) {
+      BookRefCodec.write(s.initStruct(0, 0, 6), v.book, caps);
+    }
+    if (v.title !== undefined) {
+      s.setText(1, v.title ?? "");
+    }
+    if (v.authors !== undefined) {
+      s.setText(2, v.authors ?? "");
+    }
+  },
+  read(s, caps) {
+    const out: T.WishAdd = {
+      book: BookRefCodec.read(s.getStruct(0, 0, 6), caps),
+    };
+    const titleValue = s.getText(1);
+    if (!(titleValue === "")) {
+      out.title = titleValue;
+    }
+    const authorsValue = s.getText(2);
+    if (!(authorsValue === "")) {
+      out.authors = authorsValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `ActivityFollowRef` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ActivityFollowRefCodec: StructCodec<T.ActivityFollowRef> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setUint16(0, ord(A.ACTIVITY_FOLLOW_KINDS, v.kind ?? A.ACTIVITY_FOLLOW_KINDS[0]!, "ActivityFollowKind"));
+    s.setText(0, v.id ?? "");
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      kind: fromOrd(A.ACTIVITY_FOLLOW_KINDS, s.getUint16(0), "ActivityFollowKind"),
+      id: s.getText(0),
+    };
+  },
+};
+
+/**
+ * Wire codec for `PositionSet` (2 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const PositionSetCodec: StructCodec<T.PositionSet> = {
+  dataWords: 2,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.book != null) {
+      BookRefCodec.write(s.initStruct(0, 0, 6), v.book, caps);
+    }
+    s.setUint64(0, BigInt(v.positionMs ?? 0));
+    if (v.changedAtUnixMs !== undefined) {
+      s.setUint64(1, BigInt(v.changedAtUnixMs ?? 0));
+    }
+  },
+  read(s, caps) {
+    const out: T.PositionSet = {
+      book: BookRefCodec.read(s.getStruct(0, 0, 6), caps),
+      positionMs: Number(s.getUint64(0)),
+    };
+    const changedAtUnixMsValue = Number(s.getUint64(1));
+    if (!(changedAtUnixMsValue === 0)) {
+      out.changedAtUnixMs = changedAtUnixMsValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `FinishedSet` (2 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const FinishedSetCodec: StructCodec<T.FinishedSet> = {
+  dataWords: 2,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.book != null) {
+      BookRefCodec.write(s.initStruct(0, 0, 6), v.book, caps);
+    }
+    s.setBool(0, v.finished ?? false);
+    if (v.changedAtUnixMs !== undefined) {
+      s.setUint64(1, BigInt(v.changedAtUnixMs ?? 0));
+    }
+  },
+  read(s, caps) {
+    const out: T.FinishedSet = {
+      book: BookRefCodec.read(s.getStruct(0, 0, 6), caps),
+      finished: s.getBool(0),
+    };
+    const changedAtUnixMsValue = Number(s.getUint64(1));
+    if (!(changedAtUnixMsValue === 0)) {
+      out.changedAtUnixMs = changedAtUnixMsValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `ReadingStatusSet` (2 data words, 3 pointers).
+ *
+ * @internal
+ */
+export const ReadingStatusSetCodec: StructCodec<T.ReadingStatusSet> = {
+  dataWords: 2,
+  pointerCount: 3,
+  write(s, v, caps) {
+    if (v.book != null) {
+      BookRefCodec.write(s.initStruct(0, 0, 6), v.book, caps);
+    }
+    s.setUint16(0, ord(A.READING_STATUSS, v.status ?? A.READING_STATUSS[0]!, "ReadingStatus"));
+    if (v.startedOn !== undefined) {
+      s.setText(1, v.startedOn ?? "");
+    }
+    if (v.finishedOn !== undefined) {
+      s.setText(2, v.finishedOn ?? "");
+    }
+    if (v.changedAtUnixMs !== undefined) {
+      s.setUint64(1, BigInt(v.changedAtUnixMs ?? 0));
+    }
+  },
+  read(s, caps) {
+    const out: T.ReadingStatusSet = {
+      book: BookRefCodec.read(s.getStruct(0, 0, 6), caps),
+      status: fromOrd(A.READING_STATUSS, s.getUint16(0), "ReadingStatus"),
+    };
+    const startedOnValue = s.getText(1);
+    if (!(startedOnValue === "")) {
+      out.startedOn = startedOnValue;
+    }
+    const finishedOnValue = s.getText(2);
+    if (!(finishedOnValue === "")) {
+      out.finishedOn = finishedOnValue;
+    }
+    const changedAtUnixMsValue = Number(s.getUint64(1));
+    if (!(changedAtUnixMsValue === 0)) {
+      out.changedAtUnixMs = changedAtUnixMsValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `RatingSet` (4 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const RatingSetCodec: StructCodec<T.RatingSet> = {
+  dataWords: 4,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.book != null) {
+      BookRefCodec.write(s.initStruct(0, 0, 6), v.book, caps);
+    }
+    if (v.overall !== undefined) {
+      s.setFloat64(0, v.overall ?? 0);
+    }
+    if (v.performance !== undefined) {
+      s.setFloat64(1, v.performance ?? 0);
+    }
+    if (v.story !== undefined) {
+      s.setFloat64(2, v.story ?? 0);
+    }
+    if (v.changedAtUnixMs !== undefined) {
+      s.setUint64(3, BigInt(v.changedAtUnixMs ?? 0));
+    }
+  },
+  read(s, caps) {
+    const out: T.RatingSet = {
+      book: BookRefCodec.read(s.getStruct(0, 0, 6), caps),
+    };
+    const overallValue = s.getFloat64(0);
+    if (!(overallValue === 0)) {
+      out.overall = overallValue;
+    }
+    const performanceValue = s.getFloat64(1);
+    if (!(performanceValue === 0)) {
+      out.performance = performanceValue;
+    }
+    const storyValue = s.getFloat64(2);
+    if (!(storyValue === 0)) {
+      out.story = storyValue;
+    }
+    const changedAtUnixMsValue = Number(s.getUint64(3));
+    if (!(changedAtUnixMsValue === 0)) {
+      out.changedAtUnixMs = changedAtUnixMsValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `ReviewSet` (1 data words, 3 pointers).
+ *
+ * @internal
+ */
+export const ReviewSetCodec: StructCodec<T.ReviewSet> = {
+  dataWords: 1,
+  pointerCount: 3,
+  write(s, v, caps) {
+    if (v.book != null) {
+      BookRefCodec.write(s.initStruct(0, 0, 6), v.book, caps);
+    }
+    if (v.title !== undefined) {
+      s.setText(1, v.title ?? "");
+    }
+    s.setText(2, v.text ?? "");
+    if (v.changedAtUnixMs !== undefined) {
+      s.setUint64(0, BigInt(v.changedAtUnixMs ?? 0));
+    }
+  },
+  read(s, caps) {
+    const out: T.ReviewSet = {
+      book: BookRefCodec.read(s.getStruct(0, 0, 6), caps),
+      text: s.getText(2),
+    };
+    const titleValue = s.getText(1);
+    if (!(titleValue === "")) {
+      out.title = titleValue;
+    }
+    const changedAtUnixMsValue = Number(s.getUint64(0));
+    if (!(changedAtUnixMsValue === 0)) {
+      out.changedAtUnixMs = changedAtUnixMsValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `ActivityRemove` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ActivityRemoveCodec: StructCodec<T.ActivityRemove> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.book != null) {
+      BookRefCodec.write(s.initStruct(0, 0, 6), v.book, caps);
+    }
+    if (v.changedAtUnixMs !== undefined) {
+      s.setUint64(0, BigInt(v.changedAtUnixMs ?? 0));
+    }
+  },
+  read(s, caps) {
+    const out: T.ActivityRemove = {
+      book: BookRefCodec.read(s.getStruct(0, 0, 6), caps),
+    };
+    const changedAtUnixMsValue = Number(s.getUint64(0));
+    if (!(changedAtUnixMsValue === 0)) {
+      out.changedAtUnixMs = changedAtUnixMsValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `ActivityChange` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ActivityChangeCodec: StructCodec<T.ActivityChange> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "addWish":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          WishAddCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      case "removeWish":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          BookRefCodec.write(s.initStruct(0, 0, 6), v.value, caps);
+        }
+        break;
+      case "addFollow":
+        s.setUint16(0, 2);
+        if (v.value != null) {
+          ActivityFollowRefCodec.write(s.initStruct(0, 1, 1), v.value, caps);
+        }
+        break;
+      case "removeFollow":
+        s.setUint16(0, 3);
+        if (v.value != null) {
+          ActivityFollowRefCodec.write(s.initStruct(0, 1, 1), v.value, caps);
+        }
+        break;
+      case "setPosition":
+        s.setUint16(0, 4);
+        if (v.value != null) {
+          PositionSetCodec.write(s.initStruct(0, 2, 1), v.value, caps);
+        }
+        break;
+      case "setFinished":
+        s.setUint16(0, 5);
+        if (v.value != null) {
+          FinishedSetCodec.write(s.initStruct(0, 2, 1), v.value, caps);
+        }
+        break;
+      case "setReadingStatus":
+        s.setUint16(0, 6);
+        if (v.value != null) {
+          ReadingStatusSetCodec.write(s.initStruct(0, 2, 3), v.value, caps);
+        }
+        break;
+      case "setRating":
+        s.setUint16(0, 7);
+        if (v.value != null) {
+          RatingSetCodec.write(s.initStruct(0, 4, 1), v.value, caps);
+        }
+        break;
+      case "removeRating":
+        s.setUint16(0, 8);
+        if (v.value != null) {
+          ActivityRemoveCodec.write(s.initStruct(0, 1, 1), v.value, caps);
+        }
+        break;
+      case "setReview":
+        s.setUint16(0, 9);
+        if (v.value != null) {
+          ReviewSetCodec.write(s.initStruct(0, 1, 3), v.value, caps);
+        }
+        break;
+      case "removeReview":
+        s.setUint16(0, 10);
+        if (v.value != null) {
+          ActivityRemoveCodec.write(s.initStruct(0, 1, 1), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("ActivityChange", (v as { kind: string }).kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "addWish", value: WishAddCodec.read(s.getStruct(0, 0, 3), caps) };
+      case 1:
+        return { kind: "removeWish", value: BookRefCodec.read(s.getStruct(0, 0, 6), caps) };
+      case 2:
+        return { kind: "addFollow", value: ActivityFollowRefCodec.read(s.getStruct(0, 1, 1), caps) };
+      case 3:
+        return { kind: "removeFollow", value: ActivityFollowRefCodec.read(s.getStruct(0, 1, 1), caps) };
+      case 4:
+        return { kind: "setPosition", value: PositionSetCodec.read(s.getStruct(0, 2, 1), caps) };
+      case 5:
+        return { kind: "setFinished", value: FinishedSetCodec.read(s.getStruct(0, 2, 1), caps) };
+      case 6:
+        return { kind: "setReadingStatus", value: ReadingStatusSetCodec.read(s.getStruct(0, 2, 3), caps) };
+      case 7:
+        return { kind: "setRating", value: RatingSetCodec.read(s.getStruct(0, 4, 1), caps) };
+      case 8:
+        return { kind: "removeRating", value: ActivityRemoveCodec.read(s.getStruct(0, 1, 1), caps) };
+      case 9:
+        return { kind: "setReview", value: ReviewSetCodec.read(s.getStruct(0, 1, 3), caps) };
+      case 10:
+        return { kind: "removeReview", value: ActivityRemoveCodec.read(s.getStruct(0, 1, 1), caps) };
+      default:
+        throw unknownUnion("ActivityChange", disc);
+    }
+  },
+};
+
+/**
+ * Wire codec for `ActivityEdit` (0 data words, 2 pointers).
+ *
+ * @internal
+ */
+export const ActivityEditCodec: StructCodec<T.ActivityEdit> = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    s.setText(0, v.patronId ?? "");
+    if (v.change != null) {
+      ActivityChangeCodec.write(s.initStruct(1, 1, 1), v.change, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      patronId: s.getText(0),
+      change: ActivityChangeCodec.read(s.getStruct(1, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for `ActivityChanged` (1 data words, 0 pointers).
+ *
+ * @internal
+ */
+export const ActivityChangedCodec: StructCodec<T.ActivityChanged> = {
+  dataWords: 1,
+  pointerCount: 0,
+  write(s, v, caps) {
+    void caps;
+    s.setUint16(0, ord(A.ACTIVITY_OUTCOMES, v.outcome ?? A.ACTIVITY_OUTCOMES[0]!, "ActivityOutcome"));
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      outcome: fromOrd(A.ACTIVITY_OUTCOMES, s.getUint16(0), "ActivityOutcome"),
+    };
+  },
+};
+
+/**
+ * Wire codec for `ActivityChangeReply` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ActivityChangeReplyCodec: StructCodec<T.ActivityChangeReply> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          ActivityChangedCodec.write(s.initStruct(0, 1, 0), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("ActivityChangeReply", (v as { kind: string }).kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: ActivityChangedCodec.read(s.getStruct(0, 1, 0), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("ActivityChangeReply", disc);
+    }
+  },
+};
+
+/**
+ * Wire codec for `ActivityQuery` (1 data words, 3 pointers).
+ *
+ * @internal
+ */
+export const ActivityQueryCodec: StructCodec<T.ActivityQuery> = {
+  dataWords: 1,
+  pointerCount: 3,
+  write(s, v, caps) {
+    void caps;
+    s.setUint16(0, ord(A.ACTIVITY_KINDS, v.kind ?? A.ACTIVITY_KINDS[0]!, "ActivityKind"));
+    if (v.patronId !== undefined) {
+      s.setText(0, v.patronId ?? "");
+    }
+    if (v.workId !== undefined) {
+      s.setText(1, v.workId ?? "");
+    }
+    if (v.cursor !== undefined) {
+      s.setText(2, v.cursor ?? "");
+    }
+    if (v.limit !== undefined) {
+      s.setUint32(1, v.limit ?? 0);
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out: T.ActivityQuery = {
+      kind: fromOrd(A.ACTIVITY_KINDS, s.getUint16(0), "ActivityKind"),
+    };
+    const patronIdValue = s.getText(0);
+    if (!(patronIdValue === "")) {
+      out.patronId = patronIdValue;
+    }
+    const workIdValue = s.getText(1);
+    if (!(workIdValue === "")) {
+      out.workId = workIdValue;
+    }
+    const cursorValue = s.getText(2);
+    if (!(cursorValue === "")) {
+      out.cursor = cursorValue;
+    }
+    const limitValue = s.getUint32(1);
+    if (!(limitValue === 0)) {
+      out.limit = limitValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `WishEntry` (1 data words, 7 pointers).
+ *
+ * @internal
+ */
+export const WishEntryCodec: StructCodec<T.WishEntry> = {
+  dataWords: 1,
+  pointerCount: 7,
+  write(s, v, caps) {
+    void caps;
+    if (v.patronId !== undefined) {
+      s.setText(0, v.patronId ?? "");
+    }
+    s.setText(1, v.workId ?? "");
+    if (v.editionId !== undefined) {
+      s.setText(2, v.editionId ?? "");
+    }
+    s.setText(3, v.title ?? "");
+    if (v.authors !== undefined) {
+      s.setText(4, v.authors ?? "");
+    }
+    if (v.asin !== undefined) {
+      s.setText(5, v.asin ?? "");
+    }
+    if (v.isbn !== undefined) {
+      s.setText(6, v.isbn ?? "");
+    }
+    s.setUint64(0, BigInt(v.createdAtUnixMs ?? 0));
+  },
+  read(s, caps) {
+    void caps;
+    const out: T.WishEntry = {
+      workId: s.getText(1),
+      title: s.getText(3),
+      createdAtUnixMs: Number(s.getUint64(0)),
+    };
+    const patronIdValue = s.getText(0);
+    if (!(patronIdValue === "")) {
+      out.patronId = patronIdValue;
+    }
+    const editionIdValue = s.getText(2);
+    if (!(editionIdValue === "")) {
+      out.editionId = editionIdValue;
+    }
+    const authorsValue = s.getText(4);
+    if (!(authorsValue === "")) {
+      out.authors = authorsValue;
+    }
+    const asinValue = s.getText(5);
+    if (!(asinValue === "")) {
+      out.asin = asinValue;
+    }
+    const isbnValue = s.getText(6);
+    if (!(isbnValue === "")) {
+      out.isbn = isbnValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `FollowEntry` (1 data words, 3 pointers).
+ *
+ * @internal
+ */
+export const FollowEntryCodec: StructCodec<T.FollowEntry> = {
+  dataWords: 1,
+  pointerCount: 3,
+  write(s, v, caps) {
+    if (v.patronId !== undefined) {
+      s.setText(0, v.patronId ?? "");
+    }
+    if (v.follow != null) {
+      ActivityFollowRefCodec.write(s.initStruct(1, 1, 1), v.follow, caps);
+    }
+    s.setText(2, v.name ?? "");
+    s.setUint64(0, BigInt(v.createdAtUnixMs ?? 0));
+  },
+  read(s, caps) {
+    const out: T.FollowEntry = {
+      follow: ActivityFollowRefCodec.read(s.getStruct(1, 1, 1), caps),
+      name: s.getText(2),
+      createdAtUnixMs: Number(s.getUint64(0)),
+    };
+    const patronIdValue = s.getText(0);
+    if (!(patronIdValue === "")) {
+      out.patronId = patronIdValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `ProgressEntry` (4 data words, 3 pointers).
+ *
+ * @internal
+ */
+export const ProgressEntryCodec: StructCodec<T.ProgressEntry> = {
+  dataWords: 4,
+  pointerCount: 3,
+  write(s, v, caps) {
+    void caps;
+    if (v.patronId !== undefined) {
+      s.setText(0, v.patronId ?? "");
+    }
+    if (v.workId !== undefined) {
+      s.setText(1, v.workId ?? "");
+    }
+    s.setText(2, v.editionId ?? "");
+    s.setUint64(0, BigInt(v.positionMs ?? 0));
+    if (v.durationMs !== undefined) {
+      s.setUint64(1, BigInt(v.durationMs ?? 0));
+    }
+    s.setBool(128, v.finished ?? false);
+    s.setUint64(3, BigInt(v.changedAtUnixMs ?? 0));
+  },
+  read(s, caps) {
+    void caps;
+    const out: T.ProgressEntry = {
+      editionId: s.getText(2),
+      positionMs: Number(s.getUint64(0)),
+      finished: s.getBool(128),
+      changedAtUnixMs: Number(s.getUint64(3)),
+    };
+    const patronIdValue = s.getText(0);
+    if (!(patronIdValue === "")) {
+      out.patronId = patronIdValue;
+    }
+    const workIdValue = s.getText(1);
+    if (!(workIdValue === "")) {
+      out.workId = workIdValue;
+    }
+    const durationMsValue = Number(s.getUint64(1));
+    if (!(durationMsValue === 0)) {
+      out.durationMs = durationMsValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `ReadingStatusEntry` (2 data words, 4 pointers).
+ *
+ * @internal
+ */
+export const ReadingStatusEntryCodec: StructCodec<T.ReadingStatusEntry> = {
+  dataWords: 2,
+  pointerCount: 4,
+  write(s, v, caps) {
+    void caps;
+    if (v.patronId !== undefined) {
+      s.setText(0, v.patronId ?? "");
+    }
+    s.setText(1, v.workId ?? "");
+    s.setUint16(0, ord(A.READING_STATUSS, v.status ?? A.READING_STATUSS[0]!, "ReadingStatus"));
+    s.setBool(16, v.finished ?? false);
+    if (v.startedOn !== undefined) {
+      s.setText(2, v.startedOn ?? "");
+    }
+    if (v.finishedOn !== undefined) {
+      s.setText(3, v.finishedOn ?? "");
+    }
+    s.setUint64(1, BigInt(v.changedAtUnixMs ?? 0));
+  },
+  read(s, caps) {
+    void caps;
+    const out: T.ReadingStatusEntry = {
+      workId: s.getText(1),
+      status: fromOrd(A.READING_STATUSS, s.getUint16(0), "ReadingStatus"),
+      finished: s.getBool(16),
+      changedAtUnixMs: Number(s.getUint64(1)),
+    };
+    const patronIdValue = s.getText(0);
+    if (!(patronIdValue === "")) {
+      out.patronId = patronIdValue;
+    }
+    const startedOnValue = s.getText(2);
+    if (!(startedOnValue === "")) {
+      out.startedOn = startedOnValue;
+    }
+    const finishedOnValue = s.getText(3);
+    if (!(finishedOnValue === "")) {
+      out.finishedOn = finishedOnValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `RatingEntry` (4 data words, 2 pointers).
+ *
+ * @internal
+ */
+export const RatingEntryCodec: StructCodec<T.RatingEntry> = {
+  dataWords: 4,
+  pointerCount: 2,
+  write(s, v, caps) {
+    void caps;
+    if (v.patronId !== undefined) {
+      s.setText(0, v.patronId ?? "");
+    }
+    s.setText(1, v.workId ?? "");
+    if (v.overall !== undefined) {
+      s.setFloat64(0, v.overall ?? 0);
+    }
+    if (v.performance !== undefined) {
+      s.setFloat64(1, v.performance ?? 0);
+    }
+    if (v.story !== undefined) {
+      s.setFloat64(2, v.story ?? 0);
+    }
+    s.setUint64(3, BigInt(v.changedAtUnixMs ?? 0));
+  },
+  read(s, caps) {
+    void caps;
+    const out: T.RatingEntry = {
+      workId: s.getText(1),
+      changedAtUnixMs: Number(s.getUint64(3)),
+    };
+    const patronIdValue = s.getText(0);
+    if (!(patronIdValue === "")) {
+      out.patronId = patronIdValue;
+    }
+    const overallValue = s.getFloat64(0);
+    if (!(overallValue === 0)) {
+      out.overall = overallValue;
+    }
+    const performanceValue = s.getFloat64(1);
+    if (!(performanceValue === 0)) {
+      out.performance = performanceValue;
+    }
+    const storyValue = s.getFloat64(2);
+    if (!(storyValue === 0)) {
+      out.story = storyValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `ReviewEntry` (1 data words, 2 pointers).
+ *
+ * @internal
+ */
+export const ReviewEntryCodec: StructCodec<T.ReviewEntry> = {
+  dataWords: 1,
+  pointerCount: 2,
+  write(s, v, caps) {
+    void caps;
+    if (v.patronId !== undefined) {
+      s.setText(0, v.patronId ?? "");
+    }
+    s.setText(1, v.workId ?? "");
+    s.setUint64(0, BigInt(v.changedAtUnixMs ?? 0));
+  },
+  read(s, caps) {
+    void caps;
+    const out: T.ReviewEntry = {
+      workId: s.getText(1),
+      changedAtUnixMs: Number(s.getUint64(0)),
+    };
+    const patronIdValue = s.getText(0);
+    if (!(patronIdValue === "")) {
+      out.patronId = patronIdValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `ActivityEntry` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ActivityEntryCodec: StructCodec<T.ActivityEntry> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "wish":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          WishEntryCodec.write(s.initStruct(0, 1, 7), v.value, caps);
+        }
+        break;
+      case "follow":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          FollowEntryCodec.write(s.initStruct(0, 1, 3), v.value, caps);
+        }
+        break;
+      case "progress":
+        s.setUint16(0, 2);
+        if (v.value != null) {
+          ProgressEntryCodec.write(s.initStruct(0, 4, 3), v.value, caps);
+        }
+        break;
+      case "readingStatus":
+        s.setUint16(0, 3);
+        if (v.value != null) {
+          ReadingStatusEntryCodec.write(s.initStruct(0, 2, 4), v.value, caps);
+        }
+        break;
+      case "rating":
+        s.setUint16(0, 4);
+        if (v.value != null) {
+          RatingEntryCodec.write(s.initStruct(0, 4, 2), v.value, caps);
+        }
+        break;
+      case "review":
+        s.setUint16(0, 5);
+        if (v.value != null) {
+          ReviewEntryCodec.write(s.initStruct(0, 1, 2), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("ActivityEntry", (v as { kind: string }).kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "wish", value: WishEntryCodec.read(s.getStruct(0, 1, 7), caps) };
+      case 1:
+        return { kind: "follow", value: FollowEntryCodec.read(s.getStruct(0, 1, 3), caps) };
+      case 2:
+        return { kind: "progress", value: ProgressEntryCodec.read(s.getStruct(0, 4, 3), caps) };
+      case 3:
+        return { kind: "readingStatus", value: ReadingStatusEntryCodec.read(s.getStruct(0, 2, 4), caps) };
+      case 4:
+        return { kind: "rating", value: RatingEntryCodec.read(s.getStruct(0, 4, 2), caps) };
+      case 5:
+        return { kind: "review", value: ReviewEntryCodec.read(s.getStruct(0, 1, 2), caps) };
+      default:
+        throw unknownUnion("ActivityEntry", disc);
+    }
+  },
+};
+
+/**
+ * Wire codec for `ActivityPage` (0 data words, 2 pointers).
+ *
+ * @internal
+ */
+export const ActivityPageCodec: StructCodec<T.ActivityPage> = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    {
+      const list = v.entries ?? [];
+      const items = s.initStructList(0, list.length, 1, 1);
+      for (let i = 0; i < items.length; i++) {
+        ActivityEntryCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+    if (v.cursor !== undefined) {
+      s.setText(1, v.cursor ?? "");
+    }
+  },
+  read(s, caps) {
+    const out: T.ActivityPage = {
+      entries: s.getStructList(0, 1, 1).map((item) => ActivityEntryCodec.read(item, caps)),
+    };
+    const cursorValue = s.getText(1);
+    if (!(cursorValue === "")) {
+      out.cursor = cursorValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `ActivityListReply` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ActivityListReplyCodec: StructCodec<T.ActivityListReply> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          ActivityPageCodec.write(s.initStruct(0, 0, 2), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("ActivityListReply", (v as { kind: string }).kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: ActivityPageCodec.read(s.getStruct(0, 0, 2), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("ActivityListReply", disc);
+    }
+  },
+};
+
+/**
+ * Wire codec for `PatronListParams` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const PatronListParamsCodec: StructCodec<T.PatronListParams> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    if (v.cursor !== undefined) {
+      s.setText(0, v.cursor ?? "");
+    }
+    if (v.limit !== undefined) {
+      s.setUint32(0, v.limit ?? 0);
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out: T.PatronListParams = {
+    };
+    const cursorValue = s.getText(0);
+    if (!(cursorValue === "")) {
+      out.cursor = cursorValue;
+    }
+    const limitValue = s.getUint32(0);
+    if (!(limitValue === 0)) {
+      out.limit = limitValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `PatronEntry` (0 data words, 2 pointers).
+ *
+ * @internal
+ */
+export const PatronEntryCodec: StructCodec<T.PatronEntry> = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.patronId ?? "");
+    s.setText(1, v.name ?? "");
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      patronId: s.getText(0),
+      name: s.getText(1),
+    };
+  },
+};
+
+/**
+ * Wire codec for `PatronPage` (0 data words, 2 pointers).
+ *
+ * @internal
+ */
+export const PatronPageCodec: StructCodec<T.PatronPage> = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    {
+      const list = v.patrons ?? [];
+      const items = s.initStructList(0, list.length, 0, 2);
+      for (let i = 0; i < items.length; i++) {
+        PatronEntryCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+    if (v.cursor !== undefined) {
+      s.setText(1, v.cursor ?? "");
+    }
+  },
+  read(s, caps) {
+    const out: T.PatronPage = {
+      patrons: s.getStructList(0, 0, 2).map((item) => PatronEntryCodec.read(item, caps)),
+    };
+    const cursorValue = s.getText(1);
+    if (!(cursorValue === "")) {
+      out.cursor = cursorValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `PatronListReply` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const PatronListReplyCodec: StructCodec<T.PatronListReply> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          PatronPageCodec.write(s.initStruct(0, 0, 2), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("PatronListReply", (v as { kind: string }).kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: PatronPageCodec.read(s.getStruct(0, 0, 2), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("PatronListReply", disc);
+    }
+  },
+};
+
+/**
+ * Wire codec for `PatronLinkParams` (0 data words, 2 pointers).
+ *
+ * @internal
+ */
+export const PatronLinkParamsCodec: StructCodec<T.PatronLinkParams> = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.externalId ?? "");
+    s.setText(1, v.label ?? "");
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      externalId: s.getText(0),
+      label: s.getText(1),
+    };
+  },
+};
+
+/**
+ * Wire codec for `PatronLinkUrl` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const PatronLinkUrlCodec: StructCodec<T.PatronLinkUrl> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.url ?? "");
+    s.setUint64(0, BigInt(v.expiresAtUnixMs ?? 0));
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      url: s.getText(0),
+      expiresAtUnixMs: Number(s.getUint64(0)),
+    };
+  },
+};
+
+/**
+ * Wire codec for `PatronLinkUrlReply` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const PatronLinkUrlReplyCodec: StructCodec<T.PatronLinkUrlReply> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          PatronLinkUrlCodec.write(s.initStruct(0, 1, 1), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("PatronLinkUrlReply", (v as { kind: string }).kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: PatronLinkUrlCodec.read(s.getStruct(0, 1, 1), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("PatronLinkUrlReply", disc);
+    }
+  },
+};
+
+/**
+ * Wire codec for `PatronLinked` (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const PatronLinkedCodec: StructCodec<T.PatronLinked> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    if (v.patronId !== undefined) {
+      s.setText(0, v.patronId ?? "");
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out: T.PatronLinked = {
+    };
+    const patronIdValue = s.getText(0);
+    if (!(patronIdValue === "")) {
+      out.patronId = patronIdValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `PatronLinkedReply` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const PatronLinkedReplyCodec: StructCodec<T.PatronLinkedReply> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          PatronLinkedCodec.write(s.initStruct(0, 0, 1), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("PatronLinkedReply", (v as { kind: string }).kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: PatronLinkedCodec.read(s.getStruct(0, 0, 1), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("PatronLinkedReply", disc);
     }
   },
 };
@@ -21868,6 +23252,246 @@ export const AiRunnerRunResultsCodec: StructCodec<AiRunnerRunResults> = {
 };
 
 /**
+ * Wire codec for the `Activity.list` params envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ActivityListParamsCodec: StructCodec<ActivityListParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.params != null) {
+      ActivityQueryCodec.write(s.initStruct(0, 1, 3), v.params, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      params: ActivityQueryCodec.read(s.getStruct(0, 1, 3), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `Activity.list` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ActivityListResultsCodec: StructCodec<ActivityListResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      ActivityListReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: ActivityListReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `Activity.change` params envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ActivityChangeParamsCodec: StructCodec<ActivityChangeParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.params != null) {
+      ActivityEditCodec.write(s.initStruct(0, 0, 2), v.params, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      params: ActivityEditCodec.read(s.getStruct(0, 0, 2), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `Activity.change` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ActivityChangeResultsCodec: StructCodec<ActivityChangeResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      ActivityChangeReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: ActivityChangeReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `Patrons.list` params envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const PatronsListParamsCodec: StructCodec<PatronsListParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.params != null) {
+      PatronListParamsCodec.write(s.initStruct(0, 1, 1), v.params, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      params: PatronListParamsCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `Patrons.list` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const PatronsListResultsCodec: StructCodec<PatronsListResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      PatronListReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: PatronListReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `Patrons.linkUrl` params envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const PatronsLinkUrlParamsCodec: StructCodec<PatronsLinkUrlParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.params != null) {
+      PatronLinkParamsCodec.write(s.initStruct(0, 0, 2), v.params, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      params: PatronLinkParamsCodec.read(s.getStruct(0, 0, 2), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `Patrons.linkUrl` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const PatronsLinkUrlResultsCodec: StructCodec<PatronsLinkUrlResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      PatronLinkUrlReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: PatronLinkUrlReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `Patrons.linked` params envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const PatronsLinkedParamsCodec: StructCodec<PatronsLinkedParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.externalId ?? "");
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      externalId: s.getText(0),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `Patrons.linked` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const PatronsLinkedResultsCodec: StructCodec<PatronsLinkedResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      PatronLinkedReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: PatronLinkedReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `Patrons.unlink` params envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const PatronsUnlinkParamsCodec: StructCodec<PatronsUnlinkParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.externalId ?? "");
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      externalId: s.getText(0),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `Patrons.unlink` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const PatronsUnlinkResultsCodec: StructCodec<PatronsUnlinkResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      EmptyReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: EmptyReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
  * Wire codec for the `Database.openSession` params envelope (0 data words, 0 pointers).
  *
  * @internal
@@ -23216,13 +24840,13 @@ export const PluginWorkerOpenParamsCodec: StructCodec<PluginWorkerOpenParams> = 
       InvocationCodec.write(s.initStruct(0, 2, 4), v.invocation, caps);
     }
     if (v.bindings != null) {
-      BindingsCodec.write(s.initStruct(1, 0, 20), v.bindings, caps);
+      BindingsCodec.write(s.initStruct(1, 0, 22), v.bindings, caps);
     }
   },
   read(s, caps) {
     return {
       invocation: InvocationCodec.read(s.getStruct(0, 2, 4), caps),
-      bindings: BindingsCodec.read(s.getStruct(1, 0, 20), caps),
+      bindings: BindingsCodec.read(s.getStruct(1, 0, 22), caps),
     };
   },
 };

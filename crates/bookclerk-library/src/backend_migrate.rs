@@ -49,15 +49,15 @@ use crate::entities::{
     person_held_works, person_links, person_notified_works, person_outbox, person_records,
     playback_furthest, playback_sessions, player_card_tokens, player_cards, player_passwords,
     plugin_artifacts, plugin_cron_cursors, plugin_deployments, plugin_installs,
-    plugin_instance_defaults, plugin_instances, plugin_kv, plugin_placements, plugin_schemas,
-    plugin_versions, plugin_webhooks, portal_identities, portal_sessions, recovery_codes,
-    recovery_notices, recovery_policy, remote_plugin_consents, resolution_conflicts,
-    resolution_overrides, saved_filters, security_audit_events, series, series_entries,
-    series_identifiers, store_listings, store_personal_baseline, store_personal_sync,
-    store_wanted_titles, title_request_sources, title_requests, user_invites, user_preferences,
-    user_reviews, user_title_state, user_work_tags, users, webauthn_challenges,
-    webauthn_credentials, window_book_parts, window_books, work_identifiers, work_tags,
-    work_text_parts, works,
+    plugin_instance_defaults, plugin_instances, plugin_kv, plugin_patron_changes,
+    plugin_patron_links, plugin_placements, plugin_schemas, plugin_versions, plugin_webhooks,
+    portal_identities, portal_sessions, recovery_codes, recovery_notices, recovery_policy,
+    remote_plugin_consents, removed_reviews, resolution_conflicts, resolution_overrides,
+    saved_filters, security_audit_events, series, series_entries, series_identifiers,
+    store_listings, store_personal_baseline, store_personal_sync, store_wanted_titles,
+    title_request_sources, title_requests, user_invites, user_preferences, user_reviews,
+    user_title_state, user_work_tags, users, webauthn_challenges, webauthn_credentials,
+    window_book_parts, window_books, work_identifiers, work_tags, work_text_parts, works,
 };
 use crate::error::{LibraryError, Result};
 use crate::store::LibraryStore;
@@ -104,6 +104,10 @@ pub const LEFT_BEHIND_TABLES: &[(&str, &str)] = &[
     (
         "recovery_cancels",
         "transient: cancel links of pending recoveries, which are left behind with them",
+    ),
+    (
+        "plugin_patron_link_requests",
+        "transient: one-time link addresses, which a plugin asks for again",
     ),
     (
         "plugin_webhook_chunks",
@@ -352,6 +356,11 @@ macro_rules! copied_entities {
         $each!(title_request_sources);
         $each!(user_title_state);
         $each!(user_reviews);
+        $each!(removed_reviews);
+        // What plugins did for each patron, and the accounts patrons linked;
+        // a link address not opened yet is asked for again.
+        $each!(plugin_patron_links);
+        $each!(plugin_patron_changes);
         $each!(store_personal_sync);
         $each!(store_personal_baseline);
         $each!(store_wanted_titles);

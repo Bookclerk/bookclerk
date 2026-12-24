@@ -170,7 +170,7 @@ async fn pulls_land_in_the_patrons_state_and_baselines_read_back_under_every_pro
             ..PersonalPull::default()
         };
         let written = store
-            .apply_personal_pull(user, "audible", title, &pull)
+            .apply_personal_pull(user, crate::ChangeOrigin::Store("audible"), title, &pull)
             .await
             .unwrap_or_else(|err| panic!("{name}: {err}"));
         assert_eq!(
@@ -393,7 +393,12 @@ async fn a_pulled_resume_reopens_a_completed_edition_under_every_profile() {
             ..PersonalPull::default()
         };
         let written = store
-            .apply_personal_pull(user, "audible", &titles[0], &pull)
+            .apply_personal_pull(
+                user,
+                crate::ChangeOrigin::Store("audible"),
+                &titles[0],
+                &pull,
+            )
             .await
             .unwrap();
         assert!(written.position, "{name}");
@@ -470,7 +475,7 @@ async fn a_pull_never_overwrites_a_change_made_while_the_store_was_read_under_ev
             ..PersonalPull::default()
         };
         let written = store
-            .apply_personal_pull(user, "audible", stale, &pull)
+            .apply_personal_pull(user, crate::ChangeOrigin::Store("audible"), stale, &pull)
             .await
             .unwrap_or_else(|err| panic!("{name}: {err}"));
         assert_eq!(written, PulledFields::default(), "{name}: nothing written");
@@ -491,7 +496,7 @@ async fn a_pull_never_overwrites_a_change_made_while_the_store_was_read_under_ev
 
         // Read again, the same pull writes.
         let written = store
-            .apply_personal_pull(user, "audible", now, &pull)
+            .apply_personal_pull(user, crate::ChangeOrigin::Store("audible"), now, &pull)
             .await
             .unwrap();
         assert!(
@@ -578,7 +583,7 @@ async fn pulled_fields_keep_the_stores_change_times_under_every_profile() {
             changed_at: times,
         };
         let written = store
-            .apply_personal_pull(user, "audible", title, &pull)
+            .apply_personal_pull(user, crate::ChangeOrigin::Store("audible"), title, &pull)
             .await
             .unwrap_or_else(|err| panic!("{name}: {err}"));
         assert!(

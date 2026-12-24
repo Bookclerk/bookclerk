@@ -3002,7 +3002,7 @@ impl LibraryStore {
                     (false, false) => return,
                 };
                 let subject = DiscoverSubject::User(user_id).key();
-                self.publish_follow_event(event, &subject, kind, &entity_id)
+                self.publish_follow_event(event, &subject, kind, &entity_id, ChangeOrigin::Library)
                     .await;
             }
         }

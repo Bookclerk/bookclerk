@@ -444,6 +444,7 @@ async fn follows_and_their_removal_cross_under_every_profile() {
                     notify: Some(false),
                     wish_track: None,
                 },
+                crate::ChangeOrigin::Patron,
             )
             .await
             .unwrap()
@@ -508,7 +509,12 @@ async fn follows_and_their_removal_cross_under_every_profile() {
             .unwrap();
 
         assert!(branch
-            .remove_follow(&b_subject, FollowKind::Series, &b_series)
+            .remove_follow(
+                &b_subject,
+                FollowKind::Series,
+                &b_series,
+                crate::ChangeOrigin::Patron
+            )
             .await
             .unwrap());
         assert!(branch
@@ -1148,6 +1154,7 @@ async fn unfollowing_after_a_merge_drops_the_follow_held_under_the_old_id() {
                 notify: Some(true),
                 wish_track: None,
             },
+            crate::ChangeOrigin::Patron,
         )
         .await
         .unwrap()
@@ -1189,7 +1196,12 @@ async fn unfollowing_after_a_merge_drops_the_follow_held_under_the_old_id() {
     .unwrap();
 
     assert!(lib
-        .remove_follow(&l_subject, FollowKind::Series, &survivor)
+        .remove_follow(
+            &l_subject,
+            FollowKind::Series,
+            &survivor,
+            crate::ChangeOrigin::Patron
+        )
         .await
         .unwrap());
     let gone = outgoing(&lib, "lib-l", "node:n1").await;
@@ -2474,7 +2486,12 @@ async fn a_review_pulled_from_a_store_crosses_and_so_does_its_removal() {
         };
         let written = branch
             .0
-            .apply_personal_pull(branch.1, "audible", &titles[0], &pull)
+            .apply_personal_pull(
+                branch.1,
+                crate::ChangeOrigin::Store("audible"),
+                &titles[0],
+                &pull,
+            )
             .await
             .unwrap();
         assert!(written.review, "{review:?}");

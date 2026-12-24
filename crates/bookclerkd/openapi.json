@@ -24074,6 +24074,717 @@
         "x-bookclerk-access": "The operator, or any signed-in user."
       }
     },
+    "/api/me/connected-services": {
+      "get": {
+        "tags": [
+          "Users"
+        ],
+        "summary": "Lists the outside accounts linked to the caller, and what plugins lately\nchanged for them.",
+        "description": "Access: any signed-in library user, for themselves; not an operator\nacting as one.",
+        "operationId": "get_connected_services",
+        "responses": {
+          "200": {
+            "description": "The caller's links and recent changes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectedServices"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No one is signed in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in first"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The session is not a library user's own: an operator, or an operator acting as one. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorMessage"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "route": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "error": "connected services belong to a patron: sign in with your account"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be read or changed"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "portalSession": []
+          },
+          {
+            "operatorSession": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any signed-in user."
+      }
+    },
+    "/api/me/connected-services/pending": {
+      "post": {
+        "tags": [
+          "Users"
+        ],
+        "summary": "Reads what a link address asks for, without confirming it.",
+        "description": "Access: any signed-in library user, for themselves; not an operator\nacting as one.",
+        "operationId": "post_pending_link",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkTokenBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "What is asked, and of whom.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PendingLinkView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not syntactically valid JSON.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to parse the request body as JSON: expected value at line 1 column 1"
+              }
+            }
+          },
+          "401": {
+            "description": "No one is signed in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in first"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The session is not a library user's own: an operator, or an operator acting as one. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorMessage"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "route": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "error": "connected services belong to a patron: sign in with your account"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The address asks for nothing (anymore).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "this address was used, has expired, or was replaced by a newer one"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than 2 MB.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to buffer the request body: length limit exceeded"
+              }
+            }
+          },
+          "415": {
+            "description": "The request did not declare a JSON body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Expected request with `Content-Type: application/json`"
+              }
+            }
+          },
+          "422": {
+            "description": "The JSON does not fit the body: a missing field, a wrong type or an unknown shape.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize the JSON body into the target type: missing field `token` at line 1 column 2"
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be read or changed"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "portalSession": []
+          },
+          {
+            "operatorSession": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any signed-in user."
+      }
+    },
+    "/api/me/connected-services/confirm": {
+      "post": {
+        "tags": [
+          "Users"
+        ],
+        "summary": "Links the outside account of a link address to the caller. The address\nworks once; an account linked to someone else before moves to the caller.",
+        "description": "Access: any signed-in library user, for themselves; not an operator\nacting as one.",
+        "operationId": "post_confirm_link",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkTokenBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The account is linked to the caller."
+          },
+          "400": {
+            "description": "The body is not syntactically valid JSON.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to parse the request body as JSON: expected value at line 1 column 1"
+              }
+            }
+          },
+          "401": {
+            "description": "No one is signed in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in first"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The session is not a library user's own: an operator, or an operator acting as one. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorMessage"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "route": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "error": "connected services belong to a patron: sign in with your account"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The address asks for nothing (anymore).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "this address was used, has expired, or was replaced by a newer one"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than 2 MB.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to buffer the request body: length limit exceeded"
+              }
+            }
+          },
+          "415": {
+            "description": "The request did not declare a JSON body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Expected request with `Content-Type: application/json`"
+              }
+            }
+          },
+          "422": {
+            "description": "The JSON does not fit the body: a missing field, a wrong type or an unknown shape.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize the JSON body into the target type: missing field `token` at line 1 column 2"
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be written.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be read or changed"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "portalSession": []
+          },
+          {
+            "operatorSession": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any signed-in user."
+      }
+    },
+    "/api/me/connected-services/remove": {
+      "post": {
+        "tags": [
+          "Users"
+        ],
+        "summary": "Removes one of the caller's links: the plugin no longer knows who that\noutside account is. What it changed before stays.",
+        "description": "Access: any signed-in library user, for themselves; not an operator\nacting as one.",
+        "operationId": "post_remove_link",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RemoveLinkBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The link is gone."
+          },
+          "400": {
+            "description": "The body is not syntactically valid JSON.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to parse the request body as JSON: expected value at line 1 column 1"
+              }
+            }
+          },
+          "401": {
+            "description": "No one is signed in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in first"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The session is not a library user's own: an operator, or an operator acting as one. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorMessage"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "route": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "error": "connected services belong to a patron: sign in with your account"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The caller has no such link.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "no such connected account"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than 2 MB.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to buffer the request body: length limit exceeded"
+              }
+            }
+          },
+          "415": {
+            "description": "The request did not declare a JSON body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Expected request with `Content-Type: application/json`"
+              }
+            }
+          },
+          "422": {
+            "description": "The JSON does not fit the body: a missing field, a wrong type or an unknown shape.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize the JSON body into the target type: missing field `plugin_key` at line 1 column 2"
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be written.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be read or changed"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "portalSession": []
+          },
+          {
+            "operatorSession": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any signed-in user."
+      }
+    },
     "/api/library/listings/{id}/pin": {
       "put": {
         "tags": [
@@ -74561,6 +75272,68 @@
           }
         }
       },
+      "ConnectedAccount": {
+        "type": "object",
+        "description": "An outside account linked to the caller.",
+        "required": [
+          "plugin_key",
+          "plugin_name",
+          "external_id",
+          "label",
+          "linked_at"
+        ],
+        "properties": {
+          "plugin_key": {
+            "type": "string",
+            "description": "Provenance-qualified key of the plugin that uses the link.",
+            "example": "platform:bookclerk/discord-bot"
+          },
+          "plugin_name": {
+            "type": "string",
+            "description": "The plugin's name.",
+            "example": "Discord bot"
+          },
+          "external_id": {
+            "type": "string",
+            "description": "The outside account's own id, sent back to remove the link.",
+            "example": "80351110224678912"
+          },
+          "label": {
+            "type": "string",
+            "description": "How the plugin named the outside account.",
+            "example": "@riley on Discord"
+          },
+          "linked_at": {
+            "type": "string",
+            "description": "When the patron confirmed the link (RFC 3339).",
+            "example": "2026-12-23T18:04:05+00:00"
+          }
+        }
+      },
+      "ConnectedServices": {
+        "type": "object",
+        "description": "`GET /api/me/connected-services` answer.",
+        "required": [
+          "accounts",
+          "changes"
+        ],
+        "properties": {
+          "accounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConnectedAccount"
+            },
+            "description": "Linked outside accounts, newest first."
+          },
+          "changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PluginChangeView"
+            },
+            "description": "What plugins changed for the caller in the last 90 days, newest\nfirst, at most 100."
+          }
+        }
+      },
       "ConnectionChoice": {
         "anyOf": [
           {
@@ -81357,6 +82130,21 @@
           }
         }
       },
+      "LinkTokenBody": {
+        "type": "object",
+        "description": "The token of a link address, from the page's fragment.",
+        "required": [
+          "token"
+        ],
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "What follows `#` in the address.",
+            "example": "u3Jx0m5vQkq2n8Zr4Wc7Yb1Td6Hf9Lg0Ps5Va2Ne8Ko"
+          }
+        },
+        "additionalProperties": false
+      },
       "LinkedIdentitiesResponse": {
         "type": "object",
         "description": "JSON body for `GET /api/auth/oidc/identities`.",
@@ -87077,6 +87865,40 @@
           }
         }
       },
+      "PendingLinkView": {
+        "type": "object",
+        "description": "What a link address asks the caller to confirm.",
+        "required": [
+          "plugin_key",
+          "plugin_name",
+          "label"
+        ],
+        "properties": {
+          "plugin_key": {
+            "type": "string",
+            "description": "Provenance-qualified key of the plugin that asks.",
+            "example": "platform:bookclerk/discord-bot"
+          },
+          "plugin_name": {
+            "type": "string",
+            "description": "The plugin's name.",
+            "example": "Discord bot"
+          },
+          "label": {
+            "type": "string",
+            "description": "How the plugin names the outside account.",
+            "example": "@riley on Discord"
+          },
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The signed-in patron the account would be linked to.",
+            "example": "Riley"
+          }
+        }
+      },
       "PendingRecovery": {
         "type": "object",
         "description": "One pending recovery in the administrators' list.",
@@ -88369,6 +89191,67 @@
             "type": "string",
             "description": "Payload-root digest of the extracted plugin tree.",
             "example": "1f2e3d4c5b6a79880970a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f9a8b7c6d5"
+          }
+        }
+      },
+      "PluginChangeKind": {
+        "type": "string",
+        "description": "A kind of change a plugin made for a patron, as the patron sees it.",
+        "enum": [
+          "add_wish",
+          "remove_wish",
+          "add_follow",
+          "remove_follow",
+          "set_position",
+          "set_finished",
+          "set_reading_status",
+          "set_rating",
+          "remove_rating",
+          "set_review",
+          "remove_review"
+        ]
+      },
+      "PluginChangeView": {
+        "type": "object",
+        "description": "What a plugin changed for the caller; the same change made again counts\non one entry.",
+        "required": [
+          "plugin_key",
+          "plugin_name",
+          "kind",
+          "title",
+          "changes",
+          "changed_at"
+        ],
+        "properties": {
+          "plugin_key": {
+            "type": "string",
+            "description": "Provenance-qualified key of the plugin.",
+            "example": "platform:bookclerk/discord-bot"
+          },
+          "plugin_name": {
+            "type": "string",
+            "description": "The plugin's name.",
+            "example": "Discord bot"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/PluginChangeKind",
+            "description": "What it did."
+          },
+          "title": {
+            "type": "string",
+            "description": "The book, series or person it did it to, as named then.",
+            "example": "Leviathan Wakes"
+          },
+          "changes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How often it did so.",
+            "example": 1
+          },
+          "changed_at": {
+            "type": "string",
+            "description": "When it last did (RFC 3339).",
+            "example": "2026-12-23T18:04:05+00:00"
           }
         }
       },
@@ -93398,6 +94281,27 @@
             ],
             "description": "Only this branch's entries; every branch's when absent.",
             "example": "2b7e1c4d-9f3a-4e8b-a6c5-0d1e2f3a4b5c"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RemoveLinkBody": {
+        "type": "object",
+        "description": "Which link to remove.",
+        "required": [
+          "plugin_key",
+          "external_id"
+        ],
+        "properties": {
+          "plugin_key": {
+            "type": "string",
+            "description": "The plugin's key, as listed.",
+            "example": "platform:bookclerk/discord-bot"
+          },
+          "external_id": {
+            "type": "string",
+            "description": "The outside account's id, as listed.",
+            "example": "80351110224678912"
           }
         },
         "additionalProperties": false

@@ -2003,6 +2003,51 @@
       "name": "two rules: event reason before publishers",
       "tables": "[[events.consumers]]\ntype = \"book_acquired\"\nrequired = true\nfrom = [\"chirp\"]\n",
       "error": "plugin.toml: events.consumers[0] is required, so it needs a reason"
+    },
+    {
+      "name": "bindings of both kinds",
+      "tables": "[bindings.activity.wishlist]\naccess = [\"read\", \"write\"]\nrequired = true\nreason = \"Adds what you ask for.\"\nidentity = {}\n[bindings.patrons]\naccess = [\"write\"]\n",
+      "error": null
+    },
+    {
+      "name": "binding without access",
+      "tables": "[bindings.activity.wishlist]\naccess = []\n",
+      "error": "plugin.toml: bindings.activity.wishlist.access must list `read`, `write` or both, each once"
+    },
+    {
+      "name": "binding access twice",
+      "tables": "[bindings.activity.wishlist]\naccess = [\"read\", \"read\"]\n",
+      "error": "plugin.toml: bindings.activity.wishlist.access must list `read`, `write` or both, each once"
+    },
+    {
+      "name": "required binding without a reason",
+      "tables": "[bindings.activity.wishlist]\naccess = [\"read\"]\nrequired = true\n",
+      "error": "plugin.toml: bindings.activity.wishlist is required, so it needs a reason"
+    },
+    {
+      "name": "binding identity without read",
+      "tables": "[bindings.activity.wishlist]\naccess = [\"write\"]\nidentity = {}\n",
+      "error": "plugin.toml: bindings.activity.wishlist.identity is about what `read` looks up, and access does not list it"
+    },
+    {
+      "name": "required binding identity without a reason",
+      "tables": "[bindings.activity.wishlist]\naccess = [\"read\"]\nidentity = { required = true }\n",
+      "error": "plugin.toml: bindings.activity.wishlist.identity is required, so it needs a reason"
+    },
+    {
+      "name": "patrons binding with a blank reason",
+      "tables": "[bindings.patrons]\naccess = [\"read\"]\nreason = \" \"\n",
+      "error": "plugin.toml: bindings.patrons.reason must be one line of 1 to 300 characters"
+    },
+    {
+      "name": "the activity binding's name is taken",
+      "tables": "[[databases]]\nbinding = \"ACTIVITY\"\n\n[bindings.activity.follows]\naccess = [\"read\"]\n",
+      "error": "plugin.toml: [bindings.activity][0] binding collides with another binding"
+    },
+    {
+      "name": "the patrons binding's name is taken",
+      "tables": "[[databases]]\nbinding = \"PATRONS\"\n\n[bindings.patrons]\naccess = [\"read\"]\n",
+      "error": "plugin.toml: [bindings.patrons][0] binding collides with another binding"
     }
   ]
 }

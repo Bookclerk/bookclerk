@@ -130,6 +130,15 @@ pub use bookclerk_plugin_abi::observability::{
 pub use bookclerk_plugin_abi::provision;
 pub use bookclerk_plugin_abi::sign_in;
 pub use bookclerk_plugin_abi::{
+    activity::{parse_patron_id, ActivityArea},
+    Activity, ActivityChange, ActivityChanged, ActivityEdit, ActivityEntry, ActivityFollowKind,
+    ActivityFollowRef, ActivityKind, ActivityOutcome, ActivityPage, ActivityQuery, ActivityRemove,
+    BookRef, FinishedSet, FollowEntry, PatronEntry, PatronLinkParams, PatronLinkUrl,
+    PatronListParams, PatronPage, Patrons, PositionSet, ProgressEntry, RatingEntry, RatingSet,
+    ReadingStatusEntry, ReadingStatusSet, ReviewEntry, ReviewSet, WishAdd, WishEntry,
+    MAX_ACTIVITY_PAGE, MAX_PATRON_EXTERNAL_ID_BYTES, MAX_PATRON_LINK_LABEL_BYTES,
+};
+pub use bookclerk_plugin_abi::{
     byte_source_from_async_read, canonical_execute_request_hash, connect_plugin,
     database_adapter_config_from_bindings, decode_db_value_bytes, decode_execute_request_bytes,
     decode_execute_result_reply_bytes, encoded_db_value_bytes, encoded_execute_reply_bytes,

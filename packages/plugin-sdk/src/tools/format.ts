@@ -18,7 +18,7 @@ import { TomlDate } from "smol-toml";
 import { TomlDatetime } from "./toml-exact.js";
 import { MAX_OBSERVABILITY_BATCH_BYTES } from "../abi.js";
 
-import type { Manifest } from "./validate.js";
+import { ACTIVITY_PARTS, type Manifest } from "./validate.js";
 
 /**
  * A TOML table in emit order (insertion order is the key order). A `Map`
@@ -466,6 +466,23 @@ export function canonicalManifest(manifest: Manifest, options: FormatOptions = {
       ),
     ],
   ]);
+  const bindings = tableAt(m, "bindings") ?? {};
+  const activity = tableAt(bindings, "activity") ?? {};
+  const bindingRow = (row: Source | undefined): Table | undefined =>
+    row &&
+    table([
+      ["access", strings(row, "access")],
+      ["required", trueOnly(row, "required")],
+      ["reason", optString(row, "reason")],
+      ["identity", identityTable(tableAt(row, "identity"))],
+    ]);
+  const bindingsTable = table([
+    [
+      "activity",
+      nonEmpty(table(ACTIVITY_PARTS.map((part) => [part, bindingRow(tableAt(activity, part))]))),
+    ],
+    ["patrons", bindingRow(tableAt(bindings, "patrons"))],
+  ]);
   const vars = tableAt(m, "vars");
   // `vars` is skipped only when absent: an empty `[vars]` is kept.
   const varsTable = vars ? (anyValue(vars, floats) as Table) : undefined;
@@ -588,6 +605,7 @@ export function canonicalManifest(manifest: Manifest, options: FormatOptions = {
     ],
     ["triggers", nonEmpty(triggersTable)],
     ["events", nonEmpty(eventsTable)],
+    ["bindings", nonEmpty(bindingsTable)],
     ["databases", nonEmptyTables(m, "databases", (d) => table([["binding", str(d, "binding")]]))],
     ["vars", varsTable],
     ["settings", nonEmptyTables(m, "settings", (row) => settingSpec(row, floats))],

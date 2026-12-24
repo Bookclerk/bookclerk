@@ -129,7 +129,7 @@ impl Reader {
     /// the change.
     async fn types_from(&mut self, origin: ChangeOrigin<'_>) -> Vec<String> {
         let plugin = match origin {
-            ChangeOrigin::Store(key) => serde_json::json!(key),
+            ChangeOrigin::Store(key) | ChangeOrigin::Plugin(key) => serde_json::json!(key),
             ChangeOrigin::Patron
             | ChangeOrigin::Library
             | ChangeOrigin::Import
@@ -264,7 +264,7 @@ async fn what_a_store_sync_reads_names_the_store_under_every_profile() {
             .store
             .apply_personal_pull(
                 reader.user,
-                "audible",
+                ChangeOrigin::Store("audible"),
                 &titles[0],
                 &PersonalPull {
                     review: Some(Some(review())),

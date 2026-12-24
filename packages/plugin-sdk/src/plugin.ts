@@ -83,6 +83,13 @@ import type {
 } from "./env.js";
 import { PluginError, parseLimitExceeded } from "./errors.js";
 import {
+  ACTIVITY_METHODS,
+  activityBinding,
+  activityTransport,
+  patronsBinding,
+  type ActivityCall,
+} from "./activity.js";
+import {
   METRICS_DATASET_METHODS,
   drainDataPointSends,
   metricsDatasetBinding,
@@ -1236,6 +1243,8 @@ export interface GrantedContext {
   notify?: SettledTransport;
   /** `AI` binding, when `[ai].calls` is declared and granted. */
   ai?: SettledTransport;
+  /** `ACTIVITY` and `PATRONS`, when a scope of either is approved. */
+  activity?: SettledTransport;
   /** Named `[[databases]]` bindings. */
   databases?: NamedDatabase[];
   /** `[[queues.producers]]` bindings, when granted. */
@@ -1506,6 +1515,8 @@ export interface BridgeContext extends Omit<
   notifyToken?: string;
   /** Granted-channel bearer for `env.AI.run`; stripped before dispatch. */
   aiToken?: string;
+  /** Granted-channel bearer for `env.ACTIVITY` and `env.PATRONS`; stripped before dispatch. */
+  activityToken?: string;
   /** Named `[[databases]]` binding → database-only bearer for `/db/execute`. */
   databases?: Record<string, string>;
   /** `[[queues.producers]]` binding → queue-only bearer for `/queues/send`. */
@@ -1616,6 +1627,16 @@ function invocationEnv(
     }
     if (context.notify) {
       merged.NOTIFY = settledBinding<NotifyBinding>(context.notify, NOTIFY_METHODS);
+    }
+    if (context.activity) {
+      const { activity } = context;
+      const call: ActivityCall = async (method, argument) =>
+        unwrapGrantedReply(await activity.settle(method, [argument]));
+      const scopes = Array.isArray(context.scopes) ? context.scopes : [];
+      const doings = activityBinding(call, scopes);
+      if (doings) merged.ACTIVITY = doings;
+      const patrons = patronsBinding(call, scopes);
+      if (patrons) merged.PATRONS = patrons;
     }
     if (context.ai) merged.AI = settledBinding<AiBinding>(context.ai, AI_METHODS);
     if (Array.isArray(context.databases)) {
@@ -6410,6 +6431,7 @@ class InvocationAdapter extends WorkerEntrypoint<AdapterEnv> {
       eventsToken,
       notifyToken,
       aiToken,
+      activityToken,
       databases,
       queues,
       kv,
@@ -6438,6 +6460,29 @@ class InvocationAdapter extends WorkerEntrypoint<AdapterEnv> {
       bound.ai = new SettledTarget(
         new GrantedAi(granted, { Authorization: `Bearer ${aiToken}` }),
         AI_METHODS,
+      );
+    }
+    if (typeof activityToken === "string" && activityToken && granted) {
+      const headers = {
+        Authorization: `Bearer ${activityToken}`,
+        "content-type": "application/json",
+      };
+      bound.activity = new SettledTarget(
+        activityTransport(async (path, body) => {
+          const resp = await granted.fetch(`http://granted${path}`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify(body ?? {}),
+          });
+          const value = (await resp.json().catch(() => undefined)) as
+            { error?: GrantedErrorBody } | undefined;
+          if (value?.error) throw grantedError(value.error);
+          if (!resp.ok || value === undefined) {
+            throw PluginError.fromWire("internal", `${path} HTTP ${resp.status}`);
+          }
+          return value;
+        }),
+        ACTIVITY_METHODS,
       );
     }
     if (databases && typeof databases === "object" && !Array.isArray(databases) && granted) {

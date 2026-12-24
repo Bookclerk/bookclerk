@@ -9,12 +9,58 @@
 //! - every scope parses back from its own name, and only from that name;
 //! - a consumer row asks for `:read` of its event, once per publisher it
 //!   names, and a producer row for `plugins.<event>:write`;
-//! - `:write` and publishers appear on `plugins.` scopes only;
+//! - a `[bindings]` row asks for one scope of its own name per access, and
+//!   nothing else does without an event;
+//! - publishers appear on `plugins.` scopes only, and `:write` only there and
+//!   where a `[bindings]` row asks to change something;
 //! - a row with `identity` asks for the `.identity` scope, never without the
 //!   scope it extends, and a required identity makes that one required;
 //! - a required scope gives a reason.
 
-use bookclerk_plugin_manifest::{is_host_event_type, PluginManifest, Scope, ScopeRequest};
+use std::collections::BTreeMap;
+
+use bookclerk_plugin_manifest::{
+    is_host_event_type, PluginManifest, Scope, ScopeAccess, ScopeRequest,
+};
+
+/// The scopes the `[bindings]` rows ask for, read off the rows, and whether
+/// each is required.
+fn binding_scopes(manifest: &PluginManifest) -> BTreeMap<String, bool> {
+    let activity = &manifest.bindings.activity;
+    let mut scopes = BTreeMap::new();
+    let mut row = |area: &str, access: &[ScopeAccess], required: bool| {
+        for access in access {
+            let access = match access {
+                ScopeAccess::Read => "read",
+                ScopeAccess::Write => "write",
+            };
+            scopes.insert(format!("{area}:{access}"), required);
+        }
+    };
+    for (part, binding) in [
+        ("wishlist", &activity.wishlist),
+        ("follows", &activity.follows),
+        ("progress", &activity.progress),
+        ("ratings", &activity.ratings),
+        ("reviews", &activity.reviews),
+    ] {
+        let Some(binding) = binding else { continue };
+        let area = format!("activity.{part}");
+        row(&area, &binding.access, binding.required);
+        if let Some(identity) = &binding.identity {
+            assert!(
+                binding.access.contains(&ScopeAccess::Read),
+                "`{area}` names patrons it does not look up"
+            );
+            let area = format!("{area}.identity");
+            row(&area, &[ScopeAccess::Read], identity.required);
+        }
+    }
+    if let Some(patrons) = &manifest.bindings.patrons {
+        row("patrons", &patrons.access, patrons.required);
+    }
+    scopes
+}
 
 /// The request named `name`, which the manifest must have.
 fn asked<'a>(requests: &'a [ScopeRequest], name: &str) -> &'a ScopeRequest {
@@ -27,6 +73,10 @@ fn asked<'a>(requests: &'a [ScopeRequest], name: &str) -> &'a ScopeRequest {
 /// Runs every invariant on one manifest that parsed and validated.
 pub fn check(manifest: &PluginManifest) {
     let requests = manifest.scope_requests();
+    let bindings = binding_scopes(manifest);
+    for (name, required) in &bindings {
+        assert!(asked(&requests, name).required || !required);
+    }
     for request in &requests {
         let name = request.scope.to_string();
         assert_eq!(
@@ -34,8 +84,11 @@ pub fn check(manifest: &PluginManifest) {
             Some(&request.scope),
             "`{name}` does not parse back to its scope"
         );
-        assert!(!request.events.is_empty(), "`{name}` lets no event through");
-        if name.ends_with(":write") || name.contains('@') {
+        assert!(
+            !request.events.is_empty() || bindings.contains_key(&name),
+            "`{name}` lets nothing through"
+        );
+        if name.contains('@') || (name.ends_with(":write") && !bindings.contains_key(&name)) {
             assert!(name.starts_with("plugins."), "`{name}` is not a plugin's");
         }
         if request.required {

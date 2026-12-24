@@ -203,6 +203,8 @@ export type Manifest = {
     /** `[[events.producers]]` rows the guest may publish through `EVENTS`. */
     producers?: EventProducerToml[];
   };
+  /** `[bindings]` — what the plugin looks up and changes for patrons. */
+  bindings?: BindingsToml;
   /** `[[databases]]` — plugin-owned database bindings on `env`. */
   databases?: Array<{ binding: string }>;
   /** `[vars]` — declares the `CONFIG` binding (values come from `[[settings]]`). */
@@ -358,6 +360,42 @@ export type IdentityRequestToml = {
   required?: boolean;
   /** Why the plugin wants to know who, shown on the consent screen (one line). */
   reason?: string;
+};
+
+/** What a `[bindings]` row does: look something up, or change it. */
+export type BindingAccessToml = "read" | "write";
+
+/** The `[bindings.patrons]` row. */
+export type PatronsBindingToml = {
+  /** `read` lists the patrons by name, `write` links outside accounts to them. */
+  access: BindingAccessToml[];
+  /** True when the plugin cannot run without all of `access`; needs a `reason`. */
+  required?: boolean;
+  /** Why the plugin asks, shown on the consent screen (one line). */
+  reason?: string;
+};
+
+/** One `[bindings.activity.<part>]` row. */
+export type ActivityBindingToml = {
+  /** `read` looks the part up, `write` changes it. */
+  access: BindingAccessToml[];
+  /** True when the plugin cannot run without all of `access`; needs a `reason`. */
+  required?: boolean;
+  /** Why the plugin asks, shown on the consent screen (one line). */
+  reason?: string;
+  /** Asks to learn which patron each looked-up entry belongs to; needs `read`. */
+  identity?: IdentityRequestToml;
+};
+
+/** The parts of `env.ACTIVITY`, in the order the consent screen shows them. */
+export const ACTIVITY_PARTS = ["wishlist", "follows", "progress", "ratings", "reviews"] as const;
+
+/** `[bindings]`: the parts of `env.ACTIVITY` and `env.PATRONS` the plugin calls. */
+export type BindingsToml = {
+  /** What patrons do with books, one row for each part. */
+  activity?: { [part in (typeof ACTIVITY_PARTS)[number]]?: ActivityBindingToml };
+  /** Who the patrons are. */
+  patrons?: PatronsBindingToml;
 };
 
 /** One `[[events.producers]]` row. */
@@ -2120,6 +2158,7 @@ export function validateManifest(m: Manifest): void {
   validateBindings(m);
   validateTriggers(m);
   validateEventTables(m);
+  validateBindingRows(m);
   validateQueues(m);
   validateKvNamespaces(m);
 }
@@ -2940,6 +2979,10 @@ function validateBindings(m: Manifest): void {
   if (m.sockets) named.push(["sockets", m.sockets.binding || "SOCKETS", 0]);
   if ((m.notifications?.types ?? []).length > 0) named.push(["notifications", "NOTIFY", 0]);
   if ((m.ai?.calls ?? []).length > 0) named.push(["ai", "AI", 0]);
+  if (Object.keys(m.bindings?.activity ?? {}).length > 0) {
+    named.push(["bindings.activity", "ACTIVITY", 0]);
+  }
+  if (m.bindings?.patrons) named.push(["bindings.patrons", "PATRONS", 0]);
   if ((m.webhooks ?? []).length > 0) named.push(["webhooks", "WEBHOOKS", 0]);
   for (const [index, kv] of (m.kv_namespaces ?? []).entries()) {
     named.push(["kv_namespaces", kv.binding || "KV", index]);
@@ -3115,9 +3158,105 @@ function validateScopeReason(field: string, row: IdentityRequestToml): void {
 }
 
 /**
- * Whether the manifest asks for more than one thing in `[events]` and says
- * it cannot run without any of them, which leaves an Administrator nothing
- * to turn down.
+ * Validates one `[bindings]` row.
+ *
+ * @param field - Table path for the error message.
+ * @param value - The row.
+ * @param identity - Whether the row may have an `identity` table.
+ * @throws {Error} Naming the first bad field.
+ */
+function validateBindingRow(field: string, value: unknown, identity: boolean): void {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error(`${field} must be a table`);
+  }
+  const row = value as Partial<ActivityBindingToml>;
+  const known = ["access", "required", "reason", ...(identity ? ["identity"] : [])];
+  const unknown = Object.keys(row).find((key) => !known.includes(key));
+  if (unknown !== undefined) {
+    throw new Error(`${field} has an unknown field \`${unknown}\``);
+  }
+  const access: unknown = row.access;
+  if (
+    !Array.isArray(access) ||
+    access.length === 0 ||
+    access.some((kind) => kind !== "read" && kind !== "write") ||
+    new Set(access).size !== access.length
+  ) {
+    throw new Error(`${field}.access must list \`read\`, \`write\` or both, each once`);
+  }
+  validateScopeReason(field, row);
+  if (row.identity === undefined) return;
+  if (typeof row.identity !== "object" || row.identity === null || Array.isArray(row.identity)) {
+    throw new Error(`${field}.identity must be a table`);
+  }
+  const extra = Object.keys(row.identity).find((key) => key !== "required" && key !== "reason");
+  if (extra !== undefined) {
+    throw new Error(`${field}.identity has an unknown field \`${extra}\``);
+  }
+  if (!access.includes("read")) {
+    throw new Error(
+      `${field}.identity is about what \`read\` looks up, and access does not list it`,
+    );
+  }
+  validateScopeReason(`${field}.identity`, row.identity);
+}
+
+/**
+ * Validates the `[bindings]` rows as the host does.
+ *
+ * @param m - Manifest under validation.
+ * @throws {Error} Naming the first bad row.
+ */
+function validateBindingRows(m: Manifest): void {
+  const table = "plugin.toml: bindings";
+  const bindings: unknown = m.bindings;
+  if (bindings === undefined) return;
+  const isTable = (value: unknown): value is Record<string, unknown> =>
+    typeof value === "object" && value !== null && !Array.isArray(value);
+  if (!isTable(bindings)) throw new Error(`${table} must be a table`);
+  const other = Object.keys(bindings).find((key) => key !== "activity" && key !== "patrons");
+  if (other !== undefined) throw new Error(`${table} has an unknown field \`${other}\``);
+  const activity = bindings.activity ?? {};
+  if (!isTable(activity)) throw new Error(`${table}.activity must be a table`);
+  const parts: readonly string[] = ACTIVITY_PARTS;
+  const part = Object.keys(activity).find((key) => !parts.includes(key));
+  if (part !== undefined) throw new Error(`${table}.activity has an unknown field \`${part}\``);
+  for (const key of parts) {
+    if (activity[key] !== undefined) {
+      validateBindingRow(`${table}.activity.${key}`, activity[key], true);
+    }
+  }
+  if (bindings.patrons !== undefined) {
+    validateBindingRow(`${table}.patrons`, bindings.patrons, false);
+  }
+}
+
+/**
+ * The scopes the `[bindings]` rows ask for, each once with whether its row
+ * is required; asking who entries belong to is not among them.
+ *
+ * @param m - A validated manifest.
+ * @returns Scope names such as `activity.wishlist:write`, in manifest order.
+ */
+export function bindingScopes(m: Manifest): Array<{ scope: string; required: boolean }> {
+  const rows: Array<[string, PatronsBindingToml | undefined]> = [
+    ...ACTIVITY_PARTS.map((part): [string, PatronsBindingToml | undefined] => [
+      `activity.${part}`,
+      m.bindings?.activity?.[part],
+    ]),
+    ["patrons", m.bindings?.patrons],
+  ];
+  return rows.flatMap(([area, row]) =>
+    (["read", "write"] as const)
+      .filter((access) => row?.access.includes(access))
+      .map((access) => ({ scope: `${area}:${access}`, required: row?.required === true })),
+  );
+}
+
+/**
+ * Whether the manifest asks for more than one thing in `[events]` and
+ * `[bindings]` and says it cannot run without any of them, which leaves an
+ * Administrator nothing to turn down.
  *
  * @param m - A validated manifest.
  * @returns `true` when `check` should warn.
@@ -3126,6 +3265,8 @@ export function requiresEveryScope(m: Manifest): boolean {
   const rows = [
     ...(m.events?.consumers ?? []).flatMap((row) => (row.identity ? [row, row.identity] : [row])),
     ...(m.events?.producers ?? []),
+    ...bindingScopes(m),
+    ...ACTIVITY_PARTS.flatMap((part) => m.bindings?.activity?.[part]?.identity ?? []),
   ];
   return rows.length > 1 && rows.every((row) => row.required === true);
 }

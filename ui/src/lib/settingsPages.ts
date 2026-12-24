@@ -281,6 +281,12 @@ export const FINDABLE_SETTINGS: readonly FindableSetting[] = [
     needs: "ownAccount",
   },
   {
+    label: "Connected services",
+    page: "devices",
+    words: "plugin chat bot linked account changed",
+    needs: "ownAccount",
+  },
+  {
     label: "Notifications on this device",
     page: "devices",
     words: "alerts browser system",

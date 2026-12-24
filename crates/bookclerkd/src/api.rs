@@ -1996,6 +1996,9 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
                 "/linked-libraries/callback",
                 // A player app's browser sign-in: the consent page.
                 "/apps/approve",
+                // A plugin's link address: the page where a patron confirms
+                // an outside account.
+                bookclerk_plugin_host::PATRON_LINK_PATH,
                 // Mailed links: one that verifies an email address, one
                 // that resets a forgotten password, and one that cancels a
                 // recovery.

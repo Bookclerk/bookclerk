@@ -5720,6 +5720,7 @@ impl LibraryStore {
             preferred_source: NotSet,
             resolved_edition_id: Set(req.resolved_edition_id.clone()),
             cover_url: Set(req.cover_url.clone()),
+            named_as: NotSet,
             created_at: Set(now.clone()),
             updated_at: Set(now),
         };
@@ -7761,6 +7762,12 @@ fn map_request(m: title_requests::Model) -> TitleRequestRecord {
         language: None,
         store_editions: Vec::new(),
         purchase_hints: Vec::new(),
+        // An unreadable list only makes the wish harder to name again.
+        named_as: m
+            .named_as
+            .as_deref()
+            .and_then(|names| serde_json::from_str(names).ok())
+            .unwrap_or_default(),
         created_at: parse_dt(&m.created_at),
         updated_at: parse_dt(&m.updated_at),
     }
@@ -8047,6 +8054,9 @@ test_visible_mod! {
     mod notifications;
     mod overrides;
     mod pacing;
+    mod patron_activity;
+    mod patron_activity_lists;
+    mod patron_links;
     mod patron_places;
     mod person_records;
     mod personal_events;

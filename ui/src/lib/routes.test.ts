@@ -119,6 +119,7 @@ describe("keepsAddressAcrossSignIn", () => {
     expect(keepsAddressAcrossSignIn("approve")).toBe(true);
     expect(keepsAddressAcrossSignIn("clerk-approve")).toBe(true);
     expect(keepsAddressAcrossSignIn("player-approve")).toBe(true);
+    expect(keepsAddressAcrossSignIn("connect-account")).toBe(true);
     expect(keepsAddressAcrossSignIn("link-callback")).toBe(true);
     expect(keepsAddressAcrossSignIn("callback")).toBe(false);
     expect(keepsAddressAcrossSignIn("clerk-callback")).toBe(false);

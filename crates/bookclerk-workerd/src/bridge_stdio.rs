@@ -52,6 +52,7 @@ use tokio::io::AsyncRead;
 
 use crate::bridge_http::BridgeHttp;
 use crate::granted::{GrantedSlot, GrantedTable};
+use crate::granted_activity::ActivityGrant;
 use crate::invoke::{CapDescriptor, GrantCap, InvokeClient};
 
 /// Data plane behind the workerd control plane.
@@ -198,6 +199,7 @@ impl WorkerdRoot {
             notify_token: None,
             origin_token: None,
             ai_token: None,
+            activity_token: None,
             // Host values, like secrets, go only to the native guest.
             host_env: BTreeMap::new(),
             host_files: BTreeMap::new(),
@@ -263,6 +265,8 @@ impl WorkerdRoot {
                 .filter(|_| self.exports(Entrypoint::Ingress))
                 .map(Arc::from),
             ai: bindings.ai.map(Arc::from),
+            activity: bindings.activity.map(Arc::from),
+            patrons: bindings.patrons.map(Arc::from),
         };
         let opened = client.open(&invocation, host_bindings).await?;
         Ok(native_entrypoints(opened, &allowed))
@@ -525,6 +529,32 @@ impl WorkerdRoot {
             }
             None => (None, None),
         };
+        // One grant token for the `ACTIVITY` and `PATRONS` bindings, which
+        // the adapter isolate reaches over `/activity/*` and `/patrons/*`
+        // and installs on the author's `env`.
+        let (activity_token, activity_grant) = match (bindings.activity, bindings.patrons) {
+            (None, None) => (None, None),
+            (activity, patrons) => {
+                let token = format!("{:032x}", rand::random::<u128>());
+                self.table.borrow_mut().insert(
+                    token.clone(),
+                    GrantedSlot::activity_only(
+                        ActivityGrant {
+                            activity: activity.map(Rc::from),
+                            patrons: patrons.map(Rc::from),
+                        },
+                        grant_expiry(invocation.deadline_unix_ms),
+                    ),
+                );
+                (
+                    Some(token.clone()),
+                    Some(RevokeGrant {
+                        table: Rc::clone(&self.table),
+                        grant: token,
+                    }),
+                )
+            }
+        };
         let ctx = BridgeContext {
             invocation,
             config: bindings.config,
@@ -541,6 +571,7 @@ impl WorkerdRoot {
             notify_token,
             origin_token,
             ai_token,
+            activity_token,
             host_env: bindings.host_env,
             host_files: bindings.host_files,
             scopes: bindings.scopes,
@@ -558,6 +589,7 @@ impl WorkerdRoot {
             _notify: notify_grant,
             _origin: origin_grant,
             _ai: ai_grant,
+            _activity: activity_grant,
         });
         let keepalive: Option<Rc<dyn std::any::Any>> =
             Some(Rc::clone(&grants) as Rc<dyn std::any::Any>);
@@ -810,6 +842,11 @@ struct BridgeContext {
     /// `[ai].calls` and the operator approved it.
     #[serde(skip_serializing_if = "Option::is_none")]
     ai_token: Option<String>,
+    /// Bearer for `/activity/*` and `/patrons/*`, when the operator approved
+    /// a scope of either; the adapter installs `env.ACTIVITY` and
+    /// `env.PATRONS` by the scopes in [`Self::scopes`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    activity_token: Option<String>,
     /// `HOST_ENV`: approved host variables by short name, which the adapter
     /// hands the author as `env.HOST_ENV`; omitted when empty.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -848,6 +885,7 @@ struct OpenGrants {
     _notify: Option<RevokeGrant>,
     _origin: Option<RevokeGrant>,
     _ai: Option<RevokeGrant>,
+    _activity: Option<RevokeGrant>,
 }
 
 /// Grant expiry for an `open`: the invocation deadline when it has one,
@@ -1096,6 +1134,7 @@ impl JobRunner for InvokeJobRunner {
                 metrics_dataset: None,
                 sockets: None,
                 webhooks: None,
+                activity: None,
                 notify: None,
                 origin: None,
                 ai: None,
@@ -1134,7 +1173,7 @@ impl JobRunner for InvokeJobRunner {
 ///
 /// The fire also runs on its own copies of the open's binding grants
 /// (`EVENTS`, databases, queues, KV, sockets, webhooks, `NOTIFY`, `ORIGIN`,
-/// `AI`). They are revoked when the fire returns or is dropped, and as soon
+/// `AI`, `ACTIVITY`, `PATRONS`). They are revoked when the fire returns or is dropped, and as soon
 /// as the cancellation probe reports the fire cancelled (or fails), so a
 /// handler that keeps running after the host stopped awaiting it has no
 /// granted side effects left.
@@ -1181,6 +1220,7 @@ impl InvokeScheduledHandler {
             &mut ctx.notify_token,
             &mut ctx.origin_token,
             &mut ctx.ai_token,
+            &mut ctx.activity_token,
         ];
         for token in singles.into_iter().flatten() {
             copy(token);
@@ -1452,6 +1492,7 @@ mod tests {
                 notify_token: None,
                 origin_token: None,
                 ai_token: None,
+                activity_token: None,
                 host_env: BTreeMap::new(),
                 host_files: BTreeMap::new(),
                 scopes: vec!["activity.progress:read".into()],
@@ -1468,6 +1509,7 @@ mod tests {
                 _notify: None,
                 _origin: None,
                 _ai: None,
+                _activity: None,
             }),
             table: Rc::clone(table),
         }
@@ -1587,6 +1629,7 @@ mod tests {
             notify_token: None,
             origin_token: Some("otok".into()),
             ai_token: None,
+            activity_token: None,
             host_env: BTreeMap::from([("AWS_PROFILE".to_string(), "prod".to_string())]),
             host_files: BTreeMap::new(),
             scopes: vec!["activity.progress:read".into()],

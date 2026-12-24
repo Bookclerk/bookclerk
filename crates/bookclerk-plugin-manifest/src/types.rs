@@ -1530,6 +1530,15 @@ pub const NOTIFY_BINDING: &str = "NOTIFY";
 /// The `AI` binding a plugin with `[ai].calls` receives; its name is
 /// fixed, so no other binding may take it.
 pub const AI_BINDING: &str = "AI";
+
+/// The `ACTIVITY` binding a plugin with `[bindings.activity.*]` receives;
+/// its name is fixed, so no other binding may take it.
+pub const ACTIVITY_BINDING: &str = "ACTIVITY";
+
+/// The `PATRONS` binding a plugin with `[bindings.patrons]` receives; its
+/// name is fixed, so no other binding may take it.
+pub const PATRONS_BINDING: &str = "PATRONS";
+
 /// Default `binding` for `[[kv_namespaces]]`.
 pub const DEFAULT_KV_BINDING: &str = "KV";
 /// Default `binding` for `[[events.producers]]`.
@@ -2254,6 +2263,9 @@ pub struct PluginManifest {
     /// Event consumers (triggers) and producers (publish grants).
     #[serde(default, skip_serializing_if = "EventsManifest::is_default")]
     pub events: EventsManifest,
+    /// What the plugin looks up and changes for patrons (`[bindings]`).
+    #[serde(default, skip_serializing_if = "crate::BindingsManifest::is_default")]
+    pub bindings: crate::BindingsManifest,
     /// Isolated plugin-owned database bindings (`[[databases]]`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub databases: Vec<DatabaseBindingManifest>,
@@ -4191,6 +4203,12 @@ impl PluginManifest {
             if !self.ai.calls.is_empty() {
                 named.push(("ai", AI_BINDING, 0));
             }
+            if self.bindings.activity != crate::ActivityBindings::default() {
+                named.push(("bindings.activity", ACTIVITY_BINDING, 0));
+            }
+            if self.bindings.patrons.is_some() {
+                named.push(("bindings.patrons", PATRONS_BINDING, 0));
+            }
             if !self.webhooks.is_empty() {
                 named.push(("webhooks", crate::WEBHOOKS_BINDING, 0));
             }
@@ -4367,6 +4385,7 @@ impl PluginManifest {
                 )?;
             }
         }
+        self.bindings.validate()?;
         self.validate_queues()?;
         self.validate_kv_namespaces()?;
         Ok(())
@@ -4473,7 +4492,11 @@ pub const MAX_EVENT_PUBLISHERS: usize = 16;
 ///
 /// Returns an error when a required row has no reason, or the reason is
 /// empty, too long or holds control characters.
-fn validate_scope_reason(field: &str, required: bool, reason: Option<&str>) -> Result<()> {
+pub(crate) fn validate_scope_reason(
+    field: &str,
+    required: bool,
+    reason: Option<&str>,
+) -> Result<()> {
     match reason {
         Some(reason) => validate_consent_reason(field, reason),
         None if required => Err(Error::message(format!(

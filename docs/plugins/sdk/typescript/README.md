@@ -261,6 +261,28 @@ returned. Keep returning a user until it is acknowledged, so a reply lost
 on the way to the host does not lose the user. A host older than
 `ackEvents` passes no params; treat each returned user as delivered then.
 
+## What patrons do
+
+A plugin with [`[bindings]`](../../manifest.md#bindings-what-patrons-do) rows
+gets `this.env.ACTIVITY` and `this.env.PATRONS`. Both are optional in the
+generated `Env`, since an Administrator can refuse them:
+
+```ts
+async wish(chatUserId: string, asin: string): Promise<string> {
+  const patronId = await this.env.PATRONS?.linked(chatUserId);
+  if (!patronId) return "Link your library account first.";
+  const wishlist = this.env.ACTIVITY?.wishlist;
+  if (!wishlist) return "This library doesn't let me add wishes.";
+  const outcome = await wishlist.add({ patronId, book: { asin } });
+  return outcome === "saved" ? "Added to your wishlist." : "It is on your wishlist already.";
+}
+```
+
+See [What patrons do](../../abi.md#what-patrons-do-envactivity) for the
+methods, how books are named and what each outcome means, and
+[Patrons and their outside accounts](../../abi.md#patrons-and-their-outside-accounts-envpatrons)
+for linking.
+
 ## Inbound webhooks
 
 A plugin that declares `[[webhooks]]` (see

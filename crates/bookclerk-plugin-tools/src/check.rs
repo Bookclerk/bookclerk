@@ -55,8 +55,8 @@ pub fn check_plugin(plugin_dir: &Path) -> Result<String> {
 
     if manifest.requires_every_scope() {
         eprintln!(
-            "warning: plugin.toml says the plugin cannot run without any of its [events] rows, \
-             so an Administrator can only accept them all or leave the plugin off. Mark only \
+            "warning: plugin.toml says the plugin cannot run without any of its [events] and \
+             [bindings] rows, so an Administrator can only accept them all or leave the plugin off. Mark only \
              the ones it cannot do without as `required`."
         );
     }
@@ -125,6 +125,11 @@ pub fn check_plugin(plugin_dir: &Path) -> Result<String> {
                 check_main_module_source(&w.main_module, &src, &manifest.entrypoints, language)?;
             }
             enforce_workerd_load_set(&manifest, &modules_dir)?;
+            for warning in
+                crate::binding_scan::binding_warnings(&manifest, &author_sources(&modules_dir)?)
+            {
+                eprintln!("{warning}");
+            }
         }
     }
 
@@ -193,6 +198,30 @@ fn enforce_workerd_load_set(manifest: &PluginManifest, modules_dir: &Path) -> Re
         }
     }
     Ok(())
+}
+
+/// The JavaScript and Python modules under `modules_dir`, with the language of
+/// each. One that is not UTF-8 is left out: the loader refuses it later.
+///
+/// # Errors
+///
+/// Returns [`SdkError`] when the tree cannot be read or holds a symlink.
+fn author_sources(modules_dir: &Path) -> Result<Vec<(MainModuleLanguage, String)>> {
+    let mut sources = Vec::new();
+    for key in collect_author_module_keys(modules_dir)? {
+        let lower = key.to_ascii_lowercase();
+        let language = if lower.ends_with(".js") || lower.ends_with(".mjs") {
+            MainModuleLanguage::Js
+        } else if lower.ends_with(".py") {
+            MainModuleLanguage::Python
+        } else {
+            continue;
+        };
+        if let Ok(source) = std::fs::read_to_string(modules_dir.join(&key)) {
+            sources.push((language, source));
+        }
+    }
+    Ok(sources)
 }
 
 /// Relative keys of embeddable files under `modules_dir`. Symlinks are refused.

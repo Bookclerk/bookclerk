@@ -1170,6 +1170,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "activity_route"
+path = "fuzz_targets/activity_route.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "webhook_route"
 path = "fuzz_targets/webhook_route.rs"
 test = false

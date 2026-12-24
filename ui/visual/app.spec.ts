@@ -223,6 +223,18 @@ const PAGES: AppPage[] = [
     scenario: "elevated",
   },
   { name: "settings-devices", viewer: "owner", path: "/settings/devices" },
+  // An outside account linked for a plugin, and what the plugin changed.
+  {
+    name: "settings-connected-services",
+    viewer: "owner",
+    path: "/settings/devices",
+    scenario: "connected-services",
+    prepare: async (page) => {
+      await page.getByText("Changed by plugins", { exact: true }).click();
+      const heading = page.getByRole("heading", { name: "Connected services" });
+      await heading.evaluate((el) => el.scrollIntoView({ block: "start" }));
+    },
+  },
   // A branch patron's linked libraries: one linked, one not.
   {
     name: "settings-linked",
@@ -448,6 +460,8 @@ const PAGES: AppPage[] = [
     viewer: "owner",
     path: "/apps/approve?client_id=player&state=s1&code_challenge=c1",
   },
+  // A plugin's one-time address: confirming an outside account.
+  { name: "connect-account", viewer: "owner", path: "/connected-services/approve#sample-token" },
   { name: "join-callback", viewer: "operator", path: "/join/callback?code=c1&state=s1" },
   { name: "clerk-callback", viewer: "operator", path: "/clerk/callback?code=c1&state=s1" },
   { name: "link-callback", viewer: "owner", path: "/linked-libraries/callback?code=c1&state=s1" },
@@ -2733,6 +2747,56 @@ for (const path of ["/join/approve", "/clerk/approve", "/apps/approve"]) {
     await expect(page.getByLabel("Password", { exact: true })).toBeVisible();
   });
 }
+
+test("an outside account is linked once, and its address is forgotten", async ({ page }) => {
+  await serveSamples(page, "owner");
+  const confirmed: unknown[] = [];
+  let refuse = true;
+  await page.route("**/api/me/connected-services/confirm", (route) => {
+    confirmed.push(route.request().postDataJSON());
+    return refuse
+      ? route.fulfill({ status: 500, json: { error: "the library could not be read or changed" } })
+      : route.fulfill({ status: 204, body: "" });
+  });
+  await page.goto(APP_ORIGIN + "/connected-services/approve#sample-token");
+  await page.getByRole("button", { name: "Link account" }).click();
+  await expect(page.getByRole("alert")).toContainText("could not be read or changed");
+  refuse = false;
+  await page.getByRole("button", { name: "Link account" }).click();
+  await expect(page.getByRole("heading", { name: "@robin on Discord is linked" })).toBeVisible();
+  expect(confirmed).toEqual([{ token: "sample-token" }, { token: "sample-token" }]);
+  expect(new URL(page.url()).hash).toBe("");
+});
+
+test("an address that asks for nothing says so", async ({ page }) => {
+  await serveSamples(page, "owner");
+  await page.route("**/api/me/connected-services/pending", (route) =>
+    route.fulfill({ status: 404, json: { error: "this address was used" } }),
+  );
+  await page.goto(APP_ORIGIN + "/connected-services/approve#old-token");
+  await expect(page.getByText("this address was used")).toBeVisible();
+  await page.goto(APP_ORIGIN + "/connected-services/approve");
+  await expect(page.getByText("This address is not valid.")).toBeVisible();
+  await page.getByRole("button", { name: "Open settings" }).click();
+  await expect(page.getByRole("heading", { name: "Devices and apps", exact: true })).toBeVisible();
+});
+
+test("a removed outside account leaves the list", async ({ page }) => {
+  await serveSamples(page, "owner", "connected-services");
+  let removed: unknown = null;
+  await page.route("**/api/me/connected-services/remove", (route) => {
+    removed = route.request().postDataJSON();
+    return route.fulfill({ status: 204, body: "" });
+  });
+  await page.goto(APP_ORIGIN + "/settings/devices");
+  await page.getByRole("button", { name: "Remove @robin on Discord" }).click();
+  await expect(page.getByText("@robin on Discord is no longer linked to you.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Remove @robin on Discord" })).toHaveCount(0);
+  expect(removed).toEqual({
+    plugin_key: "platform:bookclerk/discord-bot",
+    external_id: "80351110224678912",
+  });
+});
 
 test("an older session check cannot undo a newer elevation change", async ({ page }) => {
   await serveSamples(page, "owner");

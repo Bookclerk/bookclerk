@@ -55,6 +55,8 @@ pub enum ScopeArea {
     ActivityRatings,
     /// `activity.reviews`: that a review exists, never its words.
     ActivityReviews,
+    /// `patrons`: the patrons by name, and their links to outside accounts.
+    Patrons,
     /// `plugins.<event>`: an event plugins publish.
     Plugins {
         /// Event type (snake_case, not one of the host's).
@@ -157,7 +159,8 @@ impl ScopeArea {
     #[must_use]
     pub fn has_identity(&self) -> bool {
         match self {
-            Self::LibraryBooks => false,
+            // The names are what `patrons:read` is about.
+            Self::LibraryBooks | Self::Patrons => false,
             Self::LibraryDownloads
             | Self::LibraryHoldings
             | Self::ActivityWishlist
@@ -182,6 +185,7 @@ impl ScopeArea {
             Self::LibraryBooks
             | Self::LibraryDownloads
             | Self::LibraryHoldings
+            | Self::Patrons
             | Self::Plugins { .. } => false,
         }
     }
@@ -234,6 +238,7 @@ impl ScopeArea {
             Self::ActivityProgress => "activity.progress".into(),
             Self::ActivityRatings => "activity.ratings".into(),
             Self::ActivityReviews => "activity.reviews".into(),
+            Self::Patrons => "patrons".into(),
             Self::Plugins { event, .. } => format!("{PLUGINS_PREFIX}{event}"),
         }
     }
@@ -249,7 +254,8 @@ impl ScopeArea {
             | Self::ActivityFollows
             | Self::ActivityProgress
             | Self::ActivityRatings
-            | Self::ActivityReviews => None,
+            | Self::ActivityReviews
+            | Self::Patrons => None,
         }
     }
 
@@ -270,6 +276,7 @@ impl ScopeArea {
             "activity.progress" => Self::ActivityProgress,
             "activity.ratings" => Self::ActivityRatings,
             "activity.reviews" => Self::ActivityReviews,
+            "patrons" => Self::Patrons,
             _ => {
                 let event = name.strip_prefix(PLUGINS_PREFIX).ok_or_else(unknown)?;
                 if !is_snake_case_type(event) || is_host_event_type(event) {
@@ -292,7 +299,8 @@ impl ScopeArea {
 }
 
 /// What a scope allows in its area.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ScopeAccess {
     /// `:read`: learn about it.
     Read,
@@ -335,6 +343,16 @@ impl Scope {
             identity: true,
             access: ScopeAccess::Read,
         })
+    }
+
+    /// The scope of a binding call that reads or changes `area`, one of
+    /// `activity.*` or `patrons`.
+    pub(crate) fn of_binding(area: ScopeArea, access: ScopeAccess) -> Self {
+        Self {
+            area,
+            identity: false,
+            access,
+        }
     }
 
     /// The scope to publish the plugin event `event`.
@@ -418,7 +436,8 @@ impl Scope {
                 | ScopeArea::ActivityFollows
                 | ScopeArea::ActivityProgress
                 | ScopeArea::ActivityRatings
-                | ScopeArea::ActivityReviews => "See which patron it was".into(),
+                | ScopeArea::ActivityReviews
+                | ScopeArea::Patrons => "See which patron it was".into(),
             };
         }
         match (&self.area, self.access) {
@@ -431,16 +450,37 @@ impl Scope {
             (ScopeArea::LibraryHoldings, _) => {
                 "Know which books are bought or shared, and when one is lost".into()
             }
-            (ScopeArea::ActivityWishlist, _) => "Know when the wishlist changes".into(),
-            (ScopeArea::ActivityFollows, _) => {
+            (ScopeArea::ActivityWishlist, ScopeAccess::Read) => {
+                "See the wishlist and when it changes".into()
+            }
+            (ScopeArea::ActivityFollows, ScopeAccess::Read) => {
                 "Know which series, authors and narrators are followed".into()
             }
-            (ScopeArea::ActivityProgress, _) => "Know which books are started, finished or \
+            (ScopeArea::ActivityProgress, ScopeAccess::Read) => {
+                "Know which books are started, finished or \
                  shelved, and how far along they are"
-                .into(),
-            (ScopeArea::ActivityRatings, _) => "Know how books are rated".into(),
-            (ScopeArea::ActivityReviews, _) => {
+                    .into()
+            }
+            (ScopeArea::ActivityRatings, ScopeAccess::Read) => "Know how books are rated".into(),
+            (ScopeArea::ActivityReviews, ScopeAccess::Read) => {
                 "Know which books are reviewed, without the text".into()
+            }
+            (ScopeArea::ActivityWishlist, ScopeAccess::Write) => {
+                "Add and remove wishes for any patron".into()
+            }
+            (ScopeArea::ActivityFollows, ScopeAccess::Write) => {
+                "Follow and unfollow series, authors and narrators for any patron".into()
+            }
+            (ScopeArea::ActivityProgress, ScopeAccess::Write) => {
+                "Change how far any patron is in a book, and which shelf it is on".into()
+            }
+            (ScopeArea::ActivityRatings, ScopeAccess::Write) => "Rate books for any patron".into(),
+            (ScopeArea::ActivityReviews, ScopeAccess::Write) => {
+                "Write and remove reviews for any patron".into()
+            }
+            (ScopeArea::Patrons, ScopeAccess::Read) => "See the names of all patrons".into(),
+            (ScopeArea::Patrons, ScopeAccess::Write) => {
+                "Link patrons to their accounts elsewhere, once they confirm it".into()
             }
             (ScopeArea::Plugins { event, from: None }, ScopeAccess::Read) => {
                 format!("Receive `{event}` events from any plugin, including ones added later")
@@ -459,10 +499,10 @@ impl Scope {
     }
 
     /// Whether the consent screen marks the scope as sensitive: what patrons
-    /// do, and anything that names someone.
+    /// do or have done for them, and anything that names someone.
     #[must_use]
     pub fn is_sensitive(&self) -> bool {
-        self.identity || self.area.is_activity()
+        self.identity || self.area.is_activity() || self.area == ScopeArea::Patrons
     }
 }
 
@@ -504,11 +544,21 @@ impl FromStr for Scope {
         match access {
             ScopeAccess::Read if identity => Self::read_identity(area).ok_or_else(unknown),
             ScopeAccess::Read => Ok(Self::read(area)),
-            // The host alone publishes `library` and `activity` events, and
-            // a publisher always is the plugin that asks.
+            ScopeAccess::Write if identity => Err(unknown()),
+            // A publisher always is the plugin that asks, and nothing
+            // changes the library's books yet.
             ScopeAccess::Write => match area {
-                ScopeArea::Plugins { event, from: None } if !identity => Ok(Self::publish(&event)),
-                _ => Err(unknown()),
+                ScopeArea::Plugins { event, from: None } => Ok(Self::publish(&event)),
+                ScopeArea::ActivityWishlist
+                | ScopeArea::ActivityFollows
+                | ScopeArea::ActivityProgress
+                | ScopeArea::ActivityRatings
+                | ScopeArea::ActivityReviews
+                | ScopeArea::Patrons => Ok(Self::of_binding(area, ScopeAccess::Write)),
+                ScopeArea::Plugins { from: Some(_), .. }
+                | ScopeArea::LibraryBooks
+                | ScopeArea::LibraryDownloads
+                | ScopeArea::LibraryHoldings => Err(unknown()),
             },
         }
     }
@@ -614,7 +664,8 @@ pub struct ScopeRequest {
     /// The author's reasons, one per row that gave one, without repeats and
     /// in manifest order.
     pub reasons: Vec<String>,
-    /// The event types the scope lets through, in name order.
+    /// The event types the scope lets through, in name order; none for one
+    /// only a binding asks for.
     pub events: BTreeSet<String>,
 }
 
@@ -650,7 +701,7 @@ impl EventProducer {
 
 impl PluginManifest {
     /// Whether the manifest asks for more than one thing in `[events]` and
-    /// says it cannot run without any of them, which leaves an Administrator
+    /// `[bindings]` and says it cannot run without any of them, which leaves an Administrator
     /// nothing to turn down. `bookclerk-plugin check` warns about it.
     #[must_use]
     pub fn requires_every_scope(&self) -> bool {
@@ -658,7 +709,9 @@ impl PluginManifest {
             std::iter::once(row.required).chain(row.identity.as_ref().map(|asked| asked.required))
         });
         let producers = self.events.producers.iter().map(|row| row.required);
-        let rows: Vec<bool> = consumers.chain(producers).collect();
+        let bindings = self.bindings.requests();
+        let bindings = bindings.iter().map(|request| request.required);
+        let rows: Vec<bool> = consumers.chain(producers).chain(bindings).collect();
         rows.len() > 1 && rows.iter().all(|required| *required)
     }
 
@@ -666,30 +719,31 @@ impl PluginManifest {
     #[must_use]
     pub fn scope_requests(&self) -> Vec<ScopeRequest> {
         let mut requests: BTreeMap<Scope, ScopeRequest> = BTreeMap::new();
-        let mut ask = |scope: Scope, required: bool, reason: Option<&String>, event: &str| {
-            let request = requests
-                .entry(scope.clone())
-                .or_insert_with(|| ScopeRequest {
-                    scope,
-                    required: false,
-                    reasons: Vec::new(),
-                    events: BTreeSet::new(),
-                });
-            request.required |= required;
-            request.events.insert(event.to_string());
-            if let Some(reason) = reason.map(|reason| reason.trim()) {
-                if !request.reasons.iter().any(|known| known == reason) {
-                    request.reasons.push(reason.to_string());
+        let mut ask =
+            |scope: Scope, required: bool, reason: Option<&String>, event: Option<&str>| {
+                let request = requests
+                    .entry(scope.clone())
+                    .or_insert_with(|| ScopeRequest {
+                        scope,
+                        required: false,
+                        reasons: Vec::new(),
+                        events: BTreeSet::new(),
+                    });
+                request.required |= required;
+                request.events.extend(event.map(str::to_string));
+                if let Some(reason) = reason.map(|reason| reason.trim()) {
+                    if !request.reasons.iter().any(|known| known == reason) {
+                        request.reasons.push(reason.to_string());
+                    }
                 }
-            }
-        };
+            };
         for row in &self.events.consumers {
             for area in row.areas() {
                 ask(
                     Scope::read(area.clone()),
                     row.required,
                     row.reason.as_ref(),
-                    &row.event_type,
+                    Some(&row.event_type),
                 );
                 let Some(identity) = &row.identity else {
                     continue;
@@ -699,7 +753,7 @@ impl PluginManifest {
                         scope,
                         identity.required,
                         identity.reason.as_ref(),
-                        &row.event_type,
+                        Some(&row.event_type),
                     );
                 }
             }
@@ -709,8 +763,11 @@ impl PluginManifest {
                 row.scope(),
                 row.required,
                 row.reason.as_ref(),
-                &row.event_type,
+                Some(&row.event_type),
             );
+        }
+        for row in self.bindings.requests() {
+            ask(row.scope, row.required, row.reason, None);
         }
         // Who an event is about says nothing without the event, so a required
         // identity requires the event too, for the same reasons unless the
@@ -755,7 +812,11 @@ mod tests {
             "library.downloads.identity:read",
             "library.holdings:read",
             "activity.wishlist.identity:read",
+            "activity.wishlist:write",
             "activity.follows:read",
+            "activity.reviews:write",
+            "patrons:read",
+            "patrons:write",
             "activity.progress:read",
             "activity.ratings:read",
             "activity.reviews.identity:read",
@@ -783,7 +844,10 @@ mod tests {
             "library.books:delete",
             "library.books.identity:read",
             "library.downloads:write",
-            "activity.wishlist:write",
+            "library.books:write",
+            "patrons",
+            "patrons.identity:read",
+            "patrons@platform:bookclerk/source-chirp:read",
             "activity.wishlist.identity:write",
             "plugins.:read",
             "plugins.Price:read",

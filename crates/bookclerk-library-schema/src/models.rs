@@ -1132,6 +1132,24 @@ impl TryFrom<u8> for MatchPercent {
     }
 }
 
+/// A name a plugin wished for a book by, kept with the wish so the same name
+/// finds it again before a store has placed the book, or when none can.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WishName {
+    /// An ASIN, as [`bookclerk_resolve::normalize_identifier`] writes it.
+    Asin(String),
+    /// An ISBN, as [`bookclerk_resolve::normalize_identifier`] writes it.
+    Isbn(String),
+    /// A store's product.
+    Product {
+        /// Provenance-qualified PluginKey of the store.
+        plugin_key: String,
+        /// The store's own product id.
+        product_id: String,
+    },
+}
+
 /// Personal wishlist row (also contributes to the shared global queue while open).
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct TitleRequestRecord {
@@ -1252,6 +1270,11 @@ pub struct TitleRequestRecord {
     /// Purchase URLs and prices observed per storefront.
     #[serde(default)]
     pub purchase_hints: Vec<WishlistPurchaseHint>,
+    /// What plugins named the book by when they wished for it; for the
+    /// library's own use, never served.
+    #[serde(skip)]
+    #[schema(ignore)]
+    pub named_as: Vec<WishName>,
     /// RFC 3339 timestamp when the row was inserted.
     #[schema(example = "2026-10-29T10:12:00Z")]
     pub created_at: DateTime<Utc>,

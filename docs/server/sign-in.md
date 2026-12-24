@@ -936,6 +936,10 @@ own address, so the browser never contacts Gravatar or the provider (see
   and signing it out takes effect at its next launch.
 - **Player apps**: player passwords for phone and car apps, each shown
   once (see [Player apps](player-apps.md)).
+- **Connected services** (when there are any): accounts elsewhere, such as a
+  chat account, that a plugin knows as you, each with **Remove**, and what
+  plugins changed for you in the last 90 days (see
+  [Plugins that act for patrons](plugins.md#plugins-that-act-for-patrons)).
 - **Notifications on this device**: system alerts from this browser.
 
 ### Settings → Other libraries (patrons)

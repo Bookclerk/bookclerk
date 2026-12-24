@@ -322,6 +322,33 @@ pub const MAX_AI_EMBED_DIMENSIONS: u32 = crate::plugin_capnp::MAX_AI_EMBED_DIMEN
 /// Most language tags on one listed model.
 pub const MAX_AI_LANGUAGES: u32 = crate::plugin_capnp::MAX_AI_LANGUAGES;
 
+/// Most calls to the `ACTIVITY` binding in one minute, for one plugin.
+pub const ACTIVITY_CALLS_PER_MINUTE: u32 = crate::plugin_capnp::ACTIVITY_CALLS_PER_MINUTE;
+
+/// Most calls to the `PATRONS` binding in one minute, for one plugin.
+pub const PATRON_CALLS_PER_MINUTE: u32 = crate::plugin_capnp::PATRON_CALLS_PER_MINUTE;
+
+/// Most entries on one page of the `ACTIVITY` or `PATRONS` binding.
+pub const MAX_ACTIVITY_PAGE: u32 = crate::plugin_capnp::MAX_ACTIVITY_PAGE;
+
+/// Longest cursor of the `ACTIVITY` and `PATRONS` bindings, in UTF-8 bytes.
+pub const MAX_ACTIVITY_CURSOR_BYTES: u32 = crate::plugin_capnp::MAX_ACTIVITY_CURSOR_BYTES;
+
+/// Longest id of a book, series or person on the `ACTIVITY` binding, in
+/// UTF-8 bytes.
+pub const MAX_ACTIVITY_ID_BYTES: u32 = crate::plugin_capnp::MAX_ACTIVITY_ID_BYTES;
+
+/// Longest title or list of authors on a wish, in UTF-8 bytes.
+pub const MAX_WISH_TEXT_BYTES: u32 = crate::plugin_capnp::MAX_WISH_TEXT_BYTES;
+
+/// Longest id of an outside account on the `PATRONS` binding, in UTF-8
+/// bytes.
+pub const MAX_PATRON_EXTERNAL_ID_BYTES: u32 = crate::plugin_capnp::MAX_PATRON_EXTERNAL_ID_BYTES;
+
+/// Longest label of an outside account on the `PATRONS` binding, in UTF-8
+/// bytes.
+pub const MAX_PATRON_LINK_LABEL_BYTES: u32 = crate::plugin_capnp::MAX_PATRON_LINK_LABEL_BYTES;
+
 /// Parses a `MediaDownloader.downloadMedia` sink key into the URL index it names.
 ///
 /// The guest puts the body for `urls[i]` under the key `i`. Only the

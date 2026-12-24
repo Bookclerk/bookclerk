@@ -52,6 +52,7 @@
 //! ```
 
 pub mod address;
+pub mod bindings;
 pub mod cron;
 pub mod description;
 pub mod egress;
@@ -71,6 +72,7 @@ pub use address::{
     workerd_network_allow, CidrGrant,
 };
 
+pub use bindings::{ActivityBinding, ActivityBindings, BindingsManifest, PatronsBinding};
 pub use cron::{CronError, CronSchedule, UnixMinute, MAX_CRON_SOURCE_BYTES};
 pub use description::{validate_description, MAX_DESCRIPTION_CHARS};
 pub use egress::{

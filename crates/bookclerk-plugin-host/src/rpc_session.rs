@@ -1148,6 +1148,12 @@ impl PluginSession {
                 },
             )
         });
+        // `ACTIVITY` and `PATRONS` need the library and an approved scope of
+        // theirs; the scopes decide each call.
+        let activity = services
+            .event_outbox
+            .clone()
+            .map(|store| crate::activity_binding::HostActivity::new(store, &id, &approved_scopes));
         // `[[kv_namespaces]]` rows live on the same library; the `plugin_kv`
         // grant token covers every row.
         let kv = services
@@ -1301,6 +1307,7 @@ impl PluginSession {
                         datasets,
                         sockets,
                         notify,
+                        activity,
                         origin,
                         webhooks,
                         network,
@@ -3864,6 +3871,8 @@ struct PrimaryState {
     sockets: Option<crate::SocketBroker>,
     /// `NOTIFY` hook; `None` when no type is declared.
     notify: Option<NotifyOutbox>,
+    /// `ACTIVITY` / `PATRONS` hook; `None` without a library.
+    activity: Option<crate::activity_binding::HostActivity>,
     /// `ORIGIN`; `None` unless this is the active relay ingress.
     origin: Option<Arc<dyn bookclerk_plugin_abi::Origin + Send + Sync>>,
     /// `WEBHOOKS` store; `None` unless `[[webhooks]]` is declared and granted.
@@ -3896,6 +3905,8 @@ struct BindingHooks {
     sockets: Option<crate::SocketBroker>,
     /// `NOTIFY` hook; `None` when no type is declared.
     notify: Option<NotifyOutbox>,
+    /// `ACTIVITY` / `PATRONS` hook.
+    activity: Option<crate::activity_binding::HostActivity>,
     /// `ORIGIN`, already filtered by [`granted_origin`].
     origin: Option<Arc<dyn bookclerk_plugin_abi::Origin + Send + Sync>>,
     /// `WEBHOOKS` store.
@@ -3923,6 +3934,7 @@ impl PrimaryState {
             datasets: hooks.datasets,
             sockets: hooks.sockets,
             notify: hooks.notify,
+            activity: hooks.activity,
             origin: hooks.origin,
             webhooks: hooks.webhooks,
             network: hooks.network,
@@ -4107,6 +4119,8 @@ async fn primary_entrypoints<'a>(
                     sockets: primary.sockets_binding(),
                     ai: primary.ai_binding(),
                     notify: primary.notify_for(&invocation),
+                    activity: primary.activity.as_ref().and_then(|a| a.activity()),
+                    patrons: primary.activity.as_ref().and_then(|a| a.patrons()),
                     origin: primary
                         .origin
                         .clone()
@@ -6475,6 +6489,8 @@ async fn run_stream_copy(
                 webhooks: None,
                 // Nor does it raise notifications or run models.
                 notify: None,
+                activity: None,
+                patrons: None,
                 // Only the active relay ingress reaches the library.
                 origin: None,
                 ai: None,

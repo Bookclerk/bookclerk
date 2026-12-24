@@ -43,6 +43,531 @@
         }
       ]
     },
+    "Activity.change$Params": {
+      "name": "Activity.change$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "params",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "ActivityEdit"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "Activity.change$Results": {
+      "name": "Activity.change$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "ActivityChangeReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "Activity.list$Params": {
+      "name": "Activity.list$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "params",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "ActivityQuery"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "Activity.list$Results": {
+      "name": "Activity.list$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "ActivityListReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ActivityChange": {
+      "name": "ActivityChange",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 11,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "addWish",
+          "codeOrder": 0,
+          "discriminantValue": 0,
+          "type": {
+            "kind": "struct",
+            "name": "WishAdd"
+          },
+          "offset": 0
+        },
+        {
+          "name": "removeWish",
+          "codeOrder": 1,
+          "discriminantValue": 1,
+          "type": {
+            "kind": "struct",
+            "name": "BookRef"
+          },
+          "offset": 0
+        },
+        {
+          "name": "addFollow",
+          "codeOrder": 2,
+          "discriminantValue": 2,
+          "type": {
+            "kind": "struct",
+            "name": "ActivityFollowRef"
+          },
+          "offset": 0
+        },
+        {
+          "name": "removeFollow",
+          "codeOrder": 3,
+          "discriminantValue": 3,
+          "type": {
+            "kind": "struct",
+            "name": "ActivityFollowRef"
+          },
+          "offset": 0
+        },
+        {
+          "name": "setPosition",
+          "codeOrder": 4,
+          "discriminantValue": 4,
+          "type": {
+            "kind": "struct",
+            "name": "PositionSet"
+          },
+          "offset": 0
+        },
+        {
+          "name": "setFinished",
+          "codeOrder": 5,
+          "discriminantValue": 5,
+          "type": {
+            "kind": "struct",
+            "name": "FinishedSet"
+          },
+          "offset": 0
+        },
+        {
+          "name": "setReadingStatus",
+          "codeOrder": 6,
+          "discriminantValue": 6,
+          "type": {
+            "kind": "struct",
+            "name": "ReadingStatusSet"
+          },
+          "offset": 0
+        },
+        {
+          "name": "setRating",
+          "codeOrder": 7,
+          "discriminantValue": 7,
+          "type": {
+            "kind": "struct",
+            "name": "RatingSet"
+          },
+          "offset": 0
+        },
+        {
+          "name": "removeRating",
+          "codeOrder": 8,
+          "discriminantValue": 8,
+          "type": {
+            "kind": "struct",
+            "name": "ActivityRemove"
+          },
+          "offset": 0
+        },
+        {
+          "name": "setReview",
+          "codeOrder": 9,
+          "discriminantValue": 9,
+          "type": {
+            "kind": "struct",
+            "name": "ReviewSet"
+          },
+          "offset": 0
+        },
+        {
+          "name": "removeReview",
+          "codeOrder": 10,
+          "discriminantValue": 10,
+          "type": {
+            "kind": "struct",
+            "name": "ActivityRemove"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ActivityChangeReply": {
+      "name": "ActivityChangeReply",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 2,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "ok",
+          "codeOrder": 0,
+          "discriminantValue": 0,
+          "type": {
+            "kind": "struct",
+            "name": "ActivityChanged"
+          },
+          "offset": 0
+        },
+        {
+          "name": "err",
+          "codeOrder": 1,
+          "discriminantValue": 1,
+          "type": {
+            "kind": "struct",
+            "name": "PluginError"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ActivityChanged": {
+      "name": "ActivityChanged",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 0,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "outcome",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "enum",
+            "name": "ActivityOutcome"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ActivityEdit": {
+      "name": "ActivityEdit",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 2,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "patronId",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "change",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "ActivityChange"
+          },
+          "offset": 1
+        }
+      ]
+    },
+    "ActivityEntry": {
+      "name": "ActivityEntry",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 6,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "wish",
+          "codeOrder": 0,
+          "discriminantValue": 0,
+          "type": {
+            "kind": "struct",
+            "name": "WishEntry"
+          },
+          "offset": 0
+        },
+        {
+          "name": "follow",
+          "codeOrder": 1,
+          "discriminantValue": 1,
+          "type": {
+            "kind": "struct",
+            "name": "FollowEntry"
+          },
+          "offset": 0
+        },
+        {
+          "name": "progress",
+          "codeOrder": 2,
+          "discriminantValue": 2,
+          "type": {
+            "kind": "struct",
+            "name": "ProgressEntry"
+          },
+          "offset": 0
+        },
+        {
+          "name": "readingStatus",
+          "codeOrder": 3,
+          "discriminantValue": 3,
+          "type": {
+            "kind": "struct",
+            "name": "ReadingStatusEntry"
+          },
+          "offset": 0
+        },
+        {
+          "name": "rating",
+          "codeOrder": 4,
+          "discriminantValue": 4,
+          "type": {
+            "kind": "struct",
+            "name": "RatingEntry"
+          },
+          "offset": 0
+        },
+        {
+          "name": "review",
+          "codeOrder": 5,
+          "discriminantValue": 5,
+          "type": {
+            "kind": "struct",
+            "name": "ReviewEntry"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ActivityFollowRef": {
+      "name": "ActivityFollowRef",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "kind",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "enum",
+            "name": "ActivityFollowKind"
+          },
+          "offset": 0
+        },
+        {
+          "name": "id",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ActivityListReply": {
+      "name": "ActivityListReply",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 2,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "ok",
+          "codeOrder": 0,
+          "discriminantValue": 0,
+          "type": {
+            "kind": "struct",
+            "name": "ActivityPage"
+          },
+          "offset": 0
+        },
+        {
+          "name": "err",
+          "codeOrder": 1,
+          "discriminantValue": 1,
+          "type": {
+            "kind": "struct",
+            "name": "PluginError"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ActivityPage": {
+      "name": "ActivityPage",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 2,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "entries",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "ActivityEntry"
+            }
+          },
+          "offset": 0
+        },
+        {
+          "name": "cursor",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        }
+      ]
+    },
+    "ActivityQuery": {
+      "name": "ActivityQuery",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 3,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "kind",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "enum",
+            "name": "ActivityKind"
+          },
+          "offset": 0
+        },
+        {
+          "name": "patronId",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "workId",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        },
+        {
+          "name": "cursor",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 2
+        },
+        {
+          "name": "limit",
+          "codeOrder": 4,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 1
+        }
+      ]
+    },
+    "ActivityRemove": {
+      "name": "ActivityRemove",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "book",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "BookRef"
+          },
+          "offset": 0
+        },
+        {
+          "name": "changedAtUnixMs",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 0
+        }
+      ]
+    },
     "AdapterDatabaseSession.assertHandleConstraints$Params": {
       "name": "AdapterDatabaseSession.assertHandleConstraints$Params",
       "file": "plugin.capnp",
@@ -1789,7 +2314,7 @@
       "name": "Bindings",
       "file": "plugin.capnp",
       "dataWords": 0,
-      "pointerCount": 20,
+      "pointerCount": 22,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -2015,6 +2540,90 @@
             }
           },
           "offset": 19
+        },
+        {
+          "name": "activity",
+          "codeOrder": 20,
+          "discriminantValue": null,
+          "type": {
+            "kind": "interface",
+            "name": "Activity"
+          },
+          "offset": 20
+        },
+        {
+          "name": "patrons",
+          "codeOrder": 21,
+          "discriminantValue": null,
+          "type": {
+            "kind": "interface",
+            "name": "Patrons"
+          },
+          "offset": 21
+        }
+      ]
+    },
+    "BookRef": {
+      "name": "BookRef",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 6,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "workId",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "editionId",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        },
+        {
+          "name": "productId",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 2
+        },
+        {
+          "name": "pluginKey",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 3
+        },
+        {
+          "name": "asin",
+          "codeOrder": 4,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 4
+        },
+        {
+          "name": "isbn",
+          "codeOrder": 5,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 5
         }
       ]
     },
@@ -9025,6 +9634,91 @@
             "kind": "text"
           },
           "offset": 4
+        }
+      ]
+    },
+    "FinishedSet": {
+      "name": "FinishedSet",
+      "file": "plugin.capnp",
+      "dataWords": 2,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "book",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "BookRef"
+          },
+          "offset": 0
+        },
+        {
+          "name": "finished",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 0
+        },
+        {
+          "name": "changedAtUnixMs",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 1
+        }
+      ]
+    },
+    "FollowEntry": {
+      "name": "FollowEntry",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 3,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "patronId",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "follow",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "ActivityFollowRef"
+          },
+          "offset": 1
+        },
+        {
+          "name": "name",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 2
+        },
+        {
+          "name": "createdAtUnixMs",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 0
         }
       ]
     },
@@ -16918,6 +17612,417 @@
         }
       ]
     },
+    "PatronEntry": {
+      "name": "PatronEntry",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 2,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "patronId",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "name",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        }
+      ]
+    },
+    "PatronLinkParams": {
+      "name": "PatronLinkParams",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 2,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "externalId",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "label",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        }
+      ]
+    },
+    "PatronLinkUrl": {
+      "name": "PatronLinkUrl",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "url",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "expiresAtUnixMs",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "PatronLinkUrlReply": {
+      "name": "PatronLinkUrlReply",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 2,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "ok",
+          "codeOrder": 0,
+          "discriminantValue": 0,
+          "type": {
+            "kind": "struct",
+            "name": "PatronLinkUrl"
+          },
+          "offset": 0
+        },
+        {
+          "name": "err",
+          "codeOrder": 1,
+          "discriminantValue": 1,
+          "type": {
+            "kind": "struct",
+            "name": "PluginError"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "PatronLinked": {
+      "name": "PatronLinked",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "patronId",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "PatronLinkedReply": {
+      "name": "PatronLinkedReply",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 2,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "ok",
+          "codeOrder": 0,
+          "discriminantValue": 0,
+          "type": {
+            "kind": "struct",
+            "name": "PatronLinked"
+          },
+          "offset": 0
+        },
+        {
+          "name": "err",
+          "codeOrder": 1,
+          "discriminantValue": 1,
+          "type": {
+            "kind": "struct",
+            "name": "PluginError"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "PatronListParams": {
+      "name": "PatronListParams",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "cursor",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "limit",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "PatronListReply": {
+      "name": "PatronListReply",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 2,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "ok",
+          "codeOrder": 0,
+          "discriminantValue": 0,
+          "type": {
+            "kind": "struct",
+            "name": "PatronPage"
+          },
+          "offset": 0
+        },
+        {
+          "name": "err",
+          "codeOrder": 1,
+          "discriminantValue": 1,
+          "type": {
+            "kind": "struct",
+            "name": "PluginError"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "PatronPage": {
+      "name": "PatronPage",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 2,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "patrons",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "PatronEntry"
+            }
+          },
+          "offset": 0
+        },
+        {
+          "name": "cursor",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        }
+      ]
+    },
+    "Patrons.linkUrl$Params": {
+      "name": "Patrons.linkUrl$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "params",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "PatronLinkParams"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "Patrons.linkUrl$Results": {
+      "name": "Patrons.linkUrl$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "PatronLinkUrlReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "Patrons.linked$Params": {
+      "name": "Patrons.linked$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "externalId",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "Patrons.linked$Results": {
+      "name": "Patrons.linked$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "PatronLinkedReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "Patrons.list$Params": {
+      "name": "Patrons.list$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "params",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "PatronListParams"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "Patrons.list$Results": {
+      "name": "Patrons.list$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "PatronListReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "Patrons.unlink$Params": {
+      "name": "Patrons.unlink$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "externalId",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "Patrons.unlink$Results": {
+      "name": "Patrons.unlink$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "EmptyReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
     "PersonBiography": {
       "name": "PersonBiography",
       "file": "plugin.capnp",
@@ -18307,6 +19412,44 @@
         }
       ]
     },
+    "PositionSet": {
+      "name": "PositionSet",
+      "file": "plugin.capnp",
+      "dataWords": 2,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "book",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "BookRef"
+          },
+          "offset": 0
+        },
+        {
+          "name": "positionMs",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 0
+        },
+        {
+          "name": "changedAtUnixMs",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 1
+        }
+      ]
+    },
     "PricedRecord": {
       "name": "PricedRecord",
       "file": "plugin.capnp",
@@ -18334,6 +19477,79 @@
             "name": "PurchaseHint"
           },
           "offset": 1
+        }
+      ]
+    },
+    "ProgressEntry": {
+      "name": "ProgressEntry",
+      "file": "plugin.capnp",
+      "dataWords": 4,
+      "pointerCount": 3,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "patronId",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "workId",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        },
+        {
+          "name": "editionId",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 2
+        },
+        {
+          "name": "positionMs",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 0
+        },
+        {
+          "name": "durationMs",
+          "codeOrder": 4,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 1
+        },
+        {
+          "name": "finished",
+          "codeOrder": 5,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 128
+        },
+        {
+          "name": "changedAtUnixMs",
+          "codeOrder": 6,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 3
         }
       ]
     },
@@ -19808,6 +21024,70 @@
         }
       ]
     },
+    "RatingEntry": {
+      "name": "RatingEntry",
+      "file": "plugin.capnp",
+      "dataWords": 4,
+      "pointerCount": 2,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "patronId",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "workId",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        },
+        {
+          "name": "overall",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "float64"
+          },
+          "offset": 0
+        },
+        {
+          "name": "performance",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "float64"
+          },
+          "offset": 1
+        },
+        {
+          "name": "story",
+          "codeOrder": 4,
+          "discriminantValue": null,
+          "type": {
+            "kind": "float64"
+          },
+          "offset": 2
+        },
+        {
+          "name": "changedAtUnixMs",
+          "codeOrder": 5,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 3
+        }
+      ]
+    },
     "RatingScale": {
       "name": "RatingScale",
       "file": "plugin.capnp",
@@ -19843,6 +21123,62 @@
             "kind": "bool"
           },
           "offset": 16
+        }
+      ]
+    },
+    "RatingSet": {
+      "name": "RatingSet",
+      "file": "plugin.capnp",
+      "dataWords": 4,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "book",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "BookRef"
+          },
+          "offset": 0
+        },
+        {
+          "name": "overall",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "float64"
+          },
+          "offset": 0
+        },
+        {
+          "name": "performance",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "float64"
+          },
+          "offset": 1
+        },
+        {
+          "name": "story",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "float64"
+          },
+          "offset": 2
+        },
+        {
+          "name": "changedAtUnixMs",
+          "codeOrder": 4,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 3
         }
       ]
     },
@@ -20071,6 +21407,137 @@
             "kind": "data"
           },
           "offset": 3
+        }
+      ]
+    },
+    "ReadingStatusEntry": {
+      "name": "ReadingStatusEntry",
+      "file": "plugin.capnp",
+      "dataWords": 2,
+      "pointerCount": 4,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "patronId",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "workId",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        },
+        {
+          "name": "status",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "enum",
+            "name": "ReadingStatus"
+          },
+          "offset": 0
+        },
+        {
+          "name": "finished",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 16
+        },
+        {
+          "name": "startedOn",
+          "codeOrder": 4,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 2
+        },
+        {
+          "name": "finishedOn",
+          "codeOrder": 5,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 3
+        },
+        {
+          "name": "changedAtUnixMs",
+          "codeOrder": 6,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 1
+        }
+      ]
+    },
+    "ReadingStatusSet": {
+      "name": "ReadingStatusSet",
+      "file": "plugin.capnp",
+      "dataWords": 2,
+      "pointerCount": 3,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "book",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "BookRef"
+          },
+          "offset": 0
+        },
+        {
+          "name": "status",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "enum",
+            "name": "ReadingStatus"
+          },
+          "offset": 0
+        },
+        {
+          "name": "startedOn",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        },
+        {
+          "name": "finishedOn",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 2
+        },
+        {
+          "name": "changedAtUnixMs",
+          "codeOrder": 4,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 1
         }
       ]
     },
@@ -20677,6 +22144,90 @@
         {
           "name": "retryAfterUnixMs",
           "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ReviewEntry": {
+      "name": "ReviewEntry",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 2,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "patronId",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "workId",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        },
+        {
+          "name": "changedAtUnixMs",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ReviewSet": {
+      "name": "ReviewSet",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 3,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "book",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "BookRef"
+          },
+          "offset": 0
+        },
+        {
+          "name": "title",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        },
+        {
+          "name": "text",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 2
+        },
+        {
+          "name": "changedAtUnixMs",
+          "codeOrder": 3,
           "discriminantValue": null,
           "type": {
             "kind": "uint64"
@@ -23930,6 +25481,126 @@
         }
       ]
     },
+    "WishAdd": {
+      "name": "WishAdd",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 3,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "book",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "BookRef"
+          },
+          "offset": 0
+        },
+        {
+          "name": "title",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        },
+        {
+          "name": "authors",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 2
+        }
+      ]
+    },
+    "WishEntry": {
+      "name": "WishEntry",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 7,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "patronId",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "workId",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        },
+        {
+          "name": "editionId",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 2
+        },
+        {
+          "name": "title",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 3
+        },
+        {
+          "name": "authors",
+          "codeOrder": 4,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 4
+        },
+        {
+          "name": "asin",
+          "codeOrder": 5,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 5
+        },
+        {
+          "name": "isbn",
+          "codeOrder": 6,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 6
+        },
+        {
+          "name": "createdAtUnixMs",
+          "codeOrder": 7,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 0
+        }
+      ]
+    },
     "WriteDataPointsReply": {
       "name": "WriteDataPointsReply",
       "file": "plugin.capnp",
@@ -24173,6 +25844,36 @@
         "unknown",
         "unabridged",
         "abridged"
+      ]
+    },
+    "ActivityFollowKind": {
+      "name": "ActivityFollowKind",
+      "file": "plugin.capnp",
+      "enumerants": [
+        "series",
+        "author",
+        "narrator"
+      ]
+    },
+    "ActivityKind": {
+      "name": "ActivityKind",
+      "file": "plugin.capnp",
+      "enumerants": [
+        "wish",
+        "follow",
+        "progress",
+        "readingStatus",
+        "rating",
+        "review"
+      ]
+    },
+    "ActivityOutcome": {
+      "name": "ActivityOutcome",
+      "file": "plugin.capnp",
+      "enumerants": [
+        "saved",
+        "unchanged",
+        "outdated"
       ]
     },
     "AiTask": {
@@ -24709,6 +26410,24 @@
     }
   },
   "interfaces": {
+    "Activity": {
+      "name": "Activity",
+      "file": "plugin.capnp",
+      "methods": [
+        {
+          "name": "list",
+          "ordinal": 0,
+          "params": "Activity.list$Params",
+          "results": "Activity.list$Results"
+        },
+        {
+          "name": "change",
+          "ordinal": 1,
+          "params": "Activity.change$Params",
+          "results": "Activity.change$Results"
+        }
+      ]
+    },
     "AdapterDatabaseSession": {
       "name": "AdapterDatabaseSession",
       "file": "plugin.capnp",
@@ -25579,6 +27298,36 @@
         }
       ]
     },
+    "Patrons": {
+      "name": "Patrons",
+      "file": "plugin.capnp",
+      "methods": [
+        {
+          "name": "list",
+          "ordinal": 0,
+          "params": "Patrons.list$Params",
+          "results": "Patrons.list$Results"
+        },
+        {
+          "name": "linkUrl",
+          "ordinal": 1,
+          "params": "Patrons.linkUrl$Params",
+          "results": "Patrons.linkUrl$Results"
+        },
+        {
+          "name": "linked",
+          "ordinal": 2,
+          "params": "Patrons.linked$Params",
+          "results": "Patrons.linked$Results"
+        },
+        {
+          "name": "unlink",
+          "ordinal": 3,
+          "params": "Patrons.unlink$Params",
+          "results": "Patrons.unlink$Results"
+        }
+      ]
+    },
     "PluginCli": {
       "name": "PluginCli",
       "file": "plugin.capnp",
@@ -25875,6 +27624,11 @@
     }
   },
   "consts": {
+    "activityCallsPerMinute": {
+      "name": "activityCallsPerMinute",
+      "file": "plugin.capnp",
+      "value": 120
+    },
     "apiVersion": {
       "name": "apiVersion",
       "file": "plugin.capnp",
@@ -25954,6 +27708,21 @@
       "name": "featureStreams",
       "file": "plugin.capnp",
       "value": "rpc.streams"
+    },
+    "maxActivityCursorBytes": {
+      "name": "maxActivityCursorBytes",
+      "file": "plugin.capnp",
+      "value": 512
+    },
+    "maxActivityIdBytes": {
+      "name": "maxActivityIdBytes",
+      "file": "plugin.capnp",
+      "value": 256
+    },
+    "maxActivityPage": {
+      "name": "maxActivityPage",
+      "file": "plugin.capnp",
+      "value": 200
     },
     "maxAiEmbedDimensions": {
       "name": "maxAiEmbedDimensions",
@@ -26375,6 +28144,16 @@
       "file": "plugin.capnp",
       "value": 8
     },
+    "maxPatronExternalIdBytes": {
+      "name": "maxPatronExternalIdBytes",
+      "file": "plugin.capnp",
+      "value": 256
+    },
+    "maxPatronLinkLabelBytes": {
+      "name": "maxPatronLinkLabelBytes",
+      "file": "plugin.capnp",
+      "value": 128
+    },
     "maxPersonEntries": {
       "name": "maxPersonEntries",
       "file": "plugin.capnp",
@@ -26675,6 +28454,11 @@
       "file": "plugin.capnp",
       "value": 43200000
     },
+    "maxWishTextBytes": {
+      "name": "maxWishTextBytes",
+      "file": "plugin.capnp",
+      "value": 1024
+    },
     "minSocketHeartbeatMs": {
       "name": "minSocketHeartbeatMs",
       "file": "plugin.capnp",
@@ -26699,6 +28483,11 @@
       "name": "observabilityHotRowsAfter",
       "file": "plugin.capnp",
       "value": "after:"
+    },
+    "patronCallsPerMinute": {
+      "name": "patronCallsPerMinute",
+      "file": "plugin.capnp",
+      "value": 60
     }
   }
 }

@@ -237,6 +237,10 @@ GET /api/library/works/{id}/tags OperatorOrUser require_operator_or_user_auth
 PUT /api/library/works/{id}/tags OperatorOrUser require_operator_or_user_auth
 GET /api/live Public -
 POST /api/local/wake Public -
+GET /api/me/connected-services OperatorOrUser require_operator_or_user_auth
+POST /api/me/connected-services/confirm OperatorOrUser require_operator_or_user_auth
+POST /api/me/connected-services/pending OperatorOrUser require_operator_or_user_auth
+POST /api/me/connected-services/remove OperatorOrUser require_operator_or_user_auth
 GET /api/me/linked-libraries OperatorOrUser require_operator_or_user_auth
 POST /api/me/linked-libraries/callback OperatorOrUser require_operator_or_user_auth
 POST /api/me/linked-libraries/start OperatorOrUser require_operator_or_user_auth

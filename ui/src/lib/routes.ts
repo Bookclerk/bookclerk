@@ -21,6 +21,9 @@ export const LINK_CALLBACK_PATH = "/linked-libraries/callback";
 /** The library's consent page for a player app's browser sign-in. */
 export const PLAYER_APPROVE_PATH = "/apps/approve";
 
+/** Where a plugin's link address asks a patron to confirm an outside account. */
+export const CONNECT_ACCOUNT_PATH = "/connected-services/approve";
+
 /** The page a mailed link that verifies an email address opens. */
 export const VERIFY_EMAIL_PATH = "/verify-email";
 
@@ -55,6 +58,8 @@ const APP_PATHS = new Set([
   LINK_CALLBACK_PATH,
   // A player app's browser sign-in: the library's consent page.
   PLAYER_APPROVE_PATH,
+  // A plugin's link address: confirming an outside account.
+  CONNECT_ACCOUNT_PATH,
   // Mailed links that verify an email address, reset a password or
   // cancel a recovery; they need no sign-in.
   VERIFY_EMAIL_PATH,
@@ -67,19 +72,32 @@ const APP_PATHS = new Set([
  * (`approve`), a clerk's consent (`clerk-approve`), the joining install's
  * callback (`callback`), this install's library card callback
  * (`clerk-callback`), a patron's linked-library callback
- * (`link-callback`), or a player app's consent (`player-approve`).
+ * (`link-callback`), a player app's consent (`player-approve`), or the
+ * confirmation of an outside account (`connect-account`).
  */
 export type JoinPage =
-  "approve" | "clerk-approve" | "callback" | "clerk-callback" | "link-callback" | "player-approve";
+  | "approve"
+  | "clerk-approve"
+  | "callback"
+  | "clerk-callback"
+  | "link-callback"
+  | "player-approve"
+  | "connect-account";
 
 /**
  * True for a consent page, which keeps its address across a sign-in.
  *
  * @param page - The page, from {@link joinPage}.
- * @returns Whether it is a branch's, a clerk's or a player app's consent page.
+ * @returns Whether it is a branch's, a clerk's or a player app's consent
+ *   page, or the one that confirms an outside account.
  */
 export function isConsentPage(page: JoinPage | null): boolean {
-  return page === "approve" || page === "clerk-approve" || page === "player-approve";
+  return (
+    page === "approve" ||
+    page === "clerk-approve" ||
+    page === "player-approve" ||
+    page === "connect-account"
+  );
 }
 
 /**
@@ -99,7 +117,7 @@ export function keepsAddressAcrossSignIn(page: JoinPage | null): boolean {
  *
  * @param pathname - Document pathname.
  * @returns `approve`, `clerk-approve`, `callback`, `clerk-callback`,
- *   `link-callback`, `player-approve`, or `null`.
+ *   `link-callback`, `player-approve`, `connect-account`, or `null`.
  */
 export function joinPage(pathname: string = window.location.pathname): JoinPage | null {
   switch (normalizePathname(pathname)) {
@@ -115,6 +133,8 @@ export function joinPage(pathname: string = window.location.pathname): JoinPage 
       return "link-callback";
     case PLAYER_APPROVE_PATH:
       return "player-approve";
+    case CONNECT_ACCOUNT_PATH:
+      return "connect-account";
     default:
       return null;
   }

@@ -477,6 +477,13 @@ input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.activity_route]
+crate = "bookclerk-workerd"
+boundary = "A workerd plugin's env.ACTIVITY and env.PATRONS calls: the /activity/<op> and /patrons/<op> JSON bodies"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.webhook_route]
 crate = "bookclerk-workerd"
 boundary = "A workerd isolate's env.WEBHOOKS calls on the granted reverse channel: the POST /webhooks/<op> JSON body for url, pull and ack"

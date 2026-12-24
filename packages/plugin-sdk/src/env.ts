@@ -7,6 +7,7 @@
  * `plugin.toml` in terms of these types.
  */
 
+import type { ActivityBinding, PatronsBinding } from "./activity.js";
 import type { DatabaseBinding } from "./db-execute.js";
 import type { OriginBinding } from "./origin.js";
 import type {
@@ -806,6 +807,10 @@ export interface BookclerkEnv {
   ORIGIN?: OriginBinding;
   /** `[ai].calls` model runner. */
   AI?: AiBinding;
+  /** `[bindings.activity.*]`: what patrons did with books. */
+  ACTIVITY?: ActivityBinding;
+  /** `[bindings.patrons]`: who the patrons are. */
+  PATRONS?: PatronsBinding;
   /** `[oauth]` browser sign-in: the host serves it, so the surface is reserved. */
   OAUTH?: unknown;
   /**

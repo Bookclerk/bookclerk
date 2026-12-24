@@ -1,0 +1,29 @@
+api_version = 3
+id = "chatbot"
+version = "1.0.0"
+runtime = "native"
+command = "./guest"
+
+[capabilities.network]
+mode = "deny"
+
+[bindings.activity.wishlist]
+access = ["read", "write"]
+required = true
+reason = "Answers /wish."
+identity = { required = true, reason = "Shows you your own wishes." }
+
+[bindings.activity.progress]
+access = ["read"]
+identity = { required = true, reason = "Finds your place." }
+
+[bindings.activity.ratings]
+access = ["write"]
+
+[bindings.patrons]
+access = ["write"]
+reason = "Links your chat account to you."
+
+[[events.consumers]]
+type = "wishlist_added"
+reason = "Announces wishes."

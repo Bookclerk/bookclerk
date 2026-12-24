@@ -431,6 +431,30 @@ another.
 Accounts are keyed by plugin key, not instance. Every instance of a
 plugin, on every host, serves the same connected accounts.
 
+## Plugins that act for patrons
+
+Some plugins serve people outside the library, such as a chat bot that adds
+to a wishlist. When you [approve](#consent-rides-on-the-version) such a
+plugin, look for scopes that say **for any patron**: the plugin decides which
+patron a request is for, and Bookclerk makes the change as that patron.
+
+- The plugin can do no more than the patron could, and nothing while the
+  patron is disabled.
+- A plugin can ask Bookclerk to link an account elsewhere to a patron. It
+  hands the person an address that works once, for 15 minutes. They sign in,
+  see which plugin and which account ask, and choose **Link account**.
+- The address starts with the library's public address, so a library without
+  one can't make it (see [Public address](ingress.md)).
+
+A patron finds both under **Settings → Devices and apps → Connected services**: the
+linked accounts, each with **Remove**, and what plugins changed for them in
+the last 90 days. The section is hidden when there is neither. An
+Administrator can't link accounts for someone else, also not while acting as
+them.
+
+To stop a plugin from acting for anyone, turn off its **for any patron**
+scopes in **Settings → Plugins**; links stay, but do nothing.
+
 ## Placement
 
 By default an operator deploys an instance node by node with
