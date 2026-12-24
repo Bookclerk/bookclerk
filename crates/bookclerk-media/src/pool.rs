@@ -896,7 +896,7 @@ fn resolve_jail_bin(worker: Option<&Path>) -> std::result::Result<PathBuf, Strin
             }
         }
     }
-    let exe = std::env::current_exe()
+    let exe = bookclerk_sandbox::current_host_exe()
         .map_err(|err| format!("could not locate the current executable: {err}"))?;
     // Beside the host; a test binary also looks in its Cargo profile directory.
     if let Some(path) = bookclerk_sandbox::helper_search_dirs(&exe)
@@ -928,7 +928,7 @@ fn resolve_worker_bin(configured: Option<&Path>) -> std::result::Result<PathBuf,
     if let Some(path) = std::env::var_os(WORKER_BIN_ENV) {
         return check_worker_bin(Path::new(&path), WORKER_BIN_ENV);
     }
-    let exe = std::env::current_exe()
+    let exe = bookclerk_sandbox::current_host_exe()
         .map_err(|err| format!("could not locate the current executable: {err}"))?;
     let dir = exe
         .parent()

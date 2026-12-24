@@ -1228,6 +1228,7 @@ Base statements use `CREATE TABLE/INDEX IF NOT EXISTS`. The tables are
 `discover_taste_axis_choices`, `discover_taste_exclusions`, `discover_taste_settings`, `discover_fetches`,
 `discover_request_queue`, `patron_follows`,
 `edition_progress`, `playback_furthest`, `playback_sessions`, `bookmarks`, `patron_sharing`,
+`listening_slots`, `listening_settings`, `listening_history_reads`,
 `player_passwords`, `player_cards`, `player_card_tokens`,
 `user_preferences`, `encrypted_secrets`, `jobs`,
 `job_temp_paths`, `domain_events`, `event_deliveries`,
@@ -1591,10 +1592,16 @@ edition and language, which only rises),
 `playback_sessions` (one row per stretch of listening, with the language
 it plays and where its unbroken listening began, kept as history after
 it closes), `bookmarks` (places a user marked) and `patron_sharing`
-(whether a user shows the others their place in a book; a user with no row
-does). The library-wide switch for that is the `core.patron_sharing`
-configuration document (see
-[Other patrons' places](playback.md#other-patrons-places)). A position, a furthest place and a session also hold the timeline cut of the
+(whether a user shows the others their place in a book, and their
+listening; a user with no row does both). The library-wide switches for
+those are the `core.patron_sharing` configuration document (see
+[Other patrons' places](playback.md#other-patrons-places)). The
+[stats](stats.md) add up `listening_slots` (time heard, one row per
+session, user and quarter hour); `listening_settings` holds a user's time
+zone and goal, `listening_history_reads` how far each integration's
+history was read, and the `core.listening_goal` document the library's
+shared goal. A position, a furthest place and a session also
+hold the timeline cut of the
 copy they were measured on (`lead_in_cut_ms`, `tail_cut_ms`), which
 [store sync](stores.md#store-sync) shifts positions by. A new position
 that arrives from a linked library names no cut, so its cut is empty.

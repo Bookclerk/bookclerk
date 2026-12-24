@@ -61,6 +61,9 @@ from .limits import limit_exceeded_details, parse_limit_exceeded
 from .testkit_bindings import TestKv as TestKv
 from .testkit_bindings import TestKvOperation as TestKvOperation
 from .testkit_bindings import TestWebhooks as TestWebhooks
+from .testkit_bucket import TestBucket as TestBucket
+from .testkit_bucket import TestBucketOperation as TestBucketOperation
+from .testkit_bucket import create_test_buckets as create_test_buckets
 from .testkit_fetch import DrainedFetch as DrainedFetch
 from .testkit_fetch import DrainedFile as DrainedFile
 from .testkit_fetch import drain_fetch as drain_fetch

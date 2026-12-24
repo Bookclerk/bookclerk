@@ -1,6 +1,6 @@
 //! The library-wide switch for what patrons may see of each other. Each
-//! patron's own choice, and reading both, are beside the player
-//! (`bookclerkd-media`), which shows the places.
+//! patron's own choice, and reading both, are beside the player and the
+//! stats (`bookclerkd-media`), which show what is shared.
 
 use std::sync::Arc;
 
@@ -18,7 +18,8 @@ use crate::patron_scopes::{library_error, may_set_limits, provisioner, ScopeErro
 
 /// Changes what the library lets its patrons see of each other: with
 /// `places` off, the player shows nobody where anybody else is in a book,
-/// whatever each patron chose. A switch left out keeps its value.
+/// whatever each patron chose, and with `stats` off the Stats page shows
+/// nobody anybody else's listening. A switch left out keeps its value.
 #[utoipa::path(
     patch,
     path = "/api/sharing/library",
@@ -57,7 +58,10 @@ pub(crate) async fn patch_library_sharing(
         .insert_security_audit_event(
             &actor.audit_actor(),
             "patron_sharing",
-            Some(&format!(r#"{{"places":{}}}"#, sharing.places)),
+            Some(&format!(
+                r#"{{"places":{},"stats":{}}}"#,
+                sharing.places, sharing.stats
+            )),
         )
         .await;
     Ok(Json(sharing))

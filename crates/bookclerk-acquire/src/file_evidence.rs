@@ -501,6 +501,87 @@ pub fn stream_chapters(tags: &TagRecord) -> Vec<StreamChapters> {
         .collect()
 }
 
+/// The chapters an M4B packaged from `tags`' file keeps, as `(title, start
+/// ms)`: those of the one stream packaging read, made to fit the M4B.
+///
+/// A file of several streams gives that stream's own list, or the file-wide
+/// one when the stream is marked as playing it or when no stream says whose
+/// it is. Where the file-wide list belongs to another stream's timeline
+/// there is nothing to keep.
+///
+/// An output split by chapter is cut at these starts, so they cover the
+/// audio: the first chapter begins at 0, no two begin together (the first
+/// named wins) and none begins at or past the end.
+///
+/// # Arguments
+///
+/// * `tags` - The delivered file's tags.
+/// * `track` - The stream packaging read ([`bookclerk_media::PackagedM4b`]);
+///   only a file of several needs it.
+/// * `runtime_ms` - The M4B's running time; `None` when unknown.
+///
+/// # Returns
+///
+/// `None` when that stream has no chapters, it is not known which of
+/// several was read, or the list fails the lenient checks.
+#[must_use]
+pub(crate) fn packaged_chapters(
+    tags: &TagRecord,
+    track: Option<u32>,
+    runtime_ms: Option<u64>,
+) -> Option<Vec<(String, u64)>> {
+    let own = if tags.streams.len() > 1 {
+        let read = tags
+            .streams
+            .iter()
+            .find(|stream| Some(stream.track_ref) == track.map(u64::from))?;
+        if !read.chapters.is_empty() {
+            &read.chapters
+        } else if read.plays_file_chapters
+            || !tags.streams.iter().any(|other| other.plays_file_chapters)
+        {
+            &tags.chapters
+        } else {
+            return None;
+        }
+    } else {
+        &tags.chapters
+    };
+    let input = own
+        .iter()
+        .map(|chapter| ChapterInput {
+            title: chapter.title.clone(),
+            start_ms: chapter.start_ms,
+            depth: 0,
+        })
+        .collect();
+    let list = ChapterList::new(input, ChapterCheck::Lenient).ok()?;
+    let mut chapters: Vec<_> = list
+        .chapters()
+        .iter()
+        .filter(|chapter| runtime_ms.is_none_or(|end| chapter.start_ms < end))
+        .map(|chapter| (chapter.title.clone(), chapter.start_ms))
+        .collect();
+    chapters.dedup_by_key(|(_, start_ms)| *start_ms);
+    chapters.first_mut()?.1 = 0;
+    Some(chapters)
+}
+
+/// [`packaged_chapters`] of the file at `path`; `None` too when its tags
+/// cannot be read, as packaging does not depend on them.
+pub(crate) async fn packaged_chapters_of(
+    path: &std::path::Path,
+    track: Option<u32>,
+    runtime_ms: Option<u64>,
+) -> Option<Vec<(String, u64)>> {
+    let size = tokio::fs::metadata(path).await.ok()?.len();
+    let tags = bookclerk_media::pool()
+        .read_tags(size, &bookclerk_media::FileRange::new(path))
+        .await
+        .ok()?;
+    packaged_chapters(&tags, track, runtime_ms)
+}
+
 /// The language of `tags`' default stream, else its first, as the file
 /// spells it.
 #[must_use]
@@ -894,6 +975,84 @@ mod tests {
         assert_eq!(claims.len(), 1);
         assert_eq!(claims[0].language, ChapterLanguage::Edition);
         assert_eq!(claims[0].list.chapters()[0].title, "Untagged");
+    }
+
+    #[test]
+    fn packaging_keeps_the_chapters_of_the_stream_it_reads() {
+        use bookclerk_tags::fixtures::{
+            multitrack_m4b_sharing_chapters, multitrack_m4b_with_chapters, FixtureTrack,
+        };
+        let titles = |tags: &TagRecord, track| {
+            packaged_chapters(tags, track, None)
+                .map(|list| list.into_iter().map(|(title, _)| title).collect::<Vec<_>>())
+        };
+        let record = tags(&tagged_mp3());
+        let kept = packaged_chapters(&record, None, None).expect("the fixture has chapters");
+        assert_eq!(kept.len(), record.chapters.len());
+        assert_eq!(kept[0].1, record.chapters[0].start_ms);
+        let mut bare = record;
+        bare.chapters.clear();
+        assert_eq!(titles(&bare, None), None);
+
+        let track = |id, enabled| FixtureTrack {
+            id,
+            enabled,
+            alt_group: 0,
+            language: *b"eng",
+            extended_language: None,
+            name: None,
+            dash_role: None,
+            duration_ms: 1_000,
+            btrt_bits: None,
+        };
+        let tracks = [track(1, false), track(2, true)];
+        let both = tags(&multitrack_m4b_with_chapters(
+            &tracks,
+            &[(1, &[("First", 0)]), (2, &[("Second", 0)])],
+        ));
+        assert_eq!(titles(&both, Some(1)), Some(vec!["First".to_string()]));
+        assert_eq!(titles(&both, Some(2)), Some(vec!["Second".to_string()]));
+        assert_eq!(titles(&both, None), None, "which was read is not known");
+        let shared = tags(&multitrack_m4b_sharing_chapters(&tracks, &[("Both", 0)]));
+        assert_eq!(titles(&shared, Some(1)), Some(vec!["Both".to_string()]));
+        // Only the other stream has a list: it is not this one's timeline.
+        let other = tags(&multitrack_m4b_with_chapters(
+            &tracks,
+            &[(2, &[("Second", 0)])],
+        ));
+        assert_eq!(titles(&other, Some(1)), None);
+    }
+
+    /// A split cuts at these starts, so they must cover the audio and name
+    /// no cut without any.
+    #[test]
+    fn packaged_chapters_cover_the_audio() {
+        let mut record = tags(&tagged_mp3());
+        let list = |starts: &[u64]| {
+            starts
+                .iter()
+                .map(|&start_ms| bookclerk_tags::Chapter {
+                    title: format!("At {start_ms}"),
+                    start_ms,
+                })
+                .collect::<Vec<_>>()
+        };
+        let kept = |record: &TagRecord| {
+            packaged_chapters(record, None, Some(9_000)).map(|chapters| {
+                chapters
+                    .into_iter()
+                    .map(|(title, start)| format!("{title}={start}"))
+                    .collect::<Vec<_>>()
+            })
+        };
+        record.chapters = list(&[3_000, 6_000, 6_000, 9_000, 12_000]);
+        assert_eq!(
+            kept(&record).unwrap(),
+            ["At 3000=0", "At 6000=6000"],
+            "the opening belongs to the first chapter"
+        );
+        record.chapters = list(&[9_000]);
+        assert_eq!(kept(&record), None, "none begins inside the audio");
     }
 
     #[test]

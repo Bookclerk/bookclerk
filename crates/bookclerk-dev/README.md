@@ -63,5 +63,7 @@ cargo dev --optional --examples
 | `cargo package-plugins` | **Optional** guest archives → `target/dist/plugins/` |
 | `cargo package-hosts` | Hosts + helpers → `target/dist/` |
 | `cargo package-platform` | Hosts + helpers + platform guests → `target/dist/` |
+| `cargo package-desktop` | The desktop app's installers for this platform → `target/release/bundle/` |
+| `cargo package-server` | The Linux server's `.deb` → `target/release/bundle/server/` |
 
-Implementation: [`src/plugins.rs`](src/plugins.rs) (directory discovery), [`src/package.rs`](src/package.rs).
+Implementation: [`src/plugins.rs`](src/plugins.rs) (directory discovery), [`src/package.rs`](src/package.rs), [`src/server_package.rs`](src/server_package.rs).
