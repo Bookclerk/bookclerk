@@ -17,7 +17,7 @@ names and are matched where they are.
 
 If this Bookclerk has already been started, its output settings stay as
 they are. When they differ from Libation's, the import warns you, so check
-**Settings → Output** afterward.
+**Settings → Files and names** afterward.
 
 > [!IMPORTANT]
 > Store sign-ins do **not** come over. After the import, connect each store
@@ -49,7 +49,7 @@ The import needs the Audible plugin, so run it with `--optional` as below.
 
 1. Start Bookclerk again and sign in.
 2. Turn on the stores you use and connect your accounts.
-3. Check **Settings → Plugins** and **Settings → Output**, so that books go
+3. Check **Settings → Plugins** and **Settings → Files and names**, so that books go
    to the same folder and with the same names as before.
 4. If your books are already in that folder, have Bookclerk match them
    instead of downloading them again (see

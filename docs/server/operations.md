@@ -98,7 +98,7 @@ them in.
 | `GET`/`PUT /api/library/works/{id}/tags` | Provisioner | A work's library tags, or replace the ones set in Bookclerk (sidecar tags stay); `facet=library_tag` filters the works list by one |
 | `GET`/`PUT /api/library/collections` | Provisioner | The library's collections (names and storage folder prefixes), or replace them; a change re-indexes the Library, and `facet=collection` filters the works list by one |
 | `PUT`/`DELETE /api/library/listings/{id}/pin` | Provisioner | Pin a store listing to the edition it sells (it moves there at once, with its holdings and offers, and later scans keep it there), or remove the pin (the listing stays where it is) |
-| `POST /api/library/works/{id}/split` | Provisioner | Split a wrongly merged work: up to 256 of its expressions move, with their editions, listings and holdings, to a new work that copies its title, credits, series and each person's own state; new listings with the same title keep joining the original |
+| `POST /api/library/works/{id}/split` | Provisioner | Split a wrongly merged work: up to 256 of its expressions move, with their editions, listings and holdings, to a new work that copies its title, credits, series and each person's own state (finished, ratings, tags, reading status and dates, and review); a copied review starts with "Also post on" off, so it is not posted twice; new listings with the same title keep joining the original |
 | `GET /api/library/conflicts` | Provisioner | The identifier clashes and ambiguous matches the resolver left for an Administrator, paged by cursor |
 | `GET /api/library/editions/{id}/cover` | Yes | The JPEG cover written beside an acquired edition's file, when this node runs a local destination |
 | `GET /api/jobs` (also `/jobs`) | Yes | The durable job list: progress, attempts, times |
@@ -280,7 +280,7 @@ Without it, Bookclerk accepts only a **bound loopback** `Origin` or
 `Host` (matching the `daemon.listen` ports), and otherwise uses
 `http://localhost:<ui-port>`. Hostile host names, unbound ports and
 forwarded headers (`X-Forwarded-*`, `Forwarded`, `Via`) are never used as
-the issuer. **Settings → Sign-in** can set or clear the address without
+the issuer. **Settings → Signing in** can set or clear the address without
 editing TOML.
 
 ### Requests the proxy must allow
@@ -391,7 +391,7 @@ A Bookclerk install can join another library as a branch node, and run its
 scans and acquires. The web app calls this a **branch**. The full guide
 is [Libraries and branches](branches.md).
 
-In the web app, join from **Settings → Library → Join a library** (or the
+In the web app, join from **Settings → Branches → Join a library** (or the
 first-start welcome screen), with a sign-in on the library. The
 connection starts without a restart.
 

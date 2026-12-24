@@ -200,7 +200,7 @@ which it keeps in the OS keychain where no backup of the library folder
 reaches it (`RecoveryCopySetupStep`). The operator picks a recovery
 password and the window downloads `bookclerk-recovery-key.bck`, usually
 into the Downloads folder. **Skip for now** shows a warning first; Settings
-then reminds the operator (Server Settings) or an Owner (Account) until a
+then reminds the operator (Address and safety) or an Owner (Your account) until a
 copy is saved. See
 [Database → The key in the OS keychain](../../server/database.md#the-key-in-the-os-keychain).
 
@@ -260,7 +260,7 @@ patron, never the operator by default:
   no other file is needed, and branches sharing one database keep separate
   rows.
 - **Each launch** swaps that session for a fresh one lasting 90 days. It is
-  listed in the patron's **Settings → Account → Sessions** as
+  listed in the patron's **Settings → Devices and apps** as
   **Desktop app on <computer>**; revoking it there signs the window out at
   its next launch.
 - **No kept session, or an ended one**, opens the app's sign-in screen. A

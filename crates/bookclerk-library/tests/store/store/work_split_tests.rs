@@ -227,6 +227,104 @@ async fn a_split_moves_expressions_to_an_isolated_copy() {
     }
 }
 
+/// The copy carries each person's shelf, reading days and review with the
+/// times they changed; only the original's review may still be posted.
+#[tokio::test]
+async fn a_split_copies_reading_state_and_reviews_without_posting_them() {
+    use crate::entities::{user_reviews, user_title_state};
+    for profile in Profile::ALL {
+        let kit = sqlite::memory(profile).await;
+        let store = kit.store();
+        let name = profile.name();
+        let (work, _, short) = merged(store).await;
+        let ana = store
+            .create_user(UserRole::Owner, Some("Ana"), None)
+            .await
+            .unwrap();
+        let ben = store
+            .create_user(UserRole::Member, Some("Ben"), None)
+            .await
+            .unwrap();
+        store
+            .edit_user_title_state(
+                ana.id,
+                &work,
+                &UserStateEdit {
+                    reading_status: FieldEdit::Set(crate::models::ReadingShelf::Read),
+                    started_on: FieldEdit::Set("2026-01-02".into()),
+                    finished_on: FieldEdit::Set("2026-01-09".into()),
+                    ..UserStateEdit::default()
+                },
+            )
+            .await
+            .unwrap();
+        for (user, post) in [(ana.id, true), (ben.id, false)] {
+            store
+                .write_user_review(
+                    user,
+                    &work,
+                    Some(&crate::store::personal_merge::Review {
+                        title: Some("Sand".into()),
+                        text: format!("Review by {user}"),
+                    }),
+                    Some(post),
+                )
+                .await
+                .unwrap();
+        }
+        // Ben's review is from before its change time was kept.
+        user_reviews::Entity::update_many()
+            .col_expr(
+                user_reviews::Column::ChangedAt,
+                sea_orm::sea_query::Expr::value(Option::<String>::None),
+            )
+            .filter(user_reviews::Column::UserId.eq(ben.id))
+            .exec(store.db())
+            .await
+            .unwrap();
+
+        let outcome = store
+            .split_work(&work, std::slice::from_ref(&short), None)
+            .await
+            .unwrap();
+        let SplitOutcome::Split { work_id: new } = outcome else {
+            panic!("{name}: {outcome:?}");
+        };
+
+        let state = |work: &str| user_title_state::Entity::find_by_id((ana.id, work.to_string()));
+        let old = state(&work).one(store.db()).await.unwrap().unwrap();
+        let copy = state(&new).one(store.db()).await.unwrap().unwrap();
+        assert_eq!(copy.reading_status.as_deref(), Some("read"), "{name}");
+        assert_eq!(copy.started_on.as_deref(), Some("2026-01-02"), "{name}");
+        assert!(old.reading_status_changed_at.is_some(), "{name}");
+        assert!(old.reading_dates_changed_at.is_some(), "{name}");
+        assert_eq!(
+            user_title_state::Model {
+                work_id: work.clone(),
+                updated_at: old.updated_at.clone(),
+                ..copy
+            },
+            old,
+            "{name}: every field and change time is copied"
+        );
+
+        for (user, post) in [(ana.id, 1), (ben.id, 0)] {
+            let review = |work: &str| user_reviews::Entity::find_by_id((user, work.to_string()));
+            let old = review(&work).one(store.db()).await.unwrap().unwrap();
+            let copy = review(&new).one(store.db()).await.unwrap().unwrap();
+            assert_eq!(old.post_to_store, post, "{name}: the original keeps it");
+            assert_eq!(copy.post_to_store, 0, "{name}: the copy is not posted");
+            assert_eq!(copy.title, old.title, "{name}");
+            assert_eq!(copy.body, old.body, "{name}");
+            assert_eq!(
+                copy.changed_at,
+                old.changed_at.or(Some(old.updated_at)),
+                "{name}: the split does not make the text look new"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_split_refuses_what_it_cannot_do() {
     for profile in Profile::ALL {

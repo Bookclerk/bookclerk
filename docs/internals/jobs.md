@@ -661,7 +661,14 @@ timer. It sleeps until the first of:
 2. **The next waiting row coming due.** The job and delivery workers read
    the earliest future `run_after` of their queue (one indexed row) and
    wake then, no sooner than 250 ms from now.
-3. **The backstop**, 60 seconds.
+3. **A lease running out.** They also wake one second after the earliest
+   lease of a running job or delivery runs out, so work left by a crashed
+   node is claimed as its lease ends. The job worker learns the time from
+   the lease sweep every pass already makes; the delivery worker reads it
+   when it found nothing to claim (running deliveries only, through the
+   `state` prefix of `idx_event_deliveries_claim`). A lease that was renewed
+   in the meantime only moves the next wake.
+4. **The backstop**, 60 seconds.
 
 The first signal after a quiet spell starts a pass at once. While work
 runs, its own lease renewals and progress writes signal its topic too, so a
@@ -721,8 +728,10 @@ backstop pass. Topics are `jobs`, `events`, `deliveries`, `control` and
 
 The backstop covers what no signal on this node reaches: writes by another
 node on a database without native subscriptions, a CLI wake that did not
-arrive, leases that expire with time, and a signal lost to a failed
-request.
+arrive, a signal lost to a failed request, and work that becomes claimable
+without a write to the watched tables: a job waiting for a plugin instance
+to run on this node is claimable once the instance reports running, and
+that observation signals no topic.
 
 ### Other nodes' commits
 
@@ -745,7 +754,9 @@ listener connection), other nodes' commits become the same signals:
    failure subscribes again with a pause that grows from 0.5 to 30
    seconds.
 
-The backstop stays as the safety sweep.
+The backstop stays at 60 seconds there too. Native subscriptions carry
+writes, so the last case above would wait for all of a longer backstop,
+and an idle pass is a handful of indexed statements a minute.
 
 Control-plane documents read on a timer (the heartbeat's `node.runtime`
 and cache settings, a drop folder's `core.intake` settings) come from a
@@ -1158,7 +1169,7 @@ refused before it deletes anything.
 | `maintenance.events` | Expires never-leased deliveries past their retention period, then deletes terminal deliveries, empty parent events, stale subscriber catalog rows (`[events]` retention) |
 | `maintenance.kv` | Expired plugin KV rows (already read as missing) |
 | `maintenance.sessions` | Expired operator sessions, OIDC RP states, WebAuthn challenges |
-| `maintenance.records` | Expired credentials and spent tokens, finished uploads, abandoned scan inventories, old audit rows (windows below), then expired replay receipts |
+| `maintenance.records` | Expired credentials and spent tokens, finished uploads, abandoned scan inventories, old audit rows (windows below), chapter lists nothing names, then expired replay receipts |
 
 The `maintenance.records` windows are fixed in
 `crates/bookclerk-library/src/store/retention.rs`, not configured. Each is longer than
@@ -1177,6 +1188,7 @@ visible:
 | `notifications` with their delivery log and inbox rows | 30 days old |
 | Records of sent account mail | 30 days old, once no longer pending |
 | Email-verification and password-reset links | Past `expires_at` |
+| Chapter lists (`chapter_lists`, `chapter_list_entries`) | No claim (`metadata_claims.value_digest` or `input_digest`) and no `edition_chapters` row names them, in steps of 16 lists, at most 20 steps a pass; see [Edition chapters](../adr/edition-chapters.md) |
 | Replay receipts (`bookclerk_receipts`) | Past `expires_at` (24 hours after commit), in steps of 500, at most 20 steps a pass; an unresolved `claimed` or `applied` guest claim is kept |
 
 No batch prunes receipts: the receipt wrap of a host plan or a guest batch

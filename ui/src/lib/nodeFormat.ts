@@ -1,5 +1,5 @@
 /**
- * Formatting shared by the node views (Settings → Nodes and Status).
+ * Formatting shared by the node views (Settings → Branches and Status).
  */
 
 import type { BranchRelationship } from "./api";

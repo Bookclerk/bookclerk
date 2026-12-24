@@ -18,6 +18,7 @@ use std::path::Path;
 
 use crate::boxutil::{read_box_header, BoxHeader, MOOV};
 use crate::error::{Mp4Error, Result};
+use crate::remux::sibling_end;
 
 /// The smallest `free` box: a header and nothing else.
 const FREE_BOX_LEN: usize = 8;
@@ -135,7 +136,8 @@ pub fn top_level_boxes(file: &mut File) -> Result<Vec<BoxHeader>> {
 /// Drop a `moov`'s trailing `free` child, if it has one.
 ///
 /// Anything appended to `moov` goes after its last child, so the slack has to
-/// come off before an edit and go back on after it. Returns whether one was
+/// come off before an edit and go back on after it. Stray bytes after the last
+/// child come off too, for the same reason. Returns whether a `free` child was
 /// there to remove.
 ///
 /// # Arguments
@@ -150,6 +152,7 @@ pub fn top_level_boxes(file: &mut File) -> Result<Vec<BoxHeader>> {
 ///
 /// Returns an error when the underlying I/O, parse, network, or store operation fails.
 pub fn strip_trailing_free(moov: &mut Vec<u8>) -> Result<bool> {
+    drop_short_tail(moov)?;
     let end = last_child_range(moov)?;
     let Some((start, kind)) = end else {
         return Ok(false);
@@ -163,6 +166,9 @@ pub fn strip_trailing_free(moov: &mut Vec<u8>) -> Result<bool> {
 }
 
 /// Grow `moov` to exactly `total` bytes by appending a `free` child.
+///
+/// Stray bytes after the last child are dropped first, so the `free` child
+/// starts where a reader looks for it.
 ///
 /// # Errors
 ///
@@ -183,6 +189,7 @@ pub fn pad_moov_to(moov: &mut Vec<u8>, total: usize) -> Result<()> {
             available: total,
         });
     }
+    drop_short_tail(moov)?;
     let gap = total
         .checked_sub(moov.len())
         .filter(|gap| *gap >= FREE_BOX_LEN)
@@ -333,6 +340,31 @@ fn collect_chunk_offset_boxes(
     }
 }
 
+/// Drop the bytes after `moov`'s last child when they are too few to be a box.
+///
+/// A reader stops at a tail shorter than a box header, so a file with one
+/// still parses. A box appended after the tail would not: the reader would
+/// take the tail for the start of that box's header. A `moov` whose children
+/// cannot be walked to such a tail is left as it is.
+///
+/// # Errors
+///
+/// A shortened `moov` that does not fit a 32-bit box size.
+fn drop_short_tail(moov: &mut Vec<u8>) -> Result<()> {
+    let mut pos = FREE_BOX_LEN;
+    while pos.saturating_add(FREE_BOX_LEN) <= moov.len() {
+        let Ok(end) = sibling_end(moov, pos) else {
+            return Ok(());
+        };
+        pos = end;
+    }
+    if pos < moov.len() {
+        moov.truncate(pos);
+        set_box_len(moov)?;
+    }
+    Ok(())
+}
+
 /// Where the last immediate child of a box starts, and what it is.
 fn last_child_range(buf: &[u8]) -> Result<Option<(usize, [u8; 4])>> {
     if buf.len() < 8 {
@@ -408,6 +440,56 @@ mod tests {
         assert_eq!(box_len(&moov), original + 64, "moov must cover its padding");
         assert_eq!(&moov[original + 4..original + 8], b"free");
         assert_eq!(box_len(&moov[original..]), 64);
+    }
+
+    /// Appending after stray bytes would put the new box where no reader looks
+    /// for it, whichever header form the child before them has.
+    #[test]
+    fn stray_bytes_after_the_last_child_go_before_padding() {
+        let mut wide = 1u32.to_be_bytes().to_vec();
+        wide.extend_from_slice(b"skip");
+        wide.extend_from_slice(&20u64.to_be_bytes());
+        wide.extend_from_slice(&[0; 4]);
+        for child in [stco(&[1]), wide] {
+            for tail in 1..FREE_BOX_LEN {
+                let clean = wrap(b"moov", &child);
+                let mut body = child.clone();
+                body.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0][..tail]);
+                let mut moov = wrap(b"moov", &body);
+                pad_moov_to(&mut moov, 200).unwrap();
+                assert_eq!(moov.len(), 200);
+                assert_eq!(box_len(&moov), 200);
+                assert_eq!(&moov[8..clean.len()], &clean[8..]);
+                assert_eq!(&moov[clean.len() + 4..clean.len() + 8], b"free");
+                assert_eq!(box_len(&moov[clean.len()..]), 200 - clean.len());
+            }
+        }
+    }
+
+    /// An edit appends to `moov` after its slack comes off, so stray bytes
+    /// have to come off with it, with or without a `free` child.
+    #[test]
+    fn stray_bytes_come_off_with_the_slack() {
+        let clean = moov_with(stco(&[1]));
+        for free in [false, true] {
+            let mut body = clean[8..].to_vec();
+            if free {
+                body.extend_from_slice(&wrap(b"free", &[0; 16]));
+            }
+            body.extend_from_slice(&[0, 0, 0, 1]);
+            let mut moov = wrap(b"moov", &body);
+            assert_eq!(strip_trailing_free(&mut moov).unwrap(), free);
+            assert_eq!(moov, clean);
+        }
+    }
+
+    /// Children that cannot be walked are not guessed at.
+    #[test]
+    fn a_moov_that_cannot_be_walked_keeps_its_bytes() {
+        let mut moov = wrap(b"moov", &[0, 0, 0, 2, b'j', b'u', b'n', b'k', 9, 9]);
+        let before = moov.clone();
+        assert!(!strip_trailing_free(&mut moov).unwrap());
+        assert_eq!(moov, before);
     }
 
     /// A `free` box cannot be shorter than its header, so a gap of one to seven

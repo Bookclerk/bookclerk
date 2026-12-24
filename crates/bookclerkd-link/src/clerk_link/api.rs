@@ -1,4 +1,4 @@
-//! Operator API for library cards: Settings → Library → Library cards and
+//! Operator API for library cards: Settings → Other libraries → Library cards and
 //! the "Sign in with a library card" wizard.
 //!
 //! - `GET /api/config/clerk`: the libraries this install holds (or held)
