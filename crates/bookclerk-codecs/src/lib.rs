@@ -29,6 +29,8 @@ mod chapter_align;
 mod chapters_mp4;
 mod decode;
 #[cfg(all(test, target_os = "linux"))]
+mod fdk_comparison;
+#[cfg(all(test, target_os = "linux"))]
 mod ffmpeg_comparison;
 #[cfg(test)]
 mod fixtures;

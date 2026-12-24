@@ -3,7 +3,7 @@
 //! Every codec operation used to run on tokio's blocking thread pool, inside
 //! whichever process owned the acquire. That process also holds the master data
 //! encryption key and an open handle to `library.db`, and the codecs —
-//! LAME (`mp3lame-sys`) and FDK-AAC (`fdk-aac-sys`) among them — are C
+//! LAME (`mp3lame-sys`) and libopus (`opusic-sys`) among them — are C
 //! libraries parsing attacker-influenced audio. No host links them any more:
 //! they are in `bookclerk-codecs`, which only the worker depends on.
 //!

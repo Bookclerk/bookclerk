@@ -485,32 +485,37 @@ fn a_program_can_not_mix_fdk_aac_with_gpl_code() {
     // GPL code alone is fine.
     check("GPL-3.0-only").unwrap();
 
-    put(
-        root,
-        "fdk/Cargo.toml",
-        "[package]\nname = \"fdk-aac-sys\"\nversion = \"0.5.0\"\nedition = \"2021\"\nlicense = \"MIT\"\n",
-    );
     put(root, "fdk/src/lib.rs", "");
     put(
         root,
         "Cargo.toml",
         "[workspace]\nmembers = [\"app\"]\nexclude = [\"helper\", \"fdk\"]\nresolver = \"2\"\n",
     );
-    // A dependency of one system behind a feature counts too.
-    put(
-        root,
-        "app/Cargo.toml",
-        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
-         [dependencies]\nhelper = { path = \"../helper\" }\n\
-         [target.'cfg(windows)'.dependencies]\n\
-         fdk-aac-sys = { path = \"../fdk\", optional = true }\n",
-    );
-    check("MIT").unwrap();
-    let err = check("GPL-3.0-only").unwrap_err();
-    assert!(
-        err.to_string().contains("app links fdk-aac-sys and helper"),
-        "{err}"
-    );
+    for fdk in FDK_CRATES {
+        put(
+            root,
+            "fdk/Cargo.toml",
+            &format!("[package]\nname = \"{fdk}\"\nversion = \"0.5.0\"\nedition = \"2021\"\n"),
+        );
+        // A dependency of one system behind a feature counts too.
+        put(
+            root,
+            "app/Cargo.toml",
+            &format!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+                 [dependencies]\nhelper = {{ path = \"../helper\" }}\n\
+                 [target.'cfg(windows)'.dependencies]\n\
+                 {fdk} = {{ path = \"../fdk\", optional = true }}\n"
+            ),
+        );
+        check("MIT").unwrap();
+        let err = check("GPL-3.0-only").unwrap_err();
+        assert!(
+            err.to_string()
+                .contains(&format!("app links {fdk} and helper")),
+            "{err}"
+        );
+    }
 }
 
 #[test]

@@ -1,6 +1,8 @@
 # ADR: FDK AAC and the license exception
 
-- **Status:** Accepted
+- **Status:** Accepted. The library is now `fdk-aac-rs`, its Rust port,
+  instead of the C source ([Audio decoders in Rust](rust-audio-decoders.md)).
+  The port keeps Fraunhofer's license, so the decisions here stand.
 - **Date:** 2026-12-24
 - **Related:** [Project licensing](licensing.md),
   [Licensing and the CLA](../contributing/licensing.md),

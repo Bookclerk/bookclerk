@@ -66,7 +66,7 @@ const SHIPPED_TARGETS: [&str; 4] = [
     "x86_64-pc-windows-msvc",
 ];
 
-/// The exception for [`FDK_CRATE`], which every package carries.
+/// The exception for [`FDK_CRATES`], which every package carries.
 const FDK_EXCEPTION: &str = include_str!("../../../packaging/notices/texts/fdk-aac-exception.txt");
 
 /// The desktop app's crate.
@@ -75,14 +75,15 @@ const DESKTOP_CRATE: &str = "bookclerk-desktop";
 /// The hosted demo's seeding tool, which only the demo's image carries.
 const DEMO_CRATE: &str = "bookclerk-demo-seed";
 
-/// The crate that carries Fraunhofer's FDK AAC library.
+/// The crates that carry Fraunhofer's FDK AAC library: the base every crate of
+/// its Rust port links, and the C source.
 ///
 /// Its license adds terms the GPL and AGPL don't allow. Bookclerk's own code
 /// carries an exception for it ([`FDK_EXCEPTION`]); code ported from
 /// other projects under the GPL can't.
-const FDK_CRATE: &str = "fdk-aac-sys";
+const FDK_CRATES: [&str; 2] = ["fdk-aac-rs-fdk", "fdk-aac-sys"];
 
-/// The license the exception for [`FDK_CRATE`] is granted under.
+/// The license the exception for [`FDK_CRATES`] is granted under.
 const OWN_LICENSE: &str = "AGPL-3.0-or-later";
 
 /// The crates one package is built from.
@@ -254,7 +255,7 @@ pub fn check_notices(root: &Path) -> Result<()> {
     check_contents(root, &shipped, &metadata)
 }
 
-/// Checks that each of `programs` that links [`FDK_CRATE`] links no crate
+/// Checks that each of `programs` that links one of [`FDK_CRATES`] links no crate
 /// [`needs_exception`] names, with every feature on and on every system.
 ///
 /// # Errors
@@ -266,22 +267,25 @@ fn check_fdk(root: &Path, programs: &BTreeSet<&str>, metadata: &Metadata) -> Res
         args.extend(["--format", "{p}", "--target", "all", "--all-features"]);
         args.extend(["-p", program]);
         let linked = parse_tree(&run_cargo(root, &args)?)?;
-        if !linked.iter().any(|(name, _)| name == FDK_CRATE) {
+        let Some(fdk) = FDK_CRATES
+            .into_iter()
+            .find(|fdk| linked.iter().any(|(name, _)| name == fdk))
+        else {
             continue;
-        }
+        };
         let mixed = metadata.packages.iter().find(|krate| {
             linked.contains(&(krate.name.clone(), krate.version.clone()))
                 && needs_exception(krate, metadata)
         });
         if let Some(krate) = mixed {
             bail!(
-                "{program} links {FDK_CRATE} and {}, whose license ({}) does not allow that; \
+                "{program} links {fdk} and {}, whose license ({}) does not allow that; \
                  see docs/contributing/licensing.md",
                 krate.name,
                 krate.license.as_deref().unwrap_or_default()
             );
         }
-        eprintln!("{program}: links {FDK_CRATE}, and no code under the GPL alone");
+        eprintln!("{program}: links {fdk}, and no code under the GPL alone");
     }
     Ok(())
 }

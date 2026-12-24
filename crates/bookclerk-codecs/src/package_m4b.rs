@@ -10,7 +10,7 @@
 
 use std::path::Path;
 
-use fdk_aac::enc::{AudioObjectType, BitRate, ChannelMode, Encoder, EncoderParams, Transport};
+use fdk_aac_rs::encoder::{Aot, Bitrate, ChannelMode, Encoder, SbrMode, Transport};
 use tempfile::NamedTempFile;
 
 use crate::decode::{open_audio_file, OutChannels};
@@ -110,11 +110,7 @@ pub(crate) fn package_he_aac_m4b_from_pcm(
     v2: bool,
     output: &Path,
 ) -> Result<()> {
-    let object_type = if v2 {
-        AudioObjectType::Mpeg4HeAacV2
-    } else {
-        AudioObjectType::Mpeg4HeAac
-    };
+    let object_type = if v2 { Aot::HeAacV2 } else { Aot::HeAac };
     let mut session = StreamingAacSession::new_with_object_type(
         sample_rate,
         channels,
@@ -461,13 +457,7 @@ impl StreamingAacSession {
     /// `output` is the M4B, and the encoder writes each access unit into it as
     /// it comes out.
     fn new(sample_rate: u32, pcm_channels: u16, bitrate_bps: u32, output: &Path) -> Result<Self> {
-        Self::new_with_object_type(
-            sample_rate,
-            pcm_channels,
-            bitrate_bps,
-            output,
-            AudioObjectType::Mpeg4LowComplexity,
-        )
+        Self::new_with_object_type(sample_rate, pcm_channels, bitrate_bps, output, Aot::AacLc)
     }
 
     /// [`Self::new`] for an explicit AAC object type (HE-AAC test sources).
@@ -476,29 +466,30 @@ impl StreamingAacSession {
         pcm_channels: u16,
         bitrate_bps: u32,
         output: &Path,
-        audio_object_type: AudioObjectType,
+        audio_object_type: Aot,
     ) -> Result<Self> {
         let channel_mode = match pcm_channels {
             1 => ChannelMode::Mono,
             _ => ChannelMode::Stereo,
         };
 
-        let encoder = Encoder::new(EncoderParams {
-            bit_rate: BitRate::Cbr(bitrate_bps),
-            sample_rate,
-            transport: Transport::Raw,
-            channels: channel_mode,
-            audio_object_type,
-        })
-        .map_err(|err| MediaError::Native(format!("fdk-aac init failed: {err}")))?;
+        let mut encoder = Encoder::builder()
+            .aot(audio_object_type)
+            .bitrate(Bitrate::Cbr(bitrate_bps))
+            .sample_rate(sample_rate)
+            .transport(Transport::Raw)
+            .sbr_mode(SbrMode::Disabled)
+            .channel_mode(channel_mode)
+            .build()
+            .map_err(|err| MediaError::Native(format!("fdk-aac init failed: {err}")))?;
 
         let info = encoder
             .info()
             .map_err(|err| MediaError::Native(format!("fdk-aac info failed: {err}")))?;
-        let frame_length = info.frameLength.max(1);
-        let out_channels = info.inputChannels.max(1) as usize;
+        let frame_length = info.frame_length().max(1);
+        let out_channels = info.input_channels().max(1) as usize;
         let samples_per_frame = frame_length as usize * out_channels;
-        let asc = info.confBuf[..info.confSize as usize].to_vec();
+        let asc = info.config().to_vec();
         if asc.is_empty() {
             return Err(MediaError::Native(
                 "fdk-aac returned empty AudioSpecificConfig".into(),
@@ -512,7 +503,7 @@ impl StreamingAacSession {
             samples_per_frame,
             out_channels,
             staging: Vec::with_capacity(samples_per_frame * 4),
-            out_buf: vec![0u8; info.maxOutBufBytes.max(2048) as usize],
+            out_buf: vec![0u8; info.max_out_buf_bytes().max(2048) as usize],
             out: AacM4bWriter::create(output, sample_rate, pcm_channels, &asc)?,
         })
     }
@@ -573,14 +564,14 @@ impl StreamingAacSession {
                 .encoder
                 .encode(&self.staging[..self.samples_per_frame], &mut self.out_buf)
                 .map_err(|err| MediaError::Native(format!("fdk-aac encode failed: {err}")))?;
-            if enc.input_consumed == 0 {
+            if enc.in_samples() == 0 {
                 // Avoid infinite loop if encoder stalls.
                 break;
             }
-            self.staging.drain(..enc.input_consumed);
-            if enc.output_size > 0 {
+            self.staging.drain(..enc.in_samples());
+            if enc.out_bytes() > 0 {
                 self.out
-                    .push(&self.out_buf[..enc.output_size], self.frame_length)?;
+                    .push(&self.out_buf[..enc.out_bytes()], self.frame_length)?;
             }
         }
         Ok(())

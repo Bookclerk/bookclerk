@@ -15,7 +15,9 @@
 //! implicitly signalled stream, and parametric stereo turns a mono core
 //! into stereo.
 
-use fdk_aac::dec::{Decoder, DecoderError, Transport};
+use std::sync::{Mutex, PoisonError};
+
+use fdk_aac_rs::decoder::{DecodeFlags, Decoder, DecoderError, DecoderParam, Transport};
 use symphonia::core::audio::{
     AsGenericAudioBufferRef, Audio, AudioBuffer, AudioSpec, Channels, GenericAudioBufferRef,
 };
@@ -35,7 +37,7 @@ use bookclerk_media::MAX_SAMPLE_RATE_HZ;
 
 /// Most channels FDK is asked to output. Wider layouts (5.1, MPEG Surround)
 /// are downmixed by FDK itself, so every consumer sees mono or stereo.
-const MAX_OUTPUT_CHANNELS: usize = 2;
+const MAX_OUTPUT_CHANNELS: i32 = 2;
 
 /// Interleaved samples in the scratch FDK decodes one frame into: room for
 /// the longest frame (4096 samples per channel, xHE-AAC with 4:1 SBR) at
@@ -91,7 +93,10 @@ const SUPPORTED: &[SupportedAudioCodec] = &[SupportedAudioCodec {
 /// A Symphonia audio decoder backed by FDK's AAC decoder.
 pub(crate) struct FdkAacDecoder {
     /// The FDK decoder, configured with [`Self::asc`] for raw access units.
-    decoder: Decoder,
+    ///
+    /// Symphonia asks for a type that threads can share and FDK's is not one.
+    /// The lock makes it one, and is never taken: every use holds `&mut`.
+    decoder: Mutex<Decoder>,
     /// The AudioSpecificConfig the decoder was configured with, kept so
     /// [`AudioDecoder::reset`] can start a fresh decoder.
     asc: Vec<u8>,
@@ -134,7 +139,7 @@ impl FdkAacDecoder {
         };
         let decoder = configured_decoder(&asc)?;
         Ok(Self {
-            decoder,
+            decoder: Mutex::new(decoder),
             asc,
             params: params.clone(),
             pcm: vec![0; PCM_SCRATCH_SAMPLES],
@@ -155,24 +160,28 @@ impl FdkAacDecoder {
     /// layout outside the limits.
     fn decode_inner(&mut self, data: &[u8]) -> Result<()> {
         self.buf.clear();
+        let decoder = self
+            .decoder
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
         // `fill` returns the bytes FDK took; a raw access unit must fit whole.
-        match self.decoder.fill(data) {
+        match decoder.fill(data) {
             Ok(taken) if taken == data.len() => {}
             Ok(_) => return decode_error("fdk-aac: access unit larger than the decoder buffer"),
-            Err(err) => return decode_error(err.message()),
+            Err(_) => return decode_error("fdk-aac: access unit refused"),
         }
-        match self.decoder.decode_frame(&mut self.pcm) {
-            Ok(()) => {}
-            Err(err) if err == DecoderError::NOT_ENOUGH_BITS => return Ok(()),
-            Err(err) if is_concealed(err) => {}
-            Err(err) => return decode_error(err.message()),
+        // `Ok` covers concealed frames too, whose PCM is valid.
+        match decoder.decode_frame(&mut self.pcm, DecodeFlags::empty()) {
+            Ok(_) => {}
+            Err(DecoderError::NotEnoughBits) => return Ok(()),
+            Err(_) => return decode_error("fdk-aac: access unit could not be decoded"),
         }
 
-        let info = self.decoder.stream_info();
+        let info = decoder.stream_info();
         let (Ok(rate), Ok(channels), Ok(frames)) = (
-            u32::try_from(info.sampleRate),
-            u16::try_from(info.numChannels),
-            usize::try_from(info.frameSize),
+            u32::try_from(info.sample_rate()),
+            u16::try_from(info.num_channels()),
+            usize::try_from(info.frame_size()),
         ) else {
             return decode_error("fdk-aac: negative stream layout");
         };
@@ -205,14 +214,14 @@ impl FdkAacDecoder {
 ///
 /// An unsupported-codec error when FDK refuses `asc` or the downmix limit.
 fn configured_decoder(asc: &[u8]) -> Result<Decoder> {
-    let mut decoder = Decoder::new(Transport::Raw);
-    // A configuration FDK accepts also proves the handle is live, so the
-    // stream-info reads after each frame never see a null handle.
+    let Ok(mut decoder) = Decoder::new(Transport::Raw) else {
+        return unsupported_error("fdk-aac: decoder could not be opened");
+    };
     if decoder.config_raw(asc).is_err() {
         return unsupported_error("fdk-aac: AudioSpecificConfig refused");
     }
     if decoder
-        .set_max_output_channels(MAX_OUTPUT_CHANNELS)
+        .set(DecoderParam::MaxOutputChannels(MAX_OUTPUT_CHANNELS))
         .is_err()
     {
         return unsupported_error("fdk-aac: downmix limit refused");
@@ -238,27 +247,6 @@ fn lc_config(params: &AudioCodecParameters) -> Option<[u8; 2]> {
     ])
 }
 
-/// Whether FDK still wrote (concealed) PCM despite `err`: its decode-error
-/// class, where the output buffer is valid but concealed.
-fn is_concealed(err: DecoderError) -> bool {
-    [
-        DecoderError::TRANSPORT_ERROR,
-        DecoderError::PARSE_ERROR,
-        DecoderError::UNSUPPORTED_EXTENSION_PAYLOAD,
-        DecoderError::DECODE_FRAME_ERROR,
-        DecoderError::CRC_ERROR,
-        DecoderError::INVALID_CODE_BOOK,
-        DecoderError::UNSUPPORTED_PREDICTION,
-        DecoderError::UNSUPPORTED_CCE,
-        DecoderError::UNSUPPORTED_LFE,
-        DecoderError::UNSUPPORTED_GAIN_CONTROL_DATA,
-        DecoderError::UNSUPPORTED_SBA,
-        DecoderError::TNS_READ_ERROR,
-        DecoderError::RVLC_ERROR,
-    ]
-    .contains(&err)
-}
-
 impl AudioDecoder for FdkAacDecoder {
     fn reset(&mut self) {
         // FDK keeps overlap and SBR state across frames; after a seek a
@@ -266,7 +254,7 @@ impl AudioDecoder for FdkAacDecoder {
         // was accepted once, so a refusal here would be an allocation
         // failure; the old decoder is kept then.
         if let Ok(decoder) = configured_decoder(&self.asc) {
-            self.decoder = decoder;
+            self.decoder = Mutex::new(decoder);
         }
         self.buf.clear();
     }
