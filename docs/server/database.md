@@ -789,10 +789,10 @@ The operator can also save a recovery copy from the web app:
   `bookclerk-recovery-key.bck`, wrapped with it. The step can be skipped
   after a warning.
 - **Settings reminds.** While the key is in the keychain or sealed with
-  `systemd-creds` and no copy is recorded as saved, Settings → Server
-  Settings shows a reminder with the same form, for the desktop window and
-  for a server with `key_store = "keychain"` or `"systemd-creds"`. An Owner sees the reminder under Account,
-  with a pointer to **Elevate to Operator**.
+  `systemd-creds` and no copy is recorded as saved, Settings → Address and
+  safety shows a reminder with the same form, for the desktop window and
+  for a server with `key_store = "keychain"` or `"systemd-creds"`. An Owner sees the
+  reminder in Your account, with a pointer to **Operator access**.
 - **The answer is per key.** It is kept in `master-key-recovery.json`
   beside `master.key`, with the key's fingerprint, so a restored or
   replaced key asks again. The file holds no secret.
@@ -1227,7 +1227,7 @@ Base statements use `CREATE TABLE/INDEX IF NOT EXISTS`. The tables are
 `discover_store_call_hits`, `discover_feeds`, `discover_feed_parts`, `discover_tastes`, `discover_taste_generations`, `discover_taste_parts`, `discover_input_revisions`,
 `discover_taste_axis_choices`, `discover_taste_exclusions`, `discover_taste_settings`, `discover_fetches`,
 `discover_request_queue`, `patron_follows`,
-`edition_progress`, `playback_sessions`, `bookmarks`,
+`edition_progress`, `playback_furthest`, `playback_sessions`, `bookmarks`, `patron_sharing`,
 `player_passwords`, `player_cards`, `player_card_tokens`,
 `user_preferences`, `encrypted_secrets`, `jobs`,
 `job_temp_paths`, `domain_events`, `event_deliveries`,
@@ -1359,7 +1359,12 @@ library holds as works, expressions and editions:
   in the same batch (see [Chapters](playback.md#chapters)). Claims and
   resolved lists carry a `locale`: empty for the edition's own language,
   else the language of a delivered stream whose own chapters were
-  measured on another timeline, and each language resolves on its own;
+  measured on another timeline, and each language resolves on its own.
+  A list no claim and no resolved row names any more is deleted, head row
+  and chapters in one batch, by hourly maintenance; a claim is written
+  only while its list is whole, and both batches lock the head row first,
+  so a claim that takes a list up again at that moment never finds it
+  half gone;
 - `edition_files`: every key an acquire wrote, per
   destination, with the edition it belongs to (a branch's delivered
   title's included), its role (`audio`, `part`,
@@ -1581,9 +1586,15 @@ The built-in player keeps its own rows, each pointing at an edition and
 removed with its user (see [Playback reference](playback.md)):
 `edition_progress` (one row per user and edition: position, the
 language it was measured in, reported runtime and finished flag),
+`playback_furthest` (the furthest place a user has heard, one row per
+edition and language, which only rises),
 `playback_sessions` (one row per stretch of listening, with the language
-it plays, kept as history after it closes) and `bookmarks` (places a
-user marked). A position and a session also hold the timeline cut of the
+it plays and where its unbroken listening began, kept as history after
+it closes), `bookmarks` (places a user marked) and `patron_sharing`
+(whether a user shows the others their place in a book; a user with no row
+does). The library-wide switch for that is the `core.patron_sharing`
+configuration document (see
+[Other patrons' places](playback.md#other-patrons-places)). A position, a furthest place and a session also hold the timeline cut of the
 copy they were measured on (`lead_in_cut_ms`, `tail_cut_ms`), which
 [store sync](stores.md#store-sync) shifts positions by. A new position
 that arrives from a linked library names no cut, so its cut is empty.

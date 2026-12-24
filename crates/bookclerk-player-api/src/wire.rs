@@ -55,7 +55,9 @@ pub struct Status {
 pub struct AuthFormData {
     /// A note under the sign-in form: where to get a player password.
     #[serde(rename = "authLoginCustomMessage")]
-    #[schema(example = "Sign in with a player password from Settings, Account, Player apps.")]
+    #[schema(
+        example = "Sign in with a player password from Settings, Devices and apps, Player apps."
+    )]
     pub auth_login_custom_message: Option<String>,
     /// The label of the browser sign-in button.
     #[serde(rename = "authOpenIDButtonText")]
@@ -246,7 +248,9 @@ pub struct ServerSettings {
     #[schema(example = false)]
     pub auth_openid_auto_launch: bool,
     /// The sign-in screen's note.
-    #[schema(example = "Sign in with a player password from Settings, Account, Player apps.")]
+    #[schema(
+        example = "Sign in with a player password from Settings, Devices and apps, Player apps."
+    )]
     pub auth_login_custom_message: Option<String>,
     /// The host's time zone name, or UTC.
     #[schema(example = "UTC")]

@@ -1340,7 +1340,7 @@ async fn user_preferences_roundtrip_operator_and_portal() {
 /// Saves and reads back an operator's and a portal identity's preferences,
 /// and checks that only a new language moves the subject's taste inputs.
 async fn check_user_preferences_roundtrip(store: &LibraryStore) {
-    use crate::models::{portal_prefs_key, OPERATOR_PREFS_KEY};
+    use crate::models::{portal_prefs_key, UserPreferencesEdit, OPERATOR_PREFS_KEY};
 
     let defaults = store
         .get_user_preferences_or_default(OPERATOR_PREFS_KEY, None)
@@ -1349,6 +1349,7 @@ async fn check_user_preferences_roundtrip(store: &LibraryStore) {
     assert_eq!(defaults.default_view, "discover");
     assert_eq!(defaults.theme, "system");
     assert_eq!(defaults.taste_chart, TasteChart::Treemap);
+    assert_eq!(defaults.library_layout, LibraryLayout::Shelves);
     assert!(defaults.disabled_shelves.is_empty());
     assert!(store
         .get_user_preferences(OPERATOR_PREFS_KEY)
@@ -1356,19 +1357,19 @@ async fn check_user_preferences_roundtrip(store: &LibraryStore) {
         .unwrap()
         .is_none());
 
+    let everything = UserPreferencesEdit {
+        default_view: Some("library".into()),
+        disabled_shelves: Some(vec!["chirp_deals".into(), "genre".into()]),
+        discover_sort: Some("rating".into()),
+        discover_sort_dir: Some("asc".into()),
+        discover_language: Some(Some("en".into())),
+        discover_excluded_sources: Some(vec!["chirp".into()]),
+        theme: Some("dark".into()),
+        taste_chart: Some(TasteChart::Sunburst),
+        library_layout: Some(LibraryLayout::List),
+    };
     let saved = store
-        .upsert_user_preferences(
-            OPERATOR_PREFS_KEY,
-            None,
-            "library",
-            &["chirp_deals".into(), "genre".into()],
-            "rating",
-            "asc",
-            Some("en"),
-            &["chirp".into()],
-            "dark",
-            TasteChart::Sunburst,
-        )
+        .edit_user_preferences(OPERATOR_PREFS_KEY, None, &everything)
         .await
         .unwrap();
     assert_eq!(saved.default_view, "library");
@@ -1381,19 +1382,12 @@ async fn check_user_preferences_roundtrip(store: &LibraryStore) {
     let moved = fence().await.unwrap().subject;
     assert_eq!(moved, 1);
     for (language, revision) in [(Some("en"), 1), (None, 2), (Some("en"), 3)] {
+        let edit = UserPreferencesEdit {
+            discover_language: Some(language.map(str::to_string)),
+            ..everything.clone()
+        };
         store
-            .upsert_user_preferences(
-                OPERATOR_PREFS_KEY,
-                None,
-                "library",
-                &["chirp_deals".into(), "genre".into()],
-                "rating",
-                "asc",
-                language,
-                &["chirp".into()],
-                "dark",
-                TasteChart::Sunburst,
-            )
+            .edit_user_preferences(OPERATOR_PREFS_KEY, None, &edit)
             .await
             .unwrap();
         assert_eq!(fence().await.unwrap().subject, revision);
@@ -1401,6 +1395,7 @@ async fn check_user_preferences_roundtrip(store: &LibraryStore) {
     assert_eq!(saved.discover_excluded_sources, vec!["chirp"]);
     assert_eq!(saved.theme, "dark");
     assert_eq!(saved.taste_chart, TasteChart::Sunburst);
+    assert_eq!(saved.library_layout, LibraryLayout::List);
 
     let again = store
         .get_user_preferences(OPERATOR_PREFS_KEY)
@@ -1411,6 +1406,27 @@ async fn check_user_preferences_roundtrip(store: &LibraryStore) {
     assert_eq!(again.disabled_shelves.len(), 2);
     assert_eq!(again.discover_excluded_sources, vec!["chirp"]);
     assert_eq!(again.taste_chart, TasteChart::Sunburst);
+    assert_eq!(again.library_layout, LibraryLayout::List);
+
+    // A save of one preference leaves the rest as they are stored now.
+    let one = UserPreferencesEdit {
+        theme: Some("light".into()),
+        ..UserPreferencesEdit::default()
+    };
+    let after = store
+        .edit_user_preferences(OPERATOR_PREFS_KEY, None, &one)
+        .await
+        .unwrap();
+    assert_eq!(after.theme, "light");
+    assert_eq!(after.default_view, "library");
+    assert_eq!(after.disabled_shelves, vec!["chirp_deals", "genre"]);
+    assert_eq!(after.discover_sort, "rating");
+    assert_eq!(after.discover_sort_dir, "asc");
+    assert_eq!(after.discover_language.as_deref(), Some("en"));
+    assert_eq!(after.discover_excluded_sources, vec!["chirp"]);
+    assert_eq!(after.taste_chart, TasteChart::Sunburst);
+    assert_eq!(after.library_layout, LibraryLayout::List);
+    assert_eq!(fence().await.unwrap().subject, 3);
 
     let identity = store
         .upsert_portal_identity("audiobookshelf", "usr_prefs", Some("alice"))
@@ -1418,17 +1434,16 @@ async fn check_user_preferences_roundtrip(store: &LibraryStore) {
         .unwrap();
     let key = portal_prefs_key(identity.id);
     let portal = store
-        .upsert_user_preferences(
+        .edit_user_preferences(
             &key,
             Some(identity.id),
-            "accounts",
-            &["narrator".into()],
-            "relevance",
-            "desc",
-            None,
-            &[],
-            "system",
-            TasteChart::Bubbles,
+            &UserPreferencesEdit {
+                default_view: Some("accounts".into()),
+                disabled_shelves: Some(vec!["narrator".into()]),
+                taste_chart: Some(TasteChart::Bubbles),
+                library_layout: Some(LibraryLayout::Covers),
+                ..UserPreferencesEdit::default()
+            },
         )
         .await
         .unwrap();
@@ -1437,6 +1452,7 @@ async fn check_user_preferences_roundtrip(store: &LibraryStore) {
     assert_eq!(portal.disabled_shelves, vec!["narrator"]);
     assert_eq!(portal.theme, "system");
     assert_eq!(portal.taste_chart, TasteChart::Bubbles);
+    assert_eq!(portal.library_layout, LibraryLayout::Covers);
     assert!(portal.discover_language.is_none());
     assert!(portal.discover_excluded_sources.is_empty());
 
@@ -2885,6 +2901,89 @@ async fn next_job_due_answers_jobs_due_after_the_claim_started() {
         None,
         "a job due before the claim started is not a wake-up time"
     );
+}
+
+/// A lease sweep answers when the earliest lease still held runs out, and
+/// a lease that already ran out is reclaimed instead of answered.
+#[tokio::test]
+async fn a_job_lease_sweep_answers_the_next_expiry_under_every_profile() {
+    for profile in crate::test_support::Profile::ALL {
+        let name = profile.name();
+        let store = crate::test_support::sqlite::memory(profile)
+            .await
+            .into_store();
+        let idle = store.sweep_job_leases().await.unwrap();
+        assert_eq!((idle.reclaimed, idle.next_expiry), (0, None), "{name}");
+
+        let mut claimed = Vec::new();
+        for account in ["one", "two"] {
+            let spec = EnqueueJobSpec {
+                payload: JobPayload {
+                    account: Some(account.into()),
+                    ..JobPayload::default()
+                },
+                ..scan_spec(Some(account), 32)
+            };
+            store.enqueue_job(spec).await.unwrap();
+            claimed.push(claim_job_routed(&store, account).await);
+        }
+        let expires = |job: &JobRecord| job.lease_expires_at.expect("a running job's lease");
+        let earliest = expires(&claimed[0]).min(expires(&claimed[1]));
+        let held = store.sweep_job_leases().await.unwrap();
+        assert_eq!(
+            (held.reclaimed, held.next_expiry),
+            (0, Some(earliest)),
+            "{name}"
+        );
+
+        store
+            .db()
+            .execute_unprepared(&format!(
+                "UPDATE jobs SET lease_expires_at = '2000-01-01T00:00:00+00:00' WHERE id = '{}'",
+                claimed[0].id
+            ))
+            .await
+            .unwrap();
+        let swept = store.sweep_job_leases().await.unwrap();
+        assert_eq!(
+            (swept.reclaimed, swept.next_expiry),
+            (1, Some(expires(&claimed[1]))),
+            "{name}"
+        );
+    }
+}
+
+/// The idle delivery worker's other wake-up time: the earliest lease of a
+/// running delivery that had not run out when the pass started.
+#[tokio::test]
+async fn the_next_delivery_lease_expiry_is_answered_under_every_profile() {
+    for profile in crate::test_support::Profile::ALL {
+        let name = profile.name();
+        let store = crate::test_support::sqlite::memory(profile)
+            .await
+            .into_store();
+        let started = chrono::Utc::now();
+        let next = |after| store.next_event_delivery_lease_expiry(after);
+        assert_eq!(next(started).await.unwrap(), None, "{name}");
+        let created = persist_outbox_event(
+            &store,
+            outbox_spec("book_acquired", "book_acquired:lease", "{}"),
+        )
+        .await
+        .unwrap();
+        let id = expect_created(created);
+        store
+            .dispatch_event_deliveries(&id, &[EventSubscriber::plugin("echo")], "op")
+            .await
+            .unwrap();
+        assert_eq!(next(started).await.unwrap(), None, "{name}: only pending");
+        let running = claim_delivery(&store, "worker").await;
+        let expires = next(started).await.unwrap().expect("a held lease");
+        assert!(expires > started, "{name}");
+        assert_eq!(next(expires).await.unwrap(), None, "{name}");
+        assert!(store.ack_event_delivery(&running.fence()).await.unwrap());
+        assert_eq!(next(started).await.unwrap(), None, "{name}: finished");
+    }
 }
 
 /// A retry shares the original subject job's slots, even if a store moved

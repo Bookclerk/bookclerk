@@ -3,6 +3,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { CoverThumb } from "@/components/CoverThumb";
 import { StoreLogo } from "@/components/StoreLogo";
+import { listColumnsClass, wideCellClass } from "@/components/WorkRow";
 import { storeLabel } from "@/lib/catalogTitle";
 import { clerkRequestFailure, requestFromLibrary } from "@/lib/clerk";
 import {
@@ -13,6 +14,7 @@ import {
   type WindowEntryView,
   type WindowRequest,
 } from "@/lib/join";
+import { cn } from "@/lib/utils";
 
 /** Where a request to a library stands. */
 type RequestState =
@@ -62,61 +64,105 @@ function RequestButton({ ask }: { ask: WindowRequest }) {
   );
 }
 
+/** What the list and the covers both say of a book only other libraries hold. */
+function remoteWork(entry: WindowEntryView) {
+  const first = entry.editions[0];
+  if (!first) return null;
+  const ask = windowEntryRequest(entry);
+  return {
+    first,
+    ask,
+    series: first.series
+      ? `${first.series}${first.series_index ? ` #${first.series_index}` : ""}`
+      : null,
+    stores: [...new Set(entry.editions.map((e) => e.store))],
+    formats: windowEntryFormats(entry)
+      .map((format) => (format === "pdf" ? "PDF" : "Audio"))
+      .join(", "),
+    where:
+      ask?.from === "branch"
+        ? `On a branch of ${ask.host}`
+        : `In ${windowEntryLibraries(entry).join(", ")}`,
+    yours: windowEntryIsYours(entry),
+  };
+}
+
 /**
- * One row of the Library list for a book only other libraries hold, laid
+ * One row of the Library's list for a book only other libraries hold, laid
  * out like a work's row: where it is (in place of an acquire state),
  * marked Yours when it is on the person's own store accounts there, with
  * a Request button when no library holding it has a copy yet (it is on a
  * store account there, or only its branches hold it).
  */
 export function RemoteWorkRow({ entry }: { entry: WindowEntryView }) {
-  const first = entry.editions[0];
-  if (!first) return null;
-  const ask = windowEntryRequest(entry);
-  const series = first.series
-    ? `${first.series}${first.series_index ? ` #${first.series_index}` : ""}`
-    : null;
-  const stores = [...new Set(entry.editions.map((e) => e.store))];
-  const where =
-    ask?.from === "branch"
-      ? `On a branch of ${ask.host}`
-      : `In ${windowEntryLibraries(entry).join(", ")}`;
+  const book = remoteWork(entry);
+  if (!book) return null;
+  const { first, ask, series, stores, formats, where, yours } = book;
   return (
-    <div className="grid grid-cols-[56px_1fr] items-center gap-3 border-b border-ink/10 px-3 py-2.5 sm:grid-cols-[64px_1fr] sm:gap-4 sm:px-4">
-      <div className="relative h-14 w-14 overflow-hidden rounded-md bg-fold shadow-sm sm:h-16 sm:w-16">
-        <CoverThumb className="h-full w-full rounded-none bg-transparent shadow-none" />
-      </div>
-      <div className="min-w-0">
-        <div className="flex flex-wrap items-center gap-2">
-          <h2 className="truncate font-display text-base font-semibold leading-tight text-ink sm:text-lg">
-            {first.title}
-          </h2>
-          <Badge className="bg-parchment normal-case tracking-normal text-ink">{where}</Badge>
-          {windowEntryIsYours(entry) ? <Badge className="bg-ink text-paper">Yours</Badge> : null}
-          {windowEntryFormats(entry).map((format) => (
-            <Badge key={format} className="bg-ink/8 text-ink/70">
-              {format === "pdf" ? "PDF" : "Audio"}
-            </Badge>
-          ))}
-        </div>
-        {first.authors ? (
-          <p className="mt-0.5 truncate text-sm text-ink/70">
-            {[first.authors, first.narrators ? `narr. ${first.narrators}` : null]
-              .filter(Boolean)
-              .join(" · ")}
-          </p>
-        ) : null}
-        <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-ink/70">
-          {stores.map((store) => (
-            <span key={store} className="inline-flex items-center gap-1">
-              <StoreLogo source={store} className="h-4 w-4" />
-              {storeLabel(store)}
-            </span>
-          ))}
-          {series ? <span>· {series}</span> : null}
+    <div className={cn(listColumnsClass, "border-b border-ink/10 px-2 py-2")}>
+      <CoverThumb className="h-13 w-13 bg-fold @4xl:h-12 @4xl:w-12" />
+      <div className="col-span-2 min-w-0 @4xl:col-span-1">
+        <h2 className="truncate font-semibold leading-snug text-ink">{first.title}</h2>
+        {first.authors ? <p className="truncate text-sm text-ink/70">{first.authors}</p> : null}
+        <p className="truncate text-xs text-ink/70 empty:hidden @4xl:hidden">
+          {[
+            first.narrators ? `narr. ${first.narrators}` : null,
+            series,
+            formats,
+            ...stores.map(storeLabel),
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+        </p>
+        <p className="flex flex-wrap items-center gap-1.5 text-sm text-ink/75 @4xl:hidden">
+          {where}
+          {yours ? <Badge className="bg-ink text-paper">Yours</Badge> : null}
         </p>
         {ask ? <RequestButton key={`${ask.libraryId}/${ask.workId}`} ask={ask} /> : null}
       </div>
+      <span className={wideCellClass}>{first.narrators}</span>
+      <span className={wideCellClass}>{series}</span>
+      <span className={wideCellClass} />
+      <span className={wideCellClass}>{formats}</span>
+      <span className={wideCellClass}>
+        {stores.map((store) => (
+          <span key={store} className="flex items-center gap-1.5">
+            <StoreLogo source={store} className="h-4 w-4" />
+            <span className="truncate">{storeLabel(store)}</span>
+          </span>
+        ))}
+      </span>
+      <span className="col-span-2 hidden flex-wrap items-center gap-1.5 text-sm text-ink/75 @4xl:flex">
+        {where}
+        {yours ? <Badge className="bg-ink text-paper">Yours</Badge> : null}
+      </span>
+    </div>
+  );
+}
+
+/**
+ * The same book as a cover, for the Library's cover grid.
+ *
+ * @param props - The book.
+ */
+export function RemoteWorkTile({ entry }: { entry: WindowEntryView }) {
+  const book = remoteWork(entry);
+  if (!book) return null;
+  const { first, ask, where, yours } = book;
+  return (
+    <div className="min-w-0">
+      <div className="relative aspect-square overflow-hidden rounded-lg bg-fold shadow-sm">
+        <CoverThumb className="h-full w-full rounded-none bg-transparent shadow-none" />
+        {yours ? <Badge className="absolute bottom-2 left-2 bg-ink text-paper">Yours</Badge> : null}
+      </div>
+      <h3 className="mt-2 truncate font-semibold leading-snug text-ink" title={first.title}>
+        {first.title}
+      </h3>
+      {first.authors ? <p className="truncate text-sm text-ink/70">{first.authors}</p> : null}
+      <p className="truncate text-sm text-ink/70" title={where}>
+        {where}
+      </p>
+      {ask ? <RequestButton key={`${ask.libraryId}/${ask.workId}`} ask={ask} /> : null}
     </div>
   );
 }

@@ -121,6 +121,17 @@ pub fn package_keeping_codec(
     Ok(Some(chapters))
 }
 
+/// The id of the audio track [`package_keeping_codec`] reads from `part`:
+/// an MP4's first, any other container's default one. `None` when it has no
+/// readable id.
+pub fn kept_track(part: &Path) -> Option<u32> {
+    if let Ok(mp4) = parse_mp4(part) {
+        return mp4.audio.track_id;
+    }
+    let format = open_demuxer(part).ok()?;
+    Some(format.default_track(TrackType::Audio)?.id)
+}
+
 /// How `part` would be kept, or `None` when it cannot be.
 fn classify(part: &Path) -> Option<KeptPart> {
     if let Ok(mp4) = parse_mp4(part) {

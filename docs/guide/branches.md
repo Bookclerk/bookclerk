@@ -23,7 +23,7 @@ You might add a branch when:
 1. Install Bookclerk on the second computer and paste its operator token
    (steps 1 and 2 of [Getting started](getting-started.md)).
 2. On the welcome screen, choose **Join a library**. On an install that is
-   already set up, use **Settings → Library → Join a library** instead.
+   already set up, use **Settings → Branches → Join a library** instead.
 3. Enter the library's address, for example `https://books.example.com`.
 4. If the library uses its own certificate, Bookclerk shows its
    fingerprint. Check that it matches the one on the library's
@@ -42,8 +42,8 @@ You might add a branch when:
 If you cannot sign in to the library yourself, someone who can sends you an
 invite instead:
 
-1. They open **Add a branch**, in their menu or in **Settings → User
-   Management**, and send you the invite.
+1. They choose **Add a branch**, in their menu or on your page in
+   **Settings → All patrons**, and send you the invite.
 2. In step 3 above, you use the **I have an invite** tab.
 
 An invite works once and expires, after a day by default.
@@ -78,7 +78,7 @@ the branch yet.
 
 The library tells the branch which plugins it needs, such as the stores you
 use. Nothing runs on the branch until its operator approves each one in
-**Settings → Library**.
+**Settings → Branches**.
 
 The same page shows what each plugin may reach, and lets you limit it.
 
@@ -96,8 +96,8 @@ book in [Discover and search](discover.md#available-through-a-branch).
 
 Your branch answers with the books in its own library: always yours, and
 your members' books unless you turn off **List my members' books** for that
-library in **Settings → Library**. Each member can also keep their own books
-out with **List my books to joined libraries** in **Settings → Account**.
+library in **Settings → Branches**. Each member can also keep their own books
+out with **List my books to joined libraries** in **Settings → Other libraries**.
 With **Share this branch's books** off, your branch lists nothing to that
 library.
 
@@ -126,13 +126,13 @@ together with your own, as one list.
   there.
 - A book only other libraries have gets its own row, saying where it is,
   marked **Yours** when it is on your own store accounts there.
-- The search box and the format filter narrow these books too. The
-  **Library** filter shows just this library, just the other libraries,
+- The search box and the format filter narrow these books too. Under
+  **Filters**, **Library** shows just this library, just the other libraries,
   just your books in them, or one library.
 - The list is refreshed when your server connects and every 30 minutes.
   If a refresh fails, the last list stays with a **Try again** button.
 
-**Settings → Library** also has **Keep copies on this computer** for each
+**Settings → Branches** also has **Keep copies on this computer** for each
 library, on by default. With it on, when your server downloads one of
 your books and the library already has that book from the same store,
 your server copies the library's files instead of downloading from the
@@ -154,7 +154,7 @@ reading status, ratings, reviews, follows and Discover picks kept in step
 with their account on the library. Anyone else who signs in on the branch
 can link their own account the same way:
 
-1. On the branch, open **Settings → Account → Linked libraries**.
+1. On the branch, open **Settings → Other libraries**.
 2. Beside the library, choose **Link my account**. Your browser goes to
    the library.
 3. Sign in there with your account on the library, read what the link
@@ -180,8 +180,8 @@ To see a library's books without joining it as a branch, sign in to it
 with a library card. Your server is then a clerk of that library: it shows
 the library's books, yours marked, and never takes its work.
 
-1. Open **Settings → Library → Library cards** and choose **Sign in with a
-   library card**.
+1. Open **Settings → Other libraries → Library cards** and choose **Sign
+   in with a library card**.
 2. Enter the library's address, the one you open it with in a browser,
    and choose **Continue**.
 3. If the library uses its own certificate, check that the fingerprint
@@ -239,8 +239,8 @@ only the operator joins or leaves a library.
 
 To make a card a branch:
 
-1. In **Settings → Library → Library cards**, choose **Make this server a
-   branch** beside the library.
+1. In **Settings → Other libraries → Library cards**, choose **Make this
+   server a branch** beside the library.
 2. Approve the branch on the library, as for
    [Join from a new install](#join-from-a-new-install).
 
@@ -250,7 +250,7 @@ books there come through the branch.
 
 To keep only a card instead of a branch:
 
-1. In **Settings → Library**, choose **Use a library card instead** beside
+1. In **Settings → Branches**, choose **Use a library card instead** beside
    the library.
 2. Sign in on the library with your account there, and approve the card.
 
@@ -284,7 +284,7 @@ the same way and follow the same rules; the only difference is whether the
 branch that joins can be reached itself. A branch that gets an address
 later becomes a remote branch without joining again: each branch tells
 its library its address every few seconds, and **Status** and
-**Settings → Nodes** label it **Remote branch** or **Local branch** from
+**Settings → Branches** label it **Remote branch** or **Local branch** from
 that (see [Remote and local branches](../server/branches.md#remote-and-local-branches)).
 
 A **clerk** is not a branch: it only shows a person their books (see
@@ -292,12 +292,12 @@ A **clerk** is not a branch: it only shows a person their books (see
 
 ## Leave a library
 
-On the branch, open **Settings → Library → Leave library**. To keep seeing
+On the branch, open **Settings → Branches → Leave library**. To keep seeing
 your books there, choose **Use a library card instead** (see
 [Switch between a card and a branch](#switch-between-a-card-and-a-branch)).
 
 The library's operator or an Owner can also remove a branch from
-**Settings → Nodes**.
+**Settings → Branches**.
 
 ## Shared branches
 

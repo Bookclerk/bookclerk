@@ -1,6 +1,7 @@
 api_version = 3
 id = "r2"
 name = "Cloudflare R2"
+description = "Stores your audiobooks in a Cloudflare R2 bucket."
 version = "0.2.0"
 logo = "https://www.google.com/s2/favicons?domain=cloudflare.com&sz=128"
 runtime = "workerd"

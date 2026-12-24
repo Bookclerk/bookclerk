@@ -998,7 +998,7 @@ pub async fn set_library_link_work(
     Ok(updated == 1)
 }
 
-/// Every setting Settings → Library changes on one link at once; see
+/// Every setting Settings → Branches changes on one link at once; see
 /// [`set_library_link_settings`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LibraryLinkSettings {

@@ -542,6 +542,11 @@ pub struct PluginSettingsGroup {
         example = "/api/images/aHR0cHM6Ly93d3cuZ29vZ2xlLmNvbS9zMi9mYXZpY29ucz9kb21haW49bGlicm8uZm0mc3o9MTI4.N14rqh66Bok9-eCqJKBNoQ"
     )]
     logo: Option<String>,
+    /// What the plugin is for, as its installed manifest says; absent when
+    /// the manifest has no description or the plugin is not on this node.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "Buys and downloads audiobooks from your Libro.fm account.")]
+    description: Option<String>,
     /// Editable options for this plugin, including `.enabled`.
     pub settings: Vec<PluginSettingOption>,
     /// Plugin instance this group edits; absent for a bootstrap database adapter.
@@ -1521,7 +1526,7 @@ fn operator_only_routes() -> OpenApiRouter<Arc<AppState>> {
 fn node_admin_routes() -> OpenApiRouter<Arc<AppState>> {
     OpenApiRouter::new()
         .routes(routes!(crate::config_authority::get_nodes))
-        // Settings → Shared branches: every shared node for the operator or an Owner.
+        // Settings → Branches: every shared node for the operator or an Owner.
         .routes(routes!(crate::config_authority::get_shared_branches))
         .routes(routes!(crate::config_authority::put_node_runtime))
         .routes(routes!(crate::config_authority::get_library_status))
@@ -1858,6 +1863,9 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
                 // The Observability page (logs, traces and metrics).
                 "/observability",
                 "/settings",
+                // One Settings page, and one patron's page under it.
+                "/settings/{page}",
+                "/settings/{page}/{id}",
                 // Join a library: the owner's consent page and the
                 // joining install's callback.
                 "/join/approve",
@@ -2343,7 +2351,7 @@ pub fn resolve_ui_dist() -> Option<PathBuf> {
     }
 
     let mut candidates = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
+    if let Ok(exe) = bookclerk_sandbox::current_host_exe() {
         if let Some(dir) = exe.parent() {
             candidates.extend([
                 dir.join("ui-dist"),
@@ -3403,6 +3411,7 @@ pub fn build_database_settings_group(
         plugin_key: None,
         provenance: None,
         logo: None,
+        description: None,
         settings: options,
         plugin_instance_id: None,
         display_name: None,
@@ -3441,6 +3450,7 @@ async fn plugin_settings_snapshot(
         );
         let mut group = build_database_settings_group(config, &plugin.manifest.id, table);
         group.logo = settings_logo_from_manifest(plugin);
+        group.description = plugin.manifest.description.clone();
         let spec = config.database.plugin.trim();
         let enabled =
             !spec.is_empty() && bookclerk_plugin_host::plugin_matches_occupancy(plugin, spec);
@@ -3673,6 +3683,7 @@ pub fn instance_settings_group(
         plugin_key: Some(view.plugin_key.clone()),
         provenance: plugin.map(|plugin| plugin.identity.provenance.to_string()),
         logo: plugin.and_then(settings_logo_from_manifest),
+        description: plugin.and_then(|plugin| plugin.manifest.description.clone()),
         settings: options,
         plugin_instance_id: Some(view.plugin_instance_id.clone()),
         display_name: (!view.display_name.is_empty()).then(|| view.display_name.clone()),
@@ -8043,6 +8054,8 @@ struct PreferencesResponse {
     theme: String,
     /// The chart My Taste draws the taste as.
     taste_chart: bookclerk_library::TasteChart,
+    /// How the Library shows its titles.
+    library_layout: bookclerk_library::LibraryLayout,
 }
 
 use bookclerk_library::PatchPreferencesBody;
@@ -8107,69 +8120,33 @@ async fn patch_preferences(
         .await
         .map_err(prefs_refusal)?;
     let library = state.library_snapshot().await;
-    let current = timeout(
-        PREFERENCES_TIMEOUT,
-        library.get_user_preferences_or_default(&subject_key, identity_id),
-    )
-    .await
-    .map_err(|_| {
-        (
-            StatusCode::GATEWAY_TIMEOUT,
-            "preferences lookup timed out".to_string(),
-        )
-    })?
-    .map_err(internal_err)?;
-
-    let default_view = body
-        .default_view
-        .as_deref()
-        .map(auth::normalize_default_view)
-        .unwrap_or_else(|| auth::normalize_default_view(&current.default_view));
-
-    let disabled_shelves = body
-        .disabled_shelves
-        .map(normalize_disabled_shelves)
-        .unwrap_or(current.disabled_shelves);
-
-    let discover_sort = body
-        .discover_sort
-        .as_deref()
-        .map(normalize_discover_sort_pref)
-        .unwrap_or_else(|| normalize_discover_sort_pref(&current.discover_sort));
-    let discover_sort_dir = body
-        .discover_sort_dir
-        .as_deref()
-        .map(normalize_discover_sort_dir_pref)
-        .unwrap_or_else(|| normalize_discover_sort_dir_pref(&current.discover_sort_dir));
-    let discover_language = match body.discover_language {
-        Some(v) => v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
-        None => current.discover_language,
+    let edit = bookclerk_library::UserPreferencesEdit {
+        default_view: body
+            .default_view
+            .as_deref()
+            .map(auth::normalize_default_view),
+        disabled_shelves: body.disabled_shelves.map(normalize_disabled_shelves),
+        discover_sort: body
+            .discover_sort
+            .as_deref()
+            .map(normalize_discover_sort_pref),
+        discover_sort_dir: body
+            .discover_sort_dir
+            .as_deref()
+            .map(normalize_discover_sort_dir_pref),
+        discover_language: body
+            .discover_language
+            .map(|v| v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())),
+        discover_excluded_sources: body
+            .discover_excluded_sources
+            .map(normalize_disabled_shelves),
+        theme: body.theme,
+        taste_chart: body.taste_chart,
+        library_layout: body.library_layout,
     };
-    let discover_excluded_sources = body
-        .discover_excluded_sources
-        .map(normalize_disabled_shelves)
-        .unwrap_or(current.discover_excluded_sources);
-    let theme = body
-        .theme
-        .as_deref()
-        .map(bookclerk_library::normalize_theme)
-        .unwrap_or_else(|| bookclerk_library::normalize_theme(&current.theme));
-    let taste_chart = body.taste_chart.unwrap_or(current.taste_chart);
-
     let saved = timeout(
         PREFERENCES_TIMEOUT,
-        library.upsert_user_preferences(
-            &subject_key,
-            identity_id,
-            &default_view,
-            &disabled_shelves,
-            &discover_sort,
-            &discover_sort_dir,
-            discover_language.as_deref(),
-            &discover_excluded_sources,
-            &theme,
-            taste_chart,
-        ),
+        library.edit_user_preferences(&subject_key, identity_id, &edit),
     )
     .await
     .map_err(|_| {
@@ -8194,6 +8171,7 @@ fn preferences_response(prefs: &bookclerk_library::UserPreferences) -> Preferenc
         discover_excluded_sources: prefs.discover_excluded_sources.clone(),
         theme: bookclerk_library::normalize_theme(&prefs.theme),
         taste_chart: prefs.taste_chart,
+        library_layout: prefs.library_layout,
     }
 }
 

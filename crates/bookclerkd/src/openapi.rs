@@ -194,6 +194,7 @@ const TAGS: &[(&str, &str, &str)] = &[
     ("Status", "/api/library-status", "Library and daemon snapshot."),
     ("Settings", "/api/settings", "Daemon settings and user preferences."),
     ("Settings", "/api/preferences", "Daemon settings and user preferences."),
+    ("Settings", "/api/sharing", "Daemon settings and user preferences."),
     ("Settings", "/api/database", "Daemon settings and user preferences."),
     ("Settings", "/api/diagnostics", "Daemon settings and user preferences."),
     ("Plugins", "/api/plugins", "Plugin packages, instances, consent and deployment."),

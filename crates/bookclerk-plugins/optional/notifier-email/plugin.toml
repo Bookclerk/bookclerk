@@ -1,6 +1,7 @@
 api_version = 3
 id = "email"
 name = "Email (SMTP)"
+description = "Sends notifications by email through your mail server."
 version = "0.2.0"
 runtime = "workerd"
 entrypoints = ["notifier"]

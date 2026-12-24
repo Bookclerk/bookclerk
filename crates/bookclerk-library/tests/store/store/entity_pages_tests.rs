@@ -199,6 +199,95 @@ async fn a_series_page_reads_its_books_in_order_and_follows_a_merge() {
 }
 
 #[tokio::test]
+async fn the_works_of_many_are_read_at_once_as_each_page_reads_them() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        for listing in [
+            expanse("B2", "Caliban's War", "9781478951728", "2"),
+            expanse("B1", "Leviathan Wakes", "9781478951711", "1"),
+        ] {
+            store.record_catalog_listing(&listing).await.unwrap();
+        }
+        let id = series_ids(&store).await[0].clone();
+        let page = store.series_page_rows(&id).await.unwrap().unwrap();
+        let works: Vec<String> = page.entries.into_iter().map(|e| e.work_id).collect();
+        let of_series = store
+            .works_of_series(&[id.clone(), "nope".into()])
+            .await
+            .unwrap();
+        assert_eq!(of_series.len(), 1, "{profile:?}");
+        assert_eq!(of_series[&id], works, "in reading order: {profile:?}");
+
+        // A person credited on the recording alone is found through it.
+        let author = store
+            .people_of_works(&works, PersonRole::Author)
+            .await
+            .unwrap()
+            .remove(0)
+            .entity
+            .id;
+        let narrator = store
+            .people_of_works(&works[..1], PersonRole::Narrator)
+            .await
+            .unwrap()
+            .remove(0)
+            .entity
+            .id;
+        let mut sorted = works.clone();
+        sorted.sort();
+        let people = [author.clone(), narrator.clone()];
+        let written = store
+            .works_of_people(&people, PersonRole::Author)
+            .await
+            .unwrap();
+        assert_eq!(written.len(), 1, "{profile:?}");
+        assert_eq!(written[&author], sorted, "{profile:?}");
+        let read = store
+            .works_of_people(&people, PersonRole::Narrator)
+            .await
+            .unwrap();
+        assert_eq!(read.len(), 1, "{profile:?}");
+        assert_eq!(read[&narrator], works[..1], "{profile:?}");
+
+        // Each listing's work, and none for one the pool does not hold.
+        let pool = store.pool_listings_of_works(&works).await.unwrap();
+        let listings: Vec<String> = pool
+            .values()
+            .flatten()
+            .cloned()
+            .chain(["gone".into()])
+            .collect();
+        let of_listings = store.work_by_listing(&listings).await.unwrap();
+        assert_eq!(of_listings.len(), 2, "{profile:?}");
+        for (work, ids) in &pool {
+            assert_eq!(&of_listings[&ids[0]], work, "{profile:?}");
+        }
+
+        // No picture until a store gives one.
+        assert!(store.people_images(&people).await.unwrap().is_empty());
+        let pictured = StoreEntityProfile {
+            found: true,
+            name: Some("James S. A. Corey".into()),
+            description: None,
+            image_url: Some("https://img.example/corey.jpg".into()),
+            page_url: None,
+            book_count: None,
+        };
+        store
+            .record_store_entity_fill(
+                &key(StoreEntityKindKey::Contributor, "AU-COREY"),
+                &pictured,
+                Utc::now(),
+            )
+            .await
+            .unwrap();
+        let images = store.people_images(&people).await.unwrap();
+        assert_eq!(images.len(), 1, "{profile:?}");
+        assert_eq!(images[&author], "https://img.example/corey.jpg");
+    }
+}
+
+#[tokio::test]
 async fn a_page_wants_missing_or_stale_store_text_listed_again() {
     for profile in Profile::ALL {
         let store = store_under(profile).await;

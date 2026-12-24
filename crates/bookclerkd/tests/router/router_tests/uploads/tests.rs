@@ -429,8 +429,12 @@ async fn an_uploaded_files_chapters_and_running_time_are_recorded() {
     crate::node_api::uploads::set_test_destination(files.path(), storage.path());
     let bytes: &'static [u8] = Box::leak(bookclerk_tags::fixtures::tagged_m4b().into_boxed_slice());
     let tags = bookclerk_tags::read_all(bytes).unwrap();
+    // A video with no audio track beside the book is no part of it.
+    let trailer: &'static [u8] =
+        Box::leak(bookclerk_tags::fixtures::multitrack_m4b(&[]).into_boxed_slice());
     let manifest = json!({ "files": [
         { "path": "Tagged Book/Book.m4b", "size": bytes.len() },
+        { "path": "Tagged Book/A trailer.mp4", "size": trailer.len() },
     ]})
     .to_string();
     let (status, created) = send(
@@ -443,8 +447,10 @@ async fn an_uploaded_files_chapters_and_running_time_are_recorded() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
     let id = created["id"].as_str().unwrap().to_string();
-    let (_, body) = send(&app, patch(&id, 0, 0, bytes)).await;
-    assert_eq!(body["complete"], true, "{body}");
+    for (member, bytes) in [(0, bytes), (1, trailer)] {
+        let (_, body) = send(&app, patch(&id, member, 0, bytes)).await;
+        assert_eq!(body["complete"], true, "{body}");
+    }
     let (status, _) = send(
         &app,
         operator("POST", &format!("/api/uploads/{id}/commit"))
@@ -465,6 +471,8 @@ async fn an_uploaded_files_chapters_and_running_time_are_recorded() {
             .unwrap(),
     )
     .await;
+    assert_eq!(done["files"][1]["outcome"], "refused", "{done}");
+    assert_eq!(done["files"][1]["reason"], "no_audio", "{done}");
     let edition = done["files"][0]["editionId"].as_str().unwrap().to_string();
 
     let stored = library.edition_audio_files(&edition).await.unwrap();

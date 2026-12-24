@@ -84,7 +84,7 @@ const RECOVERY_STARTED_TEXT: &str = "Someone opened a password-reset link for yo
 /// starts a recovery.
 const RECOVERY_ALERT_TEXT: &str = "This account in your Bookclerk library started a recovery \
      without its second factor. An Owner or the operator can approve or refuse it under \
-     Settings, Users. If you did not expect it, refuse it and check with them.";
+     Settings, All patrons. If you did not expect it, refuse it and check with them.";
 
 // The longest inviter name plus the wording must fit a notification title.
 const _: () = assert!(

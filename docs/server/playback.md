@@ -15,11 +15,13 @@ calls and the rules behind them. The decisions are in the
 
 | Table               | One row per          | Holds                                                                                    |
 | ------------------- | -------------------- | ---------------------------------------------------------------------------------------- |
-| `edition_progress`  | Person and edition   | Position, the language it was measured in, the runtime the player reported, finished flag and times |
+| `edition_progress` | Person and edition   | Position, the language it was measured in, the runtime the player reported, finished flag and times |
+| `playback_furthest` | Person, edition and language | The furthest place heard, which only rises                                              |
 | `playback_sessions` | Stretch of listening | The edition, the language it plays, the player's kind and name, where it started and stopped, and time listened |
 | `bookmarks`         | Marked place         | Position and a note                                                                      |
+| `patron_sharing`    | Person who chose     | Whether they show the other patrons their place in a book                                |
 
-All three belong to one library user and are removed with the user.
+All five belong to one library user and are removed with the user.
 Finishing an edition also marks its work finished for that person, and
 listening moves the work through their shelves (see
 [Rules worth knowing](#rules-worth-knowing)).
@@ -38,6 +40,8 @@ book may listen to it.
 | Route                                               | Purpose                                                                                                      |
 | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
 | `GET /api/library/editions/{id}/playback`           | Whether this server can play the edition for the caller, its tracks and chapters, and the caller's progress and bookmarks |
+| `GET /api/library/editions/{id}/patrons`            | How far the caller and the other patrons are in the book (see [Other patrons' places](#other-patrons-places)) |
+| `GET /api/sharing`, `PATCH /api/sharing/me`         | Whether places are shown, and the caller's own choice                                                         |
 | `POST /api/playback/sessions`                       | Open a play session: tracks with stream paths, and where to start                                            |
 | `POST /api/playback/sessions/{id}/sync`             | Report the position while playing                                                                            |
 | `POST /api/playback/sessions/{id}/close`            | Send the last report and end the session                                                                     |
@@ -48,8 +52,9 @@ book may listen to it.
 | `PUT`, `DELETE /api/playback/bookmarks/{id}`        | Change or remove one                                                                                         |
 
 A book's **sample** (`GET /api/library/editions/{id}/sample`) follows
-the same rights check but is not playback: it opens no session, reads or
-writes no progress and publishes no event. See
+the same rights check but is not playback: it opens no session, changes
+no progress and publishes no event. A copy in several languages is sampled
+in the language the listener's position is in, else the edition's own. See
 [Book samples](../adr/book-samples.md).
 
 ## How a player uses them
@@ -192,6 +197,66 @@ download from `/player` keeps every stream.
   so reports that overlap all count.
 - **Cross-site requests** are refused like every other cookie-signed
   write: `POST`, `PUT` and `DELETE` need the app's own `Origin`.
+
+## Other patrons' places
+
+`GET /api/library/editions/{id}/patrons` answers how far the patrons of
+the library are in a book, so people can tell what they may talk about
+without giving the story away. It is worked out from the **furthest place
+heard**, not the current position:
+
+- It only rises. Going back, or starting a finished book again, leaves
+  it.
+- Skipping ahead raises it once a minute has been heard from there.
+  Small skips while listening count as listening on, up to a minute in
+  all.
+- Setting progress by hand, or marking a book finished, does not move
+  it.
+- A minute or more listened to offline moves it, when that much
+  listening could have led there from the furthest place before.
+- A linked library sends its own furthest place beside the position. A
+  store account's place counts as heard, because the store does not say
+  how the patron got there.
+- Each language of an edition has its own, since each has its own
+  timeline. The answer takes the one that is furthest in the story.
+
+The answer lists the other patrons furthest first, with `you` for the
+caller. Each place has the number of the chapter, counted from 1,
+`chapters_heard`, and a position on the timeline of the edition in the
+path (add `?language=es` for another language of it). `safe_chapters` is
+how many chapters the caller and everybody listed with a place have heard
+to the end. Chapters are only numbered, never named, because a name can
+give the story away. When the length of a book is unknown, its last
+chapter counts as heard only by those who finished it.
+
+A patron is named by their display name. One without a display name is
+listed with a null name; their sign-in name is not told to others.
+
+**Who is listed.** Active patrons whose furthest place is at least a
+minute into the recording, in any edition of the book, or who have
+finished it. The playing speed does not matter. Nobody is listed when:
+
+- the library's switch is off (`enabled` is false): an Owner, an
+  Administrator who may set patron limits, or the operator turns it with
+  `PATCH /api/sharing/library` and `{"places": false}`;
+- the caller hides their own place (`sharing` is false), with
+  `PATCH /api/sharing/me`.
+
+Both start on. A patron who hides their place is in nobody's answer.
+The server leaves people out itself, and a book outside the caller's
+patron scope is `404` as everywhere else.
+
+**Other editions.** A place in another edition is moved to the same point
+of the same chapter. That needs two recordings that tell the same book,
+in the same number of chapters. An abridged or dramatised edition does
+not line up with a full reading, nor do two different abridged ones. Such
+a patron is listed with `comparable` false and no chapter, and does not
+count toward `safe_chapters`. Someone who finished any edition has
+finished the book.
+
+A place heard in another language is matched by chapter in the same way.
+It is not comparable when the library has no chapters for that language,
+or does not know which language the edition's own chapters are in.
 
 ## The desktop window
 
@@ -352,5 +417,5 @@ set outright, and `progress_finished` when an edition is finished.
 Periodic sync reports publish nothing.
 
 The web app's live socket has a `playback` topic. It moves when a session
-opens or closes, an edition is finished, progress is set outright or a
-bookmark changes.
+opens or closes, an edition is finished, progress is set outright, a book
+is marked finished or not finished, or a bookmark changes.

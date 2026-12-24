@@ -6,7 +6,7 @@ use std::process::{Command, ExitCode, Stdio};
 use anyhow::{bail, Context, Result};
 use bookclerk_dev::{
     default_artifacts, default_files_dir, ensure_ui_dist, ensure_workerd_for_profile, package,
-    plugins, reset_files_dir, workspace_root, workspace_version,
+    plugins, reset_files_dir, server_package, workspace_root, workspace_version,
 };
 use clap::{Parser, Subcommand};
 
@@ -149,7 +149,7 @@ enum Commands {
         /// Version stamped into the archive name (default: workspace version).
         version: Option<String>,
     },
-    /// Build hosts + platform guests (`sqlite`, `local`, `embedder`) installer archive.
+    /// Build hosts + platform guests (`sqlite`, `local`, `embedder`, `media_download`, `metadata_files`) installer archive.
     PackagePlatform {
         #[arg(long)]
         /// Output directory for the platform installer archive (default: `target/dist`).
@@ -167,6 +167,15 @@ enum Commands {
     PackageDesktop {
         #[arg(long)]
         /// Version stamped into the platform plugins (default: workspace version).
+        version: Option<String>,
+    },
+    /// Build the server's Debian package: the platform bundle as a systemd
+    /// service, for a Linux computer without a screen.
+    ///
+    /// Needs `dpkg-dev`. The package lands under `target/release/bundle/server/`.
+    PackageServer {
+        #[arg(long)]
+        /// Version of the package and the platform plugins (default: workspace version).
         version: Option<String>,
     },
     /// Download/update the pinned Cloudflare `workerd` binary into `target/<profile>/`.
@@ -373,6 +382,13 @@ fn run() -> Result<()> {
                 version.as_deref().unwrap_or(workspace_version()),
             )?;
             bundle_desktop(&root)
+        }
+        Commands::PackageServer { version } => {
+            server_package::package_server(
+                &root,
+                version.as_deref().unwrap_or(workspace_version()),
+            )?;
+            Ok(())
         }
         Commands::Reset {
             yes,

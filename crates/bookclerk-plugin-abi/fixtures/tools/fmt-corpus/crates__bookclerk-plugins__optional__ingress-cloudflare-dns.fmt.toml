@@ -1,6 +1,7 @@
 api_version = 3
 id = "cloudflare_dns"
 name = "Cloudflare DNS"
+description = "Keeps a host name on Cloudflare DNS pointed at this computer's public address."
 version = "0.1.0"
 runtime = "workerd"
 entrypoints = [

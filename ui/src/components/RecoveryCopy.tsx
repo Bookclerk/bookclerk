@@ -205,8 +205,8 @@ export interface RecoveryCopyReminderProps {
 /**
  * Settings reminder: shown while the key is in the OS keychain and no
  * recovery copy is recorded as saved, including after the first run's step
- * was skipped. The operator gets it in Server Settings with the form; an
- * Owner gets it under Account with a pointer to elevating. Renders nothing
+ * was skipped. The operator gets it in Address and safety with the form; an
+ * Owner gets it in Your account with a pointer to turning operator access on. Renders nothing
  * otherwise, or when the status can't be read.
  */
 export function RecoveryCopyReminder({
@@ -261,8 +261,8 @@ export function RecoveryCopyReminder({
       </p>
       {!canSave ? (
         <p className="text-sm text-ink/70">
-          To save one, choose <strong>Elevate to Operator</strong> under Account, then open Server
-          Settings.
+          To save one, turn on <strong>Operator access</strong> in Your account, then open Address
+          and safety.
         </p>
       ) : open ? (
         <RecoveryCopyForm
@@ -332,7 +332,7 @@ export function RecoveryCopySetupStep({
     <RecoveryCopyForm
       download={download}
       skipLabel="Skip for now"
-      laterHint="You can save one later under Settings → Server Settings."
+      laterHint="You can save one later under Settings → Address and safety."
       onDone={() => onDone()}
     />
   );

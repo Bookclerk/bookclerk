@@ -1,4 +1,4 @@
-import type { AcquireStatus, MediaKind, WorkSort, WorkSummary } from "@/lib/api";
+import type { WorkSort, WorkSummary } from "@/lib/api";
 import { windowEntryIsYours, type WindowEditionView, type WindowEntryView } from "@/lib/join";
 
 /**
@@ -32,12 +32,10 @@ export interface LibraryMergeOptions {
   sort: WorkSort;
   /** The trimmed search text; empty for none. */
   q: string;
-  /** The acquire-status filter. */
-  status: AcquireStatus | "all";
-  /** The format filter. */
-  media: MediaKind | "all";
-  /** True while a facet filter (genre, tag, ...) is applied. */
-  facetApplied: boolean;
+  /** The formats asked for; none is any format. */
+  media: readonly string[];
+  /** True while any other filter (status, genre, tag, ...) is applied. */
+  narrowed: boolean;
   /** Where the shown books are held. */
   place: LibraryPlace;
   /** True once the last page of this library's works is loaded. */
@@ -45,6 +43,9 @@ export interface LibraryMergeOptions {
   /** End of the fetched remote keyset when further remote rows remain. */
   remoteThrough?: WindowEntryView;
 }
+
+/** The formats other libraries have, by the media kind they stand for. */
+const LINKED_FORMATS: Readonly<Record<string, string>> = { audio: "audio", ebook: "pdf" };
 
 /**
  * Whether a standalone linked book can satisfy this Library view.
@@ -54,13 +55,12 @@ export interface LibraryMergeOptions {
  * @returns Whether reading an ordered page of linked books could add a standalone row.
  */
 export function showsStandaloneLinkedBooks(
-  options: Pick<LibraryMergeOptions, "place" | "status" | "media" | "facetApplied">,
+  options: Pick<LibraryMergeOptions, "place" | "media" | "narrowed">,
 ): boolean {
   return (
     options.place !== "this" &&
-    options.status === "all" &&
-    !options.facetApplied &&
-    options.media !== "print"
+    !options.narrowed &&
+    (options.media.length === 0 || options.media.some((media) => media in LINKED_FORMATS))
   );
 }
 
@@ -226,8 +226,8 @@ function entryInPlace(entry: WindowEntryView, place: LibraryPlace): boolean {
 
 /**
  * True when a book only other libraries hold passes the filters. Such a
- * book has no acquire state or facet values in this library, so a status
- * or facet filter leaves it out; the format filter reads the formats the
+ * book has no acquire state or facet values in this library, so any filter
+ * on those leaves it out; the format filter reads the formats the
  * libraries have (an ebook is a PDF there).
  *
  * @param entry - A book other libraries hold.
@@ -240,9 +240,11 @@ function remoteShows(
   options: LibraryMergeOptions,
   terms: SearchTerm[],
 ): boolean {
-  if (options.media !== "all") {
-    const wanted = options.media === "audio" ? "audio" : options.media === "ebook" ? "pdf" : null;
-    if (!wanted || !entry.editions.some((e) => e.formats.includes(wanted))) return false;
+  if (options.media.length > 0) {
+    const wanted = options.media.map((media) => LINKED_FORMATS[media]);
+    if (!entry.editions.some((e) => e.formats.some((format) => wanted.includes(format)))) {
+      return false;
+    }
   }
   return entryInPlace(entry, options.place) && matchesSearch(entry, terms);
 }
