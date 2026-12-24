@@ -52,6 +52,7 @@ fn public_routes() -> OpenApiRouter<Arc<AppState>> {
             crate::patron_scopes::get_default_controls,
             crate::patron_scopes::patch_default_controls
         ))
+        .routes(routes!(crate::patron_sharing::patch_library_sharing))
         .routes(routes!(
             crate::patron_scopes::get_user_controls,
             crate::patron_scopes::patch_user_controls

@@ -1126,7 +1126,7 @@ pub fn parse_user_controls_patch(body: &[u8]) -> Result<ControlChanges> {
 /// readers here take only objects, with no unknown or repeated keys. The
 /// `member_controls_request` fuzz target checks them against an
 /// independent reading.
-mod strict {
+pub(crate) mod strict {
     use std::fmt;
     use std::marker::PhantomData;
 
@@ -1139,7 +1139,7 @@ mod strict {
     };
 
     /// Reads a JSON object, and only an object, as `T`.
-    struct Object<T>(PhantomData<T>);
+    pub(crate) struct Object<T>(pub(crate) PhantomData<T>);
 
     impl<'de, T: Deserialize<'de>> Visitor<'de> for Object<T> {
         type Value = T;

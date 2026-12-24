@@ -120,6 +120,11 @@ fn fmt_corpus_is_current() {
         let text = std::fs::read_to_string(source).expect("read plugin.toml");
         let manifest = PluginManifest::parse(&text)
             .unwrap_or_else(|err| panic!("{}: {err}", source.display()));
+        assert!(
+            manifest.description.is_some(),
+            "{}: every first-party plugin says what it is for (`description`)",
+            source.display()
+        );
         let formatted = format_manifest(&manifest).expect("format manifest");
         let again = PluginManifest::parse(&formatted).expect("formatted output parses");
         assert_eq!(

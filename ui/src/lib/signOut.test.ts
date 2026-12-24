@@ -6,6 +6,7 @@ import {
   startImpersonate,
   stopImpersonate,
 } from "./api";
+import { lookupGeneration } from "./lookupCache";
 
 /** Removers of the work the running test registered. */
 const registered: (() => void)[] = [];
@@ -191,5 +192,21 @@ describe("signOut", () => {
       "DELETE /api/auth/impersonate",
     ]);
     remove();
+  });
+
+  it("leaves nothing of one identity to the next when impersonation starts or stops", async () => {
+    const asked: number[] = [];
+    vi.stubGlobal("fetch", async () => {
+      asked.push(lookupGeneration());
+      return new Response("{}", { status: 200 });
+    });
+    for (const change of [() => startImpersonate(7), stopImpersonate]) {
+      const before = lookupGeneration();
+      await change();
+      const during = asked.pop();
+      // What waited before the request, and what was asked for during it.
+      expect(during).not.toBe(before);
+      expect(lookupGeneration()).not.toBe(during);
+    }
   });
 });

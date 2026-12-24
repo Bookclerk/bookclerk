@@ -1,6 +1,7 @@
 api_version = 3
 id = "s3"
 name = "S3 output"
+description = "Stores your audiobooks in an Amazon S3 bucket or any S3-compatible storage."
 version = "0.2.0"
 logo = "https://www.google.com/s2/favicons?domain=aws.amazon.com&sz=128"
 runtime = "workerd"

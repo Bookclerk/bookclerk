@@ -491,9 +491,9 @@ drops, resuming any job it still holds.
 
 ### A person's state on every library
 
-A person's own activity follows them across the link. Listening progress,
-bookmarks, finished marks, reading status and dates, ratings, reviews,
-tags, followed series and people, and books left out of their taste, made
+A person's own activity follows them across the link. Listening progress
+(the current place and the furthest one heard), bookmarks, finished marks,
+reading status and dates, ratings, reviews, tags, followed series and people, and books left out of their taste, made
 on the branch, show on the library, and the other way round. Each
 library's Discover reads them from its own tables. The join page says so;
 joining is the consent, and there is no
@@ -744,7 +744,8 @@ The HTTP routes behind it are operator-only:
 - **Platform plugins** are approved automatically
   (`approved_by = "platform"`) only when this host's own install of the
   same platform key is bundled with the same payload digest as the
-  owner's artifact, the request stays inside the platform envelope, and
+  owner's artifact, the request stays inside the
+  [platform envelope](../plugins/capabilities.md#platform-guests), and
   it asks for no larger budget (memory, disk, CPU, processes, workerd
   CPU time or subrequests) than this host gives its own install of the
   plugin. A request with a larger budget waits for this host's operator
@@ -1663,7 +1664,7 @@ B keeps the placement from its last successful read.
   `title:` and `asin:` included), and so does the format filter (an
   ebook there is a PDF). The status and other filters leave them out,
   since B holds no state or filter values for them.
-- When B reads any other library, a **Library** filter shows **Every
+- When B reads any other library, **Library** in the filters shows **Every
   library** (the default), **This library**, **Other libraries**, **Yours
   in other libraries**, or one library when there are several.
 

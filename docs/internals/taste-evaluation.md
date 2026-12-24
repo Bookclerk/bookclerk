@@ -88,10 +88,10 @@ measured.
   the axis's pull.
 - **Profile, fits added** and **profile, best + 0.15 of second**: the
   same profile with two other ways to make one score, for comparison.
-- **Profile, row varied by interest**: the profile's order with the ten
-  shared between interests as the "Similar to your books and wishes"
-  shelf shares its row: one axis takes at most half while books of
-  another axis fit at least 85% as well.
+- **Profile, row shared by interest**: the profile's order with the ten
+  shared out between interests by their weight, as the "Similar to your
+  books and wishes" shelf and the store shelves share their rows
+  ([Sharing a row](#sharing-a-row)).
 - **Profile, plain cosine to the nearest axis**: the profile's axes with
   no scale at all. It gives an order and no point that means "similar".
 - **Background of the invented corpus**, **of real books of every kind**
@@ -113,7 +113,7 @@ All 71 tastes, reduced vectors (what the test prints):
 | Profile | 0.954 | 0.965 | 0.91 | 0.92 | 0.75 | 0.000 | 0.55 | 0.05 |
 | Profile, fits added | 0.958 | 0.968 | 0.89 | 0.83 | 0.75 | 0.000 | 0.55 | 0.05 |
 | Profile, best + 0.15 of second | 0.956 | 0.967 | 0.89 | 0.88 | 0.75 | 0.000 | 0.55 | 0.05 |
-| Profile, row varied by interest | 0.955 | 0.966 | 0.96 | 0.96 | 0.77 | 0.000 | 0.55 | 0.05 |
+| Profile, row shared by interest | 0.956 | 0.967 | 1.00 | 1.00 | 0.76 | 0.000 | 0.55 | 0.05 |
 | Profile, plain cosine to the nearest axis | 0.942 | 0.955 | 0.82 | 0.75 | 0.82 | 0.000 | n/a | n/a |
 | Background of the invented corpus | 0.958 | 0.967 | 0.86 | 0.75 | 0.78 | 0.000 | 0.77 | 0.07 |
 | Background of real books, every kind | 0.958 | 0.967 | 0.81 | 0.54 | 0.79 | 0.000 | 0.45 | 0.10 |
@@ -247,11 +247,61 @@ Each was measured on the full vectors over the same 71 tastes.
 | What a ranking multiplies a fit by | Half, and half of the strength (the pull) | 0.975 | Kept: 1.000 for that family |
 | What a ranking multiplies a fit by | The strength by summed weight, alone or mixed in | 0.966 to 0.973 | Rejected: less stable (0.68 to 0.73) |
 | A varied row: what a book must reach to pass a better one | Any fit above 0.25 | 0.962 | Rejected: a taste of one interest lost places to weaker books |
-| A varied row: what a book must reach to pass a better one | 85% of the better book's score | 0.968 | Kept |
+| A varied row: what a book must reach to pass a better one | 85% of the better book's score | 0.968 | Superseded: a row is shared out by weight ([Sharing a row](#sharing-a-row)) |
 | A fit of 0 from the seed works | At most 0.20 below the works' own place | 0.967 (128 dimensions) | Superseded: only 0.41 of books of the taste's kinds read as similar, so most books of a liked kind showed no fit on the radar |
 | A fit of 0 from the seed works | At most 0.20 below halfway between the works' own place and where a further book is expected | 0.965 (128 dimensions) | Kept (calibration 3): 0.53 of the taste's kinds read as similar, 0.03 of other kinds |
 | A fit of 1 | Halfway between the works' own place and where a further book is expected | 0.954 (128 dimensions) | Rejected: ordered worse than moving the lower end |
 | When works are no leaning | Bars from the 75% to the 90% point, or none | 0.971 each | The scale's own 0 is used: one fewer setting, and the group of unrelated nonfiction books is left out |
+
+## Sharing a row
+
+A fit says how well a book matches one interest, and many books match one
+fully. The order by fit alone then says little about how much of the taste
+an interest is: the first row filled with whichever interests had the most
+close books on offer. `taste_eval_ranking.rs` measures ways to use the
+interest's share, the one the radar draws.
+
+The tastes are uneven, as a library is: six kinds holding 40, 25, 15, 10, 6
+and 4% of 40, 120 or 300 works. Half of the runs make the two smallest kinds
+wishes, three times as heavy a work as the rest. The books are two exports of
+real books, one labelled by broad kind and one by twenty sub-genres, each
+embedded with two models. 30 tastes were drawn for each of the 24
+combinations, and the first 20 places judged:
+
+- **Own kinds**: the share of the row that is of the taste's kinds.
+- **Mix**: how much of the row's mix of kinds is the taste's mix, by weight.
+- **Kinds shown**: how many of the six kinds are in the row.
+- **Small kinds**: how often one of the two smallest is.
+
+| Order | Own kinds | Mix, even weights | Mix, small kinds wished for | Kinds shown | Small kinds | Verdict |
+| --- | --- | --- | --- | --- | --- | --- |
+| Fit times pull | 1.00 | 0.49 | 0.25 | 0.39 | 0.47 | No variety |
+| One interest at most half of the row | 1.00 | 0.58 | 0.34 | 0.49 | 0.64 | Superseded |
+| Score times 0.85 to 1 by share | 1.00 | 0.30 | 0.20 | 0.22 | 0.18 | Rejected: the row falls to one interest |
+| Score times the share | 1.00 | 0.30 | 0.21 | 0.20 | 0.10 | Rejected, the same way |
+| Shared by weight, from 85% of the best fit | 1.00 | 0.88 | 0.84 | 0.89 | 0.88 | Rejected: small tastes show fewer interests |
+| **Shared by weight, from 75% of the best fit** | 1.00 | 0.91 | 0.88 | 0.93 | 0.93 | Kept |
+| Shared by weight, from 65% of the best fit | 1.00 | 0.93 | 0.90 | 0.95 | 0.97 | Rejected: a little more variety for books that fit clearly worse |
+| Shared by weight, from 75% after the pull | 1.00 | 0.91 | 0.88 | 0.94 | 0.94 | Rejected: see below |
+| Shared by the square root of the weight, from 75% | 1.00 | 0.87 | 0.86 | 0.93 | 0.94 | Rejected: further from the taste's mix |
+
+What the numbers say:
+
+- **Multiplying a score by the share is the wrong use of it.** So many books
+  fit fully that the smallest advantage decides every place, and the row
+  becomes the largest interest alone. The share decides how many places an
+  interest gets, not how well a book fits.
+- **The bar is set before the pull.** A book held only in the house library
+  weighs 0.25 beside a wish's 1.5, which leaves its interest a pull of 0.7.
+  Judged after the pull it would never reach 75% of a wished kind's books,
+  however large the interest. The weight already counts the wishes.
+
+To run it, set the two folders of the
+[grouping run](#other-groupings) and:
+
+```bash
+cargo test --release -p bookclerk-discover --lib row_orders -- --ignored --nocapture
+```
 
 ## Names and kinds of book
 
@@ -425,7 +475,7 @@ On the committed 128-dimension fixture:
 | Wishes only | Profile | 0.94 | 0.958 | 0.84 | n/a |
 | Large household | One centroid | 0.93 | 0.948 | 0.24 | 0.20 |
 | Large household | Profile | 1.00 | 1.000 | 0.31 | 0.20 |
-| Large household | Profile, row varied | 1.00 | 1.000 | 0.31 | 0.17 |
+| Large household | Profile, row shared | 1.00 | 1.000 | 0.32 | 0.13 |
 | Low ratings dropped | One centroid | 0.95 | 0.959 | 0.86 | 0.02 |
 | Low ratings dropped | Profile | 0.96 | 0.969 | 0.84 | 0.02 |
 | Low ratings kept | One centroid | 0.95 | 0.959 | 0.86 | 0.02 |
@@ -736,7 +786,10 @@ The test fails when, over all 71 tastes on the committed fixture:
   own books are no background);
 - the small interest is seen no more often than with the fits added or
   with the previous axes;
-- the varied row shows fewer of a taste's interests than the plain
+- a shared row of 20 is not at least 0.05 nearer the taste's mix than the
+  plain order and the rule before it, or holds clearly fewer books of the
+  taste's kinds ([Sharing a row](#sharing-a-row));
+- the shared row shows fewer of a taste's interests than the plain
   order, or costs more than 0.02 of NDCG;
 - the same taste gives two different profile revisions.
 

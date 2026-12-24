@@ -1,6 +1,7 @@
 api_version = 3
 id = "azure_monitor"
 name = "Azure Monitor"
+description = "Sends the library's logs, traces and metrics to Azure Monitor."
 version = "0.1.0"
 logo = "https://www.google.com/s2/favicons?domain=azure.microsoft.com&sz=128"
 runtime = "workerd"

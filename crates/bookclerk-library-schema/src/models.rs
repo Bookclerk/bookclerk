@@ -1506,6 +1506,8 @@ pub struct UserPreferences {
     pub theme: String,
     /// The chart My Taste draws the taste as.
     pub taste_chart: TasteChart,
+    /// How the Library shows its titles.
+    pub library_layout: LibraryLayout,
     /// RFC 3339 timestamp when the row was last modified.
     pub updated_at: DateTime<Utc>,
 }
@@ -1526,9 +1528,34 @@ impl UserPreferences {
             discover_excluded_sources: Vec::new(),
             theme: String::from("system"),
             taste_chart: TasteChart::default(),
+            library_layout: LibraryLayout::default(),
             updated_at: Utc::now(),
         }
     }
+}
+
+/// A change to some of a subject's [`UserPreferences`]; `None` leaves the
+/// stored value alone, so two saves of different preferences both hold.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UserPreferencesEdit {
+    /// New landing view identifier.
+    pub default_view: Option<String>,
+    /// New list of hidden shelf kind ids.
+    pub disabled_shelves: Option<Vec<String>>,
+    /// New Discover sort column.
+    pub discover_sort: Option<String>,
+    /// New Discover sort direction (`asc` / `desc`).
+    pub discover_sort_dir: Option<String>,
+    /// New content language; `Some(None)` goes back to the browser's.
+    pub discover_language: Option<Option<String>>,
+    /// New list of store ids hidden in Discover.
+    pub discover_excluded_sources: Option<Vec<String>>,
+    /// New appearance (`system`, `light`, or `dark`).
+    pub theme: Option<String>,
+    /// New chart for My Taste.
+    pub taste_chart: Option<TasteChart>,
+    /// New way for the Library to show its titles.
+    pub library_layout: Option<LibraryLayout>,
 }
 
 /// Subject key for the shared operator account.
@@ -1580,6 +1607,43 @@ impl TasteChart {
             "sunburst" => Self::Sunburst,
             "bubbles" => Self::Bubbles,
             _ => Self::Treemap,
+        }
+    }
+}
+
+/// How a person's Library shows its titles.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LibraryLayout {
+    /// Rows of covers by theme (part way through, recently added), then
+    /// every title as covers.
+    #[default]
+    Shelves,
+    /// Every title as a grid of covers.
+    Covers,
+    /// Every title as a table row.
+    List,
+}
+
+impl LibraryLayout {
+    /// The stored and wire name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Shelves => "shelves",
+            Self::Covers => "covers",
+            Self::List => "list",
+        }
+    }
+
+    /// The layout a stored name names; an unknown name is the default
+    /// shelves.
+    #[must_use]
+    pub fn from_stored(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "covers" => Self::Covers,
+            "list" => Self::List,
+            _ => Self::Shelves,
         }
     }
 }

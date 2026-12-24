@@ -138,8 +138,8 @@ pub use taste_interests::{broad_split, interests, MAX_FINE_INTERESTS};
 pub use taste_profile::{
     stored_profile, vector_stamp, AxisCalibration, AxisDraft, AxisFit, BookFit, Evidence,
     FitUnavailable, ProfileAxis, ProfileGroup, ProfileMember, ProfileSeed, ProfileSpace, Reference,
-    SeedCoverage, SemanticProfile, Spread, StoredProfile, CALIBRATION_VERSION, IMPORTANCE_LEAST,
-    IMPORTANCE_MOST, MAX_PROFILE_SEEDS, SEMANTIC_PROFILE_FORMAT,
+    RowInterest, SeedCoverage, SemanticProfile, Spread, StoredProfile, CALIBRATION_VERSION,
+    IMPORTANCE_LEAST, IMPORTANCE_MOST, MAX_PROFILE_SEEDS, SEMANTIC_PROFILE_FORMAT,
 };
 pub use title_meta::{
     check_title_meta_query, plan_found_cover, plan_title_meta_fill, resolve_title_meta,

@@ -1,6 +1,7 @@
 api_version = 3
 id = "wikipedia"
 name = "Wikipedia"
+description = "Reads plot summaries from Wikipedia so Discover can suggest books with similar stories."
 version = "0.1.0"
 runtime = "workerd"
 entrypoints = ["metadata"]

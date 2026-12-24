@@ -32,7 +32,8 @@ use serde::{Deserialize, Serialize};
 use crate::api::AppState;
 use crate::http_error::ErrorMessage;
 use crate::library_works::{
-    caller_scope, read_failed, summaries, summaries_with_covers, WorkSummaryJson, WorksError,
+    caller_scope, caller_view, read_failed, summaries, summaries_with_covers, WorkSummaryJson,
+    WorksError,
 };
 
 /// Most collaborators a person page lists.
@@ -626,6 +627,17 @@ pub(crate) async fn scoped_works(
     })
 }
 
+/// Who an entity page is shown to.
+#[derive(Clone, Copy)]
+struct Viewer<'a> {
+    /// The patron whose progress its books carry; none for the operator.
+    user_id: Option<i64>,
+    /// The part of the library they may see; none for all of it.
+    scope: Option<&'a WorkScope>,
+    /// Whether they see prices and store links.
+    sees_prices: bool,
+}
+
 /// Splits `work_ids` into what the caller may see, ready to show
 /// ([`scoped_works`]).
 async fn visible_works(
@@ -633,16 +645,20 @@ async fn visible_works(
     library: &LibraryStore,
     work_ids: &[String],
     track: Option<&TrackGroup>,
-    scope: Option<&WorkScope>,
-    sees_prices: bool,
+    viewer: Viewer<'_>,
     route: &str,
 ) -> Result<VisibleWorks, WorksError> {
+    let Viewer {
+        user_id,
+        scope,
+        sees_prices,
+    } = viewer;
     let ScopedWorks {
         held,
         mut cards,
         hidden,
     } = scoped_works(state, library, work_ids, track, scope, route).await?;
-    let (held, held_covers) = summaries_with_covers(state, library, held, route).await?;
+    let (held, held_covers) = summaries_with_covers(state, library, user_id, held, route).await?;
     let held: BTreeMap<String, WorkSummaryJson> =
         held.into_iter().map(|s| (s.id.clone(), s)).collect();
     for card in cards.values_mut() {
@@ -862,7 +878,7 @@ pub(crate) async fn get_series_page(
 ) -> Result<Json<SeriesPageJson>, WorksError> {
     const ROUTE: &str = "GET /api/series/{id}";
     let library = state.library_snapshot().await;
-    let scope = caller_scope(&state, &library, &headers, ROUTE).await?;
+    let (user_id, scope) = caller_view(&state, &library, &headers, ROUTE).await?;
     let Some(page) = library
         .series_page_rows(&id)
         .await
@@ -890,16 +906,12 @@ pub(crate) async fn get_series_page(
         .and_then(|key| groups.iter().position(|g| g.track.key() == key))
         .or_else(|| bookclerk_library::default_track(&groups));
     let mut group = chosen.and_then(|i| groups.get(i));
-    let mut visible = visible_works(
-        &state,
-        &library,
-        &works,
-        group,
-        scope.as_ref(),
+    let viewer = Viewer {
+        user_id,
+        scope: scope.as_ref(),
         sees_prices,
-        ROUTE,
-    )
-    .await?;
+    };
+    let mut visible = visible_works(&state, &library, &works, group, viewer, ROUTE).await?;
     // A track whose every work the caller's scope hides gives way to the
     // next track they can see anything of; the page is missing only when
     // they can see nothing of the series on any track.
@@ -909,16 +921,7 @@ pub(crate) async fn get_series_page(
             if Some(i) == chosen {
                 continue;
             }
-            let next = visible_works(
-                &state,
-                &library,
-                &works,
-                Some(other),
-                scope.as_ref(),
-                sees_prices,
-                ROUTE,
-            )
-            .await?;
+            let next = visible_works(&state, &library, &works, Some(other), viewer, ROUTE).await?;
             if next.len() > 0 {
                 group = Some(other);
                 visible = next;
@@ -1055,7 +1058,7 @@ pub(crate) async fn get_person_page(
     const ROUTE: &str = "GET /api/contributors/{id}";
     let role = query.role.unwrap_or_default();
     let library = state.library_snapshot().await;
-    let scope = caller_scope(&state, &library, &headers, ROUTE).await?;
+    let (user_id, scope) = caller_view(&state, &library, &headers, ROUTE).await?;
     let Some(page) = library
         .person_page_rows(&id, role.into())
         .await
@@ -1070,16 +1073,12 @@ pub(crate) async fn get_person_page(
         return Err(not_found("person"));
     }
     let sees_prices = crate::api::caller_sees_prices(&state, &headers).await;
-    let visible = visible_works(
-        &state,
-        &library,
-        &page.work_ids,
-        None,
-        scope.as_ref(),
+    let viewer = Viewer {
+        user_id,
+        scope: scope.as_ref(),
         sees_prices,
-        ROUTE,
-    )
-    .await?;
+    };
+    let visible = visible_works(&state, &library, &page.work_ids, None, viewer, ROUTE).await?;
     if visible.len() == 0 && visible.hidden > 0 {
         return Err(not_found("person"));
     }
@@ -1406,7 +1405,7 @@ async fn browse(
         .held_works_among(&cover_works, scope.as_ref())
         .await
         .map_err(|e| read_failed(route, &e))?;
-    let covers: BTreeMap<String, Option<String>> = summaries(state, &library, rows, route)
+    let covers: BTreeMap<String, Option<String>> = summaries(state, &library, None, rows, route)
         .await?
         .into_iter()
         .map(|s| (s.id.clone(), s.cover_path().map(str::to_string)))

@@ -2562,7 +2562,7 @@ export class MediaDownload extends MediaDownloadEntrypoint<Env> {
 ```
 
 The first-party `media_download` plugin
-(`crates/bookclerk-plugins/optional/media-download`) is the complete
+(`crates/bookclerk-plugins/platform/media-download`) is the complete
 downloader. It holds the `*`
 [any public website](capabilities.md#network-rules) grant, because cover
 art and samples live on every store's and catalog's own CDN.
@@ -2643,7 +2643,7 @@ export class MetadataFiles extends MetadataFilesEntrypoint<Env> {
 ```
 
 The first-party `metadata_files` plugin
-(`crates/bookclerk-plugins/optional/metadata-files`) reads and writes OPF
+(`crates/bookclerk-plugins/platform/metadata-files`) reads and writes OPF
 package documents, Kodi `album.nfo` files and CUE sheets, and reads Libation's catalog record without writing it. A format that belongs to one tool
 lives in that tool's plugin. The plugin's README lists what each record
 maps to.

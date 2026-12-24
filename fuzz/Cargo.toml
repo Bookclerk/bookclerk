@@ -735,6 +735,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "patron_sharing_request"
+path = "fuzz_targets/patron_sharing_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "member_controls_request"
 path = "fuzz_targets/member_controls_request.rs"
 test = false
@@ -1166,6 +1173,13 @@ name = "traceparent"
 path = "fuzz_targets/traceparent.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "works_filters_request"
+path = "fuzz_targets/works_filters_request.rs"
+test = false
+doc = false
+bench = false
 
 [[bin]]
 name = "preferences_request"

@@ -44,18 +44,19 @@ use crate::entities::{
     notify_inbox_routes, notify_patron_offers, notify_patron_prefs, notify_patron_targets,
     notify_route_revisions, notify_routes, oidc_auth_codes, oidc_clients, oidc_refresh_tokens,
     oidc_rp_states, operator_sessions, patron_controls, patron_follows, patron_links,
-    patron_scope_keys, patron_scopes, pending_joins, person_biographies, person_changes,
-    person_held_works, person_links, person_notified_works, person_outbox, person_records,
-    playback_sessions, player_card_tokens, player_cards, player_passwords, plugin_artifacts,
-    plugin_cron_cursors, plugin_deployments, plugin_installs, plugin_instance_defaults,
-    plugin_instances, plugin_kv, plugin_placements, plugin_schemas, plugin_versions,
-    plugin_webhooks, portal_identities, portal_sessions, recovery_codes, recovery_notices,
-    recovery_policy, remote_plugin_consents, resolution_conflicts, resolution_overrides,
-    saved_filters, security_audit_events, series, series_entries, series_identifiers,
-    store_listings, store_personal_baseline, store_personal_sync, store_wanted_titles,
-    title_request_sources, title_requests, user_invites, user_preferences, user_reviews,
-    user_title_state, user_work_tags, users, webauthn_challenges, webauthn_credentials,
-    window_book_parts, window_books, work_identifiers, work_tags, work_text_parts, works,
+    patron_scope_keys, patron_scopes, patron_sharing, pending_joins, person_biographies,
+    person_changes, person_held_works, person_links, person_notified_works, person_outbox,
+    person_records, playback_furthest, playback_sessions, player_card_tokens, player_cards,
+    player_passwords, plugin_artifacts, plugin_cron_cursors, plugin_deployments, plugin_installs,
+    plugin_instance_defaults, plugin_instances, plugin_kv, plugin_placements, plugin_schemas,
+    plugin_versions, plugin_webhooks, portal_identities, portal_sessions, recovery_codes,
+    recovery_notices, recovery_policy, remote_plugin_consents, resolution_conflicts,
+    resolution_overrides, saved_filters, security_audit_events, series, series_entries,
+    series_identifiers, store_listings, store_personal_baseline, store_personal_sync,
+    store_wanted_titles, title_request_sources, title_requests, user_invites, user_preferences,
+    user_reviews, user_title_state, user_work_tags, users, webauthn_challenges,
+    webauthn_credentials, window_book_parts, window_books, work_identifiers, work_tags,
+    work_text_parts, works,
 };
 use crate::error::{LibraryError, Result};
 use crate::store::LibraryStore;
@@ -370,6 +371,7 @@ macro_rules! copied_entities {
         $each!(discover_taste_exclusions);
         $each!(discover_taste_settings);
         $each!(edition_progress);
+        $each!(playback_furthest);
         $each!(playback_sessions);
         $each!(bookmarks);
         // Notification setup, the inbox and the delivery log; the log's
@@ -390,6 +392,7 @@ macro_rules! copied_entities {
         $each!(patron_controls);
         $each!(admin_controls);
         $each!(patron_scopes);
+        $each!(patron_sharing);
         $each!(patron_scope_keys);
         $each!(encrypted_secrets);
         $each!(security_audit_events);

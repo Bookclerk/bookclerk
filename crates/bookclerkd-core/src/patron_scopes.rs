@@ -31,7 +31,7 @@ use crate::http_error::ErrorMessage;
 
 /// Error answer of the scope routes: a status and an `error` message, or
 /// the session-check refusal.
-type ScopeError = axum::response::ErrorResponse;
+pub(crate) type ScopeError = axum::response::ErrorResponse;
 
 /// A refusal in the routes' own words: a status and an `error` message.
 type Refusal = (StatusCode, Json<ErrorMessage>);
@@ -89,7 +89,7 @@ fn refused(status: StatusCode, message: impl std::fmt::Display) -> Refusal {
 /// Maps a library error to the route's answer: 400 for a scope outside its
 /// bounds, 404 for an unknown user, 403 for a refused write, 409 for a
 /// write refused because what it was made from changed, 500 otherwise.
-fn library_error(route: &str, err: LibraryError) -> Refusal {
+pub(crate) fn library_error(route: &str, err: LibraryError) -> Refusal {
     match err {
         LibraryError::Invalid(message) => refused(StatusCode::BAD_REQUEST, message),
         LibraryError::NotFound(missing) => refused(StatusCode::NOT_FOUND, missing),
@@ -100,7 +100,10 @@ fn library_error(route: &str, err: LibraryError) -> Refusal {
 }
 
 /// The provisioner behind `headers`, or the refusal as an error answer.
-async fn provisioner(state: &AppState, headers: &HeaderMap) -> Result<Provisioner, ScopeError> {
+pub(crate) async fn provisioner(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<Provisioner, ScopeError> {
     let auth = state.auth_snapshot().await;
     let library = state.library_snapshot().await;
     authorize_provisioner(state, &auth, headers, &library)
@@ -148,7 +151,7 @@ async fn managed_user(
 
 /// Refuses an Administrator whose "Set patron limits" switch is off; the
 /// operator and Owners always pass.
-async fn may_set_limits(
+pub(crate) async fn may_set_limits(
     library: &bookclerk_library::LibraryStore,
     actor: Provisioner,
 ) -> Result<(), ScopeError> {

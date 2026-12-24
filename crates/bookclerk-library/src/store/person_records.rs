@@ -953,6 +953,7 @@ impl LibraryStore {
                         .map(|runtime| runtime.get()),
                     _ => None,
                 };
+                let furthest = self.furthest_beside_position(user_id, local_ref).await?;
                 PersonState::Progress {
                     edition: self.edition_ref(local_ref).await?,
                     state: progress.map(|p| ProgressState {
@@ -960,6 +961,7 @@ impl LibraryStore {
                         duration_ms: p.duration.map(PlaybackMs::get).or(runtime),
                         finished: p.is_finished,
                         language: p.language.filter(|code| is_language_code(code)),
+                        furthest_ms: furthest.map(PlaybackMs::get),
                     }),
                 }
             }
@@ -1881,6 +1883,18 @@ impl LibraryStore {
                         target,
                         progress.language.as_deref(),
                     ));
+                    // What they heard at the other library. The position
+                    // alone does not say: it may have been set by hand.
+                    if let Some(furthest) = progress.furthest_ms.and_then(PlaybackMs::new) {
+                        let place = super::playback::HeardPlace {
+                            user_id,
+                            edition_id: target,
+                            language: progress.language.as_deref(),
+                            position: furthest,
+                            cut: None,
+                        };
+                        statements.extend(place.raise(&now));
+                    }
                     ImportedWrite {
                         statements,
                         landed: ("1 = 1".to_string(), Vec::new()),

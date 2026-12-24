@@ -314,6 +314,8 @@ paths = [
     "fuzz/oracles/personal_request.rs",
     "fuzz/corpus/taste_request/**",
     "fuzz/oracles/taste_request.rs",
+    "fuzz/corpus/works_filters_request/**",
+    "fuzz/oracles/works_filters_request.rs",
     "fuzz/corpus/preferences_request/**",
     "fuzz/oracles/preferences_request.rs",
     "fuzz/corpus/pace_request/**",
@@ -343,6 +345,8 @@ paths = [
     "fuzz/oracles/members_books_request.rs",
     "fuzz/corpus/member_controls_request/**",
     "fuzz/oracles/member_controls_request.rs",
+    "fuzz/corpus/patron_sharing_request/**",
+    "fuzz/oracles/patron_sharing_request.rs",
     "fuzz/corpus/upload_manifest/**",
     "fuzz/oracles/upload_manifest.rs",
     "fuzz/corpus/sharing_request/**",
@@ -579,6 +583,11 @@ paths = [
     "crates/bookclerk-plugins/platform/ai-embedder/plugin.toml",
     "crates/bookclerk-plugins/platform/ai-embedder/models.json",
 ]
+
+[[test_input]]
+package = "bookclerk-plugin-host"
+# The platform consent tests install the shipped media_download package.
+paths = ["crates/bookclerk-plugins/platform/media-download/modules/*.js"]
 
 [[test_input]]
 package = "bookclerk-plugin-catalog"

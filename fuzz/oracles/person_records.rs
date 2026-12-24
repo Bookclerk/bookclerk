@@ -138,6 +138,10 @@ pub fn check(data: &[u8]) {
                         state.duration_ms.unwrap_or(0) <= MAX_PERSON_MS,
                         "runtime accepted"
                     );
+                    assert!(
+                        state.furthest_ms.unwrap_or(0) <= MAX_PERSON_MS,
+                        "furthest place accepted"
+                    );
                     if let Some(language) = &state.language {
                         assert!(
                             (2..=3).contains(&language.len())

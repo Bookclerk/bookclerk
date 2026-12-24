@@ -1,6 +1,7 @@
 api_version = 3
 id = "sqlite"
 name = "SQLite"
+description = "Keeps the library in a SQLite database file on this computer."
 version = "0.1.0"
 logo = "assets/logo.png"
 runtime = "native"

@@ -93,7 +93,7 @@ them in.
 | `POST /api/library/scan` (also `/scan`) | Yes | Queue a scan. Any user may call `/api/library/scan`; a Member or an Administrator whose library-wide switch is off scans only the store accounts linked to them. The `/scan` alias stays with Administrators |
 | `POST /api/library/acquire` (also `/acquire`) | Yes | Queue an acquire. Any user may call `/api/library/acquire`; a Member or an Administrator whose library-wide switch is off acquires only from the store accounts linked to them. `editions` queues editions from a work's detail. The `/acquire` alias stays with Administrators |
 | `POST /api/library/convert` | Yes | Queue a convert: add a copy (`copy`, such as `{"format": "mp3", "quality": "64k-mono"}`) to stored books named by `titles` or `editions`, beside the original (see [Adding a copy to a stored book](output.md#adding-a-copy-to-a-stored-book)). Operator, Owners and Administrators only |
-| `GET /api/library/works` | Yes | The library's works, one row per work, paged by cursor and filterable by media kind, kind, acquire status and account; `q` searches titles, people, series and store identifiers |
+| `GET /api/library/works` | Yes | The library's works, one row per work, paged by cursor and filterable by media kind, kind, acquire status, account, any facet, or several facets at once (`filters`); each carries its narrators, stores and the caller's place in it; `q` searches titles, people, series and store identifiers |
 | `GET /api/library/works/{id}` | Yes | One work with its editions, store listings, holdings and the caller's own state |
 | `GET`/`PUT /api/library/works/{id}/tags` | Provisioner | A work's library tags, or replace the ones set in Bookclerk (sidecar tags stay); `facet=library_tag` filters the works list by one |
 | `GET`/`PUT /api/library/collections` | Provisioner | The library's collections (names and storage folder prefixes), or replace them; a change re-indexes the Library, and `facet=collection` filters the works list by one |
@@ -562,8 +562,9 @@ docker build -f packaging/docker/Dockerfile -t bookclerkd .
 The image holds the same bundle as a platform release
 (`cargo package-platform`), under `/opt/bookclerk`: `bookclerk`,
 `bookclerkd`, `bookclerk-media-worker`, `bookclerk-jail`,
-`bookclerk-workerd`, the pinned `workerd`, the web app, and the `sqlite`
-and `local` platform plugins in `/opt/bookclerk/plugins/`.
+`bookclerk-workerd`, the pinned `workerd`, the web app, and the `sqlite`,
+`local`, `embedder`, `media_download` and `metadata_files` platform plugins
+in `/opt/bookclerk/plugins/`.
 
 ### Published images
 
@@ -730,11 +731,14 @@ beside its executable. It skips a plugin when the files directory already
 holds a trusted, byte-identical copy, and records each install in
 `install-ledger.json`.
 
-- A fresh `/config` volume boots with a working database and local output.
+- A fresh `/config` volume boots with a working database, local
+  output and cover downloads.
 - Upgrading (or rolling back) the image brings the plugins to the build
   that image shipped with.
-- A folder of the same name (`sqlite`, `local`, `embedder`) owned by another install
-  is left alone, with a warning.
+- A folder of the same name (`sqlite`, `local`, `embedder`,
+  `media_download`, `metadata_files`) owned by another install, in
+  `/config/plugins` or in a `BOOKCLERK_PLUGIN_DIRS` folder, is left alone,
+  with a warning.
 
 The same applies to an unpacked platform archive run from its own folder.
 

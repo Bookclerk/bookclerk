@@ -31,6 +31,8 @@ pub struct Model {
     /// The chart My Taste draws the taste as (`treemap`, `sunburst` or
     /// `bubbles`).
     pub taste_chart: String,
+    /// How the Library shows its titles (`shelves`, `covers` or `list`).
+    pub library_layout: String,
     /// RFC 3339 timestamp when the row was last modified.
     pub updated_at: String,
 }
