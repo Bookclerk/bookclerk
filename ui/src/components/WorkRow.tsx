@@ -18,7 +18,7 @@ import { cn } from "@/lib/utils";
  * buttons and says the rest under the book.
  */
 export const listColumnsClass =
-  "grid grid-cols-[3.25rem_minmax(0,1fr)_auto] items-center gap-x-3 @4xl:grid-cols-[3rem_minmax(0,2.4fr)_minmax(0,1.1fr)_minmax(0,1.3fr)_4.5rem_minmax(0,0.9fr)_minmax(0,0.9fr)_minmax(0,1.2fr)_7rem]";
+  "grid grid-cols-[3.25rem_minmax(0,1fr)_auto] items-center gap-x-3 @4xl:grid-cols-[3rem_minmax(0,2.3fr)_minmax(0,1.1fr)_minmax(0,1.1fr)_4.5rem_minmax(0,0.8fr)_minmax(0,0.8fr)_minmax(0,1.7fr)_7rem]";
 
 /** A cell only a wide list has a column for. */
 export const wideCellClass = "hidden min-w-0 truncate text-sm text-ink/75 @4xl:block";
