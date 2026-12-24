@@ -6816,8 +6816,15 @@ struct CatalogSearchQuery {
     page_size: Option<usize>,
     /// Opaque cursor from a previous [`bookclerk_discover::CatalogSearchPage`].
     cursor: Option<String>,
-    /// `relevance` / `popularity` / `rating` / `title` / `author` / `price` / `length`.
+    /// `relevance` / `popularity` / `rating` / `title` / `author` / `price` / `length`,
+    /// or `for_you`: each page of the stores' own order put in the order
+    /// the caller's shelves would rank it, results whose match is not known
+    /// last. It orders one page at a time, as the stores give them.
     sort: Option<String>,
+    /// `60` or `80`: leave out results whose `taste_match` is lower or not
+    /// known. A page may then hold fewer than `page_size`, or none, while
+    /// `has_more` is true.
+    min_match: Option<String>,
     /// `asc` / `desc` (defaults per sort when omitted).
     sort_dir: Option<String>,
     /// Storefront region code (default `us`).
@@ -7148,6 +7155,10 @@ async fn read_caller_feed(
                 .decorate(item.cover_url.as_deref(), &mut item.cover_path);
         }
     }
+    let taste =
+        crate::taste_radar::taste_in_scope(state, &library, headers, scope.as_ref(), route).await;
+    crate::taste_match::match_feed(state, &library, taste.as_deref(), scope.as_ref(), &mut feed)
+        .await;
     crate::covers::prefetch(
         state,
         feed.shelves
@@ -7588,7 +7599,7 @@ async fn preferred_sources_for_caller(
     params(CatalogSearchQuery),
     responses(
         (status = 200, description = "A page of catalog results.", body = bookclerk_discover::CatalogSearchPage),
-        (status = 400, description = "The query is malformed or too large.", body = String, content_type = "text/plain", example = json!("catalog query must be 256 bytes or fewer")),
+        (status = 400, description = "The query is malformed or too large, or `min_match` is neither 60 nor 80.", body = String, content_type = "text/plain", example = json!("catalog query must be 256 bytes or fewer")),
         (status = 401, description = "The caller's session ended.", body = String, content_type = "text/plain", example = json!("sign in again")),
         (status = 500, description = "The caller's scope could not be read; no results are shown unfiltered.", body = String, content_type = "text/plain", example = json!("the library could not be read")),
         (status = 504, description = "The stores did not answer within the search budget.", body = String, content_type = "text/plain", example = json!("catalog search timed out")),
@@ -7630,6 +7641,10 @@ async fn discover_catalog_search(
         .as_deref()
         .map(bookclerk_discover::CatalogSearchSort::from_wire)
         .unwrap_or_default();
+    // The stores know nobody's taste: they answer in their own order, and
+    // each page is put in the caller's.
+    let by_taste = bookclerk_library::ByTaste::parse(q.sort.as_deref(), q.min_match.as_deref())
+        .map_err(|err| (StatusCode::BAD_REQUEST, err.to_string()))?;
     let sort_dir = q
         .sort_dir
         .as_deref()
@@ -7721,26 +7736,48 @@ async fn discover_catalog_search(
     })
     .await
     .map_err(internal_err)?;
+    let taste = crate::taste_radar::taste_in_scope(
+        &state,
+        &library,
+        &headers,
+        scope.as_ref(),
+        "GET /api/discover/search",
+    )
+    .await;
     // A page in the stores' own relevance order is ordered with its
     // meaning before it is returned, inside what is left of the budget. A
     // scoped search asks for a name, and every other sort is the caller's
     // choice of order: both stay as they are.
     if sort == bookclerk_discover::CatalogSearchSort::Relevance
+        && !by_taste.order
         && field.is_none()
         && q.rank.unwrap_or_default() == CatalogRank::Meaning
     {
         // Between results that match the query equally well, the one
         // closer to the searcher's taste comes first.
-        let taste = crate::taste_radar::caller_profile(&state, &library, &headers).await;
         crate::search_rerank::by_meaning(
             &state,
             &library,
             &query,
             &mut page.items,
             taste.as_ref(),
+            scope.as_ref(),
             CATALOG_SEARCH_TIMEOUT.saturating_sub(started.elapsed()),
         )
         .await;
+    }
+    crate::taste_match::match_hits(
+        &state,
+        &library,
+        taste.as_ref(),
+        scope.as_ref(),
+        &mut page.items,
+        by_taste,
+        CATALOG_SEARCH_TIMEOUT.saturating_sub(started.elapsed()),
+    )
+    .await;
+    if by_taste.order {
+        page.sort = String::from(bookclerk_library::ByTaste::SORT);
     }
     for hit in &mut page.items {
         state
@@ -7791,6 +7828,15 @@ async fn list_wishlist(
         .list_wishlist(identity_id)
         .await
         .map_err(internal_err)?;
+    let (taste, scope) = crate::taste_radar::caller_taste(&state, &library, &headers).await;
+    crate::taste_match::match_wishes(
+        &state,
+        &library,
+        taste.as_deref(),
+        scope.as_ref(),
+        &mut rows,
+    )
+    .await;
     let sees_prices = caller_sees_prices(&state, &headers).await;
     for row in &mut rows {
         state
@@ -7821,6 +7867,11 @@ async fn create_wishlist(
     Json(body): Json<CreateRequestBody>,
 ) -> Result<(StatusCode, Json<TitleRequestRecord>), auth::TextRefusal> {
     let mut row = crate::wish_intake::accept_wish(&state, &headers, body).await?;
+    let library = state.library_snapshot().await;
+    let (taste, scope) = crate::taste_radar::caller_taste(&state, &library, &headers).await;
+    let wish = std::slice::from_mut(&mut row);
+    crate::taste_match::match_wishes(&state, &library, taste.as_deref(), scope.as_ref(), wish)
+        .await;
     state
         .covers
         .decorate(row.cover_url.as_deref(), &mut row.cover_path);
@@ -7945,7 +7996,8 @@ pub(crate) fn hydrate_queue_wishers(
 /// ranking with the open requests and the live wish counts, so it reads no
 /// books, listening history or embedder. When an entry has no stored ranking
 /// yet, or the ranking is older than a day, the route queues a pass and
-/// answers with what it has.
+/// answers with what it has. Each entry also carries how well it matches
+/// the caller's own taste, which changes nothing of the order.
 #[utoipa::path(
     get,
     path = "/api/request-queue",
@@ -7956,6 +8008,7 @@ pub(crate) fn hydrate_queue_wishers(
 )]
 pub async fn list_request_queue(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
 ) -> Result<Json<Vec<bookclerk_discover::RankedQueueEntry>>, (StatusCode, String)> {
     let library = state.library_snapshot().await;
     let queue = bookclerk_discover::read_request_queue(&library)
@@ -7975,6 +8028,15 @@ pub async fn list_request_queue(
         }
     }
     let mut rows = queue.entries;
+    let (taste, scope) = crate::taste_radar::caller_taste(&state, &library, &headers).await;
+    crate::taste_match::match_queue(
+        &state,
+        &library,
+        taste.as_deref(),
+        scope.as_ref(),
+        &mut rows,
+    )
+    .await;
     let files = crate::profile::files_dir(&state).await;
     for row in &mut rows {
         hydrate_queue_wishers(&mut row.wishers, files.as_deref(), &state.covers);
@@ -8061,6 +8123,10 @@ struct PreferencesResponse {
     taste_chart: bookclerk_library::TasteChart,
     /// How the Library shows its titles.
     library_layout: bookclerk_library::LibraryLayout,
+    /// Whether the web app shows how well books match the caller's taste.
+    /// `taste_match` is sent either way.
+    #[schema(example = true)]
+    show_taste_match: bool,
 }
 
 use bookclerk_library::PatchPreferencesBody;
@@ -8148,6 +8214,7 @@ async fn patch_preferences(
         theme: body.theme,
         taste_chart: body.taste_chart,
         library_layout: body.library_layout,
+        show_taste_match: body.show_taste_match,
     };
     let saved = timeout(
         PREFERENCES_TIMEOUT,
@@ -8177,6 +8244,7 @@ fn preferences_response(prefs: &bookclerk_library::UserPreferences) -> Preferenc
         theme: bookclerk_library::normalize_theme(&prefs.theme),
         taste_chart: prefs.taste_chart,
         library_layout: prefs.library_layout,
+        show_taste_match: prefs.show_taste_match,
     }
 }
 

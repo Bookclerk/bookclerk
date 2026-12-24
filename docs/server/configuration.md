@@ -101,6 +101,33 @@ The `BOOKCLERK_OUTPUT_*` packaging variables that remain (format,
 Widevine, naming, sidecars) only seed `core.output` on the first
 enrollment; see [Output (shared)](#output-shared).
 
+### Platform variables
+
+Everything Bookclerk reads for itself starts with `BOOKCLERK_`. These are
+the only other variables its own code reads or passes on by name. Each one belongs to
+the system or to another program, so it keeps its own name.
+
+| Variable | Why it is read |
+| --- | --- |
+| `RUST_LOG` | Log filter, when `BOOKCLERK_LOG` is not set |
+| `CREDENTIALS_DIRECTORY` | The folder systemd puts a service's credentials in |
+| `PATH` | Finds helper programs that are not beside the host |
+| `HOME` | The home folder: your own one, which the host keeps plugins out of, and the private one a plugin gets in its jail |
+| `TMPDIR`, `TEMP`, `TMP` | The scratch folder, a plugin gets in its jail |
+| `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`, `DISPLAY`, `WAYLAND_DISPLAY` | Whether a desktop session is there to show the tray icon or a browser |
+| `APPDIR`, `OWD` | Set by an AppImage: where it is mounted and the folder you ran it in, so `bookclerk` commands find relative paths |
+| `SystemRoot`, `ProgramFiles`, `ProgramFiles(x86)`, `ProgramData` | Windows system folders the host keeps plugins out of |
+| `PATHEXT`, `SystemDrive`, `windir`, `ComSpec`, `LOCALAPPDATA`, `USERPROFILE` | Passed on to plugins and media workers, which Windows cannot start without them |
+| `USER`, `USERNAME`, `LOGNAME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ` | Passed on to plugins, and some to media workers: the account's name, language and time zone |
+| `TERM`, `COLORTERM`, `NO_COLOR`, `FORCE_COLOR`, `RUST_BACKTRACE` | Passed on to plugins, for how they print; media workers get only `RUST_BACKTRACE` |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `GITHUB_TOKEN`, `CLOUDFLARE_API_TOKEN` | Never used. Read only to keep their values out of logs and diagnostics |
+
+System libraries also use the system's usual variables, such as the
+`XDG_*_HOME` folders on Linux when you approve one for a plugin.
+
+The host's name, shown for this install in the web app and in logs, comes
+from the system itself, not from `HOSTNAME` or `COMPUTERNAME`.
+
 ## Library
 
 ```toml

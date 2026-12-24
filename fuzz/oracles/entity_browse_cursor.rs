@@ -14,8 +14,15 @@
 //! cannot bind).
 //! An accepted token yields those strings and
 //! its re-encoding decodes to the same cursor; a refused one is `Invalid`.
+//!
+//! The same token is also read as the `cursor` of `GET /api/library/works`
+//! ordered or filtered by taste ([`TastePageCursor::decode`]) for a page
+//! whose key is [`PAGE_KEY`]. It is accepted exactly when it is a browse
+//! cursor whose `name_key` is a `u64` in canonical decimal, a colon and that
+//! key; with any other key after the colon it belongs to another page, and
+//! otherwise it is invalid.
 
-use bookclerk_library::{EntityBrowseCursor, LibraryError};
+use bookclerk_library::{EntityBrowseCursor, LibraryError, TastePageCursor, TastePageCursorError};
 use serde::de::{Deserializer as _, IgnoredAny, MapAccess, Visitor};
 use serde_json::Value;
 
@@ -24,6 +31,9 @@ const MAX_TOKEN_BYTES: usize = 2048;
 
 /// Longest field the route accepts, in bytes.
 const MAX_FIELD_BYTES: usize = 1024;
+
+/// Key of the page a token is read for: a SHA-256 in hex, as the route's.
+const PAGE_KEY: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
 
 /// Runs the oracle on one input.
 ///
@@ -44,7 +54,9 @@ pub fn check(data: &[u8]) -> bool {
         return false;
     };
     let got = EntityBrowseCursor::decode(token);
-    match expected(token) {
+    let expected = expected(token);
+    check_taste_page(token, expected.as_ref());
+    match expected {
         None => {
             assert!(
                 matches!(got, Err(LibraryError::Invalid(_))),
@@ -62,6 +74,54 @@ pub fn check(data: &[u8]) -> bool {
             true
         }
     }
+}
+
+/// Checks how `token`, whose browse cursor fields are `fields`, is read as a
+/// taste page's.
+///
+/// # Panics
+///
+/// When the decoder disagrees with the documented reading.
+fn check_taste_page(token: &str, fields: Option<&(Option<String>, String)>) {
+    let got = TastePageCursor::decode(token, PAGE_KEY);
+    let want = match fields {
+        Some((Some(name_key), id)) => taste_position(name_key).map(|(position, key)| {
+            (key == PAGE_KEY)
+                .then(|| (id.clone(), position))
+                .ok_or(TastePageCursorError::OtherPage)
+        }),
+        _ => None,
+    };
+    let want = want.unwrap_or(Err(TastePageCursorError::Invalid));
+    match (got, want) {
+        (Ok(cursor), Ok((after, position))) => {
+            assert_eq!((&cursor.after, cursor.position), (&after, position));
+            assert_eq!(
+                TastePageCursor::decode(&cursor.encode(PAGE_KEY), PAGE_KEY),
+                Ok(cursor)
+            );
+        }
+        (got, want) => assert_eq!(got.err(), want.err(), "{token:?}"),
+    }
+}
+
+/// Reads `position:key`, digit by digit; `None` when it is not that.
+fn taste_position(name_key: &str) -> Option<(u64, &str)> {
+    let colon = name_key.bytes().position(|b| b == b':')?;
+    let digits = &name_key.as_bytes()[..colon];
+    if digits.is_empty() || (digits.len() > 1 && digits[0] == b'0') {
+        return None;
+    }
+    let mut position = 0u64;
+    for digit in digits {
+        if !digit.is_ascii_digit() {
+            return None;
+        }
+        position = position
+            .checked_mul(10)?
+            .checked_add(u64::from(digit - b'0'))?;
+    }
+    Some((position, &name_key[colon + 1..]))
 }
 
 /// The documented reading of `token`.

@@ -13,6 +13,8 @@ export type PreferencesContextValue = {
   preferencesOpen: boolean;
   /** The viewer's My Taste chart, shared with the Taste page. */
   tasteChart: TasteChartState;
+  /** Whether books show their taste match; false too until that is known. */
+  tasteMatchShown: boolean;
 };
 
 export const PreferencesContext = createContext<PreferencesContextValue | null>(null);

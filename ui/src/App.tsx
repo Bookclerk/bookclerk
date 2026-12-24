@@ -412,20 +412,31 @@ export default function App() {
     };
   }, [impersonating]);
 
+  // Whose eyes the pages are read for, as the keys below say it.
+  const viewer = session ? viewerOf(session) : null;
+  // Whether books show their taste match, and whose choice that is: starting or
+  // ending an impersonation reads the preferences of the person now viewed.
+  const [tasteMatchRead, setTasteMatchRead] = useState<{ viewer: string; shown: boolean } | null>(
+    null,
+  );
+  const storedTasteMatch = tasteMatchRead?.viewer === viewer ? tasteMatchRead.shown : null;
   useEffect(() => {
-    if (auth !== "authed") return;
+    if (auth !== "authed" || viewer === null) return;
     let cancelled = false;
     void fetchPreferences()
       .then((prefs) => {
-        if (!cancelled) setThemePreference(prefs.theme);
+        if (cancelled) return;
+        setThemePreference(prefs.theme);
+        setTasteMatchRead({ viewer, shown: prefs.show_taste_match });
       })
       .catch(() => {
-        /* keep local / FOUC theme */
+        // Keep the local theme, and show the match as it starts out.
+        if (!cancelled) setTasteMatchRead({ viewer, shown: true });
       });
     return () => {
       cancelled = true;
     };
-  }, [auth, setThemePreference]);
+  }, [auth, viewer, setThemePreference]);
 
   useEffect(() => {
     if (!knownPath || auth !== "authed") return;
@@ -516,7 +527,6 @@ export default function App() {
     const search = writeLibraryAddress("", {
       browse: "titles",
       q: kind === "genres" ? "" : metaSearchQuery(kind, value),
-      searchMode: "words",
       filters: kind === "genres" ? { genre: [conceptId ?? value] } : {},
       place: "all",
       sort: "title",
@@ -564,8 +574,6 @@ export default function App() {
     };
   }, [auth, join, session?.role, session?.impersonating]);
 
-  // Whose eyes the pages are read for, as the keys below say it.
-  const viewer = session ? viewerOf(session) : null;
   // Once signed in, load the Library, Wishlist and Accounts images into the
   // browser's cache behind the first page, so those pages open with their
   // thumbnails (see pageImageWarm.ts). Again for each person acted as.
@@ -865,6 +873,8 @@ export default function App() {
   return (
     <PreferencesProvider
       defaultView={session.default_view}
+      viewer={viewer ?? ""}
+      storedTasteMatch={storedTasteMatch}
       onDefaultViewChange={(v) => setSession((s) => (s ? { ...s, default_view: v } : s))}
     >
       <div className="flex h-full min-h-0 flex-col">

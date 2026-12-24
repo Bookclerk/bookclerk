@@ -1,5 +1,5 @@
-//! The library by meaning: `GET /api/library/works?q=…&search=meaning`
-//! finds works whose description is about the query,
+//! The library by meaning: the half of `GET /api/library/works?q=…` that
+//! finds works whose description is about the query (`about`),
 //! `GET /api/library/works/{id}/similar` lists the works most like one,
 //! and `GET /api/library/works/meaning` says whether each is ready.
 //!
@@ -9,8 +9,8 @@
 //! the query into a vector of that space; "more like this" compares two
 //! stored vectors and needs no model here. Neither is offered on the hash
 //! stand-in, whose vectors carry no meaning. The daemon loads no model:
-//! with no model plugin the routes say so, and the search by words is
-//! unchanged. See `docs/internals/discovery.md`, *Searching by meaning*.
+//! with no model plugin the routes say so, and a search goes by its words
+//! alone. See `docs/internals/library-search.md`.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,6 +19,7 @@ use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use bookclerk_library::{VectorSpace, WorkPageQuery};
+use bookclerk_search::MeaningMatch;
 use serde::{Deserialize, Serialize};
 
 use crate::api::AppState;
@@ -27,14 +28,25 @@ use crate::http_error::ErrorMessage;
 use crate::library_works::{
     caller_view, read_failed, require_in_scope, summaries, WorkSummaryJson, WorksError,
 };
-use crate::work_vectors::{RankError, WorkMatrix};
+use crate::work_vectors::WorkMatrix;
 
 /// How long a search waits for the model to embed its query. A sleeping
 /// model plugin first loads the model, which takes seconds on a small
 /// machine.
 const QUERY_DEADLINE: Duration = Duration::from_secs(15);
 
-/// Longest query a search by meaning takes, in bytes. A query is a
+/// How long a search whose words were all found waits for its meaning: the
+/// books it names are there already.
+pub(crate) const BRIEFLY: Duration = Duration::from_secs(1);
+
+/// How long a search waits for its meaning when no work holds all of its
+/// words, or when it goes on from a page that was ordered with it.
+pub(crate) const PATIENTLY: Duration = QUERY_DEADLINE;
+
+/// The route a search is logged under.
+const SEARCH_ROUTE: &str = "GET /api/library/works";
+
+/// Longest text read by meaning, in bytes. A query is a
 /// phrase or a sentence; the model reads no more than a passage anyway.
 const MAX_QUERY_BYTES: usize = 1024;
 
@@ -69,7 +81,8 @@ pub(crate) enum MeaningState {
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 #[doc(hidden)]
 pub struct MeaningStatus {
-    /// Whether `search=meaning` answers on this node.
+    /// Whether a search (`q`) also finds works by what they are about on
+    /// this node; until it does, a search goes by its words.
     search: MeaningState,
     /// Whether `GET /api/library/works/{id}/similar` lists works.
     similar: MeaningState,
@@ -236,76 +249,112 @@ pub(crate) async fn matrix(
         .map_err(|err| read_failed(route, &err))
 }
 
-/// The works that match `q` by meaning, best first: every work that
-/// stands out from the rest of the library for this query
-/// ([`crate::work_vectors::MATCH_STANDING`]).
+/// This node's model when the query of a search can be read by meaning now.
 ///
-/// # Errors
+/// A library that is not embedded with the model yet gets a job that does
+/// it, and its searches go by their words until then.
 ///
-/// A 400 for a query over [`MAX_QUERY_BYTES`]; a 503 when this node has
-/// no embedding model, the library is not embedded with it yet, or the
-/// model did not answer in time; a 500 when the library cannot be read.
-pub(crate) async fn matches(
+/// # Returns
+///
+/// `None` without a model here, before the library is embedded with it, or
+/// when the library's vector spaces cannot be read (logged).
+pub(crate) async fn ready_model(
     state: &AppState,
     library: &bookclerk_library::LibraryStore,
-    q: &str,
-) -> Result<Arc<Vec<String>>, WorksError> {
-    /// The route these errors are logged under.
-    const ROUTE: &str = "GET /api/library/works";
-    if q.len() > MAX_QUERY_BYTES {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(ErrorMessage::new(format!(
-                "a search by meaning takes at most {MAX_QUERY_BYTES} bytes"
-            ))),
-        ));
-    }
-    let standing = Standing::read(state, library, ROUTE).await?;
+) -> Option<ModelEmbedder> {
+    let standing = Standing::read(state, library, SEARCH_ROUTE).await.ok()?;
     if let Some(model) = &standing.model {
         // Works without a vector in the model's space are embedded in a
         // job; make sure one is queued.
         crate::embedding::embed_if_needed(state, model.vector_space(), &standing.serving).await;
     }
-    let model = match (standing.search(), standing.model) {
-        (MeaningState::Ready, Some(model)) => model,
-        (MeaningState::Embedding, Some(_)) => {
-            return Err(unavailable(
-                "the library is still being prepared for search by meaning; try again later",
-            ));
-        }
-        _ => {
-            return Err(unavailable(
-                "search by meaning needs an embedding model on this node",
-            ))
-        }
-    };
-    let space = model.vector_space().clone();
-    let query = match state.work_vectors.cached_query(&space, q).await {
-        Some(vector) => vector,
-        None => {
-            let vector = model.embed_query(q, QUERY_DEADLINE).await.map_err(|err| {
-                tracing::warn!(error = %err, "GET /api/library/works: could not embed the query");
-                unavailable("the embedding model did not answer; try again shortly")
-            })?;
-            let vector = Arc::new(vector);
-            state
-                .work_vectors
-                .cache_query(&space, q, Arc::clone(&vector))
-                .await;
-            vector
-        }
-    };
-    let matrix = matrix(state, library, &space, ROUTE).await?;
-    matrix
-        .matches(q.to_owned(), query, &state.work_vectors.rank_work)
-        .await
-        .map_err(|err| match err {
-            RankError::Stopping => unavailable("the search service is stopping"),
-            RankError::Failed => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(ErrorMessage::new("search scoring failed")),
+    match standing.search() {
+        MeaningState::Ready => standing.model,
+        MeaningState::NoModel | MeaningState::Embedding => None,
+    }
+}
+
+/// The works that `text` is about, as `model` reads it, with how far each
+/// stands out from the rest of the library
+/// ([`crate::work_vectors::MATCH_STANDING`]).
+///
+/// The model works in a task of its own that holds one of the few slots
+/// searches share, so a search that stops waiting leaves its vector for
+/// the next one and cannot pile work onto the model.
+///
+/// # Arguments
+///
+/// * `state` - The daemon.
+/// * `library` - The library the vectors are read from.
+/// * `model` - The model of [`ready_model`].
+/// * `text` - What to look for, as typed.
+/// * `patience` - How long to wait for the answer.
+///
+/// # Returns
+///
+/// `None` when the text is too long for a query, or the model or the index
+/// did not answer in time or failed (logged): the search then goes by its
+/// words.
+pub(crate) async fn about(
+    state: &Arc<AppState>,
+    library: &bookclerk_library::LibraryStore,
+    model: ModelEmbedder,
+    text: &str,
+    patience: Duration,
+) -> Option<Arc<Vec<MeaningMatch>>> {
+    if text.len() > MAX_QUERY_BYTES {
+        return None;
+    }
+    let answer = tokio::time::timeout(patience, async {
+        let space = model.vector_space().clone();
+        let kept = state.work_vectors.cached_query(&space, text).await;
+        let slot = match kept {
+            Some(_) => None,
+            None => Some(
+                Arc::clone(&state.work_vectors.search_work.0)
+                    .acquire_owned()
+                    .await
+                    .ok()?,
             ),
+        };
+        let (state, library, text) = (Arc::clone(state), library.clone(), text.to_string());
+        bookclerk_config::task::spawn(async move {
+            let query = match kept {
+                Some(vector) => vector,
+                None => {
+                    let embedded = model.embed_query(&text, QUERY_DEADLINE).await;
+                    drop(slot);
+                    let vector = Arc::new(
+                        embedded
+                            .inspect_err(|err| {
+                                tracing::warn!(error = %err, "library search goes by words: the model failed");
+                            })
+                            .ok()?,
+                    );
+                    state
+                        .work_vectors
+                        .cache_query(&space, &text, Arc::clone(&vector))
+                        .await;
+                    vector
+                }
+            };
+            let matrix = matrix(&state, &library, &space, SEARCH_ROUTE).await.ok()?;
+            matrix
+                .matches(text, query, &state.work_vectors.rank_work)
+                .await
+                .inspect_err(|err| {
+                    tracing::warn!(error = ?err, "library search goes by words: scoring failed");
+                })
+                .ok()
         })
+        .await
+        .ok()?
+    })
+    .await;
+    answer.unwrap_or_else(|_| {
+        tracing::debug!("library search goes by words: the model did not answer in time");
+        None
+    })
 }
 
 /// Refuses a work the caller cannot see: one outside the scope of
@@ -444,9 +493,17 @@ pub(crate) async fn list_similar_works(
         }
     }
     rows.truncate(wanted);
+    let taste = crate::taste_radar::taste_in_scope(
+        &state,
+        &library,
+        &headers,
+        filters.scope.as_ref(),
+        ROUTE,
+    )
+    .await;
     Ok(Json(SimilarWorks {
         state: MeaningState::Ready,
-        works: summaries(&state, &library, user_id, rows, ROUTE).await?,
+        works: summaries(&state, &library, user_id, taste.as_deref(), rows, ROUTE).await?,
     }))
 }
 
@@ -456,7 +513,7 @@ mod tests {
 
     use super::*;
     use crate::embedding::tests::{daemon, payload, FakeModel};
-    use crate::library_works::{list_works, SearchModeParam, WorksPage, WorksQuery};
+    use crate::library_works::{list_works, WorksPage, WorksQuery};
 
     /// Titles of the test library: two about dragons, as the fake model
     /// reads them, and ten about something else.
@@ -489,14 +546,29 @@ mod tests {
             .map(|work| work.id)
             .collect();
         library.refresh_library_works(&ids).await.unwrap();
+        index(&state, &library).await;
         (state, library)
     }
 
-    /// A search by meaning for `q`, `limit` works from `cursor`.
-    fn by_meaning(q: &str, limit: Option<u64>, cursor: Option<String>) -> WorksQuery {
+    /// Builds the works search index the daemon's searches read.
+    async fn index(state: &Arc<AppState>, library: &LibraryStore) {
+        let dir = state.config.read().await.paths().search_index_dir.clone();
+        bookclerk_search::WorkSearchIndex::open(&dir)
+            .unwrap()
+            .rebuild(library)
+            .await
+            .unwrap();
+    }
+
+    /// The titles a page lists, in its order.
+    fn titles(page: &WorksPage) -> Vec<&str> {
+        page.works.iter().map(|w| w.title.as_str()).collect()
+    }
+
+    /// A search for `q`, `limit` works from `cursor`.
+    fn search(q: &str, limit: Option<u64>, cursor: Option<String>) -> WorksQuery {
         let mut query = WorksQuery::default();
         query.q = Some(q.into());
-        query.search = Some(SearchModeParam::Meaning);
         query.limit = limit;
         query.cursor = cursor;
         query
@@ -546,18 +618,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn without_a_model_nothing_is_read_by_meaning() {
+    async fn without_a_model_a_search_goes_by_its_words() {
         let files = tempfile::tempdir().unwrap();
         let (state, _library) = library(&files, None).await;
         assert_eq!(
             status(&state).await,
             (MeaningState::NoModel, MeaningState::NoModel)
         );
-        let (code, message) = list(&state, by_meaning("dragons", None, None))
+        // A search goes by its words, and forgives the plural.
+        let page = list(&state, search("dragons", None, None)).await.unwrap();
+        assert_eq!(page.works.len(), 2, "{:?}", titles(&page));
+        let page = list(&state, search("wyrms and hoards", None, None))
             .await
-            .unwrap_err();
-        assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE);
-        assert!(message.contains("needs an embedding model"), "{message}");
+            .unwrap();
+        assert!(page.works.is_empty(), "{:?}", titles(&page));
         let bread = work_titled(&state, "Bread at Home").await;
         let answer = similar(&state, &bread, None).await;
         assert_eq!(answer.state, MeaningState::NoModel);
@@ -573,11 +647,8 @@ mod tests {
             status(&state).await,
             (MeaningState::Embedding, MeaningState::Embedding)
         );
-        let (code, message) = list(&state, by_meaning("dragons", None, None))
-            .await
-            .unwrap_err();
-        assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE);
-        assert!(message.contains("still being prepared"), "{message}");
+        let page = list(&state, search("bread", None, None)).await.unwrap();
+        assert_eq!(titles(&page), ["Bread at Home"]);
         let queued = library
             .list_jobs(100)
             .await
@@ -594,7 +665,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_search_by_meaning_lists_what_stands_out_and_pages_it() {
+    async fn a_search_finds_what_stands_out_and_pages_it() {
         let files = tempfile::tempdir().unwrap();
         let model = FakeModel::new();
         let (state, _library) = library(&files, Some(&model)).await;
@@ -606,28 +677,26 @@ mod tests {
             (MeaningState::Ready, MeaningState::Ready)
         );
 
-        // The two works the model reads as about dragons, and no other.
-        let page = list(&state, by_meaning("Dragon stories", None, None))
+        // No title holds the word: the two works the model reads as about
+        // dragons, and no other.
+        let page = list(&state, search("Dragonkind", None, None))
             .await
             .unwrap();
-        let mut titles: Vec<&str> = page.works.iter().map(|w| w.title.as_str()).collect();
-        titles.sort_unstable();
-        assert_eq!(titles, ["A Dragon Tale", "The Dragon Returns"]);
+        let mut listed = titles(&page);
+        listed.sort_unstable();
+        assert_eq!(listed, ["A Dragon Tale", "The Dragon Returns"]);
         assert!(page.next_cursor.is_none());
 
         // One at a time, by cursor; the query is embedded once.
         let embedded = model.texts_embedded();
-        let first = list(&state, by_meaning("Dragon stories", Some(1), None))
+        let first = list(&state, search("Dragonkind", Some(1), None))
             .await
             .unwrap();
         assert_eq!(first.works.len(), 1);
         let cursor = first.next_cursor.clone().expect("a second page");
-        let second = list(
-            &state,
-            by_meaning("Dragon stories", Some(1), Some(cursor.clone())),
-        )
-        .await
-        .unwrap();
+        let second = list(&state, search("Dragonkind", Some(1), Some(cursor.clone())))
+            .await
+            .unwrap();
         assert_eq!(second.works.len(), 1);
         assert_ne!(first.works[0].id, second.works[0].id);
         assert_eq!(
@@ -636,22 +705,61 @@ mod tests {
             "the pages reuse the vector"
         );
 
-        // A cursor of a search by meaning is not one of a search by words.
-        let mut by_words = WorksQuery::default();
-        by_words.q = Some("Dragon stories".into());
-        by_words.cursor = Some(cursor);
-        let (code, _) = list(&state, by_words).await.unwrap_err();
-        assert_eq!(code, StatusCode::BAD_REQUEST);
-
-        // A query is a phrase, not a document.
-        let (code, message) = list(
+        // Text too long to be a query is read by its words alone.
+        let page = list(
             &state,
-            by_meaning(&"x".repeat(MAX_QUERY_BYTES + 1), None, None),
+            search(&"Dragonkind ".repeat(MAX_QUERY_BYTES / 8), None, None),
         )
         .await
-        .unwrap_err();
-        assert_eq!(code, StatusCode::BAD_REQUEST);
-        assert!(message.contains("at most"), "{message}");
+        .unwrap();
+        assert!(page.works.is_empty(), "{:?}", titles(&page));
+    }
+
+    #[tokio::test]
+    async fn a_name_leads_what_the_meaning_finds() {
+        let files = tempfile::tempdir().unwrap();
+        let model = FakeModel::new();
+        let (state, _library) = library(&files, Some(&model)).await;
+        crate::embedding::run_discover_embed(&state, &payload(&state).await, None)
+            .await
+            .unwrap();
+        let page = list(&state, search("The Dragon Returns", None, None))
+            .await
+            .unwrap();
+        assert_eq!(titles(&page), ["The Dragon Returns", "A Dragon Tale"]);
+        // What the query leaves out stays out, however alike it is.
+        let page = list(&state, search("Dragonkind -tale", None, None))
+            .await
+            .unwrap();
+        assert_eq!(titles(&page), ["The Dragon Returns"]);
+        // A fielded query asks for a name: the model is not asked.
+        let embedded = model.texts_embedded();
+        let page = list(&state, search("title:\"dragon tale\"", None, None))
+            .await
+            .unwrap();
+        assert_eq!(titles(&page), ["A Dragon Tale"]);
+        assert_eq!(model.texts_embedded(), embedded);
+    }
+
+    #[tokio::test]
+    async fn a_search_started_by_words_goes_on_by_words() {
+        let files = tempfile::tempdir().unwrap();
+        let model = FakeModel::new();
+        let (state, _library) = library(&files, Some(&model)).await;
+        let first = list(&state, search("Dragon", Some(1), None)).await.unwrap();
+        let cursor = first.next_cursor.clone().expect("a second page");
+        // The library is embedded between the two pages.
+        crate::embedding::run_discover_embed(&state, &payload(&state).await, None)
+            .await
+            .unwrap();
+        let embedded = model.texts_embedded();
+        let second = list(&state, search("Dragon", Some(1), Some(cursor)))
+            .await
+            .unwrap();
+        assert_eq!(second.works.len(), 1);
+        assert_ne!(first.works[0].id, second.works[0].id);
+        assert!(second.next_cursor.is_none());
+        assert_eq!(model.texts_embedded(), embedded);
     }
 
     #[tokio::test]
@@ -662,7 +770,7 @@ mod tests {
         crate::embedding::run_discover_embed(&state, &payload(&state).await, None)
             .await
             .unwrap();
-        let before = list(&state, by_meaning("Dragon stories", None, None))
+        let before = list(&state, search("Dragonkind", None, None))
             .await
             .unwrap();
         assert_eq!(before.works.len(), 2);
@@ -685,7 +793,7 @@ mod tests {
             status(&state).await,
             (MeaningState::Ready, MeaningState::Ready)
         );
-        let page = list(&state, by_meaning("Dragon stories", None, None))
+        let page = list(&state, search("Dragonkind", None, None))
             .await
             .unwrap();
         assert_eq!(page.works.len(), 2, "the new book has no vector yet");
@@ -702,7 +810,7 @@ mod tests {
         crate::embedding::run_discover_embed(&state, &payload(&state).await, None)
             .await
             .unwrap();
-        let page = list(&state, by_meaning("Dragon stories", None, None))
+        let page = list(&state, search("Dragonkind", None, None))
             .await
             .unwrap();
         assert_eq!(page.works.len(), 3);

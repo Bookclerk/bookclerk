@@ -361,23 +361,20 @@ async fn a_filtered_search_skips_matches_the_filters_drop() {
 }
 
 #[tokio::test]
-async fn a_search_refuses_a_bad_query_or_another_querys_cursor() {
+async fn a_search_refuses_another_querys_cursor_and_no_text() {
     let files = tempfile::tempdir().expect("tempdir");
     let (state, library, _ids) = library_with_three_works(&files).await;
     index_works(&state, &library).await;
 
-    let bad = refused(
+    let odd = list(
         &state,
         WorksQuery {
-            q: Some("title:(".into()),
+            q: Some("title:( [bio] \"".into()),
             ..WorksQuery::default()
         },
     )
     .await;
-    assert!(
-        matches!(&bad, Some((StatusCode::BAD_REQUEST, m)) if m.starts_with("invalid search query")),
-        "{bad:?}"
-    );
+    assert!(odd.works.is_empty(), "no text is a syntax error");
 
     let cursor = list(
         &state,
@@ -685,8 +682,10 @@ async fn the_detail_carries_the_callers_state_and_every_holder() {
             ),
             ("podcasts".to_string(), "podcasts".to_string()),
         ]),
+        Some(bookclerk_library::MatchPercent::nearest(83.0)),
     ))
     .expect("json");
+    assert_eq!(json["taste_match"], 83);
     assert_eq!(json["kind"], "podcast");
     assert_eq!(json["state"]["is_finished"], true);
     assert_eq!(json["state"]["rating_overall"], 4.5);

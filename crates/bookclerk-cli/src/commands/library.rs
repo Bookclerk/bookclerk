@@ -231,7 +231,7 @@ pub enum LibraryCommand {
     },
     /// Search the library's works by title, people, series or store id.
     Search {
-        /// Lucene-style query string.
+        /// Search text: names, `author:`, `series:` and other fields, quotes, `-word`, `OR`.
         query: String,
         /// Max results (0 = all).
         #[arg(short = 'n', long, default_value = "10")]
@@ -381,7 +381,7 @@ pub(crate) enum TagsCommand {
 }
 
 #[derive(Debug, Subcommand)]
-/// Nested `library filters` actions for named Lucene quick filters.
+/// Nested `library filters` actions for named quick filters.
 pub(crate) enum FilterCommand {
     /// List saved filters.
     List,
@@ -389,7 +389,7 @@ pub(crate) enum FilterCommand {
     Save {
         /// Saved filter name to create or overwrite.
         name: String,
-        /// Lucene-style query string.
+        /// Search text: names, `author:`, `series:` and other fields, quotes, `-word`, `OR`.
         query: String,
     },
     /// Delete a saved filter.

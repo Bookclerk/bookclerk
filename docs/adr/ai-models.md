@@ -127,7 +127,7 @@ it.
   who needs it.
 - Each node keeps the vectors it searches in a flat in-memory index,
   rebuilt from the table when the table changed. No engine specific
-  vector type or vector database is used. Search by meaning and "more
+  vector type or vector database is used. The Library's search and "more
   like this" read the index (see
   [Searching by meaning](../internals/discovery.md#searching-by-meaning));
   Discover reads the vectors of one ranking from the table.

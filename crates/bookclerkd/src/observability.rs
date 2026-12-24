@@ -203,18 +203,8 @@ async fn resource_base(
             .flatten()
             .map(|row| row.library_id)
             .unwrap_or_default(),
-        host_name: host_name(),
+        host_name: bookclerk_config::host_name(),
     }
-}
-
-/// This machine's host name, when the platform tells it.
-fn host_name() -> Option<String> {
-    std::fs::read_to_string("/proc/sys/kernel/hostname")
-        .ok()
-        .or_else(|| std::env::var("HOSTNAME").ok())
-        .or_else(|| std::env::var("COMPUTERNAME").ok())
-        .map(|name| name.trim().to_string())
-        .filter(|name| !name.is_empty())
 }
 
 /// The destination instances running here, by destination name.
@@ -571,7 +561,7 @@ mod tests {
         let resource = resource_base(&state, &library).await;
         assert_eq!(resource.service_version, env!("CARGO_PKG_VERSION"));
         assert!(!resource.library_id.is_empty());
-        assert_eq!(resource.host_name, host_name());
+        assert_eq!(resource.host_name, bookclerk_config::host_name());
         // No pipeline was started in this process: nothing to refresh.
         refresh(&state).await.unwrap();
         drop(state);

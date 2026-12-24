@@ -14,6 +14,7 @@ mod plugin_backups;
 mod plugin_migration_apply;
 mod scan_pass;
 mod scratch_remove;
+mod sign_in_refresh;
 mod source;
 pub(crate) mod statement_trace;
 mod store_download;
@@ -35,6 +36,8 @@ pub use plugin_backups::{
     capture_live_binding_units, export_registered_plugin_units, restore_plugin_backup_units,
     LiveBindingUnits,
 };
+pub use sign_in_refresh::RefreshLease;
+pub(crate) use sign_in_refresh::WAKE_LIMIT;
 pub(crate) use source::list_scope_accounts;
 pub use source::{ExternalSource, HandedPass, HandedScan, RefreshedCredentialSink};
 
