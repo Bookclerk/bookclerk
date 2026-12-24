@@ -37,21 +37,29 @@ name() {
   [ "$named" = service ] || named=other
 }
 
-if [ -n "${BOOKCLERK_FILES_DIR:-}" ]; then name "$BOOKCLERK_FILES_DIR"; fi
-if [ -n "${BOOKCLERK_CONFIG:-}" ]; then name "$BOOKCLERK_CONFIG"; fi
-value_next=
+# An option wins over its variable, as in the command itself.
+files_dir=${BOOKCLERK_FILES_DIR:-}
+config=${BOOKCLERK_CONFIG:-}
+value_of=
 for argument in "$@"; do
-  if [ -n "$value_next" ]; then
-    name "$argument"
-    value_next=
+  case "$value_of" in
+    files) files_dir=$argument ;;
+    config) config=$argument ;;
+  esac
+  if [ -n "$value_of" ]; then
+    value_of=
     continue
   fi
   case "$argument" in
     --) break ;;
-    --bookclerk-files | --bookclerkFiles | --config) value_next=yes ;;
-    --bookclerk-files=* | --bookclerkFiles=* | --config=*) name "${argument#*=}" ;;
+    --bookclerk-files | --bookclerkFiles) value_of=files ;;
+    --config) value_of=config ;;
+    --bookclerk-files=* | --bookclerkFiles=*) files_dir=${argument#*=} ;;
+    --config=*) config=${argument#*=} ;;
   esac
 done
+if [ -n "$files_dir" ]; then name "$files_dir"; fi
+if [ -n "$config" ]; then name "$config"; fi
 if [ "$named" = other ]; then
   exec "$program" "$@"
 fi

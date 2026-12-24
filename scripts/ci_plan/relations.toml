@@ -57,6 +57,8 @@ paths = ["third_party/sentencepiece-lite/**"]
 [[test_input]]
 package = "bookclerk-dev"
 paths = [
+    "LICENSE",
+    "config/config.example.toml",
     "crates/bookclerk-desktop/Cargo.toml",
     "crates/bookclerk-desktop/tauri.packaging.json",
     "packaging/desktop/**",
