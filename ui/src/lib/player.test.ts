@@ -842,6 +842,22 @@ describe("Player", () => {
     }
   });
 
+  it("counts playing or moving in the ended book as the listener's latest choice", async () => {
+    for (const press of ["resume", "seek"] as const) {
+      const w = world();
+      await w.player.play(TARGET);
+      w.audio.ready(100);
+      w.audio.at(100);
+      w.audio.paused = true;
+      w.audio.emit("ended");
+      await settle();
+      const latest = w.player.claim();
+      if (press === "resume") w.player.resume();
+      else w.player.seek(50_000);
+      expect(latest()).toBe(false);
+    }
+  });
+
   it("stays asleep when the timer fires as a track or the book ends", async () => {
     const chapters = [
       { title: "One", start_ms: 0, end_ms: 60_000, depth: 0 },

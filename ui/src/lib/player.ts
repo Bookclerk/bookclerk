@@ -1240,8 +1240,9 @@ export class Player {
     else if (flight.again && this.session === session) await this.report();
   }
 
-  /** Resumes the loaded edition. */
+  /** Resumes the loaded edition: a choice that overtakes a book still being looked up. */
   resume(): void {
+    this.claims += 1;
     if (!this.session) {
       // Still opening: play once it has. Otherwise open it again.
       if (this.state.status === "loading") this.wantPlay = true;
@@ -1295,6 +1296,8 @@ export class Player {
     const end = this.state.durationMs ?? Number.POSITIVE_INFINITY;
     const position = Math.min(Math.max(0, positionMs), end);
     this.movedToEnd = position >= end - END_REACH_MS;
+    // Going back into a book that ended is staying with it.
+    if (this.ended) this.claims += 1;
     const place = locate(this.durations, position);
     if (place.index !== this.track) {
       this.wantPlay = this.wantPlay || this.state.status === "playing";

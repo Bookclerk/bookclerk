@@ -71,10 +71,11 @@ export function goOnWhenBookEnds(): () => void {
     const player = webPlayer();
     // Whatever the listener presses from here on comes first.
     const latest = player.claim();
+    const wanted = () => playerSettings().goOn && latest();
     void playFirst({
-      wanted: () => playerSettings().goOn && latest(),
+      wanted,
       list: async () => (await upNext.read()).filter(rowOffersPlay).map((work) => work.id),
-      play: (workId) => startWork(workId, latest),
+      play: (workId) => startWork(workId, wanted),
       remove: (workId) => upNext.remove(workId),
     })
       .catch(() => {
