@@ -24771,6 +24771,368 @@
         "x-bookclerk-access": "The operator, a signed-in Owner, or a signed-in Administrator whose switch for it is on."
       }
     },
+    "/api/contributors/{id}/biography": {
+      "put": {
+        "tags": [
+          "Discover"
+        ],
+        "summary": "Writes this library's own biography of an author or narrator.",
+        "description": "The person's page shows it instead of what the stores and metadata\nproviders say. Only the operator, an Owner, or an Administrator whom an\nOwner lets fix the catalog may call it.",
+        "operationId": "put_person_biography",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The person's id, as their page gives it.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BiographyBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The biography is saved."
+          },
+          "400": {
+            "description": "The text is blank, too long or has control characters. As `text/plain`, when the body is not syntactically valid JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "a biography needs some text"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to parse the request body as JSON: expected value at line 1 column 1"
+              }
+            }
+          },
+          "401": {
+            "description": "No one is signed in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in first"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not an Administrator, or an Owner turned off fixing the catalog for them. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorMessage"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "route": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "error": "only an Administrator whom an Owner lets fix the catalog can write biographies"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such person.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "person not found"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than 2 MB.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to buffer the request body: length limit exceeded"
+              }
+            }
+          },
+          "415": {
+            "description": "The request did not declare a JSON body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Expected request with `Content-Type: application/json`"
+              }
+            }
+          },
+          "422": {
+            "description": "The JSON does not fit the body: a missing field, a wrong type or an unknown shape.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize the JSON body into the target type: missing field `text` at line 1 column 2"
+              }
+            }
+          },
+          "500": {
+            "description": "The biography could not be saved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the biography could not be saved"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, a signed-in Owner, or a signed-in Administrator whose switch for it is on."
+      },
+      "delete": {
+        "tags": [
+          "Discover"
+        ],
+        "summary": "Removes this library's own biography of an author or narrator, so their\npage shows what the stores and metadata providers say again.",
+        "description": "Also answers 204 when there was none. Only the operator, an Owner, or an\nAdministrator whom an Owner lets fix the catalog may call it.",
+        "operationId": "delete_person_biography",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The person's id, as their page gives it.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "This library has no biography of its own for the person."
+          },
+          "401": {
+            "description": "No one is signed in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in first"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not an Administrator, or an Owner turned off fixing the catalog for them. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorMessage"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "route": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "error": "only an Administrator whom an Owner lets fix the catalog can write biographies"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such person.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "person not found"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The biography could not be removed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the biography could not be saved"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, a signed-in Owner, or a signed-in Administrator whose switch for it is on."
+      }
+    },
     "/api/library/works/{id}/tags": {
       "get": {
         "tags": [
@@ -43105,7 +43467,7 @@
           "Discover"
         ],
         "summary": "Reads an author or narrator page: their held books, their series,\ntheir other books the pool knows and, on an author page, the narrators\nthey work with (on a narrator page, the top genres of their books).",
-        "description": "Reads stored data only. When the person's store text is missing or more\nthan a week old, a catalog fill is queued and `store.filling` is true.",
+        "description": "Reads stored data only. When the person's store text is missing or more\nthan a week old, a catalog fill is queued and `store.filling` is true;\nwhen the metadata providers were never asked about them, or more than a\nmonth ago, a person lookup is queued and `about.filling` is true.",
         "operationId": "get_person_page",
         "parameters": [
           {
@@ -71235,6 +71597,21 @@
         "format": "binary",
         "description": "A request body of raw bytes (a file upload), documented as\n`type: string, format: binary` so generated clients send the bytes\nrather than a JSON array."
       },
+      "BiographyBody": {
+        "type": "object",
+        "description": "`PUT /api/contributors/{id}/biography` body: the biography an\nAdministrator writes.",
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "The biography as plain text; paragraphs are separated by a blank\nline. At most 32,768 bytes once trimmed.",
+            "example": "James S. A. Corey is the pen name of Daniel Abraham and Ty Franck."
+          }
+        },
+        "additionalProperties": false
+      },
       "BoardRow": {
         "type": "object",
         "description": "One patron's place on the leaderboard.",
@@ -76877,6 +77254,14 @@
             "description": "Same-origin path of one of those works' covers.",
             "example": "/api/covers/eyJ1IjoiaHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYy5qcGcifQ"
           },
+          "picture_path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Same-origin path of the person's picture; absent for a series, and\nfor a person no source has a picture of.",
+            "example": "/api/covers/eyJ1IjoiaHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYS5qcGcifQ"
+          },
           "taste_match": {
             "oneOf": [
               {
@@ -79109,6 +79494,7 @@
           "file_probe",
           "edition_lookup",
           "passage_lookup",
+          "person_lookup",
           "personal_sync",
           "invalid"
         ]
@@ -86543,6 +86929,119 @@
           }
         }
       },
+      "PersonAboutJson": {
+        "type": "object",
+        "description": "Who a person is: the biography and picture to show, each from the first\nsource that has one. This library's own biography comes first, then a\nstore's, then the metadata providers' by plugin key.",
+        "required": [
+          "filling",
+          "editable"
+        ],
+        "properties": {
+          "biography": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PersonBiographyJson",
+                "description": "The biography; absent when no source has one."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "picture": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PersonPictureJson",
+                "description": "The picture; absent when no source has one."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "filling": {
+            "type": "boolean",
+            "description": "True while a lookup queued for this page has not finished: read the\npage again when the caller's jobs change.",
+            "example": false
+          },
+          "editable": {
+            "type": "boolean",
+            "description": "True when the caller may write this library's own biography\n(`PUT /api/contributors/{id}/biography`).",
+            "example": true
+          }
+        }
+      },
+      "PersonBiographyJson": {
+        "type": "object",
+        "description": "The biography a person page shows.",
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "The biography as plain text; a blank line separates paragraphs.",
+            "example": "James S. A. Corey is the pen name of Daniel Abraham and Ty Franck."
+          },
+          "source": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PersonCreditJson",
+                "description": "Where it came from; absent for one this library wrote."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "PersonCreditJson": {
+        "type": "object",
+        "description": "Where a biography or picture came from, for its credit line.",
+        "required": [
+          "provider"
+        ],
+        "properties": {
+          "provider": {
+            "type": "string",
+            "description": "PluginKey of the store or metadata provider that gave it.",
+            "example": "wikipedia"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who wrote or publishes it, as the provider names them; absent for a\nstore's own text, which goes by the store's name.",
+            "example": "Wikipedia"
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The page it was read from. A store's page is absent for a caller\nwho may not see store links.",
+            "example": "https://en.wikipedia.org/w/index.php?title=James_S._A._Corey&oldid=1"
+          },
+          "credit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who made the picture, when the source says; show it with the\npicture.",
+            "example": "Gage Skidmore"
+          },
+          "licence": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The licence it is shared under: an SPDX identifier for a biography,\na plain name for a picture.",
+            "example": "CC-BY-SA-4.0"
+          }
+        }
+      },
       "PersonPageJson": {
         "type": "object",
         "description": "`GET /api/contributors/{id}`.",
@@ -86551,6 +87050,7 @@
           "name",
           "role",
           "store",
+          "about",
           "held",
           "series",
           "others",
@@ -86575,6 +87075,10 @@
           "store": {
             "$ref": "#/components/schemas/StoreTextJson",
             "description": "What a store says about the person."
+          },
+          "about": {
+            "$ref": "#/components/schemas/PersonAboutJson",
+            "description": "Their biography and picture, with where each came from."
           },
           "held": {
             "type": "array",
@@ -86632,6 +87136,25 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "PersonPictureJson": {
+        "type": "object",
+        "description": "The picture a person page shows.",
+        "required": [
+          "image_path",
+          "source"
+        ],
+        "properties": {
+          "image_path": {
+            "type": "string",
+            "description": "Same-origin path of the picture.",
+            "example": "/api/covers/eyJ1IjoiaHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYy5qcGcifQ"
+          },
+          "source": {
+            "$ref": "#/components/schemas/PersonCreditJson",
+            "description": "Where it came from."
           }
         }
       },

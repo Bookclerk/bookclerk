@@ -397,6 +397,10 @@ pub use store::{
     LINKED_FEED_EVERY, LINKED_SOURCE_PREFIX, LINKED_STORE_PREFIX,
 };
 pub use store::{
+    parse_biography_request, BiographyBody, BiographyText, PersonProfile, PersonStoreId,
+    PersonToLookUp, WrittenBiography, MAX_WRITTEN_BIOGRAPHY_BYTES, PERSON_REFRESH,
+};
+pub use store::{
     parse_follow_request, parse_series_wish_request, FollowEntityId, FollowRequest,
     SeriesWishRequest, MAX_FOLLOW_ID_BYTES, MAX_TRACK_KEY_BYTES,
 };

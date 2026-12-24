@@ -790,6 +790,54 @@ test("recording tabs move on every key press before the pages arrive", async ({ 
   await expect(page.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", "series-track-tab-0");
 });
 
+test("an administrator writes and removes this library's biography", async ({ page }) => {
+  await serveSamples(page, "owner");
+  const path = "/api/contributors/ctb-theo-marsh";
+  const sample = answer("owner", "GET", path, null, undefined, "role=narrator")!.json as {
+    about: object;
+  };
+  let written: string | null = null;
+  let refuse = true;
+  await page.route(`**${path}?**`, (route) =>
+    route.fulfill({
+      json: {
+        ...sample,
+        about: { ...sample.about, ...(written ? { biography: { text: written } } : {}) },
+      },
+    }),
+  );
+  await page.route(`**${path}/biography`, async (route) => {
+    if (route.request().method() === "DELETE") written = null;
+    else if (refuse) {
+      refuse = false;
+      return route.fulfill({ status: 400, json: { error: "a biography needs some text" } });
+    } else written = (route.request().postDataJSON() as { text: string }).text;
+    return route.fulfill({ status: 204 });
+  });
+
+  await page.goto(APP_ORIGIN + "/narrators/ctb-theo-marsh");
+  const about = page.getByRole("region", { name: "About Theo Marsh" });
+  await expect(about).toContainText("No biography of Theo Marsh yet.");
+  await about.getByRole("button", { name: "Write one" }).click();
+  const box = about.getByRole("textbox", { name: "Biography" });
+  await expect(box).toBeFocused();
+  await expect(about.getByRole("button", { name: "Save" })).toBeDisabled();
+  await box.fill("Reads the long ones. ".repeat(80));
+  await about.getByRole("button", { name: "Save" }).click();
+  await expect(about.getByRole("alert")).toContainText("a biography needs some text");
+  await about.getByRole("button", { name: "Save" }).click();
+
+  await expect(about).toContainText("Written by a librarian here.");
+  await about.getByRole("button", { name: "Read more" }).click();
+  await expect(about.getByRole("button", { name: "Show less" })).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  );
+  await about.getByRole("button", { name: "Edit" }).click();
+  await about.getByRole("button", { name: "Remove ours" }).click();
+  await expect(about).toContainText("No biography of Theo Marsh yet.");
+});
+
 /** Deterministic local rows for exercising the sentinel beyond a full first page. */
 function localPageRows(count: number) {
   const sample = answer("owner", "GET", "/api/library/works")!.json as { works: object[] };

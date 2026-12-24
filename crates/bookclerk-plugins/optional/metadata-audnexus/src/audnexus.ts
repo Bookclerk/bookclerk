@@ -2,8 +2,10 @@
  * Audnexus request building and response mapping, without I/O.
  *
  * Audnexus (<https://audnex.us>) serves Audible catalog metadata and chapter
- * layouts by ASIN, with no Audible account. It has no title search, so this
- * provider answers `lookup` and `chapters` only.
+ * layouts by ASIN, with no Audible account, and Audible's author pages by
+ * author ASIN. It has no title search, and its author search by name finds
+ * other people, so this provider answers `lookup`, `chapters` and `person`,
+ * all by ASIN.
  *
  * Every function here is pure: the guest entrypoint and the unit tests drive
  * the same code, and the network calls live in `client.ts`. Responses are
@@ -19,7 +21,11 @@ import type {
   Identifier,
   MetadataChapter,
   MetadataChapters,
+  MetadataPerson,
+  MetadataPersonParams,
   MetadataRecord,
+  PersonBiography,
+  PersonPicture,
   SeriesEntry,
 } from "@bookclerk/plugin-sdk/workerd";
 
@@ -47,11 +53,34 @@ export const MAX_DEPTH = 8;
 /** Longest text kept from any one response field, in UTF-16 code units. */
 export const MAX_TEXT = 16384;
 
+/** Longest biography, in UTF-8 bytes (the ABI's `maxBiographyBytes`). */
+export const MAX_BIOGRAPHY_BYTES = 32_768;
+
+/** Longest address, in UTF-8 bytes (the ABI's `maxPersonFieldBytes`). */
+export const MAX_ADDRESS_BYTES = 2_048;
+
+/** Plugin whose ids for people are Audible author ASINs. */
+export const AUTHOR_ID_SOURCE = "audible";
+
 /** Marketplaces Audnexus serves, by the `region` value it expects. */
 export const REGIONS = ["us", "ca", "uk", "au", "fr", "de", "jp", "it", "in", "es"] as const;
 
 /** One Audnexus `region` value. */
 export type Region = (typeof REGIONS)[number];
+
+/** Language Audible's author pages are written in, by region. */
+const REGION_LANGUAGES: Readonly<Record<Region, string>> = {
+  us: "en",
+  ca: "en",
+  uk: "en",
+  au: "en",
+  fr: "fr",
+  de: "de",
+  jp: "ja",
+  it: "it",
+  in: "en",
+  es: "es",
+};
 
 /** A failure the entrypoint turns into a `PluginError` with the same code. */
 export class ProviderFailure extends Error {
@@ -404,6 +433,131 @@ export function chaptersFromBody(body: unknown): MetadataChapters {
   const runtime = whole(b.runtimeLengthMs, Number.MAX_SAFE_INTEGER);
   if (runtime !== undefined && runtime > 0) layout.runtimeMs = runtime;
   return layout;
+}
+
+/**
+ * The author to ask about: the person's Audible author ASIN, in a region
+ * whose author pages are written in a language the library reads.
+ *
+ * The id's own marketplace is used when its language is wanted, else the
+ * first region with the most preferred wanted language, else (no wanted
+ * language is served) the id's marketplace, whose picture still helps.
+ *
+ * @param params - The host's request.
+ * @returns The ASIN and region, or `undefined` when the person has no
+ *   Audible author ASIN.
+ */
+export function authorRequest(
+  params: Pick<MetadataPersonParams, "ids" | "languages">,
+): AsinRequest | undefined {
+  for (const id of params.ids) {
+    if (id.source !== AUTHOR_ID_SOURCE) continue;
+    const asin = normalizeAsin(id.value);
+    if (asin === undefined) continue;
+    const own = normalizeRegion(id.marketplace);
+    const wanted = wantedLanguages(params.languages);
+    if (wanted.length === 0 || wanted.includes(REGION_LANGUAGES[own])) return { asin, region: own };
+    for (const language of wanted) {
+      const region = REGIONS.find((r) => REGION_LANGUAGES[r] === language);
+      if (region !== undefined) return { asin, region };
+    }
+    return { asin, region: own };
+  }
+  return undefined;
+}
+
+/**
+ * The primary subtags of language tags, lower-cased.
+ *
+ * @param tags - Language tags such as `en-GB`.
+ * @returns The subtags, in order.
+ */
+function wantedLanguages(tags: readonly string[]): string[] {
+  return tags.map((tag) => tag.split(/[-_]/)[0]?.toLowerCase() ?? "").filter((t) => t !== "");
+}
+
+/**
+ * URL of an author's page.
+ *
+ * @param request - Author ASIN and region.
+ * @returns The URL.
+ */
+export function authorUrl(request: AsinRequest): string {
+  return `${ORIGIN}/authors/${request.asin}?region=${request.region}`;
+}
+
+/** Control characters other than a line feed. */
+const CONTROL = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g;
+
+/**
+ * A biography as plain text: `\n` line breaks, no other control
+ * characters, at most one blank line in a row, cut at a word to
+ * {@link MAX_BIOGRAPHY_BYTES}.
+ *
+ * @param value - Untrusted `description` value.
+ * @returns The text, or `undefined` when nothing is left.
+ */
+function biographyText(value: unknown): string | undefined {
+  const raw = text(value)
+    ?.replace(/\r\n?/g, "\n")
+    .replace(CONTROL, " ")
+    .replace(/[^\S\n]*\n[^\S\n]*/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  if (raw === undefined || raw === "") return undefined;
+  const encoder = new TextEncoder();
+  if (encoder.encode(raw).length <= MAX_BIOGRAPHY_BYTES) return raw;
+  // The ellipsis takes three bytes; a cut code point is dropped.
+  const bytes = encoder.encode(raw).subarray(0, MAX_BIOGRAPHY_BYTES - 3);
+  const cut = new TextDecoder().decode(bytes).replace(/\uFFFD+$/, "");
+  return `${cut.replace(/\s+\S*$/, "")}\u2026`;
+}
+
+/**
+ * An `https://` address the host accepts: a host, no user name, no white
+ * space or control character, at most {@link MAX_ADDRESS_BYTES} bytes.
+ *
+ * @param value - Untrusted JSON value.
+ * @returns The address, or `undefined`.
+ */
+function httpsAddress(value: unknown): string | undefined {
+  const address = text(value);
+  if (address === undefined || /[\s\p{Cc}]/u.test(address)) return undefined;
+  if (!/^https:\/\/[^/?#@]/.test(address) || !URL.canParse(address)) return undefined;
+  if (/^[^/?#]*@/.test(address.slice("https://".length))) return undefined;
+  return new TextEncoder().encode(address).length <= MAX_ADDRESS_BYTES ? address : undefined;
+}
+
+/**
+ * Maps an Audnexus author to the person's biography and picture.
+ *
+ * @param body - Parsed `/authors/{asin}` body.
+ * @param request - The author ASIN and region asked for.
+ * @param languages - The languages the host asked for (any when empty).
+ * @returns What the page says; both lists are empty when the body is not the
+ *   asked author's.
+ */
+export function personFromAuthor(
+  body: unknown,
+  request: AsinRequest,
+  languages: readonly string[],
+): MetadataPerson {
+  const person: MetadataPerson = { biographies: [], pictures: [] };
+  const b = object(body);
+  if (typeof b?.asin !== "string" || normalizeAsin(b.asin) !== request.asin) return person;
+  const language = REGION_LANGUAGES[request.region];
+  const wanted = wantedLanguages(languages);
+  const biography = biographyText(b.description);
+  if (biography !== undefined && (wanted.length === 0 || wanted.includes(language))) {
+    const entry: PersonBiography = { language, text: biography, sourceName: "Audnexus" };
+    person.biographies.push(entry);
+  }
+  const imageUrl = httpsAddress(b.image);
+  if (imageUrl !== undefined) {
+    const entry: PersonPicture = { imageUrl, sourceName: "Audnexus" };
+    person.pictures.push(entry);
+  }
+  return person;
 }
 
 /**

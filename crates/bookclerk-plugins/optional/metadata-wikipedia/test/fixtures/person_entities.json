@@ -1,0 +1,38 @@
+{
+  "entities": {
+    "Q12053543": {
+      "type": "item",
+      "id": "Q12053543",
+      "claims": {
+        "P18": [
+          {
+            "mainsnak": {
+              "snaktype": "value",
+              "property": "P18",
+              "datavalue": {
+                "value": "Scott Brick.jpg",
+                "type": "string"
+              },
+              "datatype": "commonsMedia"
+            },
+            "type": "statement",
+            "rank": "normal"
+          }
+        ]
+      },
+      "sitelinks": {
+        "enwiki": {
+          "site": "enwiki",
+          "title": "Scott Brick",
+          "badges": []
+        },
+        "dewiki": {
+          "site": "dewiki",
+          "title": "Scott Brick",
+          "badges": []
+        }
+      }
+    }
+  },
+  "success": 1
+}

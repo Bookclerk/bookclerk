@@ -8,7 +8,7 @@
  */
 import { BookclerkEntrypoint, MetadataEntrypoint, PluginError, } from "@bookclerk/plugin-sdk/workerd";
 import { ProviderFailure } from "./audnexus.js";
-import { chapters, lookup } from "./client.js";
+import { chapters, lookup, person } from "./client.js";
 import { VERSION } from "./version.js";
 /**
  * Runs `call`, turning a `ProviderFailure` into a `PluginError` with its code.
@@ -29,7 +29,7 @@ export async function guarded(call) {
 }
 /** How the isolate reaches Audnexus. */
 const OPTIONS = { fetch: (url, init) => fetch(url, init), version: VERSION };
-/** `metadata` entrypoint: book records and chapter layouts by ASIN. */
+/** `metadata` entrypoint: book records, chapter layouts and authors by ASIN. */
 export class Metadata extends MetadataEntrypoint {
     /**
      * Reports ready without a request, so a probe never spends Audnexus's
@@ -57,6 +57,15 @@ export class Metadata extends MetadataEntrypoint {
      */
     chapters(params) {
         return guarded(() => chapters(OPTIONS, params));
+    }
+    /**
+     * Biography and picture of a person with an Audible author ASIN.
+     *
+     * @param params - The person's ids and the wanted languages.
+     * @returns What the author page says; empty lists for everyone else.
+     */
+    person(params) {
+        return guarded(() => person(OPTIONS, params));
     }
 }
 /** Identity the host merges over `plugin.toml`. */

@@ -141,7 +141,11 @@ export function EntityBrowseGrid({ kind, reload = 0 }: { kind: EntityKind; reloa
                 className="group flex flex-col gap-1.5 rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-teal/50"
               >
                 <span className="block aspect-square w-full overflow-hidden rounded-md bg-fold shadow-sm">
-                  <CoverThumb path={tile.cover_path} size={360} className="h-full w-full" />
+                  <CoverThumb
+                    path={tile.picture_path ?? tile.cover_path}
+                    size={360}
+                    className="h-full w-full"
+                  />
                 </span>
                 <span className="line-clamp-2 text-sm font-medium text-ink group-hover:underline">
                   {tile.name}

@@ -107,6 +107,14 @@ shows their books in your library, their series, their other books and
 the narrators they work with; a narrator's page groups their other books
 by genre.
 
+Author and narrator pages show a picture and a biography when a source has
+one, with a line that says where each came from. They come from the store
+that sells the books, or from the Audnexus and Wikipedia plugins when your
+library runs them. An administrator can select **Write one** (or **Write our own**) to write the
+library's own biography, which everyone sees instead, and later **Edit** it or
+remove it with **Remove ours**. Without a picture, the page shows the
+person's initials.
+
 When a series is sold as more than one kind of recording, such as a
 narration and a full-cast dramatisation, its page shows one tab for each,
 with how many of that kind you have. It opens on the kind you have most

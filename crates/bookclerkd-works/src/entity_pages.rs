@@ -6,7 +6,9 @@
 //! shared listing pool, and the store's description from `store_entities`.
 //! When that text is missing or older than a week, opening the page
 //! queues a catalog fill and says so; the page reads again when the job
-//! ends (see `docs/internals/discovery.md`).
+//! ends (see `docs/internals/discovery.md`). A person's biography and
+//! picture may also come from the metadata providers, looked up the same
+//! way by a person lookup, and an Administrator may write the biography.
 //!
 //! Patron scopes apply as everywhere: a scope that hides the series' or
 //! person's name makes the page not found, held works outside the scope
@@ -19,10 +21,11 @@ use std::sync::Arc;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
+use bookclerk_control_plane::AdminControl;
 use bookclerk_discover::{MissingPrice, Recommendation};
 use bookclerk_library::{
-    BrowseKind, EntityBrowseCursor, EntityRef, EntityStoreText, Follow, FollowKind, LibraryStore,
-    MatchPercent, PersonRole, RecordingTrack, TrackGroup, WorkFacet, WorkScope,
+    BiographyBody, BrowseKind, EntityBrowseCursor, EntityRef, EntityStoreText, Follow, FollowKind,
+    LibraryStore, MatchPercent, PersonRole, RecordingTrack, TrackGroup, WorkFacet, WorkScope,
 };
 use serde::{Deserialize, Serialize};
 
@@ -91,6 +94,76 @@ pub(crate) struct StoreTextJson {
     /// read the page again when the caller's jobs change.
     #[schema(example = false)]
     filling: bool,
+}
+
+/// Where a biography or picture came from, for its credit line.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub(crate) struct PersonCreditJson {
+    /// PluginKey of the store or metadata provider that gave it.
+    #[schema(example = "wikipedia")]
+    provider: String,
+    /// Who wrote or publishes it, as the provider names them; absent for a
+    /// store's own text, which goes by the store's name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "Wikipedia")]
+    name: Option<String>,
+    /// The page it was read from. A store's page is absent for a caller
+    /// who may not see store links.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "https://en.wikipedia.org/w/index.php?title=James_S._A._Corey&oldid=1")]
+    url: Option<String>,
+    /// Who made the picture, when the source says; show it with the
+    /// picture.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "Gage Skidmore")]
+    credit: Option<String>,
+    /// The licence it is shared under: an SPDX identifier for a biography,
+    /// a plain name for a picture.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "CC-BY-SA-4.0")]
+    licence: Option<String>,
+}
+
+/// The biography a person page shows.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub(crate) struct PersonBiographyJson {
+    /// The biography as plain text; a blank line separates paragraphs.
+    #[schema(example = "James S. A. Corey is the pen name of Daniel Abraham and Ty Franck.")]
+    text: String,
+    /// Where it came from; absent for one this library wrote.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<PersonCreditJson>,
+}
+
+/// The picture a person page shows.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub(crate) struct PersonPictureJson {
+    /// Same-origin path of the picture.
+    #[schema(example = "/api/covers/eyJ1IjoiaHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYy5qcGcifQ")]
+    image_path: String,
+    /// Where it came from.
+    source: PersonCreditJson,
+}
+
+/// Who a person is: the biography and picture to show, each from the first
+/// source that has one. This library's own biography comes first, then a
+/// store's, then the metadata providers' by plugin key.
+#[derive(Debug, Default, Serialize, utoipa::ToSchema)]
+pub(crate) struct PersonAboutJson {
+    /// The biography; absent when no source has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    biography: Option<PersonBiographyJson>,
+    /// The picture; absent when no source has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    picture: Option<PersonPictureJson>,
+    /// True while a lookup queued for this page has not finished: read the
+    /// page again when the caller's jobs change.
+    #[schema(example = false)]
+    filling: bool,
+    /// True when the caller may write this library's own biography
+    /// (`PUT /api/contributors/{id}/biography`).
+    #[schema(example = true)]
+    editable: bool,
 }
 
 /// One entry of a series page, in reading order.
@@ -242,6 +315,8 @@ pub struct PersonPageJson {
     role: RoleParam,
     /// What a store says about the person.
     store: StoreTextJson,
+    /// Their biography and picture, with where each came from.
+    about: PersonAboutJson,
     /// Their books the library holds, by title.
     held: Vec<WorkSummaryJson>,
     /// The series of their books, by name.
@@ -330,6 +405,11 @@ pub(crate) struct EntityTileJson {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "/api/covers/eyJ1IjoiaHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYy5qcGcifQ")]
     cover_path: Option<String>,
+    /// Same-origin path of the person's picture; absent for a series, and
+    /// for a person no source has a picture of.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "/api/covers/eyJ1IjoiaHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYS5qcGcifQ")]
+    picture_path: Option<String>,
     /// How well the held works it names go with the caller's taste together, 0 to 100:
     /// the average of the matches known among those the caller may see; absent
     /// when fewer than two are.
@@ -660,6 +740,110 @@ async fn store_text(
     }
 }
 
+/// The biography and picture of `person` to show, and a lookup asked for
+/// when they are due.
+///
+/// # Errors
+///
+/// A 500 when the stored biographies cannot be read.
+async fn person_about(
+    state: &AppState,
+    library: &LibraryStore,
+    headers: &HeaderMap,
+    person: &str,
+    store: &EntityStoreText,
+    sees_links: bool,
+    route: &str,
+) -> Result<PersonAboutJson, WorksError> {
+    let written = library
+        .written_biography(person)
+        .await
+        .map_err(|e| read_failed(route, &e))?;
+    let profiles = library
+        .person_profiles(person)
+        .await
+        .map_err(|e| read_failed(route, &e))?;
+    let filling = crate::person_lookup::want_page_person(state, library, person).await;
+    let editable =
+        crate::auth::library_administrator(state, headers, Some(AdminControl::FixCatalog))
+            .await
+            .is_ok();
+    let store_url = store
+        .profile
+        .as_ref()
+        .and_then(|p| p.page_url.clone())
+        .filter(|_| sees_links);
+    let of_store = |provider: &str, url: Option<String>| PersonCreditJson {
+        provider: provider.to_string(),
+        name: None,
+        url,
+        credit: None,
+        licence: None,
+    };
+    let store_biography = store
+        .profile
+        .as_ref()
+        .and_then(|p| p.description.clone())
+        .filter(|text| !text.trim().is_empty())
+        .zip(store.profile_key.as_ref())
+        .map(|(text, key)| PersonBiographyJson {
+            text,
+            source: Some(of_store(&key.scheme, store_url.clone())),
+        });
+    let biography = written
+        .map(|w| PersonBiographyJson {
+            text: w.text,
+            source: None,
+        })
+        .or(store_biography)
+        .or_else(|| {
+            profiles.iter().find_map(|p| {
+                let b = p.biography.clone()?;
+                Some(PersonBiographyJson {
+                    text: b.text,
+                    source: Some(PersonCreditJson {
+                        provider: p.provider.clone(),
+                        name: Some(b.source_name),
+                        url: b.source_url,
+                        credit: None,
+                        licence: b.licence,
+                    }),
+                })
+            })
+        });
+    let store_picture = store.image.as_ref().and_then(|(key, url)| {
+        // The store's page belongs to the profile, not to another id's image.
+        let page = store_url
+            .clone()
+            .filter(|_| store.profile_key.as_ref() == Some(key));
+        Some(PersonPictureJson {
+            image_path: state.covers.path_for(url)?,
+            source: of_store(&key.scheme, page),
+        })
+    });
+    let picture = store_picture.or_else(|| {
+        profiles.into_iter().find_map(|p| {
+            let picture = p.picture?;
+            Some(PersonPictureJson {
+                image_path: state.covers.path_for(&picture.image_url)?,
+                source: PersonCreditJson {
+                    provider: p.provider,
+                    name: Some(picture.source_name),
+                    url: picture.source_url,
+                    credit: picture.credit,
+                    licence: picture.licence,
+                },
+            })
+        })
+    });
+    Ok(PersonAboutJson {
+        biography,
+        picture,
+        filling,
+        editable,
+    })
+}
+
 /// The people credited in `role` on `works`, most works first, without
 /// those the scope hides by name.
 async fn people_by_count(
@@ -883,7 +1067,9 @@ pub(crate) async fn get_series_page(
 /// they work with (on a narrator page, the top genres of their books).
 ///
 /// Reads stored data only. When the person's store text is missing or more
-/// than a week old, a catalog fill is queued and `store.filling` is true.
+/// than a week old, a catalog fill is queued and `store.filling` is true;
+/// when the metadata providers were never asked about them, or more than a
+/// month ago, a person lookup is queued and `about.filling` is true.
 #[utoipa::path(
     get,
     path = "/api/contributors/{id}",
@@ -995,6 +1181,16 @@ pub(crate) async fn get_person_page(
         RoleParam::Narrator => genre_rows(&others),
         RoleParam::Author => Vec::new(),
     };
+    let about = person_about(
+        &state,
+        &library,
+        &headers,
+        &page.person.id,
+        &page.store,
+        sees_prices,
+        ROUTE,
+    )
+    .await?;
     let store = store_text(&state, &library, page.store, sees_prices).await;
     let follow_kind = match role {
         RoleParam::Author => FollowKind::Author,
@@ -1016,12 +1212,160 @@ pub(crate) async fn get_person_page(
         name: page.person.name,
         role,
         store,
+        about,
         held,
         series,
         others,
         collaborators,
         genres,
     }))
+}
+
+/// The person `id` names, for a caller who may write their biography: the
+/// operator, an Owner, or an Administrator whom an Owner lets fix the
+/// catalog.
+///
+/// # Errors
+///
+/// 401 or 403 for another caller, 404 for no such person, 500 when either
+/// cannot be read.
+async fn editable_person(
+    state: &AppState,
+    library: &LibraryStore,
+    headers: &HeaderMap,
+    id: &str,
+    route: &str,
+) -> Result<EntityRef, axum::response::ErrorResponse> {
+    crate::auth::library_administrator(state, headers, Some(AdminControl::FixCatalog))
+        .await
+        .map_err(|refusal| {
+            refusal.answer(|status| {
+                let message = if status == StatusCode::UNAUTHORIZED {
+                    "sign in first"
+                } else if status == StatusCode::INTERNAL_SERVER_ERROR {
+                    "your permissions could not be read"
+                } else {
+                    "only an Administrator whom an Owner lets fix the catalog can write biographies"
+                };
+                (status, Json(ErrorMessage::new(message)))
+            })
+        })?;
+    let person = library
+        .resolve_contributor(id)
+        .await
+        .map_err(|e| read_failed(route, &e))?
+        .ok_or_else(|| not_found("person"))?;
+    Ok(person)
+}
+
+/// Stores `body` as this library's biography of the person `id` names, or
+/// removes it when there is none.
+///
+/// # Errors
+///
+/// As [`editable_person`], a 400 for a body outside the bounds, or a 500
+/// when it cannot be saved.
+async fn write_biography(
+    state: &AppState,
+    headers: &HeaderMap,
+    id: &str,
+    body: Option<&BiographyBody>,
+    route: &str,
+) -> Result<StatusCode, axum::response::ErrorResponse> {
+    let library = state.library_snapshot().await;
+    let person = editable_person(state, &library, headers, id, route).await?;
+    // The same parse the fuzz target drives (`parse_biography_request`).
+    let text = body
+        .map(BiographyBody::validate)
+        .transpose()
+        .map_err(|error| {
+            let message = match error {
+                bookclerk_library::LibraryError::Invalid(message) => message,
+                other => other.to_string(),
+            };
+            (StatusCode::BAD_REQUEST, Json(ErrorMessage::new(message)))
+        })?;
+    library
+        .set_written_biography(&person.id, text.as_ref(), chrono::Utc::now())
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, route, "a biography could not be saved");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorMessage::new("the biography could not be saved")),
+            )
+        })?;
+    tracing::info!(contributor_id = %person.id, written = text.is_some(), "biography changed");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Writes this library's own biography of an author or narrator.
+///
+/// The person's page shows it instead of what the stores and metadata
+/// providers say. Only the operator, an Owner, or an Administrator whom an
+/// Owner lets fix the catalog may call it.
+#[utoipa::path(
+    put,
+    path = "/api/contributors/{id}/biography",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::SWITCHED_ADMINISTRATORS_RULE))),
+    params(("id" = String, Path, description = "The person's id, as their page gives it.")),
+    request_body = BiographyBody,
+    responses(
+        (status = 204, description = "The biography is saved."),
+        (status = 400, description = "The text is blank, too long or has control characters.", body = ErrorMessage, example = json!({"error": "a biography needs some text"})),
+        (status = 401, description = "No one is signed in.", body = ErrorMessage, example = json!({"error": "sign in first"})),
+        (status = 403, description = "The caller is not an Administrator, or an Owner turned off fixing the catalog for them.", body = ErrorMessage, example = json!({"error": "only an Administrator whom an Owner lets fix the catalog can write biographies"})),
+        (status = 404, description = "No such person.", body = ErrorMessage, example = json!({"error": "person not found"})),
+        (status = 500, description = "The biography could not be saved.", body = ErrorMessage, example = json!({"error": "the biography could not be saved"})),
+    ),
+)]
+pub(crate) async fn put_person_biography(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<BiographyBody>,
+) -> Result<StatusCode, axum::response::ErrorResponse> {
+    write_biography(
+        &state,
+        &headers,
+        &id,
+        Some(&body),
+        "PUT /api/contributors/{id}/biography",
+    )
+    .await
+}
+
+/// Removes this library's own biography of an author or narrator, so their
+/// page shows what the stores and metadata providers say again.
+///
+/// Also answers 204 when there was none. Only the operator, an Owner, or an
+/// Administrator whom an Owner lets fix the catalog may call it.
+#[utoipa::path(
+    delete,
+    path = "/api/contributors/{id}/biography",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::SWITCHED_ADMINISTRATORS_RULE))),
+    params(("id" = String, Path, description = "The person's id, as their page gives it.")),
+    responses(
+        (status = 204, description = "This library has no biography of its own for the person."),
+        (status = 401, description = "No one is signed in.", body = ErrorMessage, example = json!({"error": "sign in first"})),
+        (status = 403, description = "The caller is not an Administrator, or an Owner turned off fixing the catalog for them.", body = ErrorMessage, example = json!({"error": "only an Administrator whom an Owner lets fix the catalog can write biographies"})),
+        (status = 404, description = "No such person.", body = ErrorMessage, example = json!({"error": "person not found"})),
+        (status = 500, description = "The biography could not be removed.", body = ErrorMessage, example = json!({"error": "the biography could not be saved"})),
+    ),
+)]
+pub(crate) async fn delete_person_biography(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<StatusCode, axum::response::ErrorResponse> {
+    write_biography(
+        &state,
+        &headers,
+        &id,
+        None,
+        "DELETE /api/contributors/{id}/biography",
+    )
+    .await
 }
 
 /// The top genres of `cards`, each with its cards' works in order.
@@ -1108,6 +1452,16 @@ async fn browse(
             .into_iter()
             .map(|s| (s.id.clone(), s.cover_path().map(str::to_string)))
             .collect();
+    let pictures: HashMap<String, String> = match kind {
+        BrowseKind::Series => HashMap::new(),
+        BrowseKind::Person(_) => {
+            let ids: Vec<String> = page.rows.iter().map(|r| r.entity.id.clone()).collect();
+            library
+                .person_pictures(&ids)
+                .await
+                .map_err(|e| read_failed(route, &e))?
+        }
+    };
     let facet = match kind {
         BrowseKind::Series => WorkFacet::Series,
         BrowseKind::Person(PersonRole::Author) => WorkFacet::Author,
@@ -1127,6 +1481,9 @@ async fn browse(
                 .cover_work_id
                 .as_ref()
                 .and_then(|w| covers.get(w).cloned().flatten()),
+            picture_path: pictures
+                .get(&r.entity.id)
+                .and_then(|url| state.covers.path_for(url)),
             id: r.entity.id,
             name: r.entity.name,
             works: r.works,

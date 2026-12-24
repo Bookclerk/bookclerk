@@ -1,7 +1,7 @@
 # Audnexus metadata provider
 
-A `metadata` plugin (id `audnexus`) that answers audiobook lookups and
-chapter layouts from [Audnexus](https://audnex.us), which serves Audible
+A `metadata` plugin (id `audnexus`) that answers audiobook lookups,
+chapter layouts and authors' biographies and pictures from [Audnexus](https://audnex.us), which serves Audible
 catalog data without an Audible account. It runs in `workerd` and reaches
 only `api.audnex.us`.
 
@@ -10,6 +10,11 @@ only `api.audnex.us`.
   marketplace Audnexus does not serve falls back to `us`).
 - `chapters` returns the first ASIN's chapter layout in pre-order, with the
   brand intro and outro lengths and whether the offsets are exact.
+- `person` returns the biography and picture on an author's Audible page.
+  It needs the author's Audible ASIN (the `audible` source's id for the
+  person), so it answers nothing for narrators, who have none. The region is
+  the id's marketplace, or one whose pages are in a language the library
+  reads.
 - `search` is not served: Audnexus has no title search.
 - `health` answers without a request.
 

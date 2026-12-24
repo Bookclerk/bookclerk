@@ -107,6 +107,8 @@ pub mod discover;
 pub mod holdings;
 /// The library's `library_model` module, re-exported with its tests beside it.
 pub mod library_model;
+/// The library's `person_profiles` module, re-exported with its tests beside it.
+pub mod person_profiles;
 /// The library's `recording_tracks` module, re-exported with its tests beside it.
 pub mod recording_tracks;
 /// The library's `retention` module, re-exported with its tests beside it.

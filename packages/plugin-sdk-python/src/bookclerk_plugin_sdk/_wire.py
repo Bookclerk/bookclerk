@@ -5697,6 +5697,165 @@ _metadata_passages_reply_codec = _Codec(1, 1, _write_metadata_passages_reply, _r
 """Wire codec for ``MetadataPassagesReply`` (1 data words, 1 pointers)."""
 
 
+def _write_person_id(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["source"])
+    s.set_text(1, v["value"])
+    if v.get("marketplace") is not None:
+        s.set_text(2, v["marketplace"])
+
+
+def _read_person_id(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "source": s.get_text(0),
+        "value": s.get_text(1),
+    }
+    marketplace = s.get_text(2)
+    if not (marketplace == ""):
+        out["marketplace"] = marketplace
+    return out
+
+
+_person_id_codec = _Codec(0, 3, _write_person_id, _read_person_id)
+"""Wire codec for ``PersonId`` (0 data words, 3 pointers)."""
+
+
+def _write_metadata_person_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["name"])
+    s.set_u16_list(1, [_ord(A.CREDIT_ROLES, v, "CreditRole") for v in v["roles"]])
+    items = s.init_struct_list(2, len(v["ids"]), 0, 3)
+    for item, elem in zip(items, v["ids"], strict=True):
+        _person_id_codec.write(item, elem, caps)
+    items = s.init_struct_list(3, len(v["workIdentifiers"]), 1, 2)
+    for item, elem in zip(items, v["workIdentifiers"], strict=True):
+        _identifier_codec.write(item, elem, caps)
+    s.set_text_list(4, v["languages"])
+
+
+def _read_metadata_person_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "name": s.get_text(0),
+        "roles": [_from_ord(A.CREDIT_ROLES, v, "CreditRole") for v in s.get_u16_list(1)],
+        "ids": [_person_id_codec.read(item, caps) for item in s.get_struct_list(2, 0, 3)],
+        "workIdentifiers": [_identifier_codec.read(item, caps) for item in s.get_struct_list(3, 1, 2)],
+        "languages": s.get_text_list(4),
+    }
+
+
+_metadata_person_params_codec = _Codec(0, 5, _write_metadata_person_params, _read_metadata_person_params)
+"""Wire codec for ``MetadataPersonParams`` (0 data words, 5 pointers)."""
+
+
+def _write_person_biography(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["language"])
+    s.set_text(1, v["text"])
+    s.set_text(2, v["sourceName"])
+    if v.get("sourceUrl") is not None:
+        s.set_text(3, v["sourceUrl"])
+    if v.get("revision") is not None:
+        s.set_text(4, v["revision"])
+    if v.get("licence") is not None:
+        s.set_text(5, v["licence"])
+
+
+def _read_person_biography(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "language": s.get_text(0),
+        "text": s.get_text(1),
+        "sourceName": s.get_text(2),
+    }
+    source_url = s.get_text(3)
+    if not (source_url == ""):
+        out["sourceUrl"] = source_url
+    revision = s.get_text(4)
+    if not (revision == ""):
+        out["revision"] = revision
+    licence = s.get_text(5)
+    if not (licence == ""):
+        out["licence"] = licence
+    return out
+
+
+_person_biography_codec = _Codec(0, 6, _write_person_biography, _read_person_biography)
+"""Wire codec for ``PersonBiography`` (0 data words, 6 pointers)."""
+
+
+def _write_person_picture(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["imageUrl"])
+    s.set_text(1, v["sourceName"])
+    if v.get("sourceUrl") is not None:
+        s.set_text(2, v["sourceUrl"])
+    if v.get("credit") is not None:
+        s.set_text(3, v["credit"])
+    if v.get("licence") is not None:
+        s.set_text(4, v["licence"])
+
+
+def _read_person_picture(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "imageUrl": s.get_text(0),
+        "sourceName": s.get_text(1),
+    }
+    source_url = s.get_text(2)
+    if not (source_url == ""):
+        out["sourceUrl"] = source_url
+    credit = s.get_text(3)
+    if not (credit == ""):
+        out["credit"] = credit
+    licence = s.get_text(4)
+    if not (licence == ""):
+        out["licence"] = licence
+    return out
+
+
+_person_picture_codec = _Codec(0, 5, _write_person_picture, _read_person_picture)
+"""Wire codec for ``PersonPicture`` (0 data words, 5 pointers)."""
+
+
+def _write_metadata_person(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    items = s.init_struct_list(0, len(v["biographies"]), 0, 6)
+    for item, elem in zip(items, v["biographies"], strict=True):
+        _person_biography_codec.write(item, elem, caps)
+    items = s.init_struct_list(1, len(v["pictures"]), 0, 5)
+    for item, elem in zip(items, v["pictures"], strict=True):
+        _person_picture_codec.write(item, elem, caps)
+
+
+def _read_metadata_person(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "biographies": [_person_biography_codec.read(item, caps) for item in s.get_struct_list(0, 0, 6)],
+        "pictures": [_person_picture_codec.read(item, caps) for item in s.get_struct_list(1, 0, 5)],
+    }
+
+
+_metadata_person_codec = _Codec(0, 2, _write_metadata_person, _read_metadata_person)
+"""Wire codec for ``MetadataPerson`` (0 data words, 2 pointers)."""
+
+
+def _write_metadata_person_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    kind = v["kind"]
+    if kind == "ok":
+        s.set_u16(0, 0)
+        _metadata_person_codec.write(s.init_struct(0, 0, 2), v["value"], caps)
+    elif kind == "err":
+        s.set_u16(0, 1)
+        _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
+    else:
+        raise ValueError(f"unknown MetadataPersonReply union member: {kind}")
+
+
+def _read_metadata_person_reply(s: _StructReader, caps: _CapTable) -> Any:
+    disc = s.get_u16(0)
+    if disc == 0:
+        return {"kind": "ok", "value": _metadata_person_codec.read(s.get_struct(0, 0, 2), caps)}
+    elif disc == 1:
+        return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
+    raise ValueError(f"unknown MetadataPersonReply union member: {disc}")
+
+
+_metadata_person_reply_codec = _Codec(1, 1, _write_metadata_person_reply, _read_metadata_person_reply)
+"""Wire codec for ``MetadataPersonReply`` (1 data words, 1 pointers)."""
+
+
 def _write_media_download_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_text_list(0, v["urls"])
     s.set_u32(0, v["maxBytes"])
@@ -13026,6 +13185,36 @@ def _read_metadata_provider_passages_results(s: _StructReader, caps: _CapTable) 
 
 _metadata_provider_passages_results_codec = _Codec(0, 1, _write_metadata_provider_passages_results, _read_metadata_provider_passages_results)
 """Wire codec for ``MetadataProviderPassagesResults`` (0 data words, 1 pointers)."""
+
+
+def _write_metadata_provider_person_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("params") is not None:
+        _metadata_person_params_codec.write(s.init_struct(0, 0, 5), v["params"], caps)
+
+
+def _read_metadata_provider_person_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "params": _metadata_person_params_codec.read(s.get_struct(0, 0, 5), caps),
+    }
+
+
+_metadata_provider_person_params_codec = _Codec(0, 1, _write_metadata_provider_person_params, _read_metadata_provider_person_params)
+"""Wire codec for ``MetadataProviderPersonParams`` (0 data words, 1 pointers)."""
+
+
+def _write_metadata_provider_person_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _metadata_person_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_metadata_provider_person_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _metadata_person_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_metadata_provider_person_results_codec = _Codec(0, 1, _write_metadata_provider_person_results, _read_metadata_provider_person_results)
+"""Wire codec for ``MetadataProviderPersonResults`` (0 data words, 1 pointers)."""
 
 
 def _write_media_downloader_health_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:

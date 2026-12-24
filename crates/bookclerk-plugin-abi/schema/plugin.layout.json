@@ -13065,6 +13065,142 @@
         }
       ]
     },
+    "MetadataPerson": {
+      "name": "MetadataPerson",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 2,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "biographies",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "PersonBiography"
+            }
+          },
+          "offset": 0
+        },
+        {
+          "name": "pictures",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "PersonPicture"
+            }
+          },
+          "offset": 1
+        }
+      ]
+    },
+    "MetadataPersonParams": {
+      "name": "MetadataPersonParams",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 5,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "name",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "roles",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "enum",
+              "name": "CreditRole"
+            }
+          },
+          "offset": 1
+        },
+        {
+          "name": "ids",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "PersonId"
+            }
+          },
+          "offset": 2
+        },
+        {
+          "name": "workIdentifiers",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "Identifier"
+            }
+          },
+          "offset": 3
+        },
+        {
+          "name": "languages",
+          "codeOrder": 4,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "text"
+            }
+          },
+          "offset": 4
+        }
+      ]
+    },
+    "MetadataPersonReply": {
+      "name": "MetadataPersonReply",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 2,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "ok",
+          "codeOrder": 0,
+          "discriminantValue": 0,
+          "type": {
+            "kind": "struct",
+            "name": "MetadataPerson"
+          },
+          "offset": 0
+        },
+        {
+          "name": "err",
+          "codeOrder": 1,
+          "discriminantValue": 1,
+          "type": {
+            "kind": "struct",
+            "name": "PluginError"
+          },
+          "offset": 0
+        }
+      ]
+    },
     "MetadataProvider.chapters$Params": {
       "name": "MetadataProvider.chapters$Params",
       "file": "plugin.capnp",
@@ -13249,6 +13385,46 @@
           "type": {
             "kind": "struct",
             "name": "MetadataPassagesReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "MetadataProvider.person$Params": {
+      "name": "MetadataProvider.person$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "params",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "MetadataPersonParams"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "MetadataProvider.person$Results": {
+      "name": "MetadataProvider.person$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "MetadataPersonReply"
           },
           "offset": 0
         }
@@ -16727,6 +16903,162 @@
             "name": "ByteSource"
           },
           "offset": 1
+        }
+      ]
+    },
+    "PersonBiography": {
+      "name": "PersonBiography",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 6,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "language",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "text",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        },
+        {
+          "name": "sourceName",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 2
+        },
+        {
+          "name": "sourceUrl",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 3
+        },
+        {
+          "name": "revision",
+          "codeOrder": 4,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 4
+        },
+        {
+          "name": "licence",
+          "codeOrder": 5,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 5
+        }
+      ]
+    },
+    "PersonId": {
+      "name": "PersonId",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 3,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "source",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "value",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        },
+        {
+          "name": "marketplace",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 2
+        }
+      ]
+    },
+    "PersonPicture": {
+      "name": "PersonPicture",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 5,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "imageUrl",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "sourceName",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        },
+        {
+          "name": "sourceUrl",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 2
+        },
+        {
+          "name": "credit",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 3
+        },
+        {
+          "name": "licence",
+          "codeOrder": 4,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 4
         }
       ]
     },
@@ -25082,6 +25414,12 @@
           "ordinal": 5,
           "params": "MetadataProvider.passages$Params",
           "results": "MetadataProvider.passages$Results"
+        },
+        {
+          "name": "person",
+          "ordinal": 6,
+          "params": "MetadataProvider.person$Params",
+          "results": "MetadataProvider.person$Results"
         }
       ]
     },
@@ -25645,6 +25983,11 @@
       "file": "plugin.capnp",
       "value": 256
     },
+    "maxBiographyBytes": {
+      "name": "maxBiographyBytes",
+      "file": "plugin.capnp",
+      "value": 32768
+    },
     "maxChangesCursorBytes": {
       "name": "maxChangesCursorBytes",
       "file": "plugin.capnp",
@@ -26019,6 +26362,36 @@
       "name": "maxPassages",
       "file": "plugin.capnp",
       "value": 8
+    },
+    "maxPersonEntries": {
+      "name": "maxPersonEntries",
+      "file": "plugin.capnp",
+      "value": 8
+    },
+    "maxPersonFieldBytes": {
+      "name": "maxPersonFieldBytes",
+      "file": "plugin.capnp",
+      "value": 2048
+    },
+    "maxPersonIds": {
+      "name": "maxPersonIds",
+      "file": "plugin.capnp",
+      "value": 16
+    },
+    "maxPersonLabelBytes": {
+      "name": "maxPersonLabelBytes",
+      "file": "plugin.capnp",
+      "value": 128
+    },
+    "maxPersonLanguages": {
+      "name": "maxPersonLanguages",
+      "file": "plugin.capnp",
+      "value": 8
+    },
+    "maxPersonWorkIds": {
+      "name": "maxPersonWorkIds",
+      "file": "plugin.capnp",
+      "value": 32
     },
     "maxPersonalStateBatch": {
       "name": "maxPersonalStateBatch",

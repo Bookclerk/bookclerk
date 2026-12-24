@@ -1560,6 +1560,131 @@ pub async fn fetch_series_listing(
     Ok(reply.get("product").and_then(parse_series_listing))
 }
 
+/// The locale a marketplace's own pages use, which the contributor reply
+/// needs to pick the biography's language.
+///
+/// # Arguments
+///
+/// * `region` - Marketplace / region code (`us`, `uk`, …).
+#[must_use]
+pub fn region_locale(region: &str) -> &'static str {
+    match region.trim().to_ascii_lowercase().as_str() {
+        "ca" => "en-CA",
+        "uk" | "gb" => "en-GB",
+        "au" => "en-AU",
+        "fr" => "fr-FR",
+        "de" => "de-DE",
+        "jp" => "ja-JP",
+        "it" => "it-IT",
+        "in" => "en-IN",
+        "es" => "es-ES",
+        "br" => "pt-BR",
+        _ => "en-US",
+    }
+}
+
+/// What Audible says about an author itself.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ContributorProfile {
+    /// The author's name as Audible prints it in the asked locale.
+    pub name: Option<String>,
+    /// The author's biography as plain text; blank lines separate
+    /// paragraphs.
+    pub biography: Option<String>,
+    /// Absolute `https` address of the author's photo.
+    pub image_url: Option<String>,
+}
+
+/// Reads a contributor reply (`contributor`) into the author's profile.
+///
+/// The biography keeps its line breaks as `\n`, at most one blank line in a
+/// row, and drops other control characters. The photo is kept only when it
+/// looks like an absolute `https` URL.
+///
+/// # Arguments
+///
+/// * `contributor` - The `contributor` object of the reply.
+///
+/// # Returns
+///
+/// The profile; every field is absent when the reply has none of them.
+#[must_use]
+pub fn parse_contributor(contributor: &Value) -> ContributorProfile {
+    let text = |key: &str| contributor.get(key).and_then(Value::as_str);
+    ContributorProfile {
+        name: text("name")
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+            .map(str::to_string),
+        biography: text("bio").and_then(plain_paragraphs),
+        image_url: text("profile_image_url").and_then(bookclerk_storefront::records::sample_url),
+    }
+}
+
+/// `raw` as plain text: `\n` line breaks, each line trimmed, at most one
+/// blank line in a row and no control characters; `None` when nothing is
+/// left.
+fn plain_paragraphs(raw: &str) -> Option<String> {
+    let mut out = String::with_capacity(raw.len());
+    let mut blank = false;
+    for line in raw.replace("\r\n", "\n").split(['\n', '\r']) {
+        let line: String = line.chars().filter(|c| !c.is_control()).collect();
+        let line = line.trim();
+        if line.is_empty() {
+            blank = true;
+            continue;
+        }
+        if !out.is_empty() {
+            out.push_str(if blank { "\n\n" } else { "\n" });
+        }
+        blank = false;
+        out.push_str(line);
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// What Audible says about the author `author_asin` names.
+///
+/// # Arguments
+///
+/// * `http` - Public catalog client.
+/// * `origin` - Catalog origin for the marketplace ([`catalog_origin`]).
+/// * `region` - Marketplace, which picks the biography's language.
+/// * `author_asin` - Audible's ASIN for the author.
+///
+/// # Returns
+///
+/// `None` when the ASIN is invalid or Audible does not know it.
+///
+/// # Errors
+///
+/// Returns the request or parse error.
+pub async fn fetch_contributor(
+    http: &Client,
+    origin: &str,
+    region: &str,
+    author_asin: &str,
+) -> Result<Option<ContributorProfile>> {
+    let asin = author_asin.trim().to_ascii_uppercase();
+    if !is_valid_asin(&asin) {
+        return Ok(None);
+    }
+    let response = http
+        .get(format!("{origin}/1.0/catalog/contributors/{asin}"))
+        .query(&[("locale", region_locale(region))])
+        .send()
+        .await
+        .map_err(|err| CatalogError::Http(err.to_string()))?;
+    if response.status() == StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    let reply: Value = checked(response)?
+        .json()
+        .await
+        .map_err(|err| CatalogError::Http(err.to_string()))?;
+    Ok(reply.get("contributor").map(parse_contributor))
+}
+
 /// The product's `sample_url`, trimmed, when it looks like an absolute
 /// `https` URL with a host and no spaces or control characters. The host
 /// parses it again before it fetches anything.
@@ -2356,6 +2481,38 @@ mod tests {
         assert_eq!(series.books[3].1, None);
         assert!(parse_series_listing(&serde_json::json!({"asin": "B000000001"})).is_none());
         assert!(parse_series_listing(&serde_json::json!({"relationships": []})).is_none());
+    }
+
+    /// A contributor reply keeps the biography's paragraphs as plain text
+    /// and only an `https` photo.
+    #[test]
+    fn a_contributor_has_a_plain_biography_and_an_https_photo() {
+        let profile = parse_contributor(&serde_json::json!({
+            "contributor_id": "B000AP9A6K",
+            "name": " Ann Author ",
+            "bio": " Ann writes.\r\nOften.\r\n\r\n\r\n\u{7}She lives by the sea. ",
+            "profile_image_url": "https://images.example/ann.jpg"
+        }));
+        assert_eq!(profile.name.as_deref(), Some("Ann Author"));
+        assert_eq!(
+            profile.biography.as_deref(),
+            Some("Ann writes.\nOften.\n\nShe lives by the sea.")
+        );
+        assert_eq!(
+            profile.image_url.as_deref(),
+            Some("https://images.example/ann.jpg")
+        );
+        let empty = parse_contributor(&serde_json::json!({
+            "bio": "\r\n ", "name": 7, "profile_image_url": "http://images.example/ann.jpg"
+        }));
+        assert_eq!(empty, ContributorProfile::default());
+    }
+
+    #[test]
+    fn each_marketplace_asks_in_its_own_language() {
+        assert_eq!(region_locale("gb"), "en-GB");
+        assert_eq!(region_locale(" DE "), "de-DE");
+        assert_eq!(region_locale("nowhere"), "en-US");
     }
 
     /// Every marketplace a detail lookup tries reaches its own catalog, so

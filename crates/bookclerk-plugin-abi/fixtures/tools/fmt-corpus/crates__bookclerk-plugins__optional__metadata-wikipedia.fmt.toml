@@ -32,6 +32,11 @@ path = "wikipedia.js"
 type = "js"
 
 [[modules]]
+name = "people.js"
+path = "people.js"
+type = "js"
+
+[[modules]]
 name = "version.js"
 path = "version.js"
 type = "js"
@@ -58,6 +63,7 @@ domains = [
     "www.wikidata.org",
     "query.wikidata.org",
     "*.wikipedia.org",
+    "commons.wikimedia.org",
 ]
 
 [capabilities.network.own_user_agent]
@@ -65,5 +71,6 @@ hosts = [
     "www.wikidata.org",
     "query.wikidata.org",
     "*.wikipedia.org",
+    "commons.wikimedia.org",
 ]
 reason = "Wikimedia's API policy asks every client to name itself and a contact in the User-Agent, and limits clients that do not, so the plugin sends its own with the contact email setting."
