@@ -19167,6 +19167,9 @@ var AdapterDatabaseSession = class extends RpcTarget {
     return Promise.resolve();
   }
 };
+function scopeGranted(granted, scope) {
+  return granted.includes(scope) || granted.includes(scope.replace(/@.*(?=:)/, ""));
+}
 var EVENTS_METHODS = ["publish", "read"];
 var NOTIFY_METHODS = ["raise"];
 var AI_METHODS = ["run"];
@@ -19248,7 +19251,11 @@ function invocationEnv(rawEnv, context, waitUntil) {
     if (context.storage)
       merged.WORK_FS = context.storage;
     if (context.events) {
-      merged.EVENTS = settledBinding(context.events, EVENTS_METHODS);
+      const scopes = Array.isArray(context.scopes) ? context.scopes : [];
+      merged.EVENTS = {
+        ...settledBinding(context.events, EVENTS_METHODS),
+        granted: (scope) => scopeGranted(scopes, scope)
+      };
     }
     if (context.notify) {
       merged.NOTIFY = settledBinding(context.notify, NOTIFY_METHODS);

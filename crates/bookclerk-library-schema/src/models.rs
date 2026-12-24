@@ -2971,6 +2971,15 @@ pub struct EventCatalogSubscription {
     /// [`EVENT_DELIVERY_DEFAULT_RETENTION_SECS`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_retention_secs: Option<u32>,
+    /// Whether the subscriber may learn who an event is about. Without it
+    /// the filter is matched against what the subscriber would receive
+    /// ([`crate::host_events::payload_without_identity`]), so a filter on a
+    /// patron's id matches nothing instead of revealing the patron.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub identity: bool,
+    /// Plugin keys whose events are accepted; empty accepts any publisher.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub from: Vec<String>,
 }
 
 /// Serde skip predicate for zero delays.
@@ -2998,6 +3007,8 @@ impl EventCatalogSubscription {
             dead_letter_queue: None,
             retry_delay_secs: 0,
             message_retention_secs: None,
+            identity: false,
+            from: Vec::new(),
         }
     }
 
@@ -3015,6 +3026,8 @@ impl EventCatalogSubscription {
             dead_letter_queue: None,
             retry_delay_secs: 0,
             message_retention_secs: None,
+            identity: false,
+            from: Vec::new(),
         }
     }
 
@@ -3155,6 +3168,59 @@ pub struct EventWakeGrant {
     /// Intersected payload object filter; `None` / empty object matches any payload.
     #[serde(default)]
     pub filter: Option<serde_json::Value>,
+    /// Whether the filter may look at who an event is about, as on
+    /// [`EventCatalogSubscription::identity`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub identity: bool,
+    /// Plugin keys whose events may wake the delivery; empty accepts any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub from: Vec<String>,
+}
+
+/// The parts of an event a filter or wake grant is matched against.
+#[derive(Debug, Clone, Copy)]
+pub struct EventFacts<'a> {
+    /// Event type.
+    pub event_type: &'a str,
+    /// Payload schema version.
+    pub schema_version: i64,
+    /// Account on the envelope; may be empty.
+    pub account_id: &'a str,
+    /// Plugin key of the publisher; may be empty.
+    pub source: &'a str,
+    /// Stored JSON payload.
+    pub payload: &'a str,
+}
+
+impl EventFacts<'_> {
+    /// Whether `filter` matches what a subscriber gets of the payload.
+    ///
+    /// # Arguments
+    ///
+    /// * `filter` - Top-level payload values to match; `None` matches all.
+    /// * `identity` - Whether the subscriber may learn who the event is
+    ///   about.
+    fn matches(&self, filter: Option<&serde_json::Value>, identity: bool) -> bool {
+        // Only a filter reads the payload, so events that no subscriber
+        // filters are never parsed.
+        let unfiltered = filter.is_none_or(
+            |filter| matches!(filter, serde_json::Value::Object(keys) if keys.is_empty()),
+        );
+        if unfiltered || identity {
+            return event_filter_matches(filter, self.payload);
+        }
+        let payload = crate::host_events::payload_without_identity(
+            self.event_type,
+            self.account_id,
+            self.payload,
+        );
+        event_filter_matches(filter, &payload)
+    }
+
+    /// Whether the publisher is one of `from`; an empty list accepts any.
+    fn published_by(&self, from: &[String]) -> bool {
+        from.is_empty() || from.iter().any(|key| key == self.source)
+    }
 }
 
 /// Merge declared and requested payload filters; `None` on a same-key conflict.
@@ -3241,6 +3307,8 @@ pub fn wake_grants_from_subscriptions(
         grants.push(EventWakeGrant {
             schema_versions: sub.schema_versions.clone(),
             filter,
+            identity: sub.identity,
+            from: sub.from.clone(),
         });
     }
     if grants.is_empty() {
@@ -3254,8 +3322,7 @@ pub fn wake_grants_from_subscriptions(
 pub fn event_matches_wake_grants(
     grants_json: &str,
     legacy_filter_json: &str,
-    schema_version: i64,
-    payload: &str,
+    event: &EventFacts<'_>,
 ) -> bool {
     let grants_json = grants_json.trim();
     if grants_json.is_empty() || grants_json == "[]" {
@@ -3264,7 +3331,7 @@ pub fn event_matches_wake_grants(
         } else {
             serde_json::from_str(legacy_filter_json).ok()
         };
-        return event_filter_matches(filter.as_ref(), payload);
+        return event.matches(filter.as_ref(), false);
     }
     let Ok(grants) = serde_json::from_str::<Vec<EventWakeGrant>>(grants_json) else {
         return false;
@@ -3273,8 +3340,9 @@ pub fn event_matches_wake_grants(
         grant
             .schema_versions
             .iter()
-            .any(|v| i64::from(*v) == schema_version)
-            && event_filter_matches(grant.filter.as_ref(), payload)
+            .any(|v| i64::from(*v) == event.schema_version)
+            && event.published_by(&grant.from)
+            && event.matches(grant.filter.as_ref(), grant.identity)
     })
 }
 
@@ -3305,12 +3373,14 @@ pub fn subscription_matches_event(
         // Plugin-owned queues carry opaque messages: the name is the contract.
         return true;
     }
+    let facts = event.facts();
     sub.event_type == event.event_type
         && sub
             .schema_versions
             .iter()
             .any(|v| i64::from(*v) == event.schema_version)
-        && event_filter_matches(sub.filter.as_ref(), &event.payload)
+        && facts.published_by(&sub.from)
+        && facts.matches(sub.filter.as_ref(), sub.identity)
 }
 
 /// Enabled catalog rows that match `event` type, schema version, and filter.
@@ -3389,6 +3459,18 @@ impl DomainEventRecord {
     #[must_use]
     pub fn is_queue_message(&self) -> bool {
         self.queue_name != CORE_EVENTS_QUEUE
+    }
+
+    /// What subscriptions and wake grants match against.
+    #[must_use]
+    pub fn facts(&self) -> EventFacts<'_> {
+        EventFacts {
+            event_type: &self.event_type,
+            schema_version: self.schema_version,
+            account_id: &self.account_id,
+            source: &self.source,
+            payload: &self.payload,
+        }
     }
 }
 
@@ -3496,35 +3578,88 @@ mod wake_grant_tests {
 
     #[test]
     fn event_matches_wake_grants_honors_schema_and_filter() {
+        let facts = |schema_version, payload| EventFacts {
+            event_type: "book_acquired",
+            schema_version,
+            account_id: "",
+            source: "audible",
+            payload,
+        };
         let grants = serde_json::to_string(&[EventWakeGrant {
             schema_versions: vec![1],
             filter: Some(serde_json::json!({"source": "audible"})),
+            identity: false,
+            from: Vec::new(),
+        }])
+        .unwrap();
+        let audible = r#"{"source":"audible"}"#;
+        assert!(event_matches_wake_grants(&grants, "", &facts(1, audible)));
+        assert!(!event_matches_wake_grants(&grants, "", &facts(2, audible)));
+        assert!(!event_matches_wake_grants(
+            &grants,
+            "",
+            &facts(1, r#"{"source":"libro"}"#)
+        ));
+        assert!(event_matches_wake_grants("", audible, &facts(2, audible)));
+    }
+
+    #[test]
+    fn a_filter_sees_a_person_only_with_identity() {
+        let event = EventFacts {
+            event_type: "progress_updated",
+            schema_version: 1,
+            account_id: "",
+            source: "",
+            payload: r#"{"userId":"u1","editionId":"e1"}"#,
+        };
+        let grant = |identity| {
+            serde_json::to_string(&[EventWakeGrant {
+                schema_versions: vec![1],
+                filter: Some(serde_json::json!({"userId": "u1"})),
+                identity,
+                from: Vec::new(),
+            }])
+            .unwrap()
+        };
+        assert!(event_matches_wake_grants(&grant(true), "", &event));
+        assert!(!event_matches_wake_grants(&grant(false), "", &event));
+        // A row stored before grants were structured says nothing about
+        // identity, so it never matches on one.
+        assert!(!event_matches_wake_grants("", r#"{"userId":"u1"}"#, &event));
+        assert!(event_matches_wake_grants(
+            "",
+            r#"{"editionId":"e1"}"#,
+            &event
+        ));
+    }
+
+    #[test]
+    fn a_wake_accepts_only_the_named_publishers() {
+        let event = |source| EventFacts {
+            event_type: "price_dropped",
+            schema_version: 1,
+            account_id: "",
+            source,
+            payload: "{}",
+        };
+        let grants = serde_json::to_string(&[EventWakeGrant {
+            schema_versions: vec![1],
+            filter: None,
+            identity: false,
+            from: vec!["platform:bookclerk/source-chirp".into()],
         }])
         .unwrap();
         assert!(event_matches_wake_grants(
             &grants,
             "",
-            1,
-            r#"{"source":"audible"}"#
+            &event("platform:bookclerk/source-chirp")
         ));
         assert!(!event_matches_wake_grants(
             &grants,
             "",
-            2,
-            r#"{"source":"audible"}"#
+            &event("source-chirp")
         ));
-        assert!(!event_matches_wake_grants(
-            &grants,
-            "",
-            1,
-            r#"{"source":"libro"}"#
-        ));
-        assert!(event_matches_wake_grants(
-            "",
-            r#"{"source":"audible"}"#,
-            2,
-            r#"{"source":"audible"}"#
-        ));
+        assert!(!event_matches_wake_grants(&grants, "", &event("")));
     }
 }
 

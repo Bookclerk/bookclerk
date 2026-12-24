@@ -196,7 +196,7 @@ export function usePlugins(server: ServerSettings, onSessionExpired: () => void)
     async (grant: PluginConsentGrantDraft) => {
       if (!prompt) return;
       const { consent, turnOn } = prompt;
-      const { settingDestinations, ...fields } = grant;
+      const { settingDestinations, turnOff, ...fields } = grant;
       setApproving(true);
       setPromptError(null);
       try {
@@ -205,6 +205,7 @@ export function usePlugins(server: ServerSettings, onSessionExpired: () => void)
           fields,
           consent.plugin_key,
           settingDestinations,
+          turnOff,
         );
       } catch (err) {
         if (isApiError(err) && err.status === 401) expired.current();
@@ -214,7 +215,8 @@ export function usePlugins(server: ServerSettings, onSessionExpired: () => void)
         setApproving(false);
       }
       setPrompt(null);
-      if (turnOn && !pluginOn(turnOn)) await deploy(turnOn, "present");
+      // An answer without a scope the plugin needs has turned it off.
+      if (turnOn && !turnOff && !pluginOn(turnOn)) await deploy(turnOn, "present");
       // Reading the settings again reads the consents again too.
       else await run(() => Promise.resolve(), "The settings could not be read again.");
     },

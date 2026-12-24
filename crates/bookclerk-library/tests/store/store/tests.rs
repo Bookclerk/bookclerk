@@ -4522,6 +4522,8 @@ fn audible_v1_wake_grants() -> String {
     serde_json::to_string(&[EventWakeGrant {
         schema_versions: vec![1],
         filter: Some(serde_json::json!({"source": "audible"})),
+        identity: false,
+        from: Vec::new(),
     }])
     .unwrap()
 }

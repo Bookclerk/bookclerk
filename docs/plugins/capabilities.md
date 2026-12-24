@@ -312,8 +312,11 @@ host and port; a `domains` entry doesn't cover it. The consent token is
 the library's public address and keep them for the plugin (see
 [Inbound webhooks](abi.md#inbound-webhooks-webhooks)). It grants no
 network reach: the plugin only reads, or with `respond = true` answers,
-requests the host already checked, for its own instance and rows. The consent token is
-`webhooks`.
+requests the host already checked, for its own instance and rows. The
+consent token is `webhooks`. Each webhook with `respond = true` has a token
+of its own, `webhook_respond:<name>`, because its answers speak for the
+library to an outside service. Without it the host doesn't start the plugin
+for that webhook.
 
 ### Values from the host
 
@@ -498,10 +501,61 @@ another process of the same plugin may be starting.
 
 Consent is keyed by `entrypoints`, the granted bindings (`[vars]`,
 `[secrets]`, `[work_fs]`, `[oauth]`, `[sockets]`, `[[kv_namespaces]]`,
-`[[databases]]`, `[[buckets]]`, `[[metrics.datasets]]`), every `[[events.producers]]` type, every
-`[triggers] crons` schedule (`cron:<schedule>`), every model task under
+`[[databases]]`, `[[buckets]]`, `[[metrics.datasets]]`), every
+[scope](#scopes-what-a-plugin-learns-and-sends) of its events, every webhook
+it answers (`webhook_respond:<name>`), every `[triggers] crons` schedule (`cron:<schedule>`), every model task under
 `[ai].calls` (`ai:<task>`), and every host value (`host_env:<NAME>`,
 `host_file:<path>`). There is no separate method list.
+
+### Scopes: what a plugin learns and sends
+
+A plugin learns about the library through [events](abi.md#host-events). The
+operator approves them as scopes, which group events into plain sentences.
+The consent screen shows them under **What it learns and sends**.
+
+| Scope | What the plugin learns | Events |
+| --- | --- | --- |
+| `library.books:read` | Which books are in the library, and when their details change | `edition_linked`, `edition_updated` |
+| `library.downloads:read` | Which books are downloaded or uploaded, and when | `book_queued`, `book_download_started`, `book_acquired`, `book_acquire_failed`, `book_acquire_reset`, `ingest_batch_finished` |
+| `library.holdings:read` | Which books are bought or shared, and when one is lost | `holding_added`, `holding_removed`, `holding_access_ended`, `holding_access_restored` |
+| `activity.wishlist:read` | When the wishlist changes | `wishlist_added`, `wishlist_updated`, `wishlist_removed` |
+| `activity.follows:read` | Which series, authors and narrators are followed | `follow_added`, `follow_updated`, `follow_removed` |
+| `activity.progress:read` | Which books are started, finished or shelved, and how far along they are | `progress_started`, `progress_updated`, `progress_finished`, `progress_synced`, `reading_status_changed` |
+| `activity.ratings:read` | How books are rated | `rating_saved`, `rating_removed` |
+| `activity.reviews:read` | Which books are reviewed, without the text | `review_saved`, `review_removed` |
+| `plugins.<event>:read` | An event other plugins send, from any plugin or, as `plugins.<event>@<plugin key>:read`, from one | That event |
+| `plugins.<event>:write` | Nothing: the plugin sends this event, and other plugins can receive it | That event |
+
+**Who it is about** is a scope of its own: `activity.wishlist.identity:read`
+adds the patron to `activity.wishlist:read`. Every scope above but
+`library.books` and `:write` has one. Without it the host removes names
+before the plugin gets the event (see
+[Who an event is about](abi.md#who-an-event-is-about)). Turning down a scope
+also turns down its identity.
+
+> [!NOTE]
+> In a small household, "a book was finished" can point to one person even
+> without a name. That is why the consent screen marks every `activity` scope
+> as sensitive.
+
+**Required and optional.** A scope is optional unless the manifest says
+otherwise:
+
+- An optional scope can be turned down, and the plugin runs without it. The
+  host remembers the answer and doesn't ask again on an upgrade.
+- A required scope is ticked and locked, with the author's reason. The
+  plugin can't be enabled without it. Turning one off later turns the plugin
+  off, after a warning.
+- When an upgrade adds a required scope, the version that is running stays
+  until someone approves the new one.
+
+A change takes effect at once, for events that are already waiting too. A
+plugin that is running is restarted, so that nothing it holds from before
+outlives the change.
+
+An `.identity` scope covers the events whose rows asked for it, which are the
+ones the consent screen lists. Another event of the same area still arrives
+without names.
 
 ### Plugins that can message people
 
@@ -576,6 +630,7 @@ browser sign-in route (`oauth`).
 plugin that isn't covered yet. The dialog starts from the manifest
 baseline, and lets the operator **widen or narrow**:
 
+- [scopes](#scopes-what-a-plugin-learns-and-sends) (only narrowed);
 - domains, bindings and flags;
 - the destinations network settings name ("Destinations from settings"),
   each with the setting it comes from and whether it may be on the local
@@ -600,9 +655,15 @@ setting names any more is withdrawn.
 
 A `grant` override's `bindings` may keep or drop the tokens the consent
 request lists for manifest rows: `database:<NAME>`, `queue:<BINDING>`,
-`queue_consumer:<queue>`, `cron:<schedule>` and `bucket:<BINDING>`. Each one must match a
+`queue_consumer:<queue>`, `cron:<schedule>`, `webhook_respond:<name>` and
+`bucket:<BINDING>`. Each one must match a
 token in the request exactly; one the manifest doesn't declare is
 rejected. A dropped token isn't granted.
+
+Its `scopes` list works the same way: the scopes to approve, out of the ones
+the request asks for. Leaving out a required scope is refused with
+`required_scope`, unless the body has `"turn_off": true`, which saves the
+answer and turns the plugin off.
 
 ### Approving on the command line
 
@@ -618,20 +679,29 @@ bookclerk plugins approve echo --yes    # non-interactive
 bookclerk plugins deploy echo
 ```
 
+Turn down an optional [scope](#scopes-what-a-plugin-learns-and-sends) by
+its name, once per scope:
+
+```sh
+bookclerk plugins approve echo --yes --refuse-scope library.downloads.identity:read
+```
+
 When the plugin already has a grant, a re-approval (for example to accept
 an upgrade) keeps your earlier answers:
 
 - destinations you denied stay denied, and the ones you added stay;
 - network stays off if you turned it off for a version that asked for it;
+- optional scopes you refused stay refused;
 - your answer on undeclared public redirects and the own `User-Agent`
   hosts you refused stay as they were.
 
 Everything new in this version is approved, and the structural
 capabilities (entrypoints, events, jobs, bindings, flags) and budgets
 are what the version declares. The command lists the destinations it
-keeps. This applies to a host-local tree's grant; an installed version
-always records its package's request. To approve
-the package's request as is instead, pass `--reset`:
+keeps. This applies to a host-local tree's grant. An installed version
+records its package's request, without the optional scopes you refused for it
+or, when it is new, for the version you approved last. To approve the
+package's request as is instead, pass `--reset`:
 
 ```sh
 bookclerk plugins approve echo --reset
@@ -751,7 +821,10 @@ On an upgrade of the **same PluginKey**:
 
 - operator-added network destinations and operator **denials** (fetch
   hosts, TCP grants and CIDRs) survive;
-- new structural capabilities stay pending until the operator consents;
+- new structural capabilities and new scopes stay pending until the operator
+  consents, and an optional scope the operator refused stays refused;
+- a version that needs a scope nobody approved isn't started, and the
+  version already running stays;
 - a **wider network** stays pending too: a fetch host the old grant didn't
   approve (including `*`, any public website), a new TCP host or port, a
   new CIDR, or undeclared public redirects. The plugin keeps running with

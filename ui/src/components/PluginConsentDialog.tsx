@@ -1,5 +1,6 @@
 import { useId, useMemo, useState, type CSSProperties, type ReactNode } from "react";
-import { Check, ChevronDown, Globe, HardDrive, Layers, Shield, X } from "lucide-react";
+import { Bell, Check, ChevronDown, Globe, HardDrive, Layers, Shield, X } from "lucide-react";
+import { ConsentScopes } from "@/components/ConsentScopes";
 import { CpuCoresSlider } from "@/components/CpuCoresSlider";
 import { LogoTile } from "@/components/LogoTile";
 import { Button } from "@/components/ui/button";
@@ -11,6 +12,7 @@ import type {
   PluginSettingDestination,
   PluginSettingDestinationApproval,
 } from "@/lib/api";
+import { consentScopesSummary, missingRequired, seedScopes } from "@/lib/consentScopes";
 import {
   BUCKET_TOKEN_PREFIX,
   HOST_FILE_TOKEN_PREFIX,
@@ -42,9 +44,13 @@ export type PluginConsentGrantDraft = {
   extraProcesses?: number;
   /** Setting destinations the operator approves; the rest stay pending. */
   settingDestinations?: PluginSettingDestinationApproval[];
+  /** Consent scopes the operator approves; the rest are refused. */
+  scopes: string[];
+  /** True when `scopes` leaves out one the plugin needs, which turns it off. */
+  turnOff: boolean;
 };
 
-type SectionId = "network" | "bindings" | "resources" | "workerd" | "flags";
+type SectionId = "scopes" | "network" | "bindings" | "resources" | "workerd" | "flags";
 
 function formatTcp(grant: { host: string; ports: number[] }): string {
   return `${grant.host}:${grant.ports.join(",")}`;
@@ -570,6 +576,9 @@ export function PluginConsentDialog({
   const [extraProcesses, setExtraProcesses] = useState(String(limits.extra_processes ?? 2));
   const settingRows = useMemo(() => consent.setting_destinations ?? [], [consent]);
   const [settingSelection, setSettingSelection] = useState<Set<string>>(new Set());
+  const scopeRows = useMemo(() => consent.scopes ?? [], [consent]);
+  const [scopes, setScopes] = useState<string[]>([]);
+  const turnsOff = missingRequired(scopeRows, scopes).length > 0;
 
   // Each consent (a first install, or a new version's request) seeds the
   // form while rendering, before it is first painted.
@@ -634,7 +643,9 @@ export function PluginConsentDialog({
     setTcpDraft("");
     setCidrDraft("");
     setFlagDraft("");
-    setOpenSection(null);
+    setScopes(seedScopes(scopeRows, existing));
+    // What a plugin learns about people is never left behind a closed section.
+    setOpenSection(scopeRows.length > 0 ? "scopes" : null);
   }
 
   const selectedDomains = useMemo(() => uniqueValues(domains), [domains]);
@@ -903,6 +914,26 @@ export function PluginConsentDialog({
           <p className="pb-1 pt-3 text-[11px] font-semibold uppercase tracking-[0.08em] text-ink/70">
             {accepted ? "This plugin may" : "This plugin would like to"}
           </p>
+
+          {scopeRows.length > 0 ? (
+            <ConsentSection
+              id="consent-scopes"
+              title="What it learns and sends"
+              summary={consentScopesSummary(scopeRows, scopes)}
+              icon={<Bell className="h-4 w-4" />}
+              open={openSection === "scopes"}
+              onToggle={() => toggleSection("scopes")}
+            >
+              <ConsentScopes
+                pluginName={brandName}
+                scopes={scopeRows}
+                selected={scopes}
+                earlier={existing}
+                disabled={busy}
+                onChange={setScopes}
+              />
+            </ConsentSection>
+          ) : null}
 
           <ConsentSection
             id="consent-network"
@@ -1446,6 +1477,8 @@ export function PluginConsentDialog({
             className="min-w-[7.5rem]"
             onClick={() =>
               void onApprove({
+                scopes,
+                turnOff: turnsOff,
                 networkMode,
                 domains: networkMode === "deny" ? [] : selectedDomains,
                 tcp: networkMode === "deny" ? [] : tcp,
@@ -1496,7 +1529,7 @@ export function PluginConsentDialog({
               })
             }
           >
-            {busy ? "Saving…" : accepted ? "Save" : "Accept"}
+            {busy ? "Saving…" : turnsOff ? "Turn off" : accepted ? "Save" : "Accept"}
           </Button>
         </div>
       </div>

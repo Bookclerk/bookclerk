@@ -26,9 +26,16 @@ bookclerk plugins versions [example]         # every installed version; * marks 
 bookclerk plugins update example [--to 1.3]  # install a newer registry version and activate it
 bookclerk plugins rollback example 1.2.0     # activate an earlier installed version
 bookclerk plugins approve example --yes      # record consent on the active version
+bookclerk plugins approve example --yes --refuse-scope activity.progress:read   # without one thing it asks for
 bookclerk plugins deploy example             # run the default instance on this node
 bookclerk plugins uninstall example          # clear the active version; undeploy everywhere
 ```
+
+`--approve-capabilities` approves what the version asks for, except the
+optional [scopes](../plugins/capabilities.md#scopes-what-a-plugin-learns-and-sends)
+you refused in the plugin's earlier approval. `plugins approve --reset`
+forgets those refusals. While an updated version waits for approval, the
+version before it keeps running, with what it was approved for.
 
 ### What installing checks
 
@@ -102,7 +109,9 @@ an `error` observation until it is approved.
 
 A new version carries the previous active version's grant forward when
 that grant still covers everything the new version requests. A version
-that asks for more needs a fresh `approve`.
+that asks for more needs a fresh `approve`. An optional
+[scope](../plugins/capabilities.md#scopes-what-a-plugin-learns-and-sends) you
+turned down stays turned down and isn't asked for again.
 
 ### Materialization
 
@@ -172,7 +181,7 @@ The daemon offers the same operations to an operator session:
 | `GET` | `/api/config/plugins/{key}` | One plugin with its versions and pinned settings `schema`; 404 when not installed |
 | `DELETE` | `/api/config/plugins/{key}` | Uninstall: clear the active version, drop placements, undeploy everywhere |
 | `PUT` | `/api/config/plugins/{key}/active` | `{version}`: update or roll back |
-| `POST` | `/api/config/plugins/{key}/versions/{version}/approve` | Record the requested consent |
+| `POST` | `/api/config/plugins/{key}/versions/{version}/approve` | Record the requested consent. An optional body `{refuse_scopes?, reset?}` refuses [scopes](../plugins/capabilities.md#scopes-what-a-plugin-learns-and-sends) or forgets earlier refusals |
 
 `{key}` is the percent-encoded PluginKey. A conflict with an installed
 version or alias is `409`, and an unknown plugin or version is `404`.
@@ -661,7 +670,7 @@ any host (see
 To approve, use **Settings → Branches** on the host, or:
 
 ```sh
-bookclerk libraries approve <plugin_key> --request <DIGEST> [--deny-domain …] [--deny-binding …] [--deny-network]
+bookclerk libraries approve <plugin_key> --request <DIGEST> [--deny-domain …] [--deny-binding …] [--deny-scope …] [--deny-network]
 ```
 
 `<DIGEST>` is the digest of the request being approved, from
@@ -842,10 +851,12 @@ The consent grant is missing, or the plugin widened `capabilities` since
 the last grant. Approve again, then run `bookclerk plugins deploy <id>`.
 Spawning also fails closed until the grant covers the current manifest.
 
-An upgrade that only asks for more (another binding, fetch host, TCP port
-or CIDR) doesn't stop the plugin: it keeps running under the earlier
+An upgrade that only asks for more (another binding, scope, fetch host, TCP
+port or CIDR) doesn't stop the plugin: it keeps running under the earlier
 grant, and `bookclerk plugins info <id>` lists what is waiting for
-consent (see [Upgrades](../plugins/capabilities.md#upgrades)).
+consent (see [Upgrades](../plugins/capabilities.md#upgrades)). An upgrade
+that can't run without a new scope isn't started, and the version already
+running stays.
 
 ## Next steps
 

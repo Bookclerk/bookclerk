@@ -11,6 +11,7 @@ import {
   type RemoteConsentView,
   type RemoteGrantView,
 } from "@/lib/api";
+import { ConsentScopes } from "@/components/ConsentScopes";
 import {
   Actions,
   Fields,
@@ -22,6 +23,7 @@ import {
 } from "@/components/settings/rows";
 import { JoinWizard } from "@/components/JoinWizard";
 import { clerkErrorMessage, startClerkSignIn } from "@/lib/clerk";
+import { seedScopes } from "@/lib/consentScopes";
 import { bindingLabel, hostValueReasons } from "@/lib/hostGrants";
 import {
   fetchBranchSharing,
@@ -312,10 +314,6 @@ function GrantFacts({ grant }: { grant: RemoteGrantView }) {
   }
   if (grant.jobs?.length) facts.push(`Jobs: ${grant.jobs.join(", ")}`);
   if (grant.entrypoints?.length) facts.push(`Entrypoints: ${grant.entrypoints.join(", ")}`);
-  if (grant.producers?.length) facts.push(`Sends to queues: ${grant.producers.join(", ")}`);
-  if (grant.consumers?.length) {
-    facts.push(`Consumes: ${grant.consumers.map((c) => JSON.stringify(c)).join(", ")}`);
-  }
   if (grant.compatibilityFlags?.length) {
     facts.push(`Compatibility flags: ${grant.compatibilityFlags.join(", ")}`);
   }
@@ -358,15 +356,20 @@ function ConsentRow({
   const domains = requested.domains ?? [];
   const bindings = requested.bindings ?? [];
   const ownAgentHosts = requested.ownUserAgentHosts ?? [];
+  const scopeRows = row.requested_scopes ?? [];
   const networked = Boolean(requested.networkMode && requested.networkMode !== "deny");
   const [deniedDomains, setDeniedDomains] = useState<Set<string>>(new Set());
   const [deniedBindings, setDeniedBindings] = useState<Set<string>>(new Set());
   const [deniedOwnAgents, setDeniedOwnAgents] = useState<Set<string>>(new Set());
   const [denyNetwork, setDenyNetwork] = useState(false);
+  const [scopes, setScopes] = useState<string[]>(() =>
+    seedScopes(scopeRows, row.grant ?? undefined),
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // A new request (another version or archive, or more asked for) starts unnarrowed.
+  // A new request (another version or archive, or more asked for) starts
+  // unnarrowed, except for scopes denied before.
   const requestKey = `${row.request_digest}|${JSON.stringify(requested)}`;
   const requestChanged = useKeyChanged(requestKey);
   if (requestChanged) {
@@ -374,6 +377,7 @@ function ConsentRow({
     setDeniedBindings(new Set());
     setDeniedOwnAgents(new Set());
     setDenyNetwork(false);
+    setScopes(seedScopes(scopeRows, row.grant ?? undefined));
     setError(null);
   }
 
@@ -526,6 +530,18 @@ function ConsentRow({
               ))}
             </fieldset>
           ) : null}
+          {scopeRows.length > 0 ? (
+            <fieldset className="space-y-1 sm:col-span-2" disabled={busy}>
+              <legend className="text-xs font-medium text-ink/70">What it learns and sends</legend>
+              <ConsentScopes
+                pluginName={requested.pluginId ?? row.plugin_key}
+                scopes={scopeRows}
+                selected={scopes}
+                disabled={busy}
+                onChange={setScopes}
+              />
+            </fieldset>
+          ) : null}
         </div>
       ) : null}
       <GrantFacts grant={requested} />
@@ -537,6 +553,7 @@ function ConsentRow({
           {row.grant.ownUserAgentHosts?.length
             ? `; own User-Agent on ${row.grant.ownUserAgentHosts.join(", ")}`
             : ""}
+          {row.grant.scopes?.length ? `; scopes ${row.grant.scopes.join(", ")}` : ""}
         </p>
       ) : null}
 
@@ -561,6 +578,9 @@ function ConsentRow({
                   deny_bindings: [...deniedBindings],
                   deny_own_user_agent_hosts: denyNetwork ? [] : [...deniedOwnAgents],
                   deny_network: denyNetwork,
+                  deny_scopes: scopeRows
+                    .filter((scope) => !scopes.includes(scope.scope))
+                    .map((scope) => scope.scope),
                 }),
               )
             }

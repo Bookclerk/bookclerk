@@ -28,9 +28,9 @@ use crate::models::{
     catalog_subscribers_for_event, collapse_live_subscriber_nodes, event_matches_wake_grants,
     is_valid_queue_name, job_backoff_run_after, queue_name_or_bus, subscription_matches_event,
     AcquireStatus, DomainEventRecord, EventCatalogSubscription, EventDeliveryFence,
-    EventDeliveryMetrics, EventDeliveryRecord, EventStreamPage, EventStreamRead, EventStreamStart,
-    EventSubscriber, EventSubscriberCatalogRecord, EventSubscriberNodeRecord, PendingWakeProgress,
-    PublishDomainEventOutcome, PublishDomainEventSpec, CORE_EVENTS_QUEUE,
+    EventDeliveryMetrics, EventDeliveryRecord, EventFacts, EventStreamPage, EventStreamRead,
+    EventStreamStart, EventSubscriber, EventSubscriberCatalogRecord, EventSubscriberNodeRecord,
+    PendingWakeProgress, PublishDomainEventOutcome, PublishDomainEventSpec, CORE_EVENTS_QUEUE,
     EVENT_DELIVERY_DEFAULT_RETENTION_SECS, EVENT_RESOURCE_CLASS_NETWORK,
     EVENT_SUBSCRIBER_HEARTBEAT_TTL_SECS, HOST_CONSUMER_PREFIX, QUEUE_CONTENT_TYPE_BYTES,
     QUEUE_CONTENT_TYPE_JSON, QUEUE_CONTENT_TYPE_TEXT,
@@ -3774,8 +3774,13 @@ where
         if event_matches_wake_grants(
             &delivery.wake_grants_json,
             &delivery.wake_filter_json,
-            event.schema_version,
-            &event.payload,
+            &EventFacts {
+                event_type: &event.event_type,
+                schema_version: event.schema_version,
+                account_id: &event.account_id,
+                source: &event.source,
+                payload: &event.payload,
+            },
         ) {
             ids.push(delivery.id);
         }

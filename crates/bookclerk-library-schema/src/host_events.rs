@@ -127,3 +127,157 @@ pub const ALL: [&str; 27] = [
     REVIEW_SAVED,
     REVIEW_REMOVED,
 ];
+
+/// Top-level payload key a plugin puts everything under that says who its
+/// own event is about.
+pub const PLUGIN_EVENT_IDENTITY_KEY: &str = "identity";
+
+/// The top-level payload keys of an event that say who it is about: the
+/// patron, the store account or the holder.
+///
+/// A subscriber without the event's `.identity` consent scope gets the event
+/// without them ([`payload_without_identity`]). A type that is not in
+/// [`ALL`] is a plugin's own event, which names people only under
+/// [`PLUGIN_EVENT_IDENTITY_KEY`].
+#[must_use]
+pub fn identity_fields(event_type: &str) -> &'static [&'static str] {
+    match event_type {
+        BOOK_QUEUED
+        | BOOK_DOWNLOAD_STARTED
+        | BOOK_ACQUIRED
+        | BOOK_ACQUIRE_FAILED
+        | BOOK_ACQUIRE_RESET => &["accountId"],
+        HOLDING_ADDED | HOLDING_REMOVED | HOLDING_ACCESS_ENDED | HOLDING_ACCESS_RESTORED => {
+            &["holder", "holdingId"]
+        }
+        WISHLIST_ADDED | WISHLIST_UPDATED | WISHLIST_REMOVED => &["identityId", "userId"],
+        FOLLOW_ADDED | FOLLOW_UPDATED | FOLLOW_REMOVED => &["subjectKey"],
+        PROGRESS_SYNCED => &["identityIds"],
+        PROGRESS_STARTED
+        | PROGRESS_UPDATED
+        | PROGRESS_FINISHED
+        | READING_STATUS_CHANGED
+        | RATING_SAVED
+        | RATING_REMOVED
+        | REVIEW_SAVED
+        | REVIEW_REMOVED => &["userId"],
+        EDITION_LINKED | EDITION_UPDATED | INGEST_BATCH_FINISHED => &[],
+        _ => &[PLUGIN_EVENT_IDENTITY_KEY],
+    }
+}
+
+/// Payload keys that hold free text, where a store's error message can
+/// mention the account it was about.
+const FREE_TEXT_FIELDS: [&str; 2] = ["reason", "detail"];
+
+/// What free text shows in place of an account id.
+const HIDDEN_ACCOUNT: &str = "[account]";
+
+/// An event's payload without who it is about.
+///
+/// Removes the [`identity_fields`] and hides `account_id` in free text. The
+/// keys are gone rather than `null`, so a plugin can tell "not allowed" from
+/// "nobody".
+///
+/// # Arguments
+///
+/// * `event_type` - The event's type.
+/// * `account_id` - The account on the event's envelope; may be empty.
+/// * `payload` - The payload as stored.
+///
+/// # Returns
+///
+/// The payload to hand on. A plugin's own event whose payload is an array, a
+/// string or a number has no key that names anyone and is handed on as it
+/// is. A host event that is no JSON object, or text that is no JSON, cannot
+/// be read for names and becomes an empty object.
+#[must_use]
+pub fn payload_without_identity(event_type: &str, account_id: &str, payload: &str) -> String {
+    let mut fields = match serde_json::from_str(payload) {
+        Ok(serde_json::Value::Object(fields)) => fields,
+        Ok(_) if !ALL.contains(&event_type) => return payload.to_string(),
+        Ok(_) | Err(_) => return "{}".into(),
+    };
+    for key in identity_fields(event_type) {
+        fields.remove(*key);
+    }
+    if !account_id.is_empty() {
+        for key in FREE_TEXT_FIELDS {
+            if let Some(serde_json::Value::String(text)) = fields.get_mut(key) {
+                if text.contains(account_id) {
+                    *text = text.replace(account_id, HIDDEN_ACCOUNT);
+                }
+            }
+        }
+    }
+    serde_json::Value::Object(fields).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reduced(event_type: &str, account: &str, payload: serde_json::Value) -> serde_json::Value {
+        serde_json::from_str(&payload_without_identity(
+            event_type,
+            account,
+            &payload.to_string(),
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_fields_that_name_someone_are_removed_and_the_rest_stays() {
+        assert_eq!(
+            reduced(
+                BOOK_ACQUIRE_FAILED,
+                "me@example.com",
+                serde_json::json!({
+                    "editionId": "e1",
+                    "accountId": "me@example.com",
+                    "reason": "me@example.com may not download this",
+                    "asin": null,
+                }),
+            ),
+            serde_json::json!({
+                "editionId": "e1",
+                "reason": "[account] may not download this",
+                "asin": null,
+            })
+        );
+        assert_eq!(
+            reduced(
+                PROGRESS_FINISHED,
+                "",
+                serde_json::json!({"userId": 7, "workId": "w", "origin": "patron"}),
+            ),
+            serde_json::json!({"workId": "w", "origin": "patron"})
+        );
+    }
+
+    #[test]
+    fn a_plugin_event_loses_its_identity_key_only() {
+        assert_eq!(
+            reduced(
+                "price_dropped",
+                "acct",
+                serde_json::json!({"identity": {"userId": 7}, "userId": 7, "cents": 499}),
+            ),
+            serde_json::json!({"userId": 7, "cents": 499})
+        );
+    }
+
+    #[test]
+    fn a_payload_without_keys_is_kept_for_a_plugin_event_only() {
+        for payload in ["[{\"asin\":\"B01\"}]", "\"sale\"", "7"] {
+            assert_eq!(
+                payload_without_identity("price_dropped", "", payload),
+                payload
+            );
+            assert_eq!(payload_without_identity(BOOK_ACQUIRED, "", payload), "{}");
+        }
+        for payload in ["not json", ""] {
+            assert_eq!(payload_without_identity("price_dropped", "", payload), "{}");
+        }
+    }
+}
