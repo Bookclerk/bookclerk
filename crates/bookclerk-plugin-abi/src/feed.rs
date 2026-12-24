@@ -391,7 +391,7 @@ pub fn validate_feed_page(page: &FeedPage, cursor: &str, limit: u32) -> Result<(
 }
 
 /// Reader options for a fuzz input: a traversal budget derived from its size.
-fn reader_options(bytes: &[u8]) -> capnp::message::ReaderOptions {
+pub(crate) fn reader_options(bytes: &[u8]) -> capnp::message::ReaderOptions {
     let words = (bytes.len() / 8).saturating_add(16);
     let mut opts = capnp::message::ReaderOptions::new();
     opts.traversal_limit_in_words(Some(words));

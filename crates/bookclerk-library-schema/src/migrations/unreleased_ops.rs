@@ -200,12 +200,14 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     ),
     // What one patron shows the other patrons of themselves
     // (`store::patron_places`): `places` is their place in a book both
-    // play. No row means they show it. Hiding is mutual: a patron who hides
-    // sees nobody else's either.
+    // play, `stats` their listening on the Stats page. No row means they
+    // show both. Hiding is mutual: a patron who hides one sees nobody
+    // else's either.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS patron_sharing (
         user_id INTEGER PRIMARY KEY,
         places INTEGER NOT NULL DEFAULT 1 CHECK (places IN (0, 1)),
+        stats INTEGER NOT NULL DEFAULT 1 CHECK (stats IN (0, 1)),
         updated_at TEXT NOT NULL,
         FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
     )",
@@ -2982,6 +2984,52 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     ),
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_playback_sessions_user ON playback_sessions(user_id, started_at)",
+    ),
+    // When each person listened, by quarter hour: `slot` is the Unix time in
+    // seconds over 900, so the days of any time zone can be added up from
+    // whole rows. `session_id` is the play session that heard it, or
+    // `<source>:<id>` for one another program kept (an app that played
+    // offline, an Audiobookshelf server); such a session is written again
+    // as a whole when it is reported again.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS listening_slots (
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        session_id TEXT NOT NULL,
+        slot INTEGER NOT NULL,
+        edition_id TEXT NOT NULL REFERENCES editions(id) ON DELETE CASCADE,
+        listened_ms INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (session_id, user_id, slot)
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_listening_slots_user ON listening_slots(user_id, slot)",
+    ),
+    // What a patron set for their listening stats: the time zone their days
+    // are counted in, their goal for the year (`goal_kind` with
+    // `goal_target` books or hours, both `NULL` with no goal), and when
+    // they answered the note that patrons see each other's listening.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS listening_settings (
+        user_id INTEGER PRIMARY KEY NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        time_zone TEXT,
+        goal_kind TEXT CHECK (goal_kind IN ('books', 'hours')),
+        goal_target INTEGER,
+        notice_seen_at TEXT,
+        updated_at TEXT NOT NULL
+    )",
+    ),
+    // How far each integration's listening history was read: `cursor` is
+    // the plugin's own mark after the last page stored, `people` a digest
+    // of who was linked to a patron when the pass that began at `since`
+    // started.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS listening_history_reads (
+        provider TEXT PRIMARY KEY NOT NULL,
+        cursor TEXT NOT NULL DEFAULT '',
+        people TEXT NOT NULL DEFAULT '',
+        since TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )",
     ),
     // Places a person marked in an edition, listed in timeline order.
     MigrationOp::Schema(

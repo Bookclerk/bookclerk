@@ -13,17 +13,17 @@
 //! and cut it into as many chapters; without that the patron is listed with
 //! no place.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::Arc;
 
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
-use bookclerk_control_plane::{patron_sharing, PatchPatronSharing, PatronSharing};
+use bookclerk_control_plane::{patron_sharing, PatchPatronSharing};
 use bookclerk_library::{
-    ChapterSpan, EditionPlace, LibraryStore, PatronFace, PatronPlace, PlaybackEdition, PlaybackMs,
-    QueueWisher, WorkPlaces,
+    ChapterSpan, EditionPlace, LibraryStore, PatronFace, PatronPlace, PatronShare, PlaybackEdition,
+    PlaybackMs, QueueWisher, WorkPlaces,
 };
 use bookclerkd_auth::profile;
 use serde::{Deserialize, Serialize};
@@ -116,11 +116,11 @@ pub struct EditionPatronsJson {
     patrons: Vec<PatronPlaceJson>,
 }
 
-/// Whether places in a book are shown.
+/// Whether one thing patrons may see of each other is shown.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 #[doc(hidden)]
-pub struct SharedPlacesJson {
-    /// Whether the library lets patrons see each other's place.
+pub struct SharedJson {
+    /// Whether the library lets patrons see it of each other.
     #[schema(example = true)]
     library: bool,
     /// Whether the caller shows theirs; null for an operator, who has
@@ -134,7 +134,23 @@ pub struct SharedPlacesJson {
 #[doc(hidden)]
 pub struct SharingJson {
     /// Each other's place in a book.
-    places: SharedPlacesJson,
+    places: SharedJson,
+    /// Each other's listening on the Stats page.
+    stats: SharedJson,
+}
+
+impl PatronPlaceJson {
+    /// Whether the patron has finished the book.
+    pub(crate) fn finished(&self) -> bool {
+        self.place.finished
+    }
+}
+
+impl EditionPatronsJson {
+    /// Whether anybody else is part way through the book.
+    pub(crate) fn has_company(&self) -> bool {
+        self.patrons.iter().any(|patron| !patron.finished())
+    }
 }
 
 /// How far a place on a timeline is, in its chapters.
@@ -352,20 +368,34 @@ impl Comparison<'_> {
                     .1,
             );
         }
-        let Some(edition) = self.library.playback_edition(edition_id).await? else {
-            return Ok(Vec::new());
-        };
-        // As in `position_here`: its chapters may be in another language.
-        if language.is_some() && edition.language.is_none() {
-            return Ok(Vec::new());
-        }
-        let languages = CopyLanguages::default();
-        Ok(
-            timeline(self.library, &edition, None, &languages, language, None)
-                .await?
-                .1,
-        )
+        chapters_of(self.library, edition_id, language).await
     }
+}
+
+/// The chapters an edition plays in a language, as the library resolved
+/// them; empty when it has none, or none known to be in that language.
+///
+/// # Errors
+///
+/// Returns the read error.
+pub(crate) async fn chapters_of(
+    library: &LibraryStore,
+    edition_id: &str,
+    language: Option<&str>,
+) -> bookclerk_library::Result<Vec<ChapterSpan>> {
+    let Some(edition) = library.playback_edition(edition_id).await? else {
+        return Ok(Vec::new());
+    };
+    // As in `position_here`: its chapters may be in another language.
+    if language.is_some() && edition.language.is_none() {
+        return Ok(Vec::new());
+    }
+    let languages = CopyLanguages::default();
+    Ok(
+        timeline(library, &edition, None, &languages, language, None)
+            .await?
+            .1,
+    )
 }
 
 /// A patron's name and what their picture is made from, as the web app's
@@ -376,7 +406,7 @@ impl Comparison<'_> {
 /// * `patron` - The patron.
 /// * `files` - The files folder, where uploaded pictures are.
 /// * `covers` - Signs the same-origin copy of an identity picture.
-fn face(
+pub(crate) fn face(
     patron: PatronFace,
     files: Option<&Path>,
     covers: &crate::covers::CoverService,
@@ -421,17 +451,54 @@ pub(crate) async fn get_edition_patrons(
     Query(query): Query<PatronsQuery>,
 ) -> Result<Json<EditionPatronsJson>, PlaybackError> {
     const ROUTE: &str = "GET /api/library/editions/{id}/patrons";
-    let failed = |err: &bookclerk_library::LibraryError| read_failed(ROUTE, err);
     let asked = language_param(query.language)?;
     let user_id = listener(&state, &headers).await?;
     let library = state.library_snapshot().await;
     let edition = edition_in_scope(&state, &library, &headers, &id, ROUTE).await?;
-    let enabled = patron_sharing(&library)
+    edition_patrons(
+        &state,
+        &library,
+        user_id,
+        &edition,
+        asked.as_deref(),
+        None,
+        ROUTE,
+    )
+    .await
+    .map(Json)
+}
+
+/// Where the patrons are in the book an edition releases, on that edition's
+/// timeline.
+///
+/// # Arguments
+///
+/// * `user_id` - Who asks.
+/// * `edition` - The edition, already checked against their scope.
+/// * `asked` - The language they asked for (a normalized code).
+/// * `among` - List only these patrons; `None` for everyone who shows
+///   their place.
+/// * `route` - The route, for the log.
+///
+/// # Errors
+///
+/// A 500 when the library cannot be read.
+pub(crate) async fn edition_patrons(
+    state: &AppState,
+    library: &LibraryStore,
+    user_id: i64,
+    edition: &PlaybackEdition,
+    asked: Option<&str>,
+    among: Option<&BTreeSet<i64>>,
+    route: &'static str,
+) -> Result<EditionPatronsJson, PlaybackError> {
+    let failed = |err: &bookclerk_library::LibraryError| read_failed(route, err);
+    let enabled = patron_sharing(library)
         .await
         .map_err(|err| failed(&err))?
         .places;
     let sharing = library
-        .shares_places(user_id)
+        .shares(user_id, PatronShare::Places)
         .await
         .map_err(|err| failed(&err))?;
     let mut answer = EditionPatronsJson {
@@ -443,24 +510,28 @@ pub(crate) async fn get_edition_patrons(
         patrons: Vec::new(),
     };
     let Some(work_id) = edition.work_id.as_deref().filter(|_| enabled && sharing) else {
-        return Ok(Json(answer));
+        return Ok(answer);
     };
-    let here = played_here(&state, &library, user_id, &edition, asked.as_deref(), ROUTE).await?;
+    let here = played_here(state, library, user_id, edition, asked, route).await?;
     let places = library
         .patron_places(user_id, work_id)
         .await
         .map_err(|err| failed(&err))?;
     let mut comparison = Comparison {
-        library: &library,
-        edition: &edition,
+        library,
+        edition,
         here: &here,
         places: &places,
         read: HashMap::new(),
     };
-    let files = profile::files_dir(&state).await;
+    let files = profile::files_dir(state).await;
     for patron in &places.patrons {
+        let id = patron.face.user_id;
+        if id != user_id && among.is_some_and(|among| !among.contains(&id)) {
+            continue;
+        }
         let place = comparison.place(patron).await.map_err(|err| failed(&err))?;
-        if patron.face.user_id == user_id {
+        if id == user_id {
             answer.you = Some(place);
         } else {
             answer.patrons.push(PatronPlaceJson {
@@ -475,27 +546,47 @@ pub(crate) async fn get_edition_patrons(
     let count = here.chapters.len();
     answer.chapters = (count > 0).then_some(count);
     answer.safe_chapters = safe_chapters(count, answer.you.as_ref(), &answer.patrons);
-    Ok(Json(answer))
+    Ok(answer)
 }
 
-/// The library's switch and the caller's choice, as the sharing routes
-/// answer them.
-fn sharing_json(library: PatronSharing, me: Option<bool>) -> Json<SharingJson> {
-    Json(SharingJson {
-        places: SharedPlacesJson {
-            library: library.places,
-            me,
+/// The library's switches and the caller's choices.
+///
+/// # Arguments
+///
+/// * `user_id` - The caller; `None` for an operator, who has no choices.
+///
+/// # Errors
+///
+/// Returns the read error.
+async fn read_sharing(
+    library: &LibraryStore,
+    user_id: Option<i64>,
+) -> Result<SharingJson, bookclerk_library::LibraryError> {
+    let switches = patron_sharing(library).await?;
+    let (mut places, mut stats) = (None, None);
+    if let Some(user_id) = user_id {
+        places = Some(library.shares(user_id, PatronShare::Places).await?);
+        stats = Some(library.shares(user_id, PatronShare::Stats).await?);
+    }
+    Ok(SharingJson {
+        places: SharedJson {
+            library: switches.places,
+            me: places,
+        },
+        stats: SharedJson {
+            library: switches.stats,
+            me: stats,
         },
     })
 }
 
-/// Reads what patrons see of each other: the library's switch, and the
-/// caller's own choice.
+/// Reads what patrons see of each other: the library's switches, and
+/// the caller's own choices.
 #[utoipa::path(
     get,
     path = "/api/sharing",
     responses(
-        (status = 200, description = "The library's switch and the caller's choice.", body = SharingJson),
+        (status = 200, description = "The library's switches and the caller's choices.", body = SharingJson),
         (status = 401, description = "The session ended.", body = ErrorMessage, example = json!({"error": "sign in again"})),
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
@@ -506,32 +597,28 @@ pub(crate) async fn get_sharing(
 ) -> Result<Json<SharingJson>, PlaybackError> {
     const ROUTE: &str = "GET /api/sharing";
     let library = state.library_snapshot().await;
-    let me = match listener(&state, &headers).await {
-        Ok(user_id) => Some(
-            library
-                .shares_places(user_id)
-                .await
-                .map_err(|err| read_failed(ROUTE, &err))?,
-        ),
+    let user_id = match listener(&state, &headers).await {
+        Ok(user_id) => Some(user_id),
         Err((StatusCode::FORBIDDEN, _)) => None,
         Err(refusal) => return Err(refusal),
     };
-    let switches = patron_sharing(&library)
+    read_sharing(&library, user_id)
         .await
-        .map_err(|err| read_failed(ROUTE, &err))?;
-    Ok(sharing_json(switches, me))
+        .map(Json)
+        .map_err(|err| read_failed(ROUTE, &err))
 }
 
 /// Changes what the caller lets the other patrons see of them. Hiding is
 /// mutual: with `places` false the others do not see where the caller is
-/// in a book, and the caller does not see where they are. A choice left
-/// out keeps its value.
+/// in a book, and the caller does not see where they are; with `stats`
+/// false neither sees the other's listening, and the caller's is left out
+/// of what the patrons add up to. A choice left out keeps its value.
 #[utoipa::path(
     patch,
     path = "/api/sharing/me",
     request_body = PatchPatronSharing,
     responses(
-        (status = 200, description = "The library's switch and the caller's choice after the change.", body = SharingJson),
+        (status = 200, description = "The library's switches and the caller's choices after the change.", body = SharingJson),
         (status = 401, description = "The session ended.", body = ErrorMessage, example = json!({"error": "sign in again"})),
         (status = 403, description = "The session has no library user.", body = ErrorMessage, example = json!({"error": "this session has no library user to keep listening state for"})),
         (status = 500, description = "The choice could not be written.", body = ErrorMessage, example = json!({"error": "the listening state could not be written"})),
@@ -545,20 +632,22 @@ pub(crate) async fn patch_my_sharing(
     const ROUTE: &str = "PATCH /api/sharing/me";
     let user_id = listener(&state, &headers).await?;
     let library = state.library_snapshot().await;
-    if let Some(places) = body.places {
-        library
-            .set_shares_places(user_id, places)
-            .await
-            .map_err(|err| write_failed(ROUTE, &err))?;
+    let choices = [
+        (PatronShare::Places, body.places),
+        (PatronShare::Stats, body.stats),
+    ];
+    for (share, shares) in choices {
+        if let Some(shares) = shares {
+            library
+                .set_shares(user_id, share, shares)
+                .await
+                .map_err(|err| write_failed(ROUTE, &err))?;
+        }
     }
-    let me = library
-        .shares_places(user_id)
+    read_sharing(&library, Some(user_id))
         .await
-        .map_err(|err| read_failed(ROUTE, &err))?;
-    let switches = patron_sharing(&library)
-        .await
-        .map_err(|err| read_failed(ROUTE, &err))?;
-    Ok(sharing_json(switches, Some(me)))
+        .map(Json)
+        .map_err(|err| read_failed(ROUTE, &err))
 }
 
 #[cfg(test)]
