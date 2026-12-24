@@ -35,7 +35,7 @@ const NOTICES_TITLE: &str = "THIRD-PARTY NOTICES";
 
 /// The npm packages in the web app, which its build writes into `ui/dist`
 /// (`build.license` in `ui/vite.config.ts`).
-const WEB_LICENSES: &str = "third-party-licenses.json";
+pub(crate) const WEB_LICENSES: &str = "third-party-licenses.json";
 
 /// Hand-kept list of the software no lockfile names.
 const COMPONENTS_FILE: &str = "packaging/notices/components.toml";
@@ -137,7 +137,7 @@ impl Contents {
 /// # Errors
 ///
 /// Returns an error when Cargo fails, a component has no license text, the
-/// web app wasn't built, or a file can't be written.
+/// web app wasn't built, `dir` is `root` itself, or a file can't be written.
 pub fn write_license_files(
     root: &Path,
     dir: &Path,
@@ -150,6 +150,12 @@ pub fn write_license_files(
         build_commit(root).as_deref(),
     );
     fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+    // Copying a file onto itself would empty it.
+    let real =
+        |path: &Path| fs::canonicalize(path).with_context(|| format!("resolve {}", path.display()));
+    if real(dir)? == real(root)? {
+        bail!("write the license files to a folder other than the repository's own");
+    }
     for file in [LICENSE_FILE, TRADEMARK_FILE] {
         let source = root.join(file);
         fs::copy(&source, dir.join(file)).with_context(|| format!("copy {}", source.display()))?;
@@ -630,13 +636,17 @@ fn standard_texts(root: &Path, license: &str) -> Result<Vec<String>> {
         .collect()
 }
 
-/// Reads a license text of the repository.
+/// Reads a file of the repository.
 ///
 /// # Errors
 ///
-/// Returns an error when the file is missing or not UTF-8.
+/// Returns an error when the file is missing, blank or not UTF-8.
 fn read_text(root: &Path, path: &str) -> Result<String> {
-    fs::read_to_string(root.join(path)).with_context(|| format!("read {path}"))
+    let text = fs::read_to_string(root.join(path)).with_context(|| format!("read {path}"))?;
+    if text.trim().is_empty() {
+        bail!("{path} is empty");
+    }
+    Ok(text)
 }
 
 /// The whole of [`COMPONENTS_FILE`].

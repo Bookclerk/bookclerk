@@ -384,6 +384,16 @@ fn a_package_gets_the_licenses_of_what_it_was_built_from() {
     }
     assert!(!notices.contains("app 0.1.0"), "{notices}");
 
+    let err = write_license_files(root, &root.join("app/.."), &contents, "1.0.0").unwrap_err();
+    assert!(err.to_string().contains("folder other than"), "{err}");
+    let license = fs::read_to_string(root.join(LICENSE_FILE)).unwrap();
+    assert_eq!(license, "the license");
+
+    put(root, "engine.txt", " \n");
+    let err = write_license_files(root, &bundle, &contents, "1.0.0").unwrap_err();
+    assert!(err.to_string().contains("engine.txt is empty"), "{err}");
+    put(root, "engine.txt", "engine-terms");
+
     fs::remove_file(root.join("ui/dist").join(WEB_LICENSES)).unwrap();
     let err = write_license_files(root, &bundle, &contents, "1.0.0").unwrap_err();
     assert!(err.to_string().contains("build the web app"), "{err}");
