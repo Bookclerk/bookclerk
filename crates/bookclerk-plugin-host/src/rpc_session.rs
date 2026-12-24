@@ -920,9 +920,8 @@ pub struct PluginSession {
     tx: mpsc::Sender<Admitted<Work>>,
     /// Database calls the vat runs beside its loop, bounded by `admission`.
     db_tx: mpsc::Sender<Admitted<DbWork>>,
-    /// Webhook requests the guest answers beside the vat's loop, bounded by
-    /// `admission`.
-    ask_tx: mpsc::Sender<Admitted<WebhookAsk>>,
+    /// Calls the guest answers beside the vat's loop, bounded by `admission`.
+    beside_tx: mpsc::Sender<Admitted<BesideWork>>,
     /// Whether the covering grant has the `webhooks` token. The webhook's URL
     /// outlives a grant that lost it, so an answered request checks this.
     webhooks_granted: bool,
@@ -1236,8 +1235,8 @@ impl PluginSession {
         // admission slot and a send never waits or fails while the vat runs.
         let (tx, rx) = mpsc::channel(VatAdmission::loop_channel_capacity());
         let (db_tx, db_rx) = mpsc::channel(VatAdmission::db_channel_capacity());
-        // A request to answer holds a loop slot too.
-        let (ask_tx, ask_rx) = mpsc::channel(VatAdmission::loop_channel_capacity());
+        // A call beside the loop holds a loop slot too.
+        let (beside_tx, beside_rx) = mpsc::channel(VatAdmission::loop_channel_capacity());
         let stop = Arc::new(VatStop::default());
         let admission = Arc::new(VatAdmission::new());
         let (ready_tx, mut ready_rx) =
@@ -1287,7 +1286,7 @@ impl PluginSession {
         let vat_queues = VatQueues {
             rx,
             db_rx,
-            ask_rx,
+            beside_rx,
             stop: Arc::clone(&stop),
             admission: Arc::clone(&admission),
         };
@@ -1359,7 +1358,7 @@ impl PluginSession {
         Ok(Self {
             tx,
             db_tx,
-            ask_tx,
+            beside_tx,
             webhooks_granted,
             stop,
             admission,
@@ -1862,6 +1861,40 @@ impl PluginSession {
             .await
     }
 
+    /// One typed `storefront` method that never waits for the call the
+    /// session is running, for work that must start soon: a sign-in refresh
+    /// holds its account's lease, and the running call may be another
+    /// account's long download.
+    ///
+    /// Unlike [`Self::storefront_detached`], which waits for its turn before
+    /// it starts, this one starts at once on the entrypoints already open.
+    /// Only a guest that must be opened first (nothing is open yet, or an
+    /// approved host value changed) makes it wait for the loop, ahead of the
+    /// queue. The call is skipped when the returned future was dropped
+    /// before it started.
+    ///
+    /// # Errors
+    ///
+    /// Returns a plugin error when the guest did not export `storefront` or
+    /// the method fails.
+    pub async fn storefront_beside_queue<T, F, Fut>(&self, call: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(Box<dyn bookclerk_plugin_sdk::ContentSource>) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = std::result::Result<T, bookclerk_plugin_sdk::PluginError>>
+            + 'static,
+    {
+        self.fence_check()?;
+        let admission = self
+            .admission
+            .admit(Ingress::Loop, &self.authority_fence)
+            .await?;
+        self.send_admitted(&self.beside_tx, admission, |reply| {
+            BesideWork::Storefront(erase_entrypoint_call(call, reply))
+        })
+        .await
+    }
+
     /// One typed `metadata` method on the opened primary entrypoints.
     ///
     /// `call` runs on the vat thread; its output crosses back to the caller's
@@ -2076,9 +2109,8 @@ impl PluginSession {
             .admission
             .admit(Ingress::Loop, &self.authority_fence)
             .await?;
-        self.send_admitted(&self.ask_tx, admission, |reply| WebhookAsk {
-            request,
-            reply,
+        self.send_admitted(&self.beside_tx, admission, |reply| {
+            BesideWork::Webhook(WebhookAsk { request, reply })
         })
         .await
     }
@@ -3679,40 +3711,71 @@ struct WebhookAsk {
     reply: oneshot::Sender<Result<bookclerk_plugin_abi::WebhookResponse>>,
 }
 
-/// The webhook handler of the current primary open, shared between the vat's
-/// loop (which opens) and its dispatcher (which answers requests beside it).
-#[derive(Clone, Default)]
-struct WebhookAnswerer(std::rc::Rc<std::cell::RefCell<Option<OpenedAnswerer>>>);
+/// `method` on the span of a storefront call run beside the loop.
+const STOREFRONT_BESIDE_LABEL: &str = "storefront_beside_queue";
 
-/// What [`WebhookAnswerer`] holds of one primary open.
-struct OpenedAnswerer {
-    /// The guest's handler; `None` when it exports none.
-    handler: Option<bookclerk_plugin_abi::WebhookHandlerClient>,
+/// One call the vat runs beside its loop on the entrypoints already open.
+enum BesideWork {
+    /// A webhook request the guest answers itself.
+    Webhook(WebhookAsk),
+    /// One typed `storefront` method; replies through the sender it captured.
+    Storefront(ContentSourceCall),
+}
+
+impl BesideWork {
+    /// `method` on the call's span.
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Webhook(_) => WEBHOOK_ANSWER_LABEL,
+            Self::Storefront(_) => STOREFRONT_BESIDE_LABEL,
+        }
+    }
+
+    /// The same call as loop work, which opens the guest first.
+    fn into_loop_work(self) -> Work {
+        match self {
+            Self::Webhook(ask) => Work::WebhookAnswer { ask },
+            Self::Storefront(call) => Work::StorefrontDetached { call },
+        }
+    }
+}
+
+/// The entrypoints of the current primary open that are called beside the
+/// loop, shared between the vat's loop (which opens) and its dispatcher.
+#[derive(Clone, Default)]
+struct BesideStubs(std::rc::Rc<std::cell::RefCell<Option<OpenedStubs>>>);
+
+/// What [`BesideStubs`] holds of one primary open.
+#[derive(Clone)]
+struct OpenedStubs {
+    /// The guest's webhook handler; `None` when it exports none.
+    webhook_handler: Option<bookclerk_plugin_abi::WebhookHandlerClient>,
+    /// The guest's storefront; `None` when it exports none.
+    storefront: Option<bookclerk_plugin_abi::ContentSourceClient>,
     /// Host variables the open carried.
     host_env: bookclerk_plugin_abi::HostValues,
     /// Host files the open carried.
     host_files: bookclerk_plugin_abi::HostValues,
 }
 
-impl WebhookAnswerer {
-    /// Remembers the handler of a new primary open.
+impl BesideStubs {
+    /// Remembers the entrypoints of a new primary open.
     fn opened(&self, values: &BindingValues, entrypoints: &OpenedEntrypoints) {
-        *self.0.borrow_mut() = Some(OpenedAnswerer {
-            handler: entrypoints.webhook_handler.clone(),
+        *self.0.borrow_mut() = Some(OpenedStubs {
+            webhook_handler: entrypoints.webhook_handler.clone(),
+            storefront: entrypoints.storefront.clone(),
             host_env: values.host_env.clone(),
             host_files: values.host_files.clone(),
         });
     }
 
-    /// The handler to ask, or the missing-entrypoint error; `None` when the
-    /// guest must be opened first, because nothing is open yet or an
-    /// approved host value changed since.
-    fn current(&self, host: Option<&crate::HostGrants>) -> Option<Result<WebhookResponder>> {
+    /// The open entrypoints; `None` when the guest must be opened first,
+    /// because nothing is open yet or an approved host value changed since.
+    fn current(&self, host: Option<&crate::HostGrants>) -> Option<OpenedStubs> {
         let opened = self.0.borrow();
         let opened = opened.as_ref()?;
         let (host_env, host_files) = host.map(crate::HostGrants::read).unwrap_or_default();
-        (opened.host_env == host_env && opened.host_files == host_files)
-            .then(|| webhook_responder(opened.handler.as_ref()))
+        (opened.host_env == host_env && opened.host_files == host_files).then(|| opened.clone())
     }
 }
 
@@ -3778,8 +3841,8 @@ struct PrimaryOpen {
 struct PrimaryState {
     /// Current primary open, if any.
     open: Option<PrimaryOpen>,
-    /// Where the open's webhook handler is shared with the dispatcher.
-    answerer: WebhookAnswerer,
+    /// Where the open's entrypoints are shared with the dispatcher.
+    beside: BesideStubs,
     /// `EVENTS` outbox hook; `None` when no producer is declared and granted.
     events: Option<EventOutbox>,
     /// `[[queues.producers]]` outbox hook; `None` when no row is granted.
@@ -3841,7 +3904,7 @@ impl PrimaryState {
     fn new(hooks: BindingHooks) -> Self {
         Self {
             open: None,
-            answerer: WebhookAnswerer::default(),
+            beside: BesideStubs::default(),
             events: hooks.events,
             queues: hooks.queues,
             kv: hooks.kv,
@@ -4040,7 +4103,7 @@ async fn primary_entrypoints<'a>(
             )
             .await
             .map_err(map_abi)?;
-        primary.answerer.opened(&want, &entrypoints);
+        primary.beside.opened(&want, &entrypoints);
         primary.open = Some(PrimaryOpen {
             values: want,
             entrypoints,
@@ -4685,8 +4748,8 @@ struct VatQueues {
     rx: mpsc::Receiver<Admitted<Work>>,
     /// Database calls run beside the loop.
     db_rx: mpsc::Receiver<Admitted<DbWork>>,
-    /// Webhook requests answered beside the loop.
-    ask_rx: mpsc::Receiver<Admitted<WebhookAsk>>,
+    /// Calls run beside the loop.
+    beside_rx: mpsc::Receiver<Admitted<BesideWork>>,
     /// Asks the vat to stop.
     stop: Arc<VatStop>,
     /// Closed when the vat ends, so waiting callers fail at once.
@@ -4835,21 +4898,21 @@ fn begin_batch(
     Batch { span, trace }
 }
 
-/// Has the guest answer one webhook request beside the vat's loop, or hands
-/// it to the loop when the guest must be opened first.
+/// Runs one call beside the vat's loop, or hands it to the loop when the
+/// guest must be opened first.
 ///
 /// # Arguments
 ///
-/// * `asked` - The request and the slot its admission holds.
-/// * `answerer` - The current open's webhook handler.
+/// * `admitted` - The call and the slot its admission holds.
+/// * `stubs` - The current open's entrypoints.
 /// * `host` - The plugin's approved host values, to notice a changed one.
-/// * `reopen` - The loop's queue for requests that need an open.
+/// * `reopen` - The loop's queue for calls that need an open.
 /// * `scope` - The calls the plugin process is serving.
 /// * `session_cancel` - The session's fence.
 /// * `plugin` - The plugin key, named on the call's span.
-fn dispatch_webhook_ask(
-    asked: Admitted<WebhookAsk>,
-    answerer: &WebhookAnswerer,
+fn dispatch_beside_call(
+    admitted: Admitted<BesideWork>,
+    stubs: &BesideStubs,
     host: Option<&crate::HostGrants>,
     reopen: &mpsc::UnboundedSender<Admitted<Work>>,
     scope: &crate::call_scope::CallScope,
@@ -4857,14 +4920,14 @@ fn dispatch_webhook_ask(
     plugin: &str,
 ) {
     let Admitted {
-        work: ask,
+        work,
         admission,
         caller,
-    } = asked;
-    let Some(handler) = answerer.current(host) else {
+    } = admitted;
+    let Some(opened) = stubs.current(host) else {
         // Fails only when the loop has ended, which drops the reply.
         let _ = reopen.send(Admitted {
-            work: Work::WebhookAnswer { ask },
+            work: work.into_loop_work(),
             admission,
             caller,
         });
@@ -4873,12 +4936,51 @@ fn dispatch_webhook_ask(
     let call_span = tracing::info_span!(
         parent: &caller,
         "plugin.call",
-        method = WEBHOOK_ANSWER_LABEL,
+        method = work.label(),
         plugin = %plugin,
         outcome = tracing::field::Empty
     );
     let held = (admission, scope.begin(call_span.clone()));
-    spawn_webhook_answer(handler, ask, held, Arc::clone(session_cancel), call_span);
+    match work {
+        BesideWork::Webhook(ask) => spawn_webhook_answer(
+            webhook_responder(opened.webhook_handler.as_ref()),
+            ask,
+            held,
+            Arc::clone(session_cancel),
+            call_span,
+        ),
+        BesideWork::Storefront(call) => {
+            spawn_storefront_call(opened.storefront.as_ref(), call, held, call_span);
+        }
+    }
+}
+
+/// Runs one storefront call on a task of its own on the vat, so the loop
+/// moves on. A sibling exit fails it through the dropped connection; a
+/// teardown drops it with the vat.
+///
+/// # Arguments
+///
+/// * `storefront` - The guest's storefront; `None` when it exports none.
+/// * `call` - The erased call.
+/// * `held` - Freed when the call ends (its admission and call scope).
+/// * `span` - The call's `plugin.call` span.
+fn spawn_storefront_call(
+    storefront: Option<&bookclerk_plugin_abi::ContentSourceClient>,
+    call: ContentSourceCall,
+    held: impl Sized + 'static,
+    span: tracing::Span,
+) {
+    let stub = storefront
+        .map(|stub| Box::new(stub.clone()) as Box<dyn bookclerk_plugin_sdk::ContentSource>)
+        .ok_or_else(|| host_err_to_abi(missing_entrypoint("storefront")));
+    bookclerk_config::task::spawn_local(tracing::Instrument::instrument(
+        async move {
+            let _held = held;
+            call(stub).await;
+        },
+        span,
+    ));
 }
 
 /// Starts one admitted database call beside the vat's loop.
@@ -5103,7 +5205,7 @@ fn vat_thread(
     let VatQueues {
         mut rx,
         mut db_rx,
-        mut ask_rx,
+        mut beside_rx,
         stop,
         admission,
     } = queues;
@@ -5260,17 +5362,17 @@ fn vat_thread(
                     let session_cancel = Arc::clone(&session_cancel);
                     let stop = Arc::clone(&stop);
                     let plugin_label = plugin_label.clone();
-                    let answerer = primary.answerer.clone();
+                    let beside = primary.beside.clone();
                     async move {
                         loop {
                             let admitted = tokio::select! {
                                 biased;
                                 () = stop.requested() => break,
                                 admitted = db_rx.recv() => admitted,
-                                Some(asked) = ask_rx.recv() => {
-                                    dispatch_webhook_ask(
-                                        asked,
-                                        &answerer,
+                                Some(admitted) = beside_rx.recv() => {
+                                    dispatch_beside_call(
+                                        admitted,
+                                        &beside,
                                         host_grants.as_ref(),
                                         &reopen_tx,
                                         &calls,

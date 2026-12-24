@@ -560,11 +560,8 @@ const REDEEM_ATTEMPTS: u32 = 3;
 
 /// This machine's name, as a default branch name.
 fn default_branch_name() -> String {
-    std::env::var("HOSTNAME")
-        .or_else(|_| std::env::var("COMPUTERNAME"))
-        .ok()
-        .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
-        .map(|name| name.trim().chars().take(64).collect::<String>())
+    bookclerk_config::host_name()
+        .map(|name| name.chars().take(64).collect::<String>())
         .filter(|name| bookclerk_node_proto::is_branch_name(name))
         .unwrap_or_else(|| "branch".into())
 }

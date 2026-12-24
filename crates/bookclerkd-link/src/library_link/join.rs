@@ -583,13 +583,8 @@ pub(crate) fn library_json(library: &InspectedLibrary) -> InspectedLibraryView {
 /// This machine's name, as a default branch name.
 #[doc(hidden)]
 pub fn default_branch_name() -> String {
-    let from_env = std::env::var("HOSTNAME")
-        .or_else(|_| std::env::var("COMPUTERNAME"))
-        .ok();
-    let from_file = || std::fs::read_to_string("/etc/hostname").ok();
-    from_env
-        .or_else(from_file)
-        .map(|name| name.trim().chars().take(64).collect::<String>())
+    bookclerk_config::host_name()
+        .map(|name| name.chars().take(64).collect::<String>())
         .filter(|name| is_branch_name(name))
         .unwrap_or_else(|| "branch".into())
 }

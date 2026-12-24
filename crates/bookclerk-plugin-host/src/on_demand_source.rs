@@ -514,6 +514,24 @@ impl ContentSource for OnDemandSource {
             .await
     }
 
+    async fn refresh_credentials(
+        &self,
+        scope: &SourceScope,
+        account_id: &str,
+        within: Duration,
+    ) -> bookclerk_source::Result<Option<bookclerk_source::CredentialRefresh>> {
+        // The caller holds the account's lease, which must outlast this wait.
+        let (guest, _busy) = tokio::time::timeout(crate::host::WAKE_LIMIT, self.awake())
+            .await
+            .map_err(|_| {
+                SourceError::api(format!(
+                    "storefront `{}` took too long to start for a sign-in refresh",
+                    self.identity.id
+                ))
+            })??;
+        guest.refresh_credentials(scope, account_id, within).await
+    }
+
     async fn catalog_detail_by_isbn(
         &self,
         isbn: &str,

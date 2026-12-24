@@ -370,7 +370,11 @@ library never sends work on it.
 4. The clerk asks for the library's copy of an edition with
    `{"v":1,"type":"copy.grant","store":"…","marketplace":"…","product_id":"…"}`,
    naming the edition by a store listing from a page (`marketplace` is
-   left out for a store without marketplaces). The library answers
+   left out for a store without marketplaces). It may add `languages`, the
+   languages it keeps, best first (at most 16 codes such as `es` or
+   `pt-BR`): a library that wrote the copy once per language then lists the
+   recording in the first of them it holds. Without it, or when the library
+   holds none of them, the copy comes as the library plays it. The library answers
    `copy.granted` with the same listing, a `copy_id`, a `token`,
    `expires_in_secs` (one hour), `copy` (as on a page) and `files`: each
    file's `name`, `role` and `size`, the primary audio first, and the

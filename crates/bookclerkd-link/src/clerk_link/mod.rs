@@ -63,7 +63,8 @@ use bookclerk_control_plane::{
 use bookclerk_library::LibraryStore;
 use bookclerk_node_client::{DialError, OwnerEndpoint, OwnerSocket, SocketMessage as Message};
 use bookclerk_node_proto::{
-    parse_library_frame, ClerkFrame, ClerkTopic, LibraryFrame, WindowCursor, MAX_FRAME_BYTES,
+    parse_library_frame, ClerkFrame, ClerkSocketError, ClerkTopic, LibraryFrame, WindowCursor,
+    MAX_FRAME_BYTES,
 };
 use futures::{SinkExt as _, StreamExt as _};
 use tokio::sync::{mpsc, watch};
@@ -708,15 +709,7 @@ impl ClerkReader {
                         let _ = socket.close(None).await;
                         return Ok(SessionEnd::Lost);
                     }
-                    send(
-                        &mut socket,
-                        ClerkFrame::CopyGrant {
-                            store: ask.store.clone(),
-                            marketplace: ask.marketplace.clone(),
-                            product_id: ask.product_id.clone(),
-                        },
-                    )
-                    .await?;
+                    send(&mut socket, ask.frame()).await?;
                     waiting.push_back(Asked::Grant(ask));
                     continue;
                 }
@@ -885,6 +878,19 @@ impl ClerkReader {
                             "the library could not answer a page of books; reading again later"
                         );
                         next_read = tokio::time::Instant::now() + ERROR_RETRY;
+                    }
+                    // A library that does not know `languages` yet refuses
+                    // the whole frame: ask again without them.
+                    Some(Asked::Grant(mut ask))
+                        if code == ClerkSocketError::Invalid && !ask.languages.is_empty() =>
+                    {
+                        if !self.same_card(signed_in_at).await? {
+                            let _ = socket.close(None).await;
+                            return Ok(SessionEnd::Lost);
+                        }
+                        ask.languages.clear();
+                        send(&mut socket, ask.frame()).await?;
+                        waiting.push_back(Asked::Grant(ask));
                     }
                     Some(Asked::Grant(ask)) => {
                         tracing::debug!(
