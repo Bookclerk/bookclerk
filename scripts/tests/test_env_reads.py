@@ -38,7 +38,6 @@ DYNAMIC: dict[tuple[str, str], tuple[str, ...]] = {
     # AUTH_PASSWORD_ENV and AUTH_PASSWORD_FILE_ENV; the systemd folder.
     ("crates/bookclerk-config/src/auth_password.rs", "key"): ("CREDENTIALS_DIRECTORY",),
     ("crates/bookclerk-config/src/desktop.rs", "key"): (
-        "DBUS_SESSION_BUS_ADDRESS",
         "DISPLAY",
         "WAYLAND_DISPLAY",
     ),
@@ -178,6 +177,33 @@ def allow_list(source: str) -> set[str]:
     return {name for body in ALLOW_LIST.findall(source) for name in re.findall(r'"([^"]+)"', body)}
 
 
+def passed_names(source: str, argument: str) -> set[str]:
+    """Lists the strings a file gives to a name an environment read takes.
+
+    These are the arguments of calls to a function with that parameter, and
+    the items of a list a loop takes the name from, however they are spelled.
+
+    Args:
+        source: The file, without its tests.
+        argument: The expression passed to the read.
+
+    Returns:
+        The strings, or nothing when the expression is not a plain name.
+    """
+    name = re.escape(argument.lstrip("&"))
+    listed = re.findall(rf"\bfor {name} in &?\[(.*?)\]", source, re.DOTALL)
+    looped = rf"\bfor {name} in &?([A-Z]\w*)|\b([A-Z]\w*)\s*\.iter\(\)[^;|]*\|&*{name}\|"
+    for constant in {found for pair in re.findall(looped, source) for found in pair if found}:
+        listed += re.findall(rf"\b{constant}: &\[&str\] = &\[(.*?)\];", source, re.DOTALL)
+    for function, parameters in re.findall(r"\bfn (\w+)(?:<[^(]*>)?\(([^)]*)\)", source):
+        taken = [p for p in parameters.split(",") if not re.match(r"\s*&?(?:mut )?self\b", p)]
+        for place, parameter in enumerate(taken):
+            if re.match(rf"\s*(?:mut )?{name}\s*:", parameter):
+                calls = re.findall(rf"(?<!fn )\b{function}\(((?:[^()]|\([^()]*\))*)\)", source)
+                listed += [",".join(call.split(",")[place : place + 1]) for call in calls]
+    return {text for body in listed for text in re.findall(r'"([^"]*)"', body)}
+
+
 def shipped_sources() -> dict[str, str]:
     """Reads every Rust file of the shipped crates, without tests.
 
@@ -266,6 +292,20 @@ class ParserTest(unittest.TestCase):
         self.assertEqual(NAME_LIKE.findall(source), ["UNPREFIXED"])
         self.assertEqual(allow_list('const ALLOW: &[&str] = &[\n    "TZ",\n    "windir",\n];'), {"TZ", "windir"})
 
+    def test_names_passed_to_a_helper_or_loop_are_seen_in_any_case(self) -> None:
+        source = (
+            'fn nonempty(key: &str) -> bool {\n    env::var_os(key).is_some()\n}\n'
+            'nonempty("new_setting") || nonempty("Mixed");\nother("ignored");\n'
+            'fn hold(at: u8, key: &str, stage: &str) {}\nhold(1, "third", "stage");\n'
+            'const LIST: &[&str] = &[\n    "looped",\n];\nfor item in LIST {}\nLIST.iter().all(|part| x(part));\n'
+            'for name in [\n    "lower",\n    "UPPER",\n] {\n    env::var(name);\n}\n'
+        )
+        self.assertEqual(passed_names(source, "key"), {"new_setting", "Mixed", "third"})
+        self.assertEqual(passed_names(source, "item"), {"looped"})
+        self.assertEqual(passed_names(source, "part"), {"looped"})
+        self.assertEqual(passed_names(source, "&name"), {"lower", "UPPER"})
+        self.assertEqual(passed_names(source, "key(&id)"), set())
+
     def test_test_items_and_comments_are_skipped(self) -> None:
         source = (
             '// env::var("C")\n#[cfg(test)]\nmod tests {\n    fn a() {\n        env::var("T");\n'
@@ -322,8 +362,8 @@ class EnvironmentReadsTest(unittest.TestCase):
         known = documented()
         bad = {
             (path, name)
-            for path in {path for path, _ in DYNAMIC}
-            for name in NAME_LIKE.findall(self.sources[path])
+            for path, argument in DYNAMIC
+            for name in {*NAME_LIKE.findall(self.sources[path]), *passed_names(self.sources[path], argument)}
             if not name.startswith(PREFIX) and name not in known
         }
         self.assertEqual(bad, set(), f"use a {PREFIX} name, or list it under {HEADING!r} in {DOC}")

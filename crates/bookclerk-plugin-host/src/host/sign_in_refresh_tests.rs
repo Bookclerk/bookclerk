@@ -360,3 +360,11 @@ async fn callers_stop_waiting_together_and_a_late_answer_is_still_stored() {
     .unwrap();
     assert_eq!(token(&ready), "t-1");
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_read_that_hangs_ends_before_the_lease_does() {
+    let started = tokio::time::Instant::now();
+    let read = read_in_time(std::future::pending::<bookclerk_source::Result<()>>()).await;
+    assert!(read.is_err());
+    assert!(started.elapsed() < LEASE_TTL);
+}

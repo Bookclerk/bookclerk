@@ -36,9 +36,12 @@ const RECHECK: Duration = Duration::from_secs(15 * 60);
 /// The refresh ends before an idle guest does, and before its lease would
 /// lapse unrenewed.
 const _: () = {
-    let longest = REFRESH_START.as_secs() + REFRESH_LIMIT.as_secs() + SAVE_LIMIT.as_secs();
+    let longest = 2 * READ_LIMIT.as_secs()
+        + REFRESH_START.as_secs()
+        + REFRESH_LIMIT.as_secs()
+        + SAVE_LIMIT.as_secs();
     assert!(longest < crate::STOREFRONT_IDLE_TIMEOUT.as_secs());
-    assert!(longest < LEASE_TTL.as_secs());
+    assert!(longest + 60 <= LEASE_TTL.as_secs());
 };
 
 /// How long a sign-in is used as stored after a refresh failed, and the
@@ -46,13 +49,18 @@ const _: () = {
 const RETRY: Duration = Duration::from_secs(60);
 
 /// How long a node holds an account's lease without renewing it. It covers a
-/// whole refresh, so a node that cannot reach the library to renew the lease
-/// still has the account to itself until its guest has answered. A node that
-/// dies during a refresh leaves the stored sign-in in use for that long.
-const LEASE_TTL: Duration = Duration::from_secs(5 * 60);
+/// whole refresh, reads and saves that hang included, with a minute to spare.
+/// So a node that cannot reach the library to renew the lease still has the
+/// account to itself until its guest has answered. A node that dies during a
+/// refresh leaves the stored sign-in in use for that long.
+const LEASE_TTL: Duration = Duration::from_secs(6 * 60);
 
 /// How often a held lease is renewed.
 const LEASE_RENEW: Duration = Duration::from_secs(30);
+
+/// Longest each of the two reads before the guest is asked may take: which
+/// sign-in to renew, and who keeps it.
+const READ_LIMIT: Duration = Duration::from_secs(10);
 
 /// Longest a refresh may take to start at the guest while its lease is held:
 /// only a guest that is still opening makes it wait.
@@ -402,6 +410,24 @@ impl ReadySignIn {
     }
 }
 
+/// Runs one read a refresh makes before it asks the guest, for at most
+/// [`READ_LIMIT`]: the account's lease must outlast the refresh.
+///
+/// # Errors
+///
+/// Returns the read's error, or that it took too long.
+pub(crate) async fn read_in_time<T>(
+    read: impl Future<Output = bookclerk_source::Result<T>>,
+) -> bookclerk_source::Result<T> {
+    tokio::time::timeout(READ_LIMIT, read)
+        .await
+        .unwrap_or_else(|_| {
+            Err(bookclerk_source::SourceError::api(
+                "the library took too long to read a sign-in to refresh",
+            ))
+        })
+}
+
 /// The sealed sign-in of `account_id` in `scope`, as the guest receives it;
 /// `None` when none is stored.
 ///
@@ -550,7 +576,7 @@ where
     Fut: Future<Output = bookclerk_source::Result<Option<CredentialRefresh>>>,
 {
     // Read again: the refresh this one waited for may have replaced it.
-    let Some(stored) = stored_sign_in(scope, account_id).await? else {
+    let Some(stored) = read_in_time(stored_sign_in(scope, account_id)).await? else {
         return Ok(None);
     };
     let ready = sign_ins.ready(account_id, stored);

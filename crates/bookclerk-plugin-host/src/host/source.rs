@@ -46,8 +46,8 @@ use tracing::Instrument;
 use super::fetch_drain::FetchDrain;
 use super::scan_pass::{run_pass, PassIo};
 use super::sign_in_refresh::{
-    ready_sign_in, stored_sign_in, ReadySignIn, SignIns, REFRESH_AHEAD, REFRESH_LIMIT,
-    REFRESH_START, SAVE_LIMIT,
+    read_in_time, ready_sign_in, stored_sign_in, ReadySignIn, SignIns, REFRESH_AHEAD,
+    REFRESH_LIMIT, REFRESH_START, SAVE_LIMIT,
 };
 use super::store_download::StoreDownload;
 use crate::discover::DiscoveredPlugin;
@@ -836,14 +836,23 @@ impl GuestRefresh {
             let give_up = tokio::time::Instant::now() + self.save_for;
             let mut pause = std::time::Duration::from_secs(1);
             kept = Some(loop {
-                let stored = keep_refreshed_credentials(
-                    &self.plugin,
-                    self.target.borrowed(),
-                    account_id,
-                    sent,
-                    refreshed.clone(),
+                // A save that hangs is given up too: the lease must outlast it.
+                let stored = tokio::time::timeout_at(
+                    give_up,
+                    keep_refreshed_credentials(
+                        &self.plugin,
+                        self.target.borrowed(),
+                        account_id,
+                        sent,
+                        refreshed.clone(),
+                    ),
                 )
-                .await;
+                .await
+                .unwrap_or_else(|_| {
+                    Err(bookclerk_source::SourceError::api(
+                        "the library took too long to store a renewed sign-in",
+                    ))
+                });
                 match stored {
                     Ok(stored) => break stored,
                     Err(err) if tokio::time::Instant::now() + pause > give_up => return Err(err),
@@ -1370,7 +1379,7 @@ impl ExternalSource {
             move |stored| async move {
                 // A branch may have started keeping the account while this
                 // waited for the lease; the refresh token is its to use now.
-                if guest.kept_elsewhere(&account).await? {
+                if read_in_time(guest.kept_elsewhere(&account)).await? {
                     return Ok(Some(bookclerk_source::CredentialRefresh {
                         refreshed: false,
                         valid_until_unix_ms: None,
@@ -2023,12 +2032,14 @@ impl ContentSource for ExternalSource {
         within: std::time::Duration,
     ) -> bookclerk_source::Result<Option<bookclerk_source::CredentialRefresh>> {
         // Only the install that keeps a sign-in refreshes it on request.
-        if self.refresh_kept_elsewhere(scope, account_id).await? {
+        if read_in_time(self.refresh_kept_elsewhere(scope, account_id)).await? {
             return Err(bookclerk_source::SourceError::Auth(format!(
                 "account `{account_id}` is kept by a branch; only that branch refreshes it"
             )));
         }
-        let Some(credentials) = self.account_credential_bytes(scope, account_id).await? else {
+        let Some(credentials) =
+            read_in_time(self.account_credential_bytes(scope, account_id)).await?
+        else {
             return Ok(None);
         };
         self.guest_refresh(scope)
