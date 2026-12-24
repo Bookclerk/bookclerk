@@ -1098,6 +1098,19 @@ const MATCHES: Record<string, number> = {
   "w-alice": 31,
 };
 
+/**
+ * The average match of a series' or person's sample books, as the server
+ * gives it: none below two known ones.
+ *
+ * @param matches - Each book's match, where it is known.
+ * @returns The field to add to the answer.
+ */
+function averageMatch(matches: readonly (number | undefined)[]): { taste_match?: number } {
+  const known = matches.filter((m) => m !== undefined);
+  if (known.length < 2) return {};
+  return { taste_match: Math.round(known.reduce((sum, m) => sum + m, 0) / known.length) };
+}
+
 /** Where the owner is in the books they started; the operator listens to none. */
 const LISTENING: Record<
   string,
@@ -2488,6 +2501,78 @@ const SIGN_OF_FOUR = {
 };
 
 /**
+ * What a sample series or person is known for, and the ones most like it.
+ *
+ * @param series - Whether a series is asked about.
+ * @param role - The role a person page asks for (`?role=`).
+ * @returns The answer.
+ */
+function similarAnswer(series: boolean, role: string | null) {
+  const covers = (...editions: string[]) =>
+    editions.map((edition) => ({
+      work_id: `w-${edition}`,
+      title: edition,
+      cover_path: `/api/covers/${edition}`,
+    }));
+  const works = BOOKS.map((b) => b.id);
+  const entity = (prefix: "ser" | "ctb", name: string) => ({ id: entityId(prefix, name), name });
+  return {
+    known_for: {
+      genres: [
+        { id: "mystery", label: "Mystery", work_ids: works.slice(0, 6) },
+        { id: "classics", label: "Classics", work_ids: works },
+      ],
+      themes: [
+        { label: "a city in fog", work_ids: works.slice(5) },
+        { label: "brilliant amateurs", work_ids: ["w-sign", "w-war"] },
+      ],
+    },
+    state: "ready",
+    pending: false,
+    similar: series
+      ? [
+          {
+            ...entity("ser", "Extraordinary Voyages"),
+            authors: [entity("ctb", "Jules Verne")],
+            books: 6,
+            held: 2,
+            covers: covers("voyage", "island", "moon"),
+            shared: ["Classics", "Adventure"],
+            taste_match: 74,
+          },
+          {
+            ...entity("ser", "The Moonstone Papers"),
+            authors: [entity("ctb", "Wilkie Collins")],
+            books: 2,
+            held: 0,
+            covers: covers("moonstone", "white"),
+            shared: ["Mystery"],
+          },
+        ]
+      : [
+          {
+            ...entity("ctb", role === "narrator" ? "Iris Vale" : "Mary Shelley"),
+            authors: [],
+            image_path: "/api/covers/portrait",
+            books: 3,
+            held: 1,
+            covers: covers("e-frankenstein"),
+            shared: ["Classics"],
+            taste_match: 90,
+          },
+          {
+            ...entity("ctb", role === "narrator" ? "Ada Quill" : "Jules Verne"),
+            authors: [],
+            books: 1,
+            held: 0,
+            covers: covers("voyage"),
+            shared: [],
+          },
+        ],
+  };
+}
+
+/**
  * The series and people pages of the sample library.
  *
  * @param pathname - Request path.
@@ -2512,6 +2597,8 @@ function entityAnswer(pathname: string, role: string | null): Answer | undefined
       },
     };
   }
+  const similar = /^\/api\/(series|contributors)\/([^/]+)\/similar$/.exec(pathname);
+  if (similar) return { json: similarAnswer(similar[1] === "series", role) };
   const browse = /^\/api\/library\/(series|authors|narrators)$/.exec(pathname);
   if (browse) {
     const kind = browse[1];
@@ -2531,7 +2618,8 @@ function entityAnswer(pathname: string, role: string | null): Answer | undefined
         id: entityId(kind === "series" ? "ser" : "ctb", name),
         name,
         works: books.length,
-        cover_path: `/api/covers/${books[0]!.edition}`,
+        cover_paths: books.slice(0, 3).map((b) => `/api/covers/${b.edition}`),
+        ...averageMatch(books.map((b) => MATCHES[b.id])),
       }));
     return { json: { items } };
   }
@@ -2547,14 +2635,26 @@ function entityAnswer(pathname: string, role: string | null): Answer | undefined
         held: { ...workSummary(b), cover_path: `/api/covers/${b.edition}` },
         wished: false,
       })),
-      { work_id: SIGN_OF_FOUR.work_id, position: "2", card: SIGN_OF_FOUR, wished: true },
+      {
+        work_id: SIGN_OF_FOUR.work_id,
+        position: "2",
+        card: { ...SIGN_OF_FOUR, taste_match: 81 },
+        wished: true,
+      },
     ].sort((a, b) => Number(a.position) - Number(b.position));
     return {
       json: {
         id,
         name: held[0]!.series,
+        ...averageMatch([...held.map((b) => MATCHES[b.id]), 81]),
         authors: [{ id: entityId("ctb", "Arthur Conan Doyle"), name: "Arthur Conan Doyle" }],
+        narrators: [...new Set(held.flatMap((b) => namesIn(b.narrators)))].map((name) => ({
+          id: entityId("ctb", name),
+          name,
+        })),
         store: {
+          source: "libro",
+          page_url: "https://libro.example/series/sherlock-holmes",
           description:
             "The consulting detective of Baker Street and his friend Dr. Watson, in four novels and fifty-six stories.",
           book_count: 9,
@@ -2595,11 +2695,10 @@ function entityAnswer(pathname: string, role: string | null): Answer | undefined
       .find((n) => entityId("ctb", n) === id);
     if (!name) return { status: 404, json: { error: "person not found" } };
     const seriesNames = [...new Set(held.flatMap((b) => (b.series ? [b.series] : [])))];
-    const narrators = new Map<string, number>();
-    if (!narrator) {
-      for (const b of held)
-        for (const n of namesIn(b.narrators)) narrators.set(n, (narrators.get(n) ?? 0) + 1);
-    }
+    const partners = new Map<string, number>();
+    for (const b of [...held, ...others.map(({ x }) => x)])
+      for (const n of namesIn(narrator ? b.authors : b.narrators))
+        partners.set(n, (partners.get(n) ?? 0) + 1);
     return {
       json: {
         id,
@@ -2638,8 +2737,9 @@ function entityAnswer(pathname: string, role: string | null): Answer | undefined
           books: held.filter((b) => b.series === n).length + 1,
           held: held.filter((b) => b.series === n).length,
         })),
-        others: others.map(({ x, i }) => suggestion(x, i)),
-        collaborators: [...narrators.entries()].map(([n, works]) => ({
+        others: others.map(({ x, i }) => ({ ...suggestion(x, i), taste_match: 86 - i * 3 })),
+        ...averageMatch([...held.map((b) => MATCHES[b.id]), ...others.map(({ i }) => 86 - i * 3)]),
+        collaborators: [...partners.entries()].map(([n, works]) => ({
           id: entityId("ctb", n),
           name: n,
           works,

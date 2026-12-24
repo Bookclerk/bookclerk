@@ -144,6 +144,12 @@ async fn pages_show_held_books_then_store_cards_and_respect_a_scope() {
     assert_eq!(status, StatusCode::OK, "{page}");
     assert_eq!(page["name"], "Dune");
     assert_eq!(page["held"], 2);
+    // As with the authors: no store id joins the two scanned works' people.
+    assert_eq!(
+        names(&page["narrators"]),
+        ["Scott Brick", "Scott Brick"],
+        "{page}"
+    );
     let entries = page["entries"].as_array().expect("entries");
     let positions: Vec<_> = entries.iter().map(|e| e["position"].clone()).collect();
     assert_eq!(positions, ["1", "2", "3"], "{page}");
@@ -186,6 +192,7 @@ async fn pages_show_held_books_then_store_cards_and_respect_a_scope() {
     .await;
     assert_eq!(status, StatusCode::OK, "{person}");
     assert_eq!(person["held"].as_array().map(Vec::len), Some(1));
+    assert_eq!(names(&person["collaborators"]), ["Frank Herbert"]);
     let (status, _) = get_json(
         &app,
         None,

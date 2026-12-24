@@ -71,6 +71,18 @@ describe("bookRouteFor", () => {
     expect(bookRouteFor(title({ catalog_work_id: "w3" }))).toEqual({ work: "w3" });
   });
 
+  it("keeps a recording's own page beside another edition the library holds", () => {
+    const held = { library_work_id: "w1", in_library: "other_edition" } as const;
+    expect(bookRouteFor(title({ ...held, store_editions: editions }))).toEqual({
+      store: "libro",
+      product: "978",
+    });
+    expect(bookRouteFor(title(held))).toEqual({ work: "w1" });
+    expect(
+      bookRouteFor(title({ ...held, in_library: "this_edition", store_editions: editions })),
+    ).toEqual({ work: "w1" });
+  });
+
   it("has none for a title nothing identifies", () => {
     expect(bookRouteFor(title())).toBeNull();
     expect(

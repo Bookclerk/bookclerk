@@ -181,8 +181,10 @@ async function readProduct(
     if (!isMissing(err) || !seed) throw err;
     // A shelf's card outlives its store's answer, and a linked library's
     // names a store that may not be here: the work it names still reads.
+    // A search result beside another edition here names the held work.
+    heldWork = seed.library_work_id?.trim() ?? "";
     const named = seed.catalog_work_id?.trim() || seed.wish_work_id?.trim();
-    if (named) return readWork(named, seed);
+    if (!heldWork && named) return readWork(named, seed);
   }
   const work = heldWork
     ? await fetchWork(heldWork).catch((err: unknown) => {
