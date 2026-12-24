@@ -124,11 +124,13 @@ export function goOnWhenBookEnds(): () => void {
 export async function resumeLastBook(wanted: () => boolean): Promise<boolean> {
   const player = webPlayer();
   const latest = player.claim();
+  // Asked again once the book was read: the player may be closed by then.
+  const still = () => wanted() && latest();
   try {
     const { items } = await fetchPlaybackProgress({ limit: 1 });
     const workId = items[0]?.work_id;
-    if (workId && wanted() && latest()) {
-      const { outcome } = await startWork(workId, latest);
+    if (workId && still()) {
+      const { outcome } = await startWork(workId, still);
       // A reload is no press on Play.
       if (outcome === "started") player.pause();
     }
