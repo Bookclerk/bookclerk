@@ -1,10 +1,11 @@
 // Wikidata facts keyed by the identifiers they belong to
 // (docs/adr/global-catalog.md#wikidata-import).
 //
-// The import does not join Wikidata to catalog ids while it runs. Each book
-// it keeps is filed under the index key of every identifier it carries (an
+// Each entity is filed twice. Where it names an Open Library id its facts
+// join the catalog's records under the catalog id derived from that id
+// (recordEntries), in record files of Wikidata's own. Each book is also filed under the index key of every identifier it carries (an
 // ISBN, an Open Library edition or work id), and each person under their
-// Open Library author id, so the facts sit in the same 20-bit prefixes as
+// Open Library author id (factEntries), so the facts sit in the same 20-bit prefixes as
 // the identifier index and a reader that already knows an identifier finds
 // them with one more prefix read. A book's facts carry the labels of its
 // authors, series, genres and awards from the second pass, so a reader
@@ -19,7 +20,15 @@
 import { compareBytes, indexKey, type Identifier } from "./identifiers.ts";
 import type { NameFile } from "./name-files.ts";
 import type { NameEntry } from "./name-runs.ts";
-import { RECORD_BYTES, RECORD_KINDS, recordKey } from "./records.ts";
+import {
+  derivedId,
+  formatId,
+  openLibraryEditionId,
+  openLibraryPersonId,
+  openLibraryWorkId,
+  type CatalogId,
+} from "./ids.ts";
+import { LINK_NAME, RECORD_BYTES, RECORD_KINDS, recordKey, type SeriesData } from "./records.ts";
 import type { MediaKind } from "./ol-dump.ts";
 import type { WikidataEntity } from "./wikidata-dump.ts";
 import type { PlotFact } from "./wikipedia-plot.ts";
@@ -37,8 +46,15 @@ export const MAX_FACT_FILES = 100_000;
 export interface FactManifest {
   /** The live generation; its files sit under `wikidata/<generation>/`. */
   readonly generation: string;
-  /** The facts files, in key order. */
+  /** The facts files keyed by identifier, in key order. */
   readonly files: readonly NameFile[];
+  /**
+   * The record files keyed by catalog id, in key order, under
+   * `wikidata/<generation>/records/`: Wikidata's own rows of the catalog's
+   * records, which the records route reads beside Open Library's. Empty
+   * for a generation packed before there were any.
+   */
+  readonly records: readonly NameFile[];
 }
 
 /** One identifier's facts as the facts route answers them. */
@@ -69,8 +85,11 @@ export interface BookFacts {
   readonly wikipedia?: string;
   /** Authors, with their labels. */
   readonly authors: readonly LinkedFact[];
-  /** Series, with labels and the book's place in each. */
-  readonly series: readonly (LinkedFact & { readonly ordinal?: string })[];
+  /**
+   * Series, with labels and the book's place in each, and in record
+   * entries the series' catalog id (recordEntries).
+   */
+  readonly series: readonly (LinkedFact & { readonly ordinal?: string; readonly id?: string })[];
   /** Genres, with labels. */
   readonly genres: readonly LinkedFact[];
   /** Awards, with labels. */
@@ -252,6 +271,111 @@ export async function factEntries(
 }
 
 /**
+ * Id of a series Wikidata names, derived from its Wikidata id as imported
+ * records derive theirs from Open Library keys, so a rebuild gives every
+ * series the id it had.
+ *
+ * @param qid - The series' Wikidata id, such as `Q8337`.
+ * @returns The id.
+ */
+export function wikidataSeriesId(qid: string): Promise<CatalogId> {
+  return derivedId("series", `wd:${qid}`);
+}
+
+/**
+ * The record entries of one entity: Wikidata's own rows of the catalog's
+ * records, keyed by catalog id.
+ *
+ * Catalog ids of imported records are derived from Open Library keys, so
+ * an entity that names an Open Library id is filed without a lookup: a
+ * book under each Open Library work and edition id, a person under each
+ * author id. An entity known only by ISBN is not filed here; its facts
+ * stay in the identifier-keyed files (factEntries).
+ *
+ * A book's plot is an entry of its own, so it keeps its own licence. Each
+ * series a book names and the second pass labelled gets a record under an
+ * id derived from its Wikidata id, and a link to each work of the book.
+ *
+ * @param entity - A book of the first pass or a person of the second.
+ * @param role - Whether the entity is filed as a book or as a person.
+ * @param linked - Entities of the second pass, by id.
+ * @param plots - Plots of Wikipedia articles, by article title.
+ * @returns The entries; duplicates across entities fold when runs merge.
+ */
+export async function recordEntries(
+  entity: WikidataEntity,
+  role: "book" | "person",
+  linked: ReadonlyMap<string, WikidataEntity>,
+  plots: ReadonlyMap<string, PlotFact> = new Map(),
+): Promise<NameEntry[]> {
+  const out: NameEntry[] = [];
+  const olids = entity.identifiers.filter((id) => id.scheme === "olid");
+  if (role === "person") {
+    const json = factJson(personFacts(entity));
+    for (const id of olids) {
+      if (!id.value.endsWith("A")) continue;
+      const cid = (await openLibraryPersonId(id.value)).bytes;
+      out.push({ key: recordKey(cid), name: json, kind: RECORD_KINDS.personFacts, cid });
+    }
+    return out;
+  }
+  const books = olids.filter((id) => !id.value.endsWith("A"));
+  if (books.length === 0) return out;
+  const series: { id: CatalogId; qid: string; name: string }[] = [];
+  for (const s of entity.series) {
+    const name = linked.get(s.qid)?.label;
+    if (name !== undefined) series.push({ id: await wikidataSeriesId(s.qid), qid: s.qid, name });
+  }
+  const ids = new Map(series.map((s) => [s.qid, formatId(s.id)]));
+  const facts = bookFacts(entity, linked);
+  const json = factJson({
+    ...facts,
+    series: facts.series.map((s) => {
+      const id = ids.get(s.qid);
+      return id === undefined ? s : { ...s, id };
+    }),
+  });
+  const plot = entity.wikipedia === undefined ? undefined : plots.get(entity.wikipedia);
+  const plotJson = plot === undefined ? undefined : JSON.stringify(plot);
+  for (const id of books) {
+    const work = id.value.endsWith("W");
+    const cid = (await (work ? openLibraryWorkId : openLibraryEditionId)(id.value)).bytes;
+    const key = recordKey(cid);
+    out.push({
+      key,
+      name: json,
+      kind: work ? RECORD_KINDS.workFacts : RECORD_KINDS.editionFacts,
+      cid,
+    });
+    if (plotJson !== undefined && new TextEncoder().encode(plotJson).length <= RECORD_BYTES)
+      out.push({
+        key,
+        name: plotJson,
+        kind: work ? RECORD_KINDS.workPlot : RECORD_KINDS.editionPlot,
+        cid,
+      });
+    if (!work) continue;
+    for (const s of series)
+      out.push({
+        key: recordKey(s.id.bytes),
+        name: LINK_NAME,
+        kind: RECORD_KINDS.seriesWork,
+        cid,
+      });
+  }
+  for (const s of series) {
+    const data: SeriesData = { name: s.name.slice(0, 500), qid: s.qid };
+    out.push({
+      key: recordKey(s.id.bytes),
+      name: JSON.stringify(data),
+      kind: RECORD_KINDS.series,
+      cid: s.id.bytes,
+    });
+  }
+  return out;
+}
+
+/**
  * Path of one facts file.
  *
  * @param generation - The facts generation.
@@ -262,6 +386,19 @@ export function factFilePath(generation: string, index: number): string {
   const part = Math.floor(index / 1000);
   const n = index % 1000;
   return `wikidata/${generation}/${String(part).padStart(3, "0")}-${String(n).padStart(3, "0")}.parquet`;
+}
+
+/**
+ * Path of one of the Wikidata record files, keyed by catalog id.
+ *
+ * @param generation - The facts generation.
+ * @param index - The file's position, 0 to 999,999.
+ * @returns `wikidata/<generation>/records/ppp-fff.parquet`.
+ */
+export function factRecordPath(generation: string, index: number): string {
+  const part = Math.floor(index / 1000);
+  const n = index % 1000;
+  return `wikidata/${generation}/records/${String(part).padStart(3, "0")}-${String(n).padStart(3, "0")}.parquet`;
 }
 
 /** UTF-8 encoder: facts files sort by the UTF-8 bytes of their keys. */
@@ -275,15 +412,29 @@ const utf8 = new TextEncoder();
  *   generation FACTS_GENERATION_PATTERN accepts, and at most MAX_FACT_FILES
  *   files under `wikidata/<generation>/` named `ppp-fff.parquet`, with
  *   string first keys of at most 64 characters that do not fall and
- *   positive whole sizes.
+ *   positive whole sizes; `records`, when present, is such a list under
+ *   `wikidata/<generation>/records/`.
  */
 export function parseFactManifest(value: unknown): FactManifest | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
-  const { version, generation, files } = value as Record<string, unknown>;
+  const { version, generation, files, records } = value as Record<string, unknown>;
   if (version !== 1 || typeof generation !== "string" || !FACTS_GENERATION_PATTERN.test(generation))
     return undefined;
+  const byIdentifier = parseFactFiles(files, `wikidata/${generation}/`);
+  const byId = parseFactFiles(records ?? [], `wikidata/${generation}/records/`);
+  if (byIdentifier === undefined || byId === undefined) return undefined;
+  return { generation, files: byIdentifier, records: byId };
+}
+
+/**
+ * Validates one list of files of a facts manifest.
+ *
+ * @param files - Untrusted value.
+ * @param folder - The folder every file must sit in.
+ * @returns The files, or undefined when malformed.
+ */
+function parseFactFiles(files: unknown, folder: string): NameFile[] | undefined {
   if (!Array.isArray(files) || files.length > MAX_FACT_FILES) return undefined;
-  const folder = `wikidata/${generation}/`;
   const list: NameFile[] = [];
   for (const item of files) {
     if (typeof item !== "object" || item === null) return undefined;
@@ -301,7 +452,7 @@ export function parseFactManifest(value: unknown): FactManifest | undefined {
       return undefined;
     list.push({ path, first, size });
   }
-  return { generation, files: list };
+  return list;
 }
 
 /** The answer type of each kind code facts are filed as. */
@@ -342,15 +493,16 @@ export function factAnswers(
   return out;
 }
 
-/** A facts file's object key: `wikidata/<generation>/ppp-fff.parquet`. */
-const FACT_FILE_KEY = /^wikidata\/[a-z0-9-]{1,40}\/\d{3}-\d{3}\.parquet$/;
+/** A facts or record file's object key: `wikidata/<generation>/[records/]ppp-fff.parquet`. */
+const FACT_FILE_KEY = /^wikidata\/[a-z0-9-]{1,40}\/(?:records\/)?\d{3}-\d{3}\.parquet$/;
 
 /**
  * Whether a key names an object the Wikidata import publishes: the facts
- * manifest or a facts file.
+ * manifest, a facts file or a record file.
  *
  * @param key - Untrusted object key.
- * @returns True for FACTS_MANIFEST_KEY or `wikidata/<generation>/ppp-fff.parquet`.
+ * @returns True for FACTS_MANIFEST_KEY, `wikidata/<generation>/ppp-fff.parquet`
+ *   or `wikidata/<generation>/records/ppp-fff.parquet`.
  */
 export function isFactObjectKey(key: string): boolean {
   return key === FACTS_MANIFEST_KEY || FACT_FILE_KEY.test(key);

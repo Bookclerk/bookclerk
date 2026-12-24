@@ -40,7 +40,7 @@ plugin. The design is in the
 | `mcp-server.ts`              | Answers MCP discovery, the tool list and tool calls over the catalog files                                |
 | `ol-dump.ts`                 | Sans-IO parser for Open Library dump lines                                                                |
 | `wikidata-dump.ts`           | Sans-IO parser and text filters for Wikidata dump lines                                                   |
-| `wikidata-facts.ts`          | Wikidata facts filed under identifier index keys, their files, manifest and answers                       |
+| `wikidata-facts.ts`          | Wikidata facts filed under identifier index keys and catalog ids, their files, manifest and answers                       |
 | `inflate.ts`                 | Resumable gzip decoder that stops at DEFLATE block boundaries                                             |
 | `parquet-index.ts`           | The identifier index as Parquet files: writing and lookups by row group                                   |
 | `index-runs.ts`              | Packed, sorted index rows the import writes between steps                                                 |
@@ -57,7 +57,7 @@ plugin. The design is in the
 | `scripts/wikidata-job.ts` | The Wikidata import job inside its Container: runs the filter, the plot fetch and the pack, serves the files |
 | `wikipedia-plot.ts` | Sans-IO reader for Wikipedia article replies and the plot sections kept in book facts |
 | `scripts/fetch-plots.ts` | Reads the plot section of each kept book's English Wikipedia article |
-| `scripts/pack-wikidata.ts`   | Packs the filtered Wikidata entities into facts files and their manifest                                  |
+| `scripts/pack-wikidata.ts`   | Packs the filtered Wikidata entities into facts files, record files and their manifest                                  |
 
 ## Develop
 

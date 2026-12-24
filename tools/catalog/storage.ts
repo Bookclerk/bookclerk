@@ -325,6 +325,9 @@ export const MAX_RECORD_ROWS = 4000;
  * @param manifest - The live manifest.
  * @param readBlock - Reads file blocks.
  * @param footers - Footer cache.
+ * @param layers - Other sources' record files, each a set in key order
+ *   (Wikidata's own rows); each is read under the same prefix with a
+ *   budget of its own, and its entries join the base's records.
  * @returns The records under each prefix, in id order, and whether each
  *   read was cut short.
  */
@@ -333,18 +336,25 @@ export async function lookupRecords(
   manifest: Manifest,
   readBlock: BlockReader,
   footers: FooterCache,
+  layers: readonly (readonly NameFile[])[] = [],
 ): Promise<Map<number, PrefixRecords>> {
   const results = new Map<number, PrefixRecords>();
   for (const prefix of prefixes) {
-    const found = await readPrefixEntries(
-      manifest.records,
-      prefix,
-      RECORD_GROUPS_PER_PREFIX,
-      MAX_RECORD_ROWS,
-      readBlock,
-      footers,
-    );
-    results.set(prefix, { records: recordAnswers(found.entries), truncated: found.truncated });
+    const entries: NameEntry[] = [];
+    let truncated = false;
+    for (const files of [manifest.records, ...layers]) {
+      const found = await readPrefixEntries(
+        files,
+        prefix,
+        RECORD_GROUPS_PER_PREFIX,
+        MAX_RECORD_ROWS,
+        readBlock,
+        footers,
+      );
+      for (const entry of found.entries) entries.push(entry);
+      truncated ||= found.truncated;
+    }
+    results.set(prefix, { records: recordAnswers(entries), truncated });
   }
   return results;
 }

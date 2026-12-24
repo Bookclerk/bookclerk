@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
 import { indexKey } from "./identifiers.ts";
-import { RECORD_BYTES, RECORD_KINDS, recordKey } from "./records.ts";
+import { formatId, openLibraryPersonId, openLibraryWorkId } from "./ids.ts";
+import { RECORD_BYTES, RECORD_KINDS, recordAnswers, recordKey } from "./records.ts";
 import { seed } from "./test-support/fuzz.ts";
 import { parseBookLine, parseEntityLine, type WikidataEntity } from "./wikidata-dump.ts";
 import {
@@ -14,8 +15,11 @@ import {
   factEntries,
   factFilePath,
   factJson,
+  factRecordPath,
   parseFactManifest,
   personFacts,
+  recordEntries,
+  wikidataSeriesId,
 } from "./wikidata-facts.ts";
 
 /**
@@ -152,11 +156,77 @@ describe("Wikidata facts", () => {
     );
   });
 
+  it("files a book's and a person's rows under their catalog ids", async () => {
+    const book = parseBookLine(seed("wikidata_line", "book.txt").trim());
+    assert.ok(book);
+    const tolkien = entity("person.txt");
+    const saga: WikidataEntity = { ...tolkien, qid: "Q190192", label: "Middle-earth" };
+    const linked = new Map([[saga.qid, saga]]);
+    const plot = {
+      text: "What happens. ".repeat(20).trim(),
+      article: "A",
+      revision: "7",
+      licence: "CC-BY-SA-4.0",
+    } as const;
+    const entries = await recordEntries(
+      book,
+      "book",
+      linked,
+      new Map([[book.wikipedia ?? "", plot]]),
+    );
+    const work = (await openLibraryWorkId("OL27448W")).bytes;
+    const series = await wikidataSeriesId("Q190192");
+    assert.deepEqual(
+      entries.map((e) => [e.key, e.kind]),
+      [
+        [recordKey(work), RECORD_KINDS.workFacts],
+        [recordKey(work), RECORD_KINDS.workPlot],
+        [recordKey(series.bytes), RECORD_KINDS.seriesWork],
+        [recordKey(series.bytes), RECORD_KINDS.series],
+      ],
+    );
+    // Read back beside nothing else, they answer as the work and its series.
+    const [a, b] = recordAnswers(entries);
+    const answers = a?.type === "work" ? [a, b] : [b, a];
+    assert.equal(answers[0]?.id, formatId({ kind: "work", bytes: work }));
+    assert.deepEqual(answers[0]?.plot, plot);
+    assert.deepEqual(answers[0]?.resolved?.series, [
+      { value: { id: formatId(series), name: "Middle-earth", place: "2" }, source: "wikidata" },
+    ]);
+    assert.deepEqual(answers[1], {
+      id: formatId(series),
+      type: "series",
+      data: { name: "Middle-earth", qid: "Q190192" },
+      works: [formatId({ kind: "work", bytes: work })],
+    });
+    // A person goes under their author id; a book known only by ISBN nowhere.
+    const people = await recordEntries(tolkien, "person", linked);
+    const person = (await openLibraryPersonId("OL26320A")).bytes;
+    assert.deepEqual(
+      people.map((e) => [e.key, e.kind, JSON.parse(e.name).qid]),
+      [[recordKey(person), RECORD_KINDS.personFacts, "Q892"]],
+    );
+    const isbnOnly = { ...book, identifiers: book.identifiers.filter((i) => i.scheme === "isbn") };
+    assert.deepEqual(await recordEntries(isbnOnly, "book", linked), []);
+    assert.deepEqual(await recordEntries(book, "person", linked), []);
+  });
+
   it("validates manifests", () => {
     const file = { path: factFilePath("wd-1", 1001), first: "00", size: 10 };
     assert.equal(file.path, "wikidata/wd-1/001-001.parquet");
     const ok = { version: 1, generation: "wd-1", files: [file] };
-    assert.deepEqual(parseFactManifest(ok), { generation: "wd-1", files: [file] });
+    assert.deepEqual(parseFactManifest(ok), { generation: "wd-1", files: [file], records: [] });
+    const record = { path: factRecordPath("wd-1", 2), first: "0a", size: 7 };
+    assert.equal(record.path, "wikidata/wd-1/records/000-002.parquet");
+    assert.deepEqual(parseFactManifest({ ...ok, records: [record] }), {
+      generation: "wd-1",
+      files: [file],
+      records: [record],
+    });
+    // A record file outside the records folder, or a facts file inside it, is refused.
+    assert.equal(parseFactManifest({ ...ok, records: [file] }), undefined);
+    assert.equal(parseFactManifest({ ...ok, files: [record] }), undefined);
+    assert.equal(parseFactManifest({ ...ok, records: {} }), undefined);
     assert.equal(parseFactManifest({ ...ok, version: 2 }), undefined);
     assert.equal(parseFactManifest({ ...ok, generation: "WD" }), undefined);
     assert.equal(parseFactManifest([]), undefined);

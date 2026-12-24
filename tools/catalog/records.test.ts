@@ -10,18 +10,22 @@ import {
   capLinks,
   descriptionJson,
   editionData,
+  type EditionData,
   isRecordKind,
   LINK_NAME,
   personData,
   RECORD_IDENTIFIERS,
   RECORD_ITEMS,
+  RECORD_KIND_OF,
   RECORD_KINDS,
+  RECORD_SOURCES,
   RECORD_BYTES,
   RECORD_LINKS,
   RECORD_TEXT,
   recordAnswers,
   recordJson,
   recordKey,
+  resolveRecord,
   workData,
   workSameKey,
 } from "./records.ts";
@@ -102,8 +106,129 @@ describe("records", () => {
   it("keys records by id hex and tells record kinds from name kinds", () => {
     assert.equal(recordKey(Uint8Array.of(0, 15, 255)), "000fff");
     for (const code of Object.values(RECORD_KINDS)) assert.ok(isRecordKind(code));
-    for (const code of [0, 8, 1.5, ...Object.values(NAME_KINDS)])
+    for (const code of [0, 15, 1.5, ...Object.values(NAME_KINDS).filter((c) => c > 14)])
       assert.equal(isRecordKind(code), false, String(code));
+  });
+
+  it("names one source for every kind of entry", () => {
+    for (const code of Object.values(RECORD_KINDS)) {
+      assert.ok(RECORD_SOURCES[code] !== undefined, String(code));
+      assert.ok(RECORD_KIND_OF[code] !== undefined, String(code));
+    }
+  });
+
+  it("joins every source's entries on a record and folds them, in any order", () => {
+    const work = new Uint8Array(16).fill(1);
+    const series = new Uint8Array(16).fill(3);
+    const key = recordKey(work);
+    const facts = {
+      qid: "Q1",
+      authors: [],
+      series: [
+        { qid: "Q9", label: "Saga", ordinal: "2", id: formatId({ kind: "series", bytes: series }) },
+      ],
+      genres: [{ qid: "Q2", label: "Fantasy" }, { qid: "Q3" }],
+      awards: [],
+      published: "1954-07-29",
+      format: "audio",
+      pages: 400,
+    };
+    const plot = {
+      text: "What happens. ".repeat(20).trim(),
+      article: "W",
+      revision: "7",
+      licence: "CC-BY-SA-4.0",
+    };
+    const entries = [
+      {
+        key,
+        name: '{"title":"W","subjects":["fantasy","Epic"]}',
+        kind: RECORD_KINDS.work,
+        cid: work,
+      },
+      { key, name: JSON.stringify(facts), kind: RECORD_KINDS.workFacts, cid: work },
+      { key, name: JSON.stringify(plot), kind: RECORD_KINDS.workPlot, cid: work },
+      { key, name: '{"text":"x"}', kind: RECORD_KINDS.workPlot, cid: work },
+      { key, name: '{"label":"no id"}', kind: RECORD_KINDS.workFacts, cid: work },
+      {
+        key: recordKey(series),
+        name: '{"name":"Saga","qid":"Q9"}',
+        kind: RECORD_KINDS.series,
+        cid: series,
+      },
+      { key: recordKey(series), name: LINK_NAME, kind: RECORD_KINDS.seriesWork, cid: work },
+    ];
+    const want = [
+      {
+        id: formatId({ kind: "work", bytes: work }),
+        type: "work",
+        data: { title: "W", subjects: ["fantasy", "Epic"] },
+        wikidata: facts,
+        plot,
+        resolved: {
+          genres: [
+            { value: "Fantasy", source: "wikidata" },
+            { value: "Epic", source: "openlibrary" },
+          ],
+          series: [
+            {
+              value: { id: formatId({ kind: "series", bytes: series }), name: "Saga", place: "2" },
+              source: "wikidata",
+            },
+          ],
+          published: { value: "1954-07-29", source: "wikidata" },
+        },
+      },
+      {
+        id: formatId({ kind: "series", bytes: series }),
+        type: "series",
+        data: { name: "Saga", qid: "Q9" },
+        works: [formatId({ kind: "work", bytes: work })],
+      },
+    ];
+    assert.deepEqual(recordAnswers(entries), want);
+    assert.deepEqual(
+      recordAnswers(
+        [...entries].reverse().filter((e) => e.name.length > 20 || e.name === LINK_NAME),
+      ),
+      want,
+    );
+  });
+
+  it("resolves an edition from Open Library where Wikidata says nothing", () => {
+    const data = {
+      title: "E",
+      inSeries: [{ name: "Saga", position: "3" }],
+      published: "1999",
+      media: "print",
+      pages: 320,
+    } as unknown as EditionData;
+    assert.deepEqual(resolveRecord({ type: "edition", data }), {
+      series: [{ value: { name: "Saga", place: "3" }, source: "openlibrary" }],
+      published: { value: "1999", source: "openlibrary" },
+      media: { value: "print", source: "openlibrary" },
+      pages: { value: 320, source: "openlibrary" },
+    });
+    // Wikidata's format wins for an edition; Open Library's page count stays.
+    const wikidata = {
+      qid: "Q1",
+      authors: [],
+      series: [],
+      genres: [],
+      awards: [],
+      format: "ebook",
+      pages: 1,
+    } as const;
+    assert.deepEqual(resolveRecord({ type: "edition", data, wikidata })?.media, {
+      value: "ebook",
+      source: "wikidata",
+    });
+    assert.deepEqual(resolveRecord({ type: "edition", data, wikidata })?.pages, {
+      value: 320,
+      source: "openlibrary",
+    });
+    assert.equal(resolveRecord({ type: "person", data: { name: "P" } as never }), undefined);
+    assert.equal(resolveRecord({ type: "work" }), undefined);
   });
 
   it("folds links into their works and drops what it cannot read", () => {

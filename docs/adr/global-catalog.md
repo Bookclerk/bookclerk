@@ -306,6 +306,33 @@ edition's description, or a link between look-alike works). A work
 lists its editions through link entries because imported editions keep
 ids of their own, outside their work's bucket.
 
+An entry is one source's statement about one record, and its kind names
+the source (`RECORD_SOURCES` in `records.ts`): the kinds above are Open
+Library's; Wikidata's facts about a work, an edition and a person, a
+series and a series' link to one of its works are Wikidata's; a work's or
+edition's plot is Wikipedia's. Three more codes are kept for vested
+contributed claims. Each source's import writes and replaces only its own
+kinds, in files of its own, so a new Open Library dump or a new Wikidata
+pass never rewrites what another source said, and a statement keeps its
+source's terms. A record a reader sees is those statements joined on the
+catalog id.
+
+- One pure function, `resolveRecord`, folds a record's statements into
+  single values, so the order sources were imported in cannot change the
+  result and every reader (the Worker's answers, the embedding texts, a
+  node) agrees. Wikidata leads for what it curates per book: genres, series and their
+  order, the first publication date, and an edition's format. Open
+  Library's subjects follow Wikidata's genres, and its series statements
+  and dates are used where Wikidata has none. Each resolved value names
+  its source, and the answer still carries every source's statement
+  (`data`, `wikidata`, `plot`), so a node's own claim resolver can rank
+  them its own way.
+- A series is a record of its own (`{"name", "qid"}`), under an id
+  derived from its Wikidata id (`wd:Q…`) as imported records derive theirs
+  from Open Library keys. It lists its works through link entries, capped
+  like a work's editions, and a work's Wikidata facts name each series'
+  catalog id.
+
 - An edition record holds its title and subtitle, publishers, date,
   print, ebook or audio, pages, its work's and authors' catalog ids,
   series statements as written and split into series name and place
@@ -340,7 +367,11 @@ ids of their own, outside their work's bucket.
   whose prefixes are the first 20 bits of catalog ids. The Worker answers
   with every record under each prefix, links folded into their works'
   `editions` (and descriptions and look-alike links into theirs), so like a lookup it learns a hundred or so records a node
-  may want, not which one. Each prefix reads at most two row groups, a
+  may want, not which one. It reads the same prefix from Wikidata's
+  record files when that import has published any, joins their entries
+  onto the records (`wikidata`, `plot`, a series' `works`) and adds
+  `resolved`; the answer's `sources` names the Wikidata generation read.
+  Each prefix reads at most two row groups of each source's files, a
   budget of its own, so its answer does not depend on the other prefixes
   in the batch. The answer's `truncated` lists any prefix whose read
   stopped at that budget with records possibly left unread.
@@ -541,8 +572,18 @@ sometimes lists an ebook's ISBN on a print edition. The first pass keeps books, 
 the people, series, genres and awards they link to, which `entityIdHint`
 finds without parsing the line.
 
-The import does not join Wikidata to catalog ids. `wikidata-facts.ts`
-files each book's facts under the index key of every ISBN and Open
+`wikidata-facts.ts` files each entity twice. Imported records derive
+their catalog ids from Open Library keys, so an entity that names an Open
+Library id joins the catalog without a lookup: `recordEntries` files a
+book's facts under the catalog id of each Open Library work and edition
+it names, a person's under each author id, the book's plot as an entry of
+its own, and a record and work links for each series the second pass
+labelled (see [Records](#records)). These record files sit under
+`wikidata/<generation>/records/` and the manifest lists them as
+`records`. An entity known only by ISBN is not filed there, since its
+catalog id is only in the identifier index.
+
+`factEntries` also files each book's facts under the index key of every ISBN and Open
 Library edition and work id it carries, and each person's under their
 Open Library author ids, with the labels of a book's authors, series,
 genres and awards written into its facts. The facts files use the record
@@ -571,8 +612,9 @@ lookup and answers every identifier's facts under each prefix, so a node
 that knows an identifier reads its facts with one more request and the
 Worker still learns only the prefix. As with records, each prefix reads
 at most two row groups and 500 entries of its own, and `truncated` lists
-any prefix cut short. Turning the facts into claims on
-catalog records waits for the claims layer.
+any prefix cut short. A node that holds only an ISBN reads facts this
+way; the records route carries the same facts for a record with an Open
+Library id.
 
 The dump inflates to about 1.5 TB of JSON lines, about 94,000 decoding
 steps of 16 MB, far past one Workflow instance's 10,000 steps, so the

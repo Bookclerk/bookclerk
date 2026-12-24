@@ -6,7 +6,9 @@
 // Each book is filed under its ISBNs and Open Library edition and work
 // ids, with the labels of its authors, series, genres and awards from
 // linked.jsonl and, when fetch-plots.ts found one, its article's plot; each linked person with an Open Library author id is
-// filed under it. Entries are sorted in runs of RUN_ENTITIES entities,
+// filed under it. A second set holds Wikidata's rows of the catalog's
+// records, keyed by catalog id (wikidata-facts.ts recordEntries), under
+// <out folder>/wikidata/<generation>/records/. Entries are sorted in runs of RUN_ENTITIES entities,
 // spilled to <out folder>/runs/, then merged into files under
 // <out folder>/wikidata/<generation>/; the manifest goes to
 // <out folder>/wikidata/manifest.json. Copy wikidata/ to the bucket,
@@ -19,12 +21,15 @@ import { createInterface } from "node:readline";
 
 import { RECORD_LAYOUT, streamNameFiles, type NameFile } from "../name-files.ts";
 import { buildNameRun, mergeNameStreams, type NameEntry, type RunPieces } from "../name-runs.ts";
+import { capLinks } from "../records.ts";
 import type { WikidataEntity } from "../wikidata-dump.ts";
 import {
   FACTS_GENERATION_PATTERN,
   FACTS_MANIFEST_KEY,
   factEntries,
   factFilePath,
+  factRecordPath,
+  recordEntries,
 } from "../wikidata-facts.ts";
 import { parsePlotFact, type PlotFact } from "../wikipedia-plot.ts";
 
@@ -76,32 +81,56 @@ if (plotsPath !== undefined && existsSync(plotsPath))
 
 const runFolder = join(outFolder, "runs");
 mkdirSync(runFolder, { recursive: true });
-const runs: string[] = [];
-let pending: NameEntry[] = [];
+
+/** One sorted set being packed: its pending entries and spilled runs. */
+interface Packing {
+  /** Name of the set in run file names. */
+  readonly name: string;
+  /** Paths of the runs spilled so far. */
+  readonly runs: string[];
+  /** Entries not yet spilled. */
+  pending: NameEntry[];
+}
+
+/** The facts keyed by identifier. */
+const byIdentifier: Packing = { name: "facts", runs: [], pending: [] };
+/** Wikidata's rows of the catalog's records, keyed by catalog id. */
+const byId: Packing = { name: "records", runs: [], pending: [] };
 let count = 0;
 
-/** Sorts the pending entries and spills them as one run. */
-function spill(): void {
-  if (pending.length === 0) return;
-  const path = join(runFolder, `${String(runs.length).padStart(5, "0")}.run`);
-  writeFileSync(path, buildNameRun(pending));
-  runs.push(path);
-  pending = [];
+/**
+ * Sorts a set's pending entries and spills them as one run.
+ *
+ * @param set - The set.
+ */
+function spill(set: Packing): void {
+  if (set.pending.length === 0) return;
+  const path = join(runFolder, `${set.name}-${String(set.runs.length).padStart(5, "0")}.run`);
+  writeFileSync(path, buildNameRun(set.pending));
+  set.runs.push(path);
+  set.pending = [];
 }
 
 /**
- * Adds one entity's entries, spilling a run every RUN_ENTITIES entities.
+ * Adds one entity's entries to both sets, spilling a run of each every
+ * RUN_ENTITIES entities.
  *
- * @param entries - The entity's entries.
+ * @param entity - The entity.
+ * @param role - Whether it is filed as a book or as a person.
  */
-function add(entries: readonly NameEntry[]): void {
-  for (const e of entries) pending.push(e);
-  if (++count % RUN_ENTITIES === 0) spill();
+async function add(entity: WikidataEntity, role: "book" | "person"): Promise<void> {
+  for (const e of await factEntries(entity, role, linked, plots)) byIdentifier.pending.push(e);
+  for (const e of await recordEntries(entity, role, linked, plots)) byId.pending.push(e);
+  if (++count % RUN_ENTITIES === 0) {
+    spill(byIdentifier);
+    spill(byId);
+  }
 }
 
-for await (const book of entities(books)) add(await factEntries(book, "book", linked, plots));
-for (const entity of linked.values()) add(await factEntries(entity, "person", linked));
-spill();
+for await (const book of entities(books)) await add(book, "book");
+for (const entity of linked.values()) await add(entity, "person");
+spill(byIdentifier);
+spill(byId);
 
 /**
  * A spilled run, read in pieces.
@@ -121,23 +150,44 @@ function pieces(path: string): RunPieces {
   };
 }
 
-const files: NameFile[] = [];
-for await (const file of streamNameFiles(
-  mergeNameStreams(runs.map(pieces)),
-  undefined,
-  undefined,
-  RECORD_LAYOUT,
-)) {
-  const path = factFilePath(generation, files.length);
-  const target = join(outFolder, path);
-  mkdirSync(dirname(target), { recursive: true });
-  writeFileSync(target, file.bytes);
-  files.push({ path, first: file.first, size: file.bytes.length });
+/**
+ * Merges a set's runs into its files.
+ *
+ * @param set - The set.
+ * @param pathOf - Path of the set's n-th file.
+ * @param cap - Whether a key's links are capped (the record files).
+ * @returns The files written, in key order.
+ */
+async function writeFiles(
+  set: Packing,
+  pathOf: (generation: string, index: number) => string,
+  cap: boolean,
+): Promise<NameFile[]> {
+  const files: NameFile[] = [];
+  const merged = mergeNameStreams(set.runs.map(pieces));
+  for await (const file of streamNameFiles(
+    cap ? capLinks(merged) : merged,
+    undefined,
+    undefined,
+    RECORD_LAYOUT,
+  )) {
+    const path = pathOf(generation as string, files.length);
+    const target = join(outFolder as string, path);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, file.bytes);
+    files.push({ path, first: file.first, size: file.bytes.length });
+  }
+  return files;
 }
+
+const files = await writeFiles(byIdentifier, factFilePath, false);
+const records = await writeFiles(byId, factRecordPath, true);
 rmSync(runFolder, { recursive: true });
 mkdirSync(join(outFolder, dirname(FACTS_MANIFEST_KEY)), { recursive: true });
 writeFileSync(
   join(outFolder, FACTS_MANIFEST_KEY),
-  JSON.stringify({ version: 1, generation, files }, null, 2) + "\n",
+  JSON.stringify({ version: 1, generation, files, records }, null, 2) + "\n",
 );
-console.log(`${count} entities, ${plots.size} plots, ${files.length} files`);
+console.log(
+  `${count} entities, ${plots.size} plots, ${files.length} facts files, ${records.length} record files`,
+);
