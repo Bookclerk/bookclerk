@@ -1,6 +1,6 @@
 {
   "name": "bookclerk-plugin-integration-audiobookshelf",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Audiobookshelf integration for Bookclerk (workerd guest)",
   "type": "module",

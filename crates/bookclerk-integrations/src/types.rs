@@ -135,6 +135,36 @@ pub struct ListeningProgressSnapshot {
     pub last_listened_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
+/// One stretch of listening an integration's server recorded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistorySession {
+    /// The server's id for the session.
+    pub session_id: String,
+    /// The server's id for the listener.
+    pub external_user_id: String,
+    /// Amazon ASIN of the book when known.
+    pub asin: Option<String>,
+    /// ISBN of the book when known.
+    pub isbn: Option<String>,
+    /// When listening began.
+    pub started_at: chrono::DateTime<chrono::Utc>,
+    /// When it last moved on.
+    pub ended_at: chrono::DateTime<chrono::Utc>,
+    /// Time spent listening in between.
+    pub listened: bookclerk_library::PlaybackMs,
+}
+
+/// One page of an integration's listening history.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HistoryPage {
+    /// The sessions that could be read.
+    pub sessions: Vec<HistorySession>,
+    /// The plugin's mark after them, to ask from next.
+    pub cursor: String,
+    /// Whether more is waiting right now.
+    pub more: bool,
+}
+
 /// Result of syncing listening progress across one or more integrations.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SyncListeningSummary {

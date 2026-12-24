@@ -8,7 +8,7 @@ use crate::boxutil::FourCC;
 use crate::edit::{find_child_in_range, find_direct_child, splice_replace};
 use crate::error::{Mp4Error, Result};
 use crate::in_place;
-use crate::parser::{parse_mp4, Mp4File};
+use crate::parser::{parse_mp4, AudioTrack, ChapterTrack, Mp4File};
 use crate::patch::{pad_moov_to, RESERVED_MOOV_SLACK};
 use crate::read::{SampleReader, IO_BUFFER_BYTES};
 use crate::samples::select_samples_by_ms;
@@ -111,9 +111,47 @@ pub struct ProgressiveWriteInput<'a> {
     pub durations: &'a [u32],
 }
 
-/// One audio track a write keeps: where its sample entry is and the samples
-/// it gets.
+/// What a kept track is, and what it needs beyond its samples.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrackKind {
+    /// An audio track.
+    Audio {
+        /// The track's position among the input's audio tracks.
+        source: usize,
+        /// The id of the kept chapter track it names by `tref`/`chap`;
+        /// `None` leaves it naming none.
+        chapters: Option<u32>,
+    },
+    /// The chapter `text` track of a kept audio track. Its samples are
+    /// titles in the clear, so no transform sees them.
+    Chapters {
+        /// Whether a trim cut it: its edit list then describes a timeline
+        /// that is gone, and is dropped.
+        trimmed: bool,
+    },
+}
+
+impl TrackKind {
+    /// The one audio track of a caller that hands its own sample plan.
+    const ONLY: Self = Self::Audio {
+        source: 0,
+        chapters: None,
+    };
+
+    /// Whether this is an audio track.
+    fn is_audio(self) -> bool {
+        match self {
+            Self::Audio { .. } => true,
+            Self::Chapters { .. } => false,
+        }
+    }
+}
+
+/// One track a write keeps: where its sample entry is and the samples it
+/// gets.
 struct TrackPlan<'a> {
+    /// Whether it is audio or an audio track's chapters.
+    kind: TrackKind,
     /// File offset of the track's sample-entry FourCC inside `stsd`.
     sample_entry_type_offset: u64,
     /// The track's media timescale (ticks per second).
@@ -129,8 +167,8 @@ struct TrackPlan<'a> {
 
 /// The samples of one kept track of a [`remux_progressive`] input.
 struct KeptTrack {
-    /// The track's position among the input's audio tracks.
-    source: usize,
+    /// Whether it is audio or an audio track's chapters.
+    kind: TrackKind,
     /// File offset of the track's sample-entry FourCC inside `stsd`.
     sample_entry_type_offset: u64,
     /// The track's media timescale (ticks per second).
@@ -150,10 +188,16 @@ struct KeptTrack {
 ///
 /// Every audio track is kept (another language, another quality), each one's
 /// samples written contiguously in `mdat` after the track before it, so a
-/// reader that wants one stream reads one run of bytes. Tracks of any other
-/// kind (Audible's chapter `text` track) are dropped; chapters are written
-/// again after the media. The trim applies to every track in milliseconds,
-/// and a later track it leaves empty is dropped.
+/// reader that wants one stream reads one run of bytes. The trim applies to
+/// every track in milliseconds, and a later track it leaves empty is dropped.
+///
+/// Tracks of any other kind are dropped, the chapter `text` track of the
+/// main stream (the enabled audio track, else the first) with them: its
+/// chapters are written again after the media, from the caller's list. When
+/// several audio tracks are kept, another stream that names a chapter track
+/// of its own keeps it, cut and rebased by the same trim, since no caller
+/// has that stream's list to write again; those titles follow the audio in
+/// `mdat`.
 ///
 /// Sample *payloads* are streamed one buffer at a time. Only the retained sizes,
 /// durations, and read offsets are held in memory; the parsed sample table is
@@ -194,7 +238,7 @@ pub fn remux_progressive(
             let size = usize::try_from(kept.sample_sizes[i])
                 .map_err(|_| Mp4Error::container("sample size overflow"))?;
             src.read_sample(kept.offsets[i], size, buf)?;
-            transform.sample(kept.source, i, buf)
+            transform_sample(transform, kept.kind, i, buf)
         },
     )
 }
@@ -241,12 +285,30 @@ pub fn remux_progressive_in_place(
         mp4.mvhd_timescale,
         &plans,
         &offsets,
-        |track, i, payload| transform.sample(kept_tracks[track].source, i, payload),
+        |track, i, payload| transform_sample(transform, kept_tracks[track].kind, i, payload),
     )
 }
 
-/// Chooses the audio tracks a remux keeps and the samples of each,
-/// telling `transform` which samples of every kept track are written.
+/// Hands an audio sample to `transform`; a chapter title passes unchanged.
+///
+/// # Errors
+///
+/// What the transform returns.
+fn transform_sample(
+    transform: &mut dyn SampleTransform,
+    kind: TrackKind,
+    index: usize,
+    payload: &mut [u8],
+) -> Result<()> {
+    match kind {
+        TrackKind::Audio { source, .. } => transform.sample(source, index, payload),
+        TrackKind::Chapters { .. } => Ok(()),
+    }
+}
+
+/// Chooses the audio tracks a remux keeps and the samples of each, telling
+/// `transform` which samples of every kept track are written, and after them
+/// the chapter tracks that go with them ([`keep_chapter_tracks`]).
 ///
 /// # Errors
 ///
@@ -305,7 +367,10 @@ fn keep_tracks(
         }
         transform.retain(source, &kept)?;
         let mut plan = KeptTrack {
-            source,
+            kind: TrackKind::Audio {
+                source,
+                chapters: None,
+            },
             sample_entry_type_offset: track.sample_entry_type_offset,
             timescale: track.timescale,
             offsets: Vec::with_capacity(kept.len()),
@@ -322,7 +387,134 @@ fn keep_tracks(
         }
         kept_tracks.push(plan);
     }
+    keep_chapter_tracks(mp4, opts, &mut kept_tracks);
     Ok(kept_tracks)
+}
+
+/// Adds the chapter tracks a remux keeps to `kept`, after the audio, and
+/// points the audio tracks that name them at them.
+///
+/// The main stream's list (the enabled audio track's, else the first's) is
+/// left out, for every track that shares it: the caller writes it again. A
+/// list the trim leaves empty is left out too.
+///
+/// # Arguments
+///
+/// * `mp4` - The input.
+/// * `opts` - The trim window, if any.
+/// * `kept` - The kept audio tracks.
+fn keep_chapter_tracks(mp4: &Mp4File, opts: &RemuxOptions, kept: &mut Vec<KeptTrack>) {
+    if kept.len() < 2 {
+        return;
+    }
+    let audio: Vec<&AudioTrack> = std::iter::once(&mp4.audio).chain(&mp4.more_audio).collect();
+    let track_of = |kind: TrackKind| match kind {
+        TrackKind::Audio { source, .. } => audio.get(source).copied(),
+        TrackKind::Chapters { .. } => None,
+    };
+    let main = kept
+        .iter()
+        .filter_map(|track| track_of(track.kind))
+        .find(|track| track.enabled)
+        .or_else(|| kept.first().and_then(|track| track_of(track.kind)));
+    let replaced = main.and_then(|track| track.chapter_track);
+    let mut lists: Vec<(u32, KeptTrack)> = Vec::new();
+    for track in kept.iter_mut() {
+        let Some(source) = track_of(track.kind) else {
+            continue;
+        };
+        let Some(id) = source.chapter_track.filter(|id| Some(*id) != replaced) else {
+            continue;
+        };
+        if !lists.iter().any(|(listed, _)| *listed == id) {
+            let Some(list) = mp4
+                .chapter_tracks
+                .iter()
+                .find(|chapters| chapters.track_id == id)
+                .and_then(|chapters| cut_chapters(chapters, source, opts.trim))
+            else {
+                continue;
+            };
+            lists.push((id, list));
+        }
+        if let TrackKind::Audio { chapters, .. } = &mut track.kind {
+            *chapters = Some(id);
+        }
+    }
+    kept.extend(lists.into_iter().map(|(_, list)| list));
+}
+
+/// A chapter track's samples as the trim leaves them: a chapter that runs
+/// into or out of the audio kept keeps the part inside it, so the first one
+/// starts at 0.
+///
+/// A trim keeps whole audio samples, so the audio may start a little before
+/// the window and end a little after it; the chapters follow the audio.
+///
+/// # Arguments
+///
+/// * `chapters` - The chapter track.
+/// * `audio` - The audio track whose timeline it is on.
+/// * `trim` - The trim window, if any.
+///
+/// # Returns
+///
+/// `None` when no chapter is left.
+fn cut_chapters(
+    chapters: &ChapterTrack,
+    audio: &AudioTrack,
+    trim: Option<TrimRange>,
+) -> Option<KeptTrack> {
+    // An audio time on the chapter track's clock, to the nearest tick.
+    let ticks = |time: u64| {
+        let scale = u128::from(audio.timescale.max(1));
+        let scaled = (u128::from(time) * u128::from(chapters.timescale) + scale / 2) / scale;
+        u64::try_from(scaled).unwrap_or(u64::MAX)
+    };
+    let window = match trim {
+        None => None,
+        Some(trim) => {
+            let kept =
+                select_samples_by_ms(&audio.samples, audio.timescale, trim.start_ms, trim.end_ms);
+            let first = audio.samples.get(*kept.first()?)?;
+            let last = audio.samples.get(*kept.last()?)?;
+            let end = last.start_cts.saturating_add(u64::from(last.duration));
+            Some((ticks(first.start_cts), ticks(end)))
+        }
+    };
+    let mut list = KeptTrack {
+        kind: TrackKind::Chapters {
+            trimmed: trim.is_some(),
+        },
+        sample_entry_type_offset: chapters.sample_entry_type_offset,
+        timescale: chapters.timescale,
+        offsets: Vec::new(),
+        sample_sizes: Vec::new(),
+        durations: Vec::new(),
+        descriptions: Vec::new(),
+    };
+    for sample in &chapters.samples {
+        let duration = match window {
+            None => sample.duration,
+            Some((from, to)) => {
+                let end = sample
+                    .start_cts
+                    .saturating_add(u64::from(sample.duration))
+                    .min(to);
+                let inside = end.saturating_sub(sample.start_cts.max(from));
+                // At most the sample's own duration, so it always fits.
+                match u32::try_from(inside) {
+                    Ok(0) | Err(_) => continue,
+                    Ok(inside) => inside,
+                }
+            }
+        };
+        list.offsets.push(sample.offset);
+        list.sample_sizes.push(sample.size);
+        list.durations.push(duration);
+        list.descriptions.push(sample.description_index);
+    }
+    (!list.offsets.is_empty()).then_some(list)
 }
 
 /// What [`write_tracks`] needs of each kept track.
@@ -330,6 +522,7 @@ fn plans_of(kept_tracks: &[KeptTrack]) -> Vec<TrackPlan<'_>> {
     kept_tracks
         .iter()
         .map(|track| TrackPlan {
+            kind: track.kind,
             sample_entry_type_offset: track.sample_entry_type_offset,
             timescale: track.timescale,
             sample_sizes: &track.sample_sizes,
@@ -374,6 +567,7 @@ where
         input.moov_file_start,
         input.mvhd_timescale,
         &[TrackPlan {
+            kind: TrackKind::ONLY,
             sample_entry_type_offset: input.sample_entry_type_offset,
             timescale: input.audio_timescale,
             sample_sizes: input.sample_sizes,
@@ -420,6 +614,7 @@ where
         (input.moov_bytes, input.moov_file_start),
         input.mvhd_timescale,
         &[TrackPlan {
+            kind: TrackKind::ONLY,
             sample_entry_type_offset: input.sample_entry_type_offset,
             timescale: input.audio_timescale,
             sample_sizes: input.sample_sizes,
@@ -443,7 +638,8 @@ where
 /// * `moov` - The source `moov`, header included, and the source file
 ///   offset its bytes came from.
 /// * `mvhd_timescale` - The movie timescale.
-/// * `tracks` - The audio tracks kept, in `moov` order.
+/// * `tracks` - The tracks kept, in the order their samples are written:
+///   audio first, in `moov` order.
 /// * `offsets` - Per track, where in `source` each sample starts.
 /// * `transform` - Rewrites sample `i` of track `t` in place.
 ///
@@ -515,7 +711,8 @@ where
 /// * `moov_bytes` - The source `moov`, header included.
 /// * `moov_file_start` - The source file offset `moov_bytes` came from.
 /// * `mvhd_timescale` - The movie timescale.
-/// * `tracks` - The audio tracks kept, in `moov` order.
+/// * `tracks` - The tracks kept, in the order their samples are written:
+///   audio first, in `moov` order.
 /// * `fill_sample` - Fills the buffer with sample `i` of track `t`
 ///   (`fill_sample(t, i, buf)`, `t` indexing `tracks`).
 ///
@@ -572,7 +769,8 @@ where
 /// * `moov_bytes` - The source `moov`, header included.
 /// * `moov_file_start` - The source file offset `moov_bytes` came from.
 /// * `mvhd_timescale` - The movie timescale.
-/// * `tracks` - The audio tracks kept, in `moov` order.
+/// * `tracks` - The tracks kept, in the order their samples are written:
+///   audio first, in `moov` order.
 ///
 /// # Errors
 ///
@@ -632,6 +830,7 @@ fn layout_tracks(
             .iter()
             .zip(&chunk_offsets)
             .map(|(track, offsets)| TrackTables {
+                kind: track.kind,
                 sample_entry_type_offset: track.sample_entry_type_offset,
                 timescale: track.timescale,
                 sample_sizes: track.sample_sizes,
@@ -677,8 +876,10 @@ fn build_m4b_ftyp() -> Vec<u8> {
     buf
 }
 
-/// The rebuilt tables of one kept audio track.
+/// The rebuilt tables of one kept track.
 struct TrackTables<'a> {
+    /// Whether it is audio or an audio track's chapters.
+    kind: TrackKind,
     /// File offset of the track's sample-entry FourCC inside `stsd`.
     sample_entry_type_offset: u64,
     /// The track's media timescale (ticks per second).
@@ -694,9 +895,9 @@ struct TrackTables<'a> {
     chunk_offsets: &'a [u64],
 }
 
-/// `moov` for the output: only the kept audio tracks, each with its sample
+/// `moov` for the output: only the kept tracks, each with its sample
 /// tables, sample entry and durations rewritten, and the movie duration the
-/// longest of them.
+/// longest audio track's.
 ///
 /// # Errors
 ///
@@ -723,19 +924,31 @@ fn rebuild_moov(
                 .map_err(|_| Mp4Error::container("sample entry offset overflow"))?,
         );
     }
-    if type_rels.windows(2).any(|pair| pair[0] >= pair[1]) {
-        return Err(Mp4Error::container("audio tracks out of moov order"));
+    // The tracks by their place in `moov`, which is not the order their
+    // samples are written in when a chapter track comes before an audio one.
+    let mut by_place: Vec<(usize, &TrackTables<'_>)> = type_rels.into_iter().zip(tracks).collect();
+    by_place.sort_by_key(|(type_rel, _)| *type_rel);
+    if by_place.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+        return Err(Mp4Error::container("two kept tracks share a sample entry"));
     }
+    let type_rels: Vec<usize> = by_place.iter().map(|(type_rel, _)| *type_rel).collect();
+    let links: Vec<Option<u32>> = by_place
+        .iter()
+        .map(|(_, track)| match track.kind {
+            TrackKind::Audio { chapters, .. } => chapters,
+            TrackKind::Chapters { .. } => None,
+        })
+        .collect();
 
-    // Every track left is one the output's `mdat` holds samples for; a
-    // chapter `text` track (Audible ships one) is dropped, and written again
-    // after the media from the store's own chapter list.
-    let (mut body, type_rels) = keep_audio_tracks(moov_bytes, &type_rels)?;
+    // Every track left is one the output's `mdat` holds samples for; the
+    // main stream's chapter `text` track (Audible ships one) is dropped, and
+    // written again after the media from the store's own chapter list.
+    let (mut body, type_rels) = keep_tracks_of_moov(moov_bytes, &type_rels, &links)?;
 
     // Rewrite the last track first: an edit inside a track moves only what
     // follows it, so the offsets of the tracks before it stay right.
     let mut movie_duration = 0u64;
-    for (track, &type_rel) in tracks.iter().zip(&type_rels).rev() {
+    for ((_, track), &type_rel) in by_place.iter().zip(&type_rels).rev() {
         let media_duration: u64 = track.durations.iter().map(|d| u64::from(*d)).sum();
         let track_movie_duration = if mvhd_timescale == 0 || track.timescale == 0 {
             media_duration
@@ -747,13 +960,16 @@ fn rebuild_moov(
                 Mp4Error::container(format!("movie duration {scaled} does not fit in 64 bits"))
             })?
         };
-        movie_duration = movie_duration.max(track_movie_duration);
+        if track.kind.is_audio() {
+            movie_duration = movie_duration.max(track_movie_duration);
+        }
         body = rebuild_track(&body, type_rel, track, media_duration, track_movie_duration)?;
     }
 
     // One track left (a trim may have dropped the enabled one) is enabled
     // and keeps its group; several share one group with one enabled.
-    one_enabled_track_in_one_group(&mut body, tracks.len() > 1)?;
+    let audio_tracks = tracks.iter().filter(|track| track.kind.is_audio()).count();
+    one_enabled_track_in_one_group(&mut body, audio_tracks > 1)?;
 
     let (mvhd_start, mvhd_end) = find_direct_child(&body, 0, body.len(), b"mvhd")?
         .ok_or_else(|| Mp4Error::container("moov missing mvhd"))?;
@@ -845,6 +1061,11 @@ fn rebuild_track(
         .ok_or_else(|| Mp4Error::container("audio track missing mdia"))?;
     if let Some((start, end)) = find_direct_child(&body, mdia_start, mdia_end, b"mdhd")? {
         patch_duration(&mut body, start, end, media_duration);
+    }
+    if track.kind == (TrackKind::Chapters { trimmed: true }) {
+        if let Some((start, end)) = find_direct_child(&body, trak_start, trak_end, b"edts")? {
+            body = splice_replace(&body, start, end, &[])?;
+        }
     }
     Ok(body)
 }
@@ -939,16 +1160,18 @@ fn stbl_of(moov: &[u8], trak_start: usize) -> Result<(usize, usize)> {
         .ok_or_else(|| Mp4Error::container("audio track missing stbl"))
 }
 
-/// `moov` with every `trak` but those holding the kept audio sample entries
-/// removed, and each kept track's `tref` with them, since it names tracks
-/// that are gone. Chapters are written again after the media, from the
-/// store's own chapter list.
+/// `moov` with every `trak` but those holding the kept sample entries
+/// removed. Each kept track's `tref` goes with them, since it names tracks
+/// that are gone, and is written again for one that names a kept chapter
+/// track.
 ///
 /// # Arguments
 ///
 /// * `moov` - The source `moov` box, header included.
 /// * `type_rels` - Offset of each kept sample entry's type within `moov`, in
 ///   ascending order.
+/// * `links` - For each of them, the id of the kept chapter track its track
+///   names.
 ///
 /// # Returns
 ///
@@ -957,7 +1180,11 @@ fn stbl_of(moov: &[u8], trak_start: usize) -> Result<(usize, usize)> {
 /// # Errors
 ///
 /// A `moov` that does not parse, or an offset no `trak` holds.
-fn keep_audio_tracks(moov: &[u8], type_rels: &[usize]) -> Result<(Vec<u8>, Vec<usize>)> {
+fn keep_tracks_of_moov(
+    moov: &[u8],
+    type_rels: &[usize],
+    links: &[Option<u32>],
+) -> Result<(Vec<u8>, Vec<usize>)> {
     if moov.len() < 8 {
         return Err(Mp4Error::container("moov too small"));
     }
@@ -995,16 +1222,33 @@ fn keep_audio_tracks(moov: &[u8], type_rels: &[usize]) -> Result<(Vec<u8>, Vec<u
         if box_end(&body, pos)? != end {
             return Err(Mp4Error::container("a kept track has a 64-bit header"));
         }
+        let mut link = None;
         for index in holds {
             held[index] = true;
+            link = link.or(links.get(index).copied().flatten());
         }
+        let mut trak_end = end;
         if let Some((tref_start, tref_end)) = find_direct_child(&body, pos, end, b"tref")? {
             shift(&mut type_rels, tref_start, tref_end);
             body = splice_replace(&body, tref_start, tref_end, &[])?;
-            pos = end - (tref_end - tref_start);
-        } else {
-            pos = end;
+            trak_end = end - (tref_end - tref_start);
         }
+        if let Some(id) = link {
+            // After `tkhd`, the order QuickTime writes; every linked track
+            // has one, since its chapter track was found by its id.
+            let (tkhd, at) =
+                find_direct_child(&body, pos, trak_end, b"tkhd")?.unwrap_or((pos + 8, pos + 8));
+            let tref = chapter_reference(id);
+            // `tkhd` is replaced with itself and the reference: an insertion
+            // at its end is outside the track when it is the last child.
+            let with_tref = [&body[tkhd..at], &tref].concat();
+            body = splice_replace(&body, tkhd, at, &with_tref)?;
+            for type_rel in type_rels.iter_mut().filter(|type_rel| **type_rel >= at) {
+                *type_rel += tref.len();
+            }
+            trak_end += tref.len();
+        }
+        pos = trak_end;
     }
     if held.contains(&false) {
         return Err(Mp4Error::container(
@@ -1014,15 +1258,37 @@ fn keep_audio_tracks(moov: &[u8], type_rels: &[usize]) -> Result<(Vec<u8>, Vec<u
     Ok((body, type_rels))
 }
 
+/// A `tref` box whose one `chap` entry names chapter track `id`.
+fn chapter_reference(id: u32) -> Vec<u8> {
+    let mut tref = Vec::with_capacity(20);
+    tref.extend_from_slice(&20u32.to_be_bytes());
+    tref.extend_from_slice(b"tref");
+    tref.extend_from_slice(&12u32.to_be_bytes());
+    tref.extend_from_slice(b"chap");
+    tref.extend_from_slice(&id.to_be_bytes());
+    tref
+}
+
+/// Whether the `trak` at `start..end` of `moov` is a chapter `text` track. A
+/// track whose handler cannot be read is not.
+fn is_text_trak(moov: &[u8], start: usize, end: usize) -> bool {
+    let child = |start, end, name| find_direct_child(moov, start, end, name).ok().flatten();
+    child(start, end, b"mdia")
+        .and_then(|(start, end)| child(start, end, b"hdlr"))
+        .and_then(|(start, end)| moov.get(start..end))
+        .is_some_and(|hdlr| hdlr.get(16..20) == Some(b"text".as_slice()))
+}
+
 /// Leaves `moov` with one audio track enabled and, when `group` is set,
-/// every track in one alternate group, so a player plays one stream at a
+/// every audio track in one alternate group, so a player plays one stream at a
 /// time rather than every language at once.
 ///
 /// The group is the first one a track already names (1 when none does).
 /// The first enabled track keeps its flag (the first track, when none is
 /// enabled); every other track is disabled, which a player still lets a
-/// listener switch to. A `tkhd` too short for its flags is left alone, and
-/// one too short for `alternate_group` still has its flag set or cleared.
+/// listener switch to. A chapter `text` track is left as it is. A `tkhd` too
+/// short for its flags is left alone, and one too short for
+/// `alternate_group` still has its flag set or cleared.
 ///
 /// # Errors
 ///
@@ -1039,7 +1305,7 @@ pub(crate) fn one_enabled_track_in_one_group(moov: &mut [u8], group: bool) -> Re
     let mut pos = 8usize;
     while pos + 8 <= moov.len() {
         let end = sibling_end(moov, pos)?;
-        if &moov[pos + 4..pos + 8] == b"trak" {
+        if &moov[pos + 4..pos + 8] == b"trak" && !is_text_trak(moov, pos, end) {
             if let Some((body, tkhd_end)) =
                 child_body(moov, pos, end, b"tkhd")?.filter(|(body, end)| body + 4 <= *end)
             {
@@ -1444,7 +1710,7 @@ mod tests {
         dropped.extend_from_slice(b"GONE");
         let moov = boxed(b"moov", &[kept.clone(), dropped].concat());
         let at = moov.windows(4).position(|w| w == b"KEEP").unwrap();
-        let (body, type_rels) = keep_audio_tracks(&moov, &[at]).unwrap();
+        let (body, type_rels) = keep_tracks_of_moov(&moov, &[at], &[None]).unwrap();
         assert_eq!(body, boxed(b"moov", &kept));
         assert_eq!(&body[type_rels[0]..type_rels[0] + 4], b"KEEP");
     }
@@ -1457,7 +1723,7 @@ mod tests {
         kept.extend_from_slice(b"KEEP");
         let moov = boxed(b"moov", &kept);
         let at = moov.windows(4).position(|w| w == b"KEEP").unwrap();
-        assert!(keep_audio_tracks(&moov, &[at]).is_err());
+        assert!(keep_tracks_of_moov(&moov, &[at], &[None]).is_err());
     }
 
     #[test]

@@ -21,6 +21,7 @@ default = []
 window = [
     "dep:bookclerk-config",
     "dep:bookclerkd",
+    "dep:bookclerk-sandbox",
     "dep:bookclerk-player-engine",
     "dep:bookclerk-window-policy",
     "dep:cpal",
@@ -47,6 +48,8 @@ anyhow.workspace = true
 # window runs.
 bookclerk-config = { workspace = true, optional = true }
 bookclerkd = { path = "../bookclerkd", optional = true }
+# Where a package keeps the `bookclerk` command (`cli.rs`).
+bookclerk-sandbox = { path = "../bookclerk-sandbox", optional = true }
 # Which requests to the window, and to the system's media controls, get in.
 bookclerk-window-policy = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
