@@ -449,9 +449,9 @@ const METADATA_RECORDS_SELECTOR: u16 = 121;
 /// See [`SCAN_PAGE_SELECTOR`].
 const METADATA_CHAPTERS_SELECTOR: u16 = 124;
 /// See [`SCAN_PAGE_SELECTOR`].
-const COVER_FETCH_PARAMS_SELECTOR: u16 = 134;
+const COVER_FETCH_PARAMS_SELECTOR: u16 = 140;
 /// See [`SCAN_PAGE_SELECTOR`].
-const COVER_IMAGES_SELECTOR: u16 = 137;
+const COVER_IMAGES_SELECTOR: u16 = 143;
 
 /// A scan page with every structured book record and paging field filled.
 fn structured_scan_page() -> bookclerk_plugin_abi::ScanPage {
@@ -898,11 +898,11 @@ fn structured_book_record_seeds_are_current() {
 
 /// `read_any_message` selectors of `ContentSource.refreshCredentials`, whose
 /// seeds live in `fuzz/corpus/{abi_decode,abi_roundtrip}/refresh_credentials_*.bin`.
-const REFRESH_CREDENTIALS_PARAMS_SELECTOR: u16 = 219;
+const REFRESH_CREDENTIALS_PARAMS_SELECTOR: u16 = 225;
 /// See [`REFRESH_CREDENTIALS_PARAMS_SELECTOR`].
-const REFRESH_CREDENTIALS_RESULT_SELECTOR: u16 = 220;
+const REFRESH_CREDENTIALS_RESULT_SELECTOR: u16 = 226;
 /// See [`REFRESH_CREDENTIALS_PARAMS_SELECTOR`].
-const REFRESH_CREDENTIALS_REPLY_SELECTOR: u16 = 221;
+const REFRESH_CREDENTIALS_REPLY_SELECTOR: u16 = 227;
 
 /// The committed `refreshCredentials` seeds (the host's params, a guest's
 /// result with refreshed credentials and an expiry, an empty result, and the
@@ -4762,6 +4762,192 @@ fn metadata_passages_reply_seeds_are_current() {
         );
         let mut seed = vec![count];
         seed.extend(encode_metadata_passages_bytes(&reply).expect("encode reply"));
+        let path = dir.join(name);
+        if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
+            std::fs::write(&path, &seed).expect("write seed");
+        }
+        assert_eq!(
+            std::fs::read(&path).expect("read seed"),
+            seed,
+            "{} is stale; rerun with UPDATE_FUZZ_SEEDS=1",
+            path.display()
+        );
+    }
+}
+
+#[path = "../../../fuzz/oracles/metadata_person_reply.rs"]
+mod metadata_person_reply_oracle;
+
+/// Mirrors `fuzz/fuzz_targets/metadata_person_reply.rs` with the shared
+/// oracle.
+// Test code: a missing corpus file is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn fuzz_corpus_metadata_person_reply_holds_invariants() {
+    let mut checked = 0;
+    for path in corpus_files("metadata_person_reply") {
+        metadata_person_reply_oracle::check(&std::fs::read(&path).expect("read"));
+        checked += 1;
+    }
+    assert!(checked > 0, "no metadata_person_reply seed");
+}
+
+/// Seeds for `metadata_person_reply`: accepted replies for each request
+/// shape and one reply breaking each rule. Refresh with
+/// `UPDATE_FUZZ_SEEDS=1`.
+// Test code: failed I/O or encoding is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn metadata_person_reply_seeds_are_current() {
+    use bookclerk_plugin_abi::{
+        encode_metadata_person_bytes, validate_metadata_person, MetadataPerson, PersonBiography,
+        PersonPicture, MAX_PERSON_ENTRIES,
+    };
+    use metadata_person_reply_oracle::request;
+
+    let words = |language: &str| PersonBiography {
+        language: language.into(),
+        text: "Jane Doe writes.\n\nShe lives by the sea.".into(),
+        source_name: "Wikipedia".into(),
+        source_url: Some("https://en.wikipedia.org/w/index.php?title=Jane_Doe&oldid=1".into()),
+        revision: Some("1".into()),
+        licence: Some("CC-BY-SA-4.0".into()),
+    };
+    let photo = || PersonPicture {
+        image_url: "https://upload.wikimedia.org/a.jpg".into(),
+        source_name: "Wikimedia Commons".into(),
+        source_url: Some("https://commons.wikimedia.org/wiki/File:A.jpg".into()),
+        credit: Some("A. Photographer".into()),
+        licence: Some("CC BY-SA 4.0".into()),
+    };
+    let biography = |edit: &dyn Fn(&mut PersonBiography)| {
+        let mut entry = words("en");
+        edit(&mut entry);
+        MetadataPerson {
+            biographies: vec![entry],
+            pictures: Vec::new(),
+        }
+    };
+    let picture = |edit: &dyn Fn(&mut PersonPicture)| {
+        let mut entry = photo();
+        edit(&mut entry);
+        MetadataPerson {
+            biographies: Vec::new(),
+            pictures: vec![entry],
+        }
+    };
+    // (name, asked languages, reply, accepted)
+    let cases: Vec<(&str, u8, MetadataPerson, bool)> = vec![
+        (
+            "both.bin",
+            2,
+            MetadataPerson {
+                biographies: vec![words("en"), words("de")],
+                pictures: vec![photo()],
+            },
+            true,
+        ),
+        ("empty.bin", 3, MetadataPerson::default(), true),
+        (
+            "bare.bin",
+            0,
+            MetadataPerson {
+                biographies: vec![PersonBiography {
+                    language: "ja".into(),
+                    text: "Words.".into(),
+                    source_name: "Audnexus".into(),
+                    ..PersonBiography::default()
+                }],
+                pictures: vec![PersonPicture {
+                    image_url: "https://images.example/a.jpg".into(),
+                    source_name: "Audnexus".into(),
+                    ..PersonPicture::default()
+                }],
+            },
+            true,
+        ),
+        (
+            "unasked_language.bin",
+            1,
+            biography(&|b| b.language = "fr".into()),
+            false,
+        ),
+        (
+            "blank_text.bin",
+            1,
+            biography(&|b| b.text = " \n".into()),
+            false,
+        ),
+        (
+            "control_in_text.bin",
+            1,
+            biography(&|b| b.text = "a\u{0}b".into()),
+            false,
+        ),
+        (
+            "blank_source_name.bin",
+            1,
+            biography(&|b| b.source_name = " ".into()),
+            false,
+        ),
+        (
+            "http_source.bin",
+            1,
+            biography(&|b| b.source_url = Some("http://en.wikipedia.org/wiki/X".into())),
+            false,
+        ),
+        (
+            "blank_revision.bin",
+            1,
+            biography(&|b| b.revision = Some(" ".into())),
+            false,
+        ),
+        (
+            "spaced_licence.bin",
+            1,
+            biography(&|b| b.licence = Some("CC BY-SA".into())),
+            false,
+        ),
+        (
+            "http_image.bin",
+            1,
+            picture(&|p| p.image_url = "http://a.example/a.jpg".into()),
+            false,
+        ),
+        (
+            "user_in_image.bin",
+            1,
+            picture(&|p| p.image_url = "https://me@a.example/a.jpg".into()),
+            false,
+        ),
+        (
+            "control_in_credit.bin",
+            1,
+            picture(&|p| p.credit = Some("a\tb".into())),
+            false,
+        ),
+        (
+            "too_many_pictures.bin",
+            1,
+            MetadataPerson {
+                biographies: Vec::new(),
+                pictures: vec![photo(); MAX_PERSON_ENTRIES + 1],
+            },
+            false,
+        ),
+    ];
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/metadata_person_reply");
+    if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
+        std::fs::create_dir_all(&dir).expect("corpus dir");
+    }
+    for (name, count, reply, accepted) in cases {
+        assert_eq!(
+            validate_metadata_person(&reply, &request(count)).is_ok(),
+            accepted,
+            "{name}"
+        );
+        let mut seed = vec![count];
+        seed.extend(encode_metadata_person_bytes(&reply).expect("encode reply"));
         let path = dir.join(name);
         if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
             std::fs::write(&path, &seed).expect("write seed");

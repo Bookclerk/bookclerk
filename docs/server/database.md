@@ -1223,6 +1223,7 @@ Base statements use `CREATE TABLE/INDEX IF NOT EXISTS`. The tables are
 `operator_sessions`, `account_links`, `patron_controls`, `admin_controls`, `patron_scopes`,
 `patron_scope_keys`, `account_shares`, `account_credential_revisions`, `listening_progress`, `title_requests`, `title_request_sources`, `catalog_intake`,
 `store_entities`, `catalog_fill_calls`,
+`person_lookups`, `person_profiles`, `person_biographies`,
 `embeddings`, `discover_candidates`, `discover_store_calls`,
 `discover_store_call_hits`, `discover_feeds`, `discover_feed_parts`, `discover_tastes`, `discover_taste_generations`, `discover_taste_parts`, `discover_input_revisions`,
 `discover_taste_axis_choices`, `discover_taste_exclusions`, `discover_taste_settings`, `discover_fetches`,
@@ -1250,6 +1251,14 @@ entity, and when the `catalog_fill` job wanted and last listed it;
 `catalog_fill_calls` counts that job's listing calls per store and day (see
 [Catalog fill](../internals/discovery.md#catalog-fill)). Both are derived,
 so a database migration does not copy them.
+
+`person_profiles` holds what each metadata provider says about an author
+or narrator: a biography, a picture's address or both, each with its
+source, page, licence and credit. `person_lookups` says when each person
+was last looked up with each provider and is due again. Both are derived too.
+`person_biographies` holds the biographies this library wrote itself, one
+per person, and is copied (see
+[Biographies and pictures](../internals/discovery.md#biographies-and-pictures)).
 
 A configuration document (`configuration_documents`) wider than one piece
 the database plugin carries (the smallest of its cell, statement and

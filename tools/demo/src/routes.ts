@@ -255,6 +255,8 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["GET", "/api/series/{id}", "allow"],
   ["GET", "/api/series/{id}/similar", "allow"],
   ["GET", "/api/contributors/{id}", "allow"],
+  ["PUT", "/api/contributors/{id}/biography", "allow"],
+  ["DELETE", "/api/contributors/{id}/biography", "allow"],
   ["GET", "/api/contributors/{id}/similar", "allow"],
   ["GET", "/api/works/{work_id}/entities", "allow"],
   // Follows and a series wish: the visitor's own follows and wishes, as

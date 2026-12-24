@@ -1120,6 +1120,55 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_work_passages_retry ON work_passages(retry_at)",
     ),
+    // When each author or narrator was last looked up with each metadata
+    // provider's `person` (docs/internals/discovery.md, *Biographies and
+    // pictures*); a provider with no row was never asked. `state` is `queued`, `found`, `none` or `failed`; a row
+    // is due again from `retry_at` (RFC 3339 in whole UTC seconds), and
+    // `wanted_at` is set while an opened page waits for the lookup.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS person_lookups (
+        contributor_id TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        state TEXT NOT NULL,
+        attempts INTEGER NOT NULL,
+        retry_at TEXT NOT NULL,
+        wanted_at TEXT,
+        PRIMARY KEY (contributor_id, provider)
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_person_lookups_retry ON person_lookups(retry_at)",
+    ),
+    // What each provider answered: a biography, a picture or both, with
+    // the credit each is shown with.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS person_profiles (
+        contributor_id TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        biography TEXT,
+        language TEXT,
+        biography_source TEXT,
+        biography_url TEXT,
+        biography_revision TEXT,
+        biography_licence TEXT,
+        picture_image TEXT,
+        picture_source TEXT,
+        picture_url TEXT,
+        picture_credit TEXT,
+        picture_licence TEXT,
+        PRIMARY KEY (contributor_id, provider)
+    )",
+    ),
+    // The biographies this library wrote itself, shown before any other.
+    // Written by people, so never pruned: after a merge the row keeps the
+    // retired id and is found through `entity_merges`.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS person_biographies (
+        contributor_id TEXT NOT NULL PRIMARY KEY,
+        biography TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )",
+    ),
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS discover_feeds (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
