@@ -2795,9 +2795,10 @@ stores again.
 ### Book pages
 
 Every book has a page in the web app: `/books/{work_id}` for a work the
-library knows, and `/books/{store}/{product_id}` for one only a store
-lists. The second kind moves to the first when the listing turns out to
-belong to a held work. Like a series page, `?from=library` keeps the
+library knows, and `/books/{store}/{product_id}` for a recording a store
+lists. The second kind keeps its address and the recording's own details
+when the library holds another edition of the book, and adds the library's
+record: Play, the patron's state and tags. Like a series page, `?from=library` keeps the
 Library current in the navigation.
 
 - **What the page reads.** A held work is `GET /api/library/works/{id}`. For
@@ -3305,7 +3306,8 @@ them to "Another edition in your library", and to "In your library" when
 there are two or more.
 
 A held hit also carries `library_work_id`, the library work it is a copy
-of. Its page (`/books/{work_id}`) loads that work and shows the library's own record of the
+of. A hit on another edition opens its own recording's page (see [Book
+pages](#book-pages)). The page of a held one (`/books/{work_id}`) loads that work and shows the library's own record of the
 book (normalized genres, language, the stored cover, the patron's state),
 with the Library's Play and Acquire when the viewer may use them, so a
 book looks and acts the same from Search as from the Library.

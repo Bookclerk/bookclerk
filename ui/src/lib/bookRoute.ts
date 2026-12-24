@@ -81,15 +81,16 @@ export function pathForBook(route: BookRoute): string {
 /**
  * Where a listed title's page is: its work's page when the library holds
  * the book, else the recording a store sells, else the work a wish or a
- * card names.
+ * card names. A recording listed beside another edition the library holds
+ * keeps its own page, which has the held edition's record too.
  *
  * @param title - The title as a page lists it.
  * @returns The book, or `null` for a title nothing identifies.
  */
 export function bookRouteFor(title: CatalogTitle): BookRoute | null {
   const held = title.library_work_id?.trim();
-  if (held) return { work: held };
   const edition = title.store_editions.find((e) => e.source.trim() && e.product_id.trim());
+  if (held && !(edition && title.in_library === "other_edition")) return { work: held };
   if (edition) {
     return { store: edition.source.trim().toLowerCase(), product: edition.product_id.trim() };
   }

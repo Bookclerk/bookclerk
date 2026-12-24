@@ -3264,6 +3264,36 @@ test("a wish made on a book's page shows on the narrator's page behind it", asyn
   await expect(card).toContainText("On your wishlist");
 });
 
+test("a search result beside another held edition opens its own recording", async ({ page }) => {
+  await serveSamples(page, "owner");
+  const found = answer("owner", "GET", "/api/discover/search")!.json as { items: object[] };
+  const hit = {
+    ...found.items[0],
+    title: "The Hound, read anew",
+    asin: "B0ANEW0001",
+    in_library: "other_edition",
+    library_work_id: "w-hound",
+    store_editions: [{ source: "echo", product_id: "p-anew" }],
+  };
+  await page.route(/\/api\/discover\/search\?/, (route) =>
+    route.fulfill({ json: { ...found, items: [hit] } }),
+  );
+  // The store no longer answers for it: what the search said stands.
+  await page.route("**/api/store-books/echo/p-anew", (route) =>
+    route.fulfill({ status: 404, json: { error: "not found" } }),
+  );
+  await page.goto(APP_ORIGIN + "/discover");
+  const search = page.getByRole("combobox", { name: "Search store catalogs" });
+  await search.fill("Hound");
+  await search.press("Enter");
+  await page.getByText("The Hound, read anew").first().click();
+  await expect(page).toHaveURL(/\/books\/echo\/p-anew$/);
+  const main = page.getByRole("main", { name: "The Hound, read anew" });
+  await expect(main.getByText("B0ANEW0001")).toBeVisible();
+  // The held edition's record is there too.
+  await expect(main.getByRole("button", { name: "Add to shelf" })).toBeVisible();
+});
+
 test("a book's chapters are those of the edition that plays", async ({ page }) => {
   await serveSamples(page, "owner");
   type Detail = { editions: { id: string }[] };
