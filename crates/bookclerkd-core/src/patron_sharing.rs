@@ -18,8 +18,9 @@ use crate::patron_scopes::{library_error, may_set_limits, provisioner, ScopeErro
 
 /// Changes what the library lets its patrons see of each other: with
 /// `places` off, the player shows nobody where anybody else is in a book,
-/// whatever each patron chose, and with `stats` off the Stats page shows
-/// nobody anybody else's listening. A switch left out keeps its value.
+/// with `reviews` off a book's page shows nobody's review but the reader's
+/// own, and with `stats` off the Stats page shows nobody anybody else's
+/// listening, whatever each patron chose. A switch left out keeps its value.
 #[utoipa::path(
     patch,
     path = "/api/sharing/library",
@@ -59,8 +60,8 @@ pub(crate) async fn patch_library_sharing(
             &actor.audit_actor(),
             "patron_sharing",
             Some(&format!(
-                r#"{{"places":{},"stats":{}}}"#,
-                sharing.places, sharing.stats
+                r#"{{"places":{},"reviews":{},"stats":{}}}"#,
+                sharing.places, sharing.reviews, sharing.stats
             )),
         )
         .await;

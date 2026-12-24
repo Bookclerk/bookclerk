@@ -829,7 +829,7 @@ artifacts = ["bookclerk"]
 
 [targets.title_meta_fill]
 crate = "bookclerk-discover"
-boundary = "A user's title-meta query and the storefront lookups its store editions plan, from POST /api/discover/title-meta, its batch route and POST /api/discover/title-sample"
+boundary = "A user's title-meta query and the storefront lookups its store editions plan, from POST /api/discover/title-meta, its batch route, POST /api/discover/title-ratings and POST /api/discover/title-sample"
 input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]
