@@ -233,6 +233,8 @@ async fn patrons_share_their_stats_until_one_of_them_hides() {
     listened(&world, world.riley_id, &first, 1_300_000).await;
     listened(&world, sam_id, &first, 700_000).await;
     finish(&world, sam_id, &second, Some(5.0)).await;
+    // Riley read it elsewhere: the library heard nothing of it.
+    finish(&world, world.riley_id, &second, None).await;
     let uri = "/api/stats/patrons";
 
     let body = read(&world, uri, Some(riley)).await;
@@ -279,6 +281,14 @@ async fn patrons_share_their_stats_until_one_of_them_hides() {
         ago(1, 0).date_naive().to_string(),
         "a day they wrote down, not a moment"
     );
+    let elsewhere = body["latest"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|event| event["kind"] == "finished" && event["user_id"] == world.riley_id)
+        .unwrap();
+    assert_eq!(elsewhere["day"], finished["day"]);
+    assert_ne!(elsewhere["at"], finished["at"], "the start of the day");
     assert!(!body.to_string().contains("rating"), "stars are private");
     assert_eq!(titles(&body), ["First", "Second"]);
 
@@ -341,7 +351,10 @@ async fn patrons_share_their_stats_until_one_of_them_hides() {
     assert!(body["year"]["listened_ms"].as_u64().unwrap() < 120 * MINUTE);
     assert_eq!(body["now"].as_array().unwrap().len(), 1);
     assert_eq!(body["together"], json!([]));
-    assert_eq!(titles(&body), ["First"]);
+    assert_eq!(titles(&body), ["First", "Second"], "Riley's own");
+    for event in body["latest"].as_array().unwrap() {
+        assert_eq!(event["user_id"], world.riley_id);
+    }
     let body = read(&world, uri, Some(sam)).await;
     assert_eq!(body["state"], "hidden");
     assert_eq!(body["board"], json!([]));
