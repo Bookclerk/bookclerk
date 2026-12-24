@@ -1,0 +1,6 @@
+progress_finished
+
+
+activity.progress:read activity.progress.identity:read
+activity.progress:read=progress_finished activity.progress.identity:read=progress_finished
+{"userId":7,"workId":"w"}

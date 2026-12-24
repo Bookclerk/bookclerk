@@ -403,7 +403,10 @@ pub async fn upsert_event_subscriber_catalog(state: &AppState) {
     }
     // A loaded guest may still advertise the previous version during an
     // upgrade. The installed manifest and its approved grant take precedence
-    // for both loaded and dormant instances.
+    // for both loaded and dormant instances, except while the active version
+    // waits for approval: the previous guest then goes on, with what it was
+    // approved for.
+    let runtime = state.deployment_runtime();
     let mut installed = std::collections::HashMap::new();
     for key in &instance_keys {
         installed.insert(
@@ -411,12 +414,21 @@ pub async fn upsert_event_subscriber_catalog(state: &AppState) {
             active_version_subscriptions(&library, key).await,
         );
     }
-    let subscriptions =
-        |key: &str, runtime: Option<&Vec<EventCatalogSubscription>>| match installed.get(key) {
+    let subscriptions = |key: &str, loaded: Option<(&str, &Vec<EventCatalogSubscription>)>| {
+        match installed.get(key) {
             Some(ActiveVersion::Subscriptions(subs)) => Some(subs.clone()),
-            Some(ActiveVersion::NotInstalled) => granted_by_key.get(key).or(runtime).cloned(),
+            Some(ActiveVersion::Unapproved(active)) => Some(previous_version_subscriptions(
+                active,
+                loaded
+                    .and_then(|(instance, subs)| Some((runtime.running_version(instance)?, subs))),
+            )),
+            Some(ActiveVersion::NotInstalled) => granted_by_key
+                .get(key)
+                .or(loaded.map(|(_, subs)| subs))
+                .cloned(),
             _ => None,
-        };
+        }
+    };
     retry |= installed
         .values()
         .any(|v| matches!(v, ActiveVersion::Unreadable));
@@ -444,7 +456,7 @@ pub async fn upsert_event_subscriber_catalog(state: &AppState) {
     }
     for row in &loaded {
         if let Some(instance_id) = &row.instance_id {
-            let Some(subs) = subscriptions(&row.key, Some(&row.runtime_subs)) else {
+            let Some(subs) = subscriptions(&row.key, Some((instance_id, &row.runtime_subs))) else {
                 continue;
             };
             // A guest whose deployment is gone stays loaded until deployment
@@ -584,11 +596,36 @@ enum ActiveVersion {
     /// The key has a library install; these are its granted subscriptions
     /// (empty when the install would not spawn).
     Subscriptions(Vec<EventCatalogSubscription>),
+    /// This version is active and nobody approved it, so it does not run. A
+    /// guest of the version before it goes on under its own approval.
+    Unapproved(String),
     /// The key has no library install, so a host-local tree is what runs.
     NotInstalled,
     /// The install could not be read; deployment reconcile stops on the
     /// same error, so nothing is known to run.
     Unreadable,
+}
+
+/// What an instance receives while its active version waits for approval.
+///
+/// # Arguments
+///
+/// * `active` - The active version, which nobody approved.
+/// * `loaded` - Version and subscriptions of the guest that runs now.
+///
+/// # Returns
+///
+/// The subscriptions of a guest that runs another version, which go on under
+/// that version's own approval. Nothing for a guest of the active version,
+/// whose approval was taken back.
+fn previous_version_subscriptions(
+    active: &str,
+    loaded: Option<(String, &Vec<EventCatalogSubscription>)>,
+) -> Vec<EventCatalogSubscription> {
+    loaded
+        .filter(|(running, _)| running != active)
+        .map(|(_, subs)| subs.clone())
+        .unwrap_or_default()
 }
 
 /// Granted subscriptions of the active installed version of `plugin_key`.
@@ -604,6 +641,9 @@ async fn active_version_subscriptions(library: &LibraryStore, plugin_key: &str) 
             return ActiveVersion::Unreadable;
         }
     };
+    if version.grant_json.trim().is_empty() {
+        return ActiveVersion::Unapproved(version.version);
+    }
     ActiveVersion::Subscriptions(
         installed_version_subscriptions(&version).unwrap_or_else(|err| {
             warn!(plugin_key, error = %err, "active version cannot subscribe");
@@ -680,13 +720,6 @@ fn event_node_id(files_dir: &Path) -> String {
         .unwrap_or_else(|| FALLBACK.get_or_init(|| Uuid::new_v4().to_string()).clone())
 }
 
-/// Map `[[events.consumers]]` rows onto the durable catalog JSON shape.
-fn catalog_from_manifest(
-    manifest: &bookclerk_plugin_host::PluginManifest,
-) -> Vec<EventCatalogSubscription> {
-    bookclerk_plugin_host::manifest_event_subscriptions(manifest)
-}
-
 /// Map `[[queues.consumers]]` rows onto the durable catalog JSON shape.
 fn queue_catalog_from_manifest(
     manifest: &bookclerk_plugin_host::PluginManifest,
@@ -725,8 +758,7 @@ fn queue_catalog_row(
 }
 
 /// Catalog rows the operator grant actually authorizes (manifest ∩ grant):
-/// event consumers matched on type, schemas, and filter; queue consumers
-/// matched on the `queue_consumer:<queue>` grant token.
+/// event consumers an approved scope covers; queue consumers matched on the `queue_consumer:<queue>` grant token.
 fn granted_catalog_subscriptions(
     plugin: &bookclerk_plugin_host::DiscoveredPlugin,
     stored: Option<&bookclerk_plugin_host::PluginGrant>,
@@ -743,11 +775,10 @@ fn granted_manifest_subscriptions(
 ) -> Vec<EventCatalogSubscription> {
     let requested = bookclerk_plugin_host::consent_request(manifest, plugin_key);
     let effective = stored.map(|g| bookclerk_plugin_host::effective_grant(g, &requested));
-    let admitted = effective
+    let mut rows = effective
         .as_ref()
-        .map(|g| g.consumers.clone())
+        .map(|grant| bookclerk_plugin_host::granted_event_subscriptions(manifest, grant))
         .unwrap_or_default();
-    let mut rows = filter_catalog_by_granted_consumers(&catalog_from_manifest(manifest), &admitted);
     rows.extend(
         queue_catalog_from_manifest(manifest)
             .into_iter()
@@ -785,15 +816,6 @@ fn catalog_from_queue_subscriptions(subs: &[QueueSubscription]) -> Vec<EventCata
         .collect()
 }
 
-/// Keep catalog rows that match a granted consumer on type, schemas, and
-/// filter, applying the grant's `supports_suspend` narrowing onto the row.
-fn filter_catalog_by_granted_consumers(
-    catalog: &[EventCatalogSubscription],
-    admitted: &std::collections::BTreeSet<bookclerk_plugin_host::GrantedEventConsumer>,
-) -> Vec<EventCatalogSubscription> {
-    bookclerk_plugin_host::granted_event_subscriptions(catalog, admitted)
-}
-
 /// Map loaded in-process / guest runtime subscriptions onto the catalog shape.
 fn catalog_from_runtime(subs: &[EventSubscription]) -> Vec<EventCatalogSubscription> {
     subs.iter()
@@ -812,6 +834,8 @@ fn catalog_from_runtime(subs: &[EventSubscription]) -> Vec<EventCatalogSubscript
             dead_letter_queue: None,
             retry_delay_secs: 0,
             message_retention_secs: s.message_retention_secs,
+            identity: s.identity,
+            from: s.from.clone(),
         })
         .collect()
 }
@@ -1996,118 +2020,6 @@ mod tests {
     }
 
     #[test]
-    fn catalog_uses_granted_consumers_not_full_manifest() {
-        let catalog = vec![
-            EventCatalogSubscription {
-                event_type: "book_acquired".into(),
-                schema_versions: vec![1],
-                supports_suspend: true,
-                resource_class: "network".into(),
-                filter: None,
-                queue: String::new(),
-                max_retries: None,
-                dead_letter_queue: None,
-                retry_delay_secs: 0,
-                message_retention_secs: None,
-            },
-            EventCatalogSubscription {
-                event_type: "book_deleted".into(),
-                schema_versions: vec![1],
-                supports_suspend: false,
-                resource_class: "network".into(),
-                filter: None,
-                queue: String::new(),
-                max_retries: None,
-                dead_letter_queue: None,
-                retry_delay_secs: 0,
-                message_retention_secs: None,
-            },
-        ];
-        let mut admitted = std::collections::BTreeSet::new();
-        admitted.insert(bookclerk_plugin_host::GrantedEventConsumer {
-            event_type: "book_acquired".into(),
-            schema_versions: vec![1],
-            supports_suspend: true,
-            filter: None,
-        });
-        let kept = filter_catalog_by_granted_consumers(&catalog, &admitted);
-        assert_eq!(kept.len(), 1);
-        assert_eq!(kept[0].event_type, "book_acquired");
-        let empty =
-            filter_catalog_by_granted_consumers(&catalog, &std::collections::BTreeSet::new());
-        assert!(empty.is_empty());
-    }
-
-    #[test]
-    fn catalog_applies_grant_supports_suspend_narrowing() {
-        let catalog = vec![EventCatalogSubscription {
-            event_type: "book_acquired".into(),
-            schema_versions: vec![1],
-            supports_suspend: true,
-            resource_class: "network".into(),
-            filter: None,
-            queue: String::new(),
-            max_retries: None,
-            dead_letter_queue: None,
-            retry_delay_secs: 0,
-            message_retention_secs: None,
-        }];
-        let mut admitted = std::collections::BTreeSet::new();
-        admitted.insert(bookclerk_plugin_host::GrantedEventConsumer {
-            event_type: "book_acquired".into(),
-            schema_versions: vec![1],
-            supports_suspend: false,
-            filter: None,
-        });
-        let kept = filter_catalog_by_granted_consumers(&catalog, &admitted);
-        assert_eq!(kept.len(), 1);
-        assert!(!kept[0].supports_suspend);
-    }
-
-    #[test]
-    fn catalog_requires_matching_consumer_filter() {
-        let catalog = vec![
-            EventCatalogSubscription {
-                event_type: "book_acquired".into(),
-                schema_versions: vec![1],
-                supports_suspend: false,
-                resource_class: "network".into(),
-                filter: None,
-                queue: String::new(),
-                max_retries: None,
-                dead_letter_queue: None,
-                retry_delay_secs: 0,
-                message_retention_secs: None,
-            },
-            EventCatalogSubscription {
-                event_type: "book_acquired".into(),
-                schema_versions: vec![1],
-                supports_suspend: false,
-                resource_class: "network".into(),
-                filter: Some(serde_json::json!({"editionId":"u1"})),
-                queue: String::new(),
-                max_retries: None,
-                dead_letter_queue: None,
-                retry_delay_secs: 0,
-                message_retention_secs: None,
-            },
-        ];
-        let mut admitted = std::collections::BTreeSet::new();
-        admitted.insert(bookclerk_plugin_host::GrantedEventConsumer {
-            event_type: "book_acquired".into(),
-            schema_versions: vec![1],
-            supports_suspend: false,
-            filter: Some(r#"{"editionId":"u1"}"#.into()),
-        });
-        let kept = filter_catalog_by_granted_consumers(&catalog, &admitted);
-        assert_eq!(kept.len(), 1);
-        assert_eq!(
-            kept[0].filter.as_ref(),
-            Some(&serde_json::json!({"editionId":"u1"}))
-        );
-    }
-
-    #[test]
     fn resume_delivery_copies_checkpoint_onto_domain_event() {
         let mut delivery = sample_delivery();
         delivery.checkpoint_json = Some(r#"{"offset":1}"#.into());
@@ -2131,6 +2043,8 @@ mod tests {
                 resource_class: "network".into(),
                 filter: None,
                 message_retention_secs: None,
+                identity: false,
+                from: Vec::new(),
             },
             EventSubscription {
                 event_type: "book_acquired".into(),
@@ -2139,6 +2053,8 @@ mod tests {
                 resource_class: "network".into(),
                 filter: None,
                 message_retention_secs: None,
+                identity: false,
+                from: Vec::new(),
             },
         ];
         assert!(!suspend_allowed(&subs, "book_acquired", 1));
@@ -2155,6 +2071,8 @@ mod tests {
             resource_class: "network".into(),
             filter: None,
             message_retention_secs: None,
+            identity: false,
+            from: Vec::new(),
         }]);
         assert!(wake_grants_from_subscriptions(&subs, "", "")
             .unwrap()
@@ -2178,6 +2096,8 @@ mod tests {
             resource_class: "network".into(),
             filter: Some(serde_json::json!({"source": "audible"})),
             message_retention_secs: Some(900),
+            identity: false,
+            from: Vec::new(),
         }]);
         assert_eq!(subs[0].message_retention_secs, Some(900));
         let grants = wake_grants_from_subscriptions(&subs, "book_acquired", "").unwrap();
@@ -2835,6 +2755,18 @@ queue = "other"
         assert!(!catalog_enabled(&store, instance.id.as_str()).await);
     }
 
+    #[test]
+    fn a_guest_keeps_its_events_while_a_newer_version_waits_for_approval() {
+        let subs: Vec<EventCatalogSubscription> =
+            serde_json::from_value(serde_json::json!([{ "type": "book_acquired" }])).unwrap();
+        let of = |running: &str| {
+            previous_version_subscriptions("0.2.0", Some((running.to_string(), &subs))).len()
+        };
+        assert_eq!(of("0.1.0"), 1);
+        assert_eq!(of("0.2.0"), 0, "its own approval was taken back");
+        assert!(previous_version_subscriptions("0.2.0", None).is_empty());
+    }
+
     /// Runs `sql` on the store's connection to break a table the way a
     /// database that stops answering would.
     async fn break_table(store: &LibraryStore, sql: &str) {
@@ -3090,18 +3022,12 @@ command = "./guest"
 [capabilities.network]
 mode = "deny"
 
-[[events.consumers]]
-type = "book_acquired"
-message_retention_period = 3600
-
 [[queues.consumers]]
 queue = "jobs"
 message_retention_period = 120
 "#,
         )
         .unwrap();
-        let events = catalog_from_manifest(&manifest);
-        assert_eq!(events[0].message_retention_secs, Some(3600));
         let queues = queue_catalog_from_manifest(&manifest);
         assert_eq!(queues[0].message_retention_secs, Some(120));
     }

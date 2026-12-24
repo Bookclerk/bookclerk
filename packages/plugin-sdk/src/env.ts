@@ -293,6 +293,22 @@ export interface EventPublisherBinding {
    *   consumer, `invalid_cursor` for a cursor the host did not issue.
    */
   read(options?: EventReadOptions): Promise<EventReadPage>;
+
+  /**
+   * Whether an Administrator approved a consent scope, so the plugin can
+   * turn off what it cannot do without it. Asks nothing of the host, which
+   * enforces the scopes either way. `EVENTS` itself is absent when no event
+   * scope was approved.
+   *
+   * @param scope - Scope name, such as `activity.progress.identity:read`.
+   * @returns `true` when the scope is approved.
+   *
+   * @example
+   * ```ts
+   * const named = env.EVENTS?.granted("activity.progress.identity:read") ?? false;
+   * ```
+   */
+  granted(scope: string): boolean;
 }
 
 /** Input of a text-embedding model on {@link AiBinding.run}. */

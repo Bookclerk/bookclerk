@@ -1230,6 +1230,8 @@ export interface GrantedContext {
   storage?: Destination;
   /** `EVENTS` publisher, when `[[events.producers]]` is granted. */
   events?: SettledTransport;
+  /** Approved consent scopes, behind `env.EVENTS.granted(scope)`. */
+  scopes?: string[];
   /** `NOTIFY` binding, when `[[notifications.types]]` is declared. */
   notify?: SettledTransport;
   /** `AI` binding, when `[ai].calls` is declared and granted. */
@@ -1289,6 +1291,19 @@ export interface SettledTransport {
    * @returns `{ ok }` with the method's value, or `{ err }`.
    */
   settle(method: string, args: unknown[]): Promise<GrantedReply>;
+}
+
+/**
+ * Whether `granted` approves a consent scope: by name, or for a scope
+ * limited to one publisher (`plugins.price_dropped@<plugin key>:read`)
+ * through the one for every publisher.
+ *
+ * @param granted - Approved scope names.
+ * @param scope - The scope to look for.
+ * @returns `true` when it is approved.
+ */
+function scopeGranted(granted: readonly string[], scope: string): boolean {
+  return granted.includes(scope) || granted.includes(scope.replace(/@.*(?=:)/, ""));
 }
 
 /** Methods of `EVENTS` that cross the RPC hop. */
@@ -1593,7 +1608,11 @@ function invocationEnv(
     if (context.secrets !== undefined) merged.SECRETS = decodeExtensibleConfig(context.secrets);
     if (context.storage) merged.WORK_FS = context.storage;
     if (context.events) {
-      merged.EVENTS = settledBinding<EventPublisherBinding>(context.events, EVENTS_METHODS);
+      const scopes = Array.isArray(context.scopes) ? context.scopes : [];
+      merged.EVENTS = {
+        ...settledBinding<Omit<EventPublisherBinding, "granted">>(context.events, EVENTS_METHODS),
+        granted: (scope: string) => scopeGranted(scopes, scope),
+      } satisfies EventPublisherBinding;
     }
     if (context.notify) {
       merged.NOTIFY = settledBinding<NotifyBinding>(context.notify, NOTIFY_METHODS);
@@ -5138,7 +5157,7 @@ class GrantedNotify implements NotifyBinding {
  * events grant token on the granted channel, so the author isolate never
  * holds the bearer itself.
  */
-class GrantedEvents implements EventPublisherBinding {
+class GrantedEvents implements Omit<EventPublisherBinding, "granted"> {
   #granted: GrantedFetcher;
   #auth: Record<string, string>;
 

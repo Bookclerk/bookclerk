@@ -733,13 +733,69 @@ pub fn version_consent_request(version: &PluginVersion) -> Result<PluginGrant> {
     Ok(crate::consent::consent_request(&manifest, &key))
 }
 
+/// The approval a new one of `version` follows: the version's own, or for a
+/// version nobody approved yet the newest among the plugin's other versions.
+///
+/// # Errors
+///
+/// Returns an error when the version rows cannot be read.
+pub async fn earlier_version_grant(
+    store: &LibraryStore,
+    version: &PluginVersion,
+) -> Result<Option<PluginGrant>> {
+    if let Ok(own) = version_grant(version) {
+        return Ok(Some(own));
+    }
+    let versions = bookclerk_control_plane::list_versions(store, Some(&version.plugin_key))
+        .await
+        .map_err(lib)?;
+    Ok(versions
+        .iter()
+        .filter_map(|other| version_grant(other).ok())
+        .max_by_key(|grant| {
+            chrono::DateTime::parse_from_rfc3339(&grant.approved_at)
+                .map(|at| at.timestamp_millis())
+                .unwrap_or_default()
+        }))
+}
+
+/// The grant a new approval records on `version`: what its manifest requests,
+/// without the scopes the operator refuses.
+///
+/// # Arguments
+///
+/// * `version` - The installed version.
+/// * `earlier` - The approval this one follows ([`earlier_version_grant`]);
+///   an optional scope it refused is refused again. `None` starts afresh.
+/// * `refused` - Scopes to refuse now.
+///
+/// # Errors
+///
+/// Returns an error when the recorded manifest or key does not parse, or a
+/// scope to refuse is one the plugin does not ask for or cannot run without.
+pub fn approve_version_request(
+    version: &PluginVersion,
+    earlier: Option<&PluginGrant>,
+    refused: &BTreeSet<bookclerk_plugin_manifest::Scope>,
+) -> Result<PluginGrant> {
+    let request = version_consent_request(version)?;
+    let mut refused = refused.clone();
+    if let Some(earlier) = earlier {
+        let kept = crate::consent::reasked_scopes(earlier, &request);
+        refused.extend(request.scopes.difference(&kept).cloned());
+    }
+    crate::consent::refuse_scopes(request.clone(), &request, &refused)
+}
+
 /// True when `grant` still covers everything `version` requests, so an
-/// update may carry an earlier approval forward. A widened request needs a
-/// fresh `plugins approve`.
+/// update may carry an earlier approval forward. A widened request, or a new
+/// scope the version cannot run without, needs a fresh `plugins approve`.
 #[must_use]
 pub fn grant_covers_version(grant: &PluginGrant, version: &PluginVersion) -> bool {
-    version_consent_request(version)
-        .is_ok_and(|requested| crate::consent::grant_covers(grant, &requested))
+    version_consent_request(version).is_ok_and(|requested| {
+        crate::consent::grant_covers(grant, &requested)
+            && crate::consent::missing_required_scopes(&grant.scopes, &requested).is_empty()
+    })
 }
 
 /// Creates the default instance of a installed plugin with its schema
@@ -919,7 +975,14 @@ pub async fn install_version(
             .filter(|grant| grant_covers_version(grant, &version));
         let grant = match carried {
             Some(grant) => Some(grant),
-            None if request.approve => Some(version_consent_request(&version)?),
+            None if request.approve => {
+                let earlier = earlier_version_grant(store, &version).await?;
+                Some(approve_version_request(
+                    &version,
+                    earlier.as_ref(),
+                    &BTreeSet::new(),
+                )?)
+            }
             None => None,
         };
         if let Some(grant) = grant {

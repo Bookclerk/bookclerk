@@ -701,6 +701,13 @@ export interface Bindings {
    * the binding.
    */
   metricsDatasets: NamedMetricsDataset[];
+  /**
+   * Consent scopes the operator approved, each as plugin.toml's rows ask for
+   * it (`activity.progress.identity:read`), so a guest can turn a feature off
+   * when the scope it needs was refused (`env.EVENTS.granted(scope)`). The
+   * host enforces them either way. Sorted; empty when none is approved.
+   */
+  scopes: string[];
 }
 
 /**
