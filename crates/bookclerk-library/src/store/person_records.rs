@@ -58,6 +58,10 @@ use crate::store_support::{batch, bump, LiveTopic};
 /// pass turns into records.
 pub const PERSON_CHANGES_PAGE: u64 = 200;
 
+/// Most pages of one work's markers [`LibraryStore::settle_work_changes`]
+/// turns into records, so writes that keep coming cannot hold it.
+const WORK_CHANGES_PAGES: usize = 50;
+
 /// Most pending records one [`LibraryStore::apply_pending_person_records`]
 /// pass writes.
 pub const PERSON_APPLY_PAGE: u64 = 200;
@@ -1135,7 +1139,7 @@ impl LibraryStore {
     /// The records that speak for a title state or review row, newest first:
     /// of `held` (the ones last written from or onto it), those whose key
     /// still names this work, and the one held under the key the row has
-    /// now.
+    /// now, when that key names no other work too (an ISBN may).
     ///
     /// A work split can move the identifier a record is keyed by to the
     /// other work. The record then speaks for that work, whichever row it
@@ -1192,8 +1196,15 @@ impl LibraryStore {
         )
         .await
         .map_err(orm)?;
-        if let Some(row) = rows.first() {
-            own.extend(stored_record(row)?);
+        let Some(record) = rows.first().map(stored_record).transpose()?.flatten() else {
+            return Ok(own);
+        };
+        let names_this = match keyed_ref(&record) {
+            Some(item) => self.resolve_work(&item).await?.as_deref() == Some(work_id),
+            None => false,
+        };
+        if names_this {
+            own.push(record);
             own.sort_by(|a, b| b.hlc.cmp(&a.hlc));
         }
         Ok(own)
@@ -1211,7 +1222,8 @@ impl LibraryStore {
     ///   work was last written from: the same version, so any change made
     ///   since wins, and the same link, so a library is never sent back its
     ///   own words and leaving it takes them all away. A review carries no
-    ///   choice about posting: it was made once, for the original.
+    ///   choice about posting: it was made once, for the original. A row
+    ///   whose name the other work's record already has gets none.
     ///
     /// # Arguments
     ///
@@ -1249,7 +1261,7 @@ impl LibraryStore {
         // now, whichever marker came first.
         let source = bookclerk_db_exec::query_canonical(
             self.db(),
-            "SELECT record_key, applied_version, applied_via FROM person_records \
+            "SELECT applied_version, applied_via FROM person_records \
              WHERE user_id = ? AND kind = ? AND applied_target IN (?, ?) \
              ORDER BY applied_version DESC LIMIT 1",
             [
@@ -1278,9 +1290,13 @@ impl LibraryStore {
                 })
                 .collect();
             // The joined work's last record stands even where the row moved
-            // on without one (a finish that came with a position).
+            // on without one (a finish that came with a position). By its
+            // version: the other row's copy may repeat it by now.
             let last_written = match source.first() {
-                Some(row) => text_col(row, "record_key")? == newest.record_key,
+                Some(row) => {
+                    text_opt_col(row, "applied_version")?.as_deref()
+                        == Some(newest.hlc.encode().as_str())
+                }
                 None => false,
             };
             if !last_written && !same_said(&current, &newest.state) {
@@ -1299,6 +1315,25 @@ impl LibraryStore {
         let Some(record_key) = current.key().filter(|_| !current.is_tombstone()) else {
             return Ok((Vec::new(), false));
         };
+        // Both works may have one name between them (an ISBN on both). The
+        // record under it stays the other work's.
+        let shared = bookclerk_db_exec::query_canonical(
+            self.db(),
+            "SELECT 1 AS present FROM person_records WHERE user_id = ? AND kind = ? \
+             AND record_key = ? AND (target = ? OR applied_target = ?)",
+            [
+                Value::from(user_id),
+                Value::from(kind),
+                Value::from(record_key.as_str()),
+                Value::from(marker.split_with),
+                Value::from(marker.split_with),
+            ],
+        )
+        .await
+        .map_err(orm)?;
+        if !shared.is_empty() {
+            return Ok((Vec::new(), false));
+        }
         let (hlc, via) = match source.first() {
             Some(row) => (
                 text_opt_col(row, "applied_version")?
@@ -1377,7 +1412,7 @@ impl LibraryStore {
     /// time (and later than the record the row was last written from) and
     /// queues it on every link of the person. A received record that is
     /// newer still and waits to be written keeps its place. A row a work
-    /// split wrote is settled by [`Self::split_record`]. Markers of a
+    /// split wrote is settled by what is already recorded. Markers of a
     /// person with no link are dropped.
     ///
     /// # Arguments
@@ -1403,8 +1438,71 @@ impl LibraryStore {
         )
         .await
         .map_err(orm)?;
+        self.materialize_markers(&markers, origin, now_ms).await
+    }
+
+    /// [`Self::materialize_person_changes`] for everyone's title state and
+    /// review of one work, however many other changes wait: around a work
+    /// split, whose two works must be told apart from what was said before.
+    ///
+    /// # Arguments
+    ///
+    /// * `work_id` - The work.
+    /// * `origin` - This install's library id, written into new versions.
+    /// * `now_ms` - Wall-clock milliseconds.
+    ///
+    /// # Returns
+    ///
+    /// How many records were stored.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn settle_work_changes(
+        &self,
+        work_id: &str,
+        origin: &str,
+        now_ms: u64,
+    ) -> Result<usize> {
         let mut stored = 0;
-        for marker in &markers {
+        for _ in 0..WORK_CHANGES_PAGES {
+            let markers = bookclerk_db_exec::query_canonical(
+                self.db(),
+                &format!(
+                    "SELECT user_id, kind, local_ref, changed_at, token, split_with \
+                     FROM person_changes WHERE local_ref = ? AND kind IN (?, ?) \
+                     ORDER BY changed_at, user_id, kind LIMIT {PERSON_CHANGES_PAGE}"
+                ),
+                [
+                    Value::from(work_id),
+                    Value::from(PersonKind::TitleState.as_str()),
+                    Value::from(PersonKind::Review.as_str()),
+                ],
+            )
+            .await
+            .map_err(orm)?;
+            stored += self.materialize_markers(&markers, origin, now_ms).await?;
+            if u64::try_from(markers.len()).unwrap_or(u64::MAX) < PERSON_CHANGES_PAGE {
+                break;
+            }
+        }
+        Ok(stored)
+    }
+
+    /// Turns one page of change markers into records (see
+    /// [`Self::materialize_person_changes`]).
+    ///
+    /// # Returns
+    ///
+    /// How many records were stored.
+    async fn materialize_markers(
+        &self,
+        markers: &[QueryResult],
+        origin: &str,
+        now_ms: u64,
+    ) -> Result<usize> {
+        let mut stored = 0;
+        for marker in markers {
             let user_id = int_col(marker, "user_id")?;
             let kind_text = text_col(marker, "kind")?;
             let local_ref = text_col(marker, "local_ref")?;
@@ -1500,6 +1598,33 @@ impl LibraryStore {
                             },
                         )?);
                         wrote = true;
+                        if current.is_tombstone() {
+                            // The same words under the row's other names (a
+                            // split elsewhere repeated them) go with it.
+                            for copy in held.iter().skip(1).filter(|copy| {
+                                copy.record_key != record_key
+                                    && !copy.state.is_tombstone()
+                                    && newest.is_some_and(|newest| {
+                                        same_said(&copy.state, &newest.state)
+                                            || same_said(&newest.state, &copy.state)
+                                    })
+                            }) {
+                                statements.extend(record_write(
+                                    user_id,
+                                    &copy.record_key,
+                                    &hlc,
+                                    &tombstone_of(&copy.state),
+                                    Some(&local_ref),
+                                    "",
+                                    APPLY_DONE,
+                                    &now_str(),
+                                    &WriteGuard::Marker {
+                                        local_ref: &local_ref,
+                                        token: &token,
+                                    },
+                                )?);
+                            }
+                        }
                     }
                 }
             }

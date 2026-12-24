@@ -234,7 +234,11 @@ as their store connections already do.
   wins, a library is not sent back its own words, and one that holds both
   titles as one work keeps its "Also post on" tick. Removing such a copy
   leaves the state of a joined work alone while the other book's record
-  stands. Waiting markers become records before the split.
+  stands, and removing the state of the joined work also removes a copy
+  that still says the same. Two works that share their only name (one
+  ISBN) share its record, which stays the first one's. The work's waiting
+  markers become records before the split, and the two works' markers
+  right after it.
 - A backend migration copies the queued records and the markers with
   the links and records, so nothing waiting to cross is lost.
 - Every stored record is queued in `person_outbox` for each of the

@@ -815,6 +815,112 @@ async fn removing_a_split_copy_keeps_the_review_of_a_joined_work_under_every_pro
     }
 }
 
+/// Removing the review where both titles are one work removes the split's
+/// copy of it too, whichever title moved.
+#[tokio::test]
+async fn removing_the_review_of_a_joined_work_removes_both_copies_under_every_profile() {
+    for profile in Profile::ALL {
+        for move_full in [false, true] {
+            let name = format!("{}, full moved: {move_full}", profile.name());
+            let branch = Linked::new(profile, "lib-b", "library:lib-l").await;
+            let lib = Linked::new(profile, "lib-l", "node:n1").await;
+            branch.record(&branch.full, "Sand.", true).await;
+            branch.send(&lib).await;
+            let moved = if move_full {
+                &branch.full
+            } else {
+                &branch.short
+            };
+            branch.split(moved).await;
+            branch.send(&lib).await;
+            let work = work_of(&lib.store, &lib.full).await;
+            lib.store
+                .write_user_review(lib.user, &work, None, None)
+                .await
+                .unwrap();
+            lib.send(&branch).await;
+            assert_eq!(branch.review(&branch.full).await, None, "{name}");
+            assert_eq!(branch.review(&branch.short).await, None, "{name}");
+        }
+    }
+}
+
+/// Two works that share their only name (an ISBN) share a record: removing
+/// the copy says nothing about the original.
+#[tokio::test]
+async fn removing_a_copy_that_shares_its_name_keeps_the_original_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let mut branch = Linked::new(profile, "lib-b", "library:lib-l").await;
+        crate::entities::edition_identifiers::Entity::delete_many()
+            .exec(branch.store.db())
+            .await
+            .unwrap();
+        for expression in [&branch.full, &branch.short] {
+            let edition = editions::Entity::find()
+                .filter(editions::Column::ExpressionId.eq(expression.as_str()))
+                .one(branch.store.db())
+                .await
+                .unwrap()
+                .unwrap();
+            branch
+                .store
+                .execute_host_batch(batch::request(
+                    &format!("isbn-{expression}"),
+                    vec![batch::exec(
+                        "INSERT INTO edition_identifiers \
+                         (edition_id, scheme, value, marketplace, strength, created_at) \
+                         VALUES (?, 'isbn', '9780000000002', '', 'weak', ?)",
+                        vec![batch::text(&edition.id), batch::text(&now_str())],
+                    )],
+                ))
+                .await
+                .unwrap();
+        }
+        branch.record(&branch.full, "Sand.", true).await;
+        assert_eq!(branch.outgoing().await.len(), 2, "{name}");
+        let short = std::mem::take(&mut branch.short);
+        branch.split(&short).await;
+        assert!(branch.outgoing().await.is_empty(), "{name}: one name");
+        let work = work_of(&branch.store, &short).await;
+        branch
+            .store
+            .write_user_review(branch.user, &work, None, None)
+            .await
+            .unwrap();
+        assert!(branch.outgoing().await.is_empty(), "{name}");
+        assert_eq!(
+            branch.review(&branch.full).await,
+            said("Sand.", true),
+            "{name}"
+        );
+    }
+}
+
+/// Settling one work's changes leaves the others waiting.
+#[tokio::test]
+async fn one_works_changes_settle_ahead_of_the_rest() {
+    use crate::entities::person_changes;
+    use sea_orm::PaginatorTrait as _;
+    let side = Linked::new(Profile::FirstParty, "lib-b", "library:lib-l").await;
+    side.split(&side.short).await;
+    side.record(&side.short, "Short.", false).await;
+    side.record(&side.full, "Full.", false).await;
+    let work = work_of(&side.store, &side.full).await;
+    let stored = side
+        .store
+        .settle_work_changes(&work, side.origin, wall_ms())
+        .await
+        .unwrap();
+    assert_eq!(stored, 2);
+    let left = person_changes::Entity::find()
+        .filter(person_changes::Column::LocalRef.ne(work.as_str()))
+        .count(side.store.db())
+        .await
+        .unwrap();
+    assert_eq!(left, 2, "the short one's still wait");
+}
+
 /// State that came over a link stays that link's after a split: an edit
 /// made there meanwhile wins, a later one lands on its own book, and
 /// leaving takes both copies back.
