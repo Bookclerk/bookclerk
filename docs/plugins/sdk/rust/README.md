@@ -53,6 +53,24 @@ tests open the same binding with `bookclerk_db_testkit::BindingDatabase`
 under `bookclerk_db_testkit::selected_profile()`, so `bookclerk-plugin test .`
 runs them under every profile (see
 [Testing against the limits](../../database-limits.md#testing-against-the-limits)).
+
+A `[[buckets]]` binding is taken with `Bindings::take_named_bucket` and
+used through the `Destination` trait. In tests,
+`bookclerk_plugin_sdk::testkit::test_buckets` makes an in-memory
+`TestBucket` for each `[[buckets]]` row, with the host's key rules and
+refusals:
+
+```rust
+let buckets = test_buckets(include_str!("../plugin.toml"))?;
+let mut bindings = Bindings::from_values(BindingValues::default());
+bindings.buckets = buckets.iter().map(|(name, b)| b.binding(name)).collect();
+// Open the plugin with `bindings`, then check what it stored.
+assert!(buckets["FILES"].snapshot().contains_key("logs/a.parquet"));
+```
+
+`fail_next(op, error)` makes one call fail; see
+[Testing with buckets](../../abi.md#testing-with-buckets).
+
 A storefront's `scan` can hand its paging to `scan_page(&params, fetch)`,
 which slices the store's own pages into replies the host accepts; see
 [Paged scans](../../abi.md#paged-scans).
