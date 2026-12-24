@@ -82,6 +82,8 @@ use. Nothing runs on the branch until its operator approves each one in
 
 The same page shows what each plugin may reach, and lets you limit it.
 Under **Allowed plugins of those libraries**, you can take that back later.
+While an allowed plugin asks for a new version, it stands under **Waiting for
+you** instead, and you can take it back there.
 
 ## What the library can ask of a branch
 

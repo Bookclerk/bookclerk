@@ -1,4 +1,4 @@
-import { Globe, HardDrive, Layers, Shield } from "lucide-react";
+import { Bell, Globe, HardDrive, Layers, Shield } from "lucide-react";
 import { DeliverabilityPanel } from "@/components/DeliverabilityPanel";
 import { GuidedSetupPanel } from "@/components/GuidedSetupPanel";
 import { PlacementPanel } from "@/components/PlacementPanel";
@@ -38,6 +38,7 @@ import { summarizeStorageSync } from "@/lib/storageSync";
 /** The icon beside each part of a permission. */
 const PERMISSION_ICONS: Record<PluginPermission["icon"], typeof Globe> = {
   network: Globe,
+  events: Bell,
   bindings: Layers,
   resources: HardDrive,
 };

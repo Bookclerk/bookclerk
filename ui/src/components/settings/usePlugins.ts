@@ -179,10 +179,30 @@ export function usePlugins(server: ServerSettings, onSessionExpired: () => void)
 
   const setOn = useCallback(
     async (plugin: PluginSettingsGroup, on: boolean) => {
-      if (on && consents[pluginConsentKey(plugin)]?.covered === false) await ask(plugin, true);
-      else await deploy(plugin, on ? "present" : "absent");
+      if (!on) {
+        await deploy(plugin, "absent");
+        return;
+      }
+      // The server turns on a plugin that was not allowed yet too, and it then
+      // does not run, so a consent that is not read yet is read first.
+      const key = pluginConsentKey(plugin);
+      let consent = consents[key];
+      if (!consent) {
+        setError(null);
+        try {
+          consent = await fetchPluginConsent(plugin.id, plugin.plugin_key);
+        } catch (err) {
+          if (isApiError(err) && err.status === 401) expired.current();
+          else setError(err instanceof Error ? err.message : "What it may do could not be read.");
+          return;
+        }
+        const read = consent;
+        setConsents((current) => ({ ...current, [key]: read }));
+      }
+      if (consent.covered) await deploy(plugin, "present");
+      else await ask(plugin, true);
     },
-    [ask, consents, deploy],
+    [ask, consents, deploy, expired, setError],
   );
 
   const openConsent = useCallback((plugin: PluginSettingsGroup) => ask(plugin, false), [ask]);

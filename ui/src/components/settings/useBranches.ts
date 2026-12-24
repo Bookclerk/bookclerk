@@ -127,6 +127,8 @@ export function useBranches(access: SettingsAccess, onSessionExpired: () => void
           }
           return;
         }
+        // A change of two parts may have stored the first: show what holds now.
+        await refresh();
         setActionError(joinErrorMessage(err, "That could not be saved."));
       } finally {
         setBusy(false);

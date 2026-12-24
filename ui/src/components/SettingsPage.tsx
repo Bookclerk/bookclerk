@@ -197,7 +197,8 @@ export function SettingsPage({
   // Read again when the reader's role changes what the pages show.
   const readChanged = useKeyChanged(showUserAdmin);
   if (readChanged) setUsersLoaded(false);
-  useLoadOn(showUserAdmin, read);
+  // The sessions also say until when operator access lasts.
+  useLoadOn(`${showUserAdmin} ${Boolean(session?.elevated)}`, read);
 
   async function onSignOut() {
     await signOut();

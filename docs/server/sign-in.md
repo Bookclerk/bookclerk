@@ -1043,8 +1043,8 @@ tab on the sign-in screen stays there until it is reloaded.
 For the operator, or an elevated Owner:
 
 - **Getting books**: auto-acquire and quality upgrades.
-- **Files and names**: the output settings, with an example of where the
-  next book would be saved.
+- **Files and names**: the output settings, with an example of where a
+  book would be saved.
 - **Address and safety**: the listen addresses, operator sign-in, isolation
   and the limits of each plugin.
 - **Problem reports**: what is shared, and the reports already sent.

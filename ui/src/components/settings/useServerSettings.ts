@@ -152,9 +152,17 @@ export function useServerSettings(enabled: boolean, onSessionExpired: () => void
         }
         if (isApiError(err) && err.code === "revision_conflict") {
           // Someone else saved first: show theirs, and let the reader decide.
-          const latest = await readSettings().catch(() => null);
-          if (latest) setSettings(latest);
-          setError("These settings changed elsewhere, so nothing was saved. This is the latest.");
+          try {
+            setSettings(await readSettings());
+            setError("These settings changed elsewhere, so nothing was saved. This is the latest.");
+          } catch (reread) {
+            if (isApiError(reread) && reread.status === 401) expired.current();
+            else {
+              setError(
+                "These settings changed elsewhere, so nothing was saved. The latest could not be read: refresh before you change them again.",
+              );
+            }
+          }
           return false;
         }
         setError(err instanceof Error && err.message ? err.message : failure);

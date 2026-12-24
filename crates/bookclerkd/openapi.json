@@ -91145,7 +91145,7 @@
             "items": {
               "type": "string"
             },
-            "description": "What the plugin provides, as the wire names of its entrypoints\n(`storefront`, `metadata`, `notifier`, and similar). Empty when the\nplugin is not on this node.",
+            "description": "What the plugin provides, as the wire names of its entrypoints\n(`storefront`, `metadata`, `notifier`, and similar). Left out when the\nplugin is not on this node.",
             "example": [
               "storefront"
             ]

@@ -41,6 +41,8 @@ export function SharingGroup({ whose }: { whose: "library" | "me" }) {
         const state = current?.[kind];
         return state ? { ...current, [kind]: { ...state, [whose]: on } } : current;
       });
+      // Someone else may have changed another switch since these were read.
+      await read();
     } catch (err) {
       setError(isApiError(err) ? err.message : "The switch could not be saved.");
     } finally {

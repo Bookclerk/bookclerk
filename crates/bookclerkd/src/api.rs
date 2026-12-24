@@ -654,7 +654,7 @@ pub struct PluginSettingsGroup {
     #[schema(example = "0.2.0")]
     version: Option<String>,
     /// What the plugin provides, as the wire names of its entrypoints
-    /// (`storefront`, `metadata`, `notifier`, and similar). Empty when the
+    /// (`storefront`, `metadata`, `notifier`, and similar). Left out when the
     /// plugin is not on this node.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     #[schema(example = json!(["storefront"]))]

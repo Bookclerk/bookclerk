@@ -11,8 +11,9 @@ import type {
   PluginSettingOption,
   PluginSettingsGroup,
 } from "@/lib/api";
-import { bindingLabel } from "@/lib/hostGrants";
-import { fetchHostsSummary } from "@/lib/networkGrant";
+import { consentScopesSummary } from "@/lib/consentScopes";
+import { BUCKET_TOKEN_PREFIX, HOST_FILE_TOKEN_PREFIX, bindingLabel } from "@/lib/hostGrants";
+import { ANY_PUBLIC_HOST } from "@/lib/networkGrant";
 import { parseRows, rowsProblem } from "@/lib/settingsTable";
 import { summarizeStorageSync } from "@/lib/storageSync";
 
@@ -244,25 +245,28 @@ export function pluginState(
   if (deployment?.status === "error") {
     return { label: "Not working", detail: deployment.detail, trouble: true };
   }
+  const sync = plugin.storage_sync ? summarizeStorageSync(plugin.storage_sync) : null;
+  const storage = sync?.trouble
+    ? { label: SYNC_TROUBLE[sync.label] ?? sync.label, details: sync.details }
+    : null;
   if (placement) {
     const all = placement.replicas === "all";
     const short = all ? Boolean(placement.detail) : placement.placed < Number(placement.replicas);
-    return {
-      label: all
-        ? `On ${branches(placement.placed)}`
-        : `On ${placement.placed} of ${branches(Number(placement.replicas))}`,
-      detail: placement.detail || undefined,
-      trouble: short,
-    };
-  }
-  if (plugin.storage_sync) {
-    const sync = summarizeStorageSync(plugin.storage_sync);
-    if (sync.trouble)
+    const where = all
+      ? `On ${branches(placement.placed)}`
+      : `On ${placement.placed} of ${branches(Number(placement.replicas))}`;
+    if (storage) {
+      const details = [placement.detail, ...storage.details].filter(Boolean);
       return {
-        label: SYNC_TROUBLE[sync.label] ?? sync.label,
-        detail: sync.details.join(". "),
+        label: `${where}. ${storage.label}`,
+        detail: details.join(". ") || undefined,
         trouble: true,
       };
+    }
+    return { label: where, detail: placement.detail || undefined, trouble: short };
+  }
+  if (storage) {
+    return { label: storage.label, detail: storage.details.join(". "), trouble: true };
   }
   if (!plugin.plugin_instance_id) return { label: on ? "In use" : "Not in use", trouble: false };
   if (!on) return { label: "Off", trouble: false };
@@ -373,7 +377,7 @@ export function documentValue(
 /** One thing a plugin may do, as its page lists it. */
 export interface PluginPermission {
   /** Which icon stands beside it. */
-  icon: "network" | "bindings" | "resources";
+  icon: "network" | "events" | "bindings" | "resources";
   /** Its name. */
   label: string;
   /** How far it goes. */
@@ -391,13 +395,13 @@ export interface PluginPermission {
 function networkReach(grant: PluginGrant, settings: readonly string[]): string {
   if (!grant.networkMode || grant.networkMode === "deny") return "None";
   const reach: string[] = [];
-  const { domains } = grant;
-  if (domains.length > 0) {
-    reach.push(
-      fetchHostsSummary(domains).startsWith("any")
-        ? "Any public website"
-        : `${domains.length} ${domains.length === 1 ? "website" : "websites"}: ${domains.join(", ")}`,
-    );
+  // An address named beside "any public website" can add a port or a private host.
+  const named = grant.domains.filter((domain) => domain.trim() !== ANY_PUBLIC_HOST);
+  const any = named.length < grant.domains.length;
+  if (any) reach.push("Any public website");
+  if (named.length > 0) {
+    const count = any ? "Also" : `${named.length} ${named.length === 1 ? "website" : "websites"}`;
+    reach.push(`${count}: ${named.join(", ")}`);
   }
   if (grant.tcp?.length) {
     const targets = grant.tcp.map(({ host, ports }) => `${host}:${ports.join(",")}`);
@@ -412,6 +416,27 @@ function networkReach(grant: PluginGrant, settings: readonly string[]): string {
     reach.push(`Gives its own name to: ${grant.ownUserAgentHosts.join(", ")}`);
   }
   return reach.length > 0 ? reach.join(". ") : "Allowed, with no address named";
+}
+
+/**
+ * Where the operator pointed a file or storage binding.
+ *
+ * @param token - The binding, as the grant stores it.
+ * @param consent - The plugin's consent.
+ * @returns The place, or `null` when the binding was not pointed anywhere.
+ */
+function bindingTarget(token: string, consent: PluginConsentResponse): string | null {
+  const grant = consent.existing ?? consent.request;
+  if (token.startsWith(HOST_FILE_TOKEN_PREFIX)) {
+    return grant.hostFileTargets?.[token.slice(HOST_FILE_TOKEN_PREFIX.length)] ?? null;
+  }
+  if (token.startsWith(BUCKET_TOKEN_PREFIX)) {
+    const target = grant.bucketTargets?.[token.slice(BUCKET_TOKEN_PREFIX.length)];
+    if (!target) return null;
+    const destination = consent.bucket_destinations?.find(({ id }) => id === target.destination);
+    return `${target.prefix} in ${destination?.label ?? target.destination}`;
+  }
+  return null;
 }
 
 /**
@@ -432,6 +457,15 @@ export function pluginPermissions(consent: PluginConsentResponse): PluginPermiss
       label: "Network access",
       detail: networkReach(grant, settings),
     },
+    ...(consent.scopes?.length
+      ? [
+          {
+            icon: "events" as const,
+            label: "What it learns and sends",
+            detail: consentScopesSummary(consent.scopes, grant.scopes),
+          },
+        ]
+      : []),
     {
       icon: "bindings",
       label: "Host bindings",
@@ -441,7 +475,8 @@ export function pluginPermissions(consent: PluginConsentResponse): PluginPermiss
           : grant.bindings
               .map((token) => {
                 const { label, detail } = bindingLabel(token, grant.pluginId, grant.metricsBlobs);
-                return detail ? `${label}: ${detail}` : label;
+                const target = bindingTarget(token, consent);
+                return `${detail ? `${label}: ${detail}` : label}${target ? `, at ${target}` : ""}`;
               })
               .join(". "),
     },

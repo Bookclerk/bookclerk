@@ -45,7 +45,8 @@ to the places that want it (see
 - Or turn to **Name it myself** and write your own folder and file
   templates.
 
-The top of the page shows where the next book would be saved.
+The top of the page shows an example: where a sample book would be saved with
+these settings. A destination that has naming settings of its own can differ.
 
 The same page also sets:
 

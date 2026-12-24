@@ -125,6 +125,18 @@ describe("how a plugin does", () => {
     expect(pluginLoaded(undefined, plugin())).toBe(false);
   });
 
+  it("keeps a storage fault beside where a placed destination runs", () => {
+    const placed = plugin({
+      family: "destination",
+      placement: { replicas: "2", placed: 2, detail: "" },
+      storage_sync: { mode: "scan", listing_error: "denied" },
+    } as unknown as Partial<PluginSettingsGroup>);
+    expect(pluginState(placed, consent, true)).toMatchObject({
+      label: "On 2 of 2 branches. Could not list files",
+      trouble: true,
+    });
+  });
+
   it("puts what needs the reader first", () => {
     const waiting = { ...consent, covered: false };
     const broken = plugin({ deployment: { ...running, status: "error", detail: "No key" } });
@@ -210,5 +222,50 @@ describe("pluginPermissions", () => {
     }
     expect(detail).toContain("http://abs.lan:80");
     expect(detail).not.toContain("no.lan");
+  });
+
+  it("names an address allowed beside any public website", () => {
+    const network = (domains: string[]) =>
+      pluginPermissions({ ...consent, request: { ...consent.request, domains } })[0]?.detail;
+    expect(network(["*"])).toBe("Any public website");
+    expect(network(["*", "api.libro.fm:8443"])).toBe("Any public website. Also: api.libro.fm:8443");
+  });
+
+  it("says where files and storage were pointed", () => {
+    const mapped = {
+      ...consent,
+      existing: {
+        ...consent.request,
+        bindings: ["host_file:~/.aws", "host_file:~/.netrc", "bucket:COVERS"],
+        hostFileTargets: { "~/.aws": "/mnt/secrets/aws" },
+        bucketTargets: { COVERS: { destination: "inst-9", prefix: "covers/" } },
+      },
+      bucket_destinations: [{ id: "inst-9", label: "Shelf" }],
+    } as PluginConsentResponse;
+    const detail = pluginPermissions(mapped).find(({ icon }) => icon === "bindings")?.detail;
+    expect(detail).toContain("~/.aws, at /mnt/secrets/aws");
+    expect(detail).toContain("~/.netrc. ");
+    expect(detail).toContain("COVERS, at covers/ in Shelf");
+  });
+
+  it("lists the events only for a plugin that asks for some", () => {
+    const scope = {
+      scope: "library.downloads:read",
+      sentence: "Learn when a book is downloaded",
+      sensitive: false,
+      required: false,
+    };
+    const asks = {
+      ...consent,
+      request: { ...consent.request, scopes: [scope.scope] },
+      scopes: [scope],
+    } as PluginConsentResponse;
+    const events = (one: PluginConsentResponse) =>
+      pluginPermissions(one).find(({ icon }) => icon === "events")?.detail;
+    expect(events(asks)).toBe("Learns about downloads");
+    expect(events({ ...asks, existing: { ...asks.request, scopes: [] } })).toBe(
+      "Learns and sends nothing",
+    );
+    expect(events(consent)).toBeUndefined();
   });
 });
