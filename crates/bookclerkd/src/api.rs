@@ -8054,6 +8054,8 @@ struct PreferencesResponse {
     theme: String,
     /// The chart My Taste draws the taste as.
     taste_chart: bookclerk_library::TasteChart,
+    /// How the Library shows its titles.
+    library_layout: bookclerk_library::LibraryLayout,
 }
 
 use bookclerk_library::PatchPreferencesBody;
@@ -8118,69 +8120,33 @@ async fn patch_preferences(
         .await
         .map_err(prefs_refusal)?;
     let library = state.library_snapshot().await;
-    let current = timeout(
-        PREFERENCES_TIMEOUT,
-        library.get_user_preferences_or_default(&subject_key, identity_id),
-    )
-    .await
-    .map_err(|_| {
-        (
-            StatusCode::GATEWAY_TIMEOUT,
-            "preferences lookup timed out".to_string(),
-        )
-    })?
-    .map_err(internal_err)?;
-
-    let default_view = body
-        .default_view
-        .as_deref()
-        .map(auth::normalize_default_view)
-        .unwrap_or_else(|| auth::normalize_default_view(&current.default_view));
-
-    let disabled_shelves = body
-        .disabled_shelves
-        .map(normalize_disabled_shelves)
-        .unwrap_or(current.disabled_shelves);
-
-    let discover_sort = body
-        .discover_sort
-        .as_deref()
-        .map(normalize_discover_sort_pref)
-        .unwrap_or_else(|| normalize_discover_sort_pref(&current.discover_sort));
-    let discover_sort_dir = body
-        .discover_sort_dir
-        .as_deref()
-        .map(normalize_discover_sort_dir_pref)
-        .unwrap_or_else(|| normalize_discover_sort_dir_pref(&current.discover_sort_dir));
-    let discover_language = match body.discover_language {
-        Some(v) => v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
-        None => current.discover_language,
+    let edit = bookclerk_library::UserPreferencesEdit {
+        default_view: body
+            .default_view
+            .as_deref()
+            .map(auth::normalize_default_view),
+        disabled_shelves: body.disabled_shelves.map(normalize_disabled_shelves),
+        discover_sort: body
+            .discover_sort
+            .as_deref()
+            .map(normalize_discover_sort_pref),
+        discover_sort_dir: body
+            .discover_sort_dir
+            .as_deref()
+            .map(normalize_discover_sort_dir_pref),
+        discover_language: body
+            .discover_language
+            .map(|v| v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())),
+        discover_excluded_sources: body
+            .discover_excluded_sources
+            .map(normalize_disabled_shelves),
+        theme: body.theme,
+        taste_chart: body.taste_chart,
+        library_layout: body.library_layout,
     };
-    let discover_excluded_sources = body
-        .discover_excluded_sources
-        .map(normalize_disabled_shelves)
-        .unwrap_or(current.discover_excluded_sources);
-    let theme = body
-        .theme
-        .as_deref()
-        .map(bookclerk_library::normalize_theme)
-        .unwrap_or_else(|| bookclerk_library::normalize_theme(&current.theme));
-    let taste_chart = body.taste_chart.unwrap_or(current.taste_chart);
-
     let saved = timeout(
         PREFERENCES_TIMEOUT,
-        library.upsert_user_preferences(
-            &subject_key,
-            identity_id,
-            &default_view,
-            &disabled_shelves,
-            &discover_sort,
-            &discover_sort_dir,
-            discover_language.as_deref(),
-            &discover_excluded_sources,
-            &theme,
-            taste_chart,
-        ),
+        library.edit_user_preferences(&subject_key, identity_id, &edit),
     )
     .await
     .map_err(|_| {
@@ -8205,6 +8171,7 @@ fn preferences_response(prefs: &bookclerk_library::UserPreferences) -> Preferenc
         discover_excluded_sources: prefs.discover_excluded_sources.clone(),
         theme: bookclerk_library::normalize_theme(&prefs.theme),
         taste_chart: prefs.taste_chart,
+        library_layout: prefs.library_layout,
     }
 }
 

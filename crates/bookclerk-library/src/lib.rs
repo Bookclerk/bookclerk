@@ -196,18 +196,18 @@ pub use models::{
     EventStreamPage, EventStreamRead, EventStreamStart, EventSubscriber,
     EventSubscriberCatalogRecord, EventSubscriberNodeRecord, EventWakeGrant, GlobalQueueEntry,
     HeldAs, JobClaimCursor, JobClaimPage, JobFence, JobKind, JobPayload, JobRecord,
-    JobResourceClass, JobState, JobTempPath, JobTrigger, ListeningProgressRecord, OidcClientRecord,
-    OperatorSessionRecord, PendingWakeProgress, PortalIdentity, PortalSessionKind,
-    PortalSessionRecord, PublishDomainEventOutcome, PublishDomainEventSpec, QueueWisher,
-    ReadingShelf, RequestStatus, SecurityAuditEvent, StoredPasskey, StorefrontAllowance,
-    TasteChart, TasteHolder, TasteTitle, TitleRequestRecord, TitleRequestSourceRecord,
-    UserIntegrationHint, UserInviteRecord, UserListeningHint, UserPreferences, UserPresenceExtras,
-    UserRecord, UserRole, UserSsoPicture, UserStatus, UserTitleState, WishlistPurchaseHint,
-    WishlistStoreEdition, WorkRecord, CORE_EVENTS_QUEUE, EVENT_DELIVERY_DEFAULT_RETENTION_SECS,
-    EVENT_DELIVERY_MAX_ATTEMPTS, EVENT_RESOURCE_CLASS_NETWORK, EVENT_SUBSCRIBER_HEARTBEAT_TTL_SECS,
-    HOST_CONSUMER_PREFIX, JOB_PAYLOAD_VERSION, MAX_QUEUE_NAME_LEN, MAX_QUEUE_WISHERS,
-    NODE_QUEUE_PREFIX, OPERATOR_PREFS_KEY, QUEUE_CONTENT_TYPE_BYTES, QUEUE_CONTENT_TYPE_JSON,
-    QUEUE_CONTENT_TYPE_TEXT,
+    JobResourceClass, JobState, JobTempPath, JobTrigger, LibraryLayout, ListeningProgressRecord,
+    OidcClientRecord, OperatorSessionRecord, PendingWakeProgress, PortalIdentity,
+    PortalSessionKind, PortalSessionRecord, PublishDomainEventOutcome, PublishDomainEventSpec,
+    QueueWisher, ReadingShelf, RequestStatus, SecurityAuditEvent, StoredPasskey,
+    StorefrontAllowance, TasteChart, TasteHolder, TasteTitle, TitleRequestRecord,
+    TitleRequestSourceRecord, UserIntegrationHint, UserInviteRecord, UserListeningHint,
+    UserPreferences, UserPreferencesEdit, UserPresenceExtras, UserRecord, UserRole, UserSsoPicture,
+    UserStatus, UserTitleState, WishlistPurchaseHint, WishlistStoreEdition, WorkRecord,
+    CORE_EVENTS_QUEUE, EVENT_DELIVERY_DEFAULT_RETENTION_SECS, EVENT_DELIVERY_MAX_ATTEMPTS,
+    EVENT_RESOURCE_CLASS_NETWORK, EVENT_SUBSCRIBER_HEARTBEAT_TTL_SECS, HOST_CONSUMER_PREFIX,
+    JOB_PAYLOAD_VERSION, MAX_QUEUE_NAME_LEN, MAX_QUEUE_WISHERS, NODE_QUEUE_PREFIX,
+    OPERATOR_PREFS_KEY, QUEUE_CONTENT_TYPE_BYTES, QUEUE_CONTENT_TYPE_JSON, QUEUE_CONTENT_TYPE_TEXT,
 };
 pub use named_atomic::{NamedAtomicBackend, NamedAtomicRunner};
 pub use operator_token::{
@@ -391,6 +391,10 @@ pub use store::{parse_preferences_patch, PatchPreferencesBody};
 pub use store::{
     parse_taste_axis_request, parse_taste_radar_request, parse_taste_settings_request,
     AxisChoiceBody, RadarBook, RadarRequest, TasteSettingsBody, MAX_RADAR_TITLE_BYTES,
+};
+pub use store::{
+    parse_works_filters, ListeningStage, WorkListening, WorkRowNames, WorksFilters,
+    MAX_WORKS_FILTER_VALUES, MAX_WORKS_FILTER_VALUE_BYTES,
 };
 pub use store::{
     passage_backoff, NewVector, PassageWork, SpaceCoverage, StampedVector, StoredPassage,

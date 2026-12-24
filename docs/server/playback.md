@@ -352,5 +352,5 @@ set outright, and `progress_finished` when an edition is finished.
 Periodic sync reports publish nothing.
 
 The web app's live socket has a `playback` topic. It moves when a session
-opens or closes, an edition is finished, progress is set outright or a
-bookmark changes.
+opens or closes, an edition is finished, progress is set outright, a book
+is marked finished or not finished, or a bookmark changes.

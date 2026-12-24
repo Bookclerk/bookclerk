@@ -645,6 +645,8 @@ export default function App() {
 
   let page = (
     <LibraryPage
+      // Someone else's layout and lists are read afresh when impersonation ends.
+      key={session.impersonating?.user_id ?? "self"}
       onLogout={onLogout}
       canAcquire={canAcquire}
       nav={nav}

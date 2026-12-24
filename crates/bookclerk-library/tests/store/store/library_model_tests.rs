@@ -1070,6 +1070,109 @@ async fn an_episode_stored_before_its_show_gains_it() {
     assert_eq!(work.parent_work_id, Some(show_plan.new_work.unwrap().id));
 }
 
+/// Playing an episode, here or in a player a sync reads, starts its show,
+/// as the page index's filters have it; the show takes neither the
+/// episode's place nor its finish.
+#[tokio::test]
+async fn playing_an_episode_starts_its_show_and_nothing_more() {
+    use crate::store::{NewListeningProgress, WorkListening};
+    let store = store().await;
+    let show = resolve::ListingDraft {
+        product_id: "S1".into(),
+        title: "Show".into(),
+        work_kind: Some(resolve::WorkKind::Podcast),
+        expression_kind: Some(resolve::ExpressionKind::OriginalAudio),
+        media_kind: Some(resolve::MediaKind::Audio),
+        identifiers: Vec::new(),
+        series: Vec::new(),
+        ..dune("audible", "S1")
+    };
+    let episode = resolve::ListingDraft {
+        product_id: "E1".into(),
+        title: "Trailer".into(),
+        parent_product_id: Some("S1".into()),
+        ..show.clone()
+    };
+    let mut stored = Vec::new();
+    for draft in [&show, &episode] {
+        let listing = resolve::Listing::from_draft(draft).unwrap();
+        let plan = store
+            .record_listing(&listing, &account("a1"))
+            .await
+            .unwrap();
+        stored.push(plan.new_work.unwrap().id);
+    }
+    let [show, episode] = <[String; 2]>::try_from(stored).unwrap();
+    let user = async |name| {
+        store
+            .create_user(crate::models::UserRole::Member, Some(name), None)
+            .await
+            .unwrap()
+            .id
+    };
+    let started = WorkListening {
+        is_started: true,
+        ..WorkListening::default()
+    };
+    let shown = std::slice::from_ref(&show);
+
+    let ana = user("Ana").await;
+    assert!(store.work_listening(ana, shown).await.unwrap().is_empty());
+    let edition = store
+        .library_work_detail(&show)
+        .await
+        .unwrap()
+        .unwrap()
+        .editions
+        .into_iter()
+        .find(|edition| edition.work_id == episode)
+        .unwrap()
+        .id;
+    store
+        .set_edition_progress(
+            ana,
+            &edition,
+            Some(&episode),
+            &bookclerk_library::EditionProgressEdit {
+                position: bookclerk_library::PlaybackMs::new(60_000),
+                duration: None,
+                finished: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store.work_listening(ana, shown).await.unwrap()[&show],
+        started
+    );
+
+    let ben = user("Ben").await;
+    let identity = store
+        .ensure_local_portal_identity(ben, Some("Ben"))
+        .await
+        .unwrap();
+    store
+        .upsert_listening_progress(&NewListeningProgress {
+            identity_id: Some(identity.id),
+            provider: "audiobookshelf".into(),
+            external_user_id: "ben".into(),
+            work_id: episode,
+            edition_id: None,
+            external_item_id: "item-1".into(),
+            progress: Some(1.0),
+            current_time_seconds: Some(600.0),
+            duration_seconds: Some(600.0),
+            is_finished: true,
+            last_listened_at: Some(chrono::Utc::now()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        store.work_listening(ben, shown).await.unwrap()[&show],
+        started
+    );
+}
+
 /// The page form of [`an_episode_stored_before_its_show_gains_it`]: the
 /// show first stored on a page is the episode's parent on the same page,
 /// though the page's read-ahead saw no show.

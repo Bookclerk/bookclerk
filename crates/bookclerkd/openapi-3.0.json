@@ -39831,18 +39831,31 @@
                 "tag",
                 "library_tag",
                 "collection",
-                "progress"
+                "progress",
+                "status",
+                "media_kind",
+                "kind"
               ]
             }
           },
           {
             "name": "value",
             "in": "query",
-            "description": "The value `facet` must have, as `GET /api/library/works/facets/{facet}`\nlists it (or `finished` / `not_finished` for `progress`).",
+            "description": "The value `facet` must have, as `GET /api/library/works/facets/{facet}`\nlists it (or a stage of `progress`).",
             "required": false,
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "filters",
+            "in": "query",
+            "description": "Several filters at once: a JSON object from facet to values, as\n`facet` and `value` take them. A work passes when it has any of the\nvalues of every facet named; an empty list does not filter. At most\n40 values in all, beside the other filters; a `genre` listing\nseveral labels (`Fiction, Fantasy`) counts once for each.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "{\"genre\":[\"fantasy\",\"horror\"],\"status\":[\"acquired\"]}"
           },
           {
             "name": "cursor",
@@ -43987,7 +44000,10 @@
                 "tag",
                 "library_tag",
                 "collection",
-                "progress"
+                "progress",
+                "status",
+                "media_kind",
+                "kind"
               ]
             }
           },
@@ -77800,6 +77816,15 @@
           }
         }
       },
+      "LibraryLayout": {
+        "type": "string",
+        "description": "How a person's Library shows its titles.",
+        "enum": [
+          "shelves",
+          "covers",
+          "list"
+        ]
+      },
       "LibraryLinkView": {
         "type": "object",
         "description": "A library this install is a branch of: ids, origin and state, never key material.",
@@ -83364,6 +83389,17 @@
               null
             ],
             "nullable": true
+          },
+          "library_layout": {
+            "description": "Replacement Library layout when set.",
+            "type": "string",
+            "enum": [
+              "shelves",
+              "covers",
+              "list",
+              null
+            ],
+            "nullable": true
           }
         }
       },
@@ -88233,7 +88269,8 @@
           "discover_sort_dir",
           "discover_excluded_sources",
           "theme",
-          "taste_chart"
+          "taste_chart",
+          "library_layout"
         ],
         "properties": {
           "default_view": {
@@ -88290,6 +88327,14 @@
               }
             ],
             "description": "The chart My Taste draws the taste as."
+          },
+          "library_layout": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/LibraryLayout"
+              }
+            ],
+            "description": "How the Library shows its titles."
           }
         }
       },
@@ -91561,7 +91606,9 @@
               "edition_count",
               "holding_count",
               "added_at",
-              "acquirable_editions"
+              "acquirable_editions",
+              "narrators",
+              "stores"
             ],
             "properties": {
               "id": {
@@ -91666,6 +91713,63 @@
                 "description": "How many held editions an acquire would still queue: neither\nacquired, queued nor downloading. The library offers Acquire while\nit is above 0, even when `acquire_status` is `acquired` (an acquired\naudio edition beside a held ebook, or a second narration).",
                 "example": 1,
                 "minimum": 0
+              },
+              "narrators": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Narrators of the work's editions, by name.",
+                "example": [
+                  "George Guidall"
+                ]
+              },
+              "stores": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "The stores the work is held through: the id of the deployed\nstorefront (what store names and icons are looked up by), or the\nplugin key of one that is not deployed on this node.",
+                "example": [
+                  "audible"
+                ]
+              },
+              "listening": {
+                "description": "How far the caller is in the work; absent when they have not\nstarted it, and for a caller with no listening of their own.",
+                "type": "object",
+                "required": [
+                  "is_finished",
+                  "is_started"
+                ],
+                "properties": {
+                  "is_finished": {
+                    "type": "boolean",
+                    "description": "Whether they finished the work: marked so here, or finished in a\nconnected player and not marked unfinished since.",
+                    "example": false
+                  },
+                  "is_started": {
+                    "type": "boolean",
+                    "description": "Whether they have played any of it, here or in a connected player.\nTrue without a `position_ms` when that player only told the share\nof the work they are through.",
+                    "example": true
+                  },
+                  "position_ms": {
+                    "type": "integer",
+                    "format": "int64",
+                    "description": "Milliseconds from the start of the edition they last played to\nwhere they are; absent once they reached its end.",
+                    "example": 5400000,
+                    "minimum": 0,
+                    "nullable": true
+                  },
+                  "duration_ms": {
+                    "type": "integer",
+                    "format": "int64",
+                    "description": "That edition's runtime in milliseconds, once a player reported it.",
+                    "example": 40920000,
+                    "minimum": 0,
+                    "nullable": true
+                  }
+                },
+                "nullable": true
               }
             },
             "nullable": true
@@ -97266,6 +97370,42 @@
           "podcast"
         ]
       },
+      "WorkListeningJson": {
+        "type": "object",
+        "description": "How far the caller is in a listed work.",
+        "required": [
+          "is_finished",
+          "is_started"
+        ],
+        "properties": {
+          "is_finished": {
+            "type": "boolean",
+            "description": "Whether they finished the work: marked so here, or finished in a\nconnected player and not marked unfinished since.",
+            "example": false
+          },
+          "is_started": {
+            "type": "boolean",
+            "description": "Whether they have played any of it, here or in a connected player.\nTrue without a `position_ms` when that player only told the share\nof the work they are through.",
+            "example": true
+          },
+          "position_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Milliseconds from the start of the edition they last played to\nwhere they are; absent once they reached its end.",
+            "example": 5400000,
+            "minimum": 0,
+            "nullable": true
+          },
+          "duration_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "That edition's runtime in milliseconds, once a player reported it.",
+            "example": 40920000,
+            "minimum": 0,
+            "nullable": true
+          }
+        }
+      },
       "WorkReviewJson": {
         "type": "object",
         "description": "One patron's review of a work.",
@@ -97507,7 +97647,9 @@
           "edition_count",
           "holding_count",
           "added_at",
-          "acquirable_editions"
+          "acquirable_editions",
+          "narrators",
+          "stores"
         ],
         "properties": {
           "id": {
@@ -97612,6 +97754,63 @@
             "description": "How many held editions an acquire would still queue: neither\nacquired, queued nor downloading. The library offers Acquire while\nit is above 0, even when `acquire_status` is `acquired` (an acquired\naudio edition beside a held ebook, or a second narration).",
             "example": 1,
             "minimum": 0
+          },
+          "narrators": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Narrators of the work's editions, by name.",
+            "example": [
+              "George Guidall"
+            ]
+          },
+          "stores": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The stores the work is held through: the id of the deployed\nstorefront (what store names and icons are looked up by), or the\nplugin key of one that is not deployed on this node.",
+            "example": [
+              "audible"
+            ]
+          },
+          "listening": {
+            "description": "How far the caller is in the work; absent when they have not\nstarted it, and for a caller with no listening of their own.",
+            "type": "object",
+            "required": [
+              "is_finished",
+              "is_started"
+            ],
+            "properties": {
+              "is_finished": {
+                "type": "boolean",
+                "description": "Whether they finished the work: marked so here, or finished in a\nconnected player and not marked unfinished since.",
+                "example": false
+              },
+              "is_started": {
+                "type": "boolean",
+                "description": "Whether they have played any of it, here or in a connected player.\nTrue without a `position_ms` when that player only told the share\nof the work they are through.",
+                "example": true
+              },
+              "position_ms": {
+                "type": "integer",
+                "format": "int64",
+                "description": "Milliseconds from the start of the edition they last played to\nwhere they are; absent once they reached its end.",
+                "example": 5400000,
+                "minimum": 0,
+                "nullable": true
+              },
+              "duration_ms": {
+                "type": "integer",
+                "format": "int64",
+                "description": "That edition's runtime in milliseconds, once a player reported it.",
+                "example": 40920000,
+                "minimum": 0,
+                "nullable": true
+              }
+            },
+            "nullable": true
           }
         }
       },
@@ -97725,6 +97924,14 @@
             "type": "string",
             "description": "Pass as `cursor` for the next page; absent on the last page.",
             "example": "eyJzb3J0IjoidGl0bGUiLCJrZXkiOiJsZWZ0IGhhbmQiLCJ3b3JrX2lkIjoiMGI4ZiJ9",
+            "nullable": true
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many works pass the filters in all. Sent with the first page of\na browse and with a list of changes; a search (`q`) and a\ncontinuation have none.",
+            "example": 312,
+            "minimum": 0,
             "nullable": true
           }
         }

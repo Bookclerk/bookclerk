@@ -90,7 +90,7 @@ More about each store is on [Stores](stores.md).
 
 1. When you connect a store, Bookclerk reads the list of books you own
    there, and they appear on the **Library** page. Nothing is downloaded
-   yet. To check for new books later, choose **Scan**.
+   yet. To check for new books later, choose **Scan stores**.
 2. When you are ready, choose **Acquire pending** to download your books.
 
 Bookclerk saves each book as an audiobook file in the `Audiobooks` folder

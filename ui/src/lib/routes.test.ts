@@ -40,6 +40,13 @@ describe("syncUrlToView", () => {
     expect(syncFrom("/observability", "?trace=abc&q=1", "library")).toBe("/library?q=1");
     expect(syncFrom("/library", "?trace=abc", "observability")).toBe("/observability?trace=abc");
   });
+
+  it("leaves the Library's filters behind on another page", () => {
+    const filtered = "?browse=authors&genre=horror&genre=fantasy&sort=added&q=moby";
+    expect(syncFrom("/library", filtered, "wishlist")).toBe("/wishlist");
+    expect(syncFrom("/library", `${filtered}&host=a`, "discover")).toBe("/discover?host=a");
+    expect(syncFrom("/", filtered, "library")).toBe(`/library${filtered}`);
+  });
 });
 
 describe("syncUrlToView on Settings", () => {

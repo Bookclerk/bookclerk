@@ -33,6 +33,8 @@ use crate::taste_profile::{profile_of_floored, Evidence, ScaleFloor, SemanticPro
 
 #[path = "taste_eval_dated.rs"]
 mod dated;
+#[path = "taste_eval_ranking.rs"]
+mod ranking;
 
 /// Most works the coverage start groups with the merge step.
 const START_SEEDS: usize = 400;

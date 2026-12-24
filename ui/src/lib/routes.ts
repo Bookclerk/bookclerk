@@ -1,4 +1,5 @@
 import type { AppView, EntityKind } from "@/lib/api";
+import { LIBRARY_PARAMS } from "@/lib/libraryAddress";
 import { pathForSettings, settingsFromPath, type SettingsRoute } from "@/lib/settingsPages";
 
 /** The library's consent page for a branch's sign-in. */
@@ -357,6 +358,7 @@ export function syncUrlToView(
   params.delete("ticket");
   params.delete("sso_error");
   if (view !== "observability") params.delete("trace");
+  if (view !== "library") for (const name of LIBRARY_PARAMS) params.delete(name);
   const search = params.toString();
   const url = `${next}${search ? `?${search}` : ""}${window.location.hash}`;
   const current = `${normalizePathname(window.location.pathname)}${window.location.search}${window.location.hash}`;
