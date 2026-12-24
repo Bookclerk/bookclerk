@@ -4414,6 +4414,11 @@ fn listening_history_reply_seeds_are_current() {
     moment.listened_seconds = 0.0005;
     let mut two = session("again");
     two.listened_seconds = 0.002;
+    // The longest length that rounds to nothing, then the shortest that counts.
+    let mut under = session("again");
+    under.listened_seconds = f64::from_bits(0.000_999_999_5_f64.to_bits() - 1);
+    let mut one = session("again");
+    one.listened_seconds = 0.000_999_999_5;
     let seeds = [
         (
             "page.bin",
@@ -4430,8 +4435,8 @@ fn listening_history_reply_seeds_are_current() {
         ),
         (
             "same_id_after_a_moment.bin",
-            page(vec![moment, two, session("a")], false),
-            Some(2),
+            page(vec![moment, two, under, one, session("a")], false),
+            Some(3),
         ),
         (
             "too_many.bin",

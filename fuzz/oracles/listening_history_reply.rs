@@ -23,6 +23,11 @@ pub const MAX_INPUT_BYTES: usize = 512 * 1024;
 /// The end of the year 9999, in Unix milliseconds.
 const LAST_MS: u64 = 253_402_300_799_999;
 
+/// Shortest length that counts, in seconds: half a nanosecond under a
+/// millisecond, since a length is rounded to the nearest nanosecond before
+/// its whole milliseconds are counted.
+const SHORTEST_SECONDS: f64 = 0.000_999_999_5;
+
 /// Whether a session has something to count, and how many milliseconds
 /// (to within one, since the product here rounds differently).
 fn heard(session: &ListeningSession) -> Option<f64> {
@@ -33,7 +38,10 @@ fn heard(session: &ListeningSession) -> Option<f64> {
     if session.ended_at_unix_ms > LAST_MS || session.started_at_unix_ms > session.ended_at_unix_ms {
         return None;
     }
-    if !session.listened_seconds.is_finite() || session.listened_seconds <= 0.0 {
+    if !session.listened_seconds.is_finite() || session.listened_seconds < SHORTEST_SECONDS {
+        return None;
+    }
+    if session.started_at_unix_ms == session.ended_at_unix_ms {
         return None;
     }
     #[allow(clippy::cast_precision_loss)] // Both ends are below 2^53.
@@ -66,24 +74,11 @@ pub fn check(data: &[u8]) {
     assert_eq!(page.cursor, reply.cursor);
     assert_eq!(page.more, reply.more);
 
-    let mut kept = page.sessions.iter().peekable();
+    let mut kept = page.sessions.iter();
     for session in &reply.items {
-        let expected = heard(session);
-        // Too short to count as a whole millisecond.
-        if expected.is_some_and(|ms| ms < 0.999) {
+        let Some(expected) = heard(session) else {
             continue;
-        }
-        // At one millisecond the rounding decides, so both answers are right.
-        if expected.is_some_and(|ms| ms < 1.001) {
-            if kept
-                .peek()
-                .is_some_and(|kept| kept.session_id == session.session_id && kept.listened_ms == 1)
-            {
-                kept.next();
-            }
-            continue;
-        }
-        let Some(expected) = expected else { continue };
+        };
         let Some(found) = kept.next() else {
             panic!("a usable session was dropped: {session:?}");
         };
