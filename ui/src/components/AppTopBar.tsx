@@ -1,15 +1,18 @@
 import { useState } from "react";
 import { AccountMenu } from "@/components/AccountMenu";
 import { AddBranchDialog } from "@/components/AddBranchDialog";
+import { ActivityButton } from "@/components/ActivityButton";
 import { AppNav, type AppNavProps } from "@/components/AppNav";
 import { BookclerkLogo } from "@/components/BookclerkLogo";
 import { NotificationBell } from "@/components/NotificationBell";
 import { SIGN_OUT_FAILED } from "@/lib/api";
 import { inAppClick } from "@/lib/links";
+import { showActivityNav } from "@/lib/nav";
 
 /**
- * The top of every signed-in page: the logo, the primary links (a phone has
- * them along the bottom instead), the notifications and the account menu.
+ * The top of every signed-in page: the logo, the primary links (an
+ * upright phone has them along the bottom instead), the library's
+ * activity for those who run it, the notifications and the account menu.
  * A page's own actions sit beside its heading, not here.
  *
  * @param props - Nav props and the sign-out handler, which rejects when the
@@ -41,18 +44,21 @@ export function AppTopBar({
   return (
     <>
       <div className="flex items-center justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-5">
+        <div className="flex min-w-0 items-center gap-5 short:gap-3">
           <a
             href="/"
             aria-label="Go to start page"
             className="inline-flex shrink-0 rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal"
             onClick={inAppClick(() => nav.onNavigate(nav.defaultView))}
           >
-            <BookclerkLogo className="h-8 w-auto sm:h-9" />
+            <BookclerkLogo className="h-8 w-auto sm:h-9 short:h-7" />
           </a>
           <AppNav view={nav.view} onNavigate={nav.onNavigate} />
         </div>
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          {showActivityNav(nav.role) ? (
+            <ActivityButton view={nav.view} onNavigate={nav.onNavigate} />
+          ) : null}
           {isUser ? <NotificationBell onNavigate={nav.onNavigate} /> : null}
           <AccountMenu
             nav={nav}

@@ -8022,6 +8022,7 @@ impl LibraryStore {
 test_visible_mod! {
     mod account_mail;
     mod acquire_title;
+    mod activity;
     mod acquired_keys;
     mod catalog_intake;
     mod chapters;
@@ -8113,6 +8114,7 @@ pub(crate) mod usage;
 #[doc(hidden)]
 pub mod write_batches;
 pub use acquire_title::{AcquireTitle, AcquireTitlePage};
+pub use activity::{ActivityJob, JobBook};
 pub use destination_objects::{
     ChangedObject, DestinationFeed, FeedState, LostCopies, SeenObject, OBJECT_TOMBSTONE_DAYS,
 };
