@@ -150,6 +150,9 @@ impl JobTransport for InProcessJobTransport {
             JobKind::PassageLookup => {
                 crate::passage_lookup::run_passage_lookup(&self.state, Some(&ctx)).await
             }
+            JobKind::PersonLookup => {
+                crate::person_lookup::run_person_lookup(&self.state, Some(&ctx)).await
+            }
             JobKind::PersonalSync => {
                 crate::store_sync::run_personal_sync(&self.state, &cmd.payload, Some(&ctx)).await
             }

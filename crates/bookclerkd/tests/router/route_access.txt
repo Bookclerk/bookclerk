@@ -156,6 +156,8 @@ POST /api/config/plugins/{key}/versions/{version}/approve Operator require_opera
 POST /api/config/reload Operator require_operator_auth
 GET /api/config/shared-branches OperatorOrNodeOwner require_operator_or_node_owner_auth
 GET /api/contributors/{id} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+DELETE /api/contributors/{id}/biography OperatorOrUser require_operator_or_user_auth
+PUT /api/contributors/{id}/biography OperatorOrUser require_operator_or_user_auth
 GET /api/contributors/{id}/similar OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/copies/v1/{copy_id}/files/{index} Public -
 GET /api/covers/{token}/{size} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth

@@ -21,6 +21,8 @@ mod recovery_requests_tests;
 /// The store's own tests, and helpers the other test modules share.
 pub mod tests;
 
+/// The library's `activity` module, re-exported with its tests beside it.
+pub mod activity;
 /// The library's `catalog_listings` module, re-exported with its tests beside it.
 pub mod catalog_listings;
 /// The library's `chapters` module, re-exported with its tests beside it.
@@ -107,6 +109,8 @@ pub mod discover;
 pub mod holdings;
 /// The library's `library_model` module, re-exported with its tests beside it.
 pub mod library_model;
+/// The library's `person_profiles` module, re-exported with its tests beside it.
+pub mod person_profiles;
 /// The library's `recording_tracks` module, re-exported with its tests beside it.
 pub mod recording_tracks;
 /// The library's `retention` module, re-exported with its tests beside it.

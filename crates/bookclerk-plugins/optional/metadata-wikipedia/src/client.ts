@@ -7,7 +7,22 @@
  * `plugin.toml` declares.
  */
 
-import type { MetadataPassages, MetadataPassagesParams } from "@bookclerk/plugin-sdk/workerd";
+import type {
+  MetadataPassages,
+  MetadataPassagesParams,
+  MetadataPerson,
+  MetadataPersonParams,
+} from "@bookclerk/plugin-sdk/workerd";
+import {
+  biographyOf,
+  introductionUrl,
+  personFacts,
+  personFromQuery,
+  personQueryUrl,
+  pictureFromQuery,
+  pictureUrl,
+  planPerson,
+} from "./people.ts";
 import {
   MAX_ITEMS,
   ProviderFailure,
@@ -239,4 +254,45 @@ export async function passages(
     if (passage !== undefined) out.push(passage);
   }
   return { passages: out };
+}
+
+/**
+ * Answers `MetadataProvider.person`: finds the person on Wikidata, then
+ * reads the introduction of their Wikipedia article in the most preferred
+ * language that has one, and their picture's address and credit on Wikimedia
+ * Commons.
+ *
+ * @param options - How to reach Wikimedia.
+ * @param params - The person's name, roles, ids and works, and the wanted languages.
+ * @returns At most one biography and one picture; both lists are empty when
+ *   the person is not found for certain.
+ * @throws {ProviderFailure} When a request fails or Wikimedia asks for fewer requests.
+ */
+export async function person(
+  options: ClientOptions,
+  params: MetadataPersonParams,
+): Promise<MetadataPerson> {
+  const out: MetadataPerson = { biographies: [], pictures: [] };
+  const plan = planPerson(params);
+  const queryUrl = personQueryUrl(plan);
+  if (queryUrl === undefined) return out;
+  const session = new Session(options);
+  const id = personFromQuery(await session.getJson(queryUrl));
+  if (id === undefined) return out;
+  const languages = plan.works.languages;
+  const facts = personFacts(await session.getJson(entitiesUrl([id], languages)), id, languages);
+  if (facts === undefined) return out;
+  for (const { lang, title } of facts.articles) {
+    const article = articleFromQuery(await session.getJson(introductionUrl(lang, title)));
+    const biography = article === undefined ? undefined : biographyOf(lang, article);
+    if (biography !== undefined) {
+      out.biographies.push(biography);
+      break;
+    }
+  }
+  if (facts.picture !== undefined) {
+    const picture = pictureFromQuery(await session.getJson(pictureUrl(facts.picture)));
+    if (picture !== undefined) out.pictures.push(picture);
+  }
+  return out;
 }

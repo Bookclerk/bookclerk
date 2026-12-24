@@ -1,9 +1,11 @@
 /**
- * Wikipedia plot summary provider (workerd guest).
+ * Wikipedia provider of plot summaries, biographies and pictures (workerd
+ * guest).
  *
  * Exports the `metadata` entrypoint `plugin.toml` declares. It answers only
- * `passages`; the work happens in `client.ts` and `wikipedia.ts`, and this
- * module only adapts their typed failures to `PluginError`.
+ * `passages` and `person`; the work happens in `client.ts`, `wikipedia.ts`
+ * and `people.ts`, and this module only adapts their typed failures to
+ * `PluginError`.
  */
 
 import {
@@ -13,10 +15,12 @@ import {
   type HealthOk,
   type MetadataPassages,
   type MetadataPassagesParams,
+  type MetadataPerson,
+  type MetadataPersonParams,
   type PluginDescribe,
 } from "@bookclerk/plugin-sdk/workerd";
 import type { Env } from "../bookclerk-configuration.js";
-import { passages, type ClientOptions } from "./client.ts";
+import { passages, person, type ClientOptions } from "./client.ts";
 import { ProviderFailure } from "./wikipedia.ts";
 import { VERSION } from "./version.ts";
 
@@ -40,7 +44,7 @@ export async function guarded<T>(call: () => Promise<T>): Promise<T> {
   }
 }
 
-/** `metadata` entrypoint: plot summaries from Wikipedia, found through Wikidata ids. */
+/** `metadata` entrypoint: plot summaries and people from Wikipedia, found through Wikidata. */
 export class Metadata extends MetadataEntrypoint<Env> {
   /**
    * How this isolate reaches Wikimedia.
@@ -74,6 +78,17 @@ export class Metadata extends MetadataEntrypoint<Env> {
    */
   override passages(params: MetadataPassagesParams): Promise<MetadataPassages> {
     return guarded(() => passages(this.options(), params));
+  }
+
+  /**
+   * The introduction of the person's Wikipedia article and their picture on
+   * Wikimedia Commons.
+   *
+   * @param params - The person's name, roles, ids and works, and the wanted languages.
+   * @returns At most one biography and one picture.
+   */
+  override person(params: MetadataPersonParams): Promise<MetadataPerson> {
+    return guarded(() => person(this.options(), params));
   }
 }
 

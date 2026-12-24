@@ -1971,6 +1971,24 @@ export interface MetadataProviderPassagesResults {
 }
 
 /**
+ * Params envelope of `MetadataProvider.person`.
+ *
+ * @internal
+ */
+export interface MetadataProviderPersonParams {
+  params: T.MetadataPersonParams;
+}
+
+/**
+ * Results envelope of `MetadataProvider.person`.
+ *
+ * @internal
+ */
+export interface MetadataProviderPersonResults {
+  result: T.MetadataPersonReply;
+}
+
+/**
  * Params envelope of `MediaDownloader.health`.
  *
  * @internal
@@ -10753,6 +10771,235 @@ export const MetadataPassagesReplyCodec: StructCodec<T.MetadataPassagesReply> = 
         return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
       default:
         throw unknownUnion("MetadataPassagesReply", disc);
+    }
+  },
+};
+
+/**
+ * Wire codec for `PersonId` (0 data words, 3 pointers).
+ *
+ * @internal
+ */
+export const PersonIdCodec: StructCodec<T.PersonId> = {
+  dataWords: 0,
+  pointerCount: 3,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.source ?? "");
+    s.setText(1, v.value ?? "");
+    if (v.marketplace !== undefined) {
+      s.setText(2, v.marketplace ?? "");
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out: T.PersonId = {
+      source: s.getText(0),
+      value: s.getText(1),
+    };
+    const marketplaceValue = s.getText(2);
+    if (!(marketplaceValue === "")) {
+      out.marketplace = marketplaceValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `MetadataPersonParams` (0 data words, 5 pointers).
+ *
+ * @internal
+ */
+export const MetadataPersonParamsCodec: StructCodec<T.MetadataPersonParams> = {
+  dataWords: 0,
+  pointerCount: 5,
+  write(s, v, caps) {
+    s.setText(0, v.name ?? "");
+    s.setUint16List(1, (v.roles ?? []).map((v) => ord(A.CREDIT_ROLES, v, "CreditRole")));
+    {
+      const list = v.ids ?? [];
+      const items = s.initStructList(2, list.length, 0, 3);
+      for (let i = 0; i < items.length; i++) {
+        PersonIdCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+    {
+      const list = v.workIdentifiers ?? [];
+      const items = s.initStructList(3, list.length, 1, 2);
+      for (let i = 0; i < items.length; i++) {
+        IdentifierCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+    s.setTextList(4, v.languages ?? []);
+  },
+  read(s, caps) {
+    return {
+      name: s.getText(0),
+      roles: s.getUint16List(1).map((v) => fromOrd(A.CREDIT_ROLES, v, "CreditRole")),
+      ids: s.getStructList(2, 0, 3).map((item) => PersonIdCodec.read(item, caps)),
+      workIdentifiers: s.getStructList(3, 1, 2).map((item) => IdentifierCodec.read(item, caps)),
+      languages: s.getTextList(4),
+    };
+  },
+};
+
+/**
+ * Wire codec for `PersonBiography` (0 data words, 6 pointers).
+ *
+ * @internal
+ */
+export const PersonBiographyCodec: StructCodec<T.PersonBiography> = {
+  dataWords: 0,
+  pointerCount: 6,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.language ?? "");
+    s.setText(1, v.text ?? "");
+    s.setText(2, v.sourceName ?? "");
+    if (v.sourceUrl !== undefined) {
+      s.setText(3, v.sourceUrl ?? "");
+    }
+    if (v.revision !== undefined) {
+      s.setText(4, v.revision ?? "");
+    }
+    if (v.licence !== undefined) {
+      s.setText(5, v.licence ?? "");
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out: T.PersonBiography = {
+      language: s.getText(0),
+      text: s.getText(1),
+      sourceName: s.getText(2),
+    };
+    const sourceUrlValue = s.getText(3);
+    if (!(sourceUrlValue === "")) {
+      out.sourceUrl = sourceUrlValue;
+    }
+    const revisionValue = s.getText(4);
+    if (!(revisionValue === "")) {
+      out.revision = revisionValue;
+    }
+    const licenceValue = s.getText(5);
+    if (!(licenceValue === "")) {
+      out.licence = licenceValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `PersonPicture` (0 data words, 5 pointers).
+ *
+ * @internal
+ */
+export const PersonPictureCodec: StructCodec<T.PersonPicture> = {
+  dataWords: 0,
+  pointerCount: 5,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.imageUrl ?? "");
+    s.setText(1, v.sourceName ?? "");
+    if (v.sourceUrl !== undefined) {
+      s.setText(2, v.sourceUrl ?? "");
+    }
+    if (v.credit !== undefined) {
+      s.setText(3, v.credit ?? "");
+    }
+    if (v.licence !== undefined) {
+      s.setText(4, v.licence ?? "");
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out: T.PersonPicture = {
+      imageUrl: s.getText(0),
+      sourceName: s.getText(1),
+    };
+    const sourceUrlValue = s.getText(2);
+    if (!(sourceUrlValue === "")) {
+      out.sourceUrl = sourceUrlValue;
+    }
+    const creditValue = s.getText(3);
+    if (!(creditValue === "")) {
+      out.credit = creditValue;
+    }
+    const licenceValue = s.getText(4);
+    if (!(licenceValue === "")) {
+      out.licence = licenceValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `MetadataPerson` (0 data words, 2 pointers).
+ *
+ * @internal
+ */
+export const MetadataPersonCodec: StructCodec<T.MetadataPerson> = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    {
+      const list = v.biographies ?? [];
+      const items = s.initStructList(0, list.length, 0, 6);
+      for (let i = 0; i < items.length; i++) {
+        PersonBiographyCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+    {
+      const list = v.pictures ?? [];
+      const items = s.initStructList(1, list.length, 0, 5);
+      for (let i = 0; i < items.length; i++) {
+        PersonPictureCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+  },
+  read(s, caps) {
+    return {
+      biographies: s.getStructList(0, 0, 6).map((item) => PersonBiographyCodec.read(item, caps)),
+      pictures: s.getStructList(1, 0, 5).map((item) => PersonPictureCodec.read(item, caps)),
+    };
+  },
+};
+
+/**
+ * Wire codec for `MetadataPersonReply` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const MetadataPersonReplyCodec: StructCodec<T.MetadataPersonReply> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          MetadataPersonCodec.write(s.initStruct(0, 0, 2), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("MetadataPersonReply", (v as { kind: string }).kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: MetadataPersonCodec.read(s.getStruct(0, 0, 2), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("MetadataPersonReply", disc);
     }
   },
 };
@@ -21006,6 +21253,46 @@ export const MetadataProviderPassagesResultsCodec: StructCodec<MetadataProviderP
   read(s, caps) {
     return {
       result: MetadataPassagesReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `MetadataProvider.person` params envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const MetadataProviderPersonParamsCodec: StructCodec<MetadataProviderPersonParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.params != null) {
+      MetadataPersonParamsCodec.write(s.initStruct(0, 0, 5), v.params, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      params: MetadataPersonParamsCodec.read(s.getStruct(0, 0, 5), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `MetadataProvider.person` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const MetadataProviderPersonResultsCodec: StructCodec<MetadataProviderPersonResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      MetadataPersonReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: MetadataPersonReplyCodec.read(s.getStruct(0, 1, 1), caps),
     };
   },
 };

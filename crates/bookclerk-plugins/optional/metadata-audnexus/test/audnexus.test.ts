@@ -15,7 +15,10 @@ import {
   MAX_PEOPLE,
   MAX_TEXT,
   ProviderFailure,
+  MAX_BIOGRAPHY_BYTES,
   asinRequests,
+  authorRequest,
+  authorUrl,
   bookUrl,
   chaptersFromBody,
   chaptersUrl,
@@ -23,6 +26,7 @@ import {
   normalizeAsin,
   normalizeRegion,
   notFound,
+  personFromAuthor,
   recordFromBook,
 } from "../src/audnexus.ts";
 import { VERSION } from "../src/version.ts";
@@ -323,4 +327,77 @@ test("recordFromBook keeps genres before tags within the cap, however many arriv
   assert.equal(names.length, MAX_GENRES);
   assert.equal(names[0], "Fantasy");
   assert.equal(names[1], "T0");
+});
+
+/**
+ * An Audible id for a person.
+ *
+ * @param value - Author ASIN.
+ * @param marketplace - Its marketplace, when scoped.
+ * @returns The id.
+ */
+function audible(
+  value: string,
+  marketplace?: string,
+): { source: string; value: string; marketplace?: string } {
+  return marketplace === undefined
+    ? { source: "audible", value }
+    : { source: "audible", value, marketplace };
+}
+
+test("an author is asked about in a region whose language is wanted", () => {
+  const id = audible("b000ap9a6k", "uk");
+  const region = (languages: string[]): string | undefined =>
+    authorRequest({ ids: [id], languages })?.region;
+  assert.equal(region([]), "uk");
+  assert.equal(region(["en-US"]), "uk");
+  assert.equal(region(["de", "en"]), "uk", "the id's own region is enough");
+  assert.equal(region(["fi", "de"]), "de");
+  assert.equal(region(["fi"]), "uk", "the picture still helps");
+  assert.equal(authorRequest({ ids: [audible("short")], languages: [] }), undefined);
+  assert.equal(
+    authorRequest({ ids: [{ source: "libro", value: "B000AP9A6K" }], languages: [] }),
+    undefined,
+  );
+  assert.equal(
+    authorUrl({ asin: "B000AP9A6K", region: "de" }),
+    "https://api.audnex.us/authors/B000AP9A6K?region=de",
+  );
+});
+
+test("an author page gives a plain biography and an https picture", () => {
+  const request = { asin: "B000AP9A6K", region: "us" as const };
+  const page = {
+    asin: "B000AP9A6K",
+    description: " Ann writes.\r\nOften. \r\n\r\n\r\n\u0007She lives by the sea. ",
+    image: "https://images.example/ann.jpg",
+  };
+  const person = personFromAuthor(page, request, []);
+  assert.equal(person.biographies[0]?.text, "Ann writes.\nOften.\n\nShe lives by the sea.");
+  assert.equal(person.pictures[0]?.imageUrl, "https://images.example/ann.jpg");
+  assert.deepEqual(personFromAuthor(page, request, ["de"]).biographies, [], "not asked for");
+  const nobody = { biographies: [], pictures: [] };
+  assert.deepEqual(personFromAuthor({ ...page, asin: "B000000000" }, request, []), nobody);
+  assert.deepEqual(personFromAuthor(undefined, request, []), nobody);
+  for (const image of ["http://a.example/x", "https://a@b.example/x", "https://", 7]) {
+    assert.deepEqual(personFromAuthor({ ...page, image }, request, []).pictures, []);
+  }
+  assert.deepEqual(
+    personFromAuthor({ ...page, description: "\u0007" }, request, []).biographies,
+    [],
+  );
+});
+
+test("a long biography is cut at a word within the byte cap", () => {
+  const request = { asin: "B000AP9A6K", region: "jp" as const };
+  const description = "\u30d6\u30e9\u30f3 ".repeat(4000);
+  const [biography] = personFromAuthor(
+    { asin: request.asin, description },
+    request,
+    [],
+  ).biographies;
+  assert.ok(biography !== undefined);
+  assert.equal(biography.language, "ja");
+  assert.ok(new TextEncoder().encode(biography.text).length <= MAX_BIOGRAPHY_BYTES);
+  assert.match(biography.text, /\u30d6\u30e9\u30f3\u2026$/);
 });

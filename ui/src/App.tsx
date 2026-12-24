@@ -46,12 +46,15 @@ import {
 } from "@/lib/routes";
 import { EntityNavContext } from "@/lib/entityNav";
 import { canListenAs } from "@/lib/desktop";
-import { showObservabilityNav, showStatusNav } from "@/lib/nav";
+import { showActivityNav, showObservabilityNav, showStatusNav } from "@/lib/nav";
 import { announceReturn, announceSessionChange, onSessionChange } from "@/lib/sessionSync";
 import { setPricesVisible } from "@/lib/pricesVisible";
 import { warmPageImages } from "@/lib/pageImageWarm";
 import { settingsFromPath, type SettingsPageId, type SettingsRoute } from "@/lib/settingsPages";
 
+const ActivityPage = lazy(() =>
+  import("@/components/ActivityPage").then((m) => ({ default: m.ActivityPage })),
+);
 const AccountsPage = lazy(() =>
   import("@/components/AccountsPage").then((m) => ({ default: m.AccountsPage })),
 );
@@ -699,6 +702,8 @@ export default function App() {
     page = <StatusPage onLogout={onLogout} nav={nav} />;
   } else if (view === "observability" && showObservabilityNav(role)) {
     page = <ObservabilityPage onLogout={onLogout} nav={nav} />;
+  } else if (view === "activity" && showActivityNav(role)) {
+    page = <ActivityPage onLogout={onLogout} nav={nav} />;
   }
   if (entity) {
     // A new identity (sign-in or impersonation) reads the page afresh.

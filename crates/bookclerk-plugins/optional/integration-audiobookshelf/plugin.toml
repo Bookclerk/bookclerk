@@ -16,8 +16,8 @@ entrypoint = "default"
 
 [workerd.limits]
 cpu_ms = 30000
-# A listening sync makes one request per user and one per changed progress
-# row; it stops short of this cap and returns what it collected (see
+# The host counts these for each fetch with its redirects. A listening sync
+# bounds its own requests and goes on in the next sync (see
 # `src/listening.ts`).
 subrequests = 1000
 

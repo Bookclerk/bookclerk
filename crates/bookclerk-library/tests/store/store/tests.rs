@@ -5978,6 +5978,31 @@ async fn operator_retry_and_ack_dead_letter() {
         store.count_event_deliveries("dead_letter").await.unwrap(),
         1
     );
+    // A newer delivery and a finished one do not push it off the open list.
+    for (key, finish) in [("open", false), ("done", true)] {
+        let newer = persist_outbox_event(
+            &store,
+            outbox_spec("book_acquired", &format!("book_acquired:{key}"), "{}"),
+        )
+        .await
+        .unwrap();
+        store
+            .dispatch_event_deliveries(
+                &expect_created(newer),
+                &[EventSubscriber::plugin("echo")],
+                key,
+            )
+            .await
+            .unwrap();
+        let running = claim_delivery(&store, "w-newer").await;
+        if finish {
+            assert!(store.ack_event_delivery(&running.fence()).await.unwrap());
+        }
+    }
+    let open = store.list_open_event_deliveries(1).await.unwrap();
+    let states: Vec<&str> = open.iter().map(|row| row.state.as_str()).collect();
+    assert_eq!(states, ["dead_letter", "running"]);
+    assert_eq!(open[0].id, claimed.id);
     assert!(store.retry_dead_letter_delivery(&claimed.id).await.unwrap());
     let reset = store
         .get_event_delivery(&claimed.id)

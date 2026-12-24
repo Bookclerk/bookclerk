@@ -22,6 +22,7 @@ export type AppView =
   | "taste"
   | "status"
   | "observability"
+  | "activity"
   | "settings";
 /**
  * Session role returned by the daemon auth APIs.
@@ -527,6 +528,10 @@ export interface StatusResponse {
   pending: number;
   error: number;
   in_progress: number;
+  /** Failed scans and downloads nothing has made up for since. */
+  failed_jobs: number;
+  /** Store scans waiting or running. */
+  active_scans: number;
   listen: string;
   storage_backend: string;
   events?: EventQueueStatus;
@@ -584,6 +589,40 @@ export interface JobInfo {
   error_kind?: string | null;
   created_at?: string | null;
   finished_at?: string | null;
+  /** Why the last try failed, also when `detail` shows progress. */
+  error?: string | null;
+  /** The store account it is limited to, by id or label. */
+  account?: string | null;
+  /** The title it was asked for, as it was asked: an ASIN, ISBN or other id. */
+  title_id?: string | null;
+  /** The library's book it is about, when it names exactly one. */
+  book?: { work_id: string; title: string } | null;
+  /** The plugin it runs or fills from. */
+  plugin?: string | null;
+  /** The copy it makes from the stored book (`mp3:128k`) instead of downloading. */
+  convert?: string | null;
+  /** Whether it fetches only the companion PDF. */
+  pdf_only?: boolean;
+  /** For a failed job: the same work was asked for again later. */
+  superseded?: boolean;
+  /** How to ask for a failed scan or acquire again, when it can be. */
+  retry?: JobRetry | null;
+}
+
+/** What to send to repeat a failed job: a route, and that route's own fields. */
+export interface JobRetry {
+  /** `scan` or `acquire`: the library route that repeats it. */
+  action: "scan" | "acquire";
+  /** Limits it to this store account. */
+  account?: string | null;
+  /** The plugin instance the job was pinned to. */
+  plugin_instance_id?: string | null;
+  /** Title ids to acquire; empty for a scan or an acquire of everything. */
+  titles: string[];
+  /** Whether to download titles already acquired. */
+  force: boolean;
+  /** Whether to fetch only the companion PDF. */
+  pdf_only: boolean;
 }
 
 /**
@@ -866,14 +905,16 @@ export async function parseJson<T>(res: Response): Promise<T> {
 }
 
 /**
- * Parses scan/acquire admission: 200 created, 409 existing job, other errors throw.
+ * Parses scan/acquire admission: 200 created, 409 existing job. Anything
+ * else throws, a 409 that queued nothing (no node can run the job) too.
  *
  * @param res - Fetch response from a job-enqueue endpoint.
  * @returns Action ack including `job_id` for both created and duplicate admits.
  */
 async function parseJobAdmit(res: Response): Promise<ActionResponse> {
   if (res.status === 409) {
-    const body = (await res.json()) as ActionResponse;
+    const body = (await res.clone().json()) as ActionResponse;
+    if (body.error && body.error !== "conflict") return parseJson(res);
     return {
       ok: true,
       message: body.message,
@@ -4612,7 +4653,8 @@ export async function fetchStatus(): Promise<StatusResponse> {
 }
 
 /**
- * Lists recent background jobs for the jobs strip / status polling.
+ * Lists the library's jobs: recent ones, and older ones that still wait,
+ * run or need someone.
  *
  * @returns Job rows from `/api/jobs` (newest first as returned by the daemon).
  */
@@ -5293,6 +5335,27 @@ export async function triggerScan(): Promise<ActionResponse> {
 }
 
 /**
+ * Asks for a failed scan or acquire again.
+ *
+ * @param retry - The job's `retry`.
+ * @returns Action ack from the daemon.
+ */
+export async function retryJob(retry: JobRetry): Promise<ActionResponse> {
+  const { action, account, plugin_instance_id, titles, force, pdf_only } = retry;
+  const scope = {
+    ...(account ? { account } : {}),
+    ...(plugin_instance_id ? { plugin_instance_id } : {}),
+  };
+  const res = await fetch(`/api/library/${action}`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(action === "scan" ? scope : { ...scope, titles, force, pdf_only }),
+  });
+  return parseJobAdmit(res);
+}
+
+/**
  * Queues an acquire: everything pending when the body names nothing, or
  * the named editions or title.
  *
@@ -5399,15 +5462,12 @@ export async function cancelJob(id: string): Promise<ActionResponse> {
 }
 
 /**
- * Lists recent event deliveries for the Library strip.
+ * Lists the plugin deliveries that are not finished, the stopped ones first.
  *
- * @param state - Optional lifecycle filter (`dead_letter`, `running`, …).
  * @returns Delivery rows from `/api/events/deliveries`.
  */
-export async function fetchEventDeliveries(state?: string): Promise<EventDeliveryInfo[]> {
-  const sp = new URLSearchParams();
-  if (state) sp.set("state", state);
-  const res = await fetch(`/api/events/deliveries?${sp}`, {
+export async function fetchEventDeliveries(): Promise<EventDeliveryInfo[]> {
+  const res = await fetch("/api/events/deliveries?open=true", {
     credentials: "include",
   });
   return parseJson(res);
@@ -7353,6 +7413,42 @@ export interface Collaborator extends EntityLink {
   works: number;
 }
 
+/** Where a biography or picture came from, for its credit line. */
+export interface PersonCredit {
+  /** Plugin key of the store or metadata provider that gave it. */
+  provider: string;
+  /** Who publishes it, such as `Wikipedia`; absent for a store's own. */
+  name?: string;
+  /** The page it is from; absent for a patron who may not see store links. */
+  url?: string;
+  /** The person to credit for it, such as a photographer. */
+  credit?: string;
+  /** The licence it may be used under, such as `CC-BY-SA-4.0`. */
+  licence?: string;
+}
+
+/** Who an author or narrator is, each part from the first source that has one. */
+export interface PersonAbout {
+  /** The biography; absent when no source has one. */
+  biography?: {
+    /** Plain text; a blank line separates paragraphs. */
+    text: string;
+    /** Where it came from; absent for one this library wrote. */
+    source?: PersonCredit;
+  };
+  /** The picture; absent when no source has one. */
+  picture?: {
+    /** Same-origin path of the picture; see {@link coverSrc}. */
+    image_path: string;
+    /** Where it came from. */
+    source: PersonCredit;
+  };
+  /** True while a lookup queued for this page runs: read it again when jobs change. */
+  filling: boolean;
+  /** True when the caller may write this library's own biography. */
+  editable: boolean;
+}
+
 /** `GET /api/contributors/{id}`. */
 export interface PersonPage {
   /** The person's id (the one it merged into, for a retired id). */
@@ -7363,6 +7459,8 @@ export interface PersonPage {
   role: "author" | "narrator";
   /** What a store says about them. */
   store: EntityStoreText;
+  /** Their biography and picture, with where each came from. */
+  about: PersonAbout;
   /** Their books the library holds, by title. */
   held: WorkSummary[];
   /** The series of their books, by name. */
@@ -7418,6 +7516,8 @@ export interface EntityTile extends EntityLink {
   works: number;
   /** Same-origin path of one of those works' covers. */
   cover_path?: string;
+  /** Same-origin path of the person's picture; absent for a series. */
+  picture_path?: string;
   /**
    * The average match of its books with the viewer's taste, 0 to 100;
    * absent when fewer than two are known.
@@ -7474,6 +7574,39 @@ export async function fetchPersonPage(
     credentials: "include",
   });
   return parseJson(res);
+}
+
+/**
+ * Writes this library's own biography of an author or narrator, which their
+ * page shows before any other source's.
+ *
+ * @param id - The person's id.
+ * @param text - The biography, as plain text.
+ * @returns Resolves when it is saved.
+ */
+export async function saveBiography(id: string, text: string): Promise<void> {
+  const res = await fetch(`/api/contributors/${encodeURIComponent(id)}/biography`, {
+    method: "PUT",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text }),
+  });
+  if (!res.ok) await parseJson(res);
+}
+
+/**
+ * Removes this library's own biography of an author or narrator, so their
+ * page shows what the stores and metadata sources say again.
+ *
+ * @param id - The person's id.
+ * @returns Resolves when it is gone.
+ */
+export async function removeBiography(id: string): Promise<void> {
+  const res = await fetch(`/api/contributors/${encodeURIComponent(id)}/biography`, {
+    method: "DELETE",
+    credentials: "include",
+  });
+  if (!res.ok) await parseJson(res);
 }
 
 /**

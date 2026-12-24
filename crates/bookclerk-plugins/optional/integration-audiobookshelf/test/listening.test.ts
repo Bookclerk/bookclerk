@@ -259,9 +259,151 @@ test("a budget that runs out leaves the rest for the next sync", async () => {
     assert.equal(rest.complete, true);
     assert.deepEqual(
       rest.rows.map((r) => r.externalItemId),
-      ["c", "d"],
+      ["d", "c"],
+      `${profile}: the user not reached goes first`,
+    );
+  });
+});
+
+/**
+ * Runs `count` syncs of `lib` a minute apart, each with `budget` requests.
+ *
+ * @param lib - The library.
+ * @param db - The plugin database.
+ * @param budget - Requests each sync may make.
+ * @param count - How many syncs.
+ * @param startMs - The time of the first sync.
+ * @param stepMs - Time between syncs.
+ * @returns `user/item` of every row sent, in order.
+ */
+async function syncs(
+  lib: Library,
+  db: TestDatabase,
+  budget: number,
+  count: number,
+  startMs = T0,
+  stepMs = 60_000,
+): Promise<string[]> {
+  const sent: string[] = [];
+  for (let i = 0; i < count; i += 1) {
+    const sync = await collectListeningChanges(
+      client(lib, budget),
+      db.binding,
+      startMs + i * stepMs,
+    );
+    sent.push(...sync.rows.map((r) => `${r.externalUserId}/${r.externalItemId}`));
+  }
+  return sent;
+}
+
+/**
+ * Progress rows for items `<prefix>0` and on.
+ *
+ * @param prefix - Start of each item id.
+ * @param count - How many rows.
+ * @returns The rows.
+ */
+function rowsOf(prefix: string, count: number): Progress[] {
+  return Array.from({ length: count }, (_, i) => ({
+    libraryItemId: `${prefix}${i}`,
+    progress: 0.5,
+  }));
+}
+
+test("small syncs reach every user and row in the end, each once", async () => {
+  await eachProfile(async (db, profile) => {
+    const lib = library({
+      u1: rowsOf("a", 7),
+      u2: [],
+      u3: rowsOf("b", 1),
+      u4: rowsOf("c", 3),
+      u5: rowsOf("d", 2),
+    });
+    const all = [...lib.users].flatMap(([id, rows]) => rows.map((r) => `${id}/${r.libraryItemId}`));
+    const sent = await syncs(lib, db, 4, 20);
+    assert.deepEqual([...sent].sort(), all.sort(), profile);
+  });
+});
+
+test("a server with more users than one sync reads is covered in turns", async () => {
+  await eachProfile(async (db, profile) => {
+    const users = Object.fromEntries(rowsOf("u", 9).map((u) => [u.libraryItemId, []]));
+    const lib = library(users);
+    // The list, then three users: the budget keeps a request for a lookup.
+    await syncs(lib, db, 5, 3);
+    const read = lib.server.seen.filter((s) => s.path.startsWith("/api/users/")).map((s) => s.path);
+    assert.equal(new Set(read).size, 9, profile);
+    assert.equal(read.length, 9, `${profile}: nobody is read twice before everybody had a turn`);
+  });
+});
+
+test("a user always read with the last requests still gets further", async () => {
+  await eachProfile(async (db, profile) => {
+    // Every sync can read all three users and has two lookups to spare.
+    const lib = library({ u1: [], u2: [], u3: rowsOf("a", 6) });
+    const sent = await syncs(lib, db, 6, 4);
+    assert.equal(new Set(sent).size, 6, profile);
+  });
+});
+
+test("a whole send that takes longer than a day is finished, not restarted", async () => {
+  await eachProfile(async (db, profile) => {
+    const lib = library({ u1: rowsOf("a", 5) });
+    // Two lookups a sync, a sync every two days.
+    const sent = await syncs(lib, db, 4, 3, T0, 2 * FULL_RESEND_MS);
+    assert.deepEqual(sent, ["u1/a0", "u1/a1", "u1/a2", "u1/a3", "u1/a4"], profile);
+    // The day starts when the last row went out.
+    const done = T0 + 4 * FULL_RESEND_MS;
+    assert.deepEqual(await syncs(lib, db, 990, 1, done + FULL_RESEND_MS - 1), [], profile);
+    assert.equal((await syncs(lib, db, 990, 1, done + FULL_RESEND_MS)).length, 5, profile);
+  });
+});
+
+test("an item the server no longer has is looked up once", async () => {
+  await eachProfile(async (db, profile) => {
+    let gone = 0;
+    const server = fakeServer((seen) => {
+      if (seen.path === "/api/users") return json({ users: [{ id: "u1" }] });
+      if (seen.path === "/api/users/u1") return json({ id: "u1", mediaProgress: rowsOf("a", 3) });
+      gone += 1;
+      return new Response("", { status: 404 });
+    });
+    const abs = (): AbsClient =>
+      new AbsClient(server.baseUrl, "k", server.fetch, new RequestBudget(4));
+    const first = await collectListeningChanges(abs(), db.binding, T0);
+    assert.deepEqual(
+      first.rows.map((r) => [r.externalItemId, r.asin]),
+      [
+        ["a0", undefined],
+        ["a1", undefined],
+      ],
       profile,
     );
+    const second = await collectListeningChanges(abs(), db.binding, T0 + 1);
+    assert.deepEqual(
+      second.rows.map((r) => r.externalItemId),
+      ["a2"],
+      profile,
+    );
+    assert.equal(gone, 3, profile);
+  });
+});
+
+test("users the server cannot return do not hold the others back", async () => {
+  await eachProfile(async (db, profile) => {
+    const lib = library({ u9: rowsOf("a", 1) });
+    const ghosts = ["g1", "g2", "g3", "g4"];
+    const fetch: typeof lib.server.fetch = (url, init) =>
+      url.endsWith("/api/users")
+        ? Promise.resolve(json({ users: [...ghosts, "u9"].map((id) => ({ id })) }))
+        : lib.server.fetch(url, init);
+    const sent: string[] = [];
+    for (let i = 0; i < 3; i += 1) {
+      const abs = new AbsClient(lib.server.baseUrl, "k", fetch, new RequestBudget(4));
+      const sync = await collectListeningChanges(abs, db.binding, T0 + i);
+      sent.push(...sync.rows.map((r) => r.externalItemId));
+    }
+    assert.deepEqual(sent, ["a0"], profile);
   });
 });
 

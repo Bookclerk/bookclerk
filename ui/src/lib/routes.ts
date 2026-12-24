@@ -1,4 +1,5 @@
 import type { AppView, EntityKind } from "@/lib/api";
+import { UPKEEP_PARAM } from "@/lib/activity";
 import { LIBRARY_PARAMS } from "@/lib/libraryAddress";
 import { pathForSettings, settingsFromPath, type SettingsRoute } from "@/lib/settingsPages";
 import { STORE_SEARCH_PARAMS } from "@/lib/storeSearchAddress";
@@ -40,6 +41,7 @@ const APP_PATHS = new Set([
   "/accounts",
   "/library-status",
   "/observability",
+  "/activity",
   "/settings",
   "/invite",
   // Join a library: the library's consent page, and the joining install's
@@ -216,6 +218,8 @@ export function viewFromPath(pathname: string): AppView | null {
       return "status";
     case "/observability":
       return "observability";
+    case "/activity":
+      return "activity";
     default:
       return settingsFromPath(pathname) ? "settings" : null;
   }
@@ -244,6 +248,8 @@ export function pathForView(view: AppView): string {
       return "/library-status";
     case "observability":
       return "/observability";
+    case "activity":
+      return "/activity";
     case "settings":
       return "/settings";
   }
@@ -368,6 +374,7 @@ export function syncUrlToView(
     drop(LIBRARY_PARAMS);
     drop(STORE_SEARCH_PARAMS);
   }
+  if (view !== "activity") params.delete(UPKEEP_PARAM);
   const search = params.toString();
   const url = `${next}${search ? `?${search}` : ""}${window.location.hash}`;
   const current = `${normalizePathname(window.location.pathname)}${window.location.search}${window.location.hash}`;

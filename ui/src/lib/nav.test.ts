@@ -5,8 +5,19 @@ import {
   accountLinksForRole,
   primaryViewFor,
   showObservabilityNav,
+  showActivityNav,
   showStatusNav,
 } from "./nav";
+
+describe("showActivityNav", () => {
+  it("is for the people who run the library", () => {
+    expect(showActivityNav("operator")).toBe(true);
+    expect(showActivityNav("owner")).toBe(true);
+    expect(showActivityNav("administrator")).toBe(true);
+    expect(showActivityNav("member")).toBe(false);
+    expect(showActivityNav(undefined)).toBe(false);
+  });
+});
 
 describe("showStatusNav", () => {
   it("follows the session's administers_nodes when the server sends it", () => {

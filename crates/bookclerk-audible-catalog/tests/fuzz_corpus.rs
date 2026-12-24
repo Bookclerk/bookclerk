@@ -157,6 +157,33 @@ fn audible_series_corpus_keeps_every_invariant() {
     assert!(books > 0, "no corpus input yielded a series with books");
 }
 
+/// The `audible_contributor` oracle, shared with the fuzz target.
+#[path = "../../../fuzz/oracles/audible_contributor.rs"]
+mod contributor_oracle;
+
+/// Replays every seed of `fuzz/corpus/audible_contributor/` through the
+/// contributor oracle; the seeds include a full profile, odd line breaks and
+/// wrong types.
+#[test]
+#[allow(clippy::expect_used)]
+fn audible_contributor_corpus_keeps_every_invariant() {
+    let mut biographies = 0usize;
+    for path in corpus_files("audible_contributor") {
+        let data = std::fs::read(&path).expect("read corpus file");
+        contributor_oracle::check(&data);
+        biographies += serde_json::from_slice::<serde_json::Value>(&data)
+            .ok()
+            .and_then(|reply| {
+                reply
+                    .get("contributor")
+                    .and_then(|c| bookclerk_audible_catalog::parse_contributor(c).biography)
+            })
+            .map_or(0, |_| 1);
+    }
+    // The seeds include real profiles, so the text checks run.
+    assert!(biographies > 0, "no corpus input yielded a biography");
+}
+
 /// The `audible_personal` oracle, shared with the fuzz target.
 #[path = "../../../fuzz/oracles/audible_personal.rs"]
 mod personal_oracle;

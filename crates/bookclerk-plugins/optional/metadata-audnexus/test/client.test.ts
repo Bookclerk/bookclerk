@@ -12,6 +12,7 @@ import {
   chapters,
   getJson,
   lookup,
+  person,
   readCapped,
   type ClientOptions,
   type Fetch,
@@ -241,4 +242,43 @@ test("a body that fails after the headers is unavailable", async () => {
       }) as unknown as Response,
   });
   await rejectsWith(getJson(odd, BOOK_URL), "unavailable", /response failed: boom/);
+});
+
+/** A `person` request for one Audible author. */
+const AUTHOR = {
+  name: "Ann Author",
+  roles: ["author" as const],
+  ids: [
+    { source: "libro", value: "B0NOTTHIS1" },
+    { source: "audible", value: "b000ap9a6k", marketplace: "us" },
+  ],
+  workIdentifiers: [],
+  languages: ["en-GB"],
+};
+
+test("person reads the author page of an Audible author ASIN", async () => {
+  const { options, seen } = scripted({
+    "https://api.audnex.us/authors/B000AP9A6K?region=us": () =>
+      new Response(
+        JSON.stringify({
+          asin: "B000AP9A6K",
+          description: "Ann writes.",
+          image: "https://images.example/ann.jpg",
+        }),
+      ),
+  });
+  assert.deepEqual(await person(options, AUTHOR), {
+    biographies: [{ language: "en", text: "Ann writes.", sourceName: "Audnexus" }],
+    pictures: [{ imageUrl: "https://images.example/ann.jpg", sourceName: "Audnexus" }],
+  });
+  assert.equal(seen.length, 1);
+});
+
+test("person answers nothing for people without an author ASIN or a page", async () => {
+  const { options, seen } = scripted({});
+  const nobody = { biographies: [], pictures: [] };
+  assert.deepEqual(await person(options, { ...AUTHOR, ids: [] }), nobody);
+  assert.equal(seen.length, 0, "nothing is asked without an id");
+  assert.deepEqual(await person(options, AUTHOR), nobody);
+  assert.equal(seen.length, 1);
 });

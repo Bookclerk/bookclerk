@@ -2,6 +2,13 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* A short window: a phone on its side. It has the width of a small tablet
+   and very little height, so the menu moves into the top bar and headings
+   shrink. The least width keeps out an upright phone whose keyboard is
+   open. An upright phone is `max-sm`. In the media query's rem, which the
+   growing text below never changes. */
+@custom-variant short (@media (min-width: 35rem) and (max-height: 32.5rem));
+
 /* Web fonts, bundled with the UI so the app never contacts a third-party
    origin (OFL; see fonts/README.md). Latin and latin-ext are split so a page
    downloads only what it uses. */
@@ -145,6 +152,14 @@
 html {
   color-scheme: light;
   background-color: var(--color-paper);
+  /* Every size in rem grows smoothly with the window, from 1440 px (as
+     designed) to 1.18 times that at 3440 px, so a wide window has larger
+     parts and no gutters. In percent of the browser's own text size, so a
+     visitor's larger default still counts. */
+  font-size: clamp(100%, calc(100% + (100vw - 1440px) * 0.00144), 118%);
+  /* What a cover gains on top of that over the same range: 10rem of cover
+     is 160 px wide at 1440 px and 236 px at 3440 px. */
+  --cover-growth: clamp(0rem, calc((100vw - 1440px) * 0.0236), 2.5rem);
 }
 
 html.dark {

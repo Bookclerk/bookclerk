@@ -134,7 +134,36 @@ async fn a_held_books_store_ids_wait_until_listed_then_come_due_again() {
             .unwrap();
         assert_eq!(
             store.store_entity_profile(&series).await.unwrap(),
-            Some(profile_text),
+            Some(profile_text.clone()),
+            "{profile:?}"
+        );
+        // An answer without the text and picture keeps the ones it had; an
+        // id the store does not find any more loses them.
+        let bare = StoreEntityProfile {
+            description: None,
+            image_url: None,
+            book_count: Some(10),
+            ..profile_text.clone()
+        };
+        store
+            .record_store_entity_fill(&series, &bare, t0)
+            .await
+            .unwrap();
+        assert_eq!(
+            store.store_entity_profile(&series).await.unwrap(),
+            Some(StoreEntityProfile {
+                book_count: Some(10),
+                ..profile_text
+            }),
+            "{profile:?}"
+        );
+        store
+            .record_store_entity_fill(&series, &StoreEntityProfile::default(), t0)
+            .await
+            .unwrap();
+        assert_eq!(
+            store.store_entity_profile(&series).await.unwrap(),
+            Some(StoreEntityProfile::default()),
             "{profile:?}"
         );
         // Wanting the work again does not reset a listed row.
