@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { playFirst, type GoOnDeps } from "@/lib/goOn";
+import { oncePlaying, playFirst, type GoOnDeps } from "@/lib/goOn";
+import type { Player } from "@/lib/player";
 
 // A list of books, of which some play here.
 function books(list: string[], playable: string[]) {
@@ -13,7 +14,7 @@ function books(list: string[], playable: string[]) {
         ? { outcome: "started" }
         : { outcome: "refused", words: "No audio here." },
     ),
-    remove: vi.fn(async (id: string) => {
+    removeOnceHeard: vi.fn((id: string) => {
       left.splice(left.indexOf(id), 1);
     }),
   };
@@ -64,5 +65,56 @@ describe("playFirst", () => {
     deps.play.mockRejectedValueOnce(new Error("offline"));
     await expect(playFirst(deps)).rejects.toThrow("offline");
     expect(deps.left).toEqual(["a", "b"]);
+  });
+});
+
+describe("oncePlaying", () => {
+  // A player whose state the test sets.
+  function fake() {
+    const listeners = new Set<() => void>();
+    const player = {
+      state: { target: { workId: "a" }, status: "loading" } as Player["state"],
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => void listeners.delete(listener);
+      },
+    };
+    const become = (workId: string, status: Player["state"]["status"]) => {
+      player.state = { target: { workId }, status } as Player["state"];
+      for (const listener of [...listeners]) listener();
+    };
+    return { player, listeners, become };
+  }
+
+  it("waits for the sound, through a failure and a retry, and calls once", () => {
+    const { player, listeners, become } = fake();
+    const heard = vi.fn();
+    oncePlaying(player, "a", heard);
+    become("a", "error");
+    expect(heard).not.toHaveBeenCalled();
+    become("a", "loading");
+    become("a", "playing");
+    become("a", "playing");
+    expect(heard).toHaveBeenCalledTimes(1);
+    expect(listeners.size).toBe(0);
+  });
+
+  it("gives up when another book takes its place", () => {
+    const { player, listeners, become } = fake();
+    const heard = vi.fn();
+    oncePlaying(player, "a", heard);
+    become("b", "playing");
+    become("a", "playing");
+    expect(heard).not.toHaveBeenCalled();
+    expect(listeners.size).toBe(0);
+  });
+
+  it("calls at once for a book that already plays", () => {
+    const { player, listeners, become } = fake();
+    become("a", "playing");
+    const heard = vi.fn();
+    oncePlaying(player, "a", heard);
+    expect(heard).toHaveBeenCalledTimes(1);
+    expect(listeners.size).toBe(0);
   });
 });

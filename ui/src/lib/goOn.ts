@@ -5,6 +5,7 @@
  * @module
  */
 import { fetchPlaybackProgress } from "@/lib/playback";
+import type { Player } from "@/lib/player";
 import { playerSettings } from "@/lib/playerSettings";
 import { rowOffersPlay } from "@/lib/playTarget";
 import { upNext } from "@/lib/upNext";
@@ -31,16 +32,17 @@ export interface GoOnDeps {
    */
   play(workId: string): Promise<StartedWork>;
   /**
-   * Takes a book out of Up next.
+   * Takes a book out of Up next as soon as it is heard. One that is asked
+   * for but fails to open stays in it.
    *
    * @param workId - The book.
    */
-  remove(workId: string): Promise<void>;
+  removeOnceHeard(workId: string): void;
 }
 
 /**
- * Plays the first book in Up next that can be played here, and takes it
- * out once it was started. Books that cannot be played yet stay in it.
+ * Plays the first book in Up next that can be played here, and has it
+ * taken out once it is heard. Books that cannot be played yet stay in it.
  *
  * @param deps - Where the books come from.
  * @returns The book started; `null` when there was none.
@@ -53,11 +55,36 @@ export async function playFirst(deps: GoOnDeps): Promise<string | null> {
     const { outcome } = await deps.play(workId);
     if (outcome === "overtaken") return null;
     if (outcome === "started") {
-      await deps.remove(workId);
+      deps.removeOnceHeard(workId);
       return workId;
     }
   }
   return null;
+}
+
+/**
+ * Calls back once, when a book that was asked for is playing. Another book
+ * in its place ends the wait.
+ *
+ * @param player - The player that was asked.
+ * @param workId - The book.
+ * @param heard - Called when it plays.
+ */
+export function oncePlaying(
+  player: Pick<Player, "state" | "subscribe">,
+  workId: string,
+  heard: () => void,
+): void {
+  let stop = () => {};
+  const look = (): boolean => {
+    const { target, status } = player.state;
+    const plays = target?.workId === workId && status === "playing";
+    const over = plays || (target !== null && target.workId !== workId);
+    if (over) stop();
+    if (plays) heard();
+    return over;
+  };
+  if (!look()) stop = player.subscribe(look);
 }
 
 /**
@@ -76,7 +103,8 @@ export function goOnWhenBookEnds(): () => void {
       wanted,
       list: async () => (await upNext.read()).filter(rowOffersPlay).map((work) => work.id),
       play: (workId) => startWork(workId, wanted),
-      remove: (workId) => upNext.remove(workId),
+      removeOnceHeard: (workId) =>
+        oncePlaying(player, workId, () => void upNext.remove(workId).catch(() => {})),
     })
       .catch(() => {
         // The finished book stays loaded and Up next as it was.
