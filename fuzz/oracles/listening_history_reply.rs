@@ -69,11 +69,15 @@ pub fn check(data: &[u8]) {
     let mut kept = page.sessions.iter().peekable();
     for session in &reply.items {
         let expected = heard(session);
-        // Under a millisecond either way, both answers are right.
-        if expected.is_some_and(|ms| ms < 2.0) {
+        // Too short to count as a whole millisecond.
+        if expected.is_some_and(|ms| ms < 0.999) {
+            continue;
+        }
+        // At one millisecond the rounding decides, so both answers are right.
+        if expected.is_some_and(|ms| ms < 1.001) {
             if kept
                 .peek()
-                .is_some_and(|kept| kept.session_id == session.session_id && kept.listened_ms <= 2)
+                .is_some_and(|kept| kept.session_id == session.session_id && kept.listened_ms == 1)
             {
                 kept.next();
             }
