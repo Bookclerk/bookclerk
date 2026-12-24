@@ -15,7 +15,7 @@ use axum::Json;
 use bookclerk_discover::{taste_alike, SemanticProfile};
 use bookclerk_library::{
     DiscoverSubject, FinishedWork, LibraryError, LibraryStore, LibraryWorkRow, MatchPercent,
-    PatronFace, QueueWisher, WorkFacet, WorkFacetValue,
+    PatronFace, QueueWisher, WorkFacet, WorkFacetValue, LISTENED_DAY_MS,
 };
 use bookclerkd_auth::profile;
 use futures::{StreamExt, TryStreamExt};
@@ -138,6 +138,31 @@ async fn closest_to(
     alike.sort_by_key(|(user_id, percent)| (std::cmp::Reverse(percent.get()), *user_id));
     alike.truncate(CLOSEST);
     Ok(alike)
+}
+
+/// The books a patron listened to for a minute or more, by the quarter hours
+/// kept of all listening. These know of sessions an app played or an
+/// integration kept that left no place in the book.
+///
+/// # Errors
+///
+/// Returns the read error.
+async fn listened_works(
+    library: &LibraryStore,
+    user_id: i64,
+) -> Result<BTreeSet<String>, LibraryError> {
+    let editions = library
+        .listening_by_edition(&[user_id], 0..i64::MAX)
+        .await?
+        .into_iter()
+        .filter(|heard| heard.total_ms >= LISTENED_DAY_MS)
+        .map(|heard| heard.edition_id)
+        .collect();
+    Ok(library
+        .works_of_editions(editions)
+        .await?
+        .into_values()
+        .collect())
 }
 
 /// The genre two patrons both finished the most books of.
@@ -313,11 +338,16 @@ pub(crate) async fn taste_stats(
         .filter(|(_, work)| visible.contains_key(*work))
         .collect();
     let ids: Vec<String> = fitting.iter().map(|(_, id)| (*id).to_string()).collect();
-    let heard = library.work_listening(me, &ids).await.map_err(failed)?;
+    let (heard, listened) = tokio::try_join!(
+        library.work_listening(me, &ids),
+        listened_works(&library, me)
+    )
+    .map_err(failed)?;
     fitting.retain(|(_, work)| {
-        heard
-            .get(*work)
-            .is_none_or(|heard| !heard.is_started && !heard.is_finished)
+        !listened.contains(*work)
+            && heard
+                .get(*work)
+                .is_none_or(|heard| !heard.is_started && !heard.is_finished)
     });
     let readers = |work: &str| by.get(work).map_or(0, Vec::len);
     fitting.sort_by_key(|(percent, work)| {
