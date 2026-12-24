@@ -46,7 +46,8 @@ use tracing::Instrument;
 use super::fetch_drain::FetchDrain;
 use super::scan_pass::{run_pass, PassIo};
 use super::sign_in_refresh::{
-    ready_sign_in, stored_sign_in, ReadySignIn, SignIns, REFRESH_AHEAD, REFRESH_TIMEOUT,
+    ready_sign_in, stored_sign_in, ReadySignIn, SignIns, REFRESH_AHEAD, REFRESH_LIMIT,
+    REFRESH_START, SAVE_LIMIT,
 };
 use super::store_download::StoreDownload;
 use crate::discover::DiscoveredPlugin;
@@ -684,7 +685,13 @@ struct GuestRefresh {
     source_config: ExtensibleConfig,
     /// Where the renewed credentials go.
     target: OwnedRefreshTarget,
+    /// How long a renewed sign-in the library cannot store is offered again
+    /// ([`SAVE_LIMIT`]).
+    save_for: std::time::Duration,
 }
+
+/// Longest pause between two tries to store a renewed sign-in.
+const SAVE_PAUSE_MAX: std::time::Duration = std::time::Duration::from_secs(10);
 
 impl GuestRefresh {
     /// True when a branch keeps the sign-in of `account_id`, so this
@@ -724,31 +731,13 @@ impl GuestRefresh {
         within: std::time::Duration,
     ) -> bookclerk_source::Result<Option<bookclerk_source::CredentialRefresh>> {
         self.session.require_binding("secrets")?;
-        let sent = credentials.clone();
         let params = bookclerk_plugin_sdk::RefreshCredentialsParams {
             account_id: account_id.to_string(),
-            credentials,
+            credentials: credentials.clone(),
             source_config: self.source_config.clone(),
             refresh_within_ms: u64::try_from(within.as_millis()).unwrap_or(u64::MAX),
         };
-        let mut result = match self
-            .session
-            // Off the session's queue: the account's lease is held, so it
-            // must not wait for another account's long scan page.
-            .storefront_detached(move |src| async move {
-                tokio::time::timeout(REFRESH_TIMEOUT, src.refresh_credentials(params))
-                    .await
-                    .unwrap_or_else(|_| {
-                        Err(bookclerk_plugin_sdk::PluginError::deadline_exceeded(
-                            format!(
-                                "refreshCredentials took longer than {} s",
-                                REFRESH_TIMEOUT.as_secs()
-                            ),
-                        ))
-                    })
-            })
-            .await
-        {
+        let mut result = match self.ask(params).await {
             Ok(result) => result,
             Err(crate::PluginError::Abi { code, .. }) if code == "unsupported" => return Ok(None),
             Err(crate::PluginError::RateLimited { retry_after, .. }) => {
@@ -763,20 +752,113 @@ impl GuestRefresh {
             .refreshed_credentials
             .take()
             .filter(|bytes| !bytes.is_empty());
-        let kept = match refreshed {
-            Some(refreshed) => Some(
-                keep_refreshed_credentials(
+        self.keep(
+            account_id,
+            &credentials,
+            refreshed,
+            result.valid_until_unix_ms,
+        )
+        .await
+        .map(Some)
+    }
+
+    /// Calls the guest beside the session's queue, since the account's lease
+    /// is held: it must not wait for another account's long download. A call
+    /// that cannot start within [`REFRESH_START`] is never made; one that
+    /// started runs to its answer, or [`REFRESH_LIMIT`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the guest's error, or that the call did not start or answer
+    /// in time.
+    async fn ask(
+        &self,
+        params: bookclerk_plugin_sdk::RefreshCredentialsParams,
+    ) -> crate::Result<bookclerk_plugin_sdk::RefreshCredentialsResult> {
+        let (starting, mut started) = tokio::sync::oneshot::channel::<()>();
+        let call = self.session.storefront_beside_queue(move |src| async move {
+            if starting.send(()).is_err() {
+                return Err(bookclerk_plugin_sdk::PluginError::unavailable(
+                    "the refresh is no longer wanted",
+                ));
+            }
+            tokio::time::timeout(REFRESH_LIMIT, src.refresh_credentials(params))
+                .await
+                .unwrap_or_else(|_| {
+                    Err(bookclerk_plugin_sdk::PluginError::deadline_exceeded(
+                        format!(
+                            "refreshCredentials took longer than {} s",
+                            REFRESH_LIMIT.as_secs()
+                        ),
+                    ))
+                })
+        });
+        tokio::pin!(call);
+        if let Ok(answer) = tokio::time::timeout(REFRESH_START, &mut call).await {
+            return answer;
+        }
+        // Closed first, so the call either started before this or never will.
+        started.close();
+        if started.try_recv().is_err() {
+            return Err(crate::PluginError::unavailable(
+                "the plugin was too busy to start a sign-in refresh",
+            ));
+        }
+        call.await
+    }
+
+    /// Stores `refreshed`, which the guest renewed from the stored sign-in
+    /// `sent`. The store has used `sent` up, so a library that cannot write
+    /// is asked again, with growing pauses, for `save_for`; the account's
+    /// lease keeps others from presenting `sent` meanwhile.
+    ///
+    /// # Returns
+    ///
+    /// What the refresh did.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the blob breaks the ABI bounds or could not be
+    /// stored.
+    async fn keep(
+        &self,
+        account_id: &str,
+        sent: &[u8],
+        refreshed: Option<Vec<u8>>,
+        valid_until: Option<u64>,
+    ) -> bookclerk_source::Result<bookclerk_source::CredentialRefresh> {
+        let mut kept = None;
+        if let Some(refreshed) = refreshed {
+            // What no library could store is not worth another try.
+            bookclerk_plugin_abi::validate_refreshed_credentials(&refreshed)
+                .map_err(|err| bookclerk_source::SourceError::api(err.to_string()))?;
+            credentials_from_bytes(&refreshed)?;
+            let give_up = tokio::time::Instant::now() + self.save_for;
+            let mut pause = std::time::Duration::from_secs(1);
+            kept = Some(loop {
+                let stored = keep_refreshed_credentials(
                     &self.plugin,
                     self.target.borrowed(),
                     account_id,
-                    &sent,
-                    refreshed,
+                    sent,
+                    refreshed.clone(),
                 )
-                .await?,
-            ),
-            None => None,
-        };
-        Ok(Some(match kept {
+                .await;
+                match stored {
+                    Ok(stored) => break stored,
+                    Err(err) if tokio::time::Instant::now() + pause > give_up => return Err(err),
+                    Err(err) => tracing::warn!(
+                        plugin = self.plugin,
+                        account_id,
+                        error = %err,
+                        "could not store a renewed sign-in; trying again"
+                    ),
+                }
+                tokio::time::sleep(pause).await;
+                pause = (pause * 2).min(SAVE_PAUSE_MAX);
+            });
+        }
+        Ok(match kept {
             // The refresh was not kept (a newer sign-in replaced the one it
             // renewed): its expiry says nothing about the stored sign-in, so
             // the keeper checks again on its next pass.
@@ -786,9 +868,9 @@ impl GuestRefresh {
             },
             Some(true) | None => bookclerk_source::CredentialRefresh {
                 refreshed: kept.is_some(),
-                valid_until_unix_ms: result.valid_until_unix_ms,
+                valid_until_unix_ms: valid_until,
             },
-        }))
+        })
     }
 }
 
@@ -1312,6 +1394,7 @@ impl ExternalSource {
             plugin: self.id().to_string(),
             source_config: ExtensibleConfig::json(&self.source_config),
             target: self.refresh_target(Some(scope)),
+            save_for: SAVE_LIMIT,
         }
     }
 

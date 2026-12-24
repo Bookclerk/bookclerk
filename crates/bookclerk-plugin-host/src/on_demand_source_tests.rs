@@ -155,6 +155,19 @@ impl ContentSource for FakeSource {
         })
     }
 
+    async fn refresh_credentials(
+        &self,
+        _scope: &SourceScope,
+        _account_id: &str,
+        _within: Duration,
+    ) -> bookclerk_source::Result<Option<bookclerk_source::CredentialRefresh>> {
+        self.answered();
+        Ok(Some(bookclerk_source::CredentialRefresh {
+            refreshed: true,
+            valid_until_unix_ms: None,
+        }))
+    }
+
     async fn inspect_title(
         &self,
         _scope: &SourceScope,
@@ -497,4 +510,19 @@ fn only_plain_storefronts_sleep() {
         "\"storage\"",
         ""
     )));
+}
+
+#[tokio::test]
+async fn a_sleeping_storefront_wakes_to_refresh_a_sign_in() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let scope = scope(&dir).await;
+    let (proxy, _first, started) = proxy(Duration::from_millis(30));
+    wait_asleep(&proxy).await;
+    let refresh = proxy
+        .refresh_credentials(&scope, "a", Duration::from_secs(60))
+        .await
+        .expect("refresh")
+        .expect("the storefront refreshes on request");
+    assert!(refresh.refreshed);
+    assert_eq!(started.lock().expect("started guests").len(), 1);
 }

@@ -294,6 +294,7 @@ impl LookupAccount {
                 plugin = %self.plugin_key,
                 "lookup account refresh skipped: another refresh is still running"
             );
+            self.recheck_in(LOOKUP_REFRESH_BUSY_RECHECK);
             return;
         };
         // Another call may have refreshed while this one waited.
@@ -381,7 +382,10 @@ impl LookupAccount {
                     "lookup account refresh took longer than {} s",
                     LOOKUP_REFRESH_TIMEOUT.as_secs()
                 );
-                None
+                // It still runs: calls meanwhile go ahead as stored instead
+                // of each waiting for it.
+                self.recheck_in(LOOKUP_REFRESH_BUSY_RECHECK);
+                return;
             }
         };
         if let Ok(mut slot) = self.valid_until_ms.lock() {

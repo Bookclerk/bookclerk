@@ -307,3 +307,56 @@ async fn an_account_signed_out_during_its_refresh_has_nothing_to_send() {
     .unwrap();
     assert!(ready.is_none());
 }
+
+#[tokio::test]
+async fn callers_stop_waiting_together_and_a_late_answer_is_still_stored() {
+    let (_dek, scope) = scope().await;
+    let sign_ins = Arc::new(SignIns {
+        wait: Duration::from_millis(300),
+        ..SignIns::default()
+    });
+    let (answer, answered) = tokio::sync::oneshot::channel::<()>();
+    let mut answered = Some(answered);
+    let calls = (0..4).map(|_| {
+        let refresh_scope = scope.clone();
+        // Only the first call reaches the store; the rest wait behind it.
+        let answered = answered.take();
+        let (sign_ins, scope) = (&sign_ins, &scope);
+        async move {
+            ready_sign_in(sign_ins, scope, "a", move |_| async move {
+                answered.expect("one refresh").await.unwrap();
+                refresh_scope
+                    .save_credentials_json("a", &serde_json::json!({"token": "t-1"}))
+                    .await
+                    .unwrap();
+                Ok(Some(CredentialRefresh {
+                    refreshed: true,
+                    valid_until_unix_ms: Some(now_ms() + 120 * MINUTE),
+                }))
+            })
+            .await
+            .unwrap()
+            .unwrap()
+        }
+    });
+    let started = std::time::Instant::now();
+    for ready in futures::future::join_all(calls).await {
+        assert_eq!(token(&ready), "t-0");
+        assert!(!ready.is_due());
+    }
+    // Side by side, not one after another.
+    assert!(started.elapsed() < Duration::from_millis(900));
+
+    // Nobody else may refresh until the late answer is stored.
+    let lock = bookclerk_source::account_refresh_lock(KEY, "a");
+    assert!(Arc::clone(&lock).try_lock_owned().is_err());
+    answer.send(()).unwrap();
+    drop(lock.lock_owned().await);
+    let ready = ready_sign_in(&sign_ins, &scope, "a", |_| async {
+        panic!("the late refresh made it fresh")
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(token(&ready), "t-1");
+}

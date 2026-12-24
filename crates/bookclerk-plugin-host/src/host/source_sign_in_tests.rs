@@ -41,7 +41,8 @@ mode = "deny"
 /// A sign-in is `{token, mode}`. `mode` picks what `refreshCredentials`
 /// does with it; every refresh issues `<token>+`. A scan lists one title per
 /// page, named after the token that page was sent, and in mode `mid` renews
-/// it while it answers the first page.
+/// it while it answers the first page. In mode `slow` a page takes four
+/// seconds.
 const MODULE: &str = r#"
 import { BookclerkEntrypoint, PluginError, StorefrontEntrypoint } from "@bookclerk/plugin-sdk/workerd";
 
@@ -69,6 +70,7 @@ export class Storefront extends StorefrontEntrypoint {
 
   async scan(params) {
     const signIn = read(params.credential.credentials);
+    if (signIn.mode === "slow") await new Promise((done) => setTimeout(done, 4000));
     const first = params.cursor === "";
     const page = {
       books: [{
@@ -396,4 +398,64 @@ async fn a_sign_in_a_branch_keeps_is_not_renewed_here() {
     assert!(guest.kept_elsewhere("kept").await.unwrap());
     assert_eq!(rotator.sent_next("kept").await, "t");
     assert_eq!(rotator.stored("kept").await, "t");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refresh_does_not_wait_for_another_accounts_call() {
+    let rotator = rotator().await;
+    // Opens the guest.
+    rotator.sign_in("open", "fresh").await;
+    rotator.sent_next("open").await;
+    rotator.sign_in("slow", "slow").await;
+    rotator.sign_in("renew", "renew").await;
+    let opts = options();
+    let mut pass = rotator.pass(&opts, "slow", ReadySignIn::just_renewed(blob("t", "slow")));
+    let page = pass.page("2", "");
+    tokio::pin!(page);
+    let refresh = async {
+        // Lets the page reach the guest first.
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        rotator.sent_next("renew").await
+    };
+    tokio::select! {
+        biased;
+        page = &mut page => panic!("the refresh waited for the page: {page:?}"),
+        sent = refresh => assert_eq!(sent, "t+"),
+    }
+    assert_eq!(titles(&page.await.unwrap()), ["sent t"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_renewed_sign_in_the_library_cannot_store_yet_is_stored_once_it_can() {
+    use sea_orm::ConnectionTrait as _;
+
+    let rotator = rotator().await;
+    rotator.sign_in("a", "renew").await;
+    let db = rotator.store.db();
+    db.execute_unprepared(
+        "CREATE TRIGGER full_disk BEFORE UPDATE ON encrypted_secrets \
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+    )
+    .await
+    .unwrap();
+    // Given up at once here, so the refresh fails.
+    let impatient = GuestRefresh {
+        save_for: std::time::Duration::ZERO,
+        ..rotator.source.guest_refresh(&rotator.scope)
+    };
+    assert!(impatient
+        .refresh("a", blob("t", "renew"), REFRESH_AHEAD)
+        .await
+        .is_err());
+    assert_eq!(rotator.stored("a").await, "t");
+
+    // The store used `t` up, so the call waits for the renewed one.
+    let (sent, ()) = tokio::join!(rotator.sent_next("a"), async {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        db.execute_unprepared("DROP TRIGGER full_disk")
+            .await
+            .unwrap();
+    });
+    assert_eq!(sent, "t+");
+    assert_eq!(rotator.stored("a").await, "t+");
 }

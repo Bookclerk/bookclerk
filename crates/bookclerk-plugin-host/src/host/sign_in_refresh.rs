@@ -33,6 +33,12 @@ pub(crate) const REFRESH_AHEAD: Duration = Duration::from_secs(30 * 60);
 /// guest is asked again.
 const RECHECK: Duration = Duration::from_secs(15 * 60);
 
+/// The refresh ends before an idle guest does.
+const _: () = assert!(
+    REFRESH_START.as_secs() + REFRESH_LIMIT.as_secs() + SAVE_LIMIT.as_secs()
+        < crate::STOREFRONT_IDLE_TIMEOUT.as_secs()
+);
+
 /// How long a sign-in is used as stored after a refresh failed, and the
 /// least time between two refreshes of one sign-in.
 const RETRY: Duration = Duration::from_secs(60);
@@ -44,15 +50,27 @@ const LEASE_TTL: Duration = Duration::from_secs(90);
 /// How often a held lease is renewed.
 const LEASE_RENEW: Duration = Duration::from_secs(30);
 
-/// Longest a guest may take to answer `refreshCredentials`: a store that
-/// never answers must not hold the account's lease for good.
-pub(crate) const REFRESH_TIMEOUT: Duration = Duration::from_secs(2 * 60);
+/// Longest a refresh may take to start at the guest while its lease is held:
+/// only a guest that is still opening makes it wait.
+pub(crate) const REFRESH_START: Duration = Duration::from_secs(30);
 
-/// Longest [`RefreshLease::take`] waits for another node's refresh: past
-/// [`REFRESH_TIMEOUT`], after which a live node gives the lease back, and
-/// [`LEASE_TTL`], after which a dead one loses it. So a caller seldom has to
-/// go on with a sign-in another node is still renewing.
-const LEASE_WAIT: Duration = Duration::from_secs(150);
+/// Longest a guest may take to answer `refreshCredentials` before the host
+/// drops the call: a store that never answers must not hold the account's
+/// lease for good. It is past [`READY_WAIT`], since the store may already
+/// have used the old token up, and only the answer has the new one. With
+/// [`REFRESH_START`] and [`SAVE_LIMIT`] it stays under the storefront's idle
+/// timeout, so a refresh nobody waits for ends before its guest is put to
+/// sleep.
+pub(crate) const REFRESH_LIMIT: Duration = Duration::from_secs(3 * 60);
+
+/// How long a renewed sign-in is offered to a library that cannot store it.
+pub(crate) const SAVE_LIMIT: Duration = Duration::from_secs(60);
+
+/// Longest a call waits for its sign-in, and [`RefreshLease::take`] for
+/// other refreshes of it: past [`LEASE_TTL`], after which a dead node loses
+/// the lease. The call then goes ahead with the stored sign-in, while a
+/// refresh already running finishes and stores its answer.
+const READY_WAIT: Duration = Duration::from_secs(150);
 
 /// Pause between two attempts to take a lease another node holds.
 const LEASE_POLL: Duration = Duration::from_millis(500);
@@ -123,8 +141,8 @@ impl RefreshLease {
             .map(Result::ok)
     }
 
-    /// Takes the account's lease, waiting for this process's other refresh
-    /// of it to end, and up to two and a half minutes for another node's.
+    /// Takes the account's lease, waiting up to two and a half minutes for
+    /// other refreshes of it, in this process and on other nodes, to end.
     ///
     /// # Arguments
     ///
@@ -134,7 +152,7 @@ impl RefreshLease {
     ///
     /// # Returns
     ///
-    /// `None` when another node still holds the lease after the wait.
+    /// `None` when another refresh still runs after the wait.
     ///
     /// # Errors
     ///
@@ -144,10 +162,22 @@ impl RefreshLease {
         plugin_key: &str,
         account_id: &str,
     ) -> bookclerk_library::Result<Option<Self>> {
-        let mut process = bookclerk_source::account_refresh_lock(plugin_key, account_id)
-            .lock_owned()
-            .await;
-        let give_up = tokio::time::Instant::now() + LEASE_WAIT;
+        let give_up = tokio::time::Instant::now() + READY_WAIT;
+        match process_lock(plugin_key, account_id, give_up).await {
+            Some(process) => Self::poll(store, plugin_key, account_id, process, give_up).await,
+            None => Ok(None),
+        }
+    }
+
+    /// Tries for the library lease until `give_up`, holding the account's
+    /// process-wide lock; `None` when another node still has it then.
+    async fn poll(
+        store: &LibraryStore,
+        plugin_key: &str,
+        account_id: &str,
+        mut process: tokio::sync::OwnedMutexGuard<()>,
+        give_up: tokio::time::Instant,
+    ) -> bookclerk_library::Result<Option<Self>> {
         loop {
             match Self::attempt(store, plugin_key, account_id, process).await? {
                 Ok(lease) => return Ok(Some(lease)),
@@ -211,6 +241,19 @@ impl RefreshLease {
     }
 }
 
+/// The account's process-wide refresh lock, or `None` when another refresh
+/// in this process still holds it at `give_up`.
+async fn process_lock(
+    plugin_key: &str,
+    account_id: &str,
+    give_up: tokio::time::Instant,
+) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+    let lock = bookclerk_source::account_refresh_lock(plugin_key, account_id);
+    tokio::time::timeout_at(give_up, lock.lock_owned())
+        .await
+        .ok()
+}
+
 /// The current time in UTC Unix milliseconds.
 fn now_ms() -> u64 {
     u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or(0)
@@ -248,8 +291,9 @@ fn next_due(now: u64, valid_until: Option<u64>) -> u64 {
 
 /// What one storefront session knows about its accounts' sign-ins: when each
 /// is next due a refresh.
-#[derive(Debug, Default)]
 pub(crate) struct SignIns {
+    /// Longest a call waits for its sign-in ([`READY_WAIT`]).
+    wait: Duration,
     /// By account id, the SHA-256 of the sign-in last looked at and when it
     /// is due (UTC Unix milliseconds). Another sign-in is due at once.
     due: Mutex<HashMap<String, ([u8; 32], u64)>>,
@@ -258,7 +302,25 @@ pub(crate) struct SignIns {
     unsupported: AtomicBool,
 }
 
+impl Default for SignIns {
+    fn default() -> Self {
+        Self {
+            wait: READY_WAIT,
+            due: Mutex::default(),
+            unsupported: AtomicBool::new(false),
+        }
+    }
+}
+
 impl SignIns {
+    /// `credentials`, the stored sign-in of `account_id`, with when it is due.
+    fn ready(&self, account_id: &str, credentials: Vec<u8>) -> ReadySignIn {
+        ReadySignIn {
+            due_at: self.due_at(account_id, &credentials),
+            credentials,
+        }
+    }
+
     /// When `credentials` is next due a refresh, `0` when nothing is known
     /// about it.
     fn due_at(&self, account_id: &str, credentials: &[u8]) -> u64 {
@@ -361,7 +423,8 @@ pub(crate) async fn stored_sign_in(
 ///
 /// A refresh that fails is logged and the stored sign-in is used, so the
 /// call itself reports what is wrong. The refresh runs in a task of its own:
-/// a caller that stops waiting does not lose the renewed token.
+/// a caller that stops waiting does not lose the renewed token, and the call
+/// waits for it at most two and a half minutes ([`READY_WAIT`]).
 ///
 /// # Arguments
 ///
@@ -390,33 +453,46 @@ where
     F: FnOnce(Vec<u8>) -> Fut + Send + 'static,
     Fut: Future<Output = bookclerk_source::Result<Option<CredentialRefresh>>> + Send,
 {
-    let Some(credentials) = stored_sign_in(scope, account_id).await? else {
+    let give_up = tokio::time::Instant::now() + sign_ins.wait;
+    let Some(stored) = stored_sign_in(scope, account_id).await? else {
         return Ok(None);
     };
-    let ready = ReadySignIn {
-        due_at: sign_ins.due_at(account_id, &credentials),
-        credentials,
-    };
+    let ready = sign_ins.ready(account_id, stored);
     if !ready.is_due() {
         return Ok(Some(ready));
     }
-    let sign_ins = Arc::clone(sign_ins);
-    let scope = scope.clone();
-    let account_id = account_id.to_string();
-    let task = bookclerk_config::task::spawn(async move {
-        refresh_under_lease(&sign_ins, &scope, &account_id, refresh).await
+    let task = bookclerk_config::task::spawn({
+        let sign_ins = Arc::clone(sign_ins);
+        let scope = scope.clone();
+        let account_id = account_id.to_string();
+        async move { refresh_under_lease(&sign_ins, &scope, &account_id, give_up, refresh).await }
     });
-    task.await.map_err(|err| {
-        bookclerk_source::SourceError::api(format!("sign-in refresh task failed: {err}"))
-    })?
+    match tokio::time::timeout_at(give_up, task).await {
+        Ok(joined) => joined.map_err(|err| {
+            bookclerk_source::SourceError::api(format!("sign-in refresh task failed: {err}"))
+        })?,
+        Err(_) => {
+            tracing::warn!(
+                plugin_key = scope.plugin_key(),
+                account_id,
+                "a sign-in refresh is taking long; using the stored sign-in, and the refresh's \
+                 result is stored when it finishes"
+            );
+            // Not asked again while that refresh may still run, so a store
+            // that hangs does not make each call wait in turn.
+            let due_at = now_ms().saturating_add(millis(REFRESH_LIMIT));
+            use_stored(sign_ins, scope, account_id, due_at).await
+        }
+    }
 }
 
 /// Takes the account's lease, then loads, renews and stores its sign-in, as
-/// [`ready_sign_in`] describes.
+/// [`ready_sign_in`] describes. Gives up on the lease at `give_up`.
 async fn refresh_under_lease<F, Fut>(
     sign_ins: &SignIns,
     scope: &SourceScope,
     account_id: &str,
+    give_up: tokio::time::Instant,
     refresh: F,
 ) -> bookclerk_source::Result<Option<ReadySignIn>>
 where
@@ -424,20 +500,35 @@ where
     Fut: Future<Output = bookclerk_source::Result<Option<CredentialRefresh>>>,
 {
     let plugin_key = scope.plugin_key();
-    let lease = match RefreshLease::take(scope.store(), plugin_key, account_id).await {
-        Ok(lease) => lease,
-        Err(err) => {
-            tracing::warn!(plugin_key, account_id, error = %err, "sign-in refresh lease unavailable");
-            None
+    let mut lease = None;
+    // Another refresh may run for that long after this one gave up on it.
+    let mut again = REFRESH_LIMIT;
+    if let Some(process) = process_lock(plugin_key, account_id, give_up).await {
+        // Whoever held the lock may have settled it, so callers that waited
+        // together do not each wait for the lease in turn.
+        let Some(stored) = stored_sign_in(scope, account_id).await? else {
+            return Ok(None);
+        };
+        let ready = sign_ins.ready(account_id, stored);
+        if !ready.is_due() {
+            return Ok(Some(ready));
         }
-    };
+        lease = RefreshLease::poll(scope.store(), plugin_key, account_id, process, give_up)
+            .await
+            .unwrap_or_else(|err| {
+                tracing::warn!(plugin_key, account_id, error = %err, "sign-in refresh lease unavailable");
+                again = RETRY;
+                None
+            });
+    }
     let Some(lease) = lease else {
         tracing::warn!(
             plugin_key,
             account_id,
-            "sign-in not refreshed ahead: another node is refreshing it"
+            "sign-in not refreshed ahead: its refresh lease is not free"
         );
-        return use_stored(sign_ins, scope, account_id, now_ms() + millis(RETRY)).await;
+        let due_at = now_ms().saturating_add(millis(again));
+        return use_stored(sign_ins, scope, account_id, due_at).await;
     };
     let ready = renew(sign_ins, scope, account_id, refresh).await;
     lease.release().await;
@@ -456,13 +547,10 @@ where
     Fut: Future<Output = bookclerk_source::Result<Option<CredentialRefresh>>>,
 {
     // Read again: the refresh this one waited for may have replaced it.
-    let Some(credentials) = stored_sign_in(scope, account_id).await? else {
+    let Some(stored) = stored_sign_in(scope, account_id).await? else {
         return Ok(None);
     };
-    let ready = ReadySignIn {
-        due_at: sign_ins.due_at(account_id, &credentials),
-        credentials,
-    };
+    let ready = sign_ins.ready(account_id, stored);
     if !ready.is_due() {
         return Ok(Some(ready));
     }

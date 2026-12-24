@@ -514,6 +514,16 @@ impl ContentSource for OnDemandSource {
             .await
     }
 
+    async fn refresh_credentials(
+        &self,
+        scope: &SourceScope,
+        account_id: &str,
+        within: Duration,
+    ) -> bookclerk_source::Result<Option<bookclerk_source::CredentialRefresh>> {
+        let (guest, _busy) = self.awake().await?;
+        guest.refresh_credentials(scope, account_id, within).await
+    }
+
     async fn catalog_detail_by_isbn(
         &self,
         isbn: &str,
