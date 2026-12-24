@@ -306,7 +306,10 @@ pub struct SplitJson {
 
 /// Turns the waiting changes of everyone's state and review of `work_id`
 /// into records for their linked libraries.
-async fn settle_changes(library: &LibraryStore, work_id: &str) -> bookclerk_library::Result<()> {
+async fn settle_changes(
+    library: &bookclerk_library::LibraryStore,
+    work_id: &str,
+) -> bookclerk_library::Result<()> {
     let origin = bookclerk_control_plane::load_library_row(library)
         .await?
         .map_or_else(|| "library".to_string(), |row| row.library_id);
