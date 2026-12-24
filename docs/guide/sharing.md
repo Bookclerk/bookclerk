@@ -55,6 +55,12 @@ What each patron has listened to is shared the same way, with a switch
 beside each of those: **Show me on the Stats page**, and **Let patrons see
 each other on the Stats page**.
 
+Reviews are shared this way too: other patrons read what you wrote about a
+book, with your name and stars, on its page. The switches are **Show my
+reviews** and **Show patrons' reviews to each other**. Turning off your own
+also hides the other patrons' reviews from you. Stars without a review stay
+yours alone.
+
 ## Limit what a patron sees
 
 An Owner or Administrator can limit which books a Member sees, for

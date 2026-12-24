@@ -656,7 +656,8 @@ function workDetail(id: string) {
         published_at: "2024-03-01",
         duration_minutes: b.minutes,
         acquire_status: b.status,
-        identifiers: [],
+        // The one book Audible knows, whose reviews its page shows.
+        identifiers: b.id === "w-hound" ? [{ scheme: "asin", value: HOUND_ASIN }] : [],
         languages: [{ language: "en", expression_id: `x-${b.id}` }],
         listings: [
           {
@@ -2099,7 +2100,11 @@ function signedIn(viewer: "owner" | "operator"): Routes {
     }),
     "GET /api/auth/sessions": () => ({ json: { sessions: SESSIONS } }),
     "GET /api/sharing": () => ({
-      json: { places: { library: true, me: true }, stats: { library: true, me: true } },
+      json: {
+        places: { library: true, me: true },
+        stats: { library: true, me: true },
+        reviews: { library: true, me: true },
+      },
     }),
     "GET /api/users/default-controls": () => ({
       json: {
@@ -2312,6 +2317,47 @@ function signedIn(viewer: "owner" | "operator"): Routes {
       const titles = queries(body);
       return { json: { results: titles.map(metaFor), incomplete: titles.map(() => false) } };
     },
+    // The Hound is rated in three places, every other title at one store.
+    "POST /api/discover/title-ratings": (body) => {
+      const title = (body as { title?: string } | null)?.title ?? "";
+      const held = title === "The Hound of the Baskervilles";
+      return {
+        json: {
+          sources: [
+            {
+              source: "audible",
+              name: "Audible",
+              overall: 4.6,
+              performance: 4.7,
+              story: 4.5,
+              rating_count: 12840,
+              review_count: 932,
+            },
+            ...(held
+              ? [
+                  { source: "libro", name: "Libro.fm", overall: 4.8, rating_count: 214 },
+                  {
+                    source: "openlibrary",
+                    name: "Open Library",
+                    overall: 4.1,
+                    rating_count: 3051,
+                  },
+                ]
+              : []),
+          ],
+        },
+      };
+    },
+    "POST /api/discover/title-reviews": () => ({
+      json: {
+        asin: HOUND_ASIN,
+        reviews: STORE_REVIEWS,
+        page: 1,
+        page_size: 20,
+        has_more: false,
+        sort_by: "MostHelpful",
+      },
+    }),
     // Every title has a sample: a held book's own, else a store's, so the
     // details show the sample control.
     "POST /api/discover/title-sample": (body) => {
@@ -2885,6 +2931,122 @@ function entityAnswer(pathname: string, role: string | null): Answer | undefined
   return undefined;
 }
 
+/** The ASIN of the one sample book Audible sells. */
+const HOUND_ASIN = "B0SAMPLE01";
+
+/** What other patrons wrote about The Hound of the Baskervilles. */
+const PATRON_REVIEWS = [
+  {
+    author: { user_id: 3, display_name: "Kit Patron", avatar_source: "monogram" },
+    title: "Best heard after dark",
+    text: "I saved the last three chapters for a foggy evening walk, and regretted it at every hedge. Theo Marsh gives Watson a dry warmth that makes the moor feel twice as cold.",
+    rating_overall: 5,
+    rating_performance: 5,
+    rating_story: 4.5,
+    written_at: ago(9 * DAY),
+  },
+  {
+    author: { user_id: 2, display_name: "Sam Listener", avatar_source: "monogram" },
+    title: null,
+    text: "A slow start, then I could not stop.",
+    rating_overall: 4,
+    rating_performance: null,
+    rating_story: null,
+    written_at: ago(40 * DAY),
+  },
+];
+
+/** What Audible's listeners wrote about it: prose, and one guided review. */
+const STORE_REVIEWS = [
+  {
+    id: "r-1",
+    title: "The definitive reading",
+    author_name: "MoorWalker",
+    body: "I have owned four recordings of this book. This is the one I keep. The pacing is patient where it needs to be, and the voices stay distinct without ever becoming cartoons. The scene on the railway platform alone is worth the price, and the ending lands exactly as it should. If you have only seen the films, start here: the book is stranger, funnier and a good deal sadder than any of them.",
+    overall_rating: 5,
+    performance_rating: 5,
+    story_rating: 5,
+    submitted_at: "2025-11-02T09:00:00Z",
+  },
+  {
+    id: "r-2",
+    title: "Would you listen again?",
+    author_name: "Sherlockian",
+    body: JSON.stringify([
+      {
+        type: "overall",
+        question: "What made the experience of listening the most enjoyable?",
+        answer: "Watson alone on the moor, writing his letters.",
+      },
+      {
+        type: "narration",
+        question: "Which character was your favourite?",
+        answer: "Mrs. Barrymore, who says very little and means all of it.",
+      },
+    ]),
+    overall_rating: 4,
+    performance_rating: 5,
+    story_rating: 4,
+    submitted_at: "2025-08-19T09:00:00Z",
+  },
+  {
+    id: "r-3",
+    title: "Good, a little quiet",
+    author_name: "Commuter",
+    body: "Lovely in headphones, hard to hear on the train.",
+    overall_rating: 3,
+    performance_rating: 3,
+    story_rating: 4,
+    submitted_at: "2025-06-01T09:00:00Z",
+  },
+];
+
+/**
+ * What a book's own page reads: the stores' card of a work or a product,
+ * and what other patrons wrote.
+ *
+ * @param pathname - Request path.
+ * @returns The answer, or undefined for another path.
+ */
+function bookPageAnswer(pathname: string): Answer | undefined {
+  const reviews = /^\/api\/works\/([^/]+)\/reviews$/.exec(pathname);
+  if (reviews) {
+    const written = reviews[1] === "w-hound" ? PATRON_REVIEWS : [];
+    return {
+      json: {
+        enabled: true,
+        sharing: true,
+        reviews: written,
+        total: written.length,
+        rating: {
+          // Three patrons' stars at least make a mean.
+          overall: null,
+          performance: null,
+          story: null,
+          rating_count: 0,
+          performance_count: 0,
+          story_count: 0,
+        },
+        page: 1,
+        has_more: false,
+      },
+    };
+  }
+  const work = /^\/api\/works\/([^/]+)\/card$/.exec(pathname)?.[1];
+  const product = /^\/api\/store-books\/[^/]+\/([^/]+)$/.exec(pathname)?.[1];
+  if (!work && !product) return undefined;
+  const at = SUGGESTIONS.findIndex((s) => s.id === work || `p-${s.key}` === product);
+  const card =
+    at >= 0
+      ? suggestion(SUGGESTIONS[at]!, at)
+      : work === SIGN_OF_FOUR.work_id || product === "p-sign"
+        ? SIGN_OF_FOUR
+        : null;
+  return card
+    ? { json: { held: false, recording_held: false, card } }
+    : { status: 404, json: { error: "book not found" } };
+}
+
 /**
  * The sample answer to one API request.
  *
@@ -2918,6 +3080,8 @@ export function answer(
   if (viewer !== "signed-out") {
     const entity = method === "GET" ? entityAnswer(pathname, role) : undefined;
     if (entity) return entity;
+    const bookPage = method === "GET" ? bookPageAnswer(pathname) : undefined;
+    if (bookPage) return bookPage;
     const listed = method === "GET" ? libraryAnswer(pathname, search) : undefined;
     if (listed) return listed;
     const tags = /^\/api\/library\/works\/([^/]+)\/tags$/.exec(pathname);

@@ -19,7 +19,7 @@ calls and the rules behind them. The decisions are in the
 | `playback_furthest` | Person, edition and language | The furthest place heard, which only rises                                              |
 | `playback_sessions` | Stretch of listening | The edition, the language it plays, the player's kind and name, where it started and stopped, and time listened |
 | `bookmarks`         | Marked place         | Position and a note                                                                      |
-| `patron_sharing`    | Person who chose     | Whether they show the other patrons their place in a book, and their [listening](stats.md) |
+| `patron_sharing`    | Person who chose     | Whether they show the other patrons their place in a book, the reviews they wrote, and their [listening](stats.md) |
 
 All five belong to one library user and are removed with the user. The
 time heard is also kept by quarter hour, for the [stats](stats.md).
@@ -42,7 +42,7 @@ book may listen to it.
 | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
 | `GET /api/library/editions/{id}/playback`           | Whether this server can play the edition for the caller, its tracks and chapters, and the caller's progress and bookmarks |
 | `GET /api/library/editions/{id}/patrons`            | How far the caller and the other patrons are in the book (see [Other patrons' places](#other-patrons-places)) |
-| `GET /api/sharing`, `PATCH /api/sharing/me`         | Whether places and listening are shown, and the caller's own choices |
+| `GET /api/sharing`, `PATCH /api/sharing/me`         | Whether places, written reviews and listening are shown, and the caller's own choices |
 | `POST /api/playback/sessions`                       | Open a play session: tracks with stream paths, and where to start                                            |
 | `POST /api/playback/sessions/{id}/sync`             | Report the position while playing                                                                            |
 | `POST /api/playback/sessions/{id}/close`            | Send the last report and end the session                                                                     |
@@ -262,6 +262,24 @@ finished the book.
 A place heard in another language is matched by chapter in the same way.
 It is not comparable when the library has no chapters for that language,
 or does not know which language the edition's own chapters are in.
+
+## Sharing reviews
+
+A patron's written review, with the stars they gave, is shown to the other
+patrons on the book's page (`GET /api/works/{work_id}/reviews`). It is
+shared the way places are:
+
+- the library's switch, `PATCH /api/sharing/library` with
+  `{"reviews": false}`, hides everybody's (**Settings → What patrons can
+  do**);
+- a patron's own choice, `PATCH /api/sharing/me` with `{"reviews": false}`,
+  hides theirs from the others and the others' from them. The review form
+  on a book's page offers it, and so does **Settings → Your account**.
+
+Both start on, so reviews written earlier are shown too. The server leaves
+the reviews out itself, and the page says who can read what you write. The
+two choices are independent of places: a patron can hide one and show the
+other. Stars without a review are never shared.
 
 ## The desktop window
 

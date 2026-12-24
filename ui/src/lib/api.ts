@@ -868,11 +868,11 @@ function normalizeRole(raw: string | undefined): AuthRole | undefined {
 }
 
 /**
- * Reads a JSON answer.
+ * Reads a JSON answer, or throws what the daemon said.
  *
- * @param res - The answer.
- * @returns Its body.
- * @throws ApiError with the server's words when the answer is a refusal.
+ * @param res - The response.
+ * @returns The decoded body.
+ * @throws ApiError with the status and the daemon's message.
  */
 export async function parseJson<T>(res: Response): Promise<T> {
   if (!res.ok) {
