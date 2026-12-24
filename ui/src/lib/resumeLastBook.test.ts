@@ -41,6 +41,11 @@ describe("resumeLastBook", () => {
     expect(player.drop).toHaveBeenCalledTimes(1);
   });
 
+  it("asks for unfinished books only, since opening a finished one starts it over", async () => {
+    await resumeLastBook(() => true);
+    expect(fetchPlaybackProgress).toHaveBeenCalledWith({ limit: 1 });
+  });
+
   it("loads nothing once the player was closed while the book was read", async () => {
     const wanted = vi
       .fn(() => true)

@@ -1,6 +1,6 @@
 /**
  * What plays without a press: the next book in Up next when one ends, and
- * the book heard last when the full player is opened by its address.
+ * the last unfinished book when the full player is opened by its address.
  *
  * @module
  */
@@ -115,8 +115,10 @@ export function goOnWhenBookEnds(): () => void {
 }
 
 /**
- * Loads the book the listener heard last, paused where they were. A book
- * they start meanwhile is left alone.
+ * Loads the last book the listener has not finished, paused where they
+ * were. A finished one is passed over: opening it would start it over and
+ * take its finished mark away, which a reload must not do. A book they
+ * start meanwhile is left alone.
  *
  * @param wanted - Whether it is still asked for once the answer is there.
  * @returns Whether a book is loaded now.

@@ -30,8 +30,8 @@ everything else is in the full player.
 
 Press the cover or the title to open the **full player**. The arrow at
 its top left, the Escape key and your browser's Back button close it
-again. It has an address of its own, so a reload opens it on the book you
-heard last, paused where you were.
+again. It has an address of its own, so a reload opens it on the last book
+you have not finished, paused where you were.
 
 Only one book plays at a time. Starting another book stops the first and
 keeps its place.

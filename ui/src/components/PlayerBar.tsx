@@ -18,7 +18,7 @@ import { usePlayerState, useSampleState, webPlayer, webSamplePlayer } from "@/li
  * Leaving the signed-in app (signing out) stops both.
  *
  * The full player has an address (`?player=`), so a reload opens it again
- * on the book heard last, paused.
+ * on the last unfinished book, paused.
  */
 export function PlayerBar() {
   const player = webPlayer();
