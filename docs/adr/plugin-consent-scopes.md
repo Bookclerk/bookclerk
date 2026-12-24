@@ -59,7 +59,8 @@ read and write apart, that a person can turn down one by one.
    the other way around.
 8. **The decision is made where the event is handed over.** The host checks
    the approved scopes when it routes an event, again when it delivers it,
-   and on every read, so a queued event does not outlive its consent.
+   on every read, and when an event would wake a suspended delivery, so
+   neither a queued event nor a saved wake filter outlives its consent.
 9. **The Administrator decides for the library.** Patrons have no switch of
    their own yet. A branch's operator approves the same scopes for what runs
    on their machine.

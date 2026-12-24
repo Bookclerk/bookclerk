@@ -25,12 +25,12 @@ use crate::entities::{
 };
 use crate::error::{LibraryError, Result};
 use crate::models::{
-    catalog_subscribers_for_event, collapse_live_subscriber_nodes, event_matches_wake_grants,
+    catalog_subscribers_for_event, collapse_live_subscriber_nodes, event_may_wake,
     is_valid_queue_name, job_backoff_run_after, queue_name_or_bus, subscription_matches_event,
     AcquireStatus, DomainEventRecord, EventCatalogSubscription, EventDeliveryFence,
-    EventDeliveryMetrics, EventDeliveryRecord, EventFacts, EventStreamPage, EventStreamRead,
-    EventStreamStart, EventSubscriber, EventSubscriberCatalogRecord, EventSubscriberNodeRecord,
-    PendingWakeProgress, PublishDomainEventOutcome, PublishDomainEventSpec, CORE_EVENTS_QUEUE,
+    EventDeliveryMetrics, EventDeliveryRecord, EventStreamPage, EventStreamRead, EventStreamStart,
+    EventSubscriber, EventSubscriberCatalogRecord, EventSubscriberNodeRecord, PendingWakeProgress,
+    PublishDomainEventOutcome, PublishDomainEventSpec, CORE_EVENTS_QUEUE,
     EVENT_DELIVERY_DEFAULT_RETENTION_SECS, EVENT_RESOURCE_CLASS_NETWORK,
     EVENT_SUBSCRIBER_HEARTBEAT_TTL_SECS, HOST_CONSUMER_PREFIX, QUEUE_CONTENT_TYPE_BYTES,
     QUEUE_CONTENT_TYPE_JSON, QUEUE_CONTENT_TYPE_TEXT,
@@ -3698,7 +3698,78 @@ pub(crate) async fn publish_domain_event_on<C: ConnectionTrait>(
     }
 }
 
+/// The live subscriptions of `plugins`, by plugin: the union over the enabled
+/// rows whose heartbeat is current. A plugin no live node registers has no
+/// entry; one that live nodes only disable has an empty one.
+///
+/// # Arguments
+///
+/// * `db` - Where to read.
+/// * `plugins` - Subscriber ids, as on the deliveries.
+/// * `page` - Most rows one read returns.
+/// * `in_chunk` - Most ids one statement binds.
+///
+/// # Errors
+///
+/// Returns [`LibraryError::Orm`] when a read fails.
+async fn live_subscriptions_on<C: ConnectionTrait>(
+    db: &C,
+    plugins: &std::collections::BTreeSet<String>,
+    page: u64,
+    in_chunk: usize,
+) -> Result<std::collections::HashMap<String, Vec<EventCatalogSubscription>>> {
+    let page = page.max(1);
+    let cutoff = (Utc::now() - Duration::seconds(EVENT_SUBSCRIBER_HEARTBEAT_TTL_SECS)).to_rfc3339();
+    let plugins: Vec<String> = plugins.iter().cloned().collect();
+    let mut nodes = Vec::new();
+    // Five binds go to the heartbeat, the keyset and the page.
+    for chunk in plugins.chunks(in_chunk.saturating_sub(5).max(1)) {
+        let mut after: Option<(String, String)> = None;
+        loop {
+            let mut query = event_subscriber_nodes::Entity::find()
+                .filter(event_subscriber_nodes::Column::HeartbeatAt.gte(cutoff.clone()))
+                .filter(event_subscriber_nodes::Column::PluginId.is_in(chunk.to_vec()));
+            if let Some((plugin_id, node_id)) = &after {
+                query = query.filter(
+                    Condition::any()
+                        .add(event_subscriber_nodes::Column::PluginId.gt(plugin_id.clone()))
+                        .add(
+                            Condition::all()
+                                .add(event_subscriber_nodes::Column::PluginId.eq(plugin_id.clone()))
+                                .add(event_subscriber_nodes::Column::NodeId.gt(node_id.clone())),
+                        ),
+                );
+            }
+            let rows = query
+                .order_by_asc(event_subscriber_nodes::Column::PluginId)
+                .order_by_asc(event_subscriber_nodes::Column::NodeId)
+                .limit(page)
+                .all(db)
+                .await
+                .map_err(LibraryError::Orm)?;
+            let full = u64::try_from(rows.len()).unwrap_or(u64::MAX) >= page;
+            after = rows
+                .last()
+                .map(|row| (row.plugin_id.clone(), row.node_id.clone()));
+            for row in rows {
+                nodes.push(map_node_row(row)?);
+            }
+            if !full || after.is_none() {
+                break;
+            }
+        }
+    }
+    Ok(collapse_live_subscriber_nodes(&nodes)
+        .into_iter()
+        .map(|record| (record.plugin_id, record.subscriptions))
+        .collect())
+}
+
 /// Process one delivery page for a claimed `wake_pending` event, then persist cursor.
+///
+/// A delivery wakes only under what its plugin may see now
+/// ([`event_may_wake`]), so a scope refused while it slept no longer tells it
+/// anything.
 ///
 /// Cursor release and finish require `wake_lease_owner = owner` and `wake_pending = 1`.
 /// Zero rows affected is fence loss: do not overwrite another owner’s cursor.
@@ -3762,6 +3833,9 @@ where
             account_by_id.insert(parent.id, parent.account_id);
         }
     }
+    let subscribers: std::collections::BTreeSet<String> =
+        rows.iter().map(|row| row.plugin_id.clone()).collect();
+    let live = live_subscriptions_on(db, &subscribers, page, in_chunk).await?;
     let mut ids = Vec::new();
     for delivery in rows {
         cursor_at.clone_from(&delivery.created_at);
@@ -3771,16 +3845,11 @@ where
         {
             continue;
         }
-        if event_matches_wake_grants(
+        if event_may_wake(
             &delivery.wake_grants_json,
             &delivery.wake_filter_json,
-            &EventFacts {
-                event_type: &event.event_type,
-                schema_version: event.schema_version,
-                account_id: &event.account_id,
-                source: &event.source,
-                payload: &event.payload,
-            },
+            &event.facts(),
+            live.get(&delivery.plugin_id).map(Vec::as_slice),
         ) {
             ids.push(delivery.id);
         }
