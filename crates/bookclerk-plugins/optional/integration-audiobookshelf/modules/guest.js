@@ -278,7 +278,9 @@ export async function syncListening(state, ctx, nowMs) {
     return serialized(state, async () => {
         const sync = await collectListeningChanges(client, ctx.db, nowMs);
         if (!sync.complete) {
-            console.info("Audiobookshelf listening sync reached its request budget; the next sync goes on from there");
+            console.info(ctx.db === undefined
+                ? "Audiobookshelf listening sync reached its request budget; without its database the next sync starts over"
+                : "Audiobookshelf listening sync reached its request budget; the next sync goes on from there");
         }
         return sync.rows;
     });
