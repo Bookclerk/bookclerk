@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils";
 
 /** What pressing the parts of a result does. */
 export type ResultHandlers = {
-  /** Opens its details. */
+  /** Opens its page. */
   onOpen: (title: CatalogTitle) => void;
   /** Wishes for it. */
   onWishlist: (title: CatalogTitle) => void;
@@ -128,7 +128,7 @@ export function PriceLine({
 }
 
 /**
- * A result's name, which opens its details.
+ * A result's name, which opens its page.
  *
  * @param props - The result, the press, whether a long name takes two
  *   lines, and the heading's level and classes.
@@ -165,7 +165,7 @@ export function TitleButton({
 }
 
 /**
- * A result's cover, which opens its details for a pointer; the keyboard
+ * A result's cover, which opens its page for a pointer; the keyboard
  * has the title beside it.
  *
  * @param props - The result, the press, the size to load, and the frame's
@@ -248,7 +248,7 @@ export type TitleCardProps = ResultHandlers & {
 /**
  * A book from the stores as a cover with its title, author, and the best
  * price or that the library has it. The buttons sit over the cover while it
- * is pointed at; a touch screen finds them in the details.
+ * is pointed at; a touch screen finds them on its page.
  *
  * @param props - The book, its prices, and what pressing its parts does.
  */

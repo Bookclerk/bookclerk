@@ -29,7 +29,7 @@ export type QuickResults = {
   wishlist: TitleRequest[];
   /** Whether a wish is being saved. */
   busy: boolean;
-  /** Opens a book's details. */
+  /** Opens a book's page. */
   onOpen: (title: CatalogTitle) => void;
   /** Wishes for a book. */
   onWishlist: (title: CatalogTitle) => void;

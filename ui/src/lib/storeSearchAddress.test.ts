@@ -1,11 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   newStoreSearch,
-  openBookFrom,
   readStoreSearchAddress,
   searchForText,
   storeSearchFromHandoff,
-  withOpenBook,
   writeStoreSearchAddress,
   type StoreSearchAddress,
 } from "@/lib/storeSearchAddress";
@@ -71,15 +69,6 @@ describe("a store search's address", () => {
     const written = writeStoreSearchAddress("?trace=abc&q=old&genre=horror", newStoreSearch("new"));
     expect(written).toBe("?trace=abc&q=new");
     expect(writeStoreSearchAddress(written, null)).toBe("?trace=abc");
-  });
-
-  it("names the book whose details are open", () => {
-    const open = withOpenBook("?q=voyage", "isbn:9781");
-    expect(openBookFrom(open)).toBe("isbn:9781");
-    expect(withOpenBook(open, null)).toBe("?q=voyage");
-    expect(openBookFrom("?q=voyage&book=")).toBeNull();
-    // A changed search has other results, so it closes the book.
-    expect(writeStoreSearchAddress(open, newStoreSearch("sea"))).toBe("?q=sea");
   });
 });
 

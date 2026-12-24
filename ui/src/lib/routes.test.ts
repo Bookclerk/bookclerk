@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  bookHomeView,
   entityFromPath,
   entityHomeView,
   isAppPath,
@@ -50,7 +51,7 @@ describe("syncUrlToView", () => {
   });
 
   it("leaves a store search behind on another page", () => {
-    const searched = "?q=voyage&sort=price&store=chirp&owned=hide&book=isbn%3A1";
+    const searched = "?q=voyage&sort=price&store=chirp&owned=hide";
     expect(syncFrom("/discover", searched, "library")).toBe("/library");
     expect(syncFrom("/discover", searched, "taste")).toBe("/taste");
     expect(syncFrom("/", searched, "discover")).toBe(`/discover${searched}`);
@@ -130,5 +131,15 @@ describe("keepsAddressAcrossSignIn", () => {
     expect(keepsAddressAcrossSignIn("callback")).toBe(false);
     expect(keepsAddressAcrossSignIn("clerk-callback")).toBe(false);
     expect(keepsAddressAcrossSignIn(null)).toBe(false);
+  });
+});
+
+describe("bookHomeView", () => {
+  it("is the view a book was opened from, else Discover", () => {
+    expect(bookHomeView("?from=library")).toBe("library");
+    expect(bookHomeView("?from=wishlist")).toBe("wishlist");
+    expect(bookHomeView("?from=taste")).toBe("taste");
+    expect(bookHomeView("?from=settings")).toBe("discover");
+    expect(bookHomeView("")).toBe("discover");
   });
 });

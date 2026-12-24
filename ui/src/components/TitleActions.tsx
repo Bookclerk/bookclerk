@@ -10,11 +10,12 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { detailIdentityKey } from "@/lib/bookDetail";
 import type { CatalogTitle } from "@/lib/catalogTitle";
 import { findSample, storeSampleFallback } from "@/lib/sample";
 import { useKeyChanged } from "@/lib/hooks";
 import type { SampleState } from "@/lib/samplePlayer";
-import { detailIdentityKey, titleDetailFromCatalog } from "@/lib/titleDetail";
+import { titleDetailFromCatalog } from "@/lib/titleDetail";
 import { cn } from "@/lib/utils";
 import { useSampleState, webPlayer, webSamplePlayer } from "@/lib/webPlayer";
 

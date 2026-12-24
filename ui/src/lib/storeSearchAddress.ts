@@ -104,9 +104,6 @@ const MAX_VALUES = 40;
 /** Longest search text or filter value an address may carry, in characters. */
 const MAX_VALUE_LENGTH = 200;
 
-/** The parameter that names the result whose details are open. */
-const OPEN_BOOK_PARAM = "book";
-
 /** The address parameters a store search owns. */
 export const STORE_SEARCH_PARAMS: readonly string[] = [
   "q",
@@ -120,7 +117,6 @@ export const STORE_SEARCH_PARAMS: readonly string[] = [
   "length",
   "owned",
   "voice",
-  OPEN_BOOK_PARAM,
   ...Object.values(NAME_PARAMS),
 ];
 
@@ -282,29 +278,4 @@ export function searchForText(state: StoreSearchAddress | null, q: string): Stor
     series: [],
     genres: [],
   };
-}
-
-/**
- * The book whose details an address has open.
- *
- * @param search - The address's query.
- * @returns The book's `work_key`, or `null` when no details are open.
- */
-export function openBookFrom(search: string): string | null {
-  return new URLSearchParams(search).get(OPEN_BOOK_PARAM)?.trim() || null;
-}
-
-/**
- * Names the book whose details are open in an address's query.
- *
- * @param search - The query now.
- * @param workKey - The book's `work_key`, or `null` to close its details.
- * @returns The new query, with its `?`, or an empty string.
- */
-export function withOpenBook(search: string, workKey: string | null): string {
-  const params = new URLSearchParams(search);
-  if (workKey) params.set(OPEN_BOOK_PARAM, workKey);
-  else params.delete(OPEN_BOOK_PARAM);
-  const text = params.toString();
-  return text ? `?${text}` : "";
 }

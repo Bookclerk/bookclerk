@@ -14,7 +14,6 @@ import {
   type CatalogTitle,
 } from "@/lib/catalogTitle";
 import { useOpenEntity } from "@/lib/entityNav";
-import { useLatest } from "@/lib/hooks";
 import { inAppClick } from "@/lib/links";
 import { CoversNearScreen } from "@/lib/nearScreen";
 import { pathForEntity } from "@/lib/routes";
@@ -34,9 +33,6 @@ import {
 import type { StoreSearchAddress, StoreSortKey } from "@/lib/storeSearchAddress";
 import { useMedia } from "@/lib/useMedia";
 import { cn } from "@/lib/utils";
-
-/** How many results are read to find the book an opened address names. */
-const WANTED_WITHIN = 96;
 
 /** The look of the row's choices. */
 const selectClass =
@@ -93,10 +89,6 @@ export type StoreSearchProps = {
   layout: StoreSearchLayout | null;
   /** The library's stores. */
   stores: readonly string[];
-  /** The `work_key` of a book the address has open; null for none. */
-  wantedBook: string | null;
-  /** Opens its details once it is among the results; null when it is not. */
-  onWantedBook: (title: CatalogTitle | null) => void;
   /** What pressing a result does. */
   handlers: ResultHandlers;
 };
@@ -114,8 +106,6 @@ export function StoreSearch({
   wishlist,
   layout,
   stores,
-  wantedBook,
-  onWantedBook,
   handlers,
 }: StoreSearchProps) {
   const results = useStoreResults(search, defaults, wishlist);
@@ -129,22 +119,11 @@ export function StoreSearch({
     () => results.titles.filter((title) => showsTitle(title, search)),
     [results.titles, search],
   );
-  const wanted = wantedBook ? titles.find((title) => title.work_key === wantedBook) : undefined;
-  const openWanted = useLatest(onWantedBook);
   const pages = useNamedPages(titles, search.q);
   const choices = defaults ? resolvedChoices(search, defaults) : null;
   const filtersOn = storeFilterCount(search);
 
-  // A book the address names is looked for in the first few pages, then given
-  // up, so its details never open by themselves later on.
-  const { answered, failure, more, next, searching, loadMore } = results;
-  const seen = results.titles.length;
-  useEffect(() => {
-    if (!wantedBook || searching || !answered || failure || next === "loading") return;
-    if (wanted) openWanted.current(wanted);
-    else if (more && next === "idle" && seen < WANTED_WITHIN) loadMore();
-    else openWanted.current(null);
-  }, [wantedBook, wanted, openWanted, searching, answered, failure, more, next, seen, loadMore]);
+  const { more, next, searching, loadMore } = results;
 
   // The next page is read when the end of the list comes near, and again
   // while it stays there: hiding owned books can leave a page empty.

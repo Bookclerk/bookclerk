@@ -353,6 +353,8 @@ export class Player {
   private recovery: Promise<void> | null = null;
   /** Closes not yet answered, so a later stop can wait for them too. */
   private readonly closing = new Set<Promise<boolean>>();
+  /** The last {@link Player.markFinished}, settled once it was answered. */
+  private marking: Promise<void> = Promise.resolve();
   /**
    * One function per close still waiting for reports; calling it sends that
    * close at once, as a `keepalive` request.
@@ -1169,9 +1171,21 @@ export class Player {
    * {@link PlayerState.error}, so whatever shows the player can say so and
    * offer the action again.
    *
+   * @returns Settles once the server has the mark.
    * @throws What the route threw, after the state shows it.
    */
-  async markFinished(): Promise<void> {
+  markFinished(): Promise<void> {
+    const marked = this.finishLoaded();
+    this.marking = marked.catch(() => {});
+    return marked;
+  }
+
+  /**
+   * What {@link Player.markFinished} does, up to the server's answer.
+   *
+   * @throws What the route threw, after the state shows it.
+   */
+  private async finishLoaded(): Promise<void> {
     const target = this.state.target;
     if (!target) return;
     await this.stop();
@@ -1188,6 +1202,18 @@ export class Player {
       }
       throw err;
     }
+  }
+
+  /**
+   * Waits until the server answered everything the player last told it
+   * about books it let go: each session's close, and a finished mark. The
+   * stored progress is up to date then.
+   *
+   * @returns Settles once all were answered, refusals included.
+   */
+  async settled(): Promise<void> {
+    await this.marking;
+    await Promise.all([...this.closing]);
   }
 
   /**

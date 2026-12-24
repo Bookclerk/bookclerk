@@ -27,12 +27,12 @@ import { descriptionPlainText } from "@/lib/safeHtml";
 import { heldEdition, soldAtText, storePrice, type TitlePrices } from "@/lib/storeSearch";
 import { cn } from "@/lib/utils";
 
-/** Genres a row names; the details have them all. */
+/** Genres a row names; its page has them all. */
 const ROW_GENRES = 3;
 
 /**
  * A result's own state: its prices, looked up once it comes near the
- * screen, and the title with them, for its details.
+ * screen, and the title with them, for its page.
  *
  * @param title - The result.
  * @param near - Whether it has come near the screen.

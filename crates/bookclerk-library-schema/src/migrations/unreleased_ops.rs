@@ -207,6 +207,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         r"CREATE TABLE IF NOT EXISTS patron_sharing (
         user_id INTEGER PRIMARY KEY,
         places INTEGER NOT NULL DEFAULT 1 CHECK (places IN (0, 1)),
+        reviews INTEGER NOT NULL DEFAULT 1 CHECK (reviews IN (0, 1)),
         stats INTEGER NOT NULL DEFAULT 1 CHECK (stats IN (0, 1)),
         updated_at TEXT NOT NULL,
         FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -3744,6 +3745,10 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         changed_at TEXT,
         PRIMARY KEY (user_id, work_id)
     )",
+    ),
+    // A book page lists every patron's review of its work.
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_user_reviews_work ON user_reviews(work_id)",
     ),
     // Store personal-state sync of one store account: whether it runs,
     // the patron it last synced for (a new patron starts over), the store's

@@ -17,7 +17,7 @@ import type { TitlePrices } from "@/lib/storeSearch";
  * @param rec - The suggestion.
  * @param wishlistUuid - The viewer's wish for it, or `null`.
  * @param active - Whether to look now; a shelf far off screen waits.
- * @returns The title, which carries the prices for its details, and the prices.
+ * @returns The title, which carries the prices for its page, and the prices.
  */
 export function useShelfTitle(
   rec: Recommendation,

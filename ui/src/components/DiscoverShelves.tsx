@@ -222,8 +222,6 @@ export function ShelfSeeAll({
   sort,
   onSort,
   onBack,
-  wantedBook,
-  onWantedBook,
   handlers,
 }: {
   shelfId: string;
@@ -236,10 +234,6 @@ export function ShelfSeeAll({
   /** Changes it. */
   onSort: (next: ShelfSort) => void;
   onBack: () => void;
-  /** The `work_key` of a book the address has open; null for none. */
-  wantedBook: string | null;
-  /** Opens its details once it is on the shelf; null when it is not. */
-  onWantedBook: (rec: Recommendation | null) => void;
   /** What pressing a card's parts does. */
   handlers: ResultHandlers;
 }) {
@@ -322,15 +316,6 @@ export function ShelfSeeAll({
     return () => obs.disconnect();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- re-armed per page
   }, [nextOffset, loading, sort]);
-
-  // A book the address names can be on a later page.
-  const wanted = wantedBook ? items.find((rec) => rec.work_key === wantedBook) : undefined;
-  useLoadOn(`${wantedBook}|${wanted !== undefined}|${nextOffset}|${loading}`, async () => {
-    if (!wantedBook || loading) return;
-    if (wanted) onWantedBook(wanted);
-    else if (nextOffset !== null) await loadPage(nextOffset, sort, view.current);
-    else onWantedBook(null);
-  });
 
   const heading = shelf?.title ?? fallbackTitle ?? "Shelf";
   return (

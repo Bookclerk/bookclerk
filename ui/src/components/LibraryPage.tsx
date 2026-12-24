@@ -12,12 +12,6 @@ import type { AppNavProps } from "@/components/AppNav";
 import { AppTopBar } from "@/components/AppTopBar";
 import { ContinueListening } from "@/components/ContinueListening";
 import { EntityBrowseGrid } from "@/components/EntityBrowseGrid";
-import { LibraryTagsEditor } from "@/components/LibraryTagsEditor";
-import { TitleDetailModal, type TitleMetaSearchKind } from "@/components/TitleDetailModal";
-import { ConvertBookPanel } from "@/components/ConvertBookPanel";
-import { RealignChaptersPanel } from "@/components/RealignChaptersPanel";
-import { titleDetailFromWork } from "@/lib/titleDetail";
-import { SimilarWorks } from "@/components/SimilarWorks";
 import { LibraryFilters, FiltersScreen } from "@/components/LibraryFilters";
 import { useLayoutPreference } from "@/components/layoutPreference";
 import { useCoverWidth } from "@/components/libraryLayoutState";
@@ -36,7 +30,6 @@ import {
   fetchWork,
   fetchWorks,
   signOut,
-  storedEditions,
   triggerAcquire,
   triggerScan,
   type AuthRole,
@@ -44,7 +37,6 @@ import {
   type LibraryLayout,
   type ListeningStage,
   type StatusResponse,
-  type WorkDetail,
   type WorkSort,
   type WorkSummary,
   type WorksFilters,
@@ -52,7 +44,6 @@ import {
 import {
   filterCount,
   isPersonalFilter,
-  metaSearchQuery,
   readWorks,
   keepUnchanged,
   patchWorks,
@@ -74,11 +65,13 @@ import {
   type LibraryPlace,
 } from "@/lib/libraryMerge";
 import { readLibraryAddress, writeLibraryAddress, type BrowseMode } from "@/lib/libraryAddress";
+import { titleFromWork, useBookChanges, useOpenBook } from "@/lib/bookNav";
+import { bookFromPath } from "@/lib/bookRoute";
+import { viewFromPath } from "@/lib/routes";
 import { useWindowBooks } from "@/lib/useWindowBooks";
 import { canListenAs } from "@/lib/desktop";
 import { useLiveRefresh } from "@/lib/live";
 import { CoversNearScreen, watchNearScreen } from "@/lib/nearScreen";
-import { playableEdition } from "@/lib/playTarget";
 import { playWork, usePlayerState } from "@/lib/webPlayer";
 import { cn, pageHeaderClass, pageWidthClass } from "@/lib/utils";
 import { workStatus } from "@/lib/workStatus";
@@ -181,9 +174,7 @@ export function LibraryPage({
   const sortKey = pickedSort === "for_you" && !canListen ? "title" : pickedSort;
   // Bumped by Refresh to read the filters' values again.
   const [facetReads, setFacetReads] = useState(0);
-  const [selected, setSelected] = useState<WorkSummary | null>(null);
-  // The detail read for an opened work, with the id it was read for.
-  const [loadedDetail, setLoadedDetail] = useState<WorkDetail | null>(null);
+  const openBook = useOpenBook();
   const [error, setError] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -208,9 +199,14 @@ export function LibraryPage({
   const [sentinelCheck, setSentinelCheck] = useState(0);
   // Books of the libraries this server is a branch of or holds a card for.
   const [place, setPlace] = useState<LibraryPlace>(opened.place);
+  // Whether the list changed while a book's page had the address.
+  const addressOwed = useRef(false);
   // The address follows without history entries, so Back leaves the Library.
-  useEffect(() => {
+  const writeAddress = useCallback(() => {
     const { pathname, search, hash } = window.location;
+    // Loaded behind a book's page, the address is the book's.
+    addressOwed.current = bookFromPath(pathname) !== null;
+    if (addressOwed.current) return;
     const next = writeLibraryAddress(search, {
       browse,
       q: debouncedQ,
@@ -223,6 +219,16 @@ export function LibraryPage({
       window.history.replaceState(window.history.state, "", `${pathname}${next}${hash}`);
     }
   }, [browse, debouncedQ, filters, place, sortKey, everything]);
+  useEffect(writeAddress, [writeAddress]);
+  useEffect(() => {
+    const onPop = () => {
+      if (addressOwed.current && viewFromPath(window.location.pathname) === "library") {
+        writeAddress();
+      }
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, [writeAddress]);
   const [visibleIds, setVisibleIds] = useState("");
   const media = filters.media_kind ?? NO_VALUES;
   const narrowed = filterCount(filters) > media.length;
@@ -648,28 +654,6 @@ export function LibraryPage({
     // The rows container is mounted only in the Titles view.
   }, [role, browse]);
 
-  // The open work's detail, read when a row is opened; a detail read for
-  // another work is never shown.
-  const selectedId = selected?.id ?? null;
-  const selectedDetail = loadedDetail?.id === selectedId ? loadedDetail : null;
-  useEffect(() => {
-    if (selectedId === null) return;
-    let cancelled = false;
-    void (async () => {
-      try {
-        const detail = await fetchWork(selectedId);
-        if (!cancelled) setLoadedDetail(detail);
-      } catch (err) {
-        if (cancelled) return;
-        setError(err instanceof Error ? err.message : "Failed to load the title");
-        setSelected(null);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedId]);
-
   const pendingCount = useMemo(
     () => status?.pending ?? works.filter((w) => w.acquire_status === "not_acquired").length,
     [status, works],
@@ -800,6 +784,14 @@ export function LibraryPage({
       </>
     );
 
+  useBookChanges((change) => {
+    if (change !== "library") return;
+    // The rows stay as far down as they were read, for the way back.
+    setFacetReads((n) => n + 1);
+    void loadWorks("reread");
+    void refreshMeta();
+  });
+
   async function onScan() {
     setBusyKey("scan");
     try {
@@ -825,10 +817,10 @@ export function LibraryPage({
   }
 
   /** Queues every held edition of `work` that is not acquired yet. */
-  async function onAcquireWork(work: WorkSummary, known?: WorkDetail | null) {
+  async function onAcquireWork(work: WorkSummary) {
     setBusyKey(work.id);
     try {
-      const detail = known ?? (await fetchWork(work.id));
+      const detail = await fetchWork(work.id);
       const editions = acquirableEditions(detail);
       if (editions.length === 0) {
         setError(`Nothing of “${work.title}” is waiting to be acquired.`);
@@ -836,7 +828,6 @@ export function LibraryPage({
       }
       await triggerAcquire({ editions });
       await refresh();
-      setSelected((prev) => (prev?.id === work.id ? { ...prev, acquire_status: "queued" } : prev));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Acquire failed");
     } finally {
@@ -845,9 +836,9 @@ export function LibraryPage({
   }
 
   /** Plays the audio of `work`, saying so when none is on this server. */
-  async function onPlayWork(work: WorkSummary, known?: WorkDetail | null) {
+  async function onPlayWork(work: WorkSummary) {
     try {
-      const refusal = await playWork(work.id, known);
+      const refusal = await playWork(work.id);
       setError(refusal);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not play this book");
@@ -861,7 +852,7 @@ export function LibraryPage({
 
   const handlers = {
     busy: busyKey !== null,
-    onOpen: setSelected,
+    onOpen: (work: WorkSummary) => openBook({ work: work.id }, { title: titleFromWork(work) }),
     onPlay: canListen ? (work: WorkSummary) => void onPlayWork(work) : undefined,
     onAcquire: canAcquire ? (work: WorkSummary) => void onAcquireWork(work) : undefined,
   };
@@ -1148,65 +1139,6 @@ export function LibraryPage({
           )}
         </main>
       </div>
-
-      {selected && selectedDetail ? (
-        <TitleDetailModal
-          key={selected.id}
-          detail={titleDetailFromWork(selectedDetail, selected.acquire_status)}
-          busy={busyKey !== null}
-          showAcquire={canAcquire}
-          // A book opened from the radar's nearest books plays and is
-          // acquired as the Library does, by its own record.
-          library={{ canAcquire, canListen }}
-          onClose={() => {
-            setSelected(null);
-            setLoadedDetail(null);
-          }}
-          onAcquire={() => void onAcquireWork(selected, selectedDetail)}
-          onPlay={
-            canListen && playableEdition(selectedDetail)
-              ? () => void onPlayWork(selected, selectedDetail)
-              : undefined
-          }
-          extra={
-            <>
-              <SimilarWorks
-                workId={selected.id}
-                onOpen={(work) => {
-                  setLoadedDetail(null);
-                  setSelected(work);
-                }}
-              />
-              {role === "operator" || role === "owner" || role === "administrator" ? (
-                <>
-                  <LibraryTagsEditor workId={selected.id} />
-                  {storedEditions(selectedDetail).length > 0 ? (
-                    <>
-                      <ConvertBookPanel
-                        editions={storedEditions(selectedDetail)}
-                        onQueued={() => void refreshMeta()}
-                      />
-                      <RealignChaptersPanel editions={storedEditions(selectedDetail)} />
-                    </>
-                  ) : null}
-                </>
-              ) : null}
-            </>
-          }
-          onMetaSearch={(kind: TitleMetaSearchKind, value: string, conceptId?: string) => {
-            setSelected(null);
-            setLoadedDetail(null);
-            if (kind === "genres") {
-              // Genres are not in the search index: filter by the genre.
-              setQ("");
-              // The filter's values are concept ids; a raw label still filters.
-              setFilters({ genre: [conceptId ?? value] });
-            } else {
-              setQ(metaSearchQuery(kind, value));
-            }
-          }}
-        />
-      ) : null}
     </div>
   );
 }

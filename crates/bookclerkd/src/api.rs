@@ -1666,6 +1666,7 @@ fn shared_routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(discover_title_meta))
         .routes(routes!(discover_title_meta_batch))
         .routes(routes!(discover_title_reviews))
+        .routes(routes!(crate::patron_reviews::list_patron_reviews))
         .routes(routes!(list_wishlist, create_wishlist))
         .routes(routes!(delete_wishlist))
         .routes(routes!(list_request_queue))
@@ -1948,6 +1949,10 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
                 "/series/{id}",
                 "/authors/{id}",
                 "/narrators/{id}",
+                // A book's page: a library work by its id, a title only the
+                // stores have by the store and its product id.
+                "/books/{id}",
+                "/books/{store}/{product}",
                 "/wishlist",
                 // A patron's own view of their taste.
                 "/taste",
@@ -8137,7 +8142,7 @@ async fn delete_wishlist(
 
 /// Marks whether each wisher has an uploaded avatar under `$BOOKCLERK_FILES_DIR`,
 /// and signs the same-origin copy of each identity picture.
-fn hydrate_queue_wishers(
+pub(crate) fn hydrate_queue_wishers(
     wishers: &mut [QueueWisher],
     files: Option<&Path>,
     covers: &crate::covers::CoverService,
