@@ -54,16 +54,18 @@ type AppPage = {
 };
 
 /**
- * Opens a Settings tab.
+ * Opens a row of a Settings page.
  *
- * @param name - The tab's label.
+ * @param name - The start of the row's name.
  * @returns A prepare step.
  */
-function settingsTab(name: string): (page: Page) => Promise<void> {
+function settingsRow(name: string): (page: Page) => Promise<void> {
   return async (page) => {
-    const tab = page.getByRole("tab", { name, exact: true });
-    await tab.click();
-    await expect(tab).toHaveAttribute("aria-selected", "true");
+    const row = page.locator("details", {
+      has: page.locator("summary", { hasText: new RegExp(`^${name}`) }),
+    });
+    await row.locator("summary").first().click();
+    await expect(row.first()).toHaveAttribute("open", "");
   };
 }
 
@@ -95,6 +97,26 @@ const PAGES: AppPage[] = [
   { name: "sign-in", viewer: "signed-out", path: "/" },
   { name: "discover", viewer: "owner", path: "/discover" },
   { name: "library", viewer: "owner", path: "/library" },
+  {
+    name: "library-covers-filters",
+    viewer: "owner",
+    path: "/library",
+    scenario: "window",
+    prepare: async (page) => {
+      await page.getByRole("button", { name: "Covers", exact: true }).click();
+      await openFilters(page);
+      await expect(filterChoice(page, "Mystery")).toBeVisible();
+    },
+  },
+  {
+    name: "library-list",
+    viewer: "owner",
+    path: "/library",
+    scenario: "window",
+    prepare: async (page) => {
+      await page.getByRole("button", { name: "List", exact: true }).click();
+    },
+  },
   {
     name: "book-details",
     viewer: "owner",
@@ -180,68 +202,70 @@ const PAGES: AppPage[] = [
       await page.getByRole("button", { name: /plugin call libro\.lookup/ }).click();
     },
   },
-  { name: "settings-account", viewer: "owner", path: "/settings" },
-  // The one page with the elevation banner: the Owner elevated to the
-  // operator, on the tab where they end it.
-  { name: "settings-account-elevated", viewer: "owner", path: "/settings", scenario: "elevated" },
+  // A phone lists the pages here; a wider screen shows Your account.
+  { name: "settings", viewer: "owner", path: "/settings" },
+  { name: "settings-account", viewer: "owner", path: "/settings/account" },
+  // The Owner with operator access on, beside every page of Settings.
+  {
+    name: "settings-account-elevated",
+    viewer: "owner",
+    path: "/settings/account",
+    scenario: "elevated",
+  },
+  { name: "settings-devices", viewer: "owner", path: "/settings/devices" },
   // A branch patron's linked libraries: one linked, one not.
   {
-    name: "settings-account-linked-libraries",
+    name: "settings-linked",
+    viewer: "owner",
+    path: "/settings/linked",
+    scenario: "patron-links",
+  },
+  {
+    name: "settings-find",
     viewer: "owner",
     path: "/settings",
-    scenario: "patron-links",
     prepare: async (page) => {
-      const heading = page.getByRole("heading", { name: "Linked libraries" });
-      await expect(heading).toBeVisible();
-      await heading.evaluate((el) => el.scrollIntoView({ block: "start" }));
+      await page
+        .getByRole("searchbox", { name: "Find a setting" })
+        .filter({ visible: true })
+        .fill("factor");
+      await expect(
+        page.getByRole("link", { name: /^Lost second factor/ }).filter({ visible: true }),
+      ).toBeVisible();
     },
   },
+  { name: "settings-patrons", viewer: "owner", path: "/settings/patrons" },
   {
-    name: "settings-users",
+    name: "settings-patron-added",
     viewer: "owner",
-    path: "/settings",
-    prepare: settingsTab("User Management"),
+    path: "/settings/patrons",
+    prepare: async (page) => {
+      await settingsRow("Add a patron")(page);
+      await page.getByLabel("Name", { exact: true }).fill("Ana Reader");
+      await page.getByRole("button", { name: "Add", exact: true }).click();
+      await expect(page.getByText("Invitation for Ana Reader")).toBeVisible();
+    },
   },
-  { name: "settings-sign-in", viewer: "owner", path: "/settings", prepare: settingsTab("Sign-in") },
-  { name: "settings-nodes", viewer: "owner", path: "/settings", prepare: settingsTab("Nodes") },
-  { name: "settings-library", viewer: "owner", path: "/settings", prepare: settingsTab("Library") },
+  { name: "settings-patron", viewer: "owner", path: "/settings/patrons/3" },
+  { name: "settings-rules", viewer: "owner", path: "/settings/rules" },
+  { name: "settings-sign-in", viewer: "owner", path: "/settings/signin" },
   {
-    name: "settings-branches",
-    viewer: "owner",
-    path: "/settings",
-    prepare: settingsTab("Branches"),
-  },
-  {
-    name: "settings-shared-branches",
-    viewer: "owner",
-    path: "/settings",
-    prepare: settingsTab("Shared branches"),
-  },
-  {
-    name: "settings-server",
+    name: "settings-sign-in-provider",
     viewer: "operator",
-    path: "/settings",
-    prepare: settingsTab("Server Settings"),
+    path: "/settings/signin",
+    prepare: settingsRow("Google"),
   },
-  {
-    name: "settings-plugins",
-    viewer: "operator",
-    path: "/settings",
-    prepare: settingsTab("Plugins"),
-  },
-  {
-    name: "settings-output",
-    viewer: "operator",
-    path: "/settings",
-    prepare: settingsTab("Output"),
-  },
+  { name: "settings-branches", viewer: "owner", path: "/settings/branches" },
+  { name: "settings-getting", viewer: "operator", path: "/settings/getting" },
+  { name: "settings-server", viewer: "operator", path: "/settings/server" },
+  { name: "settings-plugins", viewer: "operator", path: "/settings/plugins" },
+  { name: "settings-output", viewer: "operator", path: "/settings/files" },
   // Pages and dialogs that open from a page, or appear only in some states.
   {
     name: "settings-plugin-detail",
     viewer: "operator",
-    path: "/settings",
+    path: "/settings/plugins",
     prepare: async (page) => {
-      await settingsTab("Plugins")(page);
       await page
         .getByRole("button", { name: /S3 storage/ })
         .first()
@@ -252,9 +276,8 @@ const PAGES: AppPage[] = [
   {
     name: "plugin-consent",
     viewer: "operator",
-    path: "/settings",
+    path: "/settings/plugins",
     prepare: async (page) => {
-      await settingsTab("Plugins")(page);
       await page.getByRole("checkbox", { name: "Echo Books deployed" }).click();
       await expect(page.getByRole("dialog")).toBeVisible();
     },
@@ -262,11 +285,18 @@ const PAGES: AppPage[] = [
   {
     name: "settings-server-attention",
     viewer: "operator",
-    path: "/settings",
+    path: "/settings/server",
     scenario: "attention",
     prepare: async (page) => {
-      await settingsTab("Server Settings")(page);
       await page.getByRole("button", { name: "Save a recovery copy" }).click();
+    },
+  },
+  {
+    name: "settings-reports",
+    viewer: "operator",
+    path: "/settings/reports",
+    scenario: "attention",
+    prepare: async (page) => {
       await page.getByRole("button", { name: "View", exact: true }).click();
       await expect(page.getByRole("button", { name: "Hide", exact: true })).toBeVisible();
     },
@@ -274,8 +304,9 @@ const PAGES: AppPage[] = [
   {
     name: "settings-recovery-codes",
     viewer: "owner",
-    path: "/settings",
+    path: "/settings/account",
     prepare: async (page) => {
+      await settingsRow("Recovery codes")(page);
       await page.getByRole("button", { name: "Make new codes" }).click();
       await expect(page.getByRole("list", { name: "Recovery codes" })).toBeVisible();
     },
@@ -283,21 +314,15 @@ const PAGES: AppPage[] = [
   {
     name: "settings-library-card",
     viewer: "owner",
-    path: "/settings",
-    prepare: async (page) => {
-      await settingsTab("Library")(page);
-      await page.getByRole("button", { name: "Sign in with a library card" }).click();
-      await expect(
-        page.getByRole("heading", { name: "Sign in with a library card" }),
-      ).toBeVisible();
-    },
+    path: "/settings/linked",
+    prepare: settingsRow("Use a card from another library"),
   },
   {
     name: "change-picture",
     viewer: "owner",
-    path: "/settings",
+    path: "/settings/account",
     prepare: async (page) => {
-      await page.getByRole("button", { name: "Change profile picture" }).click();
+      await page.getByRole("button", { name: "Change picture" }).click();
       await expect(page.getByRole("dialog")).toBeVisible();
     },
   },
@@ -600,6 +625,64 @@ function contrast(checks: { id: string; data?: unknown }[]): string {
   return ` [${data.fgColor} on ${data.bgColor ?? "?"}, ${data.contrastRatio ?? "?"}:1]`;
 }
 
+/**
+ * Opens the Library as a list, one book a row, without the shelves' own
+ * requests.
+ *
+ * @param page - The browser page, its samples already served.
+ */
+async function openLibraryList(page: Page): Promise<void> {
+  const stored = answer("owner", "GET", "/api/preferences")!.json as object;
+  await page.route("**/api/preferences", (route) =>
+    route.request().method() === "GET"
+      ? route.fulfill({ json: { ...stored, library_layout: "list" } })
+      : route.fallback(),
+  );
+  await page.goto(APP_ORIGIN + "/library");
+}
+
+/**
+ * Opens the Library's filters unless they show already.
+ *
+ * @param page - The browser page.
+ */
+async function openFilters(page: Page): Promise<void> {
+  const button = page.getByRole("button", { name: /^Filters/ });
+  if ((await button.getAttribute("aria-expanded")) === "false") await button.click();
+}
+
+/**
+ * Leaves the filters: on a phone they cover the page and its books.
+ *
+ * @param page - The browser page.
+ */
+async function closeFilters(page: Page): Promise<void> {
+  const done = page.getByRole("button", { name: /^Show (\d+ )?books?$/ });
+  if (await done.isVisible()) await done.click();
+}
+
+/**
+ * A value in the open filters.
+ *
+ * @param page - The browser page.
+ * @param name - The value's name; its count follows it.
+ * @returns Its checkbox.
+ */
+function filterChoice(page: Page, name: string): Locator {
+  return page.getByRole("checkbox", { name: new RegExp(`^${name}\\b`) });
+}
+
+/**
+ * Which library's books the open filters show.
+ *
+ * @param page - The browser page.
+ * @param value - The place, as the page names it (`other`, `host:…`).
+ * @returns Its radio button.
+ */
+function libraryPlace(page: Page, value: string): Locator {
+  return page.locator(`input[name="library-place"][value="${value}"]`);
+}
+
 test("attachment-only filters show local matches past the linked page boundary", async ({
   page,
 }) => {
@@ -619,7 +702,7 @@ test("attachment-only filters show local matches past the linked page boundary",
     acquire_status: "acquired",
   }));
   await page.route(/\/api\/library\/works\?/, (route) =>
-    route.fulfill({ json: { works: local, next_cursor: null } }),
+    route.fulfill({ json: { works: local, next_cursor: null, total: 2 } }),
   );
   const requests: (string | null)[] = [];
   let filtered = false;
@@ -641,16 +724,22 @@ test("attachment-only filters show local matches past the linked page boundary",
     });
   });
 
-  await page.goto(APP_ORIGIN + "/library");
+  await openLibraryList(page);
   await expect(page.getByText("Alpha 00", { exact: true })).toBeVisible();
   filtered = true;
-  await page.getByLabel("Acquire status").selectOption("acquired");
+  await openFilters(page);
+  await filterChoice(page, "Acquired").check();
+  await closeFilters(page);
   const zulu = page.getByText("Zulu", { exact: true });
   await expect(zulu).toBeVisible();
   await expect(page.getByText("Alpha 00", { exact: true })).toHaveCount(0);
-  await page.getByLabel("Library", { exact: true }).selectOption("other");
+  await openFilters(page);
+  await libraryPlace(page, "other").check();
+  await closeFilters(page);
   await expect(zulu).toBeVisible();
   await expect(page.getByText("Solo", { exact: true })).toHaveCount(0);
+  // The server's count is of this library's books, not of the ones shown.
+  await expect(page.locator("main p").getByText("1 book", { exact: true })).toBeVisible();
   await expect.poll(() => requests.includes("solo,zulu")).toBe(true);
   expect(requests).toContain("");
   expect(requests).not.toContain(null);
@@ -748,10 +837,10 @@ test("a linked search skips nonmatches before paging and keeps local relevance o
       },
     });
   });
-  await page.goto(APP_ORIGIN + "/library");
+  await openLibraryList(page);
   await expect(page.getByText("Catalog 00000", { exact: true })).toBeVisible();
   calls.length = 0;
-  const search = page.getByPlaceholder("Search title", { exact: false });
+  const search = page.getByRole("searchbox", { name: "Search the library" });
   await search.fill("absent");
   await expect(page.getByText("No books match this view.", { exact: false })).toBeVisible();
   expect(calls).toEqual([["absent", 0, 40]]);
@@ -850,13 +939,13 @@ for (const place of ["other", "yours", "host:ana.example.net"]) {
         },
       });
     });
-    await page.goto(APP_ORIGIN + "/library");
-    const selector = page.getByLabel("Library", { exact: true });
-    await selector.selectOption(place);
-    await expect(selector).toHaveValue(place);
+    await openLibraryList(page);
+    await openFilters(page);
+    await libraryPlace(page, place).check();
+    await closeFilters(page);
     await page.waitForLoadState("networkidle");
     catalog.length = 0;
-    const search = page.getByPlaceholder("Search title", { exact: false });
+    const search = page.getByRole("searchbox", { name: "Search the library" });
     await search.fill("solo");
     await expect(page.getByText("Solo home title", { exact: true })).toBeVisible();
     expect(catalog).toEqual([["solo", null]]);
@@ -1007,16 +1096,16 @@ test("a sentinel hit before the render waits for the first linked matches", asyn
     }
     return route.fulfill({ json: { ...sample, books: [], next_cursor: null } });
   });
-  await page.goto(APP_ORIGIN + "/library");
-  const selector = page.getByLabel("Library", { exact: true });
-  await selector.selectOption("other");
-  await expect(selector).toHaveValue("other");
+  await openLibraryList(page);
+  await openFilters(page);
+  await libraryPlace(page, "other").check();
+  await closeFilters(page);
   await page.waitForLoadState("networkidle");
   const linked = page.waitForResponse((response) => {
     const url = new URL(response.url());
     return url.pathname === "/api/config/join/window" && url.searchParams.get("q") === "needle";
   });
-  await page.getByPlaceholder("Search title", { exact: false }).fill("needle");
+  await page.getByRole("searchbox", { name: "Search the library" }).fill("needle");
   await (await linked).finished();
   await twoFrames(page);
   releaseLocal();
@@ -1057,8 +1146,8 @@ test("a background search refresh preserves the loaded range", async ({ page }) 
       },
     });
   });
-  await page.goto(APP_ORIGIN + "/library");
-  await page.getByPlaceholder("Search title", { exact: false }).fill("volume");
+  await openLibraryList(page);
+  await page.getByRole("searchbox", { name: "Search the library" }).fill("volume");
   await page.getByText("volume-039", { exact: true }).scrollIntoViewIfNeeded();
   const last = page.getByText("volume-079", { exact: true });
   await expect(last).toHaveCount(1);
@@ -1146,7 +1235,7 @@ for (const delta of [false, true]) {
         json: { works: rows.slice(0, 40), next_cursor: "next", revision: "r1" },
       });
     });
-    await page.goto(APP_ORIGIN + "/library");
+    await openLibraryList(page);
     await expect(page.getByText("volume-000", { exact: true })).toBeVisible();
     await expect.poll(() => Boolean(live)).toBe(true);
     live!.send(JSON.stringify({ v: 1, type: "changed", topics: ["library"] }));
@@ -1185,7 +1274,7 @@ test("a failed revision reset retries page one without restoring its invalidated
         : { works: rows, revision: "r1", next_cursor: "old" },
     });
   });
-  await page.goto(APP_ORIGIN + "/library");
+  await openLibraryList(page);
   const old = page.getByText("volume-039", { exact: true });
   await expect(old).toHaveCount(1);
   await page.evaluate(() => {
@@ -1222,7 +1311,7 @@ test("Library covers load within a screen of the viewport and drop ones scrolled
     const index = indexOf(request.url());
     if (!Number.isNaN(index)) dropped.add(index);
   });
-  await page.goto(APP_ORIGIN + "/library");
+  await openLibraryList(page);
   const first = page.getByText("volume-000", { exact: true });
   await expect(first).toBeVisible();
   // Which rows want their cover, and which are within 0.9 and 1.1 screens of
@@ -1304,7 +1393,7 @@ test("removed offscreen Library rows leave the visibility observer", async ({ pa
       json: { works: q ? [{ ...rows[0], id: "found", title: "Found row" }] : rows },
     });
   });
-  await page.goto(APP_ORIGIN + "/library");
+  await openLibraryList(page);
   await page.waitForFunction(() =>
     (window as unknown as Observations)
       .libraryTargets()
@@ -1314,7 +1403,7 @@ test("removed offscreen Library rows leave the visibility observer", async ({ pa
           row.getBoundingClientRect().top > innerHeight,
       ),
   );
-  await page.getByPlaceholder("Search title", { exact: false }).fill("Found");
+  await page.getByRole("searchbox", { name: "Search the library" }).fill("Found");
   await expect(page.getByText("Found row", { exact: true })).toBeVisible();
   await expect
     .poll(() =>
@@ -1327,7 +1416,7 @@ test("removed offscreen Library rows leave the visibility observer", async ({ pa
     .toBe(0);
 });
 
-test("a removed host resets the Library selector and requests all remaining standalone books", async ({
+test("a removed host resets the Library filter and requests all remaining standalone books", async ({
   page,
 }) => {
   let live: WebSocketRoute | undefined;
@@ -1365,10 +1454,9 @@ test("a removed host resets the Library selector and requests all remaining stan
       : libraries.filter((lib) => !host || new URL(lib.owner_origin).host === host).map(entry);
     return route.fulfill({ json: { ...sample, libraries, books } });
   });
-  await page.goto(APP_ORIGIN + "/library");
-  const selector = page.getByLabel("Library", { exact: true });
-  await selector.selectOption("host:ana.example.net");
-  await expect(selector).toHaveValue("host:ana.example.net");
+  await openLibraryList(page);
+  await openFilters(page);
+  await libraryPlace(page, "host:ana.example.net").check();
   await expect(page.getByText("Book at remaining", { exact: true })).toHaveCount(0);
   await expect.poll(() => Boolean(live)).toBe(true);
   const changeHosts = (next: typeof libraries) => {
@@ -1377,12 +1465,12 @@ test("a removed host resets the Library selector and requests all remaining stan
     live!.send(JSON.stringify({ v: 1, type: "changed", topics: ["libraries"] }));
   };
   changeHosts([ana]);
-  await expect(selector.locator("option[value='host:remaining.example.net']")).toHaveCount(0);
-  await expect(selector.locator("option:checked")).toHaveText("ana.example.net");
+  await expect(libraryPlace(page, "host:remaining.example.net")).toHaveCount(0);
+  await expect(libraryPlace(page, "host:ana.example.net")).toBeChecked();
   await expect(page.getByText("Book at " + ana.library_id, { exact: true })).toBeVisible();
   expect(requested).toEqual(["ana.example.net"]);
   changeHosts([other]);
-  await expect(selector).toHaveValue("all");
+  await expect(libraryPlace(page, "all")).toBeChecked();
   await expect(page.getByText("Book at remaining", { exact: true })).toBeVisible();
   expect(requested).toContain(null);
 });
@@ -1416,12 +1504,16 @@ test("filtered Library waits for linked matches and retries a failed match witho
     }
     return route.fulfill({ json: { ...sample, books: [] } });
   });
-  await page.goto(APP_ORIGIN + "/library");
-  await page.getByLabel("Acquire status").selectOption("acquired");
+  await openLibraryList(page);
+  await openFilters(page);
+  await filterChoice(page, "Acquired").check();
+  await closeFilters(page);
   const book = page.getByText("volume-000", { exact: true });
   await expect(book).toBeVisible();
   matching = true;
-  await page.getByLabel("Library", { exact: true }).selectOption("other");
+  await openFilters(page);
+  await libraryPlace(page, "other").check();
+  await closeFilters(page);
   await expect.poll(() => paused).toBe(true);
   await expect(page.getByText("Loading the library…", { exact: true })).toBeVisible();
   const empty = page.getByText("No books match this view.", { exact: true });
@@ -1522,9 +1614,13 @@ test("linked attachment refreshes preserve local pages and discard a stale scope
       }));
     return route.fulfill({ json: { ...links, books } });
   });
-  await page.goto(APP_ORIGIN + "/library");
-  await page.getByLabel("Acquire status").selectOption("acquired");
-  await page.getByLabel("Library", { exact: true }).selectOption("other");
+  await openLibraryList(page);
+  await openFilters(page);
+  await filterChoice(page, "Acquired").check();
+  await closeFilters(page);
+  await openFilters(page);
+  await libraryPlace(page, "other").check();
+  await closeFilters(page);
   const first = page.getByText("volume-000", { exact: true });
   const last = page.getByText("volume-059", { exact: true });
   await expect(first).toBeVisible();
@@ -1610,9 +1706,13 @@ test("failed page attachments retry the missing batch and clear denied matches",
     const books = wanted.map((id) => ({ ...entry, key: "work:" + id, work_id: id }));
     return route.fulfill({ json: { ...sample, books } });
   });
-  await page.goto(APP_ORIGIN + "/library");
-  await page.getByLabel("Acquire status").selectOption("acquired");
-  await page.getByLabel("Library", { exact: true }).selectOption("other");
+  await openLibraryList(page);
+  await openFilters(page);
+  await filterChoice(page, "Acquired").check();
+  await closeFilters(page);
+  await openFilters(page);
+  await libraryPlace(page, "other").check();
+  await closeFilters(page);
   const first = page.getByText("volume-000", { exact: true });
   const last = page.getByText("volume-059", { exact: true });
   await expect(first).toBeVisible();
@@ -1686,7 +1786,7 @@ test("a successful linked refresh rechecks a sentinel still in view", async ({ p
     }
     return route.fulfill({ json: { ...sample, books, next_cursor: pause ? "refreshed" : "old" } });
   });
-  await page.goto(APP_ORIGIN + "/library");
+  await openLibraryList(page);
   await expect(page.getByText("Linked 00", { exact: true })).toBeVisible();
   await expect.poll(() => Boolean(live)).toBe(true);
   pause = true;
@@ -1855,7 +1955,10 @@ for (const p of PAGES) {
           }
           await Promise.all(
             [...document.images].map((img) =>
-              img.complete ? null : img.decode().catch(() => null),
+              // A lazy cover past the edge of a sideways shelf never loads.
+              img.complete || img.getBoundingClientRect().left >= innerWidth
+                ? null
+                : img.decode().catch(() => null),
             ),
           );
         });
@@ -1888,6 +1991,301 @@ for (const p of PAGES) {
     });
   }
 }
+
+test("the Library's shelves step aside for a filter, a search and See all, and come back", async ({
+  page,
+}) => {
+  const { problems } = await serveSamples(page, "owner");
+  const queries: URLSearchParams[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === "/api/library/works") queries.push(url.searchParams);
+  });
+  await page.goto(APP_ORIGIN + "/library");
+  const waiting = page.getByRole("region", { name: "Waiting to be acquired" });
+  const added = page.getByRole("region", { name: "Recently added" });
+  const listed = page.locator("[data-work-id]");
+  await expect(added).toBeVisible();
+  // Nothing in the samples waits, so that shelf is left out.
+  await expect(waiting).toHaveCount(0);
+  await expect(listed).toHaveCount(10);
+
+  await page.getByRole("button", { name: "Finished", exact: true }).click();
+  await expect(listed).toHaveCount(1);
+  await expect(added).toHaveCount(0);
+  expect(JSON.parse(queries.at(-1)?.get("filters") ?? "null")).toEqual({ progress: ["finished"] });
+  await expect(page.getByText("1 book", { exact: true })).toBeVisible();
+  const back = page.getByRole("button", { name: "Back to shelves" });
+  await back.click();
+  await expect(added).toBeVisible();
+  await expect(listed).toHaveCount(10);
+
+  await openFilters(page);
+  await filterChoice(page, "Mystery").check();
+  await filterChoice(page, "Fantasy").check();
+  await expect(listed).toHaveCount(3);
+  await filterChoice(page, "Queued").check();
+  await expect(listed).toHaveCount(1);
+  expect(JSON.parse(queries.at(-1)?.get("filters") ?? "null")).toEqual({
+    genre: ["mystery", "fantasy"],
+    status: ["queued"],
+  });
+  await page.getByRole("button", { name: "Clear all" }).click();
+  await closeFilters(page);
+  await expect(added).toBeVisible();
+
+  await page.getByRole("button", { name: "See all of Recently added" }).click();
+  await expect(page.getByLabel("Sort by")).toHaveValue("added");
+  await expect(added).toHaveCount(0);
+  await expect(listed.first()).toHaveAttribute("data-work-id", "w-sherlock");
+  await back.click();
+  await page.getByRole("searchbox", { name: "Search the library" }).fill("wells");
+  await expect(listed).toHaveCount(2);
+  await expect(added).toHaveCount(0);
+  expect(problems).toEqual([]);
+});
+
+test("the Library keeps the layout a person picks, or says when it cannot", async ({ page }) => {
+  await serveSamples(page, "owner");
+  const stored = answer("owner", "GET", "/api/preferences")!.json as object;
+  let layout = "covers";
+  let refuse = false;
+  await page.route("**/api/preferences", (route) => {
+    if (route.request().method() === "PATCH") {
+      if (refuse) return route.fulfill({ status: 503 });
+      layout = (route.request().postDataJSON() as { library_layout: string }).library_layout;
+    }
+    return route.fulfill({ json: { ...stored, library_layout: layout } });
+  });
+  await page.goto(APP_ORIGIN + "/library");
+  const choice = (name: string) => page.getByRole("button", { name, exact: true });
+  await expect(choice("Covers")).toHaveAttribute("aria-pressed", "true");
+  await choice("List").click();
+  await expect.poll(() => layout).toBe("list");
+  await page.reload();
+  await expect(choice("List")).toHaveAttribute("aria-pressed", "true");
+  refuse = true;
+  await choice("Covers").click();
+  await expect(page.getByRole("alert")).toContainText("for this visit only");
+  await expect(choice("Covers")).toHaveAttribute("aria-pressed", "true");
+});
+
+test("a layout chosen on a second visit outlasts a save the first left waiting", async ({
+  page,
+}) => {
+  await serveSamples(page, "owner");
+  const stored = answer("owner", "GET", "/api/preferences")!.json as object;
+  const saved: string[] = [];
+  let saving = 0;
+  let overlapped = false;
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route("**/api/preferences", async (route) => {
+    if (route.request().method() === "PATCH") {
+      const { library_layout } = route.request().postDataJSON() as { library_layout: string };
+      overlapped ||= saving > 0;
+      saving += 1;
+      if (saved.length === 0) await held;
+      saved.push(library_layout);
+      saving -= 1;
+    }
+    const library_layout = saved.at(-1) ?? "shelves";
+    return route.fulfill({ json: { ...stored, library_layout } });
+  });
+  await page.goto(APP_ORIGIN + "/library");
+  const choice = (name: string) => page.getByRole("button", { name, exact: true });
+  await choice("Covers").click();
+  await expect.poll(() => saving).toBe(1);
+  await choice("List").click();
+  await page.getByRole("link", { name: "Wishlist" }).first().click();
+  await expect(page).toHaveURL(/\/wishlist$/);
+  await page.goBack();
+  await choice("Shelves").click();
+  release();
+  await expect.poll(() => saved).toEqual(["covers", "shelves"]);
+  expect(overlapped).toBe(false);
+  await page.reload();
+  await expect(choice("Shelves")).toHaveAttribute("aria-pressed", "true");
+});
+
+test("ending an impersonation reads the layout of the person who is back", async ({ page }) => {
+  await serveSamples(page, "owner");
+  const me = answer("owner", "GET", "/api/auth/me")!.json as object;
+  const stored = answer("owner", "GET", "/api/preferences")!.json as object;
+  let over = false;
+  await page.route("**/api/auth/me", (route) =>
+    route.fulfill({
+      json: over
+        ? me
+        : { ...me, impersonating: { user_id: 2, display_name: "Ben", expires_in_secs: 900 } },
+    }),
+  );
+  await page.route("**/api/auth/impersonate", (route) => {
+    over = true;
+    return route.fulfill({ json: {} });
+  });
+  await page.route("**/api/preferences", (route) =>
+    route.fulfill({ json: { ...stored, library_layout: over ? "list" : "covers" } }),
+  );
+  await page.goto(APP_ORIGIN + "/library");
+  const choice = (name: string) => page.getByRole("button", { name, exact: true });
+  await expect(choice("Covers")).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "Stop", exact: true }).click();
+  await expect(choice("List")).toHaveAttribute("aria-pressed", "true");
+});
+
+test("a shared address with someone's own filters shows the operator every book", async ({
+  page,
+}) => {
+  await serveSamples(page, "operator");
+  await page.goto(APP_ORIGIN + "/library?progress=finished&tag=reread&status=acquired");
+  await expect(page).toHaveURL(/\/library\?status=acquired$/);
+  await expect(page.locator("[data-work-id]").first()).toBeVisible();
+});
+
+test("a Library row follows the listener's place as it changes", async ({ page }) => {
+  let live: WebSocketRoute | undefined;
+  await serveSamples(page, "owner", undefined, (socket) => {
+    socket.send(JSON.stringify({ v: 1, type: "hello", topics: [] }));
+    live = socket;
+  });
+  let finished = false;
+  await page.route(/\/api\/library\/works\?/, async (route) => {
+    if (!finished) return route.fallback();
+    const url = new URL(route.request().url());
+    const listed = answer("owner", "GET", url.pathname, null, undefined, url.search)!.json as {
+      works: { id: string }[];
+    };
+    return route.fulfill({
+      json: {
+        ...listed,
+        works: listed.works.map((work) =>
+          work.id === "w-dracula"
+            ? { ...work, listening: { is_finished: true, is_started: true } }
+            : work,
+        ),
+      },
+    });
+  });
+  await openLibraryList(page);
+  const row = page.locator('[data-work-id="w-dracula"]');
+  await expect(row.getByText("9 h 5 min left").filter({ visible: true })).toHaveCount(1);
+  await expect.poll(() => Boolean(live)).toBe(true);
+  finished = true;
+  live!.send(JSON.stringify({ v: 1, type: "changed", topics: ["playback"] }));
+  await expect(row.getByText("Finished").filter({ visible: true })).toHaveCount(1);
+});
+
+test("the Not started shelf drops a book once the listener starts it", async ({ page }) => {
+  let live: WebSocketRoute | undefined;
+  await serveSamples(page, "owner", undefined, (socket) => {
+    socket.send(JSON.stringify({ v: 1, type: "hello", topics: [] }));
+    live = socket;
+  });
+  let started = false;
+  await page.route(/\/api\/library\/works\?/, (route) => {
+    const filters = new URL(route.request().url()).searchParams.get("filters");
+    if (!started || !filters?.includes("not_started")) return route.fallback();
+    return route.fulfill({ json: { works: [], total: 0 } });
+  });
+  await page.goto(APP_ORIGIN + "/library");
+  const shelf = page.getByRole("region", { name: "Not started" });
+  await expect(shelf).toBeVisible();
+  await expect.poll(() => Boolean(live)).toBe(true);
+  started = true;
+  live!.send(JSON.stringify({ v: 1, type: "changed", topics: ["playback"] }));
+  await expect(shelf).toHaveCount(0);
+});
+
+test("a shelf of any books follows the listener's place as it changes", async ({ page }) => {
+  let live: WebSocketRoute | undefined;
+  await serveSamples(page, "owner", undefined, (socket) => {
+    socket.send(JSON.stringify({ v: 1, type: "hello", topics: [] }));
+    live = socket;
+  });
+  let finished = false;
+  await page.route(/\/api\/library\/works\?/, (route) => {
+    const url = new URL(route.request().url());
+    if (!finished || url.searchParams.has("filters")) return route.fallback();
+    const listed = answer("owner", "GET", url.pathname, null, undefined, url.search)!.json as {
+      works: { id: string }[];
+    };
+    const listening = { is_finished: true, is_started: true };
+    return route.fulfill({
+      json: { ...listed, works: listed.works.map((work) => ({ ...work, listening })) },
+    });
+  });
+  await page.goto(APP_ORIGIN + "/library");
+  const shelf = page.getByRole("region", { name: "Recently added" });
+  await expect(shelf).toBeVisible();
+  // One sample is finished already; the rest are not.
+  await expect(shelf.getByText("Finished")).toHaveCount(1);
+  await expect.poll(() => Boolean(live)).toBe(true);
+  finished = true;
+  live!.send(JSON.stringify({ v: 1, type: "changed", topics: ["playback"] }));
+  await expect(shelf.getByText("Finished").nth(1)).toBeVisible();
+});
+
+test("a list filtered by progress is read again when the listener starts a book", async ({
+  page,
+}) => {
+  let live: WebSocketRoute | undefined;
+  await serveSamples(page, "owner", undefined, (socket) => {
+    socket.send(JSON.stringify({ v: 1, type: "hello", topics: [] }));
+    live = socket;
+  });
+  let started = false;
+  await page.route(/\/api\/library\/works\?/, (route) =>
+    started ? route.fulfill({ json: { works: [], total: 0 } }) : route.fallback(),
+  );
+  await page.goto(APP_ORIGIN + "/library?progress=not_started");
+  await expect(page.locator("[data-work-id]").first()).toBeVisible();
+  await expect.poll(() => Boolean(live)).toBe(true);
+  started = true;
+  live!.send(JSON.stringify({ v: 1, type: "changed", topics: ["playback"] }));
+  await expect(page.getByText("No books match this view.")).toBeVisible();
+});
+
+test("the Library's search, filters and order survive a reload", async ({ page }) => {
+  await serveSamples(page, "owner");
+  await page.goto(APP_ORIGIN + "/library");
+  await page.getByRole("button", { name: "See all of Recently added" }).click();
+  await expect(page).toHaveURL(/\?sort=added&show=all$/);
+  await page.getByRole("button", { name: "Finished", exact: true }).click();
+  await page.getByRole("searchbox", { name: "Search the library" }).fill("moby");
+  await expect(page).toHaveURL(/\?q=moby&progress=finished&sort=added&show=all$/);
+  const asked = page.waitForRequest((request) => {
+    const url = new URL(request.url());
+    return url.pathname === "/api/library/works" && url.searchParams.get("q") === "moby";
+  });
+  await page.reload();
+  const query = new URL((await asked).url()).searchParams;
+  expect(JSON.parse(query.get("filters") ?? "{}")).toEqual({ progress: ["finished"] });
+  await expect(page.getByRole("searchbox", { name: "Search the library" })).toHaveValue("moby");
+  await page.getByRole("button", { name: "Back to shelves" }).click();
+  await expect(page).toHaveURL(/\/library$/);
+});
+
+test("a tap on a cover's corner opens the book where there is no pointer", async ({ page }) => {
+  await serveSamples(page, "owner");
+  await page.goto(APP_ORIGIN + "/library");
+  const cover = page
+    .locator("[data-work-id]")
+    .getByRole("button", { name: "Open details for Dracula" })
+    .first();
+  await cover.scrollIntoViewIfNeeded();
+  const touch = await page.evaluate(() => window.matchMedia("(hover: none)").matches);
+  const play = page.locator("[data-work-id]").getByRole("button", { name: "Play Dracula" });
+  if (!touch) {
+    await cover.hover();
+    await expect(play).toBeVisible();
+    return;
+  }
+  await expect(play).toBeHidden();
+  const box = (await cover.boundingBox())!;
+  await page.touchscreen.tap(box.x + box.width - 24, box.y + box.height - 24);
+  await expect(page.getByRole("dialog")).toBeVisible();
+});
 
 for (const change of ["a sign-out", "an ended elevation"] as const) {
   test(`${change} that leaves nobody signed in takes the other tabs to the sign-in page`, async ({
@@ -2082,7 +2480,7 @@ test("an Owner retries a failed linked read and reconciles even on a healthy soc
     if (revoked) return route.fulfill({ status: 403, json: { error: "revoked" } });
     await route.fallback();
   });
-  await page.goto(APP_ORIGIN + "/library");
+  await openLibraryList(page);
   const retry = page.getByRole("button", { name: "Try again" });
   await expect(retry).toBeVisible();
   await page.clock.fastForward(61_000);
@@ -2133,8 +2531,10 @@ test("an Owner background refresh keeps the linked pages already loaded", async 
       },
     });
   });
-  await page.goto(APP_ORIGIN + "/library");
-  await page.getByLabel("Library", { exact: true }).selectOption("other");
+  await openLibraryList(page);
+  await openFilters(page);
+  await libraryPlace(page, "other").check();
+  await closeFilters(page);
   const last = page.getByText("Shelf 79", { exact: true });
   await page.getByText("Shelf 39", { exact: true }).scrollIntoViewIfNeeded();
   await expect(last).toHaveCount(1);
@@ -2186,7 +2586,7 @@ test("an Owner's quiet poll preserves paginated linked books and drops stale tai
       json: { ...sample, books, revision: String(revision), next_cursor: next },
     });
   });
-  await page.goto(APP_ORIGIN + "/library");
+  await openLibraryList(page);
   const book = (i: number) => page.getByText(title(i), { exact: true });
   await expect(book(0)).toBeVisible();
   await page.evaluate(() => {
@@ -2252,7 +2652,7 @@ test("an operator refreshes linked books on live changes without idle polling", 
     if (revoked) return route.fulfill({ status: 403, json: { error: "revoked" } });
     await route.fallback();
   });
-  await page.goto(APP_ORIGIN + "/library");
+  await openLibraryList(page);
   const book = page.getByText("Emma", { exact: true });
   await expect(book).toBeVisible();
   await expect.poll(() => Boolean(live)).toBe(true);
@@ -2313,7 +2713,7 @@ test("linked Library pagination retains its cursor across a failed replacement",
     );
     await route.fulfill({ json: { ...sample, books, next_cursor: "retained-page" } });
   });
-  await page.goto(APP_ORIGIN + "/library");
+  await openLibraryList(page);
   const first = page.getByText("Linked book 00", { exact: true });
   const last = page.getByText("Linked book 39", { exact: true });
   await expect(first).toBeVisible();
@@ -2422,7 +2822,7 @@ test("linked continuation retries retain earlier pages and visible attachments",
       json: { ...sample, libraries, books: [remote(title)], next_cursor: next },
     });
   });
-  await page.goto(APP_ORIGIN + "/library");
+  await openLibraryList(page);
   const note = page.getByText("Also in ana.example.net");
   await expect(note).toBeVisible();
   release();
@@ -2502,7 +2902,7 @@ test("visible attachment failures retry without replacing linked pages", async (
       },
     });
   });
-  await page.goto(APP_ORIGIN + "/library");
+  await openLibraryList(page);
   const retry = page.getByRole("button", { name: "Try again" });
   await expect(page.getByText("Second linked page", { exact: true })).toBeVisible();
   await expect(retry).toBeVisible();

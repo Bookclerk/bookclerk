@@ -8,16 +8,19 @@ themselves.
 
 An Owner or Administrator does this:
 
-1. Open **Settings → User Management**.
-2. Add the person with their email address, and pick a role (see
-   [Roles](web-app.md#roles)).
-3. Copy the invite link Bookclerk shows, and send it to them.
+1. Open **Settings → All patrons**, then **Add a patron**.
+2. Enter their name and email address, and pick a role (see
+   [Roles](web-app.md#roles)). Leave **Make an invitation** ticked, and
+   choose **Add**.
+3. Copy the invite link Bookclerk shows, and send it to them. If **Mail to
+   patrons** is set up, the invitation is mailed instead.
 
 When they open the link, they choose a password or a passkey, and they are
 in.
 
 An invite link works once and expires. If it has been used or has run out,
-open the person's actions in **User Management** and send a new one.
+open the person in **Settings → All patrons**, then **Get them back in**,
+and make a new one.
 
 > [!NOTE]
 > For invite links to work from other devices, the library needs an address
@@ -69,13 +72,13 @@ to them, whatever their scope says.
 
 To set scopes:
 
-1. Open **Settings → User Management**.
-2. With no one selected, edit **Default patron scope**. Everyone without a
-   scope of their own sees this; out of the box it has no rules.
-3. To give one person their own, select them, choose **Own scope** under
-   **What this patron sees**, add rules (and tick **Hide books marked
-   explicit** if you want), and save. **Follow the library's
-   default** returns them to the default.
+1. Open **Settings → What patrons can do** and edit **What members see**.
+   Every Member without rules of their own sees this; out of the box it has
+   no rules.
+2. To give one person their own, open them in **Settings → All patrons**.
+   Under **What they see**, set **Books they see** to **Their own rules**,
+   add rules (and turn on **Hide books marked explicit** if you want), and
+   save. **Same as members** returns them to the default.
 
 If another Administrator saved a change to the same scope after you
 opened it, Bookclerk saves nothing and says so; open the scope again to
@@ -132,9 +135,9 @@ for example `Kids` for everything under `kids/`. A book with a file under
 one of a collection's folders is in it, so the Library can filter by
 collection and a scope can show or hide one.
 
-1. Open **Settings → User Management**.
-2. With no one selected, under **Collections**, add a collection: a name
-   and its folders, separated by commas, relative to the storage root.
+1. Open **Settings → What patrons can do**.
+2. Under **Collections**, choose **Add a collection** and enter a name and
+   its folders, separated by commas, relative to the storage root.
 3. Choose **Save collections**.
 
 A library holds up to 32 collections of up to 8 folders each. A folder
@@ -173,19 +176,19 @@ link into the store.
 
 To set them:
 
-1. Open **Settings → User Management**.
-2. With no one selected, switch **Default member controls**. Every Member
-   follows these unless a control is set for them alone.
-3. To change one person, select them and pick **Allowed** or **Off** for a
-   control under **What this patron may do**. **Default** makes that
-   control follow the library's default again.
+1. Open **Settings → What patrons can do** and use the switches under
+   **Members**. Every Member follows these unless a control is set for them
+   alone.
+2. To change one person, open them in **Settings → All patrons** and pick
+   **Yes** or **No** for a control under **What they can do**. **Same as
+   members** makes that control follow the library's default again.
 
 Each control saves on its own, so two Administrators changing different
 controls at the same time keep both changes.
 
 An Owner can also turn single controls off for an Administrator, under
-**What this Administrator may do**: for example, to stop them linking
-store accounts. Administrators don't follow the members' default, and
+**What they can do** on that Administrator's page: for example, to stop
+them linking store accounts. Administrators don't follow the members' default, and
 only an Owner or the operator can change their controls. Owners may
 always do everything. From the command line,
 `bookclerk users controls get` and `bookclerk users controls set` do the
@@ -214,12 +217,13 @@ all are on out of the box. Owners are never limited.
 
 To set them:
 
-1. Sign in as an Owner and open **Settings → User Management**.
-2. With no one selected, switch **Default Administrator switches**. Every
-   Administrator follows these unless a switch is set for them alone.
-3. To change one Administrator, select them and pick **Allowed** or
-   **Off** for a switch under **Administrator switches**. **Default**
-   makes that switch follow the library's default again.
+1. Sign in as an Owner, open **Settings → What patrons can do** and use the
+   switches under **Administrators**. Every Administrator follows these
+   unless a switch is set for them alone.
+2. To change one Administrator, open them in **Settings → All patrons** and
+   pick **Yes** or **No** for a switch under **What they can do as an
+   administrator**. **Same as administrators** makes that switch follow the
+   library's default again.
 
 An Administrator sees their own switches but can't change them. From the
 command line, `bookclerk users admin-controls get` and

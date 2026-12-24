@@ -152,7 +152,7 @@ naming_profile = "audiobookshelf"
 
 `[output]` only seeds the shared `core.output` document the first time a host
 enrolls against the database; after that change it with
-`bookclerk config set output.<key> <value>` or **Settings → Output**.
+`bookclerk config set output.<key> <value>` or **Settings → Files and names**.
 
 Storefronts, destinations, and integrations are plugin instances in the
 database, not TOML. Each plugin declares its settings in `plugin.toml`

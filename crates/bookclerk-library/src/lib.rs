@@ -196,18 +196,18 @@ pub use models::{
     EventFacts, EventStreamPage, EventStreamRead, EventStreamStart, EventSubscriber,
     EventSubscriberCatalogRecord, EventSubscriberNodeRecord, EventWakeGrant, GlobalQueueEntry,
     HeldAs, JobClaimCursor, JobClaimPage, JobFence, JobKind, JobPayload, JobRecord,
-    JobResourceClass, JobState, JobTempPath, JobTrigger, ListeningProgressRecord, OidcClientRecord,
-    OperatorSessionRecord, PendingWakeProgress, PortalIdentity, PortalSessionKind,
-    PortalSessionRecord, PublishDomainEventOutcome, PublishDomainEventSpec, QueueWisher,
-    ReadingShelf, RequestStatus, SecurityAuditEvent, StoredPasskey, StorefrontAllowance,
-    TasteChart, TasteHolder, TasteTitle, TitleRequestRecord, TitleRequestSourceRecord,
-    UserIntegrationHint, UserInviteRecord, UserListeningHint, UserPreferences, UserPresenceExtras,
-    UserRecord, UserRole, UserSsoPicture, UserStatus, UserTitleState, WishlistPurchaseHint,
-    WishlistStoreEdition, WorkRecord, CORE_EVENTS_QUEUE, EVENT_DELIVERY_DEFAULT_RETENTION_SECS,
-    EVENT_DELIVERY_MAX_ATTEMPTS, EVENT_RESOURCE_CLASS_NETWORK, EVENT_SUBSCRIBER_HEARTBEAT_TTL_SECS,
-    HOST_CONSUMER_PREFIX, JOB_PAYLOAD_VERSION, MAX_QUEUE_NAME_LEN, MAX_QUEUE_WISHERS,
-    NODE_QUEUE_PREFIX, OPERATOR_PREFS_KEY, QUEUE_CONTENT_TYPE_BYTES, QUEUE_CONTENT_TYPE_JSON,
-    QUEUE_CONTENT_TYPE_TEXT,
+    JobResourceClass, JobState, JobTempPath, JobTrigger, LibraryLayout, ListeningProgressRecord,
+    OidcClientRecord, OperatorSessionRecord, PendingWakeProgress, PortalIdentity,
+    PortalSessionKind, PortalSessionRecord, PublishDomainEventOutcome, PublishDomainEventSpec,
+    QueueWisher, ReadingShelf, RequestStatus, SecurityAuditEvent, StoredPasskey,
+    StorefrontAllowance, TasteChart, TasteHolder, TasteTitle, TitleRequestRecord,
+    TitleRequestSourceRecord, UserIntegrationHint, UserInviteRecord, UserListeningHint,
+    UserPreferences, UserPreferencesEdit, UserPresenceExtras, UserRecord, UserRole, UserSsoPicture,
+    UserStatus, UserTitleState, WishlistPurchaseHint, WishlistStoreEdition, WorkRecord,
+    CORE_EVENTS_QUEUE, EVENT_DELIVERY_DEFAULT_RETENTION_SECS, EVENT_DELIVERY_MAX_ATTEMPTS,
+    EVENT_RESOURCE_CLASS_NETWORK, EVENT_SUBSCRIBER_HEARTBEAT_TTL_SECS, HOST_CONSUMER_PREFIX,
+    JOB_PAYLOAD_VERSION, MAX_QUEUE_NAME_LEN, MAX_QUEUE_WISHERS, NODE_QUEUE_PREFIX,
+    OPERATOR_PREFS_KEY, QUEUE_CONTENT_TYPE_BYTES, QUEUE_CONTENT_TYPE_JSON, QUEUE_CONTENT_TYPE_TEXT,
 };
 pub use named_atomic::{NamedAtomicBackend, NamedAtomicRunner};
 pub use operator_token::{
@@ -268,10 +268,11 @@ pub use store::{
     },
     chapters::{
         copy_source_id, resolve_chapters, Chapter, ChapterCheck, ChapterClaim, ChapterClaimWrite,
-        ChapterDigest, ChapterInput, ChapterLanguage, ChapterList, ChapterSource,
+        ChapterDigest, ChapterInput, ChapterLanguage, ChapterList, ChapterListPrune, ChapterSource,
         ChapterSourceKind, ChapterSpan, ChaptersOutcome, ClaimQuality, EditionChapters, MarkerKind,
-        ProviderQuality, COPY_RUNTIME_TOLERANCE_MS, DELIVERY_SOURCE_PREFIX, MAX_CHAPTERS,
-        MAX_CHAPTER_DEPTH, MAX_CHAPTER_START_MS, MAX_CHAPTER_TITLE_BYTES,
+        ProviderQuality, CHAPTER_LIST_PRUNE_BATCH, COPY_RUNTIME_TOLERANCE_MS,
+        DELIVERY_SOURCE_PREFIX, MAX_CHAPTERS, MAX_CHAPTER_DEPTH, MAX_CHAPTER_START_MS,
+        MAX_CHAPTER_TITLE_BYTES,
     },
     chapters_request::{
         parse_chapter_edit_request, parse_chapter_pin_request, ChapterEditBody, ChapterEditEntry,
@@ -302,6 +303,7 @@ pub use store::{
     other_language_files,
     overrides::{ConflictCursor, PinOutcome, ResolutionConflict, MAX_CONFLICT_PAGE},
     pacing::{AccountPaceState, DownloadId, DownloadStarter},
+    patron_places::{EditionPlace, PatronFace, PatronPlace, PatronShare, Telling, WorkPlaces},
     personal_events::ChangeOrigin,
     personal_merge::{
         plan_title, plan_title_on, plan_work_titles, Agreed, CopyTimelineCut, LocalPersonal,
@@ -315,10 +317,10 @@ pub use store::{
         ReviewRequest, SettledReading,
     },
     playback::{
-        reaches_end, Bookmark, EditionProgress, EditionProgressEdit, NewPlaybackSession,
-        OfflineListening, PlaybackChange, PlaybackEdition, PlaybackMs, PlaybackSession,
-        PlaybackSync, PlayedCopy, PlayerKind, PositionCopy, ProgressCursor, ProgressEvent,
-        MAX_BOOKMARKS_PER_EDITION, MAX_BOOKMARK_TITLE_BYTES, MAX_PLAYBACK_MS,
+        reaches_end, Bookmark, EditionProgress, EditionProgressEdit, FurthestHeard,
+        NewPlaybackSession, OfflineListening, PlaybackChange, PlaybackEdition, PlaybackMs,
+        PlaybackSession, PlaybackSync, PlayedCopy, PlayerKind, PositionCopy, ProgressCursor,
+        ProgressEvent, MAX_BOOKMARKS_PER_EDITION, MAX_BOOKMARK_TITLE_BYTES, MAX_PLAYBACK_MS,
         MAX_PLAYER_NAME_BYTES,
     },
     playback_request::{
@@ -391,6 +393,10 @@ pub use store::{parse_preferences_patch, PatchPreferencesBody};
 pub use store::{
     parse_taste_axis_request, parse_taste_radar_request, parse_taste_settings_request,
     AxisChoiceBody, RadarBook, RadarRequest, TasteSettingsBody, MAX_RADAR_TITLE_BYTES,
+};
+pub use store::{
+    parse_works_filters, ListeningStage, WorkListening, WorkRowNames, WorksFilters,
+    MAX_WORKS_FILTER_VALUES, MAX_WORKS_FILTER_VALUE_BYTES,
 };
 pub use store::{
     passage_backoff, NewVector, PassageWork, SpaceCoverage, StampedVector, StoredPassage,

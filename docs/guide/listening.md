@@ -7,7 +7,8 @@ place on another.
 ## Play a book
 
 1. Open **Library**.
-2. Press **Play** on a book's row, or open the book and press **Play**.
+2. Press **Play** on a book in the list, or on its cover while you point at
+   it, or open the book and press **Play**.
 
 A book shows **Play** once its audio is acquired. If it has several
 audio editions, Bookclerk plays the one you listened to last.
@@ -67,10 +68,14 @@ the sample away.
 ## Continue listening
 
 Books you are part way through appear on the **Continue listening** shelf
-at the top of the Library, most recent first, each with a bar showing how
-far you are and the time left at your speed. Press one to carry on.
+at the top of the Library's **Shelves**, most recent first, each with a bar
+showing how far you are and the time left at your speed. Press one to carry
+on.
 
-The shelf hides while you search or filter the Library.
+The shelf hides while you search or filter the Library. In **Covers** and
+**List**, press **Listening** beside the search: it keeps the books you are
+part way through, here or in an app that reports your listening, that also
+match your search and other filters.
 
 ## Bookmarks
 
@@ -125,7 +130,11 @@ yet.
 
 ## Where your place is kept
 
-Your place is kept on the server, for you alone. The player reports it
+Your place is kept on the server. The other patrons of your library may be
+told how far you are in a book you have started, by chapter number, unless
+you or the library turns that off (see
+[Other patrons' places](../server/playback.md#other-patrons-places)); your
+bookmarks are yours alone. The player reports your place
 every 15 seconds while playing, when you pause, and when you close the
 page, so another device is usually no more than 15 seconds behind. It can
 be further behind when a report did not reach the server, for example

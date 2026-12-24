@@ -876,7 +876,7 @@ fn trak_holding(moov: &[u8], at: usize) -> Result<usize> {
 /// # Errors
 ///
 /// A header that is cut short or a size outside the buffer.
-fn sibling_end(buf: &[u8], start: usize) -> Result<usize> {
+pub(crate) fn sibling_end(buf: &[u8], start: usize) -> Result<usize> {
     let field = |at: usize, len: usize| {
         buf.get(at..at.saturating_add(len))
             .ok_or_else(|| Mp4Error::container("box header truncated"))

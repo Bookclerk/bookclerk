@@ -9,6 +9,7 @@
 import {
   type Dispatch,
   type SetStateAction,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -72,6 +73,21 @@ export function useLatest<T>(value: T): { readonly current: T } {
     ref.current = value;
   });
   return ref;
+}
+
+/**
+ * Tells a panel's reads apart when they can overlap, so an older answer
+ * that arrives last does not replace a newer one.
+ *
+ * @returns A stable call that starts a read; what it returns says whether
+ *   that read is still the newest.
+ */
+export function useNewestRead(): () => () => boolean {
+  const reads = useRef(0);
+  return useCallback(() => {
+    const read = ++reads.current;
+    return () => read === reads.current;
+  }, []);
 }
 
 /**

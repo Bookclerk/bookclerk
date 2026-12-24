@@ -861,7 +861,7 @@ inherit grants.
 
 ## Global confinement settings
 
-These are in **Settings → Confinement**, or `config.toml`:
+These are in **Settings → Address and safety**, or `config.toml`:
 
 | Key | Purpose |
 | --- | --- |

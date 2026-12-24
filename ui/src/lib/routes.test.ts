@@ -40,6 +40,35 @@ describe("syncUrlToView", () => {
     expect(syncFrom("/observability", "?trace=abc&q=1", "library")).toBe("/library?q=1");
     expect(syncFrom("/library", "?trace=abc", "observability")).toBe("/observability?trace=abc");
   });
+
+  it("leaves the Library's filters behind on another page", () => {
+    const filtered = "?browse=authors&genre=horror&genre=fantasy&sort=added&q=moby";
+    expect(syncFrom("/library", filtered, "wishlist")).toBe("/wishlist");
+    expect(syncFrom("/library", `${filtered}&host=a`, "discover")).toBe("/discover?host=a");
+    expect(syncFrom("/", filtered, "library")).toBe(`/library${filtered}`);
+  });
+});
+
+describe("syncUrlToView on Settings", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("pushes the page's own address", () => {
+    const pushState = vi.fn();
+    vi.stubGlobal("window", {
+      location: { pathname: "/library", search: "", hash: "" },
+      history: { pushState, replaceState: vi.fn() },
+    });
+    syncUrlToView("settings", "push", { page: "patrons", patronId: 3 });
+    expect(pushState.mock.calls[0]?.[2]).toBe("/settings/patrons/3");
+  });
+});
+
+describe("settings addresses", () => {
+  it("belong to the settings view", () => {
+    expect(viewFromPath("/settings/signin")).toBe("settings");
+    expect(viewFromPath("/settings/patrons/3")).toBe("settings");
+    expect(isAppPath("/settings/patrons/3")).toBe(true);
+  });
 });
 
 describe("routes", () => {

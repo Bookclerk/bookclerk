@@ -156,6 +156,7 @@ POST /api/config/plugins/{key}/versions/{version}/approve Operator require_opera
 POST /api/config/reload Operator require_operator_auth
 GET /api/config/shared-branches OperatorOrNodeOwner require_operator_or_node_owner_auth
 GET /api/contributors/{id} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/contributors/{id}/similar OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/copies/v1/{copy_id}/files/{index} Public -
 GET /api/covers/{token}/{size} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 POST /api/database/migrate Operator require_operator_auth
@@ -213,6 +214,7 @@ POST /api/library/editions/{id}/chapters/realign OperatorOrUser require_operator
 GET /api/library/editions/{id}/cover OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/library/editions/{id}/evidence OperatorOrUser require_operator_or_user_auth
 POST /api/library/editions/{id}/evidence/reviewed OperatorOrUser require_operator_or_user_auth
+GET /api/library/editions/{id}/patrons OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/library/editions/{id}/playback OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/library/editions/{id}/sample OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/library/evidence/review OperatorOrUser require_operator_or_user_auth
@@ -307,9 +309,13 @@ GET /api/queues/{name} OperatorOrAdministrator require_operator_or_administrator
 GET /api/request-queue OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/samples/{token} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/series/{id} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/series/{id}/similar OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 POST /api/series/{id}/wish OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/settings Operator require_operator_auth
 PATCH /api/settings Operator require_operator_auth
+GET /api/sharing OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+PATCH /api/sharing/library Public -
+PATCH /api/sharing/me OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/status OperatorOrAdministrator require_operator_or_administrator_auth
 GET /api/status/media OperatorOrAdministrator require_operator_or_administrator_auth
 GET /api/stores/{id}/icon OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth

@@ -39,6 +39,8 @@ pub mod evidence_checks;
 pub mod follows;
 /// The library's `library_index` module, re-exported with its tests beside it.
 pub mod library_index;
+/// The tests of the library's `patron_places` module.
+pub mod patron_places;
 /// The library's `person_records` module, re-exported with its tests beside it.
 pub mod person_records;
 /// The library's `playback` module, re-exported with its tests beside it.
@@ -72,9 +74,9 @@ use crate::entities::{
 use crate::error::{LibraryError, Result};
 use crate::models::{
     user_prefs_key, AccountRecord, AcquireStatus, AcquireStatusCounts, GlobalQueueEntry,
-    ListeningProgressRecord, OidcClientRecord, PortalIdentity, QueueWisher, RequestStatus,
-    StoredPasskey, TasteChart, TitleRequestRecord, TitleRequestSourceRecord, UserPreferences,
-    UserRecord, UserRole, UserStatus,
+    LibraryLayout, ListeningProgressRecord, OidcClientRecord, PortalIdentity, QueueWisher,
+    RequestStatus, StoredPasskey, TasteChart, TitleRequestRecord, TitleRequestSourceRecord,
+    UserPreferences, UserRecord, UserRole, UserStatus,
 };
 use crate::store_support::{batch, Bump, LiveTopic};
 use crate::AtomicTxnBackend;

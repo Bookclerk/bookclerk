@@ -220,6 +220,7 @@ fn spawn_delivery_worker(state: Arc<AppState>, deliveries: Arc<tokio::sync::Noti
         let mut ranks = RankCache::default();
         loop {
             let library = state.library_snapshot().await;
+            let pass_started = chrono::Utc::now();
             if let Err(err) = library.reclaim_expired_event_deliveries().await {
                 warn!(error = %err, "event delivery reclaim failed");
             }
@@ -255,10 +256,19 @@ fn spawn_delivery_worker(state: Arc<AppState>, deliveries: Arc<tokio::sync::Noti
                 Ok(None) => {
                     // Nothing claimable: sleep until the dispatcher wrote
                     // deliveries (notify), any delivery write commits
-                    // (signal), a retry or resume comes due, or the
-                    // backstop, which also reclaims expired leases.
+                    // (signal), a retry or resume comes due, a running
+                    // delivery's lease runs out, or the backstop.
                     let due = next_delivery_due(&library, &groups, claim_started).await;
-                    idle.wait(due, deliveries.notified()).await;
+                    let lease_expiry =
+                        match library.next_event_delivery_lease_expiry(pass_started).await {
+                            Ok(expiry) => expiry,
+                            Err(err) => {
+                                warn!(error = %err, "next delivery lease expiry unreadable");
+                                None
+                            }
+                        };
+                    let look = crate::idle_wait::next_look(due, lease_expiry);
+                    idle.wait(look, deliveries.notified()).await;
                 }
                 Err(err) => {
                     warn!(error = %err, "lease_next_event_delivery failed");

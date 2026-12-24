@@ -199,9 +199,7 @@ export function JoinApprovePage({ onSignOut }: JoinApprovePageProps) {
               this server, for every user.
             </li>
             <li>Whatever it held before is replaced.</li>
-            <li>
-              It shows under Settings → Shared branches here, where it can be removed once stopped.
-            </li>
+            <li>It shows under Settings → Branches here, where it can be removed once stopped.</li>
           </ul>
           <p className="font-medium text-ink">Confirm it's you to continue.</p>
           {canTotp ? (

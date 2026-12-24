@@ -3,7 +3,7 @@
 //! consents, the callback redeems the code, and the link's client starts
 //! at once (no restart); Leave library tells the owner (`node.leaving`),
 //! which revokes the node. Also the "I have an invite" tab, who may
-//! change Settings → Library's sharing settings (the operator or an Owner),
+//! change Settings → Branches' sharing settings (the operator or an Owner),
 //! and a shared branch join (the owner's database is simulated: its config names
 //! Postgres while the store is SQLite, since no Postgres runs in tests).
 
@@ -275,7 +275,7 @@ async fn a_sign_in_joins_starts_the_client_and_leave_tells_the_owner() {
     })
     .await;
 
-    // Settings → Library: the settings reach the library at once.
+    // Settings → Branches: the settings reach the library at once.
     let (status, _, shared) = call(
         &host,
         "POST",
@@ -394,7 +394,7 @@ async fn a_sign_in_joins_starts_the_client_and_leave_tells_the_owner() {
     .await;
     assert!(status.is_client_error(), "{refused}");
 
-    // Settings → Library's job cap: the running link's share follows it.
+    // Settings → Branches' job cap: the running link's share follows it.
     let (status, _, listed) = call(&host, "GET", "/api/config/join/sharing", None).await;
     assert_eq!(status, StatusCode::OK, "{listed}");
     assert_eq!(listed["libraries"][0]["max_jobs"], Value::Null);
