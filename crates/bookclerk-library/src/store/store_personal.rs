@@ -1154,6 +1154,19 @@ impl LibraryStore {
                 },
             );
             let mut statements = statements;
+            // The store names it the last place heard, and does not say how
+            // the patron got there, so it counts as heard.
+            let stored = self
+                .edition_progress(user_id, &title.edition_id)
+                .await?;
+            let place = super::playback::HeardPlace {
+                user_id,
+                edition_id: &title.edition_id,
+                language: stored.as_ref().and_then(|row| row.language.as_deref()),
+                position,
+                cut: title.local.cut,
+            };
+            statements.extend(place.raise(&now));
             statements.extend(person_change(
                 user_id,
                 PersonKind::Progress,

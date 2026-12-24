@@ -200,7 +200,7 @@ async fn decorate_examples(
         .await
         .map_err(|err| read_failed(ROUTE, &err).into_response())?;
     let covers: HashMap<String, Option<String>> =
-        crate::library_works::summaries(state, library, rows, ROUTE)
+        crate::library_works::summaries(state, library, None, rows, ROUTE)
             .await
             .map_err(IntoResponse::into_response)?
             .into_iter()

@@ -799,7 +799,7 @@ async fn present(
         .cloned()
         .collect();
     let mut covers: HashMap<String, SimilarCoverJson> =
-        summaries(state, library, rows, asked.route)
+        summaries(state, library, None, rows, asked.route)
             .await?
             .into_iter()
             .map(|work| {

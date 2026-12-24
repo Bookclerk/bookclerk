@@ -14,6 +14,7 @@
 //! - `disabled_shelves`, `discover_excluded_sources`: `null` or a list of
 //!   strings.
 //! - `taste_chart`: `null`, `"treemap"`, `"sunburst"` or `"bubbles"`.
+//! - `library_layout`: `null`, `"shelves"`, `"covers"` or `"list"`.
 //!
 //! Any other key, with any value and written any number of times, is
 //! ignored: its value is skipped as JSON without being read, so bytes in
@@ -22,14 +23,16 @@
 //! bytes, key by key, rather than the typed body. A refused body is
 //! `Invalid`, never another error.
 
-use bookclerk_library::{parse_preferences_patch, LibraryError, PatchPreferencesBody, TasteChart};
+use bookclerk_library::{
+    parse_preferences_patch, LibraryError, LibraryLayout, PatchPreferencesBody, TasteChart,
+};
 use serde_json::Value;
 
 /// Largest input worth checking.
 pub const MAX_INPUT_BYTES: usize = 16 * 1024;
 
 /// The keys the body reads.
-const KEYS: [&str; 8] = [
+const KEYS: [&str; 9] = [
     "default_view",
     "disabled_shelves",
     "discover_sort",
@@ -38,6 +41,7 @@ const KEYS: [&str; 8] = [
     "discover_excluded_sources",
     "theme",
     "taste_chart",
+    "library_layout",
 ];
 
 /// Runs the oracle on one input.
@@ -108,6 +112,20 @@ fn chart(value: &Value) -> Option<Option<TasteChart>> {
     }
 }
 
+/// `null` or one of the three layouts.
+fn layout(value: &Value) -> Option<Option<LibraryLayout>> {
+    match value {
+        Value::Null => Some(None),
+        Value::String(name) => match name.as_str() {
+            "shelves" => Some(Some(LibraryLayout::Shelves)),
+            "covers" => Some(Some(LibraryLayout::Covers)),
+            "list" => Some(Some(LibraryLayout::List)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// The body the documented rule reads from `data`; `None` when it must be
 /// refused.
 fn expected(data: &[u8]) -> Option<PatchPreferencesBody> {
@@ -131,6 +149,7 @@ fn expected(data: &[u8]) -> Option<PatchPreferencesBody> {
             "disabled_shelves" => body.disabled_shelves = texts(value)?,
             "discover_excluded_sources" => body.discover_excluded_sources = texts(value)?,
             "taste_chart" => body.taste_chart = chart(value)?,
+            "library_layout" => body.library_layout = layout(value)?,
             _ => return None,
         }
     }

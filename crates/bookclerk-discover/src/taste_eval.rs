@@ -415,8 +415,8 @@ enum Method {
     ProfileShares,
     /// The shared profile, the best axis and 0.15 of the second.
     ProfileBonus,
-    /// The shared profile as shipped, the row then varied so one interest
-    /// takes at most half of it ([`varied_order`]).
+    /// The shared profile as shipped, the row then shared out between
+    /// the interests by their weight ([`varied_order`]).
     ProfileVaried,
     /// The profile's axes, a book scored by its plain cosine to its
     /// nearest axis times the axis's pull: an order, with no point on it
@@ -458,7 +458,7 @@ impl Method {
             Self::Profile => "profile",
             Self::ProfileShares => "profile, fits added (1, 0.5, 0.25)",
             Self::ProfileBonus => "profile, best + 0.15 of second",
-            Self::ProfileVaried => "profile, row varied by interest",
+            Self::ProfileVaried => "profile, row shared by interest",
             Self::RawAxes => "profile, plain cosine to the nearest axis",
             Self::InventedCorpus => "background of the invented corpus",
             Self::RealBooks => "background of real books, every kind",
@@ -784,17 +784,19 @@ impl Scorer {
         let Self::Profile(profile, Rule::Varied, _) = self else {
             return ranked;
         };
-        let axes: Vec<(f32, Option<usize>)> = ranked
+        let axes: Vec<_> = ranked
             .iter()
             .map(|(book, score)| {
                 let axis = profile
                     .fit(&space(), &fixture.items[*book].vector)
                     .ok()
-                    .and_then(|fit| fit.best_axis());
+                    .filter(|_| *score > SIMILAR)
+                    .and_then(|fit| fit.best_axis())
+                    .map(|at| profile.axes[at].row_interest(at));
                 (*score, axis)
             })
             .collect();
-        varied_order(&axes, TOP, SIMILAR)
+        varied_order(&axes, TOP, 0, |_| true)
             .into_iter()
             .map(|at| ranked[at])
             .collect()

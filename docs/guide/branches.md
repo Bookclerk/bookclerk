@@ -126,8 +126,8 @@ together with your own, as one list.
   there.
 - A book only other libraries have gets its own row, saying where it is,
   marked **Yours** when it is on your own store accounts there.
-- The search box and the format filter narrow these books too. The
-  **Library** filter shows just this library, just the other libraries,
+- The search box and the format filter narrow these books too. Under
+  **Filters**, **Library** shows just this library, just the other libraries,
   just your books in them, or one library.
 - The list is refreshed when your server connects and every 30 minutes.
   If a refresh fails, the last list stays with a **Try again** button.

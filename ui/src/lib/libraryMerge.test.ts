@@ -78,9 +78,8 @@ function entry(
 const OPTIONS: LibraryMergeOptions = {
   sort: "title",
   q: "",
-  status: "all",
-  media: "all",
-  facetApplied: false,
+  media: [],
+  narrowed: false,
   place: "all",
   complete: true,
 };
@@ -224,12 +223,12 @@ describe("mergeLibraryList", () => {
     const zulu = work("w-zulu", "Zulu");
     const attachment = entry("zulu-there", "Zulu", { yours: true }, zulu.id);
     for (const filters of [
-      { status: "acquired" },
-      { facetApplied: true },
-      { media: "print" },
+      { narrowed: true },
+      { narrowed: true, media: ["audio"] },
+      { media: ["print"] },
       { place: "this" },
-      { place: "yours", status: "acquired" },
-      { place: "host:a.example", facetApplied: true },
+      { place: "yours", narrowed: true },
+      { place: "host:a.example", narrowed: true },
     ] as const) {
       const options = { ...OPTIONS, ...filters, remoteThrough: kim, complete: false };
       expect(showsStandaloneLinkedBooks(options)).toBe(false);
@@ -237,7 +236,7 @@ describe("mergeLibraryList", () => {
         { kind: "work", work: zulu, elsewhere: [attachment] },
       ]);
     }
-    for (const media of ["audio", "ebook", "all"] as const) {
+    for (const media of [["audio"], ["ebook"], ["print", "audio"], []]) {
       expect(showsStandaloneLinkedBooks({ ...OPTIONS, media })).toBe(true);
     }
   });
@@ -291,18 +290,16 @@ describe("mergeLibraryList", () => {
   );
 
   it("applies the filters a remote book can answer", () => {
-    expect(labels(mergeLibraryList([], [kim, emma], { ...OPTIONS, status: "queued" }))).toEqual([]);
-    expect(labels(mergeLibraryList([], [kim, emma], { ...OPTIONS, facetApplied: true }))).toEqual(
-      [],
-    );
-    expect(labels(mergeLibraryList([], [kim, emma], { ...OPTIONS, media: "ebook" }))).toEqual([
+    expect(labels(mergeLibraryList([], [kim, emma], { ...OPTIONS, narrowed: true }))).toEqual([]);
+    expect(labels(mergeLibraryList([], [kim, emma], { ...OPTIONS, narrowed: true }))).toEqual([]);
+    expect(labels(mergeLibraryList([], [kim, emma], { ...OPTIONS, media: ["ebook"] }))).toEqual([
       "@kim",
     ]);
-    expect(labels(mergeLibraryList([], [kim, emma], { ...OPTIONS, media: "audio" }))).toEqual([
+    expect(labels(mergeLibraryList([], [kim, emma], { ...OPTIONS, media: ["audio"] }))).toEqual([
       "@emma",
       "@kim",
     ]);
-    expect(labels(mergeLibraryList([], [kim], { ...OPTIONS, media: "print" }))).toEqual([]);
+    expect(labels(mergeLibraryList([], [kim], { ...OPTIONS, media: ["print"] }))).toEqual([]);
   });
 
   it("narrows by where books are held", () => {

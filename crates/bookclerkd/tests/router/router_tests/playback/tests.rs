@@ -1184,6 +1184,7 @@ async fn each_language_of_a_file_plays_on_its_own() {
         AudioStream, ChapterClaimWrite, ChapterLanguage, ChapterSource, FileProbe,
     };
     use bookclerk_tags::StreamRole;
+    use sea_orm::ConnectionTrait as _;
     let _dek = crate::auth::tests::process_dek_lock().await;
     bookclerk_media::replace_pool(bookclerk_media::MediaPool::new(
         bookclerk_media::MediaPoolConfig {
@@ -1505,4 +1506,350 @@ async fn each_language_of_a_file_plays_on_its_own() {
         spanish["moved_from"],
         json!({"language": null, "position_ms": 75_000, "mapped": false})
     );
+
+    // Nor is another patron's unlabelled place compared, in any language,
+    // even when the catalog says which one the edition is in.
+    world
+        .store
+        .db()
+        .execute_unprepared("UPDATE expressions SET language = 'en'")
+        .await
+        .unwrap();
+    let sam_id = world
+        .store
+        .get_portal_identity("test", "sam-ext")
+        .await
+        .unwrap()
+        .unwrap()
+        .user_id
+        .unwrap();
+    listened(&world, sam_id, &id, 70_000).await;
+    for language in ["en", "es"] {
+        let uri = format!("/api/library/editions/{id}/patrons?language={language}");
+        let body = get(&world, &uri, Some(riley)).await.json();
+        let place = &body["patrons"][0]["place"];
+        assert_eq!(place["comparable"], false, "{language} {body}");
+        assert_eq!(body["safe_chapters"], Value::Null, "{language}");
+    }
+}
+
+/// Listens as `user` to `edition` up to `position` in one go.
+async fn listened(world: &World, user: i64, edition: &str, position: u64) {
+    listened_in(world, user, edition, position, None).await;
+}
+
+/// [`listened`] to the reading in `language`.
+async fn listened_in(
+    world: &World,
+    user: i64,
+    edition: &str,
+    position: u64,
+    language: Option<&str>,
+) {
+    let ms = |ms| bookclerk_library::PlaybackMs::new(ms).unwrap();
+    let mut session = world
+        .store
+        .open_playback_session(NewPlaybackSession {
+            user_id: user,
+            edition_id: edition,
+            serving_node_id: "node-1",
+            played: bookclerk_library::PlayedCopy {
+                destination: "local",
+                key: None,
+            },
+            files_digest: "digest",
+            client_kind: bookclerk_library::PlayerKind::App,
+            client_name: "App",
+            language,
+            default_language: None,
+            start: Some(ms(0)),
+        })
+        .await
+        .unwrap();
+    for at in [position / 2, position] {
+        world
+            .store
+            .sync_playback_session(
+                &session,
+                None,
+                &bookclerk_library::PlaybackSync {
+                    position: ms(at),
+                    listened: ms(position / 2),
+                    duration: None,
+                    close: false,
+                },
+            )
+            .await
+            .unwrap()
+            .expect("open");
+        session = world
+            .store
+            .playback_session(&session.id)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+}
+
+/// Gives `edition` chapters starting at `starts`, over ten hours.
+async fn cut(world: &World, edition: &str, starts: &[u64]) {
+    let own = bookclerk_library::ChapterLanguage::Edition;
+    cut_in(world, edition, starts, own).await;
+}
+
+/// [`cut`] for the reading in `language`.
+async fn cut_in(
+    world: &World,
+    edition: &str,
+    starts: &[u64],
+    language: bookclerk_library::ChapterLanguage,
+) {
+    let list: Vec<(&str, u64)> = starts.iter().map(|start| ("A spoiler", *start)).collect();
+    world
+        .store
+        .record_chapter_claim(
+            edition,
+            &bookclerk_library::ChapterClaimWrite {
+                source: bookclerk_library::ChapterSource::Processed { input: None },
+                list: chapters(&list),
+                runtime_ms: Some(36_000_000),
+                language,
+            },
+        )
+        .await
+        .unwrap();
+    world.store.resolve_edition_chapters(edition).await.unwrap();
+}
+
+/// Where nothing plays here, a place heard in another language is matched
+/// by its chapters, and one whose language cannot be told apart from the
+/// edition's own, or that has no chapters, is not compared.
+#[tokio::test]
+async fn a_place_in_another_language_is_matched_by_chapter_without_a_copy() {
+    use sea_orm::ConnectionTrait as _;
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let world = world().await;
+    let riley = world.riley.as_str();
+    let sam_id = world
+        .store
+        .get_portal_identity("test", "sam-ext")
+        .await
+        .unwrap()
+        .unwrap()
+        .user_id
+        .unwrap();
+    for (asin, language, heard_in, expected) in [
+        // The second Spanish chapter, though the third by English times.
+        ("B0PATRLN01", Some("en"), "es", Some((2, 1_044_444))),
+        // The edition's own language, named by a player elsewhere.
+        ("B0PATRLN02", Some("en"), "en", Some((3, 1_300_000))),
+        // No French chapters.
+        ("B0PATRLN03", Some("en"), "fr", None),
+        // An edition of unknown language.
+        ("B0PATRLN04", None, "es", None),
+    ] {
+        let mut book = NewBook::minimal(asin, "acct", "us", asin);
+        book.length_minutes = Some(600);
+        let saved = world.store.upsert_book(&book).await.unwrap();
+        let id = world
+            .store
+            .edition_of_holding(&saved.holding_id)
+            .await
+            .unwrap()
+            .unwrap();
+        if let Some(language) = language {
+            let sql = format!("UPDATE expressions SET language = '{language}'");
+            world.store.db().execute_unprepared(&sql).await.unwrap();
+        }
+        cut(&world, &id, &[0, 600_000, 1_200_000]).await;
+        cut_in(
+            &world,
+            &id,
+            &[0, 900_000, 1_440_000],
+            bookclerk_library::ChapterLanguage::Other("es".into()),
+        )
+        .await;
+        listened_in(&world, sam_id, &id, 1_300_000, Some(heard_in)).await;
+        let uri = format!("/api/library/editions/{id}/patrons");
+        let body = get(&world, &uri, Some(riley)).await.json();
+        let place = &body["patrons"][0]["place"];
+        let seen = place["comparable"]
+            .as_bool()
+            .unwrap()
+            .then(|| (place["chapter"].clone(), place["position_ms"].clone()));
+        assert_eq!(
+            seen,
+            expected.map(|(chapter, at): (u64, u64)| (json!(chapter), json!(at))),
+            "{asin} {body}"
+        );
+    }
+}
+
+/// Patrons see how far the others are, by chapter across editions, until
+/// one of them hides or the library turns it off; an edition outside the
+/// caller's scope is unknown.
+#[tokio::test]
+async fn patrons_see_each_others_place_until_one_of_them_hides() {
+    use bookclerk_control_plane::{
+        set_patron_scope, PatronScope, RuleEffect, ScopeField, ScopeRule,
+    };
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let world = world().await;
+    let (riley, sam) = (world.riley.as_str(), world.sam.as_str());
+    let first = edition(&world, "B0PATRON01", "First", "Ann Author", None).await;
+    let second = edition(&world, "B0PATRON02", "First", "Ann Author", None).await;
+    assert_ne!(first, second, "two editions");
+    let work_of = |id: String| {
+        let store = world.store.clone();
+        async move {
+            store
+                .playback_edition(&id)
+                .await
+                .unwrap()
+                .unwrap()
+                .work_id
+                .unwrap()
+        }
+    };
+    assert_eq!(
+        work_of(first.clone()).await,
+        work_of(second.clone()).await,
+        "of one work"
+    );
+    let sam_id = world
+        .store
+        .get_portal_identity("test", "sam-ext")
+        .await
+        .unwrap()
+        .unwrap()
+        .user_id
+        .unwrap();
+    // The second edition is read at half the pace of the first.
+    cut(&world, &first, &[0, 600_000, 1_200_000]).await;
+    cut(&world, &second, &[0, 1_200_000, 2_400_000]).await;
+    let uri = format!("/api/library/editions/{first}/patrons");
+
+    // Nobody has started.
+    let answer = get(&world, &uri, Some(riley)).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+    assert_eq!(
+        answer.json(),
+        json!({
+            "enabled": true, "sharing": true, "chapters": 3, "you": null,
+            "safe_chapters": null, "patrons": [],
+        })
+    );
+
+    listened(&world, world.riley_id, &first, 1_300_000).await;
+    listened(&world, sam_id, &second, 1_800_000).await;
+    let answer = get(&world, &uri, Some(riley)).await;
+    let body = answer.json();
+    assert_eq!(body["you"]["chapter"], 3);
+    assert_eq!(body["you"]["chapters_heard"], 2);
+    assert_eq!(body["patrons"].as_array().unwrap().len(), 1, "{body}");
+    let place = &body["patrons"][0]["place"];
+    assert_eq!(place["chapter"], 2, "half way through the same chapter");
+    assert_eq!(place["position_ms"], 900_000);
+    assert_eq!(place["comparable"], true);
+    assert_eq!(body["safe_chapters"], 1);
+    assert_eq!(body["patrons"][0]["patron"]["user_id"], sam_id);
+    assert!(
+        !String::from_utf8_lossy(&answer.bytes).contains("spoiler"),
+        "numbers, never names"
+    );
+
+    // An edition cut into another number of chapters does not line up.
+    cut(&world, &second, &[0, 1_200_000]).await;
+    let body = get(&world, &uri, Some(riley)).await.json();
+    assert_eq!(body["patrons"][0]["place"]["comparable"], false);
+    assert_eq!(body["patrons"][0]["place"]["chapter"], Value::Null);
+    assert_eq!(body["safe_chapters"], Value::Null);
+
+    // The operator has no place and may not ask as somebody.
+    assert_eq!(get(&world, &uri, None).await.status, StatusCode::FORBIDDEN);
+    let bad = get(&world, &format!("{uri}?language=Spanish"), Some(riley)).await;
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        get(&world, "/api/sharing", None).await.json(),
+        json!({"places": {"library": true, "me": null}})
+    );
+
+    // Sam hides: neither sees the other.
+    let patch = |uri: &'static str, cookie: Option<String>, body: Value| {
+        let world = &world;
+        async move {
+            send(
+                world,
+                Method::PATCH,
+                uri,
+                cookie.as_deref(),
+                Some(body),
+                None,
+            )
+            .await
+        }
+    };
+    let answer = patch(
+        "/api/sharing/me",
+        Some(sam.into()),
+        json!({"places": false}),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+    assert_eq!(
+        answer.json(),
+        json!({"places": {"library": true, "me": false}})
+    );
+    let body = get(&world, &uri, Some(riley)).await.json();
+    assert_eq!(body["patrons"], json!([]));
+    assert_eq!(body["you"]["chapter"], 3);
+    let body = get(&world, &uri, Some(sam)).await.json();
+    assert_eq!(body["sharing"], false);
+    assert_eq!(body["you"], Value::Null);
+    assert_eq!(body["patrons"], json!([]));
+    // Nothing to change changes nothing; a misspelt choice is refused.
+    let answer = patch("/api/sharing/me", Some(sam.into()), json!({})).await;
+    assert_eq!(answer.json()["places"]["me"], false);
+    let answer = patch("/api/sharing/me", Some(sam.into()), json!({"place": true})).await;
+    assert_eq!(answer.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let answer = patch("/api/sharing/me", None, json!({"places": false})).await;
+    assert_eq!(answer.status, StatusCode::FORBIDDEN);
+    patch("/api/sharing/me", Some(sam.into()), json!({"places": true})).await;
+    let body = get(&world, &uri, Some(riley)).await.json();
+    assert_eq!(body["patrons"].as_array().unwrap().len(), 1);
+
+    // The library's switch is not a member's to turn.
+    let off = json!({"places": false});
+    let answer = patch("/api/sharing/library", Some(riley.into()), off.clone()).await;
+    assert_eq!(answer.status, StatusCode::FORBIDDEN);
+    let answer = patch("/api/sharing/library", None, off).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+    assert_eq!(answer.json(), json!({"places": false}));
+    let body = get(&world, &uri, Some(riley)).await.json();
+    assert_eq!(body["enabled"], false);
+    assert_eq!(body["you"], Value::Null);
+    assert_eq!(body["patrons"], json!([]));
+    assert_eq!(
+        get(&world, "/api/sharing", Some(riley)).await.json(),
+        json!({"places": {"library": false, "me": true}})
+    );
+    patch("/api/sharing/library", None, json!({"places": true})).await;
+
+    // A book the caller may not see is unknown.
+    set_patron_scope(
+        &world.store,
+        world.riley_id,
+        Some(PatronScope {
+            rules: vec![ScopeRule {
+                effect: RuleEffect::Exclude,
+                field: ScopeField::Author,
+                value: "Ann Author".into(),
+            }],
+            ..PatronScope::default()
+        }),
+    )
+    .await
+    .unwrap();
+    let answer = get(&world, &uri, Some(riley)).await;
+    assert_eq!(answer.status, StatusCode::NOT_FOUND);
 }
