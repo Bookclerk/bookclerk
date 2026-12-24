@@ -428,7 +428,7 @@ export function TastePage({ onLogout, nav }: { onLogout: () => void; nav: AppNav
               </section>
             </div>
           </div>
-          {ready ? <StoreTasteShelf nav={nav} /> : null}
+          {ready ? <StoreTasteShelf /> : null}
         </main>
       </div>
     </div>

@@ -1,14 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PurchaseHint, Wish, WishArrival } from "@/lib/api";
 import type { CatalogTitle } from "@/lib/catalogTitle";
 import {
+  followPrices,
   isReadyToPlay,
-  openBookAddress,
-  openBookIn,
-  openBookKey,
+  PRICE_RETRIES,
+  PRICE_RETRY_MS,
   priceLine,
   priceLines,
   wishArrival,
+  wishRowKey,
 } from "@/lib/wishlist";
 
 function wish(arrival?: Partial<WishArrival>): Wish {
@@ -61,25 +62,50 @@ describe("the best price", () => {
   });
 });
 
-describe("the open book's address", () => {
+describe("following prices", () => {
+  afterEach(() => vi.useRealTimers());
+
+  /**
+   * Follows one title whose stores never finish answering.
+   *
+   * @param current - Whether the page still wants the answer.
+   * @returns The lookup, and the end of the following.
+   */
+  function follow(current: () => boolean) {
+    vi.useFakeTimers();
+    const ask = vi.fn(async () => ({ best: null, incomplete: true }));
+    const title = { entry_key: "e1", title: "Slow" } as CatalogTitle;
+    const done = followPrices([title], ask, current, () => undefined);
+    return { ask, done };
+  }
+
+  it("asks again for an unfinished title, a few times only", async () => {
+    const { ask, done } = follow(() => true);
+    await vi.advanceTimersByTimeAsync(PRICE_RETRY_MS - 1);
+    expect(ask).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(PRICE_RETRY_MS * 10);
+    await done;
+    expect(ask).toHaveBeenCalledTimes(1 + PRICE_RETRIES);
+  });
+
+  it("stops once the page no longer wants the answer", async () => {
+    let wanted = true;
+    const { ask, done } = follow(() => wanted);
+    await vi.advanceTimersByTimeAsync(1);
+    wanted = false;
+    await vi.advanceTimersByTimeAsync(PRICE_RETRY_MS * 10);
+    await done;
+    expect(ask).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the key of a row", () => {
   const mine = { wishlist_uuid: "w1", title: "Mine" } as CatalogTitle;
   const queued = { entry_key: "work|narration", title: "Queued" } as CatalogTitle;
 
   it("names a row of everyone's wishes by its entry, else the wish", () => {
-    expect(openBookKey(mine)).toBe("w1");
-    expect(openBookKey(queued)).toBe("work|narration");
-    expect(openBookKey({})).toBeNull();
-  });
-
-  it("goes there and back, and keeps what else the address says", () => {
-    const at = { pathname: "/wishlist", search: "?a=1" };
-    const open = openBookAddress(at, openBookKey(queued));
-    expect(open).toBe("/wishlist?a=1&book=work%7Cnarration");
-    const search = open.slice("/wishlist".length);
-    expect(openBookIn([mine, queued], search)).toBe(queued);
-    expect(openBookIn([mine], search)).toBeNull();
-    expect(openBookIn([mine], "?book=w1")).toBe(mine);
-    expect(openBookIn([mine], "")).toBeNull();
-    expect(openBookAddress({ pathname: "/wishlist", search }, null)).toBe("/wishlist?a=1");
+    expect(wishRowKey(mine)).toBe("w1");
+    expect(wishRowKey(queued)).toBe("work|narration");
+    expect(wishRowKey({})).toBeNull();
   });
 });

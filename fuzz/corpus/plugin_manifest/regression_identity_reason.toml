@@ -1,0 +1,12 @@
+api_version = 3
+id = "scopes"
+version = "1.0.0"
+runtime = "native"
+command = "./guest"
+
+[capabilities.network]
+mode = "deny"
+
+[[events.consumers]]
+type = "progress_finished"
+identity = { required = true, reason = "Finds whose shelf it is on." }

@@ -641,7 +641,8 @@ function workDetail(id: string) {
         published_at: "2024-03-01",
         duration_minutes: b.minutes,
         acquire_status: b.status,
-        identifiers: [],
+        // The one book Audible knows, whose reviews its page shows.
+        identifiers: b.id === "w-hound" ? [{ scheme: "asin", value: HOUND_ASIN }] : [],
         languages: [{ language: "en", expression_id: `x-${b.id}` }],
         listings: [
           {
@@ -945,8 +946,12 @@ const ECHO_CONSENT = {
     pluginKey: "echo",
     pluginId: "echo",
     entrypoints: ["catalog", "library", "download"],
-    producers: [],
-    consumers: [],
+    scopes: [
+      "activity.progress:read",
+      "activity.progress.identity:read",
+      "library.downloads:read",
+      "plugins.echo_price_dropped:write",
+    ],
     jobs: ["scan"],
     networkMode: "domains",
     domains: ["api.echo.example", "cdn.echo.example"],
@@ -966,6 +971,41 @@ const ECHO_CONSENT = {
     compatibilityFlags: [],
     approvedAt: "",
   },
+  scopes: [
+    {
+      scope: "activity.progress:read",
+      sentence: "Know which books are started, finished or shelved, and how far along they are",
+      sensitive: true,
+      required: false,
+      reasons: ["Keeps your place in the Echo app."],
+      events: ["progress_updated"],
+    },
+    {
+      scope: "activity.progress.identity:read",
+      sentence: "See which patron it was",
+      sensitive: true,
+      required: false,
+      extends: "activity.progress:read",
+      reasons: ["Finds your Echo shelf."],
+      events: ["progress_updated"],
+    },
+    {
+      scope: "library.downloads:read",
+      sentence: "Know which books are downloaded or uploaded, and when",
+      sensitive: false,
+      required: true,
+      reasons: ["Tells Echo which books you have."],
+      events: ["book_acquired"],
+    },
+    {
+      scope: "plugins.echo_price_dropped:write",
+      sentence: "Send `echo_price_dropped` events, which other plugins can receive",
+      sensitive: false,
+      required: false,
+      reasons: [],
+      events: ["echo_price_dropped"],
+    },
+  ],
   covered: false,
   summary: ["Reach api.echo.example and cdn.echo.example", "Run a library scan job"],
   existing: null,
@@ -1048,6 +1088,19 @@ const MATCHES: Record<string, number> = {
   "w-moby": 58,
   "w-alice": 31,
 };
+
+/**
+ * The average match of a series' or person's sample books, as the server
+ * gives it: none below two known ones.
+ *
+ * @param matches - Each book's match, where it is known.
+ * @returns The field to add to the answer.
+ */
+function averageMatch(matches: readonly (number | undefined)[]): { taste_match?: number } {
+  const known = matches.filter((m) => m !== undefined);
+  if (known.length < 2) return {};
+  return { taste_match: Math.round(known.reduce((sum, m) => sum + m, 0) / known.length) };
+}
 
 /** Where the owner is in the books they started; the operator listens to none. */
 const LISTENING: Record<
@@ -2128,6 +2181,47 @@ function signedIn(viewer: "owner" | "operator"): Routes {
       const titles = queries(body);
       return { json: { results: titles.map(metaFor), incomplete: titles.map(() => false) } };
     },
+    // The Hound is rated in three places, every other title at one store.
+    "POST /api/discover/title-ratings": (body) => {
+      const title = (body as { title?: string } | null)?.title ?? "";
+      const held = title === "The Hound of the Baskervilles";
+      return {
+        json: {
+          sources: [
+            {
+              source: "audible",
+              name: "Audible",
+              overall: 4.6,
+              performance: 4.7,
+              story: 4.5,
+              rating_count: 12840,
+              review_count: 932,
+            },
+            ...(held
+              ? [
+                  { source: "libro", name: "Libro.fm", overall: 4.8, rating_count: 214 },
+                  {
+                    source: "openlibrary",
+                    name: "Open Library",
+                    overall: 4.1,
+                    rating_count: 3051,
+                  },
+                ]
+              : []),
+          ],
+        },
+      };
+    },
+    "POST /api/discover/title-reviews": () => ({
+      json: {
+        asin: HOUND_ASIN,
+        reviews: STORE_REVIEWS,
+        page: 1,
+        page_size: 20,
+        has_more: false,
+        sort_by: "MostHelpful",
+      },
+    }),
     // Every title has a sample: a held book's own, else a store's, so the
     // details show the sample control.
     "POST /api/discover/title-sample": (body) => {
@@ -2413,6 +2507,78 @@ const SIGN_OF_FOUR = {
 };
 
 /**
+ * What a sample series or person is known for, and the ones most like it.
+ *
+ * @param series - Whether a series is asked about.
+ * @param role - The role a person page asks for (`?role=`).
+ * @returns The answer.
+ */
+function similarAnswer(series: boolean, role: string | null) {
+  const covers = (...editions: string[]) =>
+    editions.map((edition) => ({
+      work_id: `w-${edition}`,
+      title: edition,
+      cover_path: `/api/covers/${edition}`,
+    }));
+  const works = BOOKS.map((b) => b.id);
+  const entity = (prefix: "ser" | "ctb", name: string) => ({ id: entityId(prefix, name), name });
+  return {
+    known_for: {
+      genres: [
+        { id: "mystery", label: "Mystery", work_ids: works.slice(0, 6) },
+        { id: "classics", label: "Classics", work_ids: works },
+      ],
+      themes: [
+        { label: "a city in fog", work_ids: works.slice(5) },
+        { label: "brilliant amateurs", work_ids: ["w-sign", "w-war"] },
+      ],
+    },
+    state: "ready",
+    pending: false,
+    similar: series
+      ? [
+          {
+            ...entity("ser", "Extraordinary Voyages"),
+            authors: [entity("ctb", "Jules Verne")],
+            books: 6,
+            held: 2,
+            covers: covers("voyage", "island", "moon"),
+            shared: ["Classics", "Adventure"],
+            taste_match: 74,
+          },
+          {
+            ...entity("ser", "The Moonstone Papers"),
+            authors: [entity("ctb", "Wilkie Collins")],
+            books: 2,
+            held: 0,
+            covers: covers("moonstone", "white"),
+            shared: ["Mystery"],
+          },
+        ]
+      : [
+          {
+            ...entity("ctb", role === "narrator" ? "Iris Vale" : "Mary Shelley"),
+            authors: [],
+            image_path: "/api/covers/portrait",
+            books: 3,
+            held: 1,
+            covers: covers("e-frankenstein"),
+            shared: ["Classics"],
+            taste_match: 90,
+          },
+          {
+            ...entity("ctb", role === "narrator" ? "Ada Quill" : "Jules Verne"),
+            authors: [],
+            books: 1,
+            held: 0,
+            covers: covers("voyage"),
+            shared: [],
+          },
+        ],
+  };
+}
+
+/**
  * The series and people pages of the sample library.
  *
  * @param pathname - Request path.
@@ -2437,6 +2603,8 @@ function entityAnswer(pathname: string, role: string | null): Answer | undefined
       },
     };
   }
+  const similar = /^\/api\/(series|contributors)\/([^/]+)\/similar$/.exec(pathname);
+  if (similar) return { json: similarAnswer(similar[1] === "series", role) };
   const browse = /^\/api\/library\/(series|authors|narrators)$/.exec(pathname);
   if (browse) {
     const kind = browse[1];
@@ -2456,7 +2624,8 @@ function entityAnswer(pathname: string, role: string | null): Answer | undefined
         id: entityId(kind === "series" ? "ser" : "ctb", name),
         name,
         works: books.length,
-        cover_path: `/api/covers/${books[0]!.edition}`,
+        cover_paths: books.slice(0, 3).map((b) => `/api/covers/${b.edition}`),
+        ...averageMatch(books.map((b) => MATCHES[b.id])),
       }));
     return { json: { items } };
   }
@@ -2472,14 +2641,26 @@ function entityAnswer(pathname: string, role: string | null): Answer | undefined
         held: { ...workSummary(b), cover_path: `/api/covers/${b.edition}` },
         wished: false,
       })),
-      { work_id: SIGN_OF_FOUR.work_id, position: "2", card: SIGN_OF_FOUR, wished: true },
+      {
+        work_id: SIGN_OF_FOUR.work_id,
+        position: "2",
+        card: { ...SIGN_OF_FOUR, taste_match: 81 },
+        wished: true,
+      },
     ].sort((a, b) => Number(a.position) - Number(b.position));
     return {
       json: {
         id,
         name: held[0]!.series,
+        ...averageMatch([...held.map((b) => MATCHES[b.id]), 81]),
         authors: [{ id: entityId("ctb", "Arthur Conan Doyle"), name: "Arthur Conan Doyle" }],
+        narrators: [...new Set(held.flatMap((b) => namesIn(b.narrators)))].map((name) => ({
+          id: entityId("ctb", name),
+          name,
+        })),
         store: {
+          source: "libro",
+          page_url: "https://libro.example/series/sherlock-holmes",
           description:
             "The consulting detective of Baker Street and his friend Dr. Watson, in four novels and fifty-six stories.",
           book_count: 9,
@@ -2520,11 +2701,10 @@ function entityAnswer(pathname: string, role: string | null): Answer | undefined
       .find((n) => entityId("ctb", n) === id);
     if (!name) return { status: 404, json: { error: "person not found" } };
     const seriesNames = [...new Set(held.flatMap((b) => (b.series ? [b.series] : [])))];
-    const narrators = new Map<string, number>();
-    if (!narrator) {
-      for (const b of held)
-        for (const n of namesIn(b.narrators)) narrators.set(n, (narrators.get(n) ?? 0) + 1);
-    }
+    const partners = new Map<string, number>();
+    for (const b of [...held, ...others.map(({ x }) => x)])
+      for (const n of namesIn(narrator ? b.authors : b.narrators))
+        partners.set(n, (partners.get(n) ?? 0) + 1);
     return {
       json: {
         id,
@@ -2563,8 +2743,9 @@ function entityAnswer(pathname: string, role: string | null): Answer | undefined
           books: held.filter((b) => b.series === n).length + 1,
           held: held.filter((b) => b.series === n).length,
         })),
-        others: others.map(({ x, i }) => suggestion(x, i)),
-        collaborators: [...narrators.entries()].map(([n, works]) => ({
+        others: others.map(({ x, i }) => ({ ...suggestion(x, i), taste_match: 86 - i * 3 })),
+        ...averageMatch([...held.map((b) => MATCHES[b.id]), ...others.map(({ i }) => 86 - i * 3)]),
+        collaborators: [...partners.entries()].map(([n, works]) => ({
           id: entityId("ctb", n),
           name: n,
           works,
@@ -2574,6 +2755,122 @@ function entityAnswer(pathname: string, role: string | null): Answer | undefined
     };
   }
   return undefined;
+}
+
+/** The ASIN of the one sample book Audible sells. */
+const HOUND_ASIN = "B0SAMPLE01";
+
+/** What other patrons wrote about The Hound of the Baskervilles. */
+const PATRON_REVIEWS = [
+  {
+    author: { user_id: 3, display_name: "Kit Patron", avatar_source: "monogram" },
+    title: "Best heard after dark",
+    text: "I saved the last three chapters for a foggy evening walk, and regretted it at every hedge. Theo Marsh gives Watson a dry warmth that makes the moor feel twice as cold.",
+    rating_overall: 5,
+    rating_performance: 5,
+    rating_story: 4.5,
+    written_at: ago(9 * DAY),
+  },
+  {
+    author: { user_id: 2, display_name: "Sam Listener", avatar_source: "monogram" },
+    title: null,
+    text: "A slow start, then I could not stop.",
+    rating_overall: 4,
+    rating_performance: null,
+    rating_story: null,
+    written_at: ago(40 * DAY),
+  },
+];
+
+/** What Audible's listeners wrote about it: prose, and one guided review. */
+const STORE_REVIEWS = [
+  {
+    id: "r-1",
+    title: "The definitive reading",
+    author_name: "MoorWalker",
+    body: "I have owned four recordings of this book. This is the one I keep. The pacing is patient where it needs to be, and the voices stay distinct without ever becoming cartoons. The scene on the railway platform alone is worth the price, and the ending lands exactly as it should. If you have only seen the films, start here: the book is stranger, funnier and a good deal sadder than any of them.",
+    overall_rating: 5,
+    performance_rating: 5,
+    story_rating: 5,
+    submitted_at: "2025-11-02T09:00:00Z",
+  },
+  {
+    id: "r-2",
+    title: "Would you listen again?",
+    author_name: "Sherlockian",
+    body: JSON.stringify([
+      {
+        type: "overall",
+        question: "What made the experience of listening the most enjoyable?",
+        answer: "Watson alone on the moor, writing his letters.",
+      },
+      {
+        type: "narration",
+        question: "Which character was your favourite?",
+        answer: "Mrs. Barrymore, who says very little and means all of it.",
+      },
+    ]),
+    overall_rating: 4,
+    performance_rating: 5,
+    story_rating: 4,
+    submitted_at: "2025-08-19T09:00:00Z",
+  },
+  {
+    id: "r-3",
+    title: "Good, a little quiet",
+    author_name: "Commuter",
+    body: "Lovely in headphones, hard to hear on the train.",
+    overall_rating: 3,
+    performance_rating: 3,
+    story_rating: 4,
+    submitted_at: "2025-06-01T09:00:00Z",
+  },
+];
+
+/**
+ * What a book's own page reads: the stores' card of a work or a product,
+ * and what other patrons wrote.
+ *
+ * @param pathname - Request path.
+ * @returns The answer, or undefined for another path.
+ */
+function bookPageAnswer(pathname: string): Answer | undefined {
+  const reviews = /^\/api\/works\/([^/]+)\/reviews$/.exec(pathname);
+  if (reviews) {
+    const written = reviews[1] === "w-hound" ? PATRON_REVIEWS : [];
+    return {
+      json: {
+        enabled: true,
+        sharing: true,
+        reviews: written,
+        total: written.length,
+        rating: {
+          // Three patrons' stars at least make a mean.
+          overall: null,
+          performance: null,
+          story: null,
+          rating_count: 0,
+          performance_count: 0,
+          story_count: 0,
+        },
+        page: 1,
+        has_more: false,
+      },
+    };
+  }
+  const work = /^\/api\/works\/([^/]+)\/card$/.exec(pathname)?.[1];
+  const product = /^\/api\/store-books\/[^/]+\/([^/]+)$/.exec(pathname)?.[1];
+  if (!work && !product) return undefined;
+  const at = SUGGESTIONS.findIndex((s) => s.id === work || `p-${s.key}` === product);
+  const card =
+    at >= 0
+      ? suggestion(SUGGESTIONS[at]!, at)
+      : work === SIGN_OF_FOUR.work_id || product === "p-sign"
+        ? SIGN_OF_FOUR
+        : null;
+  return card
+    ? { json: { held: false, recording_held: false, card } }
+    : { status: 404, json: { error: "book not found" } };
 }
 
 /**
@@ -2609,6 +2906,8 @@ export function answer(
   if (viewer !== "signed-out") {
     const entity = method === "GET" ? entityAnswer(pathname, role) : undefined;
     if (entity) return entity;
+    const bookPage = method === "GET" ? bookPageAnswer(pathname) : undefined;
+    if (bookPage) return bookPage;
     const listed = method === "GET" ? libraryAnswer(pathname, search) : undefined;
     if (listed) return listed;
     const tags = /^\/api\/library\/works\/([^/]+)\/tags$/.exec(pathname);

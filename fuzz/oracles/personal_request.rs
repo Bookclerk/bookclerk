@@ -95,12 +95,13 @@ pub fn check(data: &[u8]) -> bool {
 }
 
 /// Asserts `got` is the refusal a bad body gets.
-fn assert_refused<T: std::fmt::Debug>(got: &Result<T, LibraryError>, data: &[u8]) {
-    assert!(
-        matches!(got, Err(LibraryError::Invalid(_))),
-        "{:?}: {got:?}",
-        String::from_utf8_lossy(data)
-    );
+fn assert_refused<T>(got: &Result<T, LibraryError>, data: &[u8]) {
+    let verdict = match got {
+        Err(LibraryError::Invalid(_)) => return,
+        Err(_) => "refused with another error",
+        Ok(_) => "accepted",
+    };
+    panic!("{verdict}: {:?}", String::from_utf8_lossy(data));
 }
 
 /// A review the oracle expects: trimmed headline (none when blank),

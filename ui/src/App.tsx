@@ -26,7 +26,14 @@ import {
   takeApproveReturn,
   welcomeDismissed,
 } from "@/lib/join";
+import { viewerOf } from "@/lib/viewer";
+import { bookFromPath, pathForBook, type BookRoute, type BookSeed } from "@/lib/bookRoute";
+import { BookNavContext } from "@/lib/bookNav";
+import { discoverSearchFromMeta } from "@/lib/catalogTitle";
+import { writeLibraryAddress } from "@/lib/libraryAddress";
+import { metaSearchQuery } from "@/lib/libraryWorks";
 import {
+  bookHomeView,
   dropTicketUnlessInvitePath,
   entityFromPath,
   entityHomeView,
@@ -39,6 +46,8 @@ import {
   keepsAddressAcrossSignIn,
   normalizeAppView,
   pathForEntity,
+  pathForView,
+  queueDiscoverSearch,
   resolveView,
   syncUrlToView,
   viewFromPath,
@@ -50,6 +59,7 @@ import { showActivityNav, showObservabilityNav, showStatusNav } from "@/lib/nav"
 import { announceReturn, announceSessionChange, onSessionChange } from "@/lib/sessionSync";
 import { setPricesVisible } from "@/lib/pricesVisible";
 import { warmPageImages } from "@/lib/pageImageWarm";
+import type { MetaSearch } from "@/components/BookFacts";
 import { settingsFromPath, type SettingsPageId, type SettingsRoute } from "@/lib/settingsPages";
 
 const ActivityPage = lazy(() =>
@@ -58,6 +68,7 @@ const ActivityPage = lazy(() =>
 const AccountsPage = lazy(() =>
   import("@/components/AccountsPage").then((m) => ({ default: m.AccountsPage })),
 );
+const BookPage = lazy(() => import("@/components/BookPage").then((m) => ({ default: m.BookPage })));
 const DiscoverPage = lazy(() =>
   import("@/components/DiscoverPage").then((m) => ({ default: m.DiscoverPage })),
 );
@@ -126,6 +137,47 @@ function restoreApproveReturn(): void {
   if (window.location.pathname !== "/") return;
   const back = takeApproveReturn();
   if (back) window.history.replaceState(null, "", back);
+}
+
+/** What a book's history entry keeps: how the page it was opened from listed it. */
+interface BookEntry {
+  /** The title as listed. */
+  bookSeed?: BookSeed | null;
+  /** Who it was listed for; see {@link OpenedBook.seenBy}. */
+  seenBy?: string | null;
+  /** The page it was opened over; see {@link OpenedBook.over}. */
+  over?: string | null;
+}
+
+/** A book's page as the address names it. */
+interface OpenedBook {
+  /** Which book. */
+  route: BookRoute;
+  /** What the page it was opened from knew of it. */
+  seed: BookSeed | null;
+  /**
+   * Who `seed` was listed for. It can hold a patron's own notes and wish, and
+   * the browser keeps it past a sign-out, so nobody else is shown it.
+   */
+  seenBy: string | null;
+  /**
+   * The path and query of the page it was opened over, passed on to a book
+   * opened from this one; null when the app was opened at the book.
+   */
+  over: string | null;
+}
+
+/** The book the current address is the page of, or null on any other page. */
+function bookAtAddress(): OpenedBook | null {
+  const route = bookFromPath(window.location.pathname);
+  if (!route) return null;
+  const entry = window.history.state as BookEntry | null;
+  return {
+    route,
+    seed: entry?.bookSeed ?? null,
+    seenBy: entry?.seenBy ?? null,
+    over: entry?.over ?? null,
+  };
 }
 
 type AuthState = "loading" | "anon" | "authed";
@@ -204,16 +256,31 @@ export default function App() {
   const [entity, setEntity] = useState<EntityRoute | null>(() =>
     entityFromPath(window.location.pathname),
   );
+  // A book's page, shown over the page it was opened from.
+  const [book, setBook] = useState<OpenedBook | null>(bookAtAddress);
+  // Whether a page is loaded behind the book: not when the app was opened
+  // at the book's own address.
+  const [behindBook, setBehindBook] = useState(() => book === null);
+  // The page a book was just left for, as that book's entry names it: going
+  // forward to the book finds the same page behind it.
+  const returnedTo = useRef<string | null>(null);
+  // Bumped to load the current view's page anew.
+  const [pageRun, setPageRun] = useState(0);
   const [view, setView] = useState<AppView>(() =>
-    entityFromPath(window.location.pathname)
-      ? entityHomeView()
-      : (viewFromPath(window.location.pathname) ?? "discover"),
+    book
+      ? bookHomeView()
+      : entityFromPath(window.location.pathname)
+        ? entityHomeView()
+        : (viewFromPath(window.location.pathname) ?? "discover"),
   );
+  // What was pressed to open the book, focused again on the way back.
+  const opener = useRef<HTMLElement | null>(null);
   // Counts the session checks asked for after the first, on page load.
   const [sessionCheck, setSessionCheck] = useState(0);
   // Why the sign-in page is showing, when nobody pressed Sign out.
   const [signInNotice, setSignInNotice] = useState<string | null>(null);
-  const knownPath = isAppPath(window.location.pathname);
+  const knownPath =
+    isAppPath(window.location.pathname) || bookFromPath(window.location.pathname) !== null;
   // A mailed verification or password-reset link owns its page whether or
   // not anyone is signed in; it leaves through a full load of the app.
   const [verifyEmailPage] = useState(() => isVerifyEmailPath());
@@ -234,9 +301,17 @@ export default function App() {
           if (keepsAddressAcrossSignIn(joinPage())) takeApproveReturn();
           setSession(me);
           setAuth("authed");
+        } else if (me.authenticated && bookFromPath(window.location.pathname)) {
+          // So does a book's page.
+          setSession(me);
+          setEntity(null);
+          setBook(bookAtAddress());
+          setView(bookHomeView());
+          setAuth("authed");
         } else if (me.authenticated && entityFromPath(window.location.pathname)) {
           // An entity page keeps its address; its view is where it came from.
           setSession(me);
+          setBook(null);
           setEntity(entityFromPath(window.location.pathname));
           setView(entityHomeView());
           setAuth("authed");
@@ -245,6 +320,7 @@ export default function App() {
           const next = resolveView(fromInvite ? "/" : window.location.pathname, me.default_view);
           // Not an entity path: drop a page kept from before signing out.
           setEntity(null);
+          setBook(null);
           setSession(me);
           setView(next);
           if (fromInvite) {
@@ -339,11 +415,10 @@ export default function App() {
     };
   }, [impersonating]);
 
+  // Whose eyes the pages are read for, as the keys below say it.
+  const viewer = session ? viewerOf(session) : null;
   // Whether books show their taste match, and whose choice that is: starting or
   // ending an impersonation reads the preferences of the person now viewed.
-  const viewer = session
-    ? `${session.user?.id ?? ""}:${session.impersonating?.user_id ?? "self"}`
-    : null;
   const [tasteMatchRead, setTasteMatchRead] = useState<{ viewer: string; shown: boolean } | null>(
     null,
   );
@@ -369,6 +444,25 @@ export default function App() {
   useEffect(() => {
     if (!knownPath || auth !== "authed") return;
     const onPopState = () => {
+      const opened = bookAtAddress();
+      setBook(opened);
+      if (opened) {
+        const home = bookHomeView();
+        // Only from another book over the same page, or from the page the
+        // book was just left for, is the page behind it known to be the one
+        // this book was opened from. Any other is let go, and Back loads the
+        // right one from its own address.
+        const same = book || (opened.over !== null && opened.over === returnedTo.current);
+        if (!same || home !== view) setBehindBook(false);
+        else if (!book && document.activeElement instanceof HTMLElement) {
+          opener.current = document.activeElement;
+        }
+        setView(home);
+        return;
+      }
+      setBehindBook(true);
+      const address = `${window.location.pathname}${window.location.search}`;
+      returnedTo.current = book?.over === address ? address : null;
       const page = entityFromPath(window.location.pathname);
       setEntity(page);
       if (page) {
@@ -388,23 +482,80 @@ export default function App() {
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, [knownPath, auth, session?.default_view]);
+  }, [knownPath, auth, session?.default_view, book, view]);
 
   function navigate(next: AppView, settings: SettingsRoute = { page: null }) {
     setSettingsRoute(settings);
     setSsoMismatch(false);
     setEntity(null);
+    if (book) {
+      // The page behind the book may show an older address than this one.
+      setBook(null);
+      setBehindBook(true);
+      setPageRun((n) => n + 1);
+    }
     setView(next);
     syncUrlToView(next, "push", settings);
   }
+
+  /** Opens a book's page over the current one, which stays loaded behind it. */
+  function openBook(route: BookRoute, seed?: BookSeed) {
+    if (!book && document.activeElement instanceof HTMLElement) {
+      opener.current = document.activeElement;
+    }
+    const from = view === "discover" ? "" : `?from=${view}`;
+    const over = book ? book.over : `${window.location.pathname}${window.location.search}`;
+    const entry: BookEntry = { bookSeed: seed ?? null, seenBy: viewer, over };
+    window.history.pushState(entry, "", `${pathForBook(route)}${from}`);
+    setBook({ route, seed: seed ?? null, seenBy: viewer, over });
+  }
+
+  /** Back to the page the book was opened from, or to its view on a direct visit. */
+  function leaveBook() {
+    const entry = window.history.state as BookEntry | null;
+    // Only an entry the app made has one of its pages before it.
+    if (entry && "bookSeed" in entry) window.history.back();
+    else navigate(view);
+  }
+
+  /** Searches for a name or genre from a book's page, where the book was opened from. */
+  const searchFromBook: MetaSearch = (kind, value, conceptId) => {
+    if (view !== "library") {
+      queueDiscoverSearch(discoverSearchFromMeta(kind, value));
+      navigate("discover");
+      return;
+    }
+    // Genres are not in the search index: filter by the genre. The filter's
+    // values are concept ids; a raw label still filters.
+    const search = writeLibraryAddress("", {
+      browse: "titles",
+      q: kind === "genres" ? "" : metaSearchQuery(kind, value),
+      filters: kind === "genres" ? { genre: [conceptId ?? value] } : {},
+      place: "all",
+      sort: "title",
+      everything: false,
+    });
+    window.history.pushState(null, "", `${pathForView("library")}${search}`);
+    navigate("library");
+  };
 
   /** Opens a series, author or narrator page inside the current view. */
   function openEntity(route: EntityRoute) {
     const from = view === "library" ? "?from=library" : "";
     window.history.pushState(null, "", `${pathForEntity(route)}${from}`);
+    setBook(null);
+    setBehindBook(true);
     setView(view === "library" ? "library" : "discover");
     setEntity(route);
   }
+
+  const bookOpen = book !== null;
+  useEffect(() => {
+    if (bookOpen) return;
+    // The button only takes the focus while its page is still there.
+    if (opener.current?.isConnected) opener.current.focus({ preventScroll: true });
+    opener.current = null;
+  }, [bookOpen]);
 
   // A fresh install's operator first chooses: start a new library, or join
   // one (the welcome screen).
@@ -464,8 +615,17 @@ export default function App() {
       setAuth("authed");
       return;
     }
+    if (bookFromPath(window.location.pathname)) {
+      setSession(next);
+      setEntity(null);
+      setBook(bookAtAddress());
+      setView(bookHomeView());
+      setAuth("authed");
+      return;
+    }
     if (entityFromPath(window.location.pathname)) {
       setSession(next);
+      setBook(null);
       setEntity(entityFromPath(window.location.pathname));
       setView(entityHomeView());
       setAuth("authed");
@@ -475,6 +635,7 @@ export default function App() {
     const resolved = resolveView(fromInvite ? "/" : window.location.pathname, next.default_view);
     // Not an entity path: drop a page kept from before signing out.
     setEntity(null);
+    setBook(null);
     setSession(next);
     setView(resolved);
     if (fromInvite) {
@@ -669,6 +830,7 @@ export default function App() {
       elevated={session.elevated}
     />
   );
+  const library = { canAcquire, canListen: canListenAs(role, session.elevated) };
 
   if (view === "accounts") {
     page = <AccountsPage onLogout={onLogout} nav={nav} role={role} />;
@@ -691,13 +853,7 @@ export default function App() {
       />
     );
   } else if (view === "discover") {
-    page = (
-      <DiscoverPage
-        onLogout={onLogout}
-        nav={nav}
-        library={{ canAcquire, canListen: canListenAs(role, session.elevated) }}
-      />
-    );
+    page = <DiscoverPage onLogout={onLogout} nav={nav} />;
   } else if (view === "status" && showStatusNav(role, session.administers_nodes)) {
     page = <StatusPage onLogout={onLogout} nav={nav} />;
   } else if (view === "observability" && showObservabilityNav(role)) {
@@ -713,7 +869,7 @@ export default function App() {
         route={entity}
         onLogout={onLogout}
         nav={nav}
-        library={{ canAcquire, canListen: canListenAs(role, session.elevated) }}
+        library={library}
       />
     );
   }
@@ -773,7 +929,30 @@ export default function App() {
         ) : null}
         <div className="min-h-0 flex-1 overflow-hidden">
           <EntityNavContext.Provider value={openEntity}>
-            <PageSuspense>{page}</PageSuspense>
+            <BookNavContext.Provider value={openBook}>
+              {/* Kept behind a book, so Back finds its results and place again. */}
+              {book && !behindBook ? null : (
+                <div key={pageRun} hidden={bookOpen} className="h-full">
+                  <PageSuspense>{page}</PageSuspense>
+                </div>
+              )}
+              {book ? (
+                <PageSuspense>
+                  <BookPage
+                    // As for a series page: a new identity reads it afresh.
+                    key={`${pathForBook(book.route)}:${viewer}`}
+                    route={book.route}
+                    seed={book.seenBy === viewer ? book.seed : null}
+                    nav={nav}
+                    role={role}
+                    library={library}
+                    onBack={leaveBook}
+                    onSearch={searchFromBook}
+                    onLogout={onLogout}
+                  />
+                </PageSuspense>
+              ) : null}
+            </BookNavContext.Provider>
           </EntityNavContext.Provider>
         </div>
         {/* Below every screen, so a book keeps playing while moving between them. */}

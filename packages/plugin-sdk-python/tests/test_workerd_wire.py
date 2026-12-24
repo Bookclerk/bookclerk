@@ -254,6 +254,7 @@ def test_invocation_env_grants_every_binding() -> None:
             },
             "storage": storage,
             "events": events,
+            "scopes": ["activity.progress:read", "plugins.price_dropped:read"],
             "databases": [{"name": "DB", "database": database}],
             "queues": [{"name": "JOBS", "queue": queue}],
             "kv": [{"name": "CACHE", "kv": kv}],
@@ -265,6 +266,10 @@ def test_invocation_env_grants_every_binding() -> None:
     assert env.WORK_FS is storage
     assert isinstance(env.EVENTS, EventsBinding)
     assert env.EVENTS._stub is events
+    assert env.EVENTS.granted("activity.progress:read")
+    assert not env.EVENTS.granted("activity.progress.identity:read")
+    assert env.EVENTS.granted("plugins.price_dropped@npm:https://registry.npmjs.org/#@a/b:read")
+    assert not env.EVENTS.granted("plugins.price_dropped@platform:a/b:write")
     assert env.DB is database
     assert isinstance(env.JOBS, QueueBinding)
     assert env.JOBS._stub is queue

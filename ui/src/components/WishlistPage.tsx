@@ -3,18 +3,16 @@ import { Bookmark, BookmarkCheck, Play, Trash2 } from "lucide-react";
 import type { AppNavProps } from "@/components/AppNav";
 import { AppTopBar } from "@/components/AppTopBar";
 import { CoverThumb } from "@/components/CoverThumb";
-import { CatalogTitleDetailModal, type TitleMetaSearchKind } from "@/components/TitleDetailModal";
 import { PageHeading } from "@/components/PageHeading";
 import { TasteMatch } from "@/components/TasteMatch";
 import { WisherAvatars } from "@/components/WisherAvatars";
-import { type TitleDetail, titleDetailFromCatalog } from "@/lib/titleDetail";
+import { titleDetailFromCatalog } from "@/lib/titleDetail";
 import { Button } from "@/components/ui/button";
 import {
   applyTitleMeta,
   attachWishersFromQueue,
   catalogTitleFromQueueEntry,
   catalogTitleFromRequest,
-  discoverSearchFromMeta,
   formatSeriesLabel,
   titleNeedsShelfMeta,
   type CatalogTitle,
@@ -32,18 +30,11 @@ import {
 } from "@/lib/api";
 import { canListenAs } from "@/lib/desktop";
 import { playWork } from "@/lib/webPlayer";
-import {
-  isReadyToPlay,
-  openBookAddress,
-  openBookIn,
-  openBookKey,
-  priceLines,
-  wishArrival,
-  wishBody,
-} from "@/lib/wishlist";
+import { isReadyToPlay, wishRowKey, followPrices, wishArrival, wishBody } from "@/lib/wishlist";
 import { cn, pageHeaderClass, pageWidthClass } from "@/lib/utils";
 import { formatDuration } from "@/lib/libraryFilters";
-import { queueDiscoverSearch } from "@/lib/routes";
+import { useBookChanges, useOpenBook } from "@/lib/bookNav";
+import { bookRouteFor } from "@/lib/bookRoute";
 import { myWishFor } from "@/lib/myWish";
 import { languagesDiffer, notableRecording } from "@/lib/recording";
 import { useLoadOn, useNewestRead } from "@/lib/hooks";
@@ -51,12 +42,6 @@ import { useLoadOn, useNewestRead } from "@/lib/hooks";
 /** The page's cover columns: as many as fit, at the Library's middle size. */
 const coverGridClass =
   "grid grid-cols-[repeat(auto-fill,minmax(min(var(--cover),calc(50%-0.5rem)),1fr))] gap-x-4 gap-y-6 sm:gap-x-5";
-
-/** Times the page asks again for prices some store had not answered yet. */
-const PRICE_RETRIES = 2;
-
-/** Wait before asking again for them, in milliseconds. */
-const PRICE_RETRY_MS = 15_000;
 
 /** The width of a cover column, growing with a very wide window. */
 const COVER_WIDTH = { "--cover": "calc(10rem + var(--cover-growth))" } as CSSProperties;
@@ -228,32 +213,19 @@ export function WishlistPage({
   // False until the first load answers, so the lists say they are loading
   // instead of showing their empty messages.
   const [loaded, setLoaded] = useState(false);
-  const [selected, setSelected] = useState<CatalogTitle | null>(null);
+  const openBookPage = useOpenBook();
 
   const canListen = canListenAs(nav.role, elevated);
   const newestPrices = useNewestRead();
   // A page that is gone asks no store again.
   useEffect(() => () => void newestPrices(), [newestPrices]);
 
-  /** Opens a book's details, in the address too. */
+  /** Opens a wished-for title's page. */
   function open(title: CatalogTitle) {
-    setSelected(title);
-    window.history.pushState(null, "", openBookAddress(window.location, openBookKey(title)));
+    const book = bookRouteFor(title);
+    if (book) openBookPage(book, { title, commerce: true });
+    else setError(`“${title.title}” has no page: nothing says which book it is.`);
   }
-
-  /** Closes the details and takes the book out of the address. */
-  function close() {
-    setSelected(null);
-    window.history.replaceState(window.history.state, "", openBookAddress(window.location, null));
-  }
-
-  // Back and Forward open and close the details with the address.
-  useEffect(() => {
-    const follow = () =>
-      setSelected(openBookIn([...mineTitles, ...queueTitles], window.location.search));
-    window.addEventListener("popstate", follow);
-    return () => window.removeEventListener("popstate", follow);
-  }, [mineTitles, queueTitles]);
 
   async function enrichTitles(titles: CatalogTitle[]): Promise<CatalogTitle[]> {
     const sparse = titles
@@ -282,27 +254,19 @@ export function WishlistPage({
     }
   }
 
-  /**
-   * Shows what the titles cost, asking again for the ones whose stores had
-   * not all answered. A price shown stays until a newer one replaces it.
-   */
-  async function readPrices(titles: CatalogTitle[]) {
-    const current = newestPrices();
-    let asked = titles;
-    for (let again = 0; asked.length > 0; again += 1) {
-      const { lines, unfinished } = await priceLines(asked, fetchPurchaseHints);
-      if (!current()) return;
-      setPrices((shown) => new Map([...shown, ...lines]));
-      if (again === PRICE_RETRIES) return;
-      asked = unfinished;
-      if (asked.length > 0) await new Promise((done) => setTimeout(done, PRICE_RETRY_MS));
-      if (!current()) return;
-    }
+  /** Shows what the titles cost, as the stores answer. */
+  function readPrices(titles: CatalogTitle[]) {
+    return followPrices(titles, fetchPurchaseHints, newestPrices(), (lines) =>
+      setPrices((shown) => new Map([...shown, ...lines])),
+    );
   }
 
+  const newest = useNewestRead();
   async function read() {
+    const current = newest();
     try {
       const [w, q] = await Promise.all([fetchWishlist(), fetchRequestQueue()]);
+      if (!current()) return;
       setMine(w);
       setQueue(q);
       const baseMine = w.map((r) => attachWishersFromQueue(catalogTitleFromRequest(r), q, r));
@@ -312,41 +276,22 @@ export function WishlistPage({
       setMineTitles(baseMine);
       setQueueTitles(baseQueue);
       setLoaded(true);
-      // The book the address names, on the page's first read.
-      setSelected(
-        (prev) => prev ?? openBookIn([...baseMine, ...baseQueue], window.location.search),
-      );
       const [enrichedMine, enrichedQueue] = await Promise.all([
         enrichTitles(baseMine),
         enrichTitles(baseQueue),
       ]);
+      if (!current()) return;
       setMineTitles(enrichedMine);
       setQueueTitles(enrichedQueue);
       const arrived = new Set(w.filter((wish) => wish.arrival).map((wish) => wish.uuid));
       const unbought = enrichedMine.filter((title) => !arrived.has(title.wishlist_uuid ?? ""));
       void readPrices([...unbought, ...enrichedQueue]);
-      setSelected((prev) => {
-        if (!prev) return prev;
-        // The wish the dialog shows, by its uuid; without one, the queue
-        // entry it shows, by its entry key (recordings of one work share a
-        // work key, and enrichment can add an ASIN or ISBN to one title
-        // only). A title with neither keeps showing as it is.
-        const uuid = prev.wishlist_uuid;
-        if (!uuid) {
-          const entry = prev.entry_key;
-          if (!entry) return prev;
-          return enrichedQueue.find((r) => r.entry_key === entry) ?? prev;
-        }
-        const match =
-          enrichedMine.find((r) => r.wishlist_uuid === uuid) ??
-          enrichedQueue.find((r) => r.wishlist_uuid === uuid);
-        return match ?? { ...prev, wishlist_uuid: null, wish_work_id: null };
-      });
     } catch (err) {
+      if (!current()) return;
       setError(err instanceof Error ? err.message : "Failed to load wishlist");
       setLoaded(true);
     } finally {
-      setBusy(false);
+      if (current()) setBusy(false);
     }
   }
 
@@ -358,6 +303,7 @@ export function WishlistPage({
   }
 
   useLoadOn(null, read);
+  useBookChanges(() => void refresh());
 
   async function onRemove(uuid: string) {
     setBusy(true);
@@ -371,27 +317,18 @@ export function WishlistPage({
     }
   }
 
-  async function onWishlistFromDetail(title: TitleDetail) {
-    if (title.wishlist_uuid) return;
+  /** Adds a book others wished for to the reader's own wishes. */
+  async function onWish(title: CatalogTitle) {
     setBusy(true);
     setError(null);
     try {
-      const created = await createWishlistItem(wishBody(title, "Wishlisted from global queue"));
-      setSelected((prev) =>
-        prev && (prev.work_key === title.work_key || prev.title === title.title)
-          ? { ...prev, wishlist_uuid: created.uuid }
-          : prev,
-      );
+      const detail = titleDetailFromCatalog(title);
+      await createWishlistItem(wishBody(detail, "Wishlisted from global queue"));
       await refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to wishlist title");
       setBusy(false);
     }
-  }
-
-  async function onRemoveFromDetail(title: TitleDetail) {
-    if (!title.wishlist_uuid) return;
-    await onRemove(title.wishlist_uuid);
   }
 
   /** Plays an arrived book, saying so when its audio is not on this server. */
@@ -491,7 +428,7 @@ export function WishlistPage({
                       ]
                         .filter(Boolean)
                         .join(" · "),
-                      wishArrival(wish) ?? prices.get(openBookKey(title) ?? "") ?? null,
+                      wishArrival(wish) ?? prices.get(wishRowKey(title) ?? "") ?? null,
                     ]}
                     match={wish?.taste_match}
                     busy={busy}
@@ -521,7 +458,7 @@ export function WishlistPage({
               <ol className="grid grid-cols-[repeat(auto-fill,minmax(min(34rem,100%),1fr))] gap-x-12">
                 {queueTitles.map((title, i) => {
                   const entry = queue[i];
-                  const price = prices.get(openBookKey(title) ?? "");
+                  const price = prices.get(wishRowKey(title) ?? "");
                   const wished = Boolean(title.wishlist_uuid);
                   return (
                     <li
@@ -572,11 +509,7 @@ export function WishlistPage({
                             ? `On your wishlist: ${title.title}. Remove it`
                             : `Wishlist: add ${title.title}`
                         }
-                        onClick={() =>
-                          wished
-                            ? remove(title)
-                            : void onWishlistFromDetail(titleDetailFromCatalog(title))
-                        }
+                        onClick={() => (wished ? remove(title) : void onWish(title))}
                       >
                         {wished ? (
                           <BookmarkCheck className="h-4 w-4" aria-hidden />
@@ -595,24 +528,6 @@ export function WishlistPage({
           </section>
         </main>
       </div>
-
-      {selected ? (
-        <CatalogTitleDetailModal
-          title={selected}
-          // Only the wish already matched to this title: a title match could
-          // otherwise attach a wish for another recording of the work.
-          wishlist={mine.filter((r) => r.uuid === selected.wishlist_uuid)}
-          busy={busy}
-          onClose={close}
-          onWishlist={(t) => void onWishlistFromDetail(t)}
-          onRemoveWishlist={(t) => void onRemoveFromDetail(t)}
-          onMetaSearch={(kind: TitleMetaSearchKind, value: string) => {
-            setSelected(null);
-            queueDiscoverSearch(discoverSearchFromMeta(kind, value));
-            nav.onNavigate("discover");
-          }}
-        />
-      ) : null}
     </div>
   );
 }

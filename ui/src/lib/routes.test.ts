@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  bookHomeView,
   invitationAddress,
   entityFromPath,
   entityHomeView,
@@ -34,21 +35,13 @@ describe("syncUrlToView", () => {
       history: { pushState, replaceState: vi.fn() },
     });
     syncUrlToView(view);
-    // Nothing is pushed while the address already fits.
-    return String(pushState.mock.calls[0]?.[2] ?? pathname + search);
+    return String(pushState.mock.calls[0]?.[2]);
   }
 
   it("keeps an open trace on its Observability entry only", () => {
     expect(syncFrom("/observability", "?trace=abc&q=1", "library")).toBe("/library?q=1");
     expect(syncFrom("/activity", "?upkeep=1", "library")).toBe("/library");
-    expect(syncFrom("/wishlist", "?book=w1", "discover")).toBe("/discover");
     expect(syncFrom("/library", "?trace=abc", "observability")).toBe("/observability?trace=abc");
-  });
-
-  it("keeps an open book while the page stays the same", () => {
-    expect(syncFrom("/taste", "?book=w1", "taste")).toBe("/taste?book=w1");
-    expect(syncFrom("/wishlist", "?book=w1", "wishlist")).toBe("/wishlist?book=w1");
-    expect(syncFrom("/wishlist", "?book=w1", "taste")).toBe("/taste");
   });
 
   it("leaves the Library's filters behind on another page", () => {
@@ -132,6 +125,16 @@ describe("keepsAddressAcrossSignIn", () => {
     expect(keepsAddressAcrossSignIn("callback")).toBe(false);
     expect(keepsAddressAcrossSignIn("clerk-callback")).toBe(false);
     expect(keepsAddressAcrossSignIn(null)).toBe(false);
+  });
+});
+
+describe("bookHomeView", () => {
+  it("is the view a book was opened from, else Discover", () => {
+    expect(bookHomeView("?from=library")).toBe("library");
+    expect(bookHomeView("?from=wishlist")).toBe("wishlist");
+    expect(bookHomeView("?from=taste")).toBe("taste");
+    expect(bookHomeView("?from=settings")).toBe("discover");
+    expect(bookHomeView("")).toBe("discover");
   });
 });
 

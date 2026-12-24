@@ -83,10 +83,13 @@ other way round.
   copies of the same recording.
 - When a store won't take a change, such as clearing a rating on Audible,
   Bookclerk keeps yours.
-- A review stays in Bookclerk unless you tick **Also post on** the store
-  when you save it, because reviews on a store are public. If your account
-  is linked to another library, your review and that tick go there too, and
-  that library may post it to the store account you connected there.
+- A review stays in Bookclerk, where the other patrons can read it unless
+  you or the library turned that off. A patron who hides their own reviews
+  doesn't see yours either. It goes to a store only when you tick **Also
+  post on** the store when you save it, because reviews on a store are
+  public. If your account is linked to another library, your review and
+  that tick go there too, and that library may post it to the store account
+  you connected there.
 - Changes reach the store about a minute after your first change, or a
   few seconds after you close the player, and come back from the store
   after each scan and as you start a book, so it plays from where you
@@ -108,7 +111,7 @@ the sign-in.
 Books that came with a membership, such as Audible Plus, show up in your
 library alongside the ones you bought. When Audible stops letting you play
 one (the book left the Plus catalog, or the membership ended), it stays in
-your library and still counts toward your taste. Its details say **No
+your library and still counts toward your taste. Its page says **No
 longer included**, and it has no **Acquire** button until Audible lets you
 play it again. Bookclerk updates this when it scans your library.
 

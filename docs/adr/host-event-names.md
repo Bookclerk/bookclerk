@@ -73,5 +73,6 @@ and have no aliases.
 - Store sync is a durable job. It survives a restart, runs on a node that
   has the storefront and retries, where a queue in memory did none of
   these.
-- Reading events say what a person reads and thinks of it. A plugin still
-  needs an Administrator's consent for each event it subscribes to.
+- Reading events say what a person reads and thinks of it. A plugin needs an
+  Administrator's consent for them, and a second one to learn who it was (see
+  [Plugin consent scopes](plugin-consent-scopes.md)).

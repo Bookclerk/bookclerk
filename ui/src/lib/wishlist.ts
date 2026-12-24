@@ -1,7 +1,6 @@
 /**
  * What the Wishlist page shows for each wish: which wished books the library
- * now holds and can play, what a row says about its price, and the address
- * of the book that is open.
+ * now holds and can play, and what a row says about its price.
  *
  * @module
  */
@@ -14,9 +13,6 @@ import type {
 } from "@/lib/api";
 import { type CatalogTitle, formatShelfBestPrice, storeLabel } from "@/lib/catalogTitle";
 import type { TitleDetail } from "@/lib/titleDetail";
-
-/** The address parameter that names the open book. */
-export const OPEN_BOOK_PARAM = "book";
 
 /**
  * Whether a wished book has arrived and waits to be heard: its recording is
@@ -69,7 +65,7 @@ export function priceLine(
 
 /** What the stores answered for a list of titles. */
 export interface PriceLines {
-  /** {@link openBookKey} to what the page shows. */
+  /** {@link wishRowKey} to what the page shows. */
   lines: Map<string, string>;
   /** Titles some store had not answered for yet, to be asked again. */
   unfinished: CatalogTitle[];
@@ -91,7 +87,7 @@ export async function priceLines(
   const unfinished: CatalogTitle[] = [];
   const lines = await Promise.all(
     titles.map(async (title): Promise<[string, string][]> => {
-      const key = openBookKey(title);
+      const key = wishRowKey(title);
       if (!key) return [];
       try {
         const { best, incomplete } = await ask({
@@ -113,52 +109,55 @@ export async function priceLines(
   return { lines: new Map(lines.flat()), unfinished };
 }
 
+/** Times a page asks again for prices some store had not answered yet. */
+export const PRICE_RETRIES = 2;
+
+/** Wait before asking again for them, in milliseconds. */
+export const PRICE_RETRY_MS = 15_000;
+
 /**
- * The name a title has in the page's address: its queue entry's when it is a
+ * Shows what titles cost, asking again for the ones whose stores had not all
+ * answered, {@link PRICE_RETRIES} times at most.
+ *
+ * @param titles - Titles, each with a {@link wishRowKey}.
+ * @param ask - Looks one title's offers up.
+ * @param current - Whether the page still wants the answer.
+ * @param show - Takes each round's prices, by key. A price of an earlier
+ *   round stays until a newer one replaces it.
+ */
+export async function followPrices(
+  titles: readonly CatalogTitle[],
+  ask: Parameters<typeof priceLines>[1],
+  current: () => boolean,
+  show: (lines: ReadonlyMap<string, string>) => void,
+): Promise<void> {
+  let asked = titles;
+  for (let again = 0; asked.length > 0; again += 1) {
+    const { lines, unfinished } = await priceLines(asked, ask);
+    if (!current()) return;
+    show(lines);
+    if (again === PRICE_RETRIES || unfinished.length === 0) return;
+    asked = unfinished;
+    await new Promise((done) => setTimeout(done, PRICE_RETRY_MS));
+    if (!current()) return;
+  }
+}
+
+/**
+ * The key a title's price is kept under: its queue entry's when it is a
  * row of everyone's wishes, else the reader's own wish.
  *
  * @param title - A wished title.
- * @returns The name, or `null` for a title with neither.
+ * @returns The key, or `null` for a title with neither.
  */
-export function openBookKey(
+export function wishRowKey(
   title: Pick<CatalogTitle, "entry_key" | "wishlist_uuid">,
 ): string | null {
   return title.entry_key ?? title.wishlist_uuid ?? null;
 }
 
 /**
- * The title an address names.
- *
- * @param titles - The page's titles, the reader's own first.
- * @param search - The address's query, `location.search`.
- * @returns The title, or `null` when it names none that is listed.
- */
-export function openBookIn(titles: readonly CatalogTitle[], search: string): CatalogTitle | null {
-  const key = new URLSearchParams(search).get(OPEN_BOOK_PARAM);
-  if (!key) return null;
-  return titles.find((title) => title.entry_key === key || title.wishlist_uuid === key) ?? null;
-}
-
-/**
- * The page's address with a book open, or with none.
- *
- * @param location - The address now.
- * @param key - The book's {@link openBookKey}, or `null` for none.
- * @returns Path and query.
- */
-export function openBookAddress(
-  location: Pick<Location, "pathname" | "search">,
-  key: string | null,
-): string {
-  const params = new URLSearchParams(location.search);
-  if (key) params.set(OPEN_BOOK_PARAM, key);
-  else params.delete(OPEN_BOOK_PARAM);
-  const search = params.toString();
-  return `${location.pathname}${search ? `?${search}` : ""}`;
-}
-
-/**
- * What a new wish says about the book a details window shows.
+ * What a new wish says about the book a row shows.
  *
  * @param detail - The book.
  * @param notes - Where the wish was made.
