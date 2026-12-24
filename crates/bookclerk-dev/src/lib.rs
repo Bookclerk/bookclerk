@@ -2,6 +2,7 @@
 
 pub mod package;
 pub mod plugins;
+pub mod server_package;
 mod ui;
 
 pub use ui::ensure_ui_dist;

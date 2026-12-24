@@ -1,0 +1,14 @@
+#!/bin/sh
+# Forgets the service. The library in /var/lib/bookclerk stays, even on purge:
+# it holds the only copy of the library's key and may hold the books.
+set -e
+
+if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+  systemctl --system daemon-reload >/dev/null || true
+fi
+if [ "$1" = purge ]; then
+  deb-systemd-helper purge bookclerkd.service >/dev/null || true
+  if [ -d /var/lib/bookclerk ]; then
+    echo "Your Bookclerk library is still in /var/lib/bookclerk. Delete that folder to remove it."
+  fi
+fi
