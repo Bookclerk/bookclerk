@@ -177,6 +177,7 @@ PATCH /api/discover/taste/axes/{axis_id} OperatorOrPortal admit_clerk_token > re
 DELETE /api/discover/taste/choices OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 DELETE /api/discover/taste/exclusions/{work_id} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 PUT /api/discover/taste/exclusions/{work_id} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+POST /api/discover/taste/matches OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 POST /api/discover/taste/radar OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 POST /api/discover/title-meta OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 POST /api/discover/title-meta/batch OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth

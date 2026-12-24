@@ -321,7 +321,7 @@ impl Named {
             .iter()
             .filter_map(|id| rows.get(id).cloned())
             .collect();
-        summaries(state, library, None, rows, route).await
+        summaries(state, library, None, None, rows, route).await
     }
 }
 

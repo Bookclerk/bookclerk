@@ -28,8 +28,8 @@ use axum::http::HeaderMap;
 use axum::Json;
 use bookclerk_discover::{KnownFor, LabelledBook, Recommendation};
 use bookclerk_library::{
-    EntityRef, EntityWorks, LibraryError, LibraryStore, PersonRole, RelationKind, VectorSpace,
-    WorkFacet, WorkScope,
+    EntityRef, EntityWorks, LibraryError, LibraryStore, MatchPercent, PersonRole, RelationKind,
+    VectorSpace, WorkFacet, WorkScope,
 };
 use serde::Serialize;
 
@@ -39,6 +39,8 @@ use crate::http_error::ErrorMessage;
 use crate::library_meaning::{matrix, MeaningState, Standing};
 use crate::library_works::{caller_scope, read_failed, summaries, WorksError};
 use crate::listing_vectors::{card_text, embed_texts, text_vectors, LEAST_BUDGET};
+use crate::taste_match::{average, match_cards, shown};
+use crate::taste_radar::{taste_in_scope, KeptProfile};
 use crate::work_vectors::WorkMatrix;
 
 /// Most series or people listed.
@@ -127,6 +129,11 @@ pub(crate) struct SimilarEntityJson {
     /// How many of those the library holds.
     #[schema(example = 2)]
     held: usize,
+    /// How well its books match the caller's taste, 0 to 100: the average
+    /// of those of them with a known match; absent with fewer than two.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<u8>, example = 78)]
+    taste_match: Option<MatchPercent>,
     /// Up to five of its books for their covers: a series' in reading
     /// order, a person's with the library's own first.
     covers: Vec<SimilarCoverJson>,
@@ -206,6 +213,8 @@ struct Asked<'a> {
     library: &'a LibraryStore,
     /// The part of it the caller may see; none for all of it.
     scope: Option<&'a WorkScope>,
+    /// The caller's taste, when they have one that scope allows.
+    taste: Option<&'a KeptProfile>,
     /// The kind of page.
     kind: Kind,
     /// The route errors are logged under.
@@ -773,7 +782,10 @@ async fn present(
         .cloned()
         .collect();
     let all: Vec<String> = all.into_iter().collect();
-    let seen = asked.visible(&all).await?;
+    let mut seen = asked.visible(&all).await?;
+    let cards = seen.cards.values_mut().collect();
+    match_cards(state, library, asked.taste, cards).await;
+    let seen = seen;
     let held: BTreeSet<String> = seen.held.iter().map(|row| row.work_id.clone()).collect();
     let shown_of = |one: &Measured| -> Vec<String> {
         one.works
@@ -799,7 +811,7 @@ async fn present(
         .cloned()
         .collect();
     let mut covers: HashMap<String, SimilarCoverJson> =
-        summaries(state, library, None, rows, asked.route)
+        summaries(state, library, None, None, rows, asked.route)
             .await?
             .into_iter()
             .map(|work| {
@@ -873,6 +885,10 @@ async fn present(
                     .and_then(|url| state.covers.path_for(url)),
                 books: works.len(),
                 held: works.iter().filter(|id| held.contains(*id)).count(),
+                taste_match: average(works.iter().map(|id| match seen.cards.get(id) {
+                    Some(card) => card.taste_match,
+                    None => shown(asked.taste?.work_fit(id)),
+                })),
                 covers: works
                     .iter()
                     .take(MAX_COVERS)
@@ -1062,10 +1078,12 @@ pub(crate) async fn get_similar_series(
         .map_err(failed)?
         .remove(&series.id)
         .unwrap_or_default();
+    let taste = taste_in_scope(&state, &library, &headers, scope.as_ref(), ROUTE).await;
     let asked = Asked {
         state: &state,
         library: &library,
         scope: scope.as_ref(),
+        taste: taste.as_deref(),
         kind: Kind::Series,
         route: ROUTE,
     };
@@ -1114,10 +1132,12 @@ pub(crate) async fn get_similar_people(
         .map_err(failed)?
         .remove(&person.id)
         .unwrap_or_default();
+    let taste = taste_in_scope(&state, &library, &headers, scope.as_ref(), ROUTE).await;
     let asked = Asked {
         state: &state,
         library: &library,
         scope: scope.as_ref(),
+        taste: taste.as_deref(),
         kind: Kind::Person(role),
         route: ROUTE,
     };

@@ -15,6 +15,7 @@
 //!   strings.
 //! - `taste_chart`: `null`, `"treemap"`, `"sunburst"` or `"bubbles"`.
 //! - `library_layout`: `null`, `"shelves"`, `"covers"` or `"list"`.
+//! - `show_taste_match`: `null`, `true` or `false`.
 //!
 //! Any other key, with any value and written any number of times, is
 //! ignored: its value is skipped as JSON without being read, so bytes in
@@ -32,7 +33,7 @@ use serde_json::Value;
 pub const MAX_INPUT_BYTES: usize = 16 * 1024;
 
 /// The keys the body reads.
-const KEYS: [&str; 9] = [
+const KEYS: [&str; 10] = [
     "default_view",
     "disabled_shelves",
     "discover_sort",
@@ -42,6 +43,7 @@ const KEYS: [&str; 9] = [
     "theme",
     "taste_chart",
     "library_layout",
+    "show_taste_match",
 ];
 
 /// Runs the oracle on one input.
@@ -150,6 +152,13 @@ fn expected(data: &[u8]) -> Option<PatchPreferencesBody> {
             "discover_excluded_sources" => body.discover_excluded_sources = texts(value)?,
             "taste_chart" => body.taste_chart = chart(value)?,
             "library_layout" => body.library_layout = layout(value)?,
+            "show_taste_match" => {
+                body.show_taste_match = match value {
+                    Value::Null => None,
+                    Value::Bool(shown) => Some(*shown),
+                    _ => return None,
+                }
+            }
             _ => return None,
         }
     }

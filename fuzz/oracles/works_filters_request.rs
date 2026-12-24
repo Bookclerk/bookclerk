@@ -12,19 +12,25 @@
 //!   the white space around them is dropped, at most
 //!   [`MAX_WORKS_FILTER_VALUE_BYTES`] bytes and, except under `series`,
 //!   not empty;
-//! - a named facet's values (`progress`, `status`, `media_kind`, `kind`)
-//!   are names it has;
+//! - a named facet's values (`progress`, `status`, `media_kind`, `kind`,
+//!   `match`) are names it has;
 //! - no more than [`MAX_WORKS_FILTER_VALUES`] values are left once repeats
 //!   within a facet are dropped, where a `genre` counts once more for each
 //!   `,`, `;`, `|` or `>` in it.
+//!
+//! The same text is also read as the taste's part of a store search
+//! (`GET /api/discover/search`, [`ByTaste::parse`]): what comes before its
+//! first line break as `sort`, the rest as `min_match`, and a text with no
+//! line break as `min_match` alone. `for_you` alone orders by the taste;
+//! `min_match` is refused unless it is blank, `60` or `80`.
 //!
 //! The filters are checked against this file's own reading of the text,
 //! key by key as untyped JSON. Refused text is `Invalid`, never another
 //! error.
 
 use bookclerk_library::{
-    parse_works_filters, AcquireStatus, LibraryError, ListeningStage, WorksFilters,
-    MAX_WORKS_FILTER_VALUES, MAX_WORKS_FILTER_VALUE_BYTES,
+    parse_works_filters, AcquireStatus, ByTaste, LibraryError, ListeningStage, MatchFloor,
+    WorksFilters, MAX_WORKS_FILTER_VALUES, MAX_WORKS_FILTER_VALUE_BYTES,
 };
 use bookclerk_resolve::{MediaKind, WorkKind};
 use serde_json::Value;
@@ -41,7 +47,7 @@ pub const MAX_INPUT_BYTES: usize = 16 * 1024;
 ///
 /// # Returns
 ///
-/// True when the parser accepted the input.
+/// True when the text was accepted as `filters`.
 ///
 /// # Panics
 ///
@@ -53,6 +59,7 @@ pub fn check(data: &[u8]) -> bool {
     let Ok(text) = std::str::from_utf8(data) else {
         return false;
     };
+    check_by_taste(text);
     let got = parse_works_filters(text);
     let Some(want) = expected(text) else {
         assert!(
@@ -63,19 +70,58 @@ pub fn check(data: &[u8]) -> bool {
     };
     let filters = got.unwrap_or_else(|err| panic!("{text:?} refused: {err:?}"));
     assert_eq!(filters, want, "{text:?}");
-    // Tags and progress are the caller's own; every facet named makes one
-    // filter, and none makes one that lets everything through unasked.
+    // Tags, progress and the taste are the caller's own; every facet named
+    // makes one filter but the match, which is a floor instead, and none
+    // makes one that lets everything through unasked.
     assert_eq!(
         filters.is_personal(),
-        !(want.tag.is_empty() && want.progress.is_empty()),
+        !(want.tag.is_empty() && want.progress.is_empty() && want.taste_match.is_empty()),
         "{text:?}"
     );
     assert_eq!(
         filters.page_filters(Some(1)).is_empty(),
-        filters.values() == 0,
+        filters.values() == want.taste_match.len(),
+        "{text:?}"
+    );
+    let lowest = want.taste_match.iter().map(|floor| floor.percent()).min();
+    assert_eq!(
+        filters.match_floor().map(MatchFloor::percent),
+        lowest,
         "{text:?}"
     );
     true
+}
+
+/// Reads `text` as the `sort` and `min_match` of a store search.
+fn check_by_taste(text: &str) {
+    let (sort, min_match) = match text.split_once('\n') {
+        Some((sort, min_match)) => (Some(sort), min_match),
+        None => (None, text),
+    };
+    let bare = |value: &str| value.trim_matches(char::is_whitespace).to_string();
+    let name = bare(min_match);
+    let got = ByTaste::parse(sort, Some(min_match));
+    if !name.is_empty() && floor(&name).is_none() {
+        assert!(
+            matches!(got, Err(LibraryError::Invalid(_))),
+            "{text:?}: {got:?}"
+        );
+        return;
+    }
+    let order = sort.is_some_and(|sort| bare(sort) == "for_you");
+    let want = ByTaste {
+        order,
+        floor: floor(&name),
+    };
+    let got = got.unwrap_or_else(|err| panic!("{text:?} refused: {err:?}"));
+    assert_eq!(got, want, "{text:?}");
+    assert_eq!(got.needs_all(), order || !name.is_empty(), "{text:?}");
+    // A search that does not name a least match filters by none.
+    let unnamed = ByTaste { order, floor: None };
+    assert!(
+        matches!(ByTaste::parse(sort, None), Ok(got) if got == unnamed),
+        "{text:?}"
+    );
 }
 
 /// A list of strings, repeats dropped after `read`, which refuses with
@@ -140,6 +186,15 @@ fn kind(name: &str) -> Option<WorkKind> {
     }
 }
 
+/// A least match by the percent the documentation gives it.
+fn floor(name: &str) -> Option<MatchFloor> {
+    match name {
+        "60" => Some(MatchFloor::Good),
+        "80" => Some(MatchFloor::Strong),
+        _ => None,
+    }
+}
+
 /// The filters the documented rule reads from `text`; `None` when it must
 /// be refused.
 fn expected(text: &str) -> Option<WorksFilters> {
@@ -172,6 +227,11 @@ fn expected(text: &str) -> Option<WorksFilters> {
             "kind" => {
                 filters.kind = list(value, kind)?;
                 values += filters.kind.len();
+                continue;
+            }
+            "match" => {
+                filters.taste_match = list(value, floor)?;
+                values += filters.taste_match.len();
                 continue;
             }
             "author" => &mut filters.author,
