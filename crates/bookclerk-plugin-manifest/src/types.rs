@@ -2204,6 +2204,7 @@ fn default_module_type() -> String {
 /// - native requires `command`; workerd requires `[workerd]` with date + main
 /// - `domains` forbidden on native (use `tcp` for mediated sockets); required for workerd + outbound
 /// - optional `logo` must pass [`crate::validate_logo`]
+/// - optional `description` must pass [`crate::validate_description`]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct PluginManifest {
@@ -2214,6 +2215,10 @@ pub struct PluginManifest {
     /// Optional human-readable display name for Settings / Accounts UI.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// One plain sentence saying what the plugin is for, shown under its name
+    /// in Settings. Validated by [`crate::validate_description`] when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     /// Package version. Required for enrollment and `bookclerk plugin check`
     /// and must be semver: the host pins the `[[settings]]` schema with it
     /// (see [`Self::package_version`]).
@@ -3914,8 +3919,8 @@ impl PluginManifest {
         hits
     }
 
-    /// Checks id grammar, `api_version`, logo, runtime-specific required
-    /// fields, and network domain rules (native forbid / workerd outbound
+    /// Checks id grammar, `api_version`, logo, description, runtime-specific
+    /// required fields, and network domain rules (native forbid / workerd outbound
     /// require / IDNA).
     ///
     /// # Returns
@@ -3940,6 +3945,9 @@ impl PluginManifest {
         }
         if let Some(logo) = self.logo.as_deref() {
             let _ = crate::validate_logo(logo)?;
+        }
+        if let Some(description) = self.description.as_deref() {
+            crate::validate_description(description)?;
         }
         self.validate_media()?;
         self.validate_acquire()?;

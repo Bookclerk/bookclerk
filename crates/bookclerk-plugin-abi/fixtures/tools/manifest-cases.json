@@ -2,10 +2,77 @@
   "prelude": "api_version = 3\nid = \"shared_cases\"\nversion = \"0.1.0\"\n",
   "top": "runtime = \"workerd\"\nentrypoints = [\"cli\"]\n",
   "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n",
+  "decode_cases": [
+    {
+      "name": "description that is a number",
+      "top": "description = 123\nruntime = \"workerd\"\nentrypoints = [\"cli\"]\n",
+      "error": "plugin.toml: `description` must be a string"
+    },
+    {
+      "name": "description that is a boolean",
+      "top": "description = true\nruntime = \"workerd\"\nentrypoints = [\"cli\"]\n",
+      "error": "plugin.toml: `description` must be a string"
+    },
+    {
+      "name": "description that is a array",
+      "top": "description = [\"text\"]\nruntime = \"workerd\"\nentrypoints = [\"cli\"]\n",
+      "error": "plugin.toml: `description` must be a string"
+    },
+    {
+      "name": "description that is a date",
+      "top": "description = 1979-05-27\nruntime = \"workerd\"\nentrypoints = [\"cli\"]\n",
+      "error": "plugin.toml: `description` must be a string"
+    }
+  ],
   "cases": [
     {
       "name": "base manifest is valid",
       "error": null
+    },
+    {
+      "name": "description of one line",
+      "top": "description = \"Downloads cover art.\"\nruntime = \"workerd\"\nentrypoints = [\"cli\"]\n",
+      "error": null
+    },
+    {
+      "name": "description at the length limit",
+      "top": "description = \"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\"\nruntime = \"workerd\"\nentrypoints = [\"cli\"]\n",
+      "error": null
+    },
+    {
+      "name": "description over the length limit",
+      "top": "description = \"ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\"\nruntime = \"workerd\"\nentrypoints = [\"cli\"]\n",
+      "error": "plugin.toml: `description` must be at most 300 characters"
+    },
+    {
+      "name": "description counts characters outside the basic plane once",
+      "top": "description = \"📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚\"\nruntime = \"workerd\"\nentrypoints = [\"cli\"]\n",
+      "error": null
+    },
+    {
+      "name": "blank description",
+      "top": "description = \" \\u2003 \"\nruntime = \"workerd\"\nentrypoints = [\"cli\"]\n",
+      "error": "plugin.toml: `description` must not be empty (omit the key instead)"
+    },
+    {
+      "name": "description with a line break",
+      "top": "description = \"one\\ntwo\"\nruntime = \"workerd\"\nentrypoints = [\"cli\"]\n",
+      "error": "plugin.toml: `description` must be one line without control characters"
+    },
+    {
+      "name": "description with a unicode line separator",
+      "top": "description = \"one\\u2028two\"\nruntime = \"workerd\"\nentrypoints = [\"cli\"]\n",
+      "error": "plugin.toml: `description` must be one line without control characters"
+    },
+    {
+      "name": "description that is only a byte order mark",
+      "top": "description = \"\\uFEFF\"\nruntime = \"workerd\"\nentrypoints = [\"cli\"]\n",
+      "error": null
+    },
+    {
+      "name": "two rules: logo before description",
+      "top": "logo = \"\"\ndescription = \"\"\nruntime = \"workerd\"\nentrypoints = [\"cli\"]\n",
+      "error": "plugin.toml: `logo` must not be empty (omit the key instead)"
     },
     {
       "name": "queue producer and consumer",

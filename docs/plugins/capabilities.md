@@ -516,8 +516,8 @@ The consent screen shows them under **What it learns and sends**.
 | Scope | What the plugin learns | Events |
 | --- | --- | --- |
 | `library.books:read` | Which books are in the library, and when their details change | `edition_linked`, `edition_updated` |
-| `library.downloads:read` | When books are downloaded or uploaded | `book_queued`, `book_download_started`, `book_acquired`, `book_acquire_failed`, `book_acquire_reset`, `ingest_batch_finished` |
-| `library.holdings:read` | When a book is bought, shared or lost | `holding_added`, `holding_removed`, `holding_access_ended`, `holding_access_restored` |
+| `library.downloads:read` | Which books are downloaded or uploaded, and when | `book_queued`, `book_download_started`, `book_acquired`, `book_acquire_failed`, `book_acquire_reset`, `ingest_batch_finished` |
+| `library.holdings:read` | Which books are bought or shared, and when one is lost | `holding_added`, `holding_removed`, `holding_access_ended`, `holding_access_restored` |
 | `activity.wishlist:read` | When the wishlist changes | `wishlist_added`, `wishlist_updated`, `wishlist_removed` |
 | `activity.follows:read` | Which series, authors and narrators are followed | `follow_added`, `follow_updated`, `follow_removed` |
 | `activity.progress:read` | Which books are started, finished or shelved, and how far along they are | `progress_started`, `progress_updated`, `progress_finished`, `progress_synced`, `reading_status_changed` |
@@ -709,14 +709,23 @@ bookclerk plugins approve echo --reset
 
 ### Platform guests
 
-Platform guests (`sqlite`, `local`, `embedder`) skip the consent screens and are
-enabled by default, **only when host-controlled provenance says they are
+Platform guests (`sqlite`, `local`, `embedder`, `media_download`,
+`metadata_files`) skip the consent screens and are enabled by default, **only when host-controlled provenance says they are
 verified Bookclerk platform artifacts**. The manifest id being `sqlite` or
 `local` isn't enough.
 
 The host saves a covering grant on first spawn when their manifest stays
-within the installer envelope (network denied, `config` and `work_fs`
-only). A third-party package that reuses those ids gets no privilege.
+within the installer envelope:
+
+- only the `config` and `work_fs` bindings;
+- no network, except for `media_download`, which may ask for
+  [any public website](#network-rules) and nothing more: no TCP target,
+  no address range and no `User-Agent` of its own.
+
+Which plugin gets the network exception is fixed in the host's own table
+of platform plugins, never read from a manifest. A third-party package
+that reuses those ids gets no privilege. An operator can still narrow a
+platform plugin's grant, and the host keeps what they removed removed.
 
 ### Where grants are stored
 

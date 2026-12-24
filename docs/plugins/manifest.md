@@ -71,6 +71,7 @@ A native Echo:
 api_version = 3
 id = "echo"
 name = "Echo Integration"
+description = "Answers with what it is sent."   # shown in Settings
 version = "0.1.0"               # required semver; pins the [[settings]] schema
 # logo = "https://example.com/icon.png"   # or "assets/logo.png" (host-served)
 runtime = "native"
@@ -773,6 +774,21 @@ crons = ["*/30 * * * *", "0 3 * * MON-FRI"]    # scheduled(controller), UTC
   idempotency key, step id and destination, commit, and abort the stage on
   any failure or cancellation. A plugin without one of those entrypoints that
   declares `jobs` is an integration.
+
+## Description
+
+An optional top-level `description` says what the plugin is for. Settings
+shows it under the plugin's name, so a reader who has never heard of the
+plugin can tell whether they want it:
+
+```toml
+description = "Downloads cover art and audio samples from stores and catalogs."
+```
+
+It is one line of plain text, at most 300 characters, with no line breaks
+or other control characters. A blank one is refused; leave the key out
+instead. Say what the plugin does for the person running the library, not
+how it works.
 
 ## Logo
 

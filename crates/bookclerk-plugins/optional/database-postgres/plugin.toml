@@ -1,6 +1,7 @@
 api_version = 3
 id = "postgres"
 name = "PostgreSQL"
+description = "Keeps the library in a PostgreSQL database instead of the built-in SQLite file."
 version = "0.1.0"
 logo = "https://www.google.com/s2/favicons?domain=postgresql.org&sz=128"
 runtime = "native"

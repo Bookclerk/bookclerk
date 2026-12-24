@@ -2109,6 +2109,11 @@ export function SettingsPage({
                                       className="flex min-w-0 flex-1 items-center gap-2 rounded-md py-1 text-left hover:bg-ink/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal"
                                       aria-expanded={expanded}
                                       aria-controls={`plugin-settings-${rowKey}`}
+                                      aria-describedby={
+                                        plugin.description
+                                          ? `plugin-description-${rowKey}`
+                                          : undefined
+                                      }
                                       disabled={!canExpand}
                                       onClick={() => {
                                         setExpandedPlugins((current) => {
@@ -2252,6 +2257,15 @@ export function SettingsPage({
                                       </div>
                                     )}
                                   </div>
+
+                                  {plugin.description ? (
+                                    <p
+                                      id={`plugin-description-${rowKey}`}
+                                      className="pl-6 text-xs text-ink/70"
+                                    >
+                                      {plugin.description}
+                                    </p>
+                                  ) : null}
 
                                   {expanded ? (
                                     <div

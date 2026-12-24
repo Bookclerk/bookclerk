@@ -156,9 +156,9 @@ desktop/app--player-approve--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
 desktop/app--player-approve--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
-desktop/app--plugin-consent--dark.png 1f9184b6537d2ae0f37babe4f67345154f80ad01
+desktop/app--plugin-consent--dark.png 47b59ca21556b5fff8905314b1c6492fc28edc86
 
-desktop/app--plugin-consent--light.png 1f9184b6537d2ae0f37babe4f67345154f80ad01
+desktop/app--plugin-consent--light.png 47b59ca21556b5fff8905314b1c6492fc28edc86
 
 desktop/app--recovery-started--dark.png 98ba8b5dd2b8269cc10f285971cb8010fa37e01a
 
@@ -220,13 +220,13 @@ desktop/app--settings-output--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
 desktop/app--settings-output--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
-desktop/app--settings-plugin-detail--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/app--settings-plugin-detail--dark.png 47b59ca21556b5fff8905314b1c6492fc28edc86
 
-desktop/app--settings-plugin-detail--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/app--settings-plugin-detail--light.png 47b59ca21556b5fff8905314b1c6492fc28edc86
 
-desktop/app--settings-plugins--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/app--settings-plugins--dark.png 47b59ca21556b5fff8905314b1c6492fc28edc86
 
-desktop/app--settings-plugins--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/app--settings-plugins--light.png 47b59ca21556b5fff8905314b1c6492fc28edc86
 
 desktop/app--settings-recovery-codes--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
@@ -964,13 +964,13 @@ phone/app--player-approve--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
 phone/app--player-approve--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
-phone/app--plugin-consent--dark.png 1f9184b6537d2ae0f37babe4f67345154f80ad01
+phone/app--plugin-consent--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
-phone/app--plugin-consent--full--dark.png 1f9184b6537d2ae0f37babe4f67345154f80ad01
+phone/app--plugin-consent--full--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
-phone/app--plugin-consent--full--light.png 1f9184b6537d2ae0f37babe4f67345154f80ad01
+phone/app--plugin-consent--full--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
-phone/app--plugin-consent--light.png 1f9184b6537d2ae0f37babe4f67345154f80ad01
+phone/app--plugin-consent--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
 phone/app--recovery-started--dark.png 98ba8b5dd2b8269cc10f285971cb8010fa37e01a
 
@@ -1064,21 +1064,21 @@ phone/app--settings-output--full--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed0
 
 phone/app--settings-output--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
-phone/app--settings-plugin-detail--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--settings-plugin-detail--dark.png 47b59ca21556b5fff8905314b1c6492fc28edc86
 
-phone/app--settings-plugin-detail--full--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--settings-plugin-detail--full--dark.png 47b59ca21556b5fff8905314b1c6492fc28edc86
 
-phone/app--settings-plugin-detail--full--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--settings-plugin-detail--full--light.png 47b59ca21556b5fff8905314b1c6492fc28edc86
 
-phone/app--settings-plugin-detail--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--settings-plugin-detail--light.png 47b59ca21556b5fff8905314b1c6492fc28edc86
 
-phone/app--settings-plugins--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--settings-plugins--dark.png 47b59ca21556b5fff8905314b1c6492fc28edc86
 
-phone/app--settings-plugins--full--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--settings-plugins--full--dark.png 47b59ca21556b5fff8905314b1c6492fc28edc86
 
-phone/app--settings-plugins--full--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--settings-plugins--full--light.png 47b59ca21556b5fff8905314b1c6492fc28edc86
 
-phone/app--settings-plugins--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--settings-plugins--light.png 47b59ca21556b5fff8905314b1c6492fc28edc86
 
 phone/app--settings-recovery-codes--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 

@@ -2099,11 +2099,16 @@ pub fn network_compatible(existing: &str, requested: &str) -> bool {
 /// True when an existing grant stays within the manifest request surface.
 ///
 /// Used for **platform auto-grants** (installer envelope). Operator approvals
-/// are not limited to this subset — see [`validate_approved_grant`].
+/// are not limited to this subset — see [`validate_approved_grant`]. A domain
+/// is inside the surface when a requested pattern covers it, so an operator
+/// may narrow `*` to named hosts, or when the operator added it.
 #[must_use]
 pub fn grant_within_ceiling(existing: &PluginGrant, requested: &PluginGrant) -> bool {
     network_compatible(&existing.network_mode, &requested.network_mode)
-        && existing.domains.is_subset(&requested.domains)
+        && existing.domains.iter().all(|domain| {
+            domain_approved(&requested.domains, domain)
+                || existing.operator_added_domains.contains(domain)
+        })
         && existing.bindings.is_subset(&requested.bindings)
         && existing
             .compatibility_flags
@@ -3422,7 +3427,7 @@ pub fn spawn_config_for_grant(
 
 /// Verified Bookclerk platform artifacts skip the consent UX when the
 /// installed payload still matches the host-stamped receipt and the request
-/// stays in the installer envelope (deny network, only `config` / `work_fs`).
+/// stays in the installer envelope ([`is_platform_envelope`]).
 pub fn ensure_platform_grant(
     files_dir: &Path,
     plugin: &crate::discover::DiscoveredPlugin,
@@ -3769,18 +3774,19 @@ pub fn grant_revision(grant: &PluginGrant) -> String {
     crate::authority::grant_revision(grant)
 }
 
-/// True when `grant` stays inside the platform installer envelope (deny
-/// network, only `config` / `work_fs` bindings): the request a Bookclerk
-/// platform plugin may receive without the operator being asked.
+/// True when `grant` stays inside the platform installer envelope: only
+/// `config` / `work_fs` bindings, and no network beyond what the host's own
+/// table allows the platform plugin the grant names
+/// ([`bookclerk_plugin_catalog::PlatformNetwork`]). That is the request a
+/// Bookclerk platform plugin may receive without the operator being asked.
 #[must_use]
 pub fn is_platform_envelope(grant: &PluginGrant) -> bool {
     is_safe_platform_request(grant)
 }
 
-/// True when a platform grant is deny-network with only `config` / `work_fs` bindings.
+/// True when a platform grant asks for nothing outside the installer envelope.
 fn is_safe_platform_request(grant: &PluginGrant) -> bool {
-    grant.network_mode == "deny"
-        && grant.domains.is_empty()
+    platform_network_allows(grant)
         && grant.tcp.is_empty()
         && grant.address_cidrs.is_empty()
         && !grant.allow_undeclared_public_redirects
@@ -3790,6 +3796,35 @@ fn is_safe_platform_request(grant: &PluginGrant) -> bool {
             .bindings
             .iter()
             .all(|b| b == "config" || b == "work_fs")
+}
+
+/// True when the grant's network mode and domains fit what the host allows
+/// its platform plugin: no network, or, for a plugin whose row says so,
+/// exactly the `*` grant. A grant whose key names no platform plugin gets
+/// the strictest rule.
+fn platform_network_allows(grant: &PluginGrant) -> bool {
+    use bookclerk_plugin_catalog::{platform_artifact_for_key, PlatformNetwork, PluginKey};
+
+    let allowed = PluginKey::parse(&grant.plugin_key)
+        .ok()
+        .and_then(|key| platform_artifact_for_key(&key))
+        .map_or(PlatformNetwork::Denied, |artifact| artifact.network);
+    let denied = grant.network_mode == "deny" && grant.domains.is_empty();
+    match allowed {
+        PlatformNetwork::Denied => denied,
+        PlatformNetwork::AnyPublicWebsite => {
+            denied
+                || (grant.network_mode == "outbound"
+                    && grant
+                        .domains
+                        .iter()
+                        .all(|domain| domain == bookclerk_plugin_manifest::ANY_PUBLIC_HOST)
+                    && grant
+                        .own_user_agent_hosts
+                        .as_ref()
+                        .is_none_or(std::collections::BTreeSet::is_empty))
+        }
+    }
 }
 
 /// Reject `describe()` capability claims that exceed the manifest and the
@@ -5480,6 +5515,139 @@ mode = "deny"
             .unwrap_err()
             .to_string();
         assert!(err.contains("outside the installer envelope"), "{err}");
+    }
+
+    /// The shipped `media_download` package, installed as the platform plugin.
+    fn stamped_media_download(
+        files: &std::path::Path,
+        edit: fn(String) -> String,
+    ) -> DiscoveredPlugin {
+        let package = "bookclerk-plugin-media-download";
+        let key = bookclerk_plugin_catalog::PluginKey::platform(package, "media_download").unwrap();
+        let shipped = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../bookclerk-plugins/platform/media-download");
+        let root = files.join("plugins").join(key.fs_id());
+        std::fs::create_dir_all(root.join("modules")).unwrap();
+        for module in ["index.js", "fetcher.js", "version.js"] {
+            std::fs::copy(
+                shipped.join("modules").join(module),
+                root.join("modules").join(module),
+            )
+            .unwrap();
+        }
+        let toml = edit(std::fs::read_to_string(shipped.join("plugin.toml")).unwrap());
+        let plugin = discovered(&root, &toml);
+        bookclerk_plugin_catalog::stamp_platform_receipt(
+            &plugin.root,
+            files,
+            package,
+            &plugin.manifest,
+            "0.0.0",
+        )
+        .expect("stamp");
+        DiscoveredPlugin::try_new(plugin.manifest, plugin.root, plugin.command, Some(files))
+            .expect("stamped platform plugin")
+    }
+
+    #[test]
+    fn media_download_grants_itself_any_public_website() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugin = stamped_media_download(dir.path(), |toml| toml);
+        assert_eq!(
+            plugin.identity.provenance,
+            PluginProvenance::PlatformBundled
+        );
+        assert!(crate::enrollment::has_covering_grant(
+            &plugin,
+            &PluginGrantStore::default()
+        ));
+        let grant = spawn_grant(dir.path(), &plugin).expect("granted without asking");
+        assert_eq!(grant.network_mode, "outbound");
+        assert_eq!(grant.domains, ["*".to_string()].into());
+        assert!(grant.tcp.is_empty() && grant.address_cidrs.is_empty());
+
+        // An operator who takes the network away keeps it away.
+        let mut store = PluginGrantStore::load(dir.path()).unwrap();
+        let mut narrowed = grant.clone();
+        narrowed.domains.clear();
+        narrowed.operator_denied_domains.insert("*".into());
+        store.upsert(narrowed);
+        store.save(dir.path()).unwrap();
+        let grant = spawn_grant(dir.path(), &plugin).unwrap();
+        assert!(grant.effective_domains().is_empty(), "{grant:?}");
+    }
+
+    #[test]
+    fn media_download_narrowed_to_named_hosts_stays_narrowed() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugin = stamped_media_download(dir.path(), |toml| toml);
+        let shipped = spawn_grant(dir.path(), &plugin).unwrap();
+        let mut answer = shipped.clone();
+        answer.domains = ["covers.example.com".to_string()].into();
+        let approved = validate_approved_grant(&answer, &shipped)
+            .expect("the consent form accepts a narrower grant");
+        let mut store = PluginGrantStore::load(dir.path()).unwrap();
+        store.upsert(approved);
+        store.save(dir.path()).unwrap();
+
+        for _ in 0..2 {
+            let grant = spawn_grant(dir.path(), &plugin).unwrap();
+            assert_eq!(
+                grant.effective_domains(),
+                ["covers.example.com".to_string()].into()
+            );
+        }
+    }
+
+    #[test]
+    fn media_download_gets_nothing_beyond_public_websites() {
+        let edits: [fn(String) -> String; 3] = [
+            |toml| {
+                toml.replace(
+                    "domains = [\"*\"]",
+                    "domains = [\"*\"]\ntcp = [{ host = \"db.example.com\", ports = [5432] }]",
+                )
+            },
+            |toml| {
+                toml.replace(
+                    "domains = [\"*\"]",
+                    "domains = [\"*\"]\naddress_cidrs = [\"192.168.0.0/16\"]",
+                )
+            },
+            |toml| toml.replace("[vars]", "[vars]\n\n[secrets]"),
+        ];
+        for edit in edits {
+            let dir = tempfile::tempdir().unwrap();
+            let plugin = stamped_media_download(dir.path(), edit);
+            let err = spawn_grant(dir.path(), &plugin).unwrap_err().to_string();
+            assert!(err.contains("outside the installer envelope"), "{err}");
+        }
+    }
+
+    #[test]
+    fn the_platform_envelope_allows_network_only_where_the_host_says_so() {
+        let public = |key: &str| {
+            let mut grant = sample_grant(&["*"], &["config"], &[]);
+            grant.plugin_key = key.into();
+            grant
+        };
+        let media = "platform:bookclerk/bookclerk-plugin-media-download";
+        assert!(is_platform_envelope(&public(media)));
+        for other in [
+            "platform:bookclerk/bookclerk-plugin-database-sqlite",
+            "platform:bookclerk/bookclerk-plugin-destination-local",
+            "platform:bookclerk/bookclerk-plugin-unknown",
+            "cargo:https://crates.io#bookclerk-plugin-media-download",
+            "",
+        ] {
+            assert!(!is_platform_envelope(&public(other)), "{other}");
+        }
+        let mut own_agent = public(media);
+        own_agent.own_user_agent_hosts = Some(["cdn.example.com".to_string()].into());
+        assert!(!is_platform_envelope(&own_agent));
+        let mut named = public(media);
+        named.domains.insert("intranet.example.com".into());
+        assert!(!is_platform_envelope(&named));
     }
 
     #[test]

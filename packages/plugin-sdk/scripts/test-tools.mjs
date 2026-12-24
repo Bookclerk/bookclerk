@@ -173,7 +173,9 @@ run(["fmt", "--check", path.join(fixtures, "fmt-full/plugin.toml")], false);
   const { parse } = await import("smol-toml");
   const { validateManifest } = await import("../dist/tools/validate.js");
   const doc = JSON.parse(fs.readFileSync(path.join(fixtures, "manifest-cases.json"), "utf8"));
-  for (const c of doc.cases) {
+  // The host refuses `decode_cases` too, with its TOML parser's own message.
+  const cases = [...doc.decode_cases, ...doc.cases];
+  for (const c of cases) {
     const text =
       doc.prelude +
       (c.top ?? doc.top) +
@@ -192,7 +194,7 @@ run(["fmt", "--check", path.join(fixtures, "fmt-full/plugin.toml")], false);
       process.exit(1);
     }
   }
-  console.log(`ok ${doc.cases.length} shared manifest cases`);
+  console.log(`ok ${cases.length} shared manifest cases`);
 }
 
 // `check` warns when an Administrator could not turn anything down.

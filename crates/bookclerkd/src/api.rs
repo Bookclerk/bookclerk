@@ -544,6 +544,11 @@ pub struct PluginSettingsGroup {
         example = "/api/images/aHR0cHM6Ly93d3cuZ29vZ2xlLmNvbS9zMi9mYXZpY29ucz9kb21haW49bGlicm8uZm0mc3o9MTI4.N14rqh66Bok9-eCqJKBNoQ"
     )]
     logo: Option<String>,
+    /// What the plugin is for, as its installed manifest says; absent when
+    /// the manifest has no description or the plugin is not on this node.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "Buys and downloads audiobooks from your Libro.fm account.")]
+    description: Option<String>,
     /// Editable options for this plugin, including `.enabled`.
     pub settings: Vec<PluginSettingOption>,
     /// Plugin instance this group edits; absent for a bootstrap database adapter.
@@ -3425,6 +3430,7 @@ pub fn build_database_settings_group(
         plugin_key: None,
         provenance: None,
         logo: None,
+        description: None,
         settings: options,
         plugin_instance_id: None,
         display_name: None,
@@ -3463,6 +3469,7 @@ async fn plugin_settings_snapshot(
         );
         let mut group = build_database_settings_group(config, &plugin.manifest.id, table);
         group.logo = settings_logo_from_manifest(plugin);
+        group.description = plugin.manifest.description.clone();
         let spec = config.database.plugin.trim();
         let enabled =
             !spec.is_empty() && bookclerk_plugin_host::plugin_matches_occupancy(plugin, spec);
@@ -3695,6 +3702,7 @@ pub fn instance_settings_group(
         plugin_key: Some(view.plugin_key.clone()),
         provenance: plugin.map(|plugin| plugin.identity.provenance.to_string()),
         logo: plugin.and_then(settings_logo_from_manifest),
+        description: plugin.and_then(|plugin| plugin.manifest.description.clone()),
         settings: options,
         plugin_instance_id: Some(view.plugin_instance_id.clone()),
         display_name: (!view.display_name.is_empty()).then(|| view.display_name.clone()),
@@ -4665,7 +4673,7 @@ async fn turn_plugin_off(state: &AppState, key: &str) -> Result<(), StatusCode> 
     request_body = PluginConsentApproveRequest,
     responses(
         (status = 200, description = "The grant was stored.", body = PluginConsentResponse),
-        (status = 400, description = "An override is not allowed, or the approval leaves out a scope the plugin cannot run without (`required_scope`).", body = crate::http_error::ErrorJson, example = json!({"error": "required_scope", "message": "The plugin cannot run without this: Know when books are downloaded or uploaded. Allow it, or turn the plugin off.", "status": 400})),
+        (status = 400, description = "An override is not allowed, or the approval leaves out a scope the plugin cannot run without (`required_scope`).", body = crate::http_error::ErrorJson, example = json!({"error": "required_scope", "message": "The plugin cannot run without this: Know which books are downloaded or uploaded, and when. Allow it, or turn the plugin off.", "status": 400})),
         (status = 404, description = "No such plugin.", body = crate::http_error::ErrorJson),
         (status = 409, description = "The plugin id is ambiguous (`conflict`), or the bucket mappings form a loop of storage plugins (`bucket_cycle`).", body = crate::http_error::ErrorJson, examples(("conflict" = (summary = "Two installed plugins share the id", value = json!({"error": "conflict", "message": "Conflict", "status": 409}))), ("bucket_cycle" = (summary = "The bucket mappings would make storage plugins wait for each other", value = json!({"error": "bucket_cycle", "message": "These bucket mappings form a loop: Archive → Mirror → Archive. Each storage plugin in it would wait for the next one. Choose another destination for one of them.", "status": 409}))))),
         (status = 500, description = "The grant could not be stored.", body = crate::http_error::ErrorJson),

@@ -425,8 +425,12 @@ impl Scope {
             (ScopeArea::LibraryBooks, _) => {
                 "Know which books are in the library and when their details change".into()
             }
-            (ScopeArea::LibraryDownloads, _) => "Know when books are downloaded or uploaded".into(),
-            (ScopeArea::LibraryHoldings, _) => "Know when a book is bought, shared or lost".into(),
+            (ScopeArea::LibraryDownloads, _) => {
+                "Know which books are downloaded or uploaded, and when".into()
+            }
+            (ScopeArea::LibraryHoldings, _) => {
+                "Know which books are bought or shared, and when one is lost".into()
+            }
             (ScopeArea::ActivityWishlist, _) => "Know when the wishlist changes".into(),
             (ScopeArea::ActivityFollows, _) => {
                 "Know which series, authors and narrators are followed".into()

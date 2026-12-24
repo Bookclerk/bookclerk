@@ -124,7 +124,7 @@ jail and the workerd front door).
 
 - **Plugin host**: Crate `bookclerk-plugin-host`. Loads guests, and never ships storefront logic by default.
 - **External guest**: Any jailed subprocess plugin (platform, product, example or third-party).
-- **Platform guest**: Bundled in the installer: `sqlite`, `local` and `embedder` only (`plugins/platform/`).
+- **Platform guest**: Bundled in the installer: `sqlite`, `local`, `embedder`, `media_download` and `metadata_files` only (`plugins/platform/`).
 - **Optional plugin**: Bookclerk-maintained optional guests (storefronts, ABS, s3, postgres under `plugins/optional/`).
 - **Product plugin**: Another name for optional first-party guests (packaged with `cargo package-plugins`).
 - **Reference example**: Echo samples under `examples/`. For CI and `cargo dev --examples` only, never packaged.
@@ -196,7 +196,7 @@ Finer-grained aliases use the same dispatcher (see
 ```sh
 cargo build-app --platform              # full default-members + platform guests
 cargo build-app --optional --examples   # optional + Cargo examples
-cargo install-platform                  # sqlite + local → FILES_DIR/plugins
+cargo install-platform                  # platform guests → FILES_DIR/plugins
 cargo stage-plugins --optional          # optional → target/plugin-artifacts
 cargo stage-plugins --examples --skip-build
 cargo test-staged                       # describe/health/migrations conformance smoke (bookclerk-plugin-e2e)
@@ -362,7 +362,7 @@ Audible, Libro.fm, Chirp, GraphicAudio and Audiobookshelf ship as
   (fail closed).
 
 The Audiobookshelf integration, the Open Library, Audnexus, Wikipedia and Hardcover
-metadata providers, the `media_download` downloader, the `metadata_files` reader, the
+metadata providers, the `metadata_files` reader, the
 `cloudflare_relay`, `ngrok`, `cloudflare_tunnel` and `cloudflare_dns`
 ingresses, the `b2` and `r2` destinations, the
 `webhook` and `email` notifiers, the `otlp`, `cloudwatch`, `google_cloud`,
@@ -371,7 +371,7 @@ destinations, the `chirp`, `libro` and `graphicaudio`
 storefronts and the `bestsellers` list storefront are
 first-party **workerd TypeScript** guests in the same tree
 (`crates/bookclerk-plugins/optional/integration-audiobookshelf`,
-`metadata-openlibrary`, `metadata-audnexus`, `metadata-wikipedia`, `metadata-hardcover`, `media-download`, `metadata-files`,
+`metadata-openlibrary`, `metadata-audnexus`, `metadata-wikipedia`, `metadata-hardcover`,
 `ingress-cloudflare`, `ingress-ngrok`, `ingress-cloudflare-tunnel`,
 `ingress-cloudflare-dns`, `destination-b2`, `destination-r2`, `notifier-webhook`,
 `notifier-email`, `observability-otlp`, `observability-cloudwatch`,
@@ -381,6 +381,9 @@ first-party **workerd TypeScript** guests in the same tree
 `source-graphicaudio` and `feeds-bestsellers`). The `store` observability store
 (`observability-store`) is a native Rust guest with its own Cargo package,
 like the Audible storefront and the PostgreSQL adapter.
+The `media_download` downloader and the `metadata_files` reader and writer
+are workerd TypeScript guests too, but platform ones
+(`crates/bookclerk-plugins/platform/media-download` and `metadata-files`).
 The workerd guests have no Cargo package:
 
 - Their source is in `src/`. `npm run build` compiles it with TypeScript

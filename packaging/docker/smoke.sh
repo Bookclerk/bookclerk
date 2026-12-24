@@ -4,7 +4,7 @@
 #
 #   packaging/docker/smoke.sh bookclerkd:ci
 #
-# First boot: bookclerkd must install sqlite, local and embedder from the
+# First boot: bookclerkd must install sqlite, local, embedder, media_download and metadata_files from the
 # image's bundle and load the sqlite database guest under the default ("required")
 # isolation. Second boot: nothing is reinstalled and the database still loads.
 # The image must not override the isolation defaults.
@@ -90,6 +90,8 @@ fi
 expect first 'installed bundled platform plugin.*sqlite|sqlite.*installed bundled platform plugin'
 expect first 'installed bundled platform plugin.*local|local.*installed bundled platform plugin'
 expect first 'installed bundled platform plugin.*embedder|embedder.*installed bundled platform plugin'
+expect first 'installed bundled platform plugin.*media_download|media_download.*installed bundled platform plugin'
+expect first 'installed bundled platform plugin.*metadata_files|metadata_files.*installed bundled platform plugin'
 expect first 'loaded external database plugin'
 refuse first 'could not install the (platform plugins bundled|bundled platform plugin)|did not install the bundled platform plugin'
 

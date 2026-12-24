@@ -556,6 +556,7 @@ export function canonicalManifest(manifest: Manifest, options: FormatOptions = {
     ["api_version", int(m, "api_version", 0)],
     ["id", str(m, "id")],
     ["name", optString(m, "name")],
+    ["description", optString(m, "description")],
     ["version", optString(m, "version")],
     ["logo", optString(m, "logo")],
     ["runtime", str(m, "runtime", "native")],
