@@ -21,7 +21,7 @@ use bookclerk_integrations::{
     clerk_store_routes, portal_spa_routes, PortalState, SignInBrowser, CLERK_STORES_MOUNT,
 };
 use bookclerk_library::{
-    hash_token, ActivityJob, ClaimTicketRecord, JobRecord, JobTrigger, LibraryError, LibraryStore,
+    hash_token, ActivityJob, ClaimTicketRecord, JobTrigger, LibraryError, LibraryStore,
     QueueWisher, RequestStatus, TitleRequestRecord,
 };
 use bookclerk_plugin_host::{

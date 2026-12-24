@@ -6410,7 +6410,7 @@
         "tags": [
           "Jobs"
         ],
-        "summary": "Returns the library's jobs, newest first: the newest 100, older ones still\nwaiting or running, and older failures nothing has repeated since.",
+        "summary": "Returns the library's jobs, newest first: the newest 100, older ones still\nwaiting or running (at most 500 of each), and older failures nothing has\nrepeated since (at most 200).",
         "operationId": "list_jobs",
         "responses": {
           "200": {
@@ -6843,7 +6843,7 @@
         "tags": [
           "Events"
         ],
-        "summary": "Returns event deliveries: the newest 200, those in one `state`, or every\n`open` one.",
+        "summary": "Returns event deliveries: the newest 200, the newest 200 in one `state`,\nor the `open` ones.",
         "operationId": "list_event_deliveries",
         "parameters": [
           {
@@ -6858,7 +6858,7 @@
           {
             "name": "open",
             "in": "query",
-            "description": "`true` for every delivery that is not finished, the dead-lettered\nones first; `state` is then ignored.",
+            "description": "`true` for deliveries that are not finished: the newest 200\ndead-lettered ones, then the newest 200 pending or running ones;\n`state` is then ignored.",
             "required": false,
             "schema": {
               "type": "boolean"
@@ -95375,6 +95375,7 @@
           "error",
           "in_progress",
           "failed_jobs",
+          "active_scans",
           "listen",
           "storage_backend",
           "auth_enabled",
@@ -95421,6 +95422,13 @@
             "type": "integer",
             "description": "Failed scans and downloads nothing has made up for since: the jobs\n`GET /api/jobs` lists with a `retry` and without `superseded`.",
             "example": 0,
+            "minimum": 0
+          },
+          "active_scans": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Store scans waiting or running.",
+            "example": 1,
             "minimum": 0
           },
           "listen": {
