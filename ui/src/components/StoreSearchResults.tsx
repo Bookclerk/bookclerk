@@ -263,7 +263,7 @@ function PriceRow({
   const open = () => handlers.onOpen(priced);
   return (
     <tr ref={ref} className="border-b border-ink/10 hover:bg-card-mid">
-      <th scope="row" className="w-full max-w-0 py-2 pr-3 text-left font-normal">
+      <th scope="row" className="w-full max-w-0 min-[120rem]:w-1/2 py-2 pr-3 text-left font-normal">
         <div className="flex items-center gap-3">
           <CoverButton title={title} onOpen={open} size={128} className="h-14 w-14" />
           <div className="min-w-0">
@@ -393,7 +393,7 @@ export function StoreSearchResults({
   switch (layout) {
     case "covers":
       return (
-        <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(11.5rem,calc(50%-0.5rem)),1fr))] gap-x-4 gap-y-6 sm:gap-x-5">
+        <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(11.5rem+var(--cover-growth),calc(50%-0.5rem)),1fr))] gap-x-4 gap-y-6 sm:gap-x-5">
           {each(ResultCover)}
         </ul>
       );

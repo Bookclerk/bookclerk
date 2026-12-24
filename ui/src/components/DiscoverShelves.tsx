@@ -35,7 +35,7 @@ import { wishlistUuidForRec } from "@/lib/wishMatch";
 const SHELF_CHUNK = 8;
 
 /** The width of a card on a shelf. */
-const cardWidthClass = "w-35 shrink-0 sm:w-41";
+const cardWidthClass = "w-35 shrink-0 sm:w-[calc(10.25rem+var(--cover-growth))]";
 
 /** A shelf's cards in one line that runs to both edges of the page. */
 const rowClass =
@@ -341,7 +341,7 @@ export function ShelfSeeAll({
       </Button>
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="min-w-0">
-          <h1 className="font-display text-2xl font-semibold tracking-tight text-ink sm:text-3xl">
+          <h1 className="font-display text-2xl font-semibold tracking-tight text-ink sm:text-3xl short:text-xl">
             {heading}
           </h1>
           {shelf ? (
@@ -394,7 +394,7 @@ export function ShelfSeeAll({
         </p>
       ) : null}
       <CoversNearScreen value={true}>
-        <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(10.25rem,calc(50%-0.5rem)),1fr))] gap-x-4 gap-y-6 sm:gap-x-5">
+        <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(10.25rem+var(--cover-growth),calc(50%-0.5rem)),1fr))] gap-x-4 gap-y-6 sm:gap-x-5">
           {items.map((rec, i) => (
             <li key={`${shelfId}-${recKey(rec)}-${i}`} className="min-w-0">
               <ShelfCard
