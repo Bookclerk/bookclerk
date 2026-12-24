@@ -17,14 +17,18 @@ Discover shows rows of suggestions, each with its reason, for example:
 - **More from** an author, **If you like** an author, or **Narrated by** a
   narrator you like.
 - **Because you like** a genre you finish books in.
-- **Similar to your books and wishes** and **Top picks for you**.
+- **Similar to your books and wishes**: its first books are split between
+  your interests by how much of your taste each one is, as your taste radar
+  draws them.
+- **Top picks for you**, while Discover has no other row to show.
 - **Popular in** a genre your books and wishes lean to (or a few common
   genres while Discover is still learning your taste), ranked for you.
   Once Discover knows your taste, popular titles unlike anything in it are
   left out, and titles that fit it are added from what your stores have
   listed before.
 - **Picked for you on** a store: the rest of your matches, each under the
-  store where it costs you least. When no store has a price for a book
+  store where it costs you least, split between your interests in the same
+  way. When no store has a price for a book
   yet, it sits under the store Discover found it at. Children's books stay
   off this row and **Popular in** unless they are a real part of your library
   or you follow the series or author. A children's series you started still

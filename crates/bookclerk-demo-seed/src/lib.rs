@@ -120,12 +120,6 @@ const GRAPHIC_AUDIO: Storefront = Storefront {
 /// Every storefront Sam has an account at, in the order the accounts are added.
 pub const STOREFRONTS: [Storefront; 4] = [AUDIBLE, LIBRO, CHIRP, GRAPHIC_AUDIO];
 
-/// Plugins the demo runs besides the storefronts, by manifest id: what the
-/// demo Worker enables as optional (`OPTIONAL_PLUGINS` in
-/// `tools/demo/src/lifecycle.ts`). The seed enables them too, so a baked
-/// image already has them, and one missing from the image is skipped.
-pub const EXTRA_PLUGINS: [&str; 1] = ["media_download"];
-
 /// The observability store's manifest id. Only the bake enables it (the
 /// Worker does not: without [`STORE_SETTINGS`] it would wait for a bucket
 /// the demo has no destination for), so a demo built without it runs as

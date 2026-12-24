@@ -23,7 +23,7 @@
 //! authors, narrators, series, genres, publishers, sources, library tags
 //! and collections), fenced by the row's stamp, so a page can filter by them
 //! without joining the model. A person's own tags and progress filter
-//! through `user_work_tags`, `user_title_state`, `playback_progress` and
+//! through `user_work_tags`, `user_title_state`, `edition_progress` and
 //! `listening_progress` instead.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -40,9 +40,9 @@ use super::work_search::WorkNames;
 use super::write_batches::{CountedBatches, WriteBatches};
 use super::LibraryStore;
 use crate::entities::{
-    account_links, contributors, credits, edition_acquisitions, editions, expressions, holdings,
-    library_index_builds, library_work_facets, library_work_rows, listening_progress,
-    patron_scope_keys, playback_progress, portal_identities, series, series_entries,
+    account_links, contributors, credits, edition_acquisitions, edition_progress, editions,
+    expressions, holdings, library_index_builds, library_work_facets, library_work_rows,
+    listening_progress, patron_scope_keys, portal_identities, series, series_entries,
     store_listings, user_title_state, user_work_tags, works,
 };
 use crate::error::{LibraryError, Result};
@@ -3193,12 +3193,12 @@ pub(super) fn played_works_subquery(
     let mut select = Query::select();
     select
         .expr(Expr::cust(TOP_LEVEL_WORK))
-        .from(playback_progress::Entity)
+        .from(edition_progress::Entity)
         .inner_join(
             editions::Entity,
             Expr::col((editions::Entity, editions::Column::Id)).equals((
-                playback_progress::Entity,
-                playback_progress::Column::EditionId,
+                edition_progress::Entity,
+                edition_progress::Column::EditionId,
             )),
         )
         .inner_join(
@@ -3212,21 +3212,21 @@ pub(super) fn played_works_subquery(
                 .equals((expressions::Entity, expressions::Column::WorkId)),
         )
         .and_where(
-            Expr::col((playback_progress::Entity, playback_progress::Column::UserId))
+            Expr::col((edition_progress::Entity, edition_progress::Column::UserId))
                 .eq(Expr::val(user_id)),
         );
     if unfinished {
         select.and_where(
             Expr::col((
-                playback_progress::Entity,
-                playback_progress::Column::IsFinished,
+                edition_progress::Entity,
+                edition_progress::Column::IsFinished,
             ))
             .eq(Expr::val(0_i64)),
         );
-        let played = |column| Expr::col((playback_progress::Entity, column));
+        let played = |column| Expr::col((edition_progress::Entity, column));
         let heard_at = Func::coalesce([
-            played(playback_progress::Column::PositionChangedAt),
-            played(playback_progress::Column::UpdatedAt),
+            played(edition_progress::Column::PositionChangedAt),
+            played(edition_progress::Column::UpdatedAt),
         ]);
         select.and_where(finished_since(user_id, heard_at.into(), false).not());
     }

@@ -16,6 +16,13 @@
       "description": "Display / CLI alias. Not globally unique and not a privilege. Lowercase letters, digits, and single underscores only (2–32 chars); no leading/trailing or doubled `_`. When two installs share an alias, address them with a provenance-qualified PluginKey."
     },
     "name": { "type": "string" },
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300,
+      "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$",
+      "description": "Optional sentence saying what the plugin is for, shown under its name in Settings: one line of plain text, at most 300 characters."
+    },
     "version": { "type": "string" },
     "logo": {
       "type": "string",

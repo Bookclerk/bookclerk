@@ -15,7 +15,7 @@ use super::library_model::{find_chunked, find_chunked_paged};
 use super::playback::PlaybackMs;
 use super::{parse_dt, parse_dt_opt, LibraryStore};
 use crate::entities::{
-    editions, expressions, library_work_facets, listening_progress, playback_progress,
+    editions, expressions, library_work_facets, listening_progress, edition_progress,
     portal_identities, user_title_state, works,
 };
 use crate::error::Result;
@@ -200,14 +200,14 @@ impl LibraryStore {
                 .is_some_and(|marked| marked.map_or(undated, |marked| marked >= heard_at));
             marked || reported_finish.get(work_id).is_some_and(|at| *at >= heard_at)
         };
-        // Oldest first, so the newest of a work's rows settles its place.
+        // Oldest first, so the newest of a work's rows settles its place. A
+        // report without a time counts from when it arrived, as above.
         let mut reported = reported;
-        reported.sort_by(|a, b| {
-            (&a.last_listened_at, &a.updated_at, a.id).cmp(&(
-                &b.last_listened_at,
-                &b.updated_at,
-                b.id,
-            ))
+        reported.sort_by_cached_key(|row| {
+            (
+                parse_dt(row.last_listened_at.as_ref().unwrap_or(&row.updated_at)),
+                row.id,
+            )
         });
         for row in reported {
             let heard = row.is_finished != 0
@@ -250,9 +250,9 @@ impl LibraryStore {
         &self,
         user_id: i64,
         work_ids: &[String],
-    ) -> Result<Vec<(String, playback_progress::Model)>> {
-        use playback_progress::Column as P;
-        let mut rows = find_chunked_paged::<playback_progress::Entity, _>(
+    ) -> Result<Vec<(String, edition_progress::Model)>> {
+        use edition_progress::Column as P;
+        let mut rows = find_chunked_paged::<edition_progress::Entity, _>(
             self,
             work_ids,
             &[P::EditionId],
@@ -270,7 +270,7 @@ impl LibraryStore {
                             .is_in(part.iter().cloned()),
                     )
                     .to_owned();
-                playback_progress::Entity::find()
+                edition_progress::Entity::find()
                     .filter(P::UserId.eq(user_id))
                     .filter(P::EditionId.in_subquery(editions))
             },

@@ -42,7 +42,7 @@ packaging. The workerd Echo is in
 | The crates.io crate | **Discovery index** and install URL metadata, for plugin *authors* |
 | An HTTPS downloadable archive | **Native:** a per OS/arch binary + `plugin.toml`. **Workerd:** `plugin.toml` + `modules/` (portable) |
 | A `plugin_versions` row + `$BOOKCLERK_FILES_DIR/plugins/.versions/<digest>/` | The **installed** version (in the database) and its **materialized** tree on each node. The manifest `id` remains a display alias |
-| The platform installer / `cargo package-platform` | **Hosts + jail + workerd + sqlite + local**: always bundled, never pulled from crates.io |
+| The platform installer / `cargo package-platform` | **Hosts + jail + workerd + platform plugins** (sqlite, local, embedder, media_download, metadata_files): always bundled, never pulled from crates.io |
 
 Bookclerk never runs `cargo build` or `npm install` on the user's machine
 to install a plugin.

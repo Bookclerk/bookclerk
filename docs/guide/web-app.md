@@ -130,7 +130,8 @@ three of them gave stars with a review.
 > [!IMPORTANT]
 > A review you write is shown, with your name and its stars, to the other
 > patrons who can see the book, unless you or the library turned that off
-> (see [Sharing reviews](../server/playback.md#sharing-reviews)). Stars without a review stay yours alone, as do
+> (see [Sharing reviews](../server/playback.md#sharing-reviews)). Stars without
+> a review stay yours alone, as do
 > your shelves, dates and tags.
 
 Tick **Also post on** the store to send the review to your store account too

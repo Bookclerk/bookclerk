@@ -2450,7 +2450,7 @@ async fn listening_filters_and_places_follow_every_player() {
 async fn listening_filters_and_places_follow_every_player_under(profile: Profile) {
     use crate::models::UserRole;
     use crate::store::{ListeningStage, NewListeningProgress, UserBookFields, WorkListening};
-    use bookclerk_library::{PlaybackMs, PlaybackProgressEdit};
+    use bookclerk_library::{EditionProgressEdit, PlaybackMs};
     let store = store_under(profile).await;
     let ids = faceted_library(&store).await;
     let [messiah, dune, children, piranesi] = <&[String; 4]>::try_from(ids.as_slice()).unwrap();
@@ -2472,11 +2472,11 @@ async fn listening_filters_and_places_follow_every_player_under(profile: Profile
     };
     for (work, position) in [(messiah, 60_000), (dune, 600_000)] {
         store
-            .set_playback_progress(
+            .set_edition_progress(
                 ana,
                 &edition_of(work).await,
                 Some(work),
-                &PlaybackProgressEdit {
+                &EditionProgressEdit {
                     position: Some(ms(position)),
                     duration: Some(ms(600_000)),
                     finished: None,
@@ -2568,6 +2568,33 @@ async fn listening_filters_and_places_follow_every_player_under(profile: Profile
     assert!(!places.contains_key(piranesi), "{profile:?}");
     assert!(store.work_listening(ben, &ids).await.unwrap().is_empty());
 
+    // A report without a time counts from when it arrived, so an older one
+    // from another account does not take its place.
+    let identity = store
+        .ensure_local_portal_identity(ben, Some("Ben"))
+        .await
+        .unwrap();
+    for (account, seconds, last_listened_at) in [
+        ("ben", 300.0, None),
+        (
+            "ben-old",
+            60.0,
+            Some(chrono::Utc::now() - chrono::Duration::days(1)),
+        ),
+    ] {
+        store
+            .upsert_listening_progress(&NewListeningProgress {
+                identity_id: Some(identity.id),
+                external_user_id: account.into(),
+                last_listened_at,
+                ..heard(piranesi, seconds)
+            })
+            .await
+            .unwrap();
+    }
+    let places = store.work_listening(ben, &ids).await.unwrap();
+    assert_eq!(places[piranesi].position, Some(ms(300_000)), "{profile:?}");
+
     // Marking a title finished by hand ends it wherever it was played, and
     // its older position no longer shows.
     for work in [children, messiah] {
@@ -2599,11 +2626,11 @@ async fn listening_filters_and_places_follow_every_player_under(profile: Profile
 
     // Playing it again, here or there, is listening again.
     store
-        .set_playback_progress(
+        .set_edition_progress(
             ana,
             &edition_of(messiah).await,
             Some(messiah),
-            &PlaybackProgressEdit {
+            &EditionProgressEdit {
                 position: Some(ms(0)),
                 duration: None,
                 finished: None,
@@ -2687,11 +2714,11 @@ async fn listening_filters_and_places_follow_every_player_under(profile: Profile
     assert_eq!(places[messiah].position, None, "{profile:?}");
     assert!(places[messiah].is_finished, "{profile:?}");
     store
-        .set_playback_progress(
+        .set_edition_progress(
             ana,
             &edition_of(messiah).await,
             Some(messiah),
-            &PlaybackProgressEdit {
+            &EditionProgressEdit {
                 position: Some(ms(90_000)),
                 duration: None,
                 finished: None,

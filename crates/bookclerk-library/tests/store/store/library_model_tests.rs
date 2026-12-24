@@ -1129,11 +1129,11 @@ async fn playing_an_episode_starts_its_show_and_nothing_more() {
         .unwrap()
         .id;
     store
-        .set_playback_progress(
+        .set_edition_progress(
             ana,
             &edition,
             Some(&episode),
-            &bookclerk_library::PlaybackProgressEdit {
+            &bookclerk_library::EditionProgressEdit {
                 position: bookclerk_library::PlaybackMs::new(60_000),
                 duration: None,
                 finished: None,

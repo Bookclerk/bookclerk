@@ -73,7 +73,9 @@ showing how far you are and the time left at your speed. Press one to carry
 on.
 
 The shelf hides while you search or filter the Library. In **Covers** and
-**List**, press **Listening** beside the search for the same books.
+**List**, press **Listening** beside the search: it keeps the books you are
+part way through, here or in an app that reports your listening, that also
+match your search and other filters.
 
 ## Bookmarks
 

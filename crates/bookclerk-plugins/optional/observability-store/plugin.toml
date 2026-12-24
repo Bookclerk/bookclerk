@@ -1,6 +1,7 @@
 api_version = 3
 id = "store"
 name = "Observability store"
+description = "Keeps the library's logs, traces and metrics in your own storage, so you can search them here."
 version = "0.1.0"
 runtime = "native"
 command = "./bookclerk-plugin-observability-store"

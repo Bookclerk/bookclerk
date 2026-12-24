@@ -516,7 +516,7 @@ from the rows themselves.
 
 Tags and progress are per person, so they are read from the caller's own
 rows instead: `user_work_tags`, `user_title_state` (finished),
-`playback_progress` (positions in the web player and connected players) and
+`edition_progress` (positions in the web player and connected players) and
 `listening_progress` (what a listening sync reported). A work is
 `listening` when any of those holds an unfinished position in it from after
 they last finished it; it is `not_started` when they neither played nor
