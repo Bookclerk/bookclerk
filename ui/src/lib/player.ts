@@ -1002,8 +1002,10 @@ export class Player {
     this.movedToEnd = false;
     this.set({ ...AWAKE, status: "paused", positionMs: this.state.durationMs ?? this.position() });
     const { target } = this.state;
+    const chosen = this.claims;
     await this.report();
-    if (!byItself || !target || !this.ended || this.state.target !== target) return;
+    // Whatever the listener pressed while the report was out comes first.
+    if (!byItself || !target || !this.ended || this.claims !== chosen) return;
     // A book the listener is about to hear, still being read, comes first.
     if (this.reading !== null && this.reading === this.claims) return;
     this.deps.ended(target);

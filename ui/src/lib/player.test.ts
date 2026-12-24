@@ -858,6 +858,21 @@ describe("Player", () => {
     }
   });
 
+  it("does not go on over what was pressed while the last report was out", async () => {
+    const w = world();
+    await w.player.play(TARGET);
+    w.audio.ready(100);
+    let answer = () => {};
+    w.holds.sync = new Promise((resolve) => (answer = resolve));
+    w.audio.emit("ended");
+    await settle();
+    // As a sample does.
+    w.player.drop(w.player.claim());
+    answer();
+    await settle();
+    expect(w.ended).toEqual([]);
+  });
+
   it("stays asleep when the timer fires as a track or the book ends", async () => {
     const chapters = [
       { title: "One", start_ms: 0, end_ms: 60_000, depth: 0 },
