@@ -741,6 +741,8 @@ The HTTP routes behind it are operator-only:
 - **A denied scope stays denied.** When you approve the plugin's next
   request, the web UI leaves the scopes you denied before unticked, and
   `libraries approve` denies them again and says so. `--reset` forgets them.
+  Over HTTP, leaving `deny_scopes` out keeps them denied, and an empty list
+  approves every scope the request asks for.
 - **You approve the request you reviewed.** `--request` (the UI always
   sends it) makes the approval a compare-and-swap. If the owner has since
   changed the request (another version, grant or archive), the approval

@@ -71019,10 +71019,11 @@
             "items": {
               "type": "string"
             },
-            "description": "Requested consent scopes to refuse. One the plugin cannot run\nwithout is not accepted here; leave the plugin unapproved instead.",
+            "description": "Requested consent scopes to refuse. One the plugin cannot run\nwithout is not accepted here; leave the plugin unapproved instead.\nLeft out, the scopes refused in this host's last approval of the\nplugin stay refused; an empty list approves every requested scope.",
             "example": [
               "activity.progress.identity:read"
-            ]
+            ],
+            "nullable": true
           },
           "deny_network": {
             "type": "boolean",

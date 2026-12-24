@@ -3975,7 +3975,10 @@ export interface RemoteApprovalBody {
   deny_bindings?: string[];
   /** Requested hosts refused the plugin's own User-Agent; they get Bookclerk's agent. */
   deny_own_user_agent_hosts?: string[];
-  /** Consent scopes to refuse; never one the plugin needs. */
+  /**
+   * Consent scopes to refuse; never one the plugin needs. Left out, the ones
+   * refused in the last approval stay refused.
+   */
   deny_scopes?: string[];
   /** True turns outbound network off altogether (no domains, TCP or CIDRs). */
   deny_network?: boolean;

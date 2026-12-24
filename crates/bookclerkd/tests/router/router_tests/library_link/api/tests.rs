@@ -283,6 +283,32 @@ async fn the_operator_approves_narrowed_and_revokes() {
         json!(["library.downloads:read"])
     );
 
+    // An approval that says nothing about scopes keeps the refusal; an
+    // empty list is a choice of its own.
+    let (status, kept) = approve(json!({
+        "library_id": LIBRARY,
+        "plugin_key": PLUGIN,
+        "request_digest": digest,
+    }))
+    .await;
+    assert_eq!(status, StatusCode::OK, "{kept}");
+    assert_eq!(
+        kept["consent"]["grant"]["scopes"],
+        json!(["library.downloads:read"])
+    );
+    let (status, all) = approve(json!({
+        "library_id": LIBRARY,
+        "plugin_key": PLUGIN,
+        "request_digest": digest,
+        "deny_scopes": [],
+    }))
+    .await;
+    assert_eq!(status, StatusCode::OK, "{all}");
+    assert_eq!(
+        all["consent"]["grant"]["scopes"],
+        json!(["library.downloads:read", "activity.progress:read"])
+    );
+
     let (status, revoked) = call(
         &app,
         "POST",
