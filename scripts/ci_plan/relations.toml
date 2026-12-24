@@ -95,6 +95,11 @@ paths = ["examples/plugins-echo-native-rust/plugin.toml"]
 package = "bookclerk-cli"
 paths = ["docs/server/cli-reference.md"]
 
+# `the_server_package_knows_the_reserved_subcommands` reads the wrapper.
+[[test_input]]
+package = "bookclerk-cli"
+paths = ["packaging/server/bookclerk.sh"]
+
 # `the_worker_signs_in_with_the_seeded_visitor` checks the demo Worker's
 # visitor login against the seed's, and its password against the one the
 # bake script passes the seed. The store settings test reads the

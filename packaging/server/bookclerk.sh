@@ -37,10 +37,24 @@ name() {
   [ "$named" = service ] || named=other
 }
 
-# An option wins over its variable, as in the command itself.
+# plugin_named <word after `plugins`>: whether it names a plugin rather than
+# one of the command's own verbs (RESERVED_PLUGIN_SUBCOMMANDS in
+# crates/bookclerk-cli/src/cli_plugin.rs; a test there compares the lists).
+plugin_named() {
+  case "$1" in
+    -*) return 1 ;;
+    list | info | diagnose | doctor | approve | search | install | update | \
+      rollback | versions | uninstall | deploy | undeploy | instances | \
+      config | registry | db | help) return 1 ;;
+  esac
+}
+
+# An option wins over its variable, as in the command itself. What follows a
+# plugin's name is that plugin's, so the command reads no library from it.
 files_dir=${BOOKCLERK_FILES_DIR:-}
 config=${BOOKCLERK_CONFIG:-}
 value_of=
+verb=
 for argument in "$@"; do
   case "$value_of" in
     files) files_dir=$argument ;;
@@ -50,12 +64,19 @@ for argument in "$@"; do
     value_of=
     continue
   fi
+  if [ "$verb" = plugins ]; then
+    if plugin_named "$argument"; then break; fi
+    verb=read
+  fi
   case "$argument" in
     --) break ;;
     --bookclerk-files | --bookclerkFiles) value_of=files ;;
     --config) value_of=config ;;
+    --format) value_of=format ;;
     --bookclerk-files=* | --bookclerkFiles=*) files_dir=${argument#*=} ;;
     --config=*) config=${argument#*=} ;;
+    -*) ;;
+    *) verb=${verb:-$argument} ;;
   esac
 done
 if [ -n "$files_dir" ]; then name "$files_dir"; fi

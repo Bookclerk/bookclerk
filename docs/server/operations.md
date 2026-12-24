@@ -468,7 +468,10 @@ The server answers on this computer only. To reach it from others, see
 - To work on another library with the same command, name it with
   `BOOKCLERK_FILES_DIR` or `--bookclerk-files`. The command then runs as you,
   without `sudo`. Naming `/var/lib/bookclerk` itself still runs it as the
-  `bookclerk` user, so the service can read what it writes.
+  `bookclerk` user, so the service can read what it writes. For a plugin's
+  own command, put the option first
+  (`bookclerk --bookclerk-files <folder> plugins <plugin> …`), since options
+  after the plugin's name go to the plugin.
 - To change the service, use `sudo systemctl edit bookclerkd`. Your changes
   survive upgrades.
 
