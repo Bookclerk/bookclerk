@@ -1,9 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
+import { tabLoopTarget } from "@/lib/tabLoop";
 import { cn } from "@/lib/utils";
-
-/** What the keyboard stops at inside a popover. */
-const STOPS =
-  "button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href]";
 
 /**
  * A panel over a player: one of its tools, or its lists. The keyboard
@@ -63,17 +60,7 @@ export function PlayerPopover({
             return;
           }
           if (event.key !== "Tab") return;
-          const panel = ref.current;
-          const stops = [...(panel?.querySelectorAll<HTMLElement>(STOPS) ?? [])];
-          const first = stops[0];
-          const last = stops[stops.length - 1];
-          const active = document.activeElement;
-          const next =
-            event.shiftKey && (active === first || active === panel)
-              ? last
-              : !event.shiftKey && active === last
-                ? first
-                : null;
+          const next = ref.current && tabLoopTarget(ref.current, event.shiftKey);
           event.stopPropagation();
           if (next) {
             event.preventDefault();

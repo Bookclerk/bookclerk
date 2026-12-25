@@ -794,6 +794,28 @@ test("the full player leads to the page of its book, which puts it up next", asy
   await expect(page).toHaveURL(/\/library$/);
 });
 
+test("a list over the small player keeps the keyboard inside", async ({ page, isMobile }) => {
+  test.skip(isMobile, "the lists open over the full player on a phone");
+  await serveSamples(page, "owner");
+  await page.route("**/api/library/editions/*/history", (route) =>
+    route.fulfill({ json: { places: [] } }),
+  );
+  await page.goto(`${APP_ORIGIN}/library`, { waitUntil: "networkidle" });
+  await startPlaying(page);
+  await page.getByRole("button", { name: "Chapters", exact: true }).click();
+  const lists = page.getByRole("dialog", { name: "Player lists" });
+  await expect(lists).toBeVisible();
+  // A list with nothing to press leaves the chosen tab the only stop.
+  await lists.getByRole("tab", { name: "History" }).click();
+  await expect(lists.getByText("Places you leave or stop at are listed here.")).toBeVisible();
+  const chosen = lists.getByRole("tab", { selected: true });
+  await chosen.focus();
+  for (const key of ["Tab", "Tab", "Shift+Tab", "Shift+Tab"]) {
+    await page.keyboard.press(key);
+    await expect(chosen).toBeFocused();
+  }
+});
+
 test("the full player keeps the keyboard inside where it leaves the volume out", async ({
   page,
 }) => {

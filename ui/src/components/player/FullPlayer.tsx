@@ -39,11 +39,8 @@ import {
 } from "@/lib/playerTimeline";
 import { languageName } from "@/lib/recording";
 import type { SamplePlayer, SampleState } from "@/lib/samplePlayer";
+import { tabLoopTarget } from "@/lib/tabLoop";
 import { cn } from "@/lib/utils";
-
-/** What Tab stops at inside the full player. */
-const TAB_STOPS =
-  'button:not([disabled]):not([tabindex="-1"]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href]';
 
 /** A panel over the full player. */
 type Panel = "speed" | "timer" | "mark" | "more" | null;
@@ -96,20 +93,7 @@ function Screen({
       if (event.key === "Escape") onClose();
       if (event.key !== "Tab") return;
       // Tab goes round the player and never to the page under it.
-      const screen = ref.current;
-      if (!screen) return;
-      // A control a small screen leaves out has no box and takes no focus.
-      const stops = [...screen.querySelectorAll<HTMLElement>(TAB_STOPS)].filter(
-        (stop) => stop.getClientRects().length > 0,
-      );
-      const first = stops[0];
-      const last = stops[stops.length - 1];
-      const active = document.activeElement;
-      let next: HTMLElement | null = null;
-      if (!first || !last) next = screen;
-      else if (!screen.contains(active)) next = first;
-      else if (event.shiftKey && (active === first || active === screen)) next = last;
-      else if (!event.shiftKey && active === last) next = first;
+      const next = ref.current && tabLoopTarget(ref.current, event.shiftKey);
       if (next) {
         event.preventDefault();
         next.focus();
