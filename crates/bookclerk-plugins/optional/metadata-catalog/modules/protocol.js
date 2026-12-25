@@ -599,7 +599,9 @@ export function parseRecord(value) {
         return seriesOf(v?.name, v?.place);
     });
     const media = resolvedValue(resolved.media) ?? data.media;
-    const name = label(letter === "P" ? (data.name ?? wikidata.label) : data.title);
+    // Wikidata names a work or person whose own record has no name.
+    const name = label(letter === "P" ? data.name : data.title) ??
+        (letter === "E" ? undefined : label(wikidata.label));
     const subtitle = label(data.subtitle);
     const published = label(resolvedValue(resolved.published) ?? data.published);
     const work = id("W")(data.work);

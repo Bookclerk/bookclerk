@@ -25,6 +25,7 @@ import {
   coverOf,
   normalizeIsbn,
   normalizeTitle,
+  parseRecord,
   parseRows,
   titleKey,
 } from "../src/protocol.ts";
@@ -584,4 +585,11 @@ test("a book whose record is gone is not found", async () => {
   assert.deepEqual(await lookup(client, lookupParams(identifiers)), []);
   assert.deepEqual(await passages(client, { identifiers, languages: [] }), { passages: [] });
   assert.match(catalogId("E", "0".repeat(32)), /^E0{26}$/);
+});
+
+test("a work without a title of its own takes Wikidata's label", () => {
+  const entry = (type: string, id: string) =>
+    parseRecord({ type, id, data: { title: " " }, wikidata: { label: "Dune" } });
+  assert.equal(entry("work", WORK_ID)?.name, "Dune");
+  assert.equal(entry("edition", EDITION_ID)?.name, undefined);
 });
