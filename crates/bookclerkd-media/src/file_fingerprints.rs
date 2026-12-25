@@ -16,14 +16,14 @@
 //!
 //! A node runs few jobs at a time, and a library's first walk may have
 //! thousands of books to decode, so one job works for at most
-//! [`SLICE`] and then ends; the next beat queues the next slice, after
+//! two minutes and then ends; the next beat queues the next slice, after
 //! whatever else was waiting. A print is stored only while the file row
 //! still carries the `written_at` the walk read, so a file replaced while
 //! it was decoded keeps no print of the old bytes. Audio the worker cannot
 //! decode is recorded as unreadable and not read again until the file is
 //! rewritten; a file that could not be fetched is left for a later walk.
 //! When a walk gets nothing done (no worker, a destination offline), the
-//! node waits [`IDLE_INTERVAL`] before the next.
+//! node waits a day before the next.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -138,9 +138,9 @@ pub(crate) async fn enqueue_file_fingerprint(
 }
 
 /// Queues a fingerprint walk for `node_id` when `media.fingerprints` is on,
-/// the last walk did not come up empty within [`IDLE_INTERVAL`], and a
+/// the last walk did not come up empty within the last day, and a
 /// destination deployed here holds a probed audio file with no current
-/// print (one that has stood for [`SETTLE`]). The heartbeat calls it once
+/// print (one that has stood for an hour). The heartbeat calls it once
 /// its beat is recorded.
 ///
 /// # Arguments
