@@ -438,8 +438,8 @@ The rules:
 - **Scope.** The guest never chooses the plugin key or namespace; both
   come from the manifest row and the spawned identity. Two rows are
   separate stores unless they name the same `namespace`.
-- **Consent.** Declaring any row adds the `plugin_kv` binding token to the
-  consent request. Without it, no `env.<BINDING>` appears.
+- **Consent.** Each row adds its own `kv:<BINDING>` token to the consent
+  request. Without it, that `env.<BINDING>` does not appear.
 - **Limits.** Keys are 1–512 UTF-8 bytes (`MAX_KV_KEY_BYTES`), metadata is
   JSON of at most 1 KiB (`MAX_KV_METADATA_BYTES`), and a value is at most
   the row's `max_value_bytes` (`payload_too_large` otherwise). A `put` of a
@@ -1030,11 +1030,11 @@ await env.WEBHOOKS.ack("b2-events", { acks: messages.map((m) => m.leaseId) });
   can pull at once. The host doesn't start a sleeping guest for it. A
   storage plugin's feed is read on the next destination sync pass, which
   a stored request brings forward.
-- **Consent.** Declaring any row adds the `webhooks` token to the grant.
-  The binding is handed only to a deployed instance whose grant has it,
-  and only for the rows its manifest declares. Without the token a
-  `respond = true` row answers 503 and the plugin is not called, even when
-  a URL from an earlier grant still exists.
+- **Consent.** Each row adds its own `webhook:<name>` token to the consent
+  request. The binding and the public route serve only the rows approved:
+  a request for another is not found, even when a URL from an earlier
+  grant still exists, and `env.WEBHOOKS` fails with `not_found` for its
+  name. A plugin with none of its webhooks approved does not start.
 
 ### Answering a webhook
 
@@ -1663,6 +1663,9 @@ demo).
    random bits), and `origin`, the library's public origin when the
    operator pinned one (empty otherwise). An empty `path` means the host
    cannot serve a browser sign-in (the CLI); fail with `unsupported`.
+   Before the person sees any of the plugin's pages, the host shows one of
+   its own that names the plugin and says never to enter a Bookclerk
+   password there; its button leads to `url`.
 2. The guest answers `{ sessionId, url }`. `url` is a path under `path`
    to serve its own pages there (Audible proxies Amazon's sign-in this
    way), or the provider's own `https://` page when the provider redirects
@@ -2913,7 +2916,9 @@ For a complete notifier, see the first-party `webhook` plugin under
 ### Raising notifications
 
 A plugin that declares [`[[notifications.types]]`](manifest.md#notificationstypes-notifications-a-plugin-raises)
-gets an `env.NOTIFY` binding with one method, `raise`. The host routes
+gets an `env.NOTIFY` binding with one method, `raise`, for the types an
+Administrator approved (`notify:<type>` on the consent request); with none
+approved there is no binding. The host routes
 each raise by the administrators' rules and each patron's preferences;
 the plugin never learns where it went.
 
@@ -2939,13 +2944,13 @@ await env.NOTIFY.raise({
 - `groupKey`, `alertAction` and `alertKey` follow the message rules.
 
 `raise` answers the host's `notificationId`, or `invalid_params` for an
-undeclared type or a malformed raise, `forbidden` for a patron outside
-the scope, and `rate_limited` past the per-session raise budget.
+undeclared or unapproved type or a malformed raise, `forbidden` for a patron
+outside the scope, and `rate_limited` past the raise budget.
 Python authors call `env.NOTIFY.raise_(...)` with snake-case keywords.
 Native guests receive the binding as `Bindings.notify`.
 The binding is handed to the instance's entrypoint calls (not to
-stream copies). A plugin may raise at most 30 notifications a minute per
-session (one per store account the instance works for).
+stream copies). A plugin may raise at most 30 notifications a minute on
+each computer that runs it, over all its sessions.
 
 ### What patrons do (`env.ACTIVITY`)
 
@@ -3008,8 +3013,8 @@ Entries carry `patronId` only when the row's `identity` was approved, and
 without it a `patronId` filter is `forbidden`. They are
 ordered by what they are about, which says nothing about whose they are.
 
-**Limits.** 120 calls a minute per plugin session, lookups and changes
-together, then `rate_limited`.
+**Limits.** 120 calls a minute for the plugin on each computer that runs it,
+over all its sessions, lookups and changes together, then `rate_limited`.
 
 Python has the same parts with snake-case names
 (`env.ACTIVITY.progress.set_position(...)`). Native guests receive the
@@ -3052,7 +3057,8 @@ if (!patronId) {
   }`. It needs `patrons:read`.
 - `label` is at most 128 bytes, without control, invisible or
   text-direction characters.
-- 60 calls a minute per plugin session, then `rate_limited`.
+- 60 calls a minute for the plugin on each computer, over all its sessions,
+  then `rate_limited`.
 
 Using links is up to you. A plugin that can tell its patrons apart in
 another way can call `env.ACTIVITY` with their ids directly.
@@ -3110,8 +3116,9 @@ branches and patrons have, and whether each can still be downloaded. Entries
 carry `patronId` only when the row's `identity` was approved, and without it
 a `patronId` filter is `forbidden`.
 
-**Limits.** Pages hold at most 200 entries (the default), and a session can
-make 120 calls a minute, then `rate_limited`. Finding books by words, asking
+**Limits.** Pages hold at most 200 entries (the default), and a plugin can
+make 120 calls a minute on each computer, over all its sessions, then
+`rate_limited`. Finding books by words, asking
 for downloads and everything in `env.DISCOVER` need the running library, and
 answer `unavailable` when it is not there yet.
 
@@ -3144,8 +3151,8 @@ const shelves = await env.DISCOVER?.shelves?.list(patronId);
   `env.ACTIVITY.wishlist.add`. A plugin that also has `library.books:read`
   gets `workId` when the library knows the book.
 - No answer carries a price, a link, or why a book was recommended.
-- Pages hold at most 48 books. A session can make 20 calls a minute, since a
-  search asks every store.
+- Pages hold at most 48 books. A plugin can make 20 calls a minute on each
+  computer, over all its sessions, since a search asks every store.
 
 Python has the same methods with snake-case names. Native guests receive the
 `Discover` capability as `Bindings.discover`.

@@ -41,7 +41,7 @@ We considered three ways for an app to sign in to a store:
    browser with the address on a command line, which other accounts on the
    computer can read. So the library answers a separate path that its first
    visit spends, within two minutes, and that visit leads on to the
-   sign-in's own address. The clerk joins the path to the origin its card is
+   sign-in's own address, through the page of point 7. The clerk joins the path to the origin its card is
    for, and takes no other address from the library.
 4. **`bookclerk://` only brings the app forward.** The packages register the
    scheme. The sign-in's last page, which the library serves itself, links to
@@ -59,8 +59,19 @@ We considered three ways for an app to sign in to a store:
    (another program holds the port, or `daemon.listen` leaves localhost
    out), the window says so and starts nothing.
 
+7. **The library introduces every sign-in** (2026-12-25). A plugin's pages
+   stand on the library's own address, where a person might take them for
+   the library's and type their Bookclerk password. So the first page of
+   each sign-in, in the web app too, is the library's: it names the plugin,
+   says where the sign-in goes on and what never to enter there, and has
+   the one button that leads there. A frame around the plugin's pages was
+   the alternative, but stores refuse to run inside one. The pages keep
+   their sandbox and may still load from and post to any `https` address,
+   because a store's own sign-in does.
+
 ## Consequences
 
+- Every sign-in to a store takes one more click.
 - A clerk connects a store without opening a port and without its person
   finding the library's address.
 - The person keeps their browser's address bar, saved passwords and

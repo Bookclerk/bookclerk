@@ -304,7 +304,8 @@ port, plus the address-space rules), and the broker owns the handshake
 headers, so a plugin can't use a socket to reach a host its grant doesn't
 cover. A raw TLS stream (`tls://host:port`) needs a `tcp` entry for its
 host and port; a `domains` entry doesn't cover it. The consent token is
-`sockets`.
+`sockets`. It covers the one `[sockets]` binding, and names no hosts of its
+own because the network grant already does.
 
 ### Inbound webhooks
 
@@ -313,8 +314,9 @@ the library's public address and keep them for the plugin (see
 [Inbound webhooks](abi.md#inbound-webhooks-webhooks)). It grants no
 network reach: the plugin only reads, or with `respond = true` answers,
 requests the host already checked, for its own instance and rows. The
-consent token is `webhooks`. Each webhook with `respond = true` has a token
-of its own, `webhook_respond:<name>`, because its answers speak for the
+consent token is `webhook:<name>`, one for each row, so a version that adds
+a public address has to ask for it. Each webhook with `respond = true` has a
+second token, `webhook_respond:<name>`, because its answers speak for the
 library to an outside service. Without it the host doesn't start the plugin
 for that webhook.
 
@@ -516,7 +518,9 @@ Consent is keyed by `entrypoints`, the granted bindings (`[vars]`,
 `[[databases]]`, `[[buckets]]`, `[[metrics.datasets]]`), every
 [scope](#scopes-what-a-plugin-learns-and-sends) of its events and
 `[bindings]`, every webhook
-it answers (`webhook_respond:<name>`), every `[triggers] crons` schedule (`cron:<schedule>`), every model task under
+it receives (`webhook:<name>`) or answers (`webhook_respond:<name>`), every
+`[[kv_namespaces]]` row (`kv:<BINDING>`), every notification type it raises
+(`notify:<type>`), every `[triggers] crons` schedule (`cron:<schedule>`), every model task under
 `[ai].calls` (`ai:<task>`), and every host value (`host_env:<NAME>`,
 `host_file:<path>`). There is no separate method list.
 
@@ -700,7 +704,8 @@ setting names any more is withdrawn.
 
 A `grant` override's `bindings` may keep or drop the tokens the consent
 request lists for manifest rows: `database:<NAME>`, `queue:<BINDING>`,
-`queue_consumer:<queue>`, `cron:<schedule>`, `webhook_respond:<name>` and
+`queue_consumer:<queue>`, `cron:<schedule>`, `kv:<BINDING>`,
+`webhook:<name>`, `webhook_respond:<name>`, `notify:<type>` and
 `bucket:<BINDING>`. Each one must match a
 token in the request exactly; one the manifest doesn't declare is
 rejected. A dropped token isn't granted.

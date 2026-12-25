@@ -16,10 +16,14 @@
 //! browser's part is over, [`finish_page`] answers in its place, with the
 //! way back to the app for a person who came from one.
 //!
-//! A sign-in a clerk starts is opened through a [hand-off](SignInRoutes::hand_off),
-//! a one-use path under the same mount: a system starts its browser with the
-//! address on a command line, so that address must be worth nothing once the
-//! browser has used it.
+//! The first page is the library's own too. A sign-in is opened through a
+//! [hand-off](SignInRoutes::hand_off), another path under the same mount,
+//! whose [`introduction_page`] names the plugin that serves what follows and
+//! says what never to type there: the plugin's pages stand on the library's
+//! address, and nothing else tells them from the library's. For a clerk or
+//! the desktop app the path works once: a system starts its browser with the
+//! address on a command line, so that address must be worth nothing once
+//! the browser has used it.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -47,12 +51,12 @@ pub const SIGN_IN_MOUNT: &str = bookclerk_node_proto::STORE_SIGN_IN_MOUNT;
 /// nothing: the app only shows itself, and finds the account on its own.
 const APP_LINK: &str = "bookclerk://open";
 
-/// Content-Security-Policy of the library's own finish page: no script, no
-/// request, no form and no frame around it.
-const FINISH_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; \
+/// Content-Security-Policy of the library's own first and last pages: no
+/// script, no request, no form and no frame around them.
+const OWN_PAGE_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; \
      form-action 'none'; frame-ancestors 'none'";
 
-/// How long a hand-off waits for the browser to open it.
+/// How long a one-use hand-off waits for the browser to open it.
 const HAND_OFF_TTL: Duration = Duration::from_secs(120);
 
 /// How long a sign-in path keeps answering after the login's own time limit,
@@ -74,11 +78,35 @@ pub(crate) enum StartedFrom {
     App,
 }
 
-/// A one-use path that leads the browser to a sign-in.
+/// A sign-in that was started and waits for the person's browser.
+#[derive(Debug, Clone)]
+pub(crate) struct StartedSignIn {
+    /// Where the plugin's part starts: the sign-in's own path, or the
+    /// provider's `https://` page.
+    pub(crate) url: String,
+    /// The storefront's name, as its plugin declares it.
+    pub(crate) store: String,
+    /// The plugin's id, which the plugin cannot make read like another's.
+    pub(crate) plugin: String,
+}
+
+/// How often a hand-off's path answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HandOffUse {
+    /// To the first visit, within [`HAND_OFF_TTL`]: the address may be read
+    /// off a command line.
+    Once,
+    /// While the sign-in may still finish: the web app opens it in a tab of
+    /// the same browser, where the person may go back or reload.
+    WhileOpen(Duration),
+}
+
+/// A path that leads the browser to a sign-in.
 struct HandOff {
-    /// Where the sign-in starts: its own path, or the store's `https://`
-    /// page.
-    url: String,
+    /// The sign-in it leads to.
+    started: StartedSignIn,
+    /// Whether the first visit spends it.
+    once: bool,
     /// When the path stops answering.
     expires_at: Instant,
 }
@@ -176,39 +204,50 @@ impl SignInRoutes {
         (token, SignInRoute { path, origin })
     }
 
-    /// Makes a path under [`SIGN_IN_MOUNT`] that leads one browser to `url`
-    /// once, within [`HAND_OFF_TTL`].
+    /// Makes a path under [`SIGN_IN_MOUNT`] whose page introduces a started
+    /// sign-in and leads the browser to it.
     ///
     /// # Arguments
     ///
-    /// * `url` - Where the sign-in starts, as the storefront answered and
-    ///   the host checked it.
+    /// * `started` - The sign-in, with the address the storefront answered
+    ///   and the host checked.
+    /// * `works` - How often the path answers.
     ///
     /// # Returns
     ///
     /// The path, `{SIGN_IN_MOUNT}/{token}`.
-    pub(crate) fn hand_off(&self, url: String) -> String {
+    pub(crate) fn hand_off(&self, started: StartedSignIn, works: HandOffUse) -> String {
         let token = fresh_token();
         let path = format!("{SIGN_IN_MOUNT}/{token}");
+        let (once, ttl) = match works {
+            HandOffUse::Once => (true, HAND_OFF_TTL),
+            HandOffUse::WhileOpen(ttl) => (false, ttl),
+        };
         if let Ok(mut map) = self.hand_offs.lock() {
             let now = Instant::now();
             map.retain(|_, waiting| waiting.expires_at > now);
             map.insert(
                 token,
                 HandOff {
-                    url,
-                    expires_at: now + HAND_OFF_TTL,
+                    started,
+                    once,
+                    expires_at: now + ttl,
                 },
             );
         }
         path
     }
 
-    /// Spends the hand-off `token`: where it leads, or `None` when it is
-    /// unknown, already used or too old.
-    fn take_hand_off(&self, token: &str) -> Option<String> {
-        let waiting = self.hand_offs.lock().ok()?.remove(token)?;
-        (waiting.expires_at > Instant::now()).then_some(waiting.url)
+    /// Visits the hand-off `token`, which spends a one-use one: the sign-in
+    /// it leads to, or `None` when it is unknown, already used or too old.
+    fn visit_hand_off(&self, token: &str) -> Option<StartedSignIn> {
+        let mut map = self.hand_offs.lock().ok()?;
+        let waiting = map.get(token)?;
+        let started = (waiting.expires_at > Instant::now()).then(|| waiting.started.clone());
+        if waiting.once || started.is_none() {
+            map.remove(token);
+        }
+        started
     }
 
     /// Records the storefront's session id for `token`.
@@ -290,23 +329,71 @@ fn finish_page(store: &str, from: StartedFrom) -> Response {
     let next = match from {
         StartedFrom::Browser => "<p>You can close this tab.</p>".to_owned(),
         StartedFrom::App => format!(
-            "<p><a href=\"{APP_LINK}\" style=\"display:inline-block;padding:.7rem 1.4rem;\
-             border-radius:.5rem;background:#1f4e3d;color:#fff;text-decoration:none\">\
+            "<p><a href=\"{APP_LINK}\" style=\"{BUTTON_STYLE}\">\
              Back to Bookclerk</a></p><p>You can close this tab.</p>"
         ),
     };
+    own_page(
+        &format!("{store} sign-in is done"),
+        &format!("<p>Bookclerk is connecting your account now.</p>{next}"),
+    )
+}
+
+/// The library's own first page of a sign-in: which plugin serves the pages
+/// that follow, where they are, and what never to type there. Everything
+/// after it is written by the plugin or the store, on the library's address
+/// or wherever the plugin sent the browser, so this is the one page that can
+/// say so.
+///
+/// # Arguments
+///
+/// * `started` - The sign-in it leads to.
+fn introduction_page(started: &StartedSignIn) -> Response {
+    let store = escape_html(&started.store);
+    let plugin = escape_html(&started.plugin);
+    let href = escape_html(&started.url);
+    let place = match url::Url::parse(&started.url)
+        .ok()
+        .and_then(|url| url.host_str().map(escape_html))
+    {
+        Some(host) => format!("It continues at <strong>{host}</strong>."),
+        None => {
+            "Its pages open at this library's address, but Bookclerk did not write them.".to_owned()
+        }
+    };
+    own_page(
+        &format!("Sign in to {store}"),
+        &format!(
+            "<p>The plugin <strong>{plugin}</strong> runs this sign-in. {place}</p>\
+             <p>Enter only your {store} account there. Never enter your Bookclerk password, \
+             passkey or codes.</p>\
+             <p><a href=\"{href}\" style=\"{BUTTON_STYLE}\">Continue to {store}</a></p>"
+        ),
+    )
+}
+
+/// Inline style of the one button on the library's own pages.
+const BUTTON_STYLE: &str = "display:inline-block;padding:.7rem 1.4rem;border-radius:.5rem;\
+     background:#1f4e3d;color:#fff;text-decoration:none";
+
+/// One of the library's own pages of a sign-in, outside the store's sandbox.
+///
+/// # Arguments
+///
+/// * `title` - The title and heading, as HTML.
+/// * `content` - What follows the heading, as HTML.
+fn own_page(title: &str, content: &str) -> Response {
     let body = format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width\">\
-         <title>{store} sign-in is done</title></head><body style=\"font-family:sans-serif;\
-         text-align:center;padding-top:3rem\"><h2>{store} sign-in is done</h2>\
-         <p>Bookclerk is connecting your account now.</p>{next}</body></html>"
+         <title>{title}</title></head><body style=\"font-family:sans-serif;\
+         text-align:center;padding:3rem 1rem 0\"><h2>{title}</h2>{content}</body></html>"
     );
     let mut response =
         secure(([(header::CONTENT_TYPE, "text/html; charset=utf-8")], body).into_response());
     response.headers_mut().insert(
         header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(FINISH_CSP),
+        HeaderValue::from_static(OWN_PAGE_CSP),
     );
     response
 }
@@ -318,20 +405,6 @@ fn escape_html(text: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&#39;")
-}
-
-/// Leads the browser from a spent hand-off to where its sign-in starts.
-fn lead_to(url: &str) -> Response {
-    let Ok(location) = HeaderValue::from_str(url) else {
-        return page(
-            StatusCode::BAD_GATEWAY,
-            "The store answered something Bookclerk does not serve",
-            "Start the sign-in again from Accounts.",
-        );
-    };
-    let mut response = StatusCode::SEE_OTHER.into_response();
-    response.headers_mut().insert(header::LOCATION, location);
-    secure(response)
 }
 
 /// Adds the sign-in security headers to `response`, replacing any of the same
@@ -474,17 +547,17 @@ pub(crate) async fn forward(
     secure(response)
 }
 
-/// Serves the sign-in page at the token's own path, or, for the one-use
-/// path a clerk opened, leads the browser to where its sign-in starts.
+/// Serves the sign-in page at the token's own path, or, for the path a
+/// started sign-in was handed out under, the library's own page that
+/// introduces it.
 #[utoipa::path(
     operation_id = "portal_sign_in_page",
     get,
     path = "/sign-in/{token}",
     params(("token" = String, Path, description = "The sign-in's token, 32 hexadecimal digits.")),
     responses(
-        (status = 200, description = "A page of the store's sign-in, in a sandbox with no access to the library.", content_type = "text/html"),
+        (status = 200, description = "The library's own page that names the plugin and leads to its sign-in, for the path a started sign-in was handed out under (a second request gets 404 where that path works once), or a page of the store's sign-in, in a sandbox with no access to the library.", content_type = "text/html"),
         (status = 302, description = "A redirect within the sign-in, or to the store's own `https://` page."),
-        (status = 303, description = "The one-use path a clerk was given: the way to where the sign-in starts. A second request for it gets 404."),
         (status = 400, description = "The address is not part of the sign-in.", content_type = "text/html"),
         (status = 404, description = "No sign-in has this token, or it has ended.", content_type = "text/html"),
         (status = 502, description = "The store failed to answer, or answered something the library does not serve.", content_type = "text/html"),
@@ -497,10 +570,10 @@ pub(crate) async fn sign_in_page(
     uri: OriginalUri,
     request: Request,
 ) -> Response {
-    // A HEAD request is routed here too; only a real visit spends the path.
+    // A HEAD request is routed here too; only a real visit counts.
     if request.method() == Method::GET {
-        if let Some(url) = state.sign_ins.take_hand_off(&token) {
-            return lead_to(&url);
+        if let Some(started) = state.sign_ins.visit_hand_off(&token) {
+            return introduction_page(&started);
         }
     }
     forward(&state, &token, &uri, request).await

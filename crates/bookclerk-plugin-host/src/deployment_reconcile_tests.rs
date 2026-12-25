@@ -3173,6 +3173,7 @@ async fn a_storefront_with_storage_serves_both_registries_from_one_guest() {
         config_revision: 0,
         installed: None,
         grant_revision: String::new(),
+        webhooks: BTreeSet::new(),
     };
     stage_native_fixture(files, "\"storefront\"");
     let health = runtime.spawn_and_health(&request).await;

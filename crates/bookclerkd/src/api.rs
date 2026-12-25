@@ -806,7 +806,7 @@ struct PluginConsentLimits {
     #[schema(example = 62)]
     max_extra_processes: u32,
     /// Suggested / default host bindings operators may grant.
-    #[schema(example = json!(["config", "secrets", "plugin_kv", "work_fs", "oauth", "sockets", "webhooks"]))]
+    #[schema(example = json!(["config", "secrets", "work_fs", "oauth", "sockets"]))]
     known_bindings: Vec<&'static str>,
 }
 
@@ -1268,11 +1268,12 @@ pub struct PluginGrantOverride {
     pub scopes: Option<BTreeSet<Scope>>,
     /// Override approved bindings when set.
     ///
-    /// Entries are host binding names (`config`, `secrets`, `plugin_kv`,
-    /// `work_fs`, `oauth`) and the manifest tokens the consent request lists
-    /// (`database:<NAME>`, `queue:<BINDING>`, `queue_consumer:<queue>`,
-    /// `cron:<schedule>`, `webhook_respond:<name>`). A manifest token must match one in the request
-    /// exactly; leaving one out narrows the grant.
+    /// Entries are host binding names (`config`, `secrets`, `work_fs`,
+    /// `oauth`, `sockets`) and the manifest tokens the consent request lists
+    /// (`database:<NAME>`, `kv:<BINDING>`, `queue:<BINDING>`,
+    /// `queue_consumer:<queue>`, `cron:<schedule>`, `webhook:<name>`,
+    /// `webhook_respond:<name>`, `notify:<type>`). A manifest token must
+    /// match one in the request exactly; leaving one out narrows the grant.
     #[schema(example = json!(["config", "secrets", "queue:NOTIFY", "queue_consumer:jobs"]))]
     pub bindings: Option<Vec<String>>,
     /// Point approved `host_file:<path>` paths elsewhere when set: manifest

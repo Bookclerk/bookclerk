@@ -23,7 +23,7 @@ use super::routes::{
     connect_with_password, read_json_body, start_browser_sign_in, PortalError, PortalErrorBody,
     PortalState,
 };
-use super::sign_in::StartedFrom;
+use super::sign_in::{HandOffUse, StartedFrom};
 
 /// Where the daemon nests [`clerk_store_routes`].
 pub const CLERK_STORES_MOUNT: &str = "/api/clerk/v1";
@@ -143,8 +143,8 @@ async fn clerk_stores(
 /// Starts a browser sign-in to a store for the card's person.
 ///
 /// The answer is a path on this library's origin that works once, within two
-/// minutes: the clerk opens it in the system browser, and the visit leads on
-/// to the sign-in. The account is linked, and a scan of it queued, as after
+/// minutes: the clerk opens it in the system browser, and the library's own
+/// page leads on to the sign-in. The account is linked, and a scan of it queued, as after
 /// a sign-in started on the library's own Accounts page.
 #[utoipa::path(
     operation_id = "clerk_store_sign_in",
@@ -177,9 +177,9 @@ async fn clerk_store_sign_in(
     } else {
         StartedFrom::Browser
     };
-    let url = start_browser_sign_in(&state, identity_id, &body.store, from, None).await?;
+    let started = start_browser_sign_in(&state, identity_id, &body.store, from, None).await?;
     Ok(Json(ClerkSignInPage {
-        path: state.sign_ins.hand_off(url),
+        path: state.sign_ins.hand_off(started, HandOffUse::Once),
     }))
 }
 

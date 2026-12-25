@@ -851,8 +851,8 @@ pub struct SessionServices {
     pub origin: Option<Arc<dyn crate::LibraryOrigin>>,
     /// The deployed instance whose inbound webhooks back the `WEBHOOKS`
     /// binding. The session hands the binding out only when the manifest
-    /// declares `[[webhooks]]`, the covering grant has the `webhooks` token
-    /// and the library store is attached; `None` never exposes `WEBHOOKS`.
+    /// declares a `[[webhooks]]` row, the covering grant has its
+    /// `webhook:<name>` token and the library store is attached; `None` never exposes `WEBHOOKS`.
     pub webhooks: Option<bookclerk_control_plane::PluginInstanceId>,
     /// The node's storage destinations, behind `[[buckets]]` bindings.
     ///
@@ -923,9 +923,6 @@ pub struct PluginSession {
     db_tx: mpsc::Sender<Admitted<DbWork>>,
     /// Calls the guest answers beside the vat's loop, bounded by `admission`.
     beside_tx: mpsc::Sender<Admitted<BesideWork>>,
-    /// Whether the covering grant has the `webhooks` token. The webhook's URL
-    /// outlives a grant that lost it, so an answered request checks this.
-    webhooks_granted: bool,
     /// Asks the vat to stop, apart from the queues.
     stop: Arc<VatStop>,
     /// The vat's admission slots, taken before a call is queued.
@@ -1126,43 +1123,41 @@ impl PluginSession {
             .event_outbox
             .clone()
             .and_then(|store| QueueOutbox::new(store, &id, &manifest, &grant));
-        let webhooks_granted =
-            crate::consent::grant_has_binding(&grant, crate::WEBHOOKS_GRANT_BINDING);
-        // `WEBHOOKS` needs the library, the deployed instance, a
-        // `[[webhooks]]` row and the `webhooks` grant token.
+        // `WEBHOOKS` needs the library, the deployed instance, and a
+        // `[[webhooks]]` row with its `webhook:<name>` grant token.
         let webhooks = crate::webhook_binding::granted(
             services.event_outbox.clone(),
             services.webhooks.clone(),
             &manifest,
             &grant,
         );
-        // `NOTIFY` needs the library and a declared `[[notifications.types]]`
-        // row; the types themselves are the consent (the host decides who
+        // `NOTIFY` needs the library and a `[[notifications.types]]` row
+        // with its `notify:<type>` grant token (the host decides who
         // receives them).
         let notify = services.event_outbox.clone().and_then(|store| {
             NotifyOutbox::new(
                 store,
                 &id,
                 &manifest,
+                &grant,
                 bookclerk_library::NotifyQueueLimits {
                     max_pending: i64::from(config.jobs.max_pending),
                     max_attempts: i64::from(config.jobs.max_attempts),
                 },
             )
+            .map(NotifyOutbox::sharing_calls)
         });
         // `ACTIVITY` and `PATRONS` need the library and an approved scope of
         // theirs; the scopes decide each call.
-        let activity = services
-            .event_outbox
-            .clone()
-            .map(|store| crate::activity_binding::HostActivity::new(store, &id, &approved_scopes));
+        let activity = services.event_outbox.clone().map(|store| {
+            crate::activity_binding::HostActivity::new(store, &id, &approved_scopes).sharing_calls()
+        });
         // `LIBRARY` and `DISCOVER` likewise.
-        let library = services
-            .event_outbox
-            .clone()
-            .map(|store| crate::library_binding::HostLibrary::new(store, &id, &approved_scopes));
-        // `[[kv_namespaces]]` rows live on the same library; the `plugin_kv`
-        // grant token covers every row.
+        let library = services.event_outbox.clone().map(|store| {
+            crate::library_binding::HostLibrary::new(store, &id, &approved_scopes).sharing_calls()
+        });
+        // `[[kv_namespaces]]` rows live on the same library, each with its
+        // own `kv:<BINDING>` grant token.
         let kv = services
             .event_outbox
             .and_then(|store| KvNamespaces::new(store, &id, &manifest, &grant));
@@ -1370,7 +1365,6 @@ impl PluginSession {
             tx,
             db_tx,
             beside_tx,
-            webhooks_granted,
             stop,
             admission,
             id,
@@ -2147,16 +2141,17 @@ impl PluginSession {
     /// Returns a plugin error when the guest did not export
     /// `webhookHandler`, its handler failed, or its response breaks the
     /// contract's bounds, and without calling the guest when the operator's
-    /// grant lacks the `webhooks` token or the one to answer this webhook.
+    /// grant lacks the token to receive this webhook or the one to answer it.
     pub async fn respond_webhook(
         &self,
         request: bookclerk_plugin_abi::WebhookRequest,
     ) -> Result<bookclerk_plugin_abi::WebhookResponse> {
         self.fence_check()?;
-        if !self.webhooks_granted {
-            return Err(PluginError::message(
-                "the operator's grant does not include `webhooks`",
-            ));
+        if !self.grant.allows_webhook(&request.name) {
+            return Err(PluginError::message(format!(
+                "the operator's grant does not include webhook `{}`",
+                request.name
+            )));
         }
         if !self.grant.allows_webhook_respond(&request.name) {
             return Err(PluginError::message(format!(

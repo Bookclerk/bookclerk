@@ -20,7 +20,9 @@ use tokio::sync::RwLock;
 use tracing::{info, warn};
 
 use super::brands::{integration_brand, Brand};
-use super::sign_in::{document_tail_parameters, SignInRoutes, StartedFrom};
+use super::sign_in::{
+    document_tail_parameters, HandOffUse, SignInRoutes, StartedFrom, StartedSignIn,
+};
 
 use crate::registry::IntegrationRegistry;
 use crate::tickets::{
@@ -771,7 +773,8 @@ async fn sign_in_with_password(
 /// Starts interactive OAuth for an OAuth storefront and returns the browser login URL.
 ///
 /// Once the person finishes in the browser, the account is linked to them
-/// and a scan of it is queued. The desktop app's window gets an address on
+/// and a scan of it is queued. The URL opens the library's own page, which
+/// names the plugin and leads on to its sign-in. The desktop app's window gets an address on
 /// this computer to open in the system browser.
 #[utoipa::path(
     operation_id = "portal_source_oauth_start",
@@ -805,15 +808,23 @@ async fn source_oauth_start(
     let identity = require_identity(&state, &headers).await?;
     let url = match (state.sign_in_browser)().await {
         SignInBrowser::Here => {
-            start_browser_sign_in(&state, identity.id, &id, StartedFrom::Browser, None).await?
+            let started =
+                start_browser_sign_in(&state, identity.id, &id, StartedFrom::Browser, None).await?;
+            let open = std::time::Duration::from_secs(SIGN_IN_TIMEOUT_SECS);
+            state
+                .sign_ins
+                .hand_off(started, HandOffUse::WhileOpen(open))
         }
         SignInBrowser::System(origin) => {
-            let url =
+            let started =
                 start_browser_sign_in(&state, identity.id, &id, StartedFrom::App, Some(&origin))
                     .await?;
             // A one-use path, as for a clerk: the address is about to stand
             // on the browser's command line.
-            format!("{origin}{}", state.sign_ins.hand_off(url))
+            format!(
+                "{origin}{}",
+                state.sign_ins.hand_off(started, HandOffUse::Once)
+            )
         }
         SignInBrowser::Unreachable => return Err(PortalError::unavailable(NO_LOCAL_ADDRESS)),
     };
@@ -837,8 +848,7 @@ const NO_LOCAL_ADDRESS: &str = "your browser can't open the sign-in yet, because
 ///
 /// # Returns
 ///
-/// Where the sign-in starts: a path on the library's origin, or the store's
-/// own `https://` page.
+/// The sign-in, for [`SignInRoutes::hand_off`](super::SignInRoutes::hand_off).
 ///
 /// # Errors
 ///
@@ -851,7 +861,7 @@ pub(super) async fn start_browser_sign_in(
     id: &str,
     from: StartedFrom,
     local_origin: Option<&str>,
-) -> Result<String, PortalError> {
+) -> Result<StartedSignIn, PortalError> {
     require_may_connect(state, identity_id).await?;
     let source = find_source(state, id)
         .await
@@ -868,7 +878,10 @@ pub(super) async fn start_browser_sign_in(
             return Err(PortalError::bad("this source has no sign-in"));
         }
     }
-    start_source_oauth_session(state, source, identity_id, from, local_origin).await
+    let store = source.display_name().to_string();
+    let plugin = source.id().to_string();
+    let url = start_source_oauth_session(state, source, identity_id, from, local_origin).await?;
+    Ok(StartedSignIn { url, store, plugin })
 }
 
 /// Legacy `POST /libro/login` alias that forwards to the Libro password-login handler.
@@ -939,7 +952,8 @@ const SIGN_IN_TIMEOUT_SECS: u64 = 300;
 /// The sign-in is served on the library's own origin under a fresh
 /// `/api/portal/sign-in/{token}` path, so the link works wherever the
 /// person's browser reaches the library; the URL returned is that path (or
-/// the store's own `https://` page) for the web app to open.
+/// the store's own `https://` page), which the library's introduction page
+/// leads to.
 async fn start_source_oauth_session(
     state: &PortalState,
     source: Arc<dyn ContentSource>,
@@ -2195,12 +2209,12 @@ pub struct SourceConnected {
 /// JSON body of an OAuth start: the browser login URL to open.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct OAuthStartUrl {
-    /// The store's login page, bound to this sign-in. Started from the
-    /// desktop app's window, it is an address on this computer for the
-    /// system browser that works once, within two minutes.
-    #[schema(
-        example = "https://www.amazon.com/ap/signin?openid.ns=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0&…"
-    )]
+    /// The page to open: the library's own, which names the plugin that runs
+    /// the sign-in and leads on to it. A path on the library's origin, bound
+    /// to this sign-in; started from the desktop app's window, an address on
+    /// this computer for the system browser that works once, within two
+    /// minutes.
+    #[schema(example = "/api/portal/sign-in/0f1e2d3c4b5a69788796a5b4c3d2e1f0")]
     pub url: String,
 }
 

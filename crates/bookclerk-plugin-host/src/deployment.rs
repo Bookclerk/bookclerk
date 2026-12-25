@@ -116,9 +116,25 @@ pub struct DeploymentSpawn {
     /// [`crate::grant_revision`] of the approval the guest starts under. The
     /// reconciler replaces a guest whose approval has changed since.
     pub grant_revision: String,
+    /// Names of the `[[webhooks]]` rows that approval lets the plugin
+    /// receive; the public route serves no others.
+    pub webhooks: BTreeSet<String>,
 }
 
 impl DeploymentSpawn {
+    /// The `[[webhooks]]` rows of `manifest` the approval covers.
+    fn approved_webhooks(
+        &self,
+        manifest: &bookclerk_plugin_manifest::PluginManifest,
+    ) -> Vec<bookclerk_plugin_manifest::WebhookManifest> {
+        manifest
+            .webhooks
+            .iter()
+            .filter(|row| self.webhooks.contains(&row.name))
+            .cloned()
+            .collect()
+    }
+
     /// The installed version to run, or `None` for a host-local tree.
     fn installed_version(&self) -> Option<String> {
         self.installed
@@ -816,6 +832,7 @@ async fn resolve_spawn(
         config_revision: bindings.config_revision,
         installed: None,
         grant_revision: crate::consent::grant_revision(grant),
+        webhooks: crate::consent::granted_webhook_names(grant),
     })
 }
 
@@ -2021,7 +2038,7 @@ async fn spawn_storefront(
                         version: request.installed_version(),
                         config: opened_config,
                         secrets: opened_secrets,
-                        webhooks: Arc::new(plugin.manifest.webhooks.clone()),
+                        webhooks: Arc::new(request.approved_webhooks(&plugin.manifest)),
                     },
                 )
                 .await;
@@ -2196,7 +2213,7 @@ async fn spawn_integration(
                         version: request.installed_version(),
                         config: opened_config,
                         secrets: opened_secrets,
-                        webhooks: Arc::new(plugin.manifest.webhooks.clone()),
+                        webhooks: Arc::new(request.approved_webhooks(&plugin.manifest)),
                     },
                 )
                 .await;
@@ -2313,7 +2330,7 @@ async fn spawn_ingress(
                         .families()
                         .contains(&crate::PluginFamily::Integration)
                     {
-                        plugin.manifest.webhooks.clone()
+                        request.approved_webhooks(&plugin.manifest)
                     } else {
                         Vec::new()
                     },
@@ -2606,7 +2623,7 @@ async fn spawn_storage(
                     version: request.installed_version(),
                     config: tracked_config,
                     secrets: tracked_secrets,
-                    webhooks: Arc::new(plugin.manifest.webhooks.clone()),
+                    webhooks: Arc::new(request.approved_webhooks(&plugin.manifest)),
                 },
             )
             .await;
@@ -2649,7 +2666,7 @@ async fn spawn_storage(
                 version: request.installed_version(),
                 config: tracked_config,
                 secrets: tracked_secrets,
-                webhooks: Arc::new(plugin.manifest.webhooks.clone()),
+                webhooks: Arc::new(request.approved_webhooks(&plugin.manifest)),
             },
         )
         .await;

@@ -201,11 +201,12 @@ impl FetchStop {
                 let used = match dir_bytes(&self.dir).await {
                     Ok(bytes) => bytes.saturating_sub(start),
                     Err(WalkError::TooLarge) => {
+                        let most = u64::try_from(SCRATCH_WALK.entries).unwrap_or(u64::MAX);
                         return bookclerk_plugin_sdk::PluginError::limit_exceeded(
                             bookclerk_plugin_abi::LimitExceeded::new(
                                 "files in the plugin's scratch folder",
-                                SCRATCH_WALK.entries as u64,
-                                SCRATCH_WALK.entries as u64 + 1,
+                                most,
+                                most.saturating_add(1),
                             ),
                         );
                     }
