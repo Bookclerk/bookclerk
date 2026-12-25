@@ -539,15 +539,23 @@ TypeScript under `ui/src/lib`, tested without a browser:
 | `playback.ts`       | The daemon's playback routes ([Playback reference](../../server/playback.md))           |
 | `player.ts`         | The engine: one audio element, one play session, position reports, the sleep timer      |
 | `playerTimeline.ts` | One timeline over an edition's files, clock text, speeds                                |
+| `playerNow.ts`      | The words and times both players show for the place being heard                         |
+| `playerSettings.ts` | Skip length, what the timeline covers and going on, kept in the browser                 |
+| `playerLayout.ts`   | Which kind of screen it is: phone, short, medium or wide                                |
+| `playerAddress.ts`  | The full player's address, `?player=<list>`                                             |
+| `playerExtras.ts`   | What the lists show around the book; `usePlayerExtras.ts` loads it                      |
+| `patronPlaces.ts`   | What is said about the other patrons in the book                                        |
+| `upNext.ts`         | The Up next list, shared by the page; `goOn.ts` plays the next book from it             |
 | `playTarget.ts`     | Which edition of a work plays; the Continue listening shelf                             |
 | `mediaSession.ts`   | The browser's Media Session: lock screen, OS media panel, media keys                    |
 | `webPlayer.ts`      | The page's one engine, wired to `fetch`, `Audio` and `localStorage`, and its React hook |
 | `nativePlayer.ts` | The desktop window's engine and system media controls behind the same interfaces |
 
 `Player` takes its routes, clock and audio element as `PlayerDeps`, so
-`player.test.ts` drives it with a fake element. The components
-(`PlayerBar`, `NowPlaying`, `PlayerControls`, `ContinueListening`) only
-render `Player.state` and call its methods.
+`player.test.ts` drives it with a fake element. `PlayerBar` is the one
+component that reads these modules; the views under
+`ui/src/components/player/` (`MiniPlayer`, `FullPlayer` and their lists and
+tools) take everything as props and only render it and call commands.
 
 Rules the engine keeps:
 

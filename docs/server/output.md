@@ -387,15 +387,16 @@ bucket's files and nothing else. It fills in the account, bucket and keys.
 1. In the Cloudflare dashboard, create an account API token with
    **Workers R2 Storage: Edit** and **Account API Tokens: Edit**. The
    setup uses it once and does not store it; you can delete it afterwards.
-2. In **Settings**, open the R2 instance, choose a bucket name (and a
-   jurisdiction, if you need one), paste the token and select **Run guided
-   setup**. Leave the account ID empty when the token can see only one
+2. In **Settings → Plugins**, open the R2 instance, then **Create what it
+   needs** under **Set it up for me**. Choose a bucket name (and a
+   jurisdiction, if you need one), paste the token and select **Set it
+   up**. Leave the account ID empty when the token can see only one
    account.
 3. Approve the plugin's network access and deploy it, as in steps 4 and 5
    below.
 
 Running the setup again creates a fresh bucket token and deletes the old
-one. Before you delete the instance, **Remove what setup created** deletes
+one. Before you delete the instance, **Remove what this created** deletes
 the bucket token; it needs a token like the one in step 1. It never deletes
 the bucket or your books.
 
@@ -930,8 +931,8 @@ bookclerk config set library.upgrade_quality true
 bookclerk config set library.upgrade_daily_limit 5
 ```
 
-The same switch is **Upgrade quality automatically** under
-**Settings → Branches**. It is off by default.
+The same switch is **Replace a book when a better file comes out** in
+**Settings → Getting books**. It is off by default.
 
 Once a day for each store account, the daemon:
 
@@ -1136,16 +1137,16 @@ copy.
 > it has stored there (and more than 10), more likely failed partway,
 > with a wrong prefix, a missing permission or an unmounted disk, than saw
 > the files really go. Bookclerk keeps those files and copies as they
-> were, and **Settings → Plugins** shows **Listing error** on the destination, with
-> the reason in its tooltip. A listing that fails outright shows the same.
-> Fix the cause, and the next listing applies what it finds. Up to 10
-> missing files always follow `output.missing_files`, so a destination
-> with only a few books never stays stuck behind the guard.
+> were, and **Settings → Plugins** shows **Could not list files** on the
+> destination, with the reason under its name. A listing that fails outright
+> shows the same. Fix the cause, and the next listing applies what it finds.
+> Up to 10 missing files always follow `output.missing_files`, so a
+> destination with only a few books never stays stuck behind the guard.
 
-**Settings → Plugins** shows each destination's state beside its name:
-**Feed healthy**, **Feed gap**, **Feed failing**, **Listing error**, **Listed** or **Not
-listed yet**. Hover over it for the number of files, the last and next
-listing, and any error. The same fields are the instance's
+**Settings → Plugins** says beside a destination when it **Missed some
+changes**, is **Not seeing changes** or **Could not list files**. Open the
+destination for how it follows outside changes, the number of files, the
+last and next listing, and any error. The same fields are the instance's
 `storage_sync` in the web API.
 
 ## Naming
@@ -1294,8 +1295,8 @@ a store delivers Opus, FLAC, ALAC, E-AC-3 or AC-4 audio, Bookclerk
 re-encodes it to AAC for the M4B. AC-4 is kept as it is whatever this
 setting says, because Bookclerk has no decoder for it. The advanced setting
 `output.keep_codec_in_m4b` (off by default; **Settings → Files and names →
-Advanced**) keeps that audio unchanged inside the M4B instead, with its
-own sample entry, tags and chapters:
+Keep unusual audio as it is in M4B**) keeps that audio unchanged inside the
+M4B instead, with its own sample entry, tags and chapters:
 
 ```sh
 bookclerk config set output.keep_codec_in_m4b true

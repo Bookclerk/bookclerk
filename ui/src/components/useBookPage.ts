@@ -78,6 +78,11 @@ export interface BookPageData {
   reload: () => Promise<void>;
   /** Wishes for the book. */
   wish: () => Promise<void>;
+  /**
+   * As `wish`, for a caller that says itself what went wrong: throws when
+   * the wish was not stored.
+   */
+  sendWish: () => Promise<void>;
   /** Takes the patron's wish for it back. */
   unwish: () => Promise<void>;
   /** Queues every held edition that is not acquired yet. */
@@ -439,6 +444,36 @@ export function useBookPage(route: BookRoute, seed: BookSeed | null): BookPageDa
     }
   }
 
+  /** Stores the patron's wish for the book. */
+  async function sendWish() {
+    if (!detail || detail.wishlist_uuid) return;
+    // Beside a held copy of another kind, only the store's own numbers:
+    // the page fills gaps from the copy, which would be wished instead.
+    const ids = found.otherRecording && title ? title : detail;
+    await createWishlistItem({
+      title: detail.title,
+      authors: detail.authors ?? undefined,
+      asin: ids.asin ?? undefined,
+      isbn: ids.isbn ?? undefined,
+      store_editions: ids.store_editions ?? undefined,
+      purchase_hints: detail.purchase_hints ?? undefined,
+      cover_url: detail.cover_url ?? undefined,
+      description: detail.description ?? undefined,
+      subtitle: detail.subtitle ?? undefined,
+      narrators: detail.narrators ?? undefined,
+      series: detail.series ?? undefined,
+      series_index: detail.series_index ?? undefined,
+      publisher: detail.publisher ?? undefined,
+      length_minutes: detail.length_minutes ?? undefined,
+      published_at: detail.published_at ?? undefined,
+      genres: detail.categories ?? undefined,
+      language: detail.language ?? undefined,
+      notes: "Wishlisted from the book's page",
+    });
+    await readWishes();
+    announceBookChange("wish");
+  }
+
   return {
     state,
     detail,
@@ -452,35 +487,8 @@ export function useBookPage(route: BookRoute, seed: BookSeed | null): BookPageDa
     problem,
     setProblem,
     reload,
-    wish: () =>
-      change(async () => {
-        if (!detail || detail.wishlist_uuid) return;
-        // Beside a held copy of another kind, only the store's own numbers:
-        // the page fills gaps from the copy, which would be wished instead.
-        const ids = found.otherRecording && title ? title : detail;
-        await createWishlistItem({
-          title: detail.title,
-          authors: detail.authors ?? undefined,
-          asin: ids.asin ?? undefined,
-          isbn: ids.isbn ?? undefined,
-          store_editions: ids.store_editions ?? undefined,
-          purchase_hints: detail.purchase_hints ?? undefined,
-          cover_url: detail.cover_url ?? undefined,
-          description: detail.description ?? undefined,
-          subtitle: detail.subtitle ?? undefined,
-          narrators: detail.narrators ?? undefined,
-          series: detail.series ?? undefined,
-          series_index: detail.series_index ?? undefined,
-          publisher: detail.publisher ?? undefined,
-          length_minutes: detail.length_minutes ?? undefined,
-          published_at: detail.published_at ?? undefined,
-          genres: detail.categories ?? undefined,
-          language: detail.language ?? undefined,
-          notes: "Wishlisted from the book's page",
-        });
-        await readWishes();
-        announceBookChange("wish");
-      }, "Couldn't add this book to your wishlist."),
+    wish: () => change(sendWish, "Couldn't add this book to your wishlist."),
+    sendWish,
     unwish: () =>
       change(async () => {
         if (!detail?.wishlist_uuid) return;

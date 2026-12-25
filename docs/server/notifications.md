@@ -312,10 +312,10 @@ headers and an unsubscribe line in its footer (see
 
 ### Checking deliverability
 
-An email instance's settings page has a **Check deliverability** button.
-It sends the `test` notification, built as a real one is, through up to
-three checkers and turns what they find into a list of recommendations,
-most urgent first:
+An email instance's page in **Settings → Plugins** has **Does the mail
+arrive**, with a **Check now** button. It sends the `test` notification,
+built as a real one is, through up to three checkers and turns what they
+find into a list of recommendations, most urgent first:
 
 - **Postmark spam check** (`spamcheck.postmarkapp.com`) scores the message
   with SpamAssassin. Rules about the sending domain are left to the DNS
