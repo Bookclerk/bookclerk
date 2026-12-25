@@ -2064,6 +2064,7 @@ name = "bookclerk-migrate"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bookclerk-archive",
  "bookclerk-config",
  "bookclerk-control-plane",
  "bookclerk-db-testkit-store",

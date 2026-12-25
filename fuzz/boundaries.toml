@@ -603,6 +603,20 @@ input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.native_backup]
+crate = "bookclerk-archive"
+boundary = "Native backups given to `bookclerk import native` (gzip tar): entry names, types and sizes"
+input_from = "operator"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.libation_db]
+crate = "bookclerk-migrate"
+boundary = "A Libation `LibationContext.db` given to `bookclerk import libation`: a SQLite file with its own schema"
+input_from = "operator"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.archive_report]
 crate = "bookclerk-archive"
 boundary = "The media worker's extract report, read by the host: written paths, sizes and totals"

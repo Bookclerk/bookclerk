@@ -1,10 +1,11 @@
 //! Native Bookclerk portable backup (`.tar.gz` archive).
 
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Read};
+use std::io::{BufWriter, Read as _};
 use std::path::{Component, Path, PathBuf};
+use std::time::SystemTime;
 
-use flate2::read::GzDecoder;
+use bookclerk_archive::{BackupLimits, BackupNames};
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use serde::{Deserialize, Serialize};
@@ -32,11 +33,27 @@ pub struct NativeBackupManifest {
     pub included: Vec<String>,
 }
 
+/// Where an install's library is, for [`export_native`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NativeLibrary {
+    /// It is the files folder's `library.db`, and this closed file is a copy
+    /// of it. The live file is never packaged: a daemon may be writing it,
+    /// and its latest writes sit in `library.db-wal`.
+    Copy(PathBuf),
+    /// It has no schema yet, so nothing is packaged.
+    Empty,
+    /// It is on a server or in another folder. Nothing is packaged and the
+    /// summary says so.
+    Elsewhere,
+}
+
 /// Options for exporting a native backup.
 #[derive(Debug, Clone)]
 pub struct NativeExportOptions {
     /// Bookclerk or Libation files directory root for this operation.
     pub files_dir: PathBuf,
+    /// Where the library is, and so what goes in as `library.db`.
+    pub library: NativeLibrary,
     /// Destination archive path. Absolute, or relative to the process cwd.
     /// This is an operator choice and is not jailed under [`Self::files_dir`].
     pub dest: PathBuf,
@@ -55,7 +72,7 @@ pub struct NativeExportOptions {
 /// Options for importing a native backup.
 #[derive(Debug, Clone)]
 pub struct NativeImportOptions {
-    /// Path to the native backup `.tar.zst` (or similar) archive.
+    /// Path to the native backup's `.tar.gz` archive.
     pub archive: PathBuf,
     /// Destination Bookclerk files directory for import.
     pub dest_files_dir: PathBuf,
@@ -68,12 +85,14 @@ pub struct NativeImportOptions {
 /// Summary of a native export.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct NativeExportSummary {
-    /// Path to the native backup `.tar.zst` (or similar) archive.
+    /// Path to the native backup's `.tar.gz` archive.
     pub archive: String,
     /// Count of files packaged or restored.
     pub files: usize,
     /// Logical paths included in the archive.
     pub included: Vec<String>,
+    /// What was left out and why.
+    pub warnings: Vec<String>,
 }
 
 /// Summary of a native import.
@@ -87,19 +106,25 @@ pub struct NativeImportSummary {
     pub warnings: Vec<String>,
 }
 
-/// Export Bookclerk files-dir essentials into a `.tar.gz` archive.
+/// Export Bookclerk files-dir essentials into a `.tar.gz` archive that only
+/// its owner can read.
+///
+/// Every file goes through the rules [`import_native`](crate::import_native)
+/// applies, so an archive this writes is one that restores.
 ///
 /// # Arguments
 ///
-/// * `opts` - Options struct for this operation.
+/// * `opts` - What to package and where to write it.
 ///
 /// # Returns
 ///
-/// On success, the inner `NativeExportSummary` value.
+/// What was packaged, and a warning for each file left out.
 ///
 /// # Errors
 ///
-/// Returns an error when the underlying I/O, parse, network, or store operation fails.
+/// Returns an error when a file can't be read or the archive can't be
+/// written, when a folder to package holds a link, and when a plugin database
+/// changed while it was copied. No archive is left behind then.
 pub fn export_native(opts: NativeExportOptions) -> Result<NativeExportSummary> {
     // `files_dir` contains collected entries. `dest` is the operator-selected
     // archive location (absolute, or cwd-relative) and is not joined onto it.
@@ -117,209 +142,224 @@ pub fn export_native(opts: NativeExportOptions) -> Result<NativeExportSummary> {
             .join(&opts.dest)
     };
     reject_empty_or_nul(&dest)?;
+    let mut summary = NativeExportSummary {
+        archive: dest.display().to_string(),
+        ..NativeExportSummary::default()
+    };
+    let entries = collect_entries(&opts, &files_root, &mut summary)?;
     if let Some(parent) = dest.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)
                 .map_err(|source| err(format!("create {}: {source}", parent.display())))?;
         }
     }
-    let file = File::create(&dest)
+    let written = write_archive(&dest, &opts, &files_root, entries, &mut summary);
+    if let Err(failed) = written {
+        // Half an archive is no backup. A device or a pipe stays.
+        if std::fs::symlink_metadata(&dest).is_ok_and(|found| found.is_file()) {
+            let _ = std::fs::remove_file(&dest);
+        }
+        return Err(failed);
+    }
+    Ok(summary)
+}
+
+/// Lists the files to package, by their names in the archive.
+fn collect_entries(
+    opts: &NativeExportOptions,
+    files_root: &Path,
+    summary: &mut NativeExportSummary,
+) -> Result<Vec<(String, PathBuf)>> {
+    let mut entries = Vec::new();
+    let included = &mut summary.included;
+    push_if_exists(files_root, "config.toml", &mut entries, included)?;
+    match &opts.library {
+        NativeLibrary::Copy(copy) => {
+            entries.push(("library.db".into(), copy.clone()));
+            included.push("library.db".into());
+        }
+        NativeLibrary::Empty => {}
+        NativeLibrary::Elsewhere => summary.warnings.push(
+            "the library is not in the files folder, so this archive does not hold it; \
+             use `bookclerk db backup create --path`"
+                .into(),
+        ),
+    }
+    if opts.include_plugin_manifests {
+        let plugins = files_root.join("plugins");
+        collect_plugin_tomls(files_root, &plugins, &mut entries, included)?;
+    }
+    for (wanted, name) in [
+        (opts.include_cache, "cache"),
+        (opts.include_logs, "logs"),
+        (opts.include_plugin_databases, "plugin-databases"),
+    ] {
+        if wanted {
+            let dir = files_root.join(name);
+            collect_dir(files_root, &dir, name, &mut entries, included, true)?;
+        }
+    }
+    Ok(entries)
+}
+
+/// Writes the archive at `dest`: the manifest, then each entry an import
+/// would accept.
+fn write_archive(
+    dest: &Path,
+    opts: &NativeExportOptions,
+    files_root: &Path,
+    entries: Vec<(String, PathBuf)>,
+    summary: &mut NativeExportSummary,
+) -> Result<()> {
+    let plugin_databases = files_root.join("plugin-databases");
+    let before = opts
+        .include_plugin_databases
+        .then(|| fingerprint(&entries, &plugin_databases))
+        .transpose()?;
+    let file = bookclerk_config::create_private_file(dest)
         .map_err(|source| err(format!("create {}: {source}", dest.display())))?;
     let enc = GzEncoder::new(BufWriter::new(file), Compression::default());
     let mut builder = tar::Builder::new(enc);
 
-    let mut included = Vec::new();
-    let mut file_count = 0usize;
-    let mut entries: Vec<(String, PathBuf)> = Vec::new();
-
-    push_if_exists(&files_root, "config.toml", &mut entries, &mut included)?;
-    push_if_exists(&files_root, "library.db", &mut entries, &mut included)?;
-
-    if opts.include_plugin_manifests {
-        let plugins = files_root.join("plugins");
-        collect_plugin_tomls(&files_root, &plugins, &mut entries, &mut included)?;
-    }
-    if opts.include_cache {
-        let cache = files_root.join("cache");
-        collect_dir(
-            &files_root,
-            &cache,
-            "cache",
-            &mut entries,
-            &mut included,
-            true,
-        )?;
-    }
-    if opts.include_logs {
-        let logs = files_root.join("logs");
-        collect_dir(
-            &files_root,
-            &logs,
-            "logs",
-            &mut entries,
-            &mut included,
-            true,
-        )?;
-    }
-    if opts.include_plugin_databases {
-        let plugin_databases = files_root.join("plugin-databases");
-        collect_dir(
-            &files_root,
-            &plugin_databases,
-            "plugin-databases",
-            &mut entries,
-            &mut included,
-            true,
-        )?;
-    }
-
     let manifest = NativeBackupManifest {
         format_version: NATIVE_BACKUP_FORMAT_VERSION,
         created_at: chrono::Utc::now().to_rfc3339(),
-        bookclerk_version: opts.bookclerk_version,
-        included: included.clone(),
+        bookclerk_version: opts.bookclerk_version.clone(),
+        included: summary.included.clone(),
     };
     let manifest_bytes =
         serde_json::to_vec_pretty(&manifest).map_err(|e| err(format!("manifest json: {e}")))?;
-    {
-        let mut header = tar::Header::new_gnu();
-        header.set_path("manifest.json")?;
-        header.set_size(manifest_bytes.len() as u64);
-        header.set_mode(0o644);
-        header.set_cksum();
-        builder.append(&header, manifest_bytes.as_slice())?;
-        file_count += 1;
-    }
+    let mut names = BackupNames::new();
+    let manifest_size =
+        u64::try_from(manifest_bytes.len()).map_err(|_| err("manifest.json is too large"))?;
+    names
+        .admit(b"manifest.json", manifest_size)
+        .map_err(|refusal| err(format!("manifest.json: {refusal}")))?;
+    append(
+        &mut builder,
+        "manifest.json",
+        manifest_size,
+        manifest_bytes.as_slice(),
+    )?;
+    summary.files += 1;
 
-    for (arc_name, path) in entries {
-        let mut f = File::open(&path)
-            .map_err(|source| err(format!("open {}: {source}", path.display())))?;
-        let mut header = tar::Header::new_gnu();
-        header.set_path(&arc_name)?;
-        let meta = f.metadata()?;
-        header.set_metadata(&meta);
-        header.set_cksum();
-        builder.append(&header, &mut f)?;
-        file_count += 1;
+    let limits = BackupLimits::DEFAULT;
+    let max_files = usize::try_from(limits.max_entries).unwrap_or(usize::MAX);
+    let mut total = manifest_size;
+    for (arc_name, path) in &entries {
+        let file =
+            File::open(path).map_err(|source| err(format!("open {}: {source}", path.display())))?;
+        let size = file.metadata()?.len();
+        if let Err(refusal) = names.admit(arc_name.as_bytes(), size) {
+            // A cache file or a log may have any name. What an install can't
+            // do without must not go missing quietly.
+            if arc_name.starts_with("cache/") || arc_name.starts_with("logs/") {
+                summary
+                    .warnings
+                    .push(format!("left out {arc_name}: {refusal}"));
+                continue;
+            }
+            return Err(err(format!("can't package {arc_name}: {refusal}")));
+        }
+        total = total.saturating_add(size);
+        if total > limits.max_total_bytes || summary.files >= max_files {
+            return Err(err(
+                "the files are more than a native backup may hold; leave out the cache or the logs",
+            ));
+        }
+        // A log may grow meanwhile. The header has its size already, so a
+        // file cut short is an error and one that grew is cut there.
+        append(&mut builder, arc_name, size, file.take(size))?;
+        summary.files += 1;
     }
 
     let enc = builder
         .into_inner()
         .map_err(|e| err(format!("tar finish: {e}")))?;
-    enc.finish().map_err(|e| err(format!("gzip finish: {e}")))?;
+    enc.finish()
+        .map_err(|e| err(format!("gzip finish: {e}")))?
+        .into_inner()
+        .map_err(|e| err(format!("write {}: {e}", dest.display())))?
+        .sync_all()
+        .or_else(|source| match source.kind() {
+            // A pipe or a device has nothing to sync.
+            std::io::ErrorKind::InvalidInput => Ok(()),
+            _ => Err(source),
+        })?;
 
-    Ok(NativeExportSummary {
-        archive: dest.display().to_string(),
-        files: file_count,
-        included,
-    })
+    if let Some(before) = before {
+        let mut now = Vec::new();
+        collect_dir(
+            files_root,
+            &plugin_databases,
+            "plugin-databases",
+            &mut now,
+            &mut Vec::new(),
+            true,
+        )?;
+        if fingerprint(&now, &plugin_databases)? != before {
+            return Err(err(
+                "a plugin database changed while it was copied; stop bookclerkd and export again",
+            ));
+        }
+    }
+    Ok(())
 }
 
-/// Restore a native backup archive into `dest_files_dir`.
-///
-/// # Arguments
-///
-/// * `opts` - Options struct for this operation.
-///
-/// # Returns
-///
-/// On success, the inner `NativeImportSummary` value.
+/// Appends one regular file. A name past the header's 100 bytes gets a
+/// long-name record.
 ///
 /// # Errors
 ///
-/// Returns an error when the underlying I/O, parse, network, or store operation fails.
-pub fn import_native(opts: NativeImportOptions) -> Result<NativeImportSummary> {
-    let file = File::open(&opts.archive)
-        .map_err(|source| err(format!("open {}: {source}", opts.archive.display())))?;
-    let dec = GzDecoder::new(BufReader::new(file));
-    let mut archive = tar::Archive::new(dec);
-
-    let mut summary = NativeImportSummary::default();
-    let mut manifest: Option<NativeBackupManifest> = None;
-
-    if !opts.dry_run {
-        std::fs::create_dir_all(&opts.dest_files_dir)?;
+/// Returns an I/O error when `data` holds other than `size` bytes or the
+/// archive can't be written.
+fn append<W: std::io::Write>(
+    builder: &mut tar::Builder<W>,
+    name: &str,
+    size: u64,
+    data: impl std::io::Read,
+) -> Result<()> {
+    let mut header = tar::Header::new_gnu();
+    header.set_entry_type(tar::EntryType::Regular);
+    header.set_size(size);
+    header.set_mode(0o600);
+    let mut data = Counted { data, read: 0 };
+    builder.append_data(&mut header, name, &mut data)?;
+    if data.read != size {
+        return Err(err(format!("{name} changed while it was copied")));
     }
-
-    for entry in archive
-        .entries()
-        .map_err(|e| err(format!("tar entries: {e}")))?
-    {
-        let mut entry = entry.map_err(|e| err(format!("tar entry: {e}")))?;
-        let path = entry
-            .path()
-            .map_err(|e| err(format!("tar path: {e}")))?
-            .to_path_buf();
-        let name = path.to_string_lossy().to_string();
-        if !is_safe_archive_path(&path) {
-            summary
-                .warnings
-                .push(format!("skipped unsafe path `{name}`"));
-            continue;
-        }
-
-        if name == "manifest.json" {
-            let mut buf = Vec::new();
-            entry.read_to_end(&mut buf)?;
-            match serde_json::from_slice::<NativeBackupManifest>(&buf) {
-                Ok(m) => {
-                    summary.format_version = m.format_version;
-                    if m.format_version > NATIVE_BACKUP_FORMAT_VERSION {
-                        summary.warnings.push(format!(
-                            "backup format_version {} newer than supported {}",
-                            m.format_version, NATIVE_BACKUP_FORMAT_VERSION
-                        ));
-                    }
-                    manifest = Some(m);
-                }
-                Err(e) => summary.warnings.push(format!("invalid manifest.json: {e}")),
-            }
-            summary.files += 1;
-            continue;
-        }
-
-        let dest = opts.dest_files_dir.join(&path);
-        if dest.exists() && !opts.force {
-            summary.warnings.push(format!(
-                "skip existing {} (pass --force to overwrite)",
-                dest.display()
-            ));
-            continue;
-        }
-        if opts.dry_run {
-            summary.files += 1;
-            continue;
-        }
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let mut out = File::create(&dest)
-            .map_err(|source| err(format!("create {}: {source}", dest.display())))?;
-        std::io::copy(&mut entry, &mut out)?;
-        summary.files += 1;
-    }
-
-    if manifest.is_none() {
-        summary
-            .warnings
-            .push("manifest.json missing from archive".into());
-    }
-    Ok(summary)
+    Ok(())
 }
 
-/// Reject absolute paths and `..` / prefix components before joining into dest.
-#[must_use]
-fn is_safe_archive_path(path: &Path) -> bool {
-    if path.as_os_str().is_empty() || path.is_absolute() {
-        return false;
+/// A reader that counts what it handed out.
+struct Counted<R> {
+    /// The file.
+    data: R,
+    /// Bytes read so far.
+    read: u64,
+}
+
+impl<R: std::io::Read> std::io::Read for Counted<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.data.read(buf)?;
+        self.read = self.read.saturating_add(u64::try_from(n).unwrap_or(0));
+        Ok(n)
     }
-    for component in path.components() {
-        match component {
-            Component::Normal(_) | Component::CurDir => {}
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return false,
-        }
+}
+
+/// Each packaged file under `dir` with its size and when it last changed, in
+/// name order.
+fn fingerprint(
+    entries: &[(String, PathBuf)],
+    dir: &Path,
+) -> Result<Vec<(PathBuf, u64, Option<SystemTime>)>> {
+    let mut found = Vec::new();
+    for (_, path) in entries.iter().filter(|(_, path)| path.starts_with(dir)) {
+        let metadata = std::fs::metadata(path)?;
+        found.push((path.clone(), metadata.len(), metadata.modified().ok()));
     }
-    true
+    found.sort();
+    Ok(found)
 }
 
 /// Rejects empty paths and interior NULs before filesystem access.
@@ -605,64 +645,135 @@ fn collect_plugin_tomls(
 mod tests {
     use super::*;
 
-    #[test]
-    fn rejects_path_traversal_and_absolute() {
-        assert!(is_safe_archive_path(Path::new("config.toml")));
-        assert!(is_safe_archive_path(Path::new("Accounts/a.auth")));
-        assert!(is_safe_archive_path(Path::new("foo..bar")));
-        assert!(!is_safe_archive_path(Path::new("../etc/passwd")));
-        assert!(!is_safe_archive_path(Path::new(
-            "Accounts/../../etc/passwd"
-        )));
-        assert!(!is_safe_archive_path(Path::new("/etc/passwd")));
-        assert!(!is_safe_archive_path(Path::new("")));
+    /// Options packaging everything in `files_dir`, with no library.
+    fn everything(files_dir: &Path, dest: &Path) -> NativeExportOptions {
+        NativeExportOptions {
+            files_dir: files_dir.to_path_buf(),
+            library: NativeLibrary::Empty,
+            dest: dest.to_path_buf(),
+            bookclerk_version: "0.1.0-test".into(),
+            include_plugin_manifests: true,
+            include_cache: true,
+            include_logs: true,
+            include_plugin_databases: true,
+        }
+    }
+
+    /// Writes `text` at `path` and the folders above it.
+    fn put(path: PathBuf, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
     }
 
     #[test]
-    fn roundtrip_native_backup() {
+    fn what_an_export_writes_an_import_restores() {
         let tmp = tempfile::tempdir().unwrap();
         let files = tmp.path().join("files");
-        std::fs::create_dir_all(files.join("plugins/example")).unwrap();
-        std::fs::write(files.join("config.toml"), b"library.auto_acquire = false\n").unwrap();
-        std::fs::write(files.join("library.db"), b"sqlite-placeholder").unwrap();
-        std::fs::write(
+        put(files.join("config.toml"), "library.auto_acquire = false\n");
+        put(files.join("master.key"), "secret");
+        put(files.join("library.db"), "live, with writes missing");
+        put(files.join("library.db-wal"), "the missing writes");
+        put(
             files.join("plugins/example/plugin.toml"),
-            b"id = \"example\"\n",
-        )
-        .unwrap();
+            "id = \"example\"\n",
+        );
+        put(files.join("plugins/example/guest"), "binary");
+        put(files.join("logs/bookclerkd.log"), "line");
+        put(files.join("plugin-databases/p/A.db"), "rows");
+        // Past the 100 bytes a tar header holds, and once a failed export.
+        let long = format!("cache/{}/{}", "d".repeat(80), "f".repeat(80));
+        put(files.join(&long), "cover");
+        let copy = tmp.path().join("copy.db");
+        put(copy.clone(), "the consistent copy");
 
         let archive = tmp.path().join("backup.tar.gz");
-        let summary = export_native(NativeExportOptions {
-            files_dir: files.clone(),
-            dest: archive.clone(),
-            bookclerk_version: "0.1.0-test".into(),
-            include_plugin_manifests: true,
-            include_cache: false,
-            include_logs: false,
-            include_plugin_databases: false,
-        })
-        .unwrap();
-        assert!(summary.files >= 3);
-        assert!(
-            archive.is_file(),
-            "archive must be written outside files_dir"
-        );
+        let mut opts = everything(&files, &archive);
+        opts.library = NativeLibrary::Copy(copy);
+        let summary = export_native(opts).unwrap();
+        assert_eq!(summary.files, 7);
+        assert!(summary.warnings.is_empty(), "{:?}", summary.warnings);
         assert!(!files.join("backup.tar.gz").exists());
 
         let dest = tmp.path().join("restored");
-        let imp = import_native(NativeImportOptions {
+        let restored = crate::import_native(NativeImportOptions {
             archive,
             dest_files_dir: dest.clone(),
-            force: true,
+            force: false,
             dry_run: false,
         })
         .unwrap();
-        assert!(imp.files >= 3);
-        assert_eq!(
-            std::fs::read_to_string(dest.join("config.toml")).unwrap(),
-            "library.auto_acquire = false\n"
-        );
+        assert_eq!(restored.files, 7);
+        assert_eq!(restored.format_version, NATIVE_BACKUP_FORMAT_VERSION);
+        assert!(restored.warnings.is_empty(), "{:?}", restored.warnings);
+        let text = |name: &str| std::fs::read_to_string(dest.join(name)).unwrap();
+        assert_eq!(text("config.toml"), "library.auto_acquire = false\n");
+        assert_eq!(text("library.db"), "the consistent copy");
+        assert_eq!(text("plugin-databases/p/A.db"), "rows");
+        assert_eq!(text(&long), "cover");
         assert!(dest.join("plugins/example/plugin.toml").is_file());
+        assert!(!dest.join("plugins/example/guest").exists());
+        assert!(!dest.join("master.key").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_archive_is_private_even_over_an_open_file() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let files = tmp.path().join("files");
+        put(files.join("config.toml"), "x");
+        let archive = tmp.path().join("backup.tar.gz");
+        let mode = || std::fs::metadata(&archive).unwrap().permissions().mode() & 0o777;
+        export_native(everything(&files, &archive)).unwrap();
+        assert_eq!(mode(), 0o600);
+        std::fs::set_permissions(&archive, std::fs::Permissions::from_mode(0o644)).unwrap();
+        export_native(everything(&files, &archive)).unwrap();
+        assert_eq!(mode(), 0o600);
+    }
+
+    #[test]
+    fn a_library_elsewhere_is_said_to_be_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let files = tmp.path().join("files");
+        put(files.join("library.db"), "left from before the move");
+        let mut opts = everything(&files, &tmp.path().join("backup.tar.gz"));
+        opts.library = NativeLibrary::Elsewhere;
+        let summary = export_native(opts).unwrap();
+        assert!(summary.included.is_empty());
+        assert_eq!(summary.warnings.len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn leaves_out_a_cache_file_an_import_would_refuse() {
+        let tmp = tempfile::tempdir().unwrap();
+        let files = tmp.path().join("files");
+        put(files.join("cache/a:b"), "x");
+        put(files.join("cache/ok"), "x");
+        let archive = tmp.path().join("backup.tar.gz");
+        let summary = export_native(everything(&files, &archive)).unwrap();
+        assert_eq!(summary.files, 2);
+        assert_eq!(summary.warnings.len(), 1);
+        put(files.join("plugin-databases/p/a:b"), "x");
+        assert!(export_native(everything(&files, &archive)).is_err());
+        assert!(!archive.exists(), "half an archive must not stay");
+    }
+
+    #[test]
+    fn a_changed_plugin_database_changes_the_fingerprint() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("plugin-databases");
+        let entry = |name: &str| (name.to_owned(), dir.join(name));
+        put(dir.join("a"), "one");
+        let before = fingerprint(&[entry("a")], &dir).unwrap();
+        assert_eq!(fingerprint(&[entry("a")], &dir).unwrap(), before);
+        put(dir.join("b"), "new");
+        assert_ne!(
+            fingerprint(&[entry("a"), entry("b")], &dir).unwrap(),
+            before
+        );
+        put(dir.join("a"), "three");
+        assert_ne!(fingerprint(&[entry("a")], &dir).unwrap(), before);
     }
 
     #[test]
@@ -674,6 +785,7 @@ mod tests {
         let archive = tmp.path().join("backup.tar.gz");
         let summary = export_native(NativeExportOptions {
             files_dir: files,
+            library: NativeLibrary::Empty,
             dest: archive.clone(),
             bookclerk_version: "0.1.0-test".into(),
             include_plugin_manifests: true,
@@ -704,6 +816,7 @@ mod tests {
             .unwrap();
         let err = export_native(NativeExportOptions {
             files_dir: files,
+            library: NativeLibrary::Empty,
             dest: tmp.path().join("backup.tar.gz"),
             bookclerk_version: "0.1.0-test".into(),
             include_plugin_manifests: false,
@@ -730,6 +843,7 @@ mod tests {
         std::os::unix::fs::symlink(&cache, cache.join("loop")).unwrap();
         let err = export_native(NativeExportOptions {
             files_dir: files,
+            library: NativeLibrary::Empty,
             dest: tmp.path().join("backup.tar.gz"),
             bookclerk_version: "0.1.0-test".into(),
             include_plugin_manifests: false,
@@ -759,6 +873,7 @@ mod tests {
         std::os::unix::fs::symlink(&a, b.join("to-a")).unwrap();
         let err = export_native(NativeExportOptions {
             files_dir: files,
+            library: NativeLibrary::Empty,
             dest: tmp.path().join("backup.tar.gz"),
             bookclerk_version: "0.1.0-test".into(),
             include_plugin_manifests: false,

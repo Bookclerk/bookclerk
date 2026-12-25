@@ -50,11 +50,13 @@ mod pipeline_opts;
 mod placement;
 mod platform;
 mod plugins;
+mod private_file;
 mod redact;
 mod relayed_log;
 mod report_history;
 mod report_lookup;
 pub mod report_telemetry;
+mod secret_registry;
 mod settings;
 pub mod task;
 pub mod telemetry_tap;
@@ -156,11 +158,13 @@ pub use plugins::{
     host_cpu_rate_max, node_logical_cpus, IntegrationsConfig, PluginRegistryEntry, PluginsConfig,
     PluginsJailConfig, SessionCgroups, WebhooksExposure,
 };
+pub use private_file::{
+    create_new_private_file, create_private_dir_all, create_private_file, warn_if_open_to_others,
+};
 pub use redact::{
-    contains_registered_secret, is_sensitive_field, is_upload_identifying_field,
-    redact_field_value, redact_str, register_secret, register_secret_bytes, register_secrets,
+    is_sensitive_field, is_upload_identifying_field, redact_field_value, redact_str,
     register_secrets_from_env, sanitize_for_remote_upload, secrets_registry_test_lock,
-    truncate_upload_message, unregister_secret, REDACTED,
+    truncate_upload_message, REDACTED,
 };
 pub use relayed_log::{parse_relayed_line, RelayedLevel, RelayedLine};
 pub use report_history::{
@@ -172,6 +176,11 @@ pub use report_lookup::{
     delete_report, fetch_report, parse_delete_reply, parse_lookup_reply, EventLevel, IssueState,
     LookupAnswer, LookupError, LookupEvent, LookupFix, LookupIssue, LookupReplyError, LookupReport,
     MAX_LOOKUP_REPLY_BYTES,
+};
+pub use secret_registry::{
+    contains_registered_secret, hold_secret, register_sealed_secret, register_secret,
+    register_secret_bytes, register_secret_url, register_secrets, register_temporary_secret,
+    retire_sealed_secrets, unregister_secret, SecretHold,
 };
 pub use settings::{
     read_node_api_spki_pin, AudioQuality, AuthConfig, Config, DaemonAuthConfig, DaemonConfig,

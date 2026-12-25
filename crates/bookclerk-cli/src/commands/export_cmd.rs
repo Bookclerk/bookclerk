@@ -5,18 +5,23 @@ use std::path::{Path, PathBuf};
 use bookclerk_config::Config;
 use bookclerk_migrate::{
     export_libation, export_native, write_classic_storefront_file, LibationExportOptions,
-    LibationExportSummary, NativeExportOptions,
+    LibationExportSummary, NativeExportOptions, NativeLibrary,
 };
 use clap::Subcommand;
 
 use crate::commands::copydb::{self, CopyDbArgs, CopyDbFormat};
+use crate::commands::db;
 use crate::commands::export::{load_rows, write_export};
-use crate::format_out::{emit, line, OutputFormat};
+use crate::format_out::{emit, err_line, line, OutputFormat};
 
 #[derive(Debug, Subcommand)]
 /// `bookclerk export` subcommands: native backup, Libation, spreadsheet, or Postgres copy.
 pub enum ExportCommand {
     /// Write a portable Bookclerk `.tar.gz` backup of the files directory.
+    ///
+    /// The archive holds what `config.toml` and the library hold, passwords
+    /// included, so only you can read it. The library is copied as of one
+    /// moment; a running `bookclerkd` may go on writing.
     Native {
         /// Destination archive path.
         #[arg(short, long)]
@@ -30,7 +35,8 @@ pub enum ExportCommand {
         /// Include `logs/`.
         #[arg(long)]
         include_logs: bool,
-        /// Include `plugin-databases/` (SQLite binding files).
+        /// Include `plugin-databases/` (SQLite binding files). Stop
+        /// `bookclerkd` first: the export fails if one changes meanwhile.
         #[arg(long)]
         include_plugin_databases: bool,
     },
@@ -97,8 +103,21 @@ pub async fn run(
             include_logs,
             include_plugin_databases,
         } => {
+            let files_dir = config.paths().files_dir.clone();
+            let live = db::library_is_in_files_dir(config);
+            let snapshot = if live && files_dir.join("library.db").exists() {
+                db::snapshot_sqlite_library(config).await?
+            } else {
+                None
+            };
+            let library = match (&snapshot, live) {
+                (Some(snapshot), _) => NativeLibrary::Copy(snapshot.database.clone()),
+                (None, true) => NativeLibrary::Empty,
+                (None, false) => NativeLibrary::Elsewhere,
+            };
             let summary = export_native(NativeExportOptions {
-                files_dir: config.paths().files_dir.clone(),
+                files_dir,
+                library,
                 dest: path,
                 bookclerk_version: env!("CARGO_PKG_VERSION").into(),
                 include_plugin_manifests,
@@ -110,6 +129,9 @@ pub async fn run(
                 println!("exported {} file(s) → {}", summary.files, summary.archive);
                 for item in &summary.included {
                     println!("  {item}");
+                }
+                for warning in &summary.warnings {
+                    err_line(format!("warning: {warning}"));
                 }
             })
         }

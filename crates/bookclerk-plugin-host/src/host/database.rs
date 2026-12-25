@@ -254,7 +254,7 @@ fn postgres_target(config: &Config) -> PluginResult<bookclerk_config::ConnectedP
     let url = resolve_postgres_url(config).map_err(|_| {
         PluginError::message("the configured PostgreSQL connection could not be read")
     })?;
-    bookclerk_config::register_secret(url.as_str());
+    bookclerk_config::register_secret_url(url.as_str());
     Ok(bookclerk_config::ConnectedPostgresUrl::new(url))
 }
 

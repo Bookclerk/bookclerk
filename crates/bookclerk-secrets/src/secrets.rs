@@ -234,7 +234,7 @@ fn cache_put(record: &EncryptedSecretRecord, plaintext: &[u8]) {
     );
 }
 
-/// Drops the cached plaintext for one identity after upsert or delete.
+/// Drops the cached plaintext for one identity after an upsert.
 #[doc(hidden)]
 pub fn cache_invalidate_key(key: &SecretCacheKey) {
     if let Ok(mut guard) = plaintext_cache().lock() {
@@ -242,12 +242,50 @@ pub fn cache_invalidate_key(key: &SecretCacheKey) {
     }
 }
 
-/// Drops every cached plaintext belonging to an integration account id.
+/// Drops the cached plaintext of a deleted row, and lets log redaction
+/// forget it.
+#[doc(hidden)]
+pub fn forget_deleted_key(key: &SecretCacheKey) {
+    cache_invalidate_key(key);
+    let row = redaction_row(key);
+    bookclerk_config::retire_sealed_secrets(|registered| registered == row);
+}
+
+/// Drops every cached plaintext belonging to an integration account id whose
+/// rows were deleted, and lets log redaction forget them.
 #[doc(hidden)]
 pub fn cache_invalidate_account(account_id: &str) {
     if let Ok(mut guard) = plaintext_cache().lock() {
         guard.retain(|k, _| k.account_id != account_id);
     }
+    bookclerk_config::retire_sealed_secrets(|registered| {
+        registered.split(ROW_SEPARATOR).nth(ROW_ACCOUNT_ID) == Some(account_id)
+    });
+}
+
+/// Separates the identity columns in a [`redaction_row`].
+const ROW_SEPARATOR: char = '\u{1f}';
+
+/// Position of the account id in a [`redaction_row`].
+const ROW_ACCOUNT_ID: usize = 3;
+
+/// Names one row to the redaction registry.
+fn redaction_row(key: &SecretCacheKey) -> String {
+    [
+        key.kind.as_str(),
+        &key.provider,
+        &key.account_type,
+        &key.account_id,
+        &key.name,
+    ]
+    .join(&ROW_SEPARATOR.to_string())
+}
+
+/// Registers a row's plaintext for log redaction. Every seal and every
+/// unseal passes here, so no caller can hold a stored credential that logs
+/// would show.
+fn register_plaintext(key: &SecretCacheKey, plaintext: &[u8]) {
+    bookclerk_config::register_sealed_secret(&redaction_row(key), plaintext);
 }
 
 /// Drop every cached plaintext unseal.
@@ -415,6 +453,8 @@ pub fn decrypt_secret(
 
 /// Build a [`EncryptedSecretRecord`] skeleton sealed with the process DEK.
 ///
+/// The plaintext is registered for log redaction under the row's identity.
+///
 /// Callers must fill in `kind`, `provider`, `account_type`, `account_id`,
 /// `name`, and timestamps before upserting.
 ///
@@ -430,6 +470,10 @@ pub fn build_sealed_record(
     name: &str,
 ) -> Result<EncryptedSecretRecord> {
     let dek = require_master_key(None)?;
+    register_plaintext(
+        &cache_key_parts(kind, Some(provider), account_type, Some(account_id), name),
+        plaintext,
+    );
     let (ciphertext, nonce) = seal_with_dek(plaintext, &dek)?;
     let now = now_str();
     Ok(EncryptedSecretRecord {
@@ -461,15 +505,18 @@ pub fn build_sealed_record(
 /// Successful unseals are cached process-wide (keyed by secret identity +
 /// ciphertext fingerprint) so repeated loads during acquire/scan do not
 /// re-decrypt. Callers — including content-source plugins — need not cache.
+/// The plaintext is registered for log redaction before it is returned.
 ///
 /// # Errors
 ///
 /// Returns an error when the operation fails.
 pub fn unseal_secret(record: &EncryptedSecretRecord) -> Result<Vec<u8>> {
     if let Some(cached) = cache_get(record) {
+        register_plaintext(&cache_key_for(record), &cached);
         return Ok(cached);
     }
     let plain = unseal_secret_uncached(record)?;
+    register_plaintext(&cache_key_for(record), &plain);
     cache_put(record, &plain);
     Ok(plain)
 }
@@ -615,6 +662,60 @@ mod tests {
             unseal_secret(&record).is_err(),
             "stale plaintext must not be served after DEK identity change"
         );
+        clear_plaintext_cache_for_tests();
+    }
+
+    #[test]
+    fn sealing_and_unsealing_register_for_redaction() {
+        let _dek = master_key_test_lock();
+        let _registry = bookclerk_config::secrets_registry_test_lock();
+        clear_plaintext_cache_for_tests();
+        let dir = tempdir().unwrap();
+        configure_master_key(dir.path()).unwrap();
+        let seal = |token: &str, account: &str| {
+            build_sealed_record(
+                format!(r#"{{"access_token":"{token}","email":"reader@example.com"}}"#).as_bytes(),
+                secret_kind::SOURCE_AUTH,
+                "libro",
+                secret_account_type::INTEGRATION,
+                account,
+                "auth",
+            )
+            .unwrap()
+        };
+        let sealed = seal("first-login-7f3a9c", "s3-registry");
+        assert!(bookclerk_config::contains_registered_secret(
+            "guest said first-login-7f3a9c"
+        ));
+
+        // Another process's row, which only an unseal can register here.
+        bookclerk_config::unregister_secret("first-login-7f3a9c");
+        let key = cache_key_for(&sealed);
+        let elsewhere = seal("restart-token-51d0", "s3-registry");
+        forget_deleted_key(&key);
+        bookclerk_config::unregister_secret("restart-token-51d0");
+        assert!(!bookclerk_config::contains_registered_secret(
+            "restart-token-51d0"
+        ));
+        for _cached in [false, true] {
+            unseal_secret(&elsewhere).unwrap();
+            assert!(bookclerk_config::contains_registered_secret(
+                "restart-token-51d0"
+            ));
+            // Labels in the credential stay readable.
+            assert!(!bookclerk_config::contains_registered_secret(
+                "reader@example.com"
+            ));
+            bookclerk_config::retire_sealed_secrets(|row| row == redaction_row(&key));
+            bookclerk_config::unregister_secret("restart-token-51d0");
+        }
+
+        seal("account-token-9b1e", "s3-registry");
+        cache_invalidate_account("s3-registry");
+        bookclerk_config::unregister_secret("account-token-9b1e");
+        assert!(!bookclerk_config::contains_registered_secret(
+            "account-token-9b1e"
+        ));
         clear_plaintext_cache_for_tests();
     }
 

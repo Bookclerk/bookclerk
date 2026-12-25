@@ -7,7 +7,8 @@
 # The service runs at once and answers on loopback only, the `bookclerk`
 # command reaches its library through sudo and refuses without it, a
 # reinstall or a removal keeps the library, and the command still opens it
-# when a systemd credential protects its key.
+# when a systemd credential protects its key. The unit's hardening and the
+# library folder's permissions are checked too.
 # Needs sudo, curl and ss.
 set -euo pipefail
 
@@ -61,6 +62,12 @@ sudo bookclerk login 2>/dev/null | grep -q "http://localhost:8787/" \
   || fail "bookclerk login printed no link"
 owner=$(sudo stat -c %U /var/lib/bookclerk/library.db)
 [[ "$owner" == bookclerk ]] || fail "library.db belongs to $owner"
+mode=$(sudo stat -c %a /var/lib/bookclerk)
+[[ "$mode" == 700 ]] || fail "other users can open /var/lib/bookclerk (mode $mode)"
+
+# The unit keeps its hardening: 3.8 of 10 as shipped, where lower is better.
+systemd-analyze security --no-pager --threshold=45 bookclerkd \
+  || fail "the service is more exposed than its unit should leave it"
 
 # Another library, named by an option, is the caller's own.
 other=$(mktemp -d)

@@ -61,6 +61,22 @@ use elevation instead. Details:
 - Enter store passwords in **Accounts**.
 - Set plugin secrets with `bookclerk plugins config set --secret`, which
   reads the value from stdin.
+- `bookclerk config set` refuses `auth.password`, and a
+  `database.postgres.url` that holds a password. Edit `config.toml`, or use
+  `BOOKCLERK_AUTH_PASSWORD_FILE` for the first.
+
+### Keep the files folder to yourself
+
+On Linux and macOS, Bookclerk creates its files folder, `config.toml`,
+recovery points and exports so that only the user it runs as can open them.
+It leaves the permissions of folders that exist as they are. When other
+users can open the files folder or read `config.toml`, `bookclerkd` logs a
+warning as it starts, with the command that closes it:
+
+```sh
+chmod 700 /path/to/BookclerkFiles
+chmod 600 /path/to/BookclerkFiles/config.toml
+```
 
 Logs and diagnostics reports redact every registered secret. An upload is
 abandoned if a secret would remain in it. Details:
@@ -189,6 +205,10 @@ Install only the plugins you use, and undeploy the rest.
 
 Keep recovery points, and a copy of `master.key` (or a recovery copy of a
 key in the keychain), somewhere other than the server. See [Backups, updates, import and export](backups.md).
+
+A native backup holds `config.toml` with any password in it, and the whole
+library. Only you can read the file Bookclerk writes; keep it that way where
+you copy it.
 
 ## Next steps
 

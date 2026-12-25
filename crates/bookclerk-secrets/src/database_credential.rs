@@ -278,8 +278,10 @@ fn fingerprint(dek: &MasterKey) -> [u8; FINGERPRINT_LEN] {
     Sha256::digest(dek.as_bytes()).into()
 }
 
-/// Seals `credential` with `dek`: nonce then ciphertext.
+/// Seals `credential` with `dek`: nonce then ciphertext. The credential and
+/// the password in it are registered for log redaction.
 fn seal(credential: &DatabaseCredential, dek: &MasterKey) -> Result<Zeroizing<Vec<u8>>> {
+    bookclerk_config::register_secret_url(credential.secret());
     let payload = Payload {
         v: PAYLOAD_VERSION,
         plugin: Some(credential.plugin),
@@ -295,7 +297,8 @@ fn seal(credential: &DatabaseCredential, dek: &MasterKey) -> Result<Zeroizing<Ve
     Ok(blob)
 }
 
-/// Opens a sealed blob (nonce then ciphertext) with `dek`.
+/// Opens a sealed blob (nonce then ciphertext) with `dek`, and registers the
+/// credential for log redaction as [`seal`] does.
 fn unseal(blob: &[u8], dek: &MasterKey, source: &str) -> Result<DatabaseCredential> {
     if blob.len() <= NONCE_LEN {
         return Err(LibraryError::Other(anyhow::anyhow!(
@@ -318,6 +321,7 @@ fn unseal(blob: &[u8], dek: &MasterKey, source: &str) -> Result<DatabaseCredenti
     match payload.v {
         PAYLOAD_VERSION => match (payload.plugin, payload.secret.as_deref()) {
             (Some(plugin), Some(secret)) => {
+                bookclerk_config::register_secret_url(secret);
                 DatabaseCredential::new(plugin, secret, payload.secret_id.as_deref())
             }
             _ => Err(unreadable()),
@@ -773,10 +777,7 @@ pub fn resolve_postgres_url(config: &bookclerk_config::Config) -> Result<Zeroizi
     let files_dir = &config.paths().files_dir;
     let dek = crate::master_key::require_master_key(Some(files_dir))?;
     match load_database_credential_for(files_dir, &dek, DatabasePluginKind::Postgres)? {
-        Some(credential) => {
-            bookclerk_config::register_secret(credential.secret());
-            Ok(Zeroizing::new(credential.secret().to_string()))
-        }
+        Some(credential) => Ok(Zeroizing::new(credential.secret().to_string())),
         None => Err(LibraryError::Invalid(format!(
             "[database.postgres].stored_credential is set but {} holds no URL; join the \
              library again or set [database.postgres].url_file",

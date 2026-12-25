@@ -422,6 +422,16 @@ Reports are redacted before they leave the machine:
 
 - Secrets are redacted by exact value, and an upload is aborted if a
   registered secret remains. The Worker applies its own heuristics too.
+  Bookclerk knows the secrets in its configuration and environment, each
+  sealed secret it stores or opens, codes and links it hands out (for a
+  week) and what people type to sign in (while the attempt runs, and a
+  minute after).
+- A secret is also found percent-encoded, escaped as in JSON, in
+  hexadecimal, in base64 (alone or inside a longer value) and, when it has
+  several lines, line by line. Secrets shorter than 6 characters are not
+  looked for: they would match ordinary words.
+- `Authorization: Basic` values, and a user name and password in any URL,
+  are redacted by shape, whether or not Bookclerk knows them.
 - Titles, paths, account ids and secrets are fully redacted. A field whose
   name looks like a secret's (`password`, `*_token`, `*_key` and similar)
   is redacted by name, except `plugin_key`, which is a public plugin

@@ -494,7 +494,7 @@ pub fn parse_enrollment_token(raw: &str) -> Result<EnrollmentToken> {
     }
     // A joining host learns the secret only here, so make it known to the
     // log and diagnostics scrubber before any caller can print it.
-    bookclerk_config::register_secret(secret);
+    bookclerk_config::register_temporary_secret(secret);
     Ok(EnrollmentToken {
         link_id: link_id.to_string(),
         secret: EnrollmentSecret(Zeroizing::new(secret.to_string())),
@@ -647,7 +647,7 @@ pub async fn mint_enrollment_link(
     let secret = EnrollmentSecret(Zeroizing::new(base64_url(raw.as_ref())));
     // Known to the log and diagnostics scrubber before anything can print
     // the returned token or the enrollment URL that carries it.
-    bookclerk_config::register_secret(secret.expose());
+    bookclerk_config::register_temporary_secret(secret.expose());
     let link_id = uuid::Uuid::new_v4().simple().to_string();
     let now = Utc::now();
     let ttl = Duration::from_std(ttl)

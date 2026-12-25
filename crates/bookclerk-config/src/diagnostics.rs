@@ -793,7 +793,7 @@ fn post_http_payload(
     payload: &UploadPayload,
     still_sharing: &dyn Fn() -> bool,
 ) -> Result<Vec<u8>, String> {
-    use crate::redact::contains_registered_secret;
+    use crate::contains_registered_secret;
 
     let body = serde_json::to_string(payload).map_err(|e| e.to_string())?;
     let body = redact_str(&body);
@@ -1397,9 +1397,9 @@ mod tests {
 
     #[test]
     fn exact_config_secret_redacted_in_upload() {
-        use crate::redact::{
-            clear_registered_secrets, register_secret, secrets_registry_test_lock,
-        };
+        use crate::redact::secrets_registry_test_lock;
+        use crate::register_secret;
+        use crate::secret_registry::clear_registered_secrets;
         use std::io::{Read, Write};
         use std::net::TcpListener;
         use std::sync::{Arc, Mutex};

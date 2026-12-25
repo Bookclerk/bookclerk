@@ -202,7 +202,6 @@ pub async fn post_clerk_request(
         Ok(card) => card,
         Err(err) => return crate::config_authority::events_error(err),
     };
-    bookclerk_config::register_secret(card.expose());
     let unreachable = || {
         join_error(
             StatusCode::BAD_GATEWAY,

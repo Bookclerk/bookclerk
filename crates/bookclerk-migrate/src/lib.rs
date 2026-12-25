@@ -3,7 +3,7 @@
 //! # Audience
 //!
 //! CLI migration commands and host tooling. Converts classic Libation directories
-//! into Bookclerk `files` layouts, and round-trips native `.tar.zst` backups.
+//! into Bookclerk `files` layouts, and round-trips native `.tar.gz` backups.
 
 // Pre-existing sites, grandfathered until fixed: https://github.com/Bookclerk/bookclerk/issues/284
 #![allow(
@@ -19,8 +19,10 @@ mod discover;
 mod error;
 mod export_libation;
 mod files;
+mod libation_db;
 mod library;
 mod native;
+mod native_import;
 mod settings;
 mod store;
 
@@ -30,11 +32,13 @@ pub use discover::{discover_source, ClassicSource};
 pub use error::{MigrateError, Result};
 pub use export_libation::{export_libation, LibationExportOptions, LibationExportSummary};
 pub use files::load_audio_paths;
+pub use libation_db::{read_libation_db, LibationBook, LibationDbLimits};
 pub use library::import_library_db;
 pub use native::{
-    export_native, import_native, NativeExportOptions, NativeExportSummary, NativeImportOptions,
-    NativeImportSummary, NATIVE_BACKUP_FORMAT_VERSION,
+    export_native, NativeExportOptions, NativeExportSummary, NativeImportOptions,
+    NativeImportSummary, NativeLibrary, NATIVE_BACKUP_FORMAT_VERSION,
 };
+pub use native_import::import_native;
 pub use settings::{
     apply_settings_json, config_to_settings_json, load_settings_json, ClassicPluginSettings,
 };

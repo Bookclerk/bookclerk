@@ -323,7 +323,7 @@ pub async fn delete_secret_on<C: ConnectionTrait>(
         None => q.filter(encrypted_secrets::Column::AccountId.is_null()),
     };
     q.exec(db).await.map_err(LibraryError::Orm)?;
-    cache_invalidate_key(&cache_key_parts(
+    forget_deleted_key(&cache_key_parts(
         kind,
         provider,
         account_type,

@@ -499,8 +499,25 @@ What the unit sets:
 
 - `Environment=BOOKCLERK_FILES_DIR=/var/lib/bookclerk`
 - `ProtectSystem=strict` with `StateDirectory=bookclerk`, so the service
-  writes only under `/var/lib/bookclerk`
+  writes only under `/var/lib/bookclerk`, a folder other users can't open
 - `ProtectHome=true`, so it can't read home folders
+- No capabilities, no hardware devices, no kernel settings, modules, logs or
+  clock, and only Unix, IPv4, IPv6 and netlink sockets
+
+To listen on a port below 1024, prefer a [reverse proxy](#reverse-proxy--tls).
+Otherwise give the service that one capability back with `sudo systemctl edit
+bookclerkd`:
+
+```ini
+[Service]
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+```
+
+The unit sets no `UMask=`. Bookclerk itself keeps its configuration, keys,
+backups and exports readable by its own user only, and leaves your books
+readable by other programs, such as a media server, as the system's default
+does.
 
 Give `master.key` a password with `BOOKCLERK_AUTH_PASSWORD`,
 `BOOKCLERK_AUTH_PASSWORD_FILE` or a systemd credential (see

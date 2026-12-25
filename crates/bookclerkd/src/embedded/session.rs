@@ -53,7 +53,7 @@ impl WindowSession {
         if raw.is_empty() {
             return None;
         }
-        bookclerk_config::register_secret(raw);
+        bookclerk_config::register_temporary_secret(raw);
         Some(Self(Zeroizing::new(raw.to_owned())))
     }
 

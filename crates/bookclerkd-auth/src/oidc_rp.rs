@@ -750,7 +750,6 @@ pub async fn persist_oidc_secret_named(
         .upsert(&record)
         .await
         .map_err(|e| format!("could not store secret: {e}"))?;
-    bookclerk_config::register_secret(plaintext);
     Ok(())
 }
 

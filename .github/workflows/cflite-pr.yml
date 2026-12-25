@@ -30,6 +30,7 @@ on:
       - "crates/bookclerk-tags/**"
       - "crates/bookclerk-genres/**"
       - "crates/bookclerk-archive/**"
+      - "crates/bookclerk-migrate/**"
       - "crates/bookclerk-media/**"
       - "crates/bookclerk-codecs/**"
       - "crates/bookclerk-config/**"

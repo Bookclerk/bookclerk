@@ -132,7 +132,8 @@ Pick one:
 
 A **native backup** is a `.tar.gz` of the files directory: config,
 `library.db`, and any extras you add. Use it to move between Bookclerk
-installs. It is an archive of files, not a walk of the schema.
+installs. It never holds `master.key`: copy that yourself, or connect the
+stores again on the new install.
 
 ```sh
 bookclerk export native --path ./bookclerk-backup.tar.gz
@@ -141,6 +142,37 @@ bookclerk import native --from ./bookclerk-backup.tar.gz --force
 
 Optional export flags add more: `--include-plugin-manifests`,
 `--include-cache`, `--include-logs` and `--include-plugin-databases`.
+
+### What an export holds
+
+- The library is copied as of one moment, the way a recovery point is, so
+  `bookclerkd` may keep running. The copy needs free space for about three
+  libraries under `backups/` while it runs.
+- Plugin databases are copied as files. Stop `bookclerkd` first: the export
+  fails if one changes while it is copied.
+- A library in PostgreSQL, or in another folder, is not in the archive. The
+  export says so. Use `bookclerk db backup create --path` for it.
+- A cache or log file whose name another system couldn't store is left out,
+  with a warning.
+
+> [!WARNING]
+> The archive holds `config.toml` with any password in it. Only you can read
+> the file, so take care where you copy it.
+
+### What an import accepts
+
+Stop `bookclerkd` before you import. The whole archive is checked before a
+file is written, and refused when it holds anything an export doesn't write:
+
+- a name other than `manifest.json`, `config.toml`, `library.db`, a
+  `plugin.toml`, or a file under `cache/`, `logs/` or `plugin-databases/`.
+  A backup can't replace `master.key`, `node-identity.json` or a plugin's
+  program.
+- a link or a device, or two names that differ only by case
+- more than 200,000 entries or 64 GiB, or a damaged archive
+
+Without `--force`, files you already have stay as they are. `--dry-run`
+runs the same checks and changes nothing.
 
 ## Import from Libation
 
@@ -169,7 +201,10 @@ bookclerk import libation --from ~/LibationFiles --force
   has one, Bookclerk keeps it and warns.
 - **`AccountsSettings.json`** becomes account details in `library.db`,
   without credentials.
-- **`LibationContext.db`** becomes Bookclerk's `library.db`.
+- **`LibationContext.db`** becomes Bookclerk's `library.db`. The file is
+  only read, and treated as a stranger's: it is refused when it is larger
+  than 4 GiB, holds more than 200,000 titles, uses a view or a virtual
+  table, or takes longer than two minutes to read.
 - **Naming templates and user metadata**, where present.
 
 Example accounts file:

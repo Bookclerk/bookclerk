@@ -99,8 +99,8 @@ pub struct Config {
 /// Set `BOOKCLERK_AUTH_PASSWORD` or `BOOKCLERK_AUTH_PASSWORD_FILE` (preferred)
 /// or `[auth].password` to wrap the
 /// DEK with a passphrase at rest (`BCK1` → `BCK2`). A later password can be
-/// applied via CLI (`config master-key wrap` / `config set auth.password`) or
-/// daemon config reload — no GUI in this surface.
+/// applied via CLI (`config master-key wrap`) or daemon config reload — no GUI
+/// in this surface.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct AuthConfig {
@@ -1192,7 +1192,7 @@ impl Config {
     pub fn register_known_secrets(&self) {
         crate::redact::register_secrets_from_env();
         if let Some(pw) = self.auth_password() {
-            crate::redact::register_secret(&pw);
+            crate::register_secret(&pw);
         }
         for provider in &self.auth.oidc.providers {
             for value in [
@@ -1204,7 +1204,7 @@ impl Config {
             {
                 let trimmed = value.trim();
                 if !trimmed.is_empty() {
-                    crate::redact::register_secret(trimmed);
+                    crate::register_secret(trimmed);
                 }
             }
             for env_key in [
@@ -1214,7 +1214,7 @@ impl Config {
                 if let Ok(v) = std::env::var(&env_key) {
                     let trimmed = v.trim();
                     if !trimmed.is_empty() {
-                        crate::redact::register_secret(trimmed);
+                        crate::register_secret(trimmed);
                     }
                 }
             }
@@ -1227,7 +1227,7 @@ impl Config {
             if let Ok(v) = std::env::var(env_key) {
                 let trimmed = v.trim();
                 if !trimmed.is_empty() {
-                    crate::redact::register_secret(trimmed);
+                    crate::register_secret(trimmed);
                 }
             }
         }
@@ -1237,27 +1237,27 @@ impl Config {
         if let Ok(v) = std::env::var("CLOUDFLARE_API_TOKEN") {
             let trimmed = v.trim();
             if !trimmed.is_empty() {
-                crate::redact::register_secret(trimmed);
+                crate::register_secret(trimmed);
             }
         }
         // Postgres URL contains credentials — register as a secret for redaction.
         if let Some(url) = &self.database.postgres.url {
             let trimmed = url.trim();
             if !trimmed.is_empty() {
-                crate::redact::register_secret(trimmed);
+                crate::register_secret_url(trimmed);
             }
         }
         if let Ok(v) = std::env::var("BOOKCLERK_DATABASE_POSTGRES_URL") {
             let trimmed = v.trim().to_string();
             if !trimmed.is_empty() {
-                crate::redact::register_secret(&trimmed);
+                crate::register_secret_url(&trimmed);
             }
         }
         if let Some(path) = &self.database.postgres.url_file {
             if let Ok(raw) = std::fs::read_to_string(path) {
                 let trimmed = raw.trim().to_string();
                 if !trimmed.is_empty() {
-                    crate::redact::register_secret(&trimmed);
+                    crate::register_secret_url(&trimmed);
                 }
             }
         }
@@ -1323,13 +1323,16 @@ impl Config {
     /// cannot replace an existing file, so this uses `MoveFileExW` with
     /// `MOVEFILE_REPLACE_EXISTING` instead of delete-then-rename.
     ///
+    /// The file may hold passwords, so a new one is readable by this user
+    /// only. One that exists keeps the permissions it has.
+    ///
     /// # Errors
     ///
     /// Returns an error when the operation fails.
     pub fn write_toml_file(&self, path: &Path) -> Result<()> {
         let dir = match path.parent() {
             Some(parent) if !parent.as_os_str().is_empty() => {
-                std::fs::create_dir_all(parent)?;
+                crate::create_private_dir_all(parent)?;
                 parent
             }
             _ => Path::new("."),
@@ -1337,7 +1340,8 @@ impl Config {
         let text = self.to_toml_string()?;
         let tmp = staging_toml_path(dir, path);
         let staged = (|| {
-            let mut file = std::fs::File::create(&tmp)?;
+            let mut file = crate::create_new_private_file(&tmp)?;
+            crate::private_file::keep_mode(&file, path)?;
             file.write_all(text.as_bytes())?;
             file.sync_all()?;
             Ok::<(), std::io::Error>(())
@@ -1720,6 +1724,23 @@ upload_url = "https://example.invalid"
             .is_some_and(|n| n.starts_with(".config.toml.tmp-")));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn write_toml_is_private_and_keeps_a_set_mode() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("new/config.toml");
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        Config::default().write_toml_file(&path).unwrap();
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(path.parent().unwrap()), 0o700);
+        for set in [0o400, 0o640] {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(set)).unwrap();
+            Config::default().write_toml_file(&path).unwrap();
+            assert_eq!(mode(&path), set);
+        }
+    }
+
     #[test]
     fn write_toml_concurrent_same_process_leaves_valid_toml() {
         let dir = tempfile::tempdir().unwrap();
@@ -1758,9 +1779,8 @@ upload_url = "https://example.invalid"
 
     #[test]
     fn register_known_secrets_includes_apple_private_key() {
-        use crate::redact::{
-            clear_registered_secrets, redact_str, secrets_registry_test_lock, REDACTED,
-        };
+        use crate::redact::{redact_str, secrets_registry_test_lock, REDACTED};
+        use crate::secret_registry::clear_registered_secrets;
         use crate::OidcProviderConfig;
 
         let _lock = secrets_registry_test_lock();

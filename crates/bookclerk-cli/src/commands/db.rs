@@ -259,6 +259,146 @@ async fn run_backup_create(
     })
 }
 
+/// A copy of the library in a private scratch folder, removed on drop.
+pub(crate) struct LibrarySnapshot {
+    /// The copied database file, closed and complete.
+    pub database: PathBuf,
+    /// Removes the scratch folder.
+    _scratch: UnpackCleanup,
+}
+
+/// Whether `config`'s library is the SQLite file `library.db` in the files
+/// folder, the one a native backup packages.
+pub(crate) fn library_is_in_files_dir(config: &Config) -> bool {
+    let files_dir = &config.paths().files_dir;
+    bookclerk_plugin_host::backup_adapter_id(&config.database.plugin) == "sqlite"
+        && config.database.sqlite_path(files_dir) == files_dir.join("library.db")
+}
+
+/// Copies the SQLite library as of one moment, while a daemon may be writing
+/// it.
+///
+/// The jailed guest captures it through its consistent read view, as `db
+/// backup create` does, and writes it to a new database file. The host never
+/// opens either file. Which file holds which plugin database is kept as it
+/// was, for an export that packages those files too.
+///
+/// # Returns
+///
+/// `None` when the library has no schema yet, so there is nothing to copy.
+///
+/// # Errors
+///
+/// Returns an error when the guest can't read the library or write the copy,
+/// or leaves the copy unfinished.
+pub(crate) async fn snapshot_sqlite_library(
+    config: &Config,
+) -> anyhow::Result<Option<LibrarySnapshot>> {
+    let (db, caps, ext) = open_unmigrated_with_guest(config).await?;
+    if !caps.supports_consistent_backup_read() {
+        anyhow::bail!("the database adapter can't read the library as of one moment");
+    }
+    let schema_state = current_schema_state(&db).await?;
+    if matches!(schema_state, SchemaState::Uninitialized) {
+        return Ok(None);
+    }
+    let backups = config.paths().files_dir.join("backups");
+    bookclerk_config::create_private_dir_all(&backups)?;
+    let scratch_dir = backups.join(format!(
+        ".export-{}-{}",
+        chrono::Utc::now().format("%Y%m%dT%H%M%S%.fZ"),
+        std::process::id()
+    ));
+    let scratch = UnpackCleanup(Some(scratch_dir.clone()));
+    bookclerk_config::create_private_dir_all(&scratch_dir)?;
+
+    let backend = bookclerk_plugin_host::backup_adapter_id(&config.database.plugin);
+    let point = backup_library(
+        &db,
+        &BackupRequest {
+            files_dir: scratch_dir.clone(),
+            schema_state,
+            reason: BackupReason::Manual,
+            to_version: 0,
+            include_plugin_databases: false,
+            consistent_backup_read: true,
+            backend_at_capture: backend.clone(),
+            max_result_rows: caps.max_result_rows,
+            max_result_bytes: caps.max_result_bytes,
+            max_atomic_result_bytes: caps.max_atomic_result_bytes,
+            plugin_units: Vec::new(),
+            adapter: Some(ext.library_backup_ops()),
+            handles: Some(ext.library_unit_handles(caps.clone())),
+            in_process: false,
+        },
+    )
+    .await?
+    .ok_or_else(|| anyhow::anyhow!("database is uninitialized; nothing to export"))?;
+    let bindings = bookclerk_library::LibraryStore::from_connection(db.clone())
+        .list_plugin_databases(None)
+        .await?;
+    db.close().await?;
+    drop(ext);
+
+    let database = scratch_dir.join("library.db");
+    let mut copy = config.clone();
+    copy.database.sqlite.path = Some(database.clone());
+    let (db, caps, ext) = open_unmigrated_with_guest(&copy).await?;
+    let opts = CanonicalRestoreOpts {
+        adapter: Some(ext.library_backup_ops()),
+        handles: Some(ext.library_unit_handles(caps.clone())),
+        ..CanonicalRestoreOpts::from_caps(&caps)?
+    };
+    restore_backup(&db, &scratch_dir, &point.manifest.id, &opts).await?;
+    // A recovery point without plugin units leaves the registry out.
+    let store = bookclerk_library::LibraryStore::from_connection(db.clone());
+    for row in bindings {
+        store
+            .rebind_plugin_database(
+                &row.plugin_id,
+                &row.binding,
+                &row.adapter_plugin_key,
+                &row.backend_kind,
+                &row.unit_ref,
+            )
+            .await?;
+    }
+    // The guest exits, and finishes the file, once nothing holds its session.
+    drop(store);
+    drop(opts);
+    db.close().await?;
+    drop(ext);
+    wait_until_checkpointed(&database).await?;
+    Ok(Some(LibrarySnapshot {
+        database,
+        _scratch: scratch,
+    }))
+}
+
+/// Waits for the guest that wrote `database` to fold its write-ahead log into
+/// the file, which it does as it exits. Until then the file alone lacks the
+/// last writes.
+///
+/// # Errors
+///
+/// Returns an error when the log still holds writes after 30 seconds.
+async fn wait_until_checkpointed(database: &Path) -> anyhow::Result<()> {
+    let mut wal = database.as_os_str().to_owned();
+    wal.push("-wal");
+    for _ in 0..300 {
+        let pending = match std::fs::metadata(&wal) {
+            Ok(found) => found.len() > 0,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+            Err(err) => return Err(err.into()),
+        };
+        if !pending {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    anyhow::bail!("the database plugin did not finish writing the copy of the library")
+}
+
 /// Lists catalog recovery points by time.
 async fn run_backup_list(config: &Config, format: OutputFormat) -> anyhow::Result<()> {
     let entries = list_backups(&config.paths().files_dir)?;

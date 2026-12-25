@@ -12,7 +12,7 @@ use axum::http::uri::Authority;
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::{Extension, Json};
-use bookclerk_config::{register_secret, session_cookie_flags};
+use bookclerk_config::{register_temporary_secret, session_cookie_flags};
 use bookclerk_control_plane::AdminControl;
 use bookclerk_integrations::{session_for_identity, session_for_identity_until};
 use bookclerk_library::{
@@ -854,7 +854,7 @@ async fn mint_tray_handoff(state: &AppState) -> (String, u64) {
         .auth
         .tray_handoff_ttl_secs_clamped();
     let code = generate_tray_handoff_code();
-    register_secret(&code);
+    register_temporary_secret(&code);
     let ticket = TrayHandoffTicket {
         code_hash: hash_token(&code),
         deadline: Instant::now() + Duration::from_secs(ttl_secs),

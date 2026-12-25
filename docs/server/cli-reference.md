@@ -1258,7 +1258,9 @@ Options:
 
 ### `bookclerk config set`
 
-Set a configuration value and write `config.toml`
+Set a configuration value and write `config.toml`.
+
+Secrets are refused, since other users of this machine can read a command's arguments: set `auth.password` through `BOOKCLERK_AUTH_PASSWORD_FILE`, `BOOKCLERK_AUTH_PASSWORD` or `[auth].password` in `config.toml`, then run `bookclerk config master-key wrap`.
 
 ```text
 bookclerk config set [OPTIONS] <KEY> <VALUE>
@@ -1467,7 +1469,9 @@ Commands:
 
 ### `bookclerk export native`
 
-Write a portable Bookclerk `.tar.gz` backup of the files directory
+Write a portable Bookclerk `.tar.gz` backup of the files directory.
+
+The archive holds what `config.toml` and the library hold, passwords included, so only you can read it. The library is copied as of one moment; a running `bookclerkd` may go on writing.
 
 ```text
 bookclerk export native [OPTIONS] --path <PATH>
@@ -1479,7 +1483,7 @@ Options:
 - `--include-plugin-manifests`: Include `plugins/**/plugin.toml` (not binaries)
 - `--include-cache`: Include `cache/` (large)
 - `--include-logs`: Include `logs/`
-- `--include-plugin-databases`: Include `plugin-databases/` (SQLite binding files)
+- `--include-plugin-databases`: Include `plugin-databases/` (SQLite binding files). Stop `bookclerkd` first: the export fails if one changes meanwhile
 
 ### `bookclerk export libation`
 
@@ -1546,7 +1550,9 @@ Commands:
 
 ### `bookclerk import native`
 
-Restore a native Bookclerk `.tar.gz` backup into the files directory
+Restore a native Bookclerk `.tar.gz` backup into the files directory.
+
+Stop `bookclerkd` first. An archive that holds anything `export native` doesn't write, such as a key file or a link, is refused before a file changes.
 
 ```text
 bookclerk import native [OPTIONS] --from <ARCHIVE>

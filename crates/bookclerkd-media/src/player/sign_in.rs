@@ -179,8 +179,8 @@ impl NewTokens {
             access: random_token(),
             refresh: random_token(),
         };
-        bookclerk_config::register_secret(tokens.access.as_str());
-        bookclerk_config::register_secret(tokens.refresh.as_str());
+        bookclerk_config::register_temporary_secret(tokens.access.as_str());
+        bookclerk_config::register_temporary_secret(tokens.refresh.as_str());
         tokens
     }
 }
@@ -687,7 +687,7 @@ pub(crate) async fn get_openid_callback(
         audit_refusal(&library, &format!("user:{user_id}"), "code_mismatch").await;
         return Err(PlayerError::unauthorized());
     };
-    bookclerk_config::register_secret(&exchange.code_verifier);
+    bookclerk_config::register_temporary_secret(&exchange.code_verifier);
     let user = signing_in_user(&state, &library, user_id).await?;
     let label = app.strip_prefix("the ").unwrap_or(app);
     issue_card(&library, &user, None, label, &headers).await
@@ -1090,7 +1090,7 @@ pub(crate) async fn post_player_consent(
     let mut issued: Option<Zeroizing<String>> = None;
     if body.approve {
         let code = random_token();
-        bookclerk_config::register_secret(code.as_str());
+        bookclerk_config::register_temporary_secret(code.as_str());
         let expires = chrono::Utc::now() + chrono::Duration::seconds(PLAYER_CODE_TTL_SECS);
         if let Err(err) = library
             .insert_oidc_auth_code(
