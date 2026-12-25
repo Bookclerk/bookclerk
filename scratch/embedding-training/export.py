@@ -10,15 +10,9 @@ import pyarrow as pa, pyarrow.compute as pc, pyarrow.parquet as pq
 from common import text, plain
 OLD, WDD, OUT = sys.argv[1:4]; LIM = int(sys.argv[4]) if len(sys.argv) > 4 else None
 os.makedirs(OUT, exist_ok=True); pa.set_cpu_count(2)
-A32 = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-def fmt(letter, key):
-    v = int(key, 16); s = ""
-    for _ in range(26): s = A32[v & 31] + s; v >>= 5
-    return letter + s
-def olid(k): return hashlib.sha256(("bookclerk-catalog:ol:" + k.split("/")[-1]).encode()).digest()[:16].hex()
-def files(d): return sorted(glob.glob(d + "/*.parquet"))[:LIM]
-def rows(f, kinds, cols=("key", "name", "kind")):
-    t = pq.read_table(f, columns=list(cols), use_threads=False); return t.filter(pc.is_in(t["kind"], pa.array(kinds, t["kind"].type)))
+from catalog import *
+from catalog import files as all_files
+def files(d): return all_files(d, LIM)
 # Wikidata and Wikipedia layer
 facts, via, plots, pqid = {}, {}, {}, {}
 for f in files(WDD):

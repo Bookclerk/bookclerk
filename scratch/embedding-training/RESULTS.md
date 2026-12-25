@@ -155,8 +155,17 @@ Decided 2026-12-25:
 
 - Publisher descriptions, and transcripts of owned audiobooks: yes.
 - Data contributed to the global catalog: yes, under terms of use that say
-  so. None exists yet, so no run here uses any.
+  so. None exists yet, so no run here uses any. Patrons' taste and ratings
+  stay opt-in per patron, and the prompt names training.
+- Wikipedia plots: no, because of their share-alike licence.
 - Pirated sources: never.
 
 The runs here train on Open Library titles and descriptions only. No plots,
 transcripts or contributed data are in them.
+
+## On hold
+
+The owned-library test set and audiobook transcripts wait for the
+transcription design. Nothing of a library has been read. Whisper
+large-v3-turbo (int8) ran at about 100 times real time on an RTX 4060, on one
+short public recording repeated to 24 minutes; real audiobooks are not measured.
