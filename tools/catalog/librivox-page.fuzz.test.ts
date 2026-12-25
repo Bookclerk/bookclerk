@@ -33,6 +33,7 @@ const FRAGMENTS = [
   "null",
   " (version 3)",
   " (Dramatic Reading)",
+  " (version 4, dramatic reading)",
   "(version 1)",
   '"totaltimesecs": 1e99',
   '"playtime": "0x10"',
@@ -146,7 +147,7 @@ function checkBook(book: LibrivoxBook, raw: Raw, label: string): void {
       `${label}: article is the address's`,
     );
   const cut = title.length > MAX_TEXT ? "" : title.slice(bare.length).toLowerCase();
-  assert.equal(book.dramatic, cut.includes("(dramatic reading)"), `${label}: dramatic`);
+  assert.equal(book.dramatic, cut.includes("dramatic reading)"), `${label}: dramatic`);
   if (book.version !== undefined)
     assert.ok(
       /\((version|ver|v)/.test(cut) && cut.includes(String(book.version)),

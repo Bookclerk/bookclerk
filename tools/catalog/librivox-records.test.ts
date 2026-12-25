@@ -102,6 +102,15 @@ describe("LibriVox feed", () => {
     );
   });
 
+  it("reads both marks written as one", () => {
+    const page = seed("librivox_page", "chapters.json");
+    for (const mark of ["version 3 Dramatic Reading", "Version 3, dramatic reading"]) {
+      const [read] =
+        parseLibrivoxPage(page.replace("Count of Monte Cristo", `Emma (${mark})`))?.books ?? [];
+      assert.deepEqual([read?.title, read?.version, read?.dramatic], ["Emma", 3, true], mark);
+    }
+  });
+
   it("leaves out stand-in authors and unfinished books", () => {
     const page = parseLibrivoxPage(seed("librivox_page", "collection-and-unfinished.json"));
     assert.equal(page?.skipped, 1);

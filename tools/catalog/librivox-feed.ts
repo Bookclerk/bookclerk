@@ -232,8 +232,9 @@ export function gutenbergNumber(url: string): string | undefined {
   return m === null ? undefined : normalizeNumber(m[1] ?? "");
 }
 
-/** A mark at the end of a title: which recording this is, or that a cast reads it. */
-const MARK = /\s*\((?:(?:version|ver\.?|v\.?) ?(\d{1,3})|(dramatic reading))\)$/i;
+/** A mark at the end of a title: which recording this is, that a cast reads it, or both. */
+const MARK =
+  /\s*\((?:(?:version|ver\.?|v\.?) ?(\d{1,3})(?:(?:,| -)? (dramatic reading))?|(dramatic reading))\)$/i;
 
 /** Leading articles LibriVox's feed drops from titles. */
 const ARTICLES: ReadonlySet<string> = new Set(
@@ -279,8 +280,8 @@ function book(value: unknown): LibrivoxBook | undefined {
   let version: number | undefined;
   let dramatic = false;
   for (let m = MARK.exec(title); m !== null && m.index > 0; m = MARK.exec(title)) {
-    if (m[2] !== undefined) dramatic = true;
-    else version ??= Number(m[1]);
+    if (m[2] !== undefined || m[3] !== undefined) dramatic = true;
+    if (m[1] !== undefined) version ??= Number(m[1]);
     title = title.slice(0, m.index);
   }
   if (Array.isArray(value["sections"]) && value["sections"].length > MAX_SECTIONS) return undefined;
