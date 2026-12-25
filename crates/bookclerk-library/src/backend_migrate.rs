@@ -47,8 +47,8 @@ use crate::entities::{
     operator_sessions, patron_controls, patron_follows, patron_links, patron_scope_keys,
     patron_scopes, patron_sharing, pending_joins, person_biographies, person_changes,
     person_held_works, person_links, person_notified_works, person_outbox, person_records,
-    playback_furthest, playback_sessions, player_card_tokens, player_cards, player_passwords,
-    plugin_artifacts, plugin_cron_cursors, plugin_deployments, plugin_installs,
+    playback_furthest, playback_queue, playback_sessions, player_card_tokens, player_cards,
+    player_passwords, plugin_artifacts, plugin_cron_cursors, plugin_deployments, plugin_installs,
     plugin_instance_defaults, plugin_instances, plugin_kv, plugin_patron_changes,
     plugin_patron_links, plugin_placements, plugin_schemas, plugin_versions, plugin_webhooks,
     portal_identities, portal_sessions, recovery_codes, recovery_notices, recovery_policy,
@@ -382,6 +382,7 @@ macro_rules! copied_entities {
         $each!(discover_taste_settings);
         $each!(edition_progress);
         $each!(playback_furthest);
+        $each!(playback_queue);
         $each!(playback_sessions);
         $each!(listening_slots);
         $each!(listening_history_reads);

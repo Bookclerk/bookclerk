@@ -125,6 +125,9 @@ windows-sys = { version = "0.101", features = [
 libc = "0.2"
 
 [dev-dependencies]
+# Runs media jobs in the test process. Tests only: a host never links the
+# codecs (docs/contributing/licensing.md).
+bookclerk-codecs.workspace = true
 # This crate with `test-support`, for the `router` test target (and the
 # unit tests, which the feature leaves unchanged).
 bookclerkd = { path = ".", features = ["test-support"] }

@@ -50,10 +50,14 @@ pub mod listening_history;
 pub mod listening_stats;
 /// The tests of the library's `patron_places` module.
 pub mod patron_places;
+/// The library's `patron_reviews` module, re-exported with its tests beside it.
+pub mod patron_reviews;
 /// The library's `person_records` module, re-exported with its tests beside it.
 pub mod person_records;
 /// The library's `playback` module, re-exported with its tests beside it.
 pub mod playback;
+/// The tests of the library's `playback_queue` module.
+pub mod playback_queue;
 /// The library's `player_cards` module, re-exported with its tests beside it.
 pub mod player_cards;
 /// The library's `player_catalog` module, re-exported with its tests beside it.

@@ -923,6 +923,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "bookclerk-codecs"
+version = "0.1.0"
+dependencies = [
+ "bookclerk-archive",
+ "bookclerk-config",
+ "bookclerk-libav",
+ "bookclerk-media",
+ "bookclerk-mp4",
+ "bookclerk-tags",
+ "fdk-aac",
+ "fdk-aac-sys",
+ "id3",
+ "lofty",
+ "mp3lame-encoder",
+ "mp4ameta",
+ "opusic-c",
+ "symphonia",
+ "tempfile",
+ "tracing",
+]
+
+[[package]]
 name = "bookclerk-config"
 version = "0.1.0"
 dependencies = [
@@ -1088,6 +1110,7 @@ dependencies = [
  "base64 0.23.1",
  "bookclerk-archive",
  "bookclerk-audible-catalog",
+ "bookclerk-codecs",
  "bookclerk-config",
  "bookclerk-control-plane",
  "bookclerk-cover",
@@ -1145,9 +1168,12 @@ dependencies = [
 name = "bookclerk-genres"
 version = "0.1.0"
 dependencies = [
+ "quick-xml",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "toml",
+ "zip",
 ]
 
 [[package]]
@@ -1173,6 +1199,10 @@ dependencies = [
  "zbus",
  "zeroize",
 ]
+
+[[package]]
+name = "bookclerk-language"
+version = "0.1.0"
 
 [[package]]
 name = "bookclerk-libav"
@@ -1261,21 +1291,11 @@ dependencies = [
  "bookclerk-archive",
  "bookclerk-config",
  "bookclerk-cover",
- "bookclerk-libav",
  "bookclerk-mp4",
  "bookclerk-sandbox",
  "bookclerk-tags",
- "fdk-aac",
- "fdk-aac-sys",
- "id3",
- "lofty",
- "mp3lame-encoder",
- "mp4ameta",
- "opusic-c",
  "serde",
  "serde_json",
- "symphonia",
- "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -1557,6 +1577,7 @@ dependencies = [
 name = "bookclerk-resolve"
 version = "0.1.0"
 dependencies = [
+ "bookclerk-language",
  "unicode-normalization",
 ]
 
@@ -1651,7 +1672,7 @@ dependencies = [
 name = "bookclerk-tags"
 version = "0.1.0"
 dependencies = [
- "bookclerk-resolve",
+ "bookclerk-language",
  "hex",
  "id3",
  "memchr",
@@ -6408,6 +6429,15 @@ name = "quick-error"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a993555f31e5a609f617c12db6250dedcac1b0a85076912c436e6fc9b2c8e6a3"
+
+[[package]]
+name = "quick-xml"
+version = "0.42.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
+dependencies = [
+ "memchr",
+]
 
 [[package]]
 name = "quinn"

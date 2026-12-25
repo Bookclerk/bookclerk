@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNo
 import { ArrowLeft } from "lucide-react";
 import type { AppNavProps } from "@/components/AppNav";
 import { AppTopBar } from "@/components/AppTopBar";
+import type { LibraryActions } from "@/components/BookPage";
 import {
   EntityBookCard,
   PlayIconButton,
@@ -16,11 +17,6 @@ import {
   type ChangeFollow,
 } from "@/components/EntityHead";
 import { SimilarEntities } from "@/components/SimilarEntities";
-import {
-  CatalogTitleDetailModal,
-  TitleDetailModal,
-  type LibraryActions,
-} from "@/components/TitleDetailModal";
 import { WaveformThrobber } from "@/components/WaveformThrobber";
 import { Button } from "@/components/ui/button";
 import {
@@ -28,6 +24,7 @@ import {
   createWishlistItem,
   fetchPersonPage,
   fetchSeriesPage,
+  fetchWishlist,
   removeFollow,
   setFollow,
   signOut,
@@ -38,9 +35,13 @@ import {
   type SeriesPage,
   type SeriesTrack,
   type SharedLabel,
+  type TitleRequest,
   type WorkSummary,
 } from "@/lib/api";
-import { catalogTitleFromRec, type CatalogTitle } from "@/lib/catalogTitle";
+import { wishOn } from "@/lib/bookDetail";
+import { titleFromWork, useBookChanges, useOpenBook } from "@/lib/bookNav";
+import { bookRouteFor } from "@/lib/bookRoute";
+import { catalogTitleFromRec } from "@/lib/catalogTitle";
 import {
   labelValue,
   readEntityAddress,
@@ -48,7 +49,7 @@ import {
   type EntityAddress,
 } from "@/lib/entityAddress";
 import { ENTITY_NOUN, storeNote } from "@/lib/entityText";
-import { useLoad } from "@/lib/hooks";
+import { useLoad, useNewestRead } from "@/lib/hooks";
 import { formatDuration } from "@/lib/libraryFilters";
 import { useLiveRefresh } from "@/lib/live";
 import { rowOffersPlay } from "@/lib/playTarget";
@@ -239,24 +240,22 @@ function openInApp(e: MouseEvent<HTMLAnchorElement>) {
 export function EntityPage({
   route,
   nav,
-  onLogout,
   library,
+  onLogout,
 }: {
   route: EntityRoute;
   nav: AppNavProps;
-  onLogout: () => void;
   library: LibraryActions;
+  onLogout: () => void;
 }) {
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [state, setState] = useState<LoadState>("loading");
-  const [heldOpen, setHeldOpen] = useState<WorkSummary | null>(null);
-  const [cardOpen, setCardOpen] = useState<CatalogTitle | null>(null);
-  // Whether the open card is already on the patron's wishlist.
-  const [cardWished, setCardWished] = useState(false);
+  const openBook = useOpenBook();
   const [busy, setBusy] = useState(false);
-  // Books wished for on a person's page, which does not say which are. A
-  // series says it itself, for each recording.
-  const [wishedNow, setWishedNow] = useState<ReadonlySet<string>>(new Set());
+  // The patron's wishes, read once one changes while a person's page is open:
+  // its answer does not say which books are wished for. A series says it
+  // itself, for each recording.
+  const [wishes, setWishes] = useState<readonly TitleRequest[]>([]);
   const [note, setNote] = useState<string | null>(null);
   // A confirmation after a follow or series wish.
   const [done, setDone] = useState<string | null>(null);
@@ -302,8 +301,21 @@ export function EntityPage({
     }
   }, [route.kind, route.id, track]);
 
+  const kind = route.kind;
+  const newestWishes = useNewestRead();
+  const readWishes = useCallback(async () => {
+    if (kind === "series") return;
+    const current = newestWishes();
+    try {
+      const next = await fetchWishlist();
+      if (current()) setWishes(next);
+    } catch {
+      // The page works without them: a wished book only lacks its mark.
+    }
+  }, [kind, newestWishes]);
+
   // The newest `load`, for work that finishes after the patron may have
-  // picked another track (a wish still saving when its dialog closed).
+  // picked another track (a change still saving).
   const latestLoad = useRef(load);
   useEffect(() => {
     latestLoad.current = load;
@@ -327,7 +339,8 @@ export function EntityPage({
 
   const similar = useSimilarEntities(route, state === "ready");
 
-  async function onWishlist(detail: TitleDetail, workId: string | null | undefined) {
+  /** Wishes for a book from its card. */
+  async function onWishlist(detail: TitleDetail) {
     if (detail.wishlist_uuid) return;
     setBusy(true);
     setNote(null);
@@ -352,15 +365,18 @@ export function EntityPage({
         language: detail.language ?? undefined,
         notes: `Wishlisted from a ${ENTITY_NOUN[route.kind].toLowerCase()} page`,
       });
-      setCardOpen(null);
-      if (workId && route.kind !== "series") setWishedNow((before) => new Set(before).add(workId));
-      await latestLoad.current();
+      await Promise.all([latestLoad.current(), readWishes()]);
     } catch {
       setNote("Couldn't add that title to your wishlist.");
     } finally {
       setBusy(false);
     }
   }
+
+  useBookChanges((change) => {
+    void latestLoad.current();
+    if (change === "wish") void readWishes();
+  });
 
   const changeFollow: ChangeFollow = async (change, failed, confirm) => {
     setBusy(true);
@@ -408,11 +424,6 @@ export function EntityPage({
     onLogout();
   }
 
-  const openCard = (card: Recommendation, wished: boolean) => {
-    setCardWished(wished);
-    setCardOpen(catalogTitleFromRec(card, null));
-  };
-
   /** Plays a held book, and says so when this server has no audio of it. */
   async function play(work: WorkSummary) {
     setNote(null);
@@ -437,7 +448,7 @@ export function EntityPage({
         note={`In your library, ${/^\d/.test(rest) ? rest : rest.toLowerCase()}`}
         match={work.taste_match}
         listening={work.listening}
-        onOpen={() => setHeldOpen(work)}
+        onOpen={() => openBook({ work: work.id }, { title: titleFromWork(work) })}
       >
         {library.canListen && rowOffersPlay(work) ? (
           <PlayIconButton title={work.title} onPlay={() => void play(work)} />
@@ -446,7 +457,9 @@ export function EntityPage({
     );
   };
   const storeCard = (card: Recommendation, eyebrow: string | null, isWished = false) => {
-    const wished = isWished || (card.work_id != null && wishedNow.has(card.work_id));
+    const title = catalogTitleFromRec(card, null);
+    const book = bookRouteFor(title);
+    const wished = isWished || wishOn(wishes, title, true) !== undefined;
     return (
       <EntityBookCard
         key={card.work_id ?? card.title}
@@ -455,7 +468,9 @@ export function EntityPage({
         eyebrow={eyebrow}
         note={storeNote(card, wished)}
         match={card.taste_match}
-        onOpen={() => openCard(card, wished)}
+        onOpen={() => {
+          if (book) openBook(book, { title });
+        }}
       >
         <SampleIconButton
           query={{
@@ -472,9 +487,7 @@ export function EntityPage({
           title={card.title}
           wished={wished}
           busy={busy}
-          onWish={() =>
-            void onWishlist(titleDetailFromCatalog(catalogTitleFromRec(card, null)), card.work_id)
-          }
+          onWish={() => void onWishlist(titleDetailFromCatalog(title))}
         />
       </EntityBookCard>
     );
@@ -640,33 +653,6 @@ export function EntityPage({
           {body}
         </main>
       </div>
-      {heldOpen ? (
-        <TitleDetailModal
-          key={heldOpen.id}
-          detail={{
-            title: heldOpen.title,
-            authors: heldOpen.authors,
-            series: heldOpen.series,
-            series_index: heldOpen.series_position,
-            cover_path: heldOpen.cover_path,
-            held_work_id: heldOpen.id,
-            showCommerce: false,
-          }}
-          library={library}
-          onClose={() => setHeldOpen(null)}
-        />
-      ) : null}
-      {cardOpen ? (
-        <CatalogTitleDetailModal
-          title={cardOpen}
-          busy={busy}
-          library={library}
-          onClose={() => setCardOpen(null)}
-          onWishlist={
-            cardWished ? undefined : (detail) => void onWishlist(detail, cardOpen.catalog_work_id)
-          }
-        />
-      ) : null}
     </div>
   );
 }

@@ -867,7 +867,14 @@ function normalizeRole(raw: string | undefined): AuthRole | undefined {
   return undefined;
 }
 
-async function parseJson<T>(res: Response): Promise<T> {
+/**
+ * Reads a JSON answer, or throws what the daemon said.
+ *
+ * @param res - The response.
+ * @returns The decoded body.
+ * @throws ApiError with the status and the daemon's message.
+ */
+export async function parseJson<T>(res: Response): Promise<T> {
   if (!res.ok) {
     const text = await res.text().catch(() => "");
     let message = text || `${res.status} ${res.statusText}`;
@@ -2677,6 +2684,12 @@ export interface PluginSettingsGroup {
   logo?: string;
   /** What the plugin is for, from its installed manifest. */
   description?: string;
+  /** The plugin's own name from its manifest; absent when it is not on this node. */
+  name?: string;
+  /** The installed version; absent when the plugin is not on this node. */
+  version?: string;
+  /** What it provides, as entrypoint wire names (`storefront`, `notifier`, …). */
+  entrypoints?: string[];
   settings: PluginSettingOption[];
   /** Instance this group edits; absent for a `config.toml`-backed database adapter. */
   plugin_instance_id?: string;
@@ -2811,6 +2824,16 @@ export interface SettingsResponse {
    * must not be edited.
    */
   output_revision?: number;
+  /** Where a sample book would be saved under those `output.*` values; absent with them. */
+  output_example?: OutputExample;
+}
+
+/** Where a sample book would be saved, inside a storage destination. */
+export interface OutputExample {
+  /** Its folders, outermost first. */
+  folders: string[];
+  /** The audio file; the first chapter's when each chapter is a file. */
+  file: string;
 }
 
 /**

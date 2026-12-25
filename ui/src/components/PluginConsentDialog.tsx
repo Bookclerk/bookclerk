@@ -539,6 +539,11 @@ export function PluginConsentDialog({
   const limits = consent.limits;
   const isWorkerd = consent.runtime === "workerd";
   const brandName = brand?.name?.trim() || request.pluginId || consent.plugin_id;
+  // Opened again on a plugin already allowed: it says what holds now.
+  const accepted =
+    consent.covered && existing?.approvedAt
+      ? new Date(existing.approvedAt).toLocaleDateString(undefined, { dateStyle: "long" })
+      : null;
   const knownBindings = uniqueValues([
     ...(limits.known_bindings ?? []),
     ...request.bindings,
@@ -875,11 +880,14 @@ export function PluginConsentDialog({
             id={titleId}
             className="mt-5 font-display text-2xl font-semibold tracking-tight text-ink"
           >
-            Permissions requested
+            {accepted ? `What ${brandName} may do` : "Permissions requested"}
           </h2>
           <p className="mt-1.5 text-sm text-ink/70">
-            Review the requested grants, then accept to enable. Expand a section to adjust advanced
-            configuration.
+            {accepted
+              ? `Accepted on ${accepted}. A change applies once you save it.`
+              : existing
+                ? "It asks for more than you accepted before. Open a section to change it."
+                : "Review what it asks for, then accept to turn it on. Open a section to change it."}
           </p>
         </div>
 
@@ -904,7 +912,7 @@ export function PluginConsentDialog({
             </div>
           ) : null}
           <p className="pb-1 pt-3 text-[11px] font-semibold uppercase tracking-[0.08em] text-ink/70">
-            This plugin would like to
+            {accepted ? "This plugin may" : "This plugin would like to"}
           </p>
 
           {scopeRows.length > 0 ? (
@@ -1440,14 +1448,10 @@ export function PluginConsentDialog({
           ) : null}
 
           <p className="border-t border-ink/10 py-4 text-xs leading-relaxed text-ink/70">
-            Approving enables this plugin under the grant you configure. Removing capabilities the
-            guest needs may break it. Bookclerk enforces the grant; it does not guarantee guest
-            behaviour afterward.
-            {consent.covered ? (
-              <span className="mt-1 block text-teal-text">
-                A covering grant is already stored; saving updates it.
-              </span>
-            ) : null}
+            {accepted
+              ? "Taking away something the plugin needs may break it."
+              : "Accepting lets this plugin run with what you allow here. Taking away something it needs may break it."}{" "}
+            Bookclerk holds the plugin to this; what it does within it is up to the plugin.
           </p>
         </div>
 
@@ -1525,7 +1529,7 @@ export function PluginConsentDialog({
               })
             }
           >
-            {busy ? "Saving..." : turnsOff ? "Turn off" : "Accept"}
+            {busy ? "Saving…" : turnsOff ? "Turn off" : accepted ? "Save" : "Accept"}
           </Button>
         </div>
       </div>

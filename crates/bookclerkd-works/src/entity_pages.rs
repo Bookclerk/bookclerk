@@ -1708,7 +1708,8 @@ pub(crate) async fn storefront_ids(state: &AppState) -> HashMap<String, String> 
 /// # Errors
 ///
 /// Returns the 500 answer when the library or the pool cannot be read.
-async fn work_visible(
+#[doc(hidden)]
+pub async fn work_visible(
     state: &AppState,
     library: &LibraryStore,
     one: &[String; 1],
