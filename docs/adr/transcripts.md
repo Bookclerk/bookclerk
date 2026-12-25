@@ -99,9 +99,14 @@ read and for a slower, more careful pass; whether it becomes the default
 is decided on a measurement of it in the same runtime. Models arrive as
 [packs](../internals/model-packs.md), so adding one is not a host change.
 
-A GPU is not required and not assumed. Whether model plugins may use one
-is its own decision, with its own record, because it widens what a jailed
-guest can reach.
+A GPU is not required. The CPU is the platform every library has, so the
+8-bit models on the Rust runtime are the baseline. Where a node has a
+GPU, the plugin will prefer it, running the full-precision weights of the
+same model through a Rust GPU runtime (`burn`); the 8-bit files do not
+run there. A model can therefore come as two packs, and a node downloads
+only the one its hardware uses. How a jailed guest is given a GPU is its
+own decision, with its own record, because it widens what the guest can
+reach.
 
 ### The host transcribes in a background job
 
