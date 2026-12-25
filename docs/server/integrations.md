@@ -447,7 +447,8 @@ otherwise takes three.
 | --- | --- | --- |
 | `catalog` | Lookups by ISBN, ASIN or Open Library edition or work id; English plot summaries; English biographies of authors | `api.bookclerk.app` |
 
-It never tells the catalog which book you asked about:
+It is built so that looking a book up does not tell the catalog which
+book it is:
 
 - It sends only the first 20 bits of a hash of the identifier. The
   catalog answers with every book whose hash starts that way, about a
@@ -455,9 +456,10 @@ It never tells the catalog which book you asked about:
 - What a book links to (its work, its authors) is read together with the
   links of at least three of those neighbours, so the steps after the
   first one do not give the book away either.
-- It signs in with a key it makes for the occasion and forgets, about
-  once an hour, so one hour's lookups are not tied to the next hour's.
-  There is no account and nothing to set up.
+- It signs in with a key it makes for the occasion and forgets, so one
+  session's lookups are not tied to the next one's. A session lasts an
+  hour at most and ends when the idle plugin goes to sleep. There is no
+  account and nothing to set up.
 
 Most store identifiers of audiobooks are not in Open Library, so for now
 expect the catalog to know few books by ASIN and more by their print or
@@ -465,12 +467,14 @@ ebook ISBN.
 
 What the catalog can still see is your server's IP address, when it
 asked, and which group of books each request was about. It keeps none of
-these. The plugin sends no titles, no names and nothing about your
+these; a service that did, and compared many requests, could work out
+some of the books. The plugin sends no titles, no names and nothing about your
 patrons, and it contributes nothing to the catalog.
 
 Signing in takes about a second of processor time, which keeps one
-machine from posing as thousands. Each install may make 30 requests a
-minute, and a lookup takes up to four; past that, lookups wait a minute.
+machine from posing as thousands. The catalog allows 30 requests a
+minute and a lookup takes about four, so the plugin spaces its requests:
+filling in a large library goes at about seven books a minute.
 Plot summaries and biographies are Wikipedia's, licensed
 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), and are
 shown with the article they come from.

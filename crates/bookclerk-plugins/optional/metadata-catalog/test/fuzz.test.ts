@@ -357,7 +357,8 @@ test("lookup answers give exactly their well-formed rows", async () => {
 
 test("records answers give records, passages and biographies the host accepts", async () => {
   const accepted = await drive("records_answer", async (input) => {
-    const records = parseRecords(input, PREFIXES);
+    const { records, truncated } = parseRecords(input, PREFIXES);
+    for (const prefix of truncated) assert.ok(PREFIXES.has(prefix));
     const raw = rawEntries(input);
     for (const [id, record] of records) {
       assert.equal(record.id, id);

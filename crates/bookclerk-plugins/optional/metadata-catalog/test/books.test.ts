@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { MAX_TRIES, asksOf, foldName, lookup, passages, person } from "../src/books.ts";
+import { asksOf, foldName, lookup, passages, person } from "../src/books.ts";
 import { PATHS, catalogId, coverOf, normalizeIsbn, parseRows } from "../src/protocol.ts";
 import { fixture, lookupParams, service } from "./support/service.ts";
 
@@ -95,9 +95,9 @@ test("lookup by an Open Library work id skips the index", async () => {
   );
 });
 
-test("lookup asks one identifier at a time and gives up after two", async () => {
+test("lookup asks one identifier at a time and gives up after two editions", async () => {
   const { client, seen } = service();
-  const unknown = { scheme: "asin", value: "B08G9PRS1K" } as const;
+  const unknown = { scheme: "isbn", value: "9780000000002" } as const;
   const found = await lookup(client, lookupParams([unknown, { scheme: "isbn", value: ISBN }]));
   assert.equal(found[0]?.title, "Project Hail Mary");
   assert.deepEqual(
@@ -109,7 +109,7 @@ test("lookup asks one identifier at a time and gives up after two", async () => 
     lookupParams([
       unknown,
       { scheme: "asin", value: "B000000000" },
-      { scheme: "isbn", value: ISBN },
+      { scheme: "asin", value: "B000000001" },
     ]),
   );
   assert.deepEqual(missed, []);
@@ -138,7 +138,18 @@ test("asks are distinct, editions first, and capped", () => {
     scheme: "openLibraryEdition" as const,
     value,
   }));
-  assert.equal(asksOf(many).length, MAX_TRIES);
+  assert.equal(asksOf(many).length, 2);
+  assert.deepEqual(
+    asksOf([
+      { scheme: "asin", value: "B08G9PRS1K" },
+      { scheme: "isbn", value: ISBN },
+      ...many.slice(0, 1),
+      { scheme: "openLibraryWork", value: WORK },
+      { scheme: "openLibraryWork", value: "OL9W" },
+    ]).map((a) => (a.kind === "work" ? a.olid : a.id.scheme)),
+    ["olid", "isbn", WORK],
+    "the ISBN goes before the ASIN, and one work is always left to try",
+  );
   assert.equal(normalizeIsbn("0593135202"), ISBN);
 });
 
@@ -160,12 +171,15 @@ test("passages answers the work's plot with its credit", async () => {
   assert.equal(plot?.revision, "1005");
   assert.equal(plot?.licence, "CC-BY-SA-4.0");
   assert.equal(plot?.sourceUrl, "https://en.wikipedia.org/w/index.php?title=Article_5&oldid=1005");
-  assert.equal(seen.length, 2, "a work id needs one read after the sign-in");
-  const byIsbn = await passages(client, {
-    identifiers: [{ scheme: "isbn", value: ISBN }],
+  assert.equal(seen.length, 4, "the edition is asked first, as a lookup does");
+  const byWork = await passages(client, {
+    identifiers: [
+      { scheme: "isbn", value: "9780000000002" },
+      { scheme: "openLibraryWork", value: WORK },
+    ],
     languages: [],
   });
-  assert.deepEqual(byIsbn, answer);
+  assert.deepEqual(byWork, answer, "an unknown edition falls back to the work");
 });
 
 test("passages asks nothing when English is not wanted", async () => {
@@ -175,7 +189,7 @@ test("passages asks nothing when English is not wanted", async () => {
   assert.equal(seen.length, 0);
 });
 
-test("person is found by either id with one read", async () => {
+test("a person without a book is found by either id with one read", async () => {
   const { client, seen } = service();
   const base = { name: "Andy Weir", roles: [], workIdentifiers: [], languages: ["en"] };
   const byOpenLibrary = await person(client, {
@@ -220,6 +234,46 @@ test("an author is found through a book, a narrator is not", async () => {
   );
   assert.deepEqual(await person(client, { ...params, languages: ["fr"] }), nobody);
   assert.equal(seen.length, before);
+});
+
+test("later calls about a book send what its lookup sent", async () => {
+  const { client, seen } = service();
+  const identifiers = [
+    { scheme: "isbn", value: ISBN } as const,
+    { scheme: "openLibraryWork", value: WORK } as const,
+  ];
+  const [record] = await lookup(client, lookupParams(identifiers));
+  const sent = (from: number): string[] =>
+    seen.slice(from).map((s) => `${s.path} ${s.prefixes.join()}`);
+  const first = new Set(sent(1));
+  const before = seen.length;
+  await passages(client, { identifiers, languages: [] });
+  const byId = {
+    name: "",
+    roles: ["author" as const],
+    ids: [{ source: "catalog", value: record?.credits[0]?.storeContributorId ?? "" }],
+    workIdentifiers: identifiers,
+    languages: [],
+  };
+  assert.equal((await person(client, byId)).biographies.length, 1);
+  // A name that does not match ends there: no second identifier is asked.
+  await person(client, { ...byId, name: "Somebody Else", ids: [] });
+  assert.ok(seen.length > before);
+  for (const request of sent(before)) assert.ok(first.has(request), request);
+});
+
+test("a wanted record in a part cut short is a failure to try again", async () => {
+  // The editions, the works and the people of a lookup.
+  for (const step of [2, 3, 4]) {
+    const { client } = service((s, count) =>
+      count === step ? Response.json({ records: {}, truncated: s.prefixes }) : undefined,
+    );
+    await assert.rejects(
+      lookup(client, lookupParams([{ scheme: "isbn", value: ISBN }])),
+      { code: "unavailable" },
+      `request ${step}`,
+    );
+  }
 });
 
 test("names compare by their letters", () => {

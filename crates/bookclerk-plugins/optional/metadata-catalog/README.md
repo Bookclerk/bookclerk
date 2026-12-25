@@ -15,9 +15,9 @@ the [global catalog ADR](../../../../docs/adr/global-catalog.md).
   with its authors, series, genres, description and cover address. A
   credit's `storeContributorId` is the person's catalog id.
 - `passages`: the plot section of the work's English Wikipedia article.
-- `person`: the introduction of the person's English Wikipedia article. The
-  person is found by catalog id or Open Library id, else, for an author, as
-  the author of that name of one of their books.
+- `person`: the introduction of the person's English Wikipedia article. An
+  author is found through one of their books, by catalog id, Open Library id
+  or name; anyone else by one of those ids.
 - `health` answers without a request. `search`, `chapters` and `editions`
   are not served.
 
@@ -25,13 +25,18 @@ the [global catalog ADR](../../../../docs/adr/global-catalog.md).
 
 - A request carries only 20-bit prefixes of hashed identifiers and of
   catalog ids, never the identifiers, a title or a name.
-- One identifier of a book is asked at a time, and at most two are tried.
+- One identifier of a book is asked at a time, and another only when the
+  first is unknown. A call for a plot or an author repeats the requests of
+  the book's lookup, since reading that one record alone would name it.
 - The records behind a row are read for a fixed run of at least four
   neighbours (`coverOf` in `src/protocol.ts`), so the chain from edition to
   work to authors does not single a book out.
 - Each sign-in uses a new Ed25519 key pair that is never stored. It hashes
   about 260,000 short texts, about a second, once an hour while the plugin
-  is used. A failed sign-in is not tried again for a minute.
+  is awake and again after the host has put it to sleep. A failed sign-in is
+  not tried again for a minute.
+- Requests go six at once at most, then one every 2.5 seconds, which stays
+  under the 30 a minute the service allows.
 
 ## Develop
 

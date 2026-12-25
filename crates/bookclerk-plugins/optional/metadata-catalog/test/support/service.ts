@@ -54,8 +54,13 @@ export function service(
   ) as Record<string, unknown>;
   const seen: Seen[] = [];
   let tokens = 0;
+  // Waiting for a turn moves the clock instead of taking time.
+  let clock = NOW_MS;
   const client = new CatalogClient({
-    now: () => NOW_MS,
+    now: () => clock,
+    sleep: async (ms) => {
+      clock += ms;
+    },
     workBits: 4,
     fetch: async (url, init) => {
       const path = new URL(url).pathname;

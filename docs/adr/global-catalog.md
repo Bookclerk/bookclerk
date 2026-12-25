@@ -207,7 +207,8 @@ that takes none. There is no account, no email and no CAPTCHA:
   same key id and so shares its rate limit.
 
 Reading needs no standing, so the plugin makes a new key pair for every
-sign-in and keeps neither key: the Worker cannot link one hour's reads to
+sign-in, which is when its token ends or the host has put the idle plugin
+to sleep, and keeps neither key: the Worker cannot link one hour's reads to
 the next hour's, and the library holds no secret for them. A second of
 work is a brake on minting keys, not proof of a separate person. The
 per-IP rule above stays the defence against a flood, and contributing
@@ -242,13 +243,21 @@ in one bucket and whose work is in another is usually the only such
 edition. So the `catalog` plugin follows two rules:
 
 - It asks by one identifier of a book at a time, and by another only when
-  the first is unknown.
+  the first is unknown. Later calls for the same book's plot or author
+  repeat the lookup's requests instead of reading that one record alone.
 - Before it reads the record behind a row, it cuts the answered rows into
   fixed runs of at least four, in key order, and reads the records, works
   and authors of the whole run. Every row of a run leads to the same
   requests, so repeated lookups do not narrow it down. Across one book's
   steps the Worker can tell the run, not the book in it. A bucket with
   fewer than four rows is read whole, so there the cover is smaller.
+
+The rules hide a book from what one book's requests say. They do not hide
+a pattern across books: a Worker that kept requests and compared them, by
+key within an hour or by IP address for longer, could notice that two
+runs share an author and infer both books. So the Worker keeps and logs
+no requests, and that part is a promise about the service rather than a
+property of the protocol.
 
 ### Name index
 

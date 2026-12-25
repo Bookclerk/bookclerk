@@ -343,12 +343,14 @@ describe("the catalog plugin's client", () => {
     const editions = await client.records(
       rows.map((r) => plugin.catalogId("E", r.cid)),
       "E",
+      [],
     );
     const edition = editions.get(plugin.catalogId("E", recordKey(wanted.edition)));
     assert.equal(edition?.name, "Project Hail Mary");
     const works = await client.records(
       [...editions.values()].flatMap((e) => e.work ?? []),
       "W",
+      [],
     );
     const work = works.get(edition?.work ?? "");
     assert.equal(work?.plot?.text, articleText("Plot", WANTED));
@@ -357,6 +359,7 @@ describe("the catalog plugin's client", () => {
     const people = await client.records(
       [...editions.values()].flatMap((e) => e.authors),
       "P",
+      [],
     );
     const author = people.get(edition?.authors[0] ?? "");
     assert.equal(author?.name, "Andy Weir");

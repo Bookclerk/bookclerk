@@ -518,7 +518,7 @@ export function parseRecord(value) {
  *
  * @param body - Parsed JSON body.
  * @param prefixes - The prefixes that were asked; others are passed over.
- * @returns The records by catalog id, in the order of the ids' bytes.
+ * @returns The records.
  * @throws {ProviderFailure} `unavailable` when the body is not a records answer.
  */
 export function parseRecords(body, prefixes) {
@@ -538,5 +538,9 @@ export function parseRecords(body, prefixes) {
         }
     }
     found.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-    return new Map(found.map((r) => [r.id, r]));
+    const cut = object(body)?.truncated;
+    return {
+        records: new Map(found.map((r) => [r.id, r])),
+        truncated: new Set((Array.isArray(cut) ? cut : []).filter((p) => typeof p === "string" && prefixes.has(p))),
+    };
 }

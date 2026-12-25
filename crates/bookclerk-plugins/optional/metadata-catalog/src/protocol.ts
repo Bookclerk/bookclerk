@@ -627,18 +627,26 @@ export function parseRecord(value: unknown): CatalogRecord | undefined {
   };
 }
 
+/** A records answer. */
+export interface RecordsAnswer {
+  /** The records by catalog id, in the order of the ids' bytes. */
+  readonly records: Map<string, CatalogRecord>;
+  /**
+   * Asked prefixes the service stopped reading before their end: a record
+   * missing under one of these may still exist.
+   */
+  readonly truncated: ReadonlySet<string>;
+}
+
 /**
  * Reads a records answer.
  *
  * @param body - Parsed JSON body.
  * @param prefixes - The prefixes that were asked; others are passed over.
- * @returns The records by catalog id, in the order of the ids' bytes.
+ * @returns The records.
  * @throws {ProviderFailure} `unavailable` when the body is not a records answer.
  */
-export function parseRecords(
-  body: unknown,
-  prefixes: ReadonlySet<string>,
-): Map<string, CatalogRecord> {
+export function parseRecords(body: unknown, prefixes: ReadonlySet<string>): RecordsAnswer {
   const answered = object(object(body)?.records);
   if (answered === undefined) throw malformed("records");
   const found: CatalogRecord[] = [];
@@ -653,5 +661,13 @@ export function parseRecords(
     }
   }
   found.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  return new Map(found.map((r) => [r.id, r]));
+  const cut = object(body)?.truncated;
+  return {
+    records: new Map(found.map((r) => [r.id, r])),
+    truncated: new Set(
+      (Array.isArray(cut) ? (cut as unknown[]) : []).filter(
+        (p): p is string => typeof p === "string" && prefixes.has(p),
+      ),
+    ),
+  };
 }

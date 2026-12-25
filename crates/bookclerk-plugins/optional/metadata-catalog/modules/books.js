@@ -5,25 +5,29 @@
  * A book is asked for by one identifier at a time, never by several of its
  * identifiers together: two identifiers of one book meet in the same record,
  * which would tell the catalog which book was meant. For the same reason
- * each step reads the links of a whole run of neighbours ({@link coverOf}).
+ * each step reads the links of a whole run of neighbours ({@link coverOf}),
+ * and every call about a book goes through the same steps, so a later call
+ * for its plot or its author sends what the lookup sent and adds nothing.
  */
 import { ARTICLE_LICENCE, SCHEMES, catalogId, catalogIdHex, coverOf, indexKey, normalizeAsin, normalizeIsbn, normalizeOlid, openLibraryCatalogId, } from "./protocol.js";
-/** Most identifiers of one call that are tried, each on its own. */
-export const MAX_TRIES = 2;
+/** Most identifiers of editions one call tries, each on its own. */
+export const MAX_EDITION_TRIES = 2;
+/** Edition identifiers in the order they are tried: the likeliest known first. */
+const TRY_ORDER = ["olid", "isbn", "asin"];
 /** Most authors read of one book. */
 export const MAX_AUTHORS = 6;
 /** Language of the catalog's plots and biographies. */
 const ARTICLE_LANGUAGE = "en";
 /**
- * The asks a call's identifiers allow: editions' identifiers first, since
- * they say more, then works, at most {@link MAX_TRIES}.
+ * The asks a call's identifiers allow: at most {@link MAX_EDITION_TRIES}
+ * identifiers of editions, since they say more, then one work.
  *
  * @param identifiers - Identifiers from the host.
- * @returns Distinct asks, in the host's order within each kind.
+ * @returns Distinct asks, in the host's order within each scheme.
  */
 export function asksOf(identifiers) {
     const editions = new Map();
-    const works = new Map();
+    const works = [];
     for (const { scheme, value } of identifiers) {
         let id;
         if (scheme === "isbn") {
@@ -41,12 +45,16 @@ export function asksOf(identifiers) {
         else if (scheme === "openLibraryWork") {
             const olid = normalizeOlid(value, "W");
             if (olid !== undefined)
-                works.set(olid, { kind: "work", olid });
+                works.push({ kind: "work", olid });
         }
         if (id !== undefined)
-            editions.set(`${id.scheme}:${id.value}`, { kind: "edition", id });
+            editions.set(`${id.scheme}:${id.value}`, id);
     }
-    return [...editions.values(), ...works.values()].slice(0, MAX_TRIES);
+    const ordered = [...editions.values()].sort((a, b) => TRY_ORDER.indexOf(a.scheme) - TRY_ORDER.indexOf(b.scheme));
+    return [
+        ...ordered.slice(0, MAX_EDITION_TRIES).map((id) => ({ kind: "edition", id })),
+        ...works.slice(0, 1),
+    ];
 }
 /**
  * The first authors of a book, by its edition and then its work.
@@ -81,19 +89,21 @@ export async function findBook(client, ask, people) {
         if (row === undefined)
             return undefined;
         const ids = coverOf(rows, at).map((r) => catalogId("E", r.cid));
-        const editions = await client.records(ids, "E");
-        wanted = ids.indexOf(catalogId("E", row.cid));
-        if (editions.get(ids[wanted] ?? "") === undefined)
+        const id = catalogId("E", row.cid);
+        const editions = await client.records(ids, "E", [id]);
+        wanted = ids.indexOf(id);
+        const workId = editions.get(id)?.work;
+        if (!editions.has(id))
             return undefined;
         run = ids.map((id) => {
             const edition = editions.get(id);
             return edition === undefined ? { workId: undefined } : { edition, workId: edition.work };
         });
-        works = await client.records(run.flatMap((b) => b.workId ?? []), "W");
+        works = await client.records(run.flatMap((b) => b.workId ?? []), "W", workId === undefined ? [] : [workId]);
     }
     else {
         const id = await openLibraryCatalogId("W", ask.olid);
-        works = await client.records([id], "W");
+        works = await client.records([id], "W", [id]);
         const ids = [...works.values()].filter((r) => r.letter === "W").map((r) => r.id);
         const at = ids.indexOf(id);
         if (at < 0)
@@ -110,7 +120,7 @@ export async function findBook(client, ask, people) {
     if (book === undefined)
         return undefined;
     const records = people === "authors"
-        ? await client.records(books.flatMap((b) => b.authorIds), "P")
+        ? await client.records(books.flatMap((b) => b.authorIds), "P", book.authorIds)
         : new Map();
     return {
         ...(book.edition === undefined ? {} : { edition: book.edition }),
@@ -220,9 +230,10 @@ function articleUrl(article) {
 export async function lookup(client, params) {
     for (const ask of asksOf(params.identifiers)) {
         const book = await findBook(client, ask, "authors");
-        const record = book === undefined ? undefined : recordOf(book, ask);
-        if (record !== undefined)
-            return [record];
+        if (book === undefined)
+            continue;
+        const record = recordOf(book, ask);
+        return record === undefined ? [] : [record];
     }
     return [];
 }
@@ -238,9 +249,7 @@ export async function lookup(client, params) {
 export async function passages(client, params) {
     if (!wantsEnglish(params.languages))
         return { passages: [] };
-    // One read finds a work by its Open Library id, so that goes first here.
-    const works = asksOf(params.identifiers.filter((i) => i.scheme === "openLibraryWork"));
-    for (const ask of works.length > 0 ? works : asksOf(params.identifiers)) {
+    for (const ask of asksOf(params.identifiers)) {
         const book = await findBook(client, ask, "none");
         if (book === undefined)
             continue;
@@ -306,9 +315,12 @@ function personAnswer(person) {
  * Answers `MetadataProvider.person` with the introduction of the person's
  * English Wikipedia article.
  *
- * The person is found by the catalog's own id (a lookup's credits carry
- * it), else by their Open Library id, else, for an author, as the author
- * of that name of one of their books. A name alone finds nobody.
+ * An author is found as one of the authors of a book of theirs, by the
+ * catalog's own id (a lookup's credits carry it), their Open Library id or
+ * their name. Reading the author's record alone would be cheaper, but
+ * after a lookup it would tell the catalog which book of the run was meant.
+ * It is the fallback for a person without a known book. A name alone finds
+ * nobody.
  *
  * @param client - The catalog connection.
  * @param params - The person's name, roles, ids and books, and the wanted languages.
@@ -328,19 +340,22 @@ export async function person(client, params) {
             break;
         }
     }
-    if (id !== undefined) {
-        const found = (await client.records([id], "P")).get(id);
-        if (found !== undefined)
-            return personAnswer(found);
-    }
     const name = foldName(params.name);
-    if (name === "" || !params.roles.includes("author"))
-        return personAnswer(undefined);
-    for (const ask of asksOf(params.workIdentifiers)) {
-        const book = await findBook(client, ask, "authors");
-        const same = (book?.authors ?? []).filter((a) => [a.name, ...a.otherNames].some((n) => n !== undefined && foldName(n) === name));
-        if (same.length === 1)
-            return personAnswer(same[0]);
+    if (params.roles.includes("author")) {
+        for (const ask of asksOf(params.workIdentifiers)) {
+            const book = await findBook(client, ask, "authors");
+            if (book === undefined)
+                continue;
+            const known = book.authors.find((a) => a.id === id);
+            if (known !== undefined)
+                return personAnswer(known);
+            const same = book.authors.filter((a) => [a.name, ...a.otherNames].some((n) => n !== undefined && foldName(n) === name));
+            if (name !== "" && same.length === 1)
+                return personAnswer(same[0]);
+            break;
+        }
     }
-    return personAnswer(undefined);
+    if (id === undefined)
+        return personAnswer(undefined);
+    return personAnswer((await client.records([id], "P", [id])).get(id));
 }

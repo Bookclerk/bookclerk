@@ -38,6 +38,18 @@ export const REQUEST_TIMEOUT_MS = 10_000;
  */
 export const MAX_BODY_BYTES = 16 * 1024 * 1024;
 
+/**
+ * Requests sent without waiting after a quiet time. With {@link SPACING_MS}
+ * it keeps any minute under the 30 requests the service allows a key.
+ */
+export const BURST = 6;
+
+/** Milliseconds between requests once a burst is used up. */
+export const SPACING_MS = 2_500;
+
+/** Longest a call waits for its turn before it is refused instead, in milliseconds. */
+export const MAX_WAIT_MS = 10_000;
+
 /** Milliseconds before a token's end at which it is no longer used. */
 const TOKEN_MARGIN_MS = 60_000;
 
@@ -101,6 +113,8 @@ export interface ClientOptions {
   readonly fetch: Fetch;
   /** Current time, milliseconds since the Unix epoch; `Date.now` when left out. */
   readonly now?: () => number;
+  /** Waits some milliseconds; a timer when left out. */
+  readonly sleep?: (ms: number) => Promise<void>;
   /** Zero bits a sign-in must find; the service's when left out. */
   readonly workBits?: number;
 }
@@ -147,6 +161,9 @@ export class CatalogClient {
 
   /** The last sign-in's failure, and until when it answers for the next. */
   private failed: { readonly failure: ProviderFailure; readonly until: number } | undefined;
+
+  /** When the last request's turn ends if they are {@link SPACING_MS} apart. */
+  private busyUntil = 0;
 
   /**
    * Creates a client; it signs in when it first asks something.
@@ -273,6 +290,26 @@ export class CatalogClient {
   }
 
   /**
+   * Waits for this request's turn, so a library filling in many books
+   * stays under the service's rate instead of losing answers to HTTP 429.
+   *
+   * @throws {ProviderFailure} `rate_limited` when the turn is more than
+   *   {@link MAX_WAIT_MS} away.
+   */
+  private async turn(): Promise<void> {
+    const now = this.now();
+    const busyUntil = Math.max(this.busyUntil, now) + SPACING_MS;
+    const wait = busyUntil - now - BURST * SPACING_MS;
+    if (wait > MAX_WAIT_MS)
+      throw new ProviderFailure("rate_limited", "Too many lookups are waiting", wait);
+    this.busyUntil = busyUntil;
+    if (wait <= 0) return;
+    const sleep =
+      this.options.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
+    await sleep(wait);
+  }
+
+  /**
    * Asks a read route, signing in again once when it refuses the token.
    *
    * @param path - The route.
@@ -282,6 +319,7 @@ export class CatalogClient {
    */
   private async ask(path: string, prefixes: readonly string[]): Promise<unknown> {
     const body = JSON.stringify({ prefixes });
+    await this.turn();
     let response = await this.send(path, body, await this.token());
     if (response.status === 401) {
       await response.body?.cancel();
@@ -309,11 +347,18 @@ export class CatalogClient {
    * @param ids - Catalog ids of one kind; those past {@link MAX_PREFIXES}
    *   distinct prefixes are not read.
    * @param letter - What the ids name.
+   * @param needed - The ids the answer depends on; the others are cover.
    * @returns The records by id, neighbours of the asked ids included; empty
    *   without a request when no id is given.
-   * @throws {ProviderFailure} When the request fails.
+   * @throws {ProviderFailure} When the request fails, or `unavailable` when
+   *   a needed record is missing from a part the service did not read to its
+   *   end, which must not pass for a record that does not exist.
    */
-  async records(ids: Iterable<string>, letter: IdLetter): Promise<Map<string, CatalogRecord>> {
+  async records(
+    ids: Iterable<string>,
+    letter: IdLetter,
+    needed: readonly string[],
+  ): Promise<Map<string, CatalogRecord>> {
     const prefixes = new Set<string>();
     for (const id of ids) {
       const digits = catalogIdHex(id, letter);
@@ -321,6 +366,14 @@ export class CatalogClient {
     }
     if (prefixes.size === 0) return new Map();
     // Sorted, so the order says nothing about which one was wanted.
-    return parseRecords(await this.ask(PATHS.records, [...prefixes].sort()), prefixes);
+    const answer = parseRecords(await this.ask(PATHS.records, [...prefixes].sort()), prefixes);
+    const cut = needed.some((id) => {
+      const digits = catalogIdHex(id, letter);
+      return (
+        digits !== undefined && !answer.records.has(id) && answer.truncated.has(prefixOf(digits))
+      );
+    });
+    if (cut) throw new ProviderFailure("unavailable", "The catalog's answer was cut short");
+    return answer.records;
   }
 }

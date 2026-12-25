@@ -5,7 +5,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { CatalogClient, MAX_BODY_BYTES, pauseMs, readCapped, sessionBody } from "../src/client.ts";
+import {
+  BURST,
+  CatalogClient,
+  MAX_BODY_BYTES,
+  MAX_WAIT_MS,
+  SPACING_MS,
+  pauseMs,
+  readCapped,
+  sessionBody,
+} from "../src/client.ts";
 import { PATHS, ProviderFailure, hasLeadingZeros, sessionText } from "../src/protocol.ts";
 import { NOW_MS, service } from "./support/service.ts";
 
@@ -178,7 +187,7 @@ test("a failed sign-in is not tried again for a minute", async () => {
 
 test("records without a usable id cost no request", async () => {
   const { client, seen } = service();
-  assert.equal((await client.records(["nonsense"], "E")).size, 0);
+  assert.equal((await client.records(["nonsense"], "E", [])).size, 0);
   assert.equal(seen.length, 0);
 });
 
@@ -193,4 +202,37 @@ test("bodies are read whole up to their cap", async () => {
   assert.equal((await readCapped(new Response(null), 4))?.length, 0);
   assert.equal((await readCapped(new Response("four"), 4))?.length, 4);
   assert.equal(await readCapped(new Response("fives"), 4), undefined);
+});
+
+test("requests keep under the service's rate, and too long a queue is refused", async () => {
+  let now = NOW_MS;
+  const sentAt: number[] = [];
+  const { client } = service(
+    (s) => {
+      if (s.path !== PATHS.session) sentAt.push(now);
+      return undefined;
+    },
+    {
+      now: () => now,
+      sleep: async (ms) => {
+        now += ms;
+      },
+    },
+  );
+  for (let i = 0; i < 100; i++) await client.rows(KEY);
+  assert.equal(sentAt[BURST - 1], NOW_MS, "a burst goes at once");
+  for (const at of sentAt)
+    assert.ok(sentAt.filter((t) => t >= at && t < at + 60_000).length <= 30, "30 a minute");
+
+  // Calls that wait together queue up behind each other.
+  const queued = service(undefined, { now: () => NOW_MS, sleep: async () => {} }).client;
+  for (let i = 0; i < BURST + MAX_WAIT_MS / SPACING_MS; i++) await queued.rows(KEY);
+  const refused = await fails(queued.rows(KEY), "rate_limited", /waiting/);
+  assert.equal(refused.retryAfterMs, MAX_WAIT_MS + SPACING_MS);
+
+  // Without a stand-in clock the wait is a timer.
+  const start = Date.now();
+  const timed = service(undefined, { now: Date.now, sleep: undefined as never }).client;
+  for (let i = 0; i <= BURST; i++) await timed.rows(KEY);
+  assert.ok(Date.now() - start >= SPACING_MS - 50);
 });
