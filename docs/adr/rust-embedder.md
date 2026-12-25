@@ -26,8 +26,8 @@ How the plugin is used decides what matters:
 So the time to load, the time for short texts and the memory held matter
 most. Long batches matter least.
 
-A page took 280 ms after a sleep, most of it spent hashing the whole
-100 MB of token rows and loading the runtime. ONNX Runtime also added a
+A page took more than a quarter of a second after a sleep, most of it spent
+hashing the whole 100 MB of token rows and loading the runtime. ONNX Runtime also added a
 35 MB library to every package and has no build for Intel macOS.
 
 Vectors of different models are never compared, so changing the model later
@@ -68,16 +68,17 @@ for that.
 
 ## Consequences
 
-Measured on one core of an x86-64 server:
+Median of 15 runs on one thread, on GitHub's hosted machines:
 
-| | Before | After |
-| --- | --- | --- |
-| First page after a sleep | 280 ms | 75 ms |
-| Page, model loaded | 52 ms | 39 ms |
-| Four books with descriptions | 128 ms | 75 ms |
-| Peak memory | 120 MB | 75 MB |
-| Model download | 141 MB | 120 MB |
-| Runtime library in each package | 35 MB | none |
+| | x86-64, before | x86-64, after | ARM, before | ARM, after |
+| --- | --- | --- | --- | --- |
+| First page after a sleep | 264 ms | 69 ms | 377 ms | 82 ms |
+| Page, model loaded | 49 ms | 30 ms | 142 ms | 42 ms |
+| Four books with descriptions | 68 ms | 38 ms | 243 ms | 85 ms |
+| Peak memory, one page | 128 MB | 45 MB | 113 MB | 44 MB |
+
+The model to download shrinks from 141 MB to 120 MB, and packages no longer
+carry a 35 MB runtime library.
 
 - Matching is as good: of the 10 nearest books by vector, 36% share a genre
   with either version (765 Open Library books, 4,000 trials). The rounded

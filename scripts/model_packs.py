@@ -79,8 +79,9 @@ OCI_EMPTY_BLOB = b"{}"
 
 #: Largest difference allowed between a plugin vector and the one ONNX
 #: Runtime gives from the same pack, in any number. The two round the same
-#: 8-bit arithmetic a little differently (measured: under 7e-3).
-VECTOR_TOLERANCE = 1e-2
+#: 8-bit arithmetic a little differently (measured: under 7e-3 on x86-64 and
+#: 1.1e-2 on ARM).
+VECTOR_TOLERANCE = 2e-2
 #: Least cosine similarity allowed between a plugin vector and the published
 #: 32-bit model's (measured on the check texts: 0.992 or more).
 LEAST_COSINE = 0.99

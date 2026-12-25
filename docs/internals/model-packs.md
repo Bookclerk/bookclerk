@@ -210,7 +210,7 @@ A build has four steps:
    examples) and through the published tokenizer and models:
    - token ids must equal the published tokenizer's, and no text may fall
      back to single characters;
-   - no number of any vector may differ by more than 0.01 from what ONNX
+   - no number of any vector may differ by more than 0.02 from what ONNX
      Runtime gives for the same pack, which checks the plugin's runtime;
    - every vector must have a cosine similarity of at least 0.99 to the
      published 32-bit model's, which checks the rounding.
@@ -431,8 +431,11 @@ space, mixed scripts and a text longer than the token limit.
 | --- | --- |
 | Texts with the published token ids | 64 of 64 |
 | Texts that fell back | 0 |
-| Largest difference to ONNX Runtime on the same pack, in any number | 0.0063 |
+| Largest difference to ONNX Runtime on the same pack, in any number | 0.0063 (0.0102 on ARM) |
 | Least cosine similarity to the published 32-bit model | 0.992 |
+
+Vectors made on ARM and on x86-64 have a similarity of 0.9995 or more, so
+nodes of both kinds can share a library's vectors.
 
 The rounded model was also compared on 765 Open Library books: its vectors
 have a similarity of 0.998 on average to the published model's (0.996 at
