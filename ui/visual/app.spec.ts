@@ -250,6 +250,19 @@ const PAGES: AppPage[] = [
     prepare: settingsRow("Google"),
   },
   { name: "settings-branches", viewer: "owner", path: "/settings/branches" },
+  {
+    name: "settings-branches-operator",
+    viewer: "operator",
+    path: "/settings/branches",
+    scenario: "branch-of",
+    prepare: async (page) => {
+      await settingsRow("library.maple.example")(page);
+      for (const name of ["Name and owner", "Most it may use", "Books it brings", "About this"]) {
+        const row = page.getByRole("region", { name: "Kit's laptop" }).locator("summary");
+        await row.filter({ hasText: name }).click();
+      }
+    },
+  },
   { name: "settings-getting", viewer: "operator", path: "/settings/getting" },
   { name: "settings-server", viewer: "operator", path: "/settings/server" },
   { name: "settings-plugins", viewer: "operator", path: "/settings/plugins" },
@@ -258,21 +271,29 @@ const PAGES: AppPage[] = [
   {
     name: "settings-plugin-detail",
     viewer: "operator",
-    path: "/settings/plugins",
+    path: "/settings/plugins/s3",
     prepare: async (page) => {
-      await page
-        .getByRole("button", { name: /S3 storage/ })
-        .first()
-        .click();
-      await expect(page.getByText("Placement", { exact: true }).first()).toBeVisible();
+      await settingsRow("Folder per collection")(page);
+      await settingsRow("Create what it needs at aws")(page);
     },
   },
+  { name: "settings-plugin-brand", viewer: "operator", path: "/settings/plugins/libro" },
   {
     name: "plugin-consent",
     viewer: "operator",
     path: "/settings/plugins",
     prepare: async (page) => {
-      await page.getByRole("checkbox", { name: "Echo Books deployed" }).click();
+      await page.getByRole("switch", { name: "Echo Books on this branch" }).click();
+      await expect(page.getByRole("dialog")).toBeVisible();
+    },
+  },
+  {
+    // The shield: what a plugin already allowed may do.
+    name: "plugin-consent-accepted",
+    viewer: "operator",
+    path: "/settings/plugins",
+    prepare: async (page) => {
+      await page.getByRole("button", { name: "What Libro.fm may do" }).click();
       await expect(page.getByRole("dialog")).toBeVisible();
     },
   },
@@ -291,6 +312,7 @@ const PAGES: AppPage[] = [
     path: "/settings/reports",
     scenario: "attention",
     prepare: async (page) => {
+      await page.locator("main details summary").first().click();
       await page.getByRole("button", { name: "View", exact: true }).click();
       await expect(page.getByRole("button", { name: "Hide", exact: true })).toBeVisible();
     },

@@ -149,8 +149,9 @@ three of them gave stars with a review.
 > A review you write is shown, with your name and its stars, to the other
 > patrons who can see the book, unless you or the library turned that off
 > (see [Sharing reviews](../server/playback.md#sharing-reviews)). To turn it
-> off, open your review and choose **Don’t share any of my reviews**; you then
-> no longer see the other patrons' either. Stars without a review stay yours
+> off, open your review and choose **Don’t share any of my reviews**, or turn
+> off **Show my reviews** in **Settings → Your account**; you then no longer
+> see the other patrons' either. Stars without a review stay yours
 > alone, as do your shelves, dates and tags.
 
 Tick **Also post on** the store to send the review to your store account too
@@ -206,11 +207,14 @@ Settings is a list of pages in four groups. You see the ones you can use:
 
 - Not sure where something is? Type it in **Find a setting** at the top of
   the list, such as `passkey` or `explicit`.
-- Every page, and every patron's own page, has an address you can bookmark
+- Every page, and the page of every patron and plugin, has an address you can bookmark
   or send, and the browser's Back button returns to where you were.
 - On a phone, Settings opens on the list, and each page has a link back.
-- A red dot beside **All patrons** means someone is waiting to be let back
-  in.
+- A red dot beside a page means it needs you: under **All patrons** someone
+  waits to be let back in, under **Plugins** one asks for something you have
+  not allowed yet.
+- A switch or a choice is saved as soon as you make it. A text has its own
+  **Save**.
 - An Owner turns on the operator's pages with **Operator access** in **Your
   account**. It ends by itself after 15 minutes, or when you choose **End
   now**.

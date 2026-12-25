@@ -87717,6 +87717,33 @@
           }
         }
       },
+      "OutputExample": {
+        "type": "object",
+        "description": "Where a sample book would be saved: the folders inside a storage\ndestination, then the file.",
+        "required": [
+          "folders",
+          "file"
+        ],
+        "properties": {
+          "folders": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The folders, outermost first. Empty when the naming writes none.",
+            "example": [
+              "Jules Verne",
+              "Extraordinary Voyages",
+              "6 - Twenty Thousand Leagues Under the Seas"
+            ]
+          },
+          "file": {
+            "type": "string",
+            "description": "The audio file's name; the first chapter's for a file per chapter.",
+            "example": "Twenty Thousand Leagues Under the Seas [7Q2MZ4] (en).m4b"
+          }
+        }
+      },
       "OutputFormat": {
         "type": "string",
         "description": "Post-download output formatting. Default is enriched M4B (tags + chapters).\n`split_mp3_by_size` parses but is not implemented yet: the acquire\npipeline rejects a job that selects it before downloading.",
@@ -93894,6 +93921,28 @@
             "example": "Buys and downloads audiobooks from your Libro.fm account.",
             "nullable": true
           },
+          "name": {
+            "type": "string",
+            "description": "The plugin's own name, as its installed manifest says; absent when\nthe manifest names none or the plugin is not on this node.",
+            "example": "Libro.fm",
+            "nullable": true
+          },
+          "version": {
+            "type": "string",
+            "description": "The installed version; absent when the plugin is not on this node.",
+            "example": "0.2.0",
+            "nullable": true
+          },
+          "entrypoints": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What the plugin provides, as the wire names of its entrypoints\n(`storefront`, `metadata`, `notifier`, and similar). Left out when the\nplugin is not on this node.",
+            "example": [
+              "storefront"
+            ]
+          },
           "settings": {
             "type": "array",
             "items": {
@@ -99580,6 +99629,34 @@
             "format": "int64",
             "description": "Revision of the `core.output` document the `output.*` values in\n`settings` were read from; send it back as `expected_output_revision`.\n`effective[\"output.revision\"]` is the revision this host has applied,\nwhich lags the document until the host's next wakeup.",
             "example": 7,
+            "nullable": true
+          },
+          "output_example": {
+            "description": "Where a sample book would be saved under the `output.*` values in\n`settings`; absent when `core.output` could not be read.",
+            "type": "object",
+            "required": [
+              "folders",
+              "file"
+            ],
+            "properties": {
+              "folders": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "The folders, outermost first. Empty when the naming writes none.",
+                "example": [
+                  "Jules Verne",
+                  "Extraordinary Voyages",
+                  "6 - Twenty Thousand Leagues Under the Seas"
+                ]
+              },
+              "file": {
+                "type": "string",
+                "description": "The audio file's name; the first chapter's for a file per chapter.",
+                "example": "Twenty Thousand Leagues Under the Seas [7Q2MZ4] (en).m4b"
+              }
+            },
             "nullable": true
           }
         }

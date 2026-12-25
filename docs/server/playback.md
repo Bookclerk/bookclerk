@@ -286,10 +286,11 @@ patrons on the book's page (`GET /api/works/{work_id}/reviews`). It is
 shared the way places are:
 
 - the library's switch, `PATCH /api/sharing/library` with
-  `{"reviews": false}`, hides everybody's;
+  `{"reviews": false}`, hides everybody's (**Settings → What patrons can
+  do**);
 - a patron's own choice, `PATCH /api/sharing/me` with `{"reviews": false}`,
   hides theirs from the others and the others' from them. The review form
-  on a book's page offers it.
+  on a book's page offers it, and so does **Settings → Your account**.
 
 Both start on, so reviews written earlier are shown too. The server leaves
 the reviews out itself, and the page says who can read what you write. The

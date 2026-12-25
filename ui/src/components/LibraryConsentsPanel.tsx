@@ -12,6 +12,15 @@ import {
   type RemoteGrantView,
 } from "@/lib/api";
 import { ConsentScopes } from "@/components/ConsentScopes";
+import {
+  Actions,
+  Fields,
+  Group,
+  PageMessages,
+  PickField,
+  Row,
+  Tick,
+} from "@/components/settings/rows";
 import { JoinWizard } from "@/components/JoinWizard";
 import { clerkErrorMessage, startClerkSignIn } from "@/lib/clerk";
 import { seedScopes } from "@/lib/consentScopes";
@@ -71,172 +80,29 @@ function libraryLabel(origin: string): string {
 }
 
 /**
- * The settings of one library this server is a branch of: the two sharing
- * settings (branches of branches, both on by default), whether members'
- * books are listed when it asks what this branch can supply (on by
- * default) and whose work it takes (only its owner's by default).
+ * What this server does for one library it is a branch of. Each change is
+ * saved at once and sends only itself, so it never writes back values
+ * another session has since changed.
+ *
+ * @param props - `onSaved` reads the libraries again.
  */
-function SharingSettings({ link, onSaved }: { link: LibraryLinkView; onSaved: () => void }) {
+function LinkSettings({ link, onSaved }: { link: LibraryLinkView; onSaved: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const library = libraryLabel(link.owner_origin);
   const share = link.share_books ?? true;
   const include = link.include_branches ?? true;
-  const listMembers = link.list_members_books ?? true;
   const workForMembers = link.work_for_members ?? false;
-  const keepMemberCopies = link.keep_member_copies ?? false;
-
-  // Each save sends only the work settings the user changed, so a sharing
-  // change never writes back values another session has since changed.
-  async function save(nextShare: boolean, nextInclude: boolean, work?: BranchWorkSettings) {
-    setBusy(true);
-    setError(null);
-    try {
-      await setBranchSharing(link.library_id, nextShare, nextInclude, work);
-      onSaved();
-    } catch (err) {
-      setError(joinErrorMessage(err, "Could not save."));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function saveListing(next: boolean) {
-    setBusy(true);
-    setError(null);
-    try {
-      await setMembersListing(link, next);
-      onSaved();
-    } catch (err) {
-      setError(joinErrorMessage(err, "Could not save."));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <div className="w-full space-y-2 pt-1">
-      <label className="flex items-start gap-3 text-sm text-ink">
-        <input
-          type="checkbox"
-          className="mt-0.5"
-          checked={share}
-          disabled={busy}
-          onChange={(e) => void save(e.target.checked, include)}
-        />
-        <span>
-          <span className="block font-medium">
-            Share this branch&apos;s books with {libraryLabel(link.owner_origin)}
-          </span>
-          <span className="block text-xs text-ink/70">
-            The library gets each book&apos;s details and files, as its owner&apos;s. No store
-            account or user of this server is sent. When off, nothing new is sent; books the library
-            already has stay there.
-          </span>
-        </span>
-      </label>
-      <label className="flex items-start gap-3 text-sm text-ink">
-        <input
-          type="checkbox"
-          className="mt-0.5"
-          checked={include}
-          disabled={busy || !share}
-          onChange={(e) => void save(share, e.target.checked)}
-        />
-        <span>
-          <span className="block font-medium">Include books from my own branches</span>
-          <span className="block text-xs text-ink/70">
-            Books this server&apos;s own branches shared with it are passed on as this
-            branch&apos;s. The library never learns about those branches.
-          </span>
-        </span>
-      </label>
-      <label className="flex items-start gap-3 text-sm text-ink">
-        <input
-          type="checkbox"
-          className="mt-0.5"
-          checked={listMembers}
-          disabled={busy}
-          onChange={(e) => void saveListing(e.target.checked)}
-        />
-        <span>
-          <span className="block font-medium">
-            List my members&apos; books to {libraryLabel(link.owner_origin)}
-          </span>
-          <span className="block text-xs text-ink/70">
-            When {libraryLabel(link.owner_origin)} asks about a title, it hears that this branch can
-            supply it if one of your members has it. Your own books are always listed, and each
-            member can keep theirs out in their account settings. Turning this off can take up to
-            two days to reach the library.
-          </span>
-        </span>
-      </label>
-      <label className="flex items-start gap-3 text-sm text-ink">
-        <input
-          type="checkbox"
-          className="mt-0.5"
-          checked={workForMembers}
-          disabled={busy}
-          onChange={(e) =>
-            void save(share, include, {
-              workForMembers: e.target.checked,
-              // Copies follow the work: turning it off turns them off too.
-              ...(e.target.checked ? {} : { keepMemberCopies: false }),
-            })
-          }
-        />
-        <span>
-          <span className="block font-medium">
-            Download for other members of {libraryLabel(link.owner_origin)}
-          </span>
-          <span className="block text-xs text-ink/70">
-            When off, this server downloads only the books of the person who joined it to the
-            library. When on, it also takes downloads for the library&apos;s other members, where
-            the library trusts it to.
-          </span>
-        </span>
-      </label>
-      <label className="flex items-start gap-3 text-sm text-ink">
-        <input
-          type="checkbox"
-          className="mt-0.5"
-          checked={keepMemberCopies}
-          disabled={busy || !workForMembers}
-          onChange={(e) => void save(share, include, { keepMemberCopies: e.target.checked })}
-        />
-        <span>
-          <span className="block font-medium">Keep copies of other members&apos; books</span>
-          <span className="block text-xs text-ink/70">
-            Books downloaded here for other members also go to this server&apos;s own outputs. When
-            off, they go only to the library.
-          </span>
-        </span>
-      </label>
-      <JobCap link={link} busy={busy} onSaved={onSaved} />
-      {error ? (
-        <p className="text-xs font-medium text-brick-text" role="alert">
-          {error}
-        </p>
-      ) : null}
-    </div>
-  );
-}
-
-/**
- * "Keep copies on this computer" for one library this server is a branch
- * of. On by default; off leaves the library's copies of your books there.
- * The branch takes the library's work and shows its books either way.
- */
-function KeepCopiesSetting({ link, onSaved }: { link: LibraryLinkView; onSaved: () => void }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const keepCopies = link.keep_copies ?? true;
-  const library = libraryLabel(link.owner_origin);
+  const cap = link.max_jobs ?? null;
+  const caps = Array.from({ length: MAX_OFFERED_JOB_CAP + 1 }, (_, n) => n);
+  if (cap !== null && !caps.includes(cap)) caps.push(cap);
 
-  async function save(next: boolean) {
+  async function save(change: () => Promise<unknown>) {
     setBusy(true);
     setError(null);
     try {
-      await setLinkKeepCopies(link, next);
+      await change();
       onSaved();
     } catch (err) {
       setError(joinErrorMessage(err, "Could not save."));
@@ -245,113 +111,108 @@ function KeepCopiesSetting({ link, onSaved }: { link: LibraryLinkView; onSaved: 
     }
   }
 
+  const saveSharing = (nextShare: boolean, nextInclude: boolean, work?: BranchWorkSettings) =>
+    void save(() => setBranchSharing(link.library_id, nextShare, nextInclude, work));
+
   return (
-    <div className="w-full space-y-2 pt-1">
-      <label className="flex items-start gap-3 text-sm text-ink">
-        <input
-          type="checkbox"
-          className="mt-0.5"
-          checked={keepCopies}
+    <>
+      <Tick
+        label="Keep copies on this computer"
+        sub={
+          keepCopies
+            ? `Your books in ${library} are copied to this server's own storage.`
+            : `Your books stay in ${library} only. This server still does its work and shows its books in Library.`
+        }
+        checked={keepCopies}
+        disabled={busy}
+        onChange={(next) => void save(() => setLinkKeepCopies(link, next))}
+      />
+      <Tick
+        label={`Share this branch's books with ${library}`}
+        sub="Book details and files, as its owner's. Never a store account or a patron of this server. Off, nothing new is sent, and what the library already has stays there."
+        checked={share}
+        disabled={busy}
+        onChange={(next) => saveSharing(next, include)}
+      />
+      <Tick
+        label="Pass on books from my own branches"
+        sub="As this branch's. The library never learns about those branches."
+        checked={include}
+        disabled={busy || !share}
+        onChange={(next) => saveSharing(share, next)}
+      />
+      <Tick
+        label={`List my members' books to ${library}`}
+        sub="When it asks about a title, it hears that this branch can supply it if one of your members has it. Your own books are always listed, and each member can keep theirs out in their account settings. Turning this off can take two days to reach the library."
+        checked={link.list_members_books ?? true}
+        disabled={busy}
+        onChange={(next) => void save(() => setMembersListing(link, next))}
+      />
+      <Tick
+        label={`Download for other members of ${library}`}
+        sub="Where the library trusts this server to. Off, it downloads only the books of the person who joined it to the library."
+        checked={workForMembers}
+        disabled={busy}
+        onChange={(next) =>
+          saveSharing(share, include, {
+            workForMembers: next,
+            // Copies follow the work: turning it off turns them off too.
+            ...(next ? {} : { keepMemberCopies: false }),
+          })
+        }
+      />
+      <Tick
+        label="Keep copies of other members' books"
+        sub="Books downloaded here for them also go to this server's own storage. Off, they go only to the library."
+        checked={link.keep_member_copies ?? false}
+        disabled={busy || !workForMembers}
+        onChange={(next) => saveSharing(share, include, { keepMemberCopies: next })}
+      />
+      <Fields>
+        <PickField
+          label={`Work for ${library} on this computer`}
+          value={cap === null ? "" : String(cap)}
           disabled={busy}
-          onChange={(e) => void save(e.target.checked)}
-        />
-        <span>
-          <span className="block font-medium">Keep copies on this computer</span>
-          <span className="block text-xs text-ink/70">
-            {keepCopies
-              ? `Your books in ${library} are copied to this server's own storage. Turn off to leave them in ${library} only.`
-              : `Off: your books stay in ${library} only. This server still runs ${library}'s work and shows its books in Library.`}
-          </span>
-        </span>
-      </label>
-      {error ? (
-        <p className="text-xs font-medium text-brick-text" role="alert">
-          {error}
-        </p>
-      ) : null}
-    </div>
+          onChange={(e) => {
+            const next = e.target.value === "" ? null : Number(e.target.value);
+            void save(() => setBranchJobCap(link.library_id, next));
+          }}
+        >
+          <option value="">Equal share</option>
+          {caps.map((n) => (
+            <option key={n} value={String(n)}>
+              {n === 0 ? "None" : n === 1 ? "Up to 1 job" : `Up to ${n} jobs`}
+            </option>
+          ))}
+        </PickField>
+      </Fields>
+      <p className="max-w-[70ch] text-ink/70">
+        {jobShareSummary(cap, link.job_share)}. This server&apos;s own work comes first; the
+        libraries it is a branch of share the rest equally.
+      </p>
+      {error ? <PageMessages error={error} /> : null}
+    </>
   );
 }
 
 /**
- * How much of this computer one library may use: an equal share after this
- * server's own work (the default), a cap, or none.
+ * One library this server is or was a branch of.
+ *
+ * @param props - `canLeave` is the operator's: an Owner sees only what is
+ *   shared.
  */
-function JobCap({
-  link,
-  busy,
-  onSaved,
-}: {
-  link: LibraryLinkView;
-  busy: boolean;
-  onSaved: () => void;
-}) {
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const cap = link.max_jobs ?? null;
-  const options = Array.from({ length: MAX_OFFERED_JOB_CAP + 1 }, (_, n) => n);
-  if (cap !== null && !options.includes(cap)) options.push(cap);
-
-  async function save(raw: string) {
-    setSaving(true);
-    setError(null);
-    try {
-      await setBranchJobCap(link.library_id, raw === "" ? null : Number(raw));
-      onSaved();
-    } catch (err) {
-      setError(joinErrorMessage(err, "Could not save."));
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  const id = `job-cap-${link.library_id}`;
-  return (
-    <div className="flex flex-wrap items-start gap-3 text-sm text-ink">
-      <span className="min-w-0 flex-1">
-        <label htmlFor={id} className="block font-medium">
-          Work for {libraryLabel(link.owner_origin)} on this computer
-        </label>
-        <span className="block text-xs text-ink/70">
-          This server&apos;s own work comes first; the libraries it is a branch of share the rest
-          equally. {jobShareSummary(cap, link.job_share)}.
-        </span>
-        {error ? (
-          <span className="block text-xs font-medium text-brick-text" role="alert">
-            {error}
-          </span>
-        ) : null}
-      </span>
-      <select
-        id={id}
-        className="h-8 rounded border border-ink/15 bg-paper px-2 text-sm"
-        value={cap === null ? "" : String(cap)}
-        disabled={busy || saving}
-        onChange={(e) => void save(e.target.value)}
-      >
-        <option value="">Equal share</option>
-        {options.map((n) => (
-          <option key={n} value={String(n)}>
-            {n === 0 ? "None" : n === 1 ? "Up to 1 job" : `Up to ${n} jobs`}
-          </option>
-        ))}
-      </select>
-    </div>
-  );
-}
-
-function LinkRow({
+function LibraryRow({
   link,
   onLeft,
   canLeave,
 }: {
   link: LibraryLinkView;
   onLeft: () => void;
-  /** Leave library is the operator's; an Owner sees only the sharing settings. */
   canLeave: boolean;
 }) {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  const active = link.state === "active";
 
   async function onLeave() {
     if (
@@ -405,56 +266,33 @@ function LinkRow({
   }
 
   return (
-    <li className="flex flex-wrap items-center gap-2 px-4 py-3 text-sm">
-      <span className="font-semibold text-ink">{link.owner_origin}</span>
-      <span className="break-all font-mono text-[11px] text-ink/70">{link.library_id}</span>
-      <Badge
-        className={cn(
-          "normal-case tracking-normal",
-          link.state === "active" ? "bg-teal/10 text-ink/70" : "bg-brick/10 text-brick-text",
-        )}
-      >
-        {link.state === "active" ? "Active" : link.state === "left" ? "Left" : "Revoked"}
-      </Badge>
-      {link.pinned ? (
-        <Badge className="bg-ink/5 text-ink/70 normal-case tracking-normal">
-          Pinned certificate
-        </Badge>
+    <Row
+      label={libraryLabel(link.owner_origin)}
+      value={active ? "Live" : link.state === "left" ? "Left" : "Removed by the library"}
+    >
+      {active ? <LinkSettings link={link} onSaved={onLeft} /> : null}
+      <p className="text-ink/70 [overflow-wrap:anywhere]">
+        Joined {new Date(link.enrolled_at).toLocaleString()} from {link.owner_origin}
+        {link.pinned ? ", with its own certificate pinned" : ""}. The library is{" "}
+        <span className="font-mono text-[0.9375rem]">{link.library_id}</span> and knows this server
+        as <span className="font-mono text-[0.9375rem]">{link.node_id}</span>.
+      </p>
+      {active && canLeave ? (
+        <Actions>
+          <Button type="button" variant="ghost" disabled={busy} onClick={() => void onUseCard()}>
+            Use a library card instead
+          </Button>
+          <Button type="button" variant="danger" disabled={busy} onClick={() => void onLeave()}>
+            Leave this library
+          </Button>
+        </Actions>
       ) : null}
-      <span className="text-xs text-ink/70">
-        node <span className="font-mono">{link.node_id}</span> · joined{" "}
-        {new Date(link.enrolled_at).toLocaleString()}
-      </span>
-      {link.state === "active" && canLeave ? (
-        <Button
-          type="button"
-          variant="danger"
-          className="ml-auto h-8"
-          disabled={busy}
-          onClick={() => void onLeave()}
-        >
-          Leave library
-        </Button>
-      ) : null}
-      {link.state === "active" && canLeave ? (
-        <Button
-          type="button"
-          variant="secondary"
-          className="h-8"
-          disabled={busy}
-          onClick={() => void onUseCard()}
-        >
-          Use a library card instead
-        </Button>
-      ) : null}
-      {link.state === "active" ? <KeepCopiesSetting link={link} onSaved={onLeft} /> : null}
-      {link.state === "active" ? <SharingSettings link={link} onSaved={onLeft} /> : null}
       {note ? (
-        <p className="w-full text-xs font-medium text-brick-text" role="status">
+        <p className="font-semibold text-brick-text" role="status">
           {note}
         </p>
       ) : null}
-    </li>
+    </Row>
   );
 }
 
@@ -570,7 +408,7 @@ function ConsentRow({
 
   const approved = row.grant != null;
   return (
-    <li className="space-y-3 px-4 py-4">
+    <li className="space-y-3 py-4">
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-semibold text-ink">{requested.pluginId ?? row.plugin_key}</span>
         <span className="font-mono text-[11px] text-ink/70">{row.requested_version}</span>
@@ -859,108 +697,88 @@ export function LibraryConsentsPanel({
   const pending = consents.filter((row) => row.state !== "consented");
   const approved = consents.filter((row) => row.state === "consented");
 
+  /**
+   * A card of requests.
+   *
+   * @param title - The card's name.
+   * @param rows - The requests on it.
+   */
+  function requests(title: string, rows: RemoteConsentView[]) {
+    return rows.length === 0 ? null : (
+      <Group title={title} sub="What the plugins of the libraries above may do on this computer.">
+        <ul className="divide-y divide-ink/10">
+          {rows.map((row) => (
+            <ConsentRow
+              key={`${row.library_id}|${row.plugin_key}`}
+              row={row}
+              onChanged={refresh}
+              onSessionExpired={onSessionExpired}
+            />
+          ))}
+        </ul>
+      </Group>
+    );
+  }
+
   return (
-    <section className="space-y-6">
-      <div className="space-y-1">
-        <h2 className="text-lg font-semibold text-ink">Library</h2>
-        {sharingOnly ? (
-          <p className="text-sm text-ink/70">
-            Libraries this server is a branch of, and what it shares with each. Joining, leaving and
-            approving a library's plugins are done by the server's operator.
-          </p>
+    <>
+      <Group
+        title="Libraries this is a branch of"
+        sub={
+          sharingOnly
+            ? "What this server shares with each. The operator joins and leaves libraries and allows their plugins."
+            : "A library's plugin runs here only after you allow what it asks for. Taking that back stops its jobs here and hands them back to the library."
+        }
+      >
+        {libraries === null ? (
+          loadError ? null : (
+            <Row label="Loading…" />
+          )
+        ) : libraries.length === 0 ? (
+          <Row label="None" sub="This server is not a branch of any library." />
         ) : (
-          <p className="text-sm text-ink/70">
-            Libraries this server is a branch of. A library's plugin runs here only after you
-            approve what it asks for; you can leave out domains, bindings, or the network, and a
-            later version that asks for more waits for approval again. Revoking stops its jobs here
-            and hands them back to the library.
-          </p>
+          libraries.map((link) => (
+            <LibraryRow
+              key={link.library_id}
+              link={link}
+              onLeft={() => void refresh()}
+              canLeave={!sharingOnly}
+            />
+          ))
         )}
-      </div>
-      {sharingOnly ? null : joinedTo ? (
-        <p className="text-sm font-medium text-ink" role="status">
-          {`Connected to ${joinedTo}. Its plugin requests appear below.`}
-        </p>
-      ) : null}
-      {sharingOnly ? null : joining ? (
-        <div className="space-y-3 rounded-md border border-ink/10 bg-card p-4">
-          <h3 className="text-sm font-semibold text-ink">Join a library</h3>
-          <JoinWizard
-            defaultBranchName={defaultBranchName}
-            onJoined={(origin) => {
-              setJoining(false);
-              setJoinedTo(origin);
-              void refresh();
-            }}
-            onCancel={() => setJoining(false)}
+        {sharingOnly ? null : joining ? (
+          <div className="space-y-3 py-4">
+            <h3 className="font-semibold text-ink">Join a library</h3>
+            <JoinWizard
+              defaultBranchName={defaultBranchName}
+              onJoined={(origin) => {
+                setJoining(false);
+                setJoinedTo(origin);
+                void refresh();
+              }}
+              onCancel={() => setJoining(false)}
+            />
+          </div>
+        ) : (
+          <Row
+            label="Join a library"
+            sub="This server becomes one of its branches"
+            action={
+              <Button type="button" variant="secondary" onClick={() => setJoining(true)}>
+                Join
+              </Button>
+            }
           />
-        </div>
-      ) : (
-        <Button type="button" variant="secondary" onClick={() => setJoining(true)}>
-          Join a library
-        </Button>
-      )}
-      {loadError ? (
-        <p className="text-sm font-medium text-brick-text" role="alert">
-          {loadError}
-        </p>
+        )}
+      </Group>
+      {loadError || joinedTo ? (
+        <PageMessages
+          error={loadError}
+          notice={joinedTo ? `Connected to ${joinedTo}. Its plugin requests appear below.` : null}
+        />
       ) : null}
-      {libraries == null ? (
-        <p className="text-sm text-ink/70">Loading…</p>
-      ) : (
-        <>
-          {libraries.length === 0 ? (
-            <p className="text-sm text-ink/70">This server is not a branch of any library.</p>
-          ) : (
-            <ul className="divide-y divide-ink/10 bg-card">
-              {libraries.map((link) => (
-                <LinkRow
-                  key={link.library_id}
-                  link={link}
-                  onLeft={() => void refresh()}
-                  canLeave={!sharingOnly}
-                />
-              ))}
-            </ul>
-          )}
-          {sharingOnly ? null : (
-            <div className="space-y-2">
-              <h3 className="text-sm font-semibold text-ink">
-                Waiting for you{pending.length ? ` (${pending.length})` : ""}
-              </h3>
-              {pending.length === 0 ? (
-                <p className="text-sm text-ink/70">No requests waiting.</p>
-              ) : (
-                <ul className="divide-y divide-ink/10 bg-card">
-                  {pending.map((row) => (
-                    <ConsentRow
-                      key={`${row.library_id}|${row.plugin_key}`}
-                      row={row}
-                      onChanged={refresh}
-                      onSessionExpired={onSessionExpired}
-                    />
-                  ))}
-                </ul>
-              )}
-            </div>
-          )}
-          {approved.length ? (
-            <div className="space-y-2">
-              <h3 className="text-sm font-semibold text-ink">Approved</h3>
-              <ul className="divide-y divide-ink/10 bg-card">
-                {approved.map((row) => (
-                  <ConsentRow
-                    key={`${row.library_id}|${row.plugin_key}`}
-                    row={row}
-                    onChanged={refresh}
-                    onSessionExpired={onSessionExpired}
-                  />
-                ))}
-              </ul>
-            </div>
-          ) : null}
-        </>
-      )}
-    </section>
+      {requests(`Waiting for you (${pending.length})`, pending)}
+      {requests("Allowed plugins of those libraries", approved)}
+    </>
   );
 }

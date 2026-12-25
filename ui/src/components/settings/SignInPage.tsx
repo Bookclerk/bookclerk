@@ -1,12 +1,10 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { AccountMailGroup } from "@/components/settings/AccountMailGroup";
 import { LostSecondFactorRow } from "@/components/settings/LostSecondFactorRow";
 import { ProviderRow } from "@/components/settings/ProviderRow";
 import {
   Actions,
   CopyBox,
-  Field,
-  Fields,
   Group,
   Note,
   PageMessages,
@@ -24,6 +22,7 @@ import {
   type SocialPreset,
 } from "@/components/settings/signInDrafts";
 import { SignInAppRow } from "@/components/settings/SignInAppRow";
+import { TextRow } from "@/components/settings/TextRow";
 import { Button } from "@/components/ui/button";
 import {
   createOidcClient,
@@ -38,63 +37,7 @@ import {
   type OidcAsClient,
   type OidcBrokerConfigView,
 } from "@/lib/api";
-import { useStoredDraft } from "@/lib/hooks";
 import type { SettingsAccess } from "@/lib/settingsPages";
-
-/**
- * A row with one line of text and its own Save.
- *
- * @param props - The value as stored; `shown` is what the closed row says.
- */
-function TextRow({
-  label,
-  shown,
-  id,
-  field,
-  hint,
-  placeholder,
-  stored,
-  disabled,
-  onSave,
-}: {
-  label: string;
-  shown: string;
-  id?: string;
-  field: string;
-  hint?: string;
-  placeholder?: string;
-  stored: string;
-  disabled: boolean;
-  onSave: (value: string) => void;
-}) {
-  const [value, setValue] = useStoredDraft(stored);
-  function onSubmit(event: FormEvent) {
-    event.preventDefault();
-    onSave(value);
-  }
-  return (
-    <Row label={label} value={shown} id={id}>
-      <form className="flex flex-col gap-3.5" onSubmit={onSubmit}>
-        <fieldset disabled={disabled} className="contents">
-          <Fields>
-            <Field
-              label={field}
-              hint={hint}
-              placeholder={placeholder}
-              value={value}
-              onChange={(e) => setValue(e.target.value)}
-            />
-          </Fields>
-          <Actions>
-            <Button type="submit" variant="secondary" disabled={value === stored}>
-              Save
-            </Button>
-          </Actions>
-        </fieldset>
-      </form>
-    </Row>
-  );
-}
 
 /** What the page reads to begin with. */
 interface SignInState {

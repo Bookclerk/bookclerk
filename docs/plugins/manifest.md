@@ -386,8 +386,8 @@ required = true
 - `formats`: the bodies the service shows, from `text`, `markdown` and
   `html`. Must include `text`. Defaults to `["text"]`.
 - `deliverability_check`: whether the plugin answers
-  `checkDeliverability`, which puts a **Check deliverability** button on
-  the instance's settings page. Defaults to false.
+  `checkDeliverability`, which puts **Does the mail arrive** on the
+  instance's page in Settings. Defaults to false.
 - `[[notifier.address_fields]]`: the fields of a personal address, at most
   16, required exactly when `destinations` names `personal`. `key` is
   `[a-z][a-z0-9_]{0,63}` and unique; `label` is shown to the patron;
