@@ -251,6 +251,31 @@ describe("Wikidata facts", () => {
         [recordKey(work), RECORD_KINDS.workEditionFacts],
       ],
     );
+    // A plot carried to that work is marked as coming from an edition.
+    const article = "The Fellowship of the Ring (edition)";
+    const long = {
+      text: "A long enough plot summary to be kept by the parser. ".repeat(5).trim(),
+      article,
+      revision: "7",
+      licence: "CC-BY-SA-4.0" as const,
+    };
+    const withPlot = await recordEntries(
+      { ...isbnOnly, wikipedia: article },
+      "book",
+      new Map(),
+      new Map([[article, long]]),
+      joins,
+    );
+    const plots = withPlot.filter(
+      (e) => e.kind === RECORD_KINDS.workPlot || e.kind === RECORD_KINDS.editionPlot,
+    );
+    assert.deepEqual(
+      plots.map((e) => [e.kind, (JSON.parse(e.name) as { via?: string }).via]),
+      [
+        [RECORD_KINDS.editionPlot, undefined],
+        [RECORD_KINDS.workPlot, "edition"],
+      ],
+    );
     // The work's copy names the edition and leaves the edition's own date out.
     const carried = JSON.parse(entries[1]?.name ?? "{}") as BookFacts;
     assert.equal(carried.edition, formatId({ kind: "edition", bytes: edition }));

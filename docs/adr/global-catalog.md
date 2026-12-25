@@ -619,7 +619,11 @@ for the work. So the pack also files those facts under each such
 edition's work, read from the edition's record, as a kind of their own:
 without the edition's date, format and page count, and naming the
 edition. A reader takes them only when the work has no facts stated
-about itself, and of several the one with the smallest Wikidata id. An
+about itself, and of several the one with the smallest Wikidata id. The
+plot of such an item's article is carried to the work the same way,
+marked as coming from an edition, and a reader shows it only when the
+work's own article gave none; of several plots of the same standing it
+shows the first by article title. An
 ISBN the index lists on more than eight editions is joined to the first
 eight.
 
