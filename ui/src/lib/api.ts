@@ -604,6 +604,8 @@ export interface JobInfo {
   plugin?: string | null;
   /** The copy it makes from the stored book (`mp3:128k`) instead of downloading. */
   convert?: string | null;
+  /** Whether it only copies stored books to destinations that lack them. */
+  copies_only?: boolean;
   /** Whether it fetches only the companion PDF. */
   pdf_only?: boolean;
   /** For a failed job: the same work was asked for again later. */

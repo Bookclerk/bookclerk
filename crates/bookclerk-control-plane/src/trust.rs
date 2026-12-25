@@ -281,9 +281,9 @@ async fn job_pin_plugin(store: &LibraryStore, job: &JobRecord) -> Result<Option<
 }
 
 /// True when a `claimant` may run `job` at all, whatever it is trusted
-/// with: a forced, PDF-only, paced or convert acquire runs only on a node
+/// with: a forced, PDF-only, paced, convert or fill acquire runs only on a node
 /// that holds the library database, since the host acquire path does none
-/// of them (a convert reads the edition's recorded files; a
+/// of them (a convert or a fill reads the edition's recorded files; a
 /// paced acquire checks and records the account's pace in the library
 /// database before each download, `crate::pacing`). An
 /// interlibrary request ([`JobKind::BranchRequest`]) is never run through
@@ -326,7 +326,8 @@ pub fn claimant_may_run(claimant: Claimant, job: &JobRecord) -> bool {
             && (job.payload.force
                 || job.payload.pdf_only
                 || job.payload.paced
-                || job.payload.convert.is_some()))
+                || job.payload.convert.is_some()
+                || job.payload.copies_only))
 }
 
 /// False for an acquire of one title no store account holds: a title only a

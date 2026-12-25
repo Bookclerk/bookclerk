@@ -16,6 +16,7 @@ use bookclerk_library::{
 use super::{
     fallback_audio_ext, file_owner_of_request, planned_storage_key_for, record_status,
     request_for_destination, AcquireRequest, CopyOutcome, CopyResult, CopyTarget, CopyWhen,
+    Filling,
 };
 use crate::destinations::{AcquireDestination, AcquireDestinations, StoreAccess};
 use crate::error::Result;
@@ -83,6 +84,41 @@ impl StoredCopies {
             destinations: ids,
             rows,
         })
+    }
+
+    /// These copies as a run that is `filling` destinations sees them: each
+    /// copy it makes again ([`Filling::remakes`]) waits for an attempt.
+    ///
+    /// A destination none of whose writes ever succeeded counts as one with
+    /// no copy at all, so a stored copy fills it as it fills a new
+    /// destination. One whose rows name a copy only the store's delivery
+    /// may bring (the `original`, or one language's) keeps them, and waits
+    /// for that delivery ([`Self::owes_the_delivery`]).
+    pub(super) fn owing(mut self, filling: Option<Filling>) -> Self {
+        let Some(filling) = filling else {
+            return self;
+        };
+        let from_any_copy = |row: &EditionCopy| {
+            filling.remakes(row.state)
+                && row.label.language().is_none()
+                && row
+                    .label
+                    .copy()
+                    .is_none_or(|copy| copy.format != bookclerk_config::CopyFormat::Original)
+        };
+        let kept: Vec<String> = self
+            .rows
+            .iter()
+            .filter(|row| !from_any_copy(row))
+            .map(|row| row.destination.clone())
+            .collect();
+        self.rows.retain(|row| kept.contains(&row.destination));
+        for row in &mut self.rows {
+            if filling.remakes(row.state) {
+                row.state = CopyState::Pending;
+            }
+        }
+        self
     }
 
     /// Whether no destination in the target set is owed anything: each
@@ -961,7 +997,19 @@ pub(super) async fn record_outcomes(
     let Some(edition) = stored.edition() else {
         return Ok(());
     };
-    record_copies(library, edition, outcomes).await?;
+    if req.filling.is_some() {
+        let made: Vec<CopyOutcome> = outcomes
+            .iter()
+            .filter(|outcome| matches!(outcome.result, CopyResult::Stored { .. }))
+            .cloned()
+            .collect();
+        if made.is_empty() {
+            return Ok(());
+        }
+        record_copies(library, edition, &made).await?;
+    } else {
+        record_copies(library, edition, outcomes).await?;
+    }
     let main = main_copy(req);
     for row in library.copies_of_editions(&[edition.to_owned()]).await? {
         if superseded(&row, req, stored, copies, main.as_ref(), outcomes, made) {

@@ -337,6 +337,16 @@ pub(crate) struct ConvertArgs<'a> {
     pub wait: bool,
 }
 
+/// `library fill` arguments.
+pub(crate) struct FillArgs<'a> {
+    /// Title ids of stored books; empty fills with every stored book.
+    pub titles: &'a [String],
+    /// `--account`.
+    pub account: Option<&'a str>,
+    /// Wait for the jobs.
+    pub wait: bool,
+}
+
 /// Queues `library scan`'s jobs and, with `wait`, waits for them.
 ///
 /// # Returns
@@ -466,6 +476,45 @@ pub(crate) async fn convert(
     node_bound.extend(local_output_keys_from_instances(store).await?);
     let queued = admit(store, config, JobKind::Acquire, plan, &node_bound).await?;
     settle("convert", store, queued, args.wait).await
+}
+
+/// Queues `library fill`'s jobs (acquire jobs that only copy stored books
+/// to destinations that lack them) and, with `wait`, waits for them.
+///
+/// # Returns
+///
+/// As [`scan`].
+///
+/// # Errors
+///
+/// As [`scan`].
+pub(crate) async fn fill(
+    store: &LibraryStore,
+    config: &Config,
+    args: FillArgs<'_>,
+) -> anyhow::Result<bool> {
+    if args.wait {
+        require_live_node(store).await?;
+    }
+    let account = match args.account {
+        Some(needle) => Some(resolve_account(store, needle, None).await?),
+        None => None,
+    };
+    let mut plan = plan_acquire(
+        store,
+        ScanRequester::Operator,
+        account.as_deref(),
+        args.titles,
+        None,
+    )
+    .await?;
+    for payload in &mut plan {
+        payload.copies_only = true;
+    }
+    let mut node_bound = node_bound_output_keys(config)?;
+    node_bound.extend(local_output_keys_from_instances(store).await?);
+    let queued = admit(store, config, JobKind::Acquire, plan, &node_bound).await?;
+    settle("fill", store, queued, args.wait).await
 }
 
 /// Reports `queued`, then waits (with `wait`) and reports each outcome.
@@ -659,7 +708,8 @@ mod tests {
     use bookclerk_library::{JobKind, LibraryStore};
 
     use super::{
-        acquire, convert, resolve_account, resolve_pin, scan, AcquireArgs, ConvertArgs, ScanArgs,
+        acquire, convert, fill, resolve_account, resolve_pin, scan, AcquireArgs, ConvertArgs,
+        FillArgs, ScanArgs,
     };
 
     /// An in-memory library with the test accounts.
@@ -848,6 +898,47 @@ mod tests {
         assert_eq!(job.payload.convert.as_ref(), Some(&copy));
         assert_eq!(job.payload.account.as_deref(), Some("a1"));
         assert!(job.payload.force);
+    }
+
+    /// A fill queues one job for the whole library, or one per title, that
+    /// only copies.
+    #[tokio::test]
+    async fn a_fill_queues_jobs_that_only_copy() {
+        let store = store().await;
+        let title = ["B0ONE".to_string()];
+        for titles in [&[][..], &title[..]] {
+            let waited = fill(
+                &store,
+                &Config::default(),
+                FillArgs {
+                    titles,
+                    account: None,
+                    wait: false,
+                },
+            )
+            .await
+            .unwrap();
+            assert!(!waited, "only queued");
+        }
+        let jobs = store.list_jobs(10).await.unwrap();
+        assert_eq!(jobs.len(), 2, "{jobs:?}");
+        assert!(jobs
+            .iter()
+            .all(|job| job.kind == JobKind::Acquire && job.payload.copies_only));
+        assert!(jobs.iter().any(|job| job.payload.title.is_none()));
+        let err = fill(
+            &store,
+            &Config::default(),
+            FillArgs {
+                titles: &[],
+                account: None,
+                wait: true,
+            },
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("--no-wait"), "{err}");
     }
 
     /// Pins and account names resolve to one target or fail.

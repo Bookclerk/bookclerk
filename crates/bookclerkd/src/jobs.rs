@@ -19,6 +19,10 @@ use crate::registry::registry_for_job;
 use bookclerk_library::{JobKind, JobPayload};
 pub use bookclerkd_core::jobs::*;
 
+#[path = "jobs_fill.rs"]
+mod fill;
+pub use fill::run_fill;
+
 /// Opens the consented named database bindings for one plugin invocation.
 ///
 /// These are plugin-owned units, not the host job queue. `jobs` stays on the
@@ -768,6 +772,7 @@ pub async fn take_offered_copy_within(
             TakeFor::Job(_) => None,
             TakeFor::Catalog(writer) => Some(writer),
         },
+        filling: None,
         // The offer was made for the edition the title sells now.
         edition: Some(title.edition_id.clone()),
     };
@@ -1027,7 +1032,11 @@ pub async fn run_acquire(
             destinations: &destinations,
             download_episodes: cfg.library.download_episodes,
             now: chrono::Utc::now(),
-            honor_delay: title.is_none(),
+            revisit: if title.is_none() {
+                Revisit::Due
+            } else {
+                Revisit::Pending
+            },
         })
     };
     let mut targets =
@@ -1257,6 +1266,7 @@ pub async fn run_acquire(
             } else {
                 None
             },
+            filling: None,
             // The one the title sells when its turn comes: the list was read
             // before the run's first download.
             edition: None,
@@ -1560,6 +1570,50 @@ pub async fn run_convert(
     convert_titles(state, &destinations, title, account, copy, force, ctx).await
 }
 
+/// The request that makes another copy of the stored title `book`: for its
+/// own holding, from this library's stored files only.
+///
+/// # Errors
+///
+/// Returns the error of reading what the destination filters look at.
+async fn stored_title_request(
+    state: &AppState,
+    library: &bookclerk_library::LibraryStore,
+    destinations: &bookclerk_acquire::AcquireDestinations,
+    book: &AcquireTitle,
+    ctx: Option<&JobExecCtx>,
+) -> bookclerk_library::Result<AcquireRequest> {
+    let cfg = state.config.read().await.clone();
+    Ok(AcquireRequest {
+        asin: book.product_id.clone(),
+        holding_id: Some(book.holding_id.clone()),
+        source: book.source.clone(),
+        account_id: book.account_id.clone(),
+        title: book.title.clone(),
+        authors: book.authors.clone(),
+        narrators: book.narrators.clone(),
+        series: book.series.clone(),
+        series_index: book.series_index.clone(),
+        options: destinations.primary_destination().options.clone(),
+        files_dir: cfg.paths().files_dir.clone(),
+        cache_dir: cfg.download_cache_dir(),
+        force: false,
+        write_destinations: None,
+        placement: Some(placement_facts(library, book).await?),
+        job_id: ctx.map(|c| c.fence.job_id.clone()),
+        temp_quota_bytes: Some(cfg.jobs.temp_quota_bytes),
+        cancel: ctx.map(|c| Arc::clone(&c.cancel)),
+        call_number: None,
+        parent_call_number: None,
+        metadata: crate::covers::acquire_metadata(state).await,
+        library_copies: bookclerk_acquire::LibraryCopySource::default(),
+        destination_keys: bookclerk_acquire::DestinationKeys::default(),
+        record_as: None,
+        filling: None,
+        edition: None,
+    })
+}
+
 /// Adds `copy` to each stored edition `title` names, through
 /// `destinations` ([`run_convert`] without building them).
 ///
@@ -1580,10 +1634,7 @@ async fn convert_titles(
     force: bool,
     ctx: Option<&JobExecCtx>,
 ) -> anyhow::Result<String> {
-    let cfg = state.config.read().await.clone();
-    let paths = cfg.paths();
     let library = state.library.read().await.clone();
-    let options = destinations.primary_destination().options.clone();
     let targets = acquire_candidates(
         &library,
         account,
@@ -1613,31 +1664,8 @@ async fn convert_titles(
             }
         }
         let req = AcquireRequest {
-            asin: book.product_id.clone(),
-            holding_id: Some(book.holding_id.clone()),
-            source: book.source.clone(),
-            account_id: book.account_id.clone(),
-            title: book.title.clone(),
-            authors: book.authors.clone(),
-            narrators: book.narrators.clone(),
-            series: book.series.clone(),
-            series_index: book.series_index.clone(),
-            options: options.clone(),
-            files_dir: paths.files_dir.clone(),
-            cache_dir: cfg.download_cache_dir(),
             force,
-            write_destinations: None,
-            placement: Some(placement_facts(&library, &book).await?),
-            job_id: ctx.map(|c| c.fence.job_id.clone()),
-            temp_quota_bytes: Some(cfg.jobs.temp_quota_bytes),
-            cancel: ctx.map(|c| Arc::clone(&c.cancel)),
-            call_number: None,
-            parent_call_number: None,
-            metadata: crate::covers::acquire_metadata(state).await,
-            library_copies: bookclerk_acquire::LibraryCopySource::default(),
-            destination_keys: bookclerk_acquire::DestinationKeys::default(),
-            record_as: None,
-            edition: None,
+            ..stored_title_request(state, &library, destinations, &book, ctx).await?
         };
         match bookclerk_acquire::convert_copy(&library, destinations, req, copy).await {
             Ok(result) if result.matched_existing => {
@@ -2055,10 +2083,32 @@ pub(crate) struct LackingCopies<'a> {
     pub(crate) download_episodes: bool,
     /// The time due retries are judged against.
     pub(crate) now: chrono::DateTime<chrono::Utc>,
-    /// Whether a pending copy waits out its retry delay. A run that names
-    /// its title (a queued retry, or an operator's acquire of one title)
-    /// tries every pending copy of it at once.
-    pub(crate) honor_delay: bool,
+    /// Which copies that are not stored bring a visit.
+    pub(crate) revisit: Revisit,
+}
+
+/// Which of an edition's copies that are not stored a run writes, beside
+/// the ones on a destination with no copy at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Revisit {
+    /// A pending copy whose retry delay has passed.
+    Due,
+    /// Every pending copy, without waiting: the run names its title (a
+    /// queued retry, or an operator's acquire of one title).
+    Pending,
+    /// Every copy a fill makes again.
+    Fill(bookclerk_acquire::Filling),
+}
+
+impl Revisit {
+    /// Whether `copy` brings a visit at `now`.
+    fn wants(self, copy: &bookclerk_library::EditionCopy, now: DateTime<Utc>) -> bool {
+        match self {
+            Self::Due => copy.wants_attempt(now),
+            Self::Pending => copy.state == bookclerk_library::CopyState::Pending,
+            Self::Fill(filling) => filling.remakes(copy.state),
+        }
+    }
 }
 
 /// The titles of one page an acquire run visits: those `wanted` keeps, and,
@@ -2098,10 +2148,9 @@ async fn select_candidates(
 /// The holdings among `titles` (acquired titles) that some destination
 /// should still be given: one whose filter takes the title and that has no
 /// copy of its edition at all (it was deployed, or its filter changed,
-/// after the acquire) (#1155), or where one of the output copies is due for
-/// a retry ([`bookclerk_library::EditionCopy::wants_attempt`]), whatever
-/// became of the others there. A copy that waits out its retry delay or
-/// failed for good brings no visit.
+/// after the acquire) (#1155), or where one of the output copies is one the
+/// run writes again ([`LackingCopies::revisit`]), whatever became of the
+/// others there.
 ///
 /// Copies are read once for the whole page; placement facts only for a
 /// title some destination lacks.
@@ -2148,14 +2197,7 @@ async fn titles_lacking_copies(
                         copy.edition_id == title.edition_id && copy.destination == dest.id.as_str()
                     })
                     .peekable();
-                here.peek().is_none()
-                    || here.any(|copy| {
-                        if lacking.honor_delay {
-                            copy.wants_attempt(lacking.now)
-                        } else {
-                            copy.state == bookclerk_library::CopyState::Pending
-                        }
-                    })
+                here.peek().is_none() || here.any(|copy| lacking.revisit.wants(copy, lacking.now))
             })
             .collect();
         if missing.is_empty() {
@@ -2647,7 +2689,7 @@ mod tests {
             destinations,
             download_episodes: true,
             now,
-            honor_delay: true,
+            revisit: Revisit::Due,
         };
         let picked = select_candidates(
             store,
@@ -2929,6 +2971,7 @@ mod tests {
             library_copies: bookclerk_acquire::LibraryCopySource::default(),
             destination_keys: bookclerk_acquire::DestinationKeys::default(),
             record_as: None,
+            filling: None,
             edition: None,
         };
         let no_store = NoStoreFetch {

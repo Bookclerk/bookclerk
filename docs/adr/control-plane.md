@@ -1765,7 +1765,12 @@ the handed credentials only. There is no in-process fallback.
   store's clips needs the store; it is left to an acquire on a node that
   runs the store, and a branch is not sent to fetch it. Each copy is recorded
   in `edition_copies`, so a failed one is retried by a later run, and no
-  copy counts toward an account's pace (#689).
+  copy counts toward an account's pace (#689). An administrator's fill
+  (`POST /api/library/fill`, `bookclerk library fill`) does the same as a
+  durable job, for the library's own titles and the ones only a branch
+  shares: it takes the work lock one title at a time, checkpoints its place,
+  and records neither the title nor the copy as failed when it cannot make
+  one, since a later acquire of either may ask the store (#321).
 - **Upload names.** The primary key must also carry an audio extension;
   its stem may change extension from the planned one, since a better copy
   may change the format (#314). In a folder several titles share, two

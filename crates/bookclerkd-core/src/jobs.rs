@@ -498,6 +498,9 @@ pub struct AcquireAsk {
     /// Instead of downloading, add this copy to each title's stored edition
     /// from the copy the library holds (an administrator's convert).
     pub convert: Option<bookclerk_config::OutputCopy>,
+    /// Instead of downloading, only give each destination the stored books
+    /// it lacks (an administrator's fill).
+    pub copies_only: bool,
 }
 
 /// Admit acquire jobs through the acquire planner.
@@ -549,6 +552,7 @@ pub async fn enqueue_acquire(
         spec.payload.pdf_only = ask.pdf_only;
         spec.payload.paced = ask.paced;
         spec.payload.convert.clone_from(&ask.convert);
+        spec.payload.copies_only = ask.copies_only;
         admitted.push(admit_into(&state, &library, spec).await?);
     }
     Ok(admitted)
