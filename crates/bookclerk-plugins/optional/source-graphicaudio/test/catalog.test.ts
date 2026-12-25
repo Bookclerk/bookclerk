@@ -196,6 +196,11 @@ test("every attempt getting the listing answers nothing; a person search is kept
   assert.equal(asked(fake).length, 3);
   const byAuthor = await catalog.search(search("Brandon Sanderson", { field: "author" }));
   assert.equal(byAuthor.length, 2);
+  assert.equal(byAuthor[0]?.rankHint, 1);
+  // The listing's order says nothing about the person: no ranks.
+  const unknown = await catalog.search(search("Final Empire", { field: "author" }));
+  assert.ok(unknown.length > 0);
+  assert.ok(unknown.every((hit) => hit.rankHint === undefined));
 });
 
 test("a later page asks the query page one settled on", async () => {

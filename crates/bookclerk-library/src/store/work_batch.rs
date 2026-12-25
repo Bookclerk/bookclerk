@@ -142,19 +142,17 @@ impl Assembler<'_> {
     }
 
     /// The editions of the recordings the library holds: each edition whose
-    /// expression has an edition with a holding or an acquire row.
+    /// expression has an edition with a holding.
     /// All of `editions` when it holds none of them.
     fn held_recordings<'e>(&self, editions: &'e [editions::Model]) -> Vec<&'e editions::Model> {
         let held: BTreeSet<&str> = editions
             .iter()
             .filter(|e| {
-                self.acquisitions_of.contains_key(e.id.as_str())
-                    || self
-                        .listings_of
-                        .get(e.id.as_str())
-                        .into_iter()
-                        .flatten()
-                        .any(|l| self.holdings_of.contains_key(l.id.as_str()))
+                self.listings_of
+                    .get(e.id.as_str())
+                    .into_iter()
+                    .flatten()
+                    .any(|l| self.holdings_of.contains_key(l.id.as_str()))
             })
             .map(|e| e.expression_id.as_str())
             .collect();

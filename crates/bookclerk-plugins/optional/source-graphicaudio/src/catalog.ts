@@ -817,7 +817,9 @@ export class Catalog {
       .slice(0, limit)
       .filter((p) => trim(p.productId) !== "")
       .map((p) => gaCatalogHit(p, "search"));
-    return ranked(params, limit, hits);
+    // A person search is never judged, so its answer may be the listing:
+    // that has no order worth ranking by.
+    return looksLikeFallbackListing(products, settled.sent) ? hits : ranked(params, limit, hits);
   }
 
   /**

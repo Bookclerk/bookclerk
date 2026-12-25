@@ -582,20 +582,12 @@ async fn shortlist(
             })
             .collect();
         found.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.id.cmp(&b.1.id)));
-        let mut taken = 0;
-        for (_, entity) in found {
-            if taken == MEASURED_EACH {
-                break;
-            }
-            if chosen
-                .iter()
-                .any(|kept| asked.kind.reads_as_one(kept, &entity))
-            {
-                continue;
-            }
-            chosen.push(entity);
-            taken += 1;
-        }
+        chosen.extend(
+            found
+                .into_iter()
+                .take(MEASURED_EACH)
+                .map(|(_, entity)| entity),
+        );
     }
     let ids: Vec<String> = chosen.iter().map(|entity| entity.id.clone()).collect();
     let mut works_of = asked
@@ -770,8 +762,21 @@ async fn similar(
             .total_cmp(&a.alike.unwrap_or_default())
             .then_with(|| a.entity.id.cmp(&b.entity.id))
     });
-    measured.truncate(MAX_SIMILAR);
-    let similar = present(asked, measured, page.known).await?;
+    // Only now: a person's nearest entry may have been left out above, and
+    // another entry of theirs stands for them then.
+    let mut listed: Vec<Measured> = Vec::new();
+    for one in measured {
+        if listed.len() == MAX_SIMILAR {
+            break;
+        }
+        if !listed
+            .iter()
+            .any(|kept| asked.kind.reads_as_one(&kept.entity, &one.entity))
+        {
+            listed.push(one);
+        }
+    }
+    let similar = present(asked, listed, page.known).await?;
     Ok((similar, pending))
 }
 

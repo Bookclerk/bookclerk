@@ -1867,6 +1867,22 @@ async fn a_work_names_the_narrators_of_its_held_recordings_only() {
     store.refresh_library_works(ids).await.unwrap();
     let names = store.work_row_names(ids).await.unwrap();
     assert_eq!(names[&work].narrators, ["Held Reader"]);
+    // The Narrators tab agrees.
+    let browsed = store
+        .library_entities_page(
+            crate::BrowseKind::Person(crate::PersonRole::Narrator),
+            None,
+            10,
+            None,
+        )
+        .await
+        .unwrap();
+    let browsed: Vec<&str> = browsed
+        .rows
+        .iter()
+        .map(|r| r.entity.name.as_str())
+        .collect();
+    assert_eq!(browsed, ["Held Reader"]);
 }
 
 #[tokio::test]

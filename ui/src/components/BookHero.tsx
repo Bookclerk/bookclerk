@@ -77,7 +77,7 @@ function PlayButton({
   const place = manifest?.progress;
   // A book that failed to play before it began has not been started.
   const started =
-    (mine && player.status !== "error") ||
+    (mine && (player.status !== "error" || player.positionMs > 0)) ||
     (place != null && place.position_ms > 0 && !place.is_finished);
   return (
     <Button
