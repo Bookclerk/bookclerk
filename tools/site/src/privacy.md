@@ -28,6 +28,7 @@ Consent banners are for cookies that track or profile you. Cookies that a servic
 | --- | --- | --- | --- |
 {{#demo}}| `__Host-demo` | Live demo | Links your browser to your private copy of Bookclerk. | Until your demo ends, at most 30 minutes |
 | `bookclerk_portal_session` | Live demo | Keeps you signed in to your copy, the same way the app does on your own computer. | Until your demo ends. A copy left behind no longer works and expires within 12 hours |
+| `__Secure-demo-sign-in` | Live demo | Makes sure a store sign-in page opens only in the browser that started it. | 6 minutes |
 {{/demo}}| `__Host-bc_oauth` | Diagnostics dashboard | Protects the GitHub sign-in step from forgery. | 10 minutes |
 | `__Host-bc_session` | Diagnostics dashboard | Keeps a project member signed in. | 8 hours, or until sign-out |
 | `__Host-oauth-consent` | Diagnostics dashboard | Ties a member's answer on the page that connects an AI agent to the request it answers. | 10 minutes |

@@ -9,6 +9,14 @@
  */
 import type { RateLimiter } from "./env.ts";
 
+/**
+ * The part of the day's report quota that a network's reports past its steady
+ * rate may use. Reports come in short runs (a burst, then the job that
+ * failed), which this lets through; once it is used up a network gets its
+ * steady rate only.
+ */
+export const BURST_SHARE = 0.25;
+
 /** How many 16-bit groups of an IPv6 address name a network: a /48, the size one site is given. */
 const NETWORK_GROUPS = 3;
 

@@ -70,6 +70,11 @@ export interface Env {
    * (client-network.ts). Unset, only the daily quota holds.
    */
   SUBMIT_LIMIT?: RateLimiter;
+  /**
+   * The rate a network may keep up on `/submit` all day, keyed like
+   * SUBMIT_LIMIT. Past it, reports use only the quota's burst share.
+   */
+  SUBMIT_STEADY_LIMIT?: RateLimiter;
   /** Rate limit on `/checkin`, like SUBMIT_LIMIT. */
   CHECKIN_LIMIT?: RateLimiter;
   /**

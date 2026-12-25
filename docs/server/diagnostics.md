@@ -1158,16 +1158,20 @@ stored:
 
 | Route | Binding | Requests a minute per network |
 | --- | --- | ---: |
-| `/submit` | `SUBMIT_LIMIT` | 1 |
+| `/submit`, at most | `SUBMIT_LIMIT` | 5 |
+| `/submit`, all day | `SUBMIT_STEADY_LIMIT` | 1 |
 | `/checkin` | `CHECKIN_LIMIT` | 3 |
 
 - A network is an IPv4 address or an IPv6 /48 (`client-network.ts`).
   Cloudflare's rate-limiting binding holds the count for a minute; the
   collector never stores or logs the address.
-- Each limit is below its route's daily quota over a whole day (1,440 of
-  2,000 reports, 4,320 of 5,000 check-ins), so one network cannot spend the
-  quota alone. A test keeps it that way; lower the limit when lowering a
-  quota. Many networks together still can.
+- Reports come in short runs: a burst, then the job that failed. So a
+  network may send up to five a minute until a quarter of the day's report
+  quota is used, by anyone. After that each network gets one a minute.
+- That leaves one network short of the whole quota: at most 500 + 1,440 of
+  2,000 reports, and 4,320 of 5,000 check-ins. A test keeps it that way;
+  lower the limits when lowering a quota. Many networks together still can
+  use it up.
 - Only a report that passes validation counts, so a refused body does not
   use up the sender's turn. An automatic report turned away is not queued:
   the next failure sends one again.

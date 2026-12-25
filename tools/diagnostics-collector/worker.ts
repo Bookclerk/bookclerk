@@ -53,7 +53,7 @@
  * Bindings: AI (Workers AI), TRIAGE_BUDGET (KV, the daily neuron ledger),
  * DASHBOARD_DB (D1, the dashboard's report index and sessions), OAUTH_KV
  * (KV, MCP grants and tokens; see mcp-oauth.ts), MCP_LIMIT (rate limit on
- * MCP tool calls), SUBMIT_LIMIT and CHECKIN_LIMIT (rate limits on the open
+ * MCP tool calls), SUBMIT_LIMIT, SUBMIT_STEADY_LIMIT and CHECKIN_LIMIT (rate limits on the open
  * routes, per sender's network; see client-network.ts), ASSETS
  * (dashboard styles, script and fonts under /static/), LIVE (the LiveHub
  * Durable Object that pushes "changed" to open dashboard pages; see
@@ -98,7 +98,7 @@ import {
   pruneUsage,
   recordCheckin,
 } from "./checkin.ts";
-import { withinSenderLimit } from "./client-network.ts";
+import { BURST_SHARE, withinSenderLimit } from "./client-network.ts";
 import { sweepDemoRuns } from "./demo-runs.ts";
 import { lookupFetch } from "./lookup.ts";
 import { authorizationServer, cleanupRevoked, mcpOAuthFetch } from "./mcp-oauth.ts";
@@ -797,16 +797,18 @@ async function handleSubmit(request: Request, env: Env, ctx: Background): Promis
     return json({ error: "payload rejected by secret heuristics" }, 400);
   }
 
-  if (!(await withinSenderLimit(env.SUBMIT_LIMIT, request)))
-    return json({ error: "too many reports from your network; wait a minute" }, 429);
+  const tooMany = "too many reports from your network; wait a minute";
+  if (!(await withinSenderLimit(env.SUBMIT_LIMIT, request))) return json({ error: tooMany }, 429);
+  const steady = await withinSenderLimit(env.SUBMIT_STEADY_LIMIT, request);
   const receivedAt = Date.now();
   let key: string | null = null;
   if (env.DASHBOARD_DB) {
     try {
       // Asked before the upload, so a flood past the quota stores nothing.
       const cap = queueCap(env, "submit");
-      if (!(await remainingQuota(env.DASHBOARD_DB, receivedAt, cap, "submit")))
-        return json({ error: "daily ingest limit reached" }, 429);
+      const left = await remainingQuota(env.DASHBOARD_DB, receivedAt, cap, "submit");
+      if (left === 0) return json({ error: "daily ingest limit reached" }, 429);
+      if (!steady && left <= cap * (1 - BURST_SHARE)) return json({ error: tooMany }, 429);
       if (isInstallId(installId)) key = await installKey(env.DASHBOARD_DB, installId, receivedAt);
     } catch (err) {
       console.error(`install key failed: ${err instanceof Error ? err.message : String(err)}`);

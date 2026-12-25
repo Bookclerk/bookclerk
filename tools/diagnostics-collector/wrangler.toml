@@ -68,12 +68,19 @@ simple = { limit = 60, period = 60 }
 
 # /submit and /checkin (client-network.ts): requests a minute from one network
 # (an IPv4 address or an IPv6 /48), which the binding forgets within a minute
-# and the collector never stores. Each stays below the route's daily quota
-# (INGEST_SUBMIT_DAILY_ROWS, CHECKIN_DAILY_ROWS) over a whole day, so one
-# network cannot spend it alone; client-network.test.ts checks that.
+# and the collector never stores. SUBMIT_LIMIT is the most a network may send;
+# past SUBMIT_STEADY_LIMIT its reports only use the first quarter of the
+# day's quota. So one network cannot spend a route's daily quota
+# (INGEST_SUBMIT_DAILY_ROWS, CHECKIN_DAILY_ROWS) alone;
+# client-network.test.ts checks that.
 [[ratelimits]]
 name = "SUBMIT_LIMIT"
 namespace_id = "1012"
+simple = { limit = 5, period = 60 }
+
+[[ratelimits]]
+name = "SUBMIT_STEADY_LIMIT"
+namespace_id = "1014"
 simple = { limit = 1, period = 60 }
 
 [[ratelimits]]

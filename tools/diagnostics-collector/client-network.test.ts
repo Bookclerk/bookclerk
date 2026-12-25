@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it, vi } from "vitest";
 
-import { clientNetwork } from "./client-network.ts";
+import { BURST_SHARE, clientNetwork } from "./client-network.ts";
 import type { Env, RateLimiter } from "./env.ts";
 import { createD1 } from "./test-support/d1.ts";
 import worker from "./worker.ts";
@@ -116,6 +116,33 @@ describe("sender limits", () => {
     assert.equal(await post(env, "/submit", "203.0.113.7", report), 201);
   });
 
+  it("takes a short run of reports only while the day's burst share lasts", async () => {
+    vi.stubGlobal("fetch", () =>
+      Promise.resolve(
+        Response.json({
+          apiUrl: "https://b2.test",
+          authorizationToken: "auth",
+          uploadUrl: "https://b2.test/upload",
+          fileId: "f",
+        }),
+      ),
+    );
+    const env: Env = {
+      DASHBOARD_DB: createD1(),
+      B2_KEY_ID: "id",
+      B2_APPLICATION_KEY: "test-key",
+      B2_BUCKET_ID: "bucket",
+      INGEST_SUBMIT_DAILY_ROWS: "8",
+      SUBMIT_LIMIT: limiter(5),
+      SUBMIT_STEADY_LIMIT: limiter(1),
+    };
+    const statuses = [];
+    for (let i = 0; i < 4; i++) statuses.push(await post(env, "/submit", "203.0.113.7", report));
+    // A quarter of 8 goes to whoever comes first; then one a minute.
+    assert.deepEqual(statuses, [201, 201, 429, 429]);
+    assert.equal(await post(env, "/submit", "203.0.113.8", report), 201);
+  });
+
   it("refuses check-ins past the limit from one network", async () => {
     const env: Env = { DASHBOARD_DB: createD1(), CHECKIN_LIMIT: limiter(1) };
     const checkin = {
@@ -141,7 +168,9 @@ describe("sender limits", () => {
     const cap = (name: string) =>
       Number(new RegExp(`^${name} = "(\\d+)"$`, "m").exec(WRANGLER_TOML)?.[1]);
     const day = 24 * 60;
-    assert.ok(limits["SUBMIT_LIMIT"]! * day < cap("INGEST_SUBMIT_DAILY_ROWS"));
+    const quota = cap("INGEST_SUBMIT_DAILY_ROWS");
+    assert.ok(limits["SUBMIT_STEADY_LIMIT"]! * day + quota * BURST_SHARE < quota);
+    assert.ok(limits["SUBMIT_LIMIT"]! > limits["SUBMIT_STEADY_LIMIT"]!);
     assert.ok(limits["CHECKIN_LIMIT"]! * day < cap("CHECKIN_DAILY_ROWS"));
   });
 });
