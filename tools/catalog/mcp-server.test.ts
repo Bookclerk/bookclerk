@@ -182,7 +182,7 @@ describe("MCP answers", () => {
   it("reports bad arguments as tool errors and unknown tools as protocol errors", async () => {
     for (const [tool, args] of [
       ["lookup_identifier", { scheme: "isbn", value: "123" }],
-      ["lookup_identifier", { scheme: "doi", value: "x" }],
+      ["lookup_identifier", { scheme: "DOI", value: "x" }],
       ["lookup_identifier", { scheme: "isbn", value: 7 }],
       ["lookup_identifier", { scheme: "isbn", value: "0306406152", x: 1 }],
       ["search_names", { text: "a", kind: "place" }],

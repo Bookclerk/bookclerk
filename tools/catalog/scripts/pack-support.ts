@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 
 import { parquetReadObjects, type AsyncBuffer } from "hyparquet";
 
-import { indexKey, SCHEMES, type Identifier } from "../identifiers.ts";
+import { indexKey, rowCode, type Identifier } from "../identifiers.ts";
 import { formatId, parseId } from "../ids.ts";
 import { RECORD_LAYOUT, streamNameFiles, type NameFile } from "../name-files.ts";
 import { buildNameRun, mergeNameStreams, type NameEntry, type RunPieces } from "../name-runs.ts";
@@ -75,7 +75,7 @@ export async function idsByIdentifier(
   for await (const { key, scheme, cid } of parquetRows(join(folder, "index", of))) {
     if (!(key instanceof Uint8Array) || !(cid instanceof Uint8Array) || cid.length !== 16) continue;
     const id = byKey.get(recordKey(key));
-    if (id === undefined || scheme !== SCHEMES[id.scheme]) continue;
+    if (id === undefined || scheme !== rowCode(id)) continue;
     const text = identifierText(id);
     const list = found.get(text);
     if (list === undefined) found.set(text, [cid]);

@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
-import { indexKey, SCHEMES, INDEX_SHARDS } from "./identifiers.ts";
+import { indexKey, INDEX_SHARDS } from "./identifiers.ts";
 import {
   openLibraryEditionId,
   openLibraryPersonId,
@@ -52,6 +52,17 @@ import { parquetReadObjects } from "hyparquet";
 import { indexPath, MANIFEST_KEY, parseManifest } from "./storage.ts";
 import { rng } from "./test-support/fuzz.ts";
 import { lookalikeStep, nameMergeStep, namePlanStep, nameScratchPath } from "./name-import.ts";
+
+/** Row codes by scheme, written out separately from the import's table. */
+const CODES: Readonly<Record<string, number>> = {
+  isbn: 1,
+  oclc: 2,
+  lccn: 3,
+  olid: 4,
+  asin: 5,
+  goodreads: 6,
+  librarything: 9,
+};
 
 /** Step sizes small enough to spread the test dump over many steps. */
 const SMALL: DecodeLimits = { inputFetch: 65_536, maxOutput: 8_192, maxCarry: 4_096 };
@@ -356,7 +367,7 @@ async function expectedRows(text: string): Promise<Uint8Array> {
       // LibraryThing numbers works, so its rows name the work, if there is one.
       const names = id.scheme === "librarything" ? workCid : cid;
       if (names !== undefined)
-        rows.push({ key: await indexKey(id), scheme: SCHEMES[id.scheme], cid: names });
+        rows.push({ key: await indexKey(id), scheme: CODES[id.scheme] ?? 0, cid: names });
     }
     if (workCid === undefined) continue;
     for (const title of new Set([

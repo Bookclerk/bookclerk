@@ -11,7 +11,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
-import { normalize, type Scheme } from "./identifiers.ts";
+import { normalize } from "./identifiers.ts";
 import { formatId } from "./ids.ts";
 import { checkToolCall } from "./mcp-tools.ts";
 import { parseNameRequest } from "./name-request.ts";
@@ -32,6 +32,9 @@ const FRAGMENTS = [
   '"isbn"',
   '"asin"',
   '"doi"',
+  '"librivox"',
+  '"level"',
+  '"work"',
   '"scheme"',
   '"value"',
   '"text"',
@@ -46,8 +49,20 @@ const FRAGMENTS = [
   "x".repeat(65),
 ];
 
-/** Schemes lookup_identifier accepts. */
-const SCHEME_NAMES = ["isbn", "oclc", "lccn", "olid", "asin"];
+/** Schemes every source shares, which take no level. */
+const SHARED = ["isbn", "oclc", "lccn", "olid", "asin"];
+
+/**
+ * Whether text can be a scheme or a source's label.
+ *
+ * @param text - The text.
+ * @returns True for 1 to 64 of the allowed characters, the first a letter or digit.
+ */
+function isLabel(text: string): boolean {
+  if (text.length < 1 || text.length > 64 || "-_".includes(text[0] ?? "-")) return false;
+  for (const c of text) if (!"abcdefghijklmnopqrstuvwxyz0123456789-_".includes(c)) return false;
+  return true;
+}
 
 /** Crockford base32 digits of a catalog id's body. */
 const DIGITS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -95,12 +110,18 @@ function oracle(name: string, args: Record<string, unknown>): Expected {
   const keys = Object.keys(args);
   const onlyKeys = (allowed: string[]): boolean => keys.every((k) => allowed.includes(k));
   if (name === "lookup_identifier") {
-    if (!onlyKeys(["scheme", "value"])) return { kind: "error" };
-    const { scheme, value } = args;
-    if (typeof scheme !== "string" || !SCHEME_NAMES.includes(scheme)) return { kind: "error" };
+    if (!onlyKeys(["scheme", "value", "level"])) return { kind: "error" };
+    const { scheme, value, level } = args;
+    if (typeof scheme !== "string" || !isLabel(scheme)) return { kind: "error" };
+    if (
+      level !== undefined &&
+      (SHARED.includes(scheme) || !["work", "edition"].includes(level as string))
+    )
+      return { kind: "error" };
     if (typeof value !== "string" || value.length > 64) return { kind: "error" };
-    const identifier = normalize(scheme as Scheme, value);
-    if (identifier === undefined) return { kind: "error" };
+    const plain = normalize(scheme, value);
+    if (plain === undefined) return { kind: "error" };
+    const identifier = level === undefined ? plain : { ...plain, level };
     return {
       kind: "call",
       check: (got) => assert.deepEqual(got, { tool: "lookup_identifier", identifier }),

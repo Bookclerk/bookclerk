@@ -194,19 +194,34 @@ Identifiers are normalized to one spelling before anything else touches
 them: ISBN-10s become ISBN-13s and both check digits are verified, OCLC
 numbers lose their `ocm`/`ocn`/`(OCoLC)` prefixes and leading zeros, LCCNs
 follow the Library of Congress normalization, Open Library keys and
-ASINs keep one case, and a LibriVox, Project Gutenberg, Goodreads or
-LibraryThing number is its digits.
+ASINs keep one case.
 
-Every scheme names an edition but one: LibraryThing gives all editions of
-a book one number, so its rows hold the id of the edition's work
-(`isWorkScheme` in `identifiers.ts`), and an edition with no work gets no
-such row. A Goodreads number here is the one in a book page's address,
-which names an edition; Goodreads' separate work numbers come only from
-Wikidata's facts.
+Those five schemes are shared by every source and fixed. Any other id
+belongs to one source and is written as that source's **label** and its
+value (`librivox:47`), so a plugin for a store the catalog has never seen
+can use its ids without a change here:
 
-The index key is the first 16 bytes of SHA-256 over `scheme:value`. Rows
-(key, scheme, catalog id) are sorted by key and split into 4,096 files by
-the key's first 12 bits, in row groups of 1,500 rows. A file's footer
+- A label is 1 to 64 lowercase letters, digits, dashes and underscores,
+  so it never holds the colon. The shared schemes' names, `openlibrary`
+  and `catalog` are reserved.
+- LibriVox, Project Gutenberg, Goodreads, LibraryThing and Hardcover ids
+  are checked as numbers. Any other source's id is trimmed, printable,
+  in composed form (NFC), at most 128 bytes, and compared exactly.
+- An id names an edition or a work, and its row's code says which: 6 for
+  an edition, 9 for a work (codes 1 to 5 are the shared schemes). One
+  source may number both, so a reader matches the code as well as the
+  key. LibraryThing gives all editions of a book one number, so its rows
+  hold the id of the edition's work, and an edition with no work gets no
+  such row.
+- The label is part of the hashed key, so a row stores no label and new
+  labels need no registry.
+
+A label shows what a source calls itself, not who it is, so a source id
+alone never merges two records.
+
+The index key is the first 16 bytes of SHA-256 over `scheme:value`, or
+`label:value` for a source's id. Rows (key, scheme code, catalog id) are
+sorted by key and split into 4,096 files by the key's first 12 bits, in row groups of 1,500 rows. A file's footer
 holds each row group's key range, so a reader:
 
 1. fetches the footer once (about 6 KB for a full-size file) and caches

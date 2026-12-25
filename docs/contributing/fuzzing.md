@@ -2872,7 +2872,9 @@ The tests and corpora live in `tools/catalog/` (see the
   - Test and corpus: `identifiers.fuzz.test.ts`, `corpus/identifiers/`.
   - Oracle: an accepted value is a fixed point of normalization and passes
     an independent check of its scheme (ISBN-13s recompute their check
-    digit by the weighted sum; the rest match their published patterns).
+    digit by the weighted sum; the others match their published patterns,
+    and an id under a label the catalog does not know is the trimmed
+    input in composed form, at most 128 bytes of well-formed text).
 - **Name normalization** (`normalizeName`, `kindName` and `seriesPart` in
   `names.ts`). It turns a title, person or series name from the dump or a
   node's search into the spelling the name index hashes, and splits a

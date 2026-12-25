@@ -3,7 +3,7 @@
 // routes read. The transport checks are in mcp-request.ts, the tools'
 // argument checks in mcp-tools.ts.
 
-import { compareBytes, indexKey, isWorkScheme, SCHEMES } from "./identifiers.ts";
+import { compareBytes, indexKey, levelOf, rowCode } from "./identifiers.ts";
 import { formatId, type CatalogId } from "./ids.ts";
 import { MCP_ERRORS, MCP_VERSION, META_SERVER, type McpError, type McpId } from "./mcp-request.ts";
 import { checkToolCall, TOOLS, type ToolCall } from "./mcp-tools.ts";
@@ -128,12 +128,11 @@ async function runTool(
     case "lookup_identifier": {
       const key = await indexKey(call.identifier);
       const rows = await lookupPrefixes([keyPrefix(key)], manifest, ctx.readBlock, ctx.footers);
-      const kind = isWorkScheme(call.identifier.scheme) ? "work" : "edition";
+      const kind = levelOf(call.identifier);
+      const code = rowCode(call.identifier);
       const ids = [...rows.values()]
         .flat()
-        .filter(
-          (r) => compareBytes(r.key, key) === 0 && r.scheme === SCHEMES[call.identifier.scheme],
-        )
+        .filter((r) => compareBytes(r.key, key) === 0 && r.scheme === code)
         .map((r): CatalogId => ({ kind, bytes: r.cid }));
       const read =
         ids.length === 0 ? { records: [], incomplete: [] } : await recordsFor(ids, ctx, manifest);

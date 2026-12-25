@@ -10,7 +10,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
-import { normalize, SCHEMES, type Scheme } from "./identifiers.ts";
+import { KNOWN_LABELS, normalize, SCHEMES } from "./identifiers.ts";
 import { choose, mutate, rng, seeds } from "./test-support/fuzz.ts";
 
 /** Fragments the mutator splices in. */
@@ -44,7 +44,7 @@ function validIsbn13(s: string): boolean {
 }
 
 /** Independent pattern for each scheme's normalized form. */
-const PATTERN: Readonly<Record<Scheme, (v: string) => boolean>> = {
+const PATTERN: Readonly<Record<string, (v: string) => boolean>> = {
   isbn: validIsbn13,
   oclc: (v) => /^[1-9]\d{0,11}$/.test(v),
   lccn: (v) => /^[a-z]{0,3}\d{8,10}$/.test(v),
@@ -54,7 +54,28 @@ const PATTERN: Readonly<Record<Scheme, (v: string) => boolean>> = {
   gutenberg: (v) => /^[1-9][0-9]{0,8}$/.test(v),
   goodreads: (v) => /^[1-9][0-9]{0,8}$/.test(v),
   librarything: (v) => /^[1-9][0-9]{0,8}$/.test(v),
+  hardcover: (v) => /^[1-9][0-9]{0,8}$/.test(v),
 };
+
+/** A label no import knows, whose ids are only trimmed and capped. */
+const OPEN = "some-store_2";
+
+/**
+ * Whether text is a source id kept as it was written.
+ *
+ * @param value - The kept id.
+ * @param raw - The input.
+ * @returns True when it is the trimmed, composed input, short and well formed.
+ */
+function plain(value: string, raw: string): boolean {
+  return (
+    value === raw.normalize("NFC").trim() &&
+    value.length > 0 &&
+    new TextEncoder().encode(value).length <= 128 &&
+    new TextDecoder().decode(new TextEncoder().encode(value)) === value &&
+    [...value].every((c) => (c.codePointAt(0) ?? 0) > 0x1f && !/[\u007f-\u009f]/.test(c))
+  );
+}
 
 /**
  * Checks one normalization.
@@ -63,18 +84,21 @@ const PATTERN: Readonly<Record<Scheme, (v: string) => boolean>> = {
  * @param raw - Input.
  * @param label - Name for failure messages.
  */
-function check(scheme: Scheme, raw: string, label: string): void {
+function check(scheme: string, raw: string, label: string): void {
   const id = normalize(scheme, raw);
   if (id === undefined) return;
-  assert.ok(PATTERN[scheme](id.value), `${label}: ${id.value} matches ${scheme}`);
+  assert.ok(
+    PATTERN[scheme]?.(id.value) ?? plain(id.value, raw),
+    `${label}: ${id.value} matches ${scheme}`,
+  );
   assert.deepEqual(normalize(scheme, id.value), id, `${label}: fixed point`);
 }
 
 describe("normalize fuzz", () => {
   it("replays the seed corpus", () => {
     for (const [name, text] of seeds("identifiers")) {
-      const [scheme, raw = ""] = text.split("\t") as [Scheme, string];
-      assert.ok(scheme in SCHEMES, name);
+      const [scheme, raw = ""] = text.split("\t") as [string, string];
+      assert.ok(scheme in SCHEMES || scheme in PATTERN || scheme === OPEN, name);
       assert.ok(normalize(scheme, raw) !== undefined, `${name} is valid`);
       check(scheme, raw, name);
     }
@@ -82,7 +106,7 @@ describe("normalize fuzz", () => {
 
   it("survives seeded mutations", () => {
     const corpus = seeds("identifiers");
-    const schemes = Object.keys(SCHEMES) as Scheme[];
+    const schemes = [...Object.keys(SCHEMES), ...KNOWN_LABELS, OPEN];
     for (let s = 1; s <= 5000; s++) {
       const rand = rng(s);
       const [name, text] = choose(rand, corpus);
