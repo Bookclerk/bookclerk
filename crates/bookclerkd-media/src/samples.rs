@@ -633,7 +633,7 @@ pub(crate) async fn post_title_sample(
         formats: Vec::new(),
     };
     // Every sample is cut by the confined worker: without one, none plays.
-    if !bookclerk_media::pool().is_isolated() {
+    if !bookclerk_media::pool().has_worker() {
         return Ok(Json(none));
     }
     if let Some(id) = body.edition_id.as_deref().map(str::trim) {

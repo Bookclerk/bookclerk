@@ -36,12 +36,8 @@ use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 
 use crate::aac_fdk::FdkAacDecoder;
-use crate::error::{MediaError, Result};
 use crate::opus_dec::OpusDecoder;
-
-/// Highest sample rate a decoded stream may report, in Hz. Anything above
-/// is refused as malformed rather than handed to an encoder.
-pub const MAX_SAMPLE_RATE_HZ: u32 = 768_000;
+use bookclerk_media::{MediaError, Result, MAX_SAMPLE_RATE_HZ};
 
 /// The PCM layout of a decoded stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

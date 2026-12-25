@@ -223,4 +223,28 @@ Additional term under section 7(e) of the license: it does not grant rights
 under trademark law to use the Bookclerk name or logo. See
 [TRADEMARK.md](TRADEMARK.md) for how you may use them.
 
+The media worker links Fraunhofer's FDK AAC library, whose license can't
+otherwise be combined with the AGPL, so Bookclerk's own code carries an
+exception for it:
+
+> Additional permission under section 7 of the GNU Affero General Public
+> License, version 3:
+>
+> If you modify this program, or any covered work, by linking or combining it
+> with the Fraunhofer FDK AAC Codec Library for Android (or a modified version
+> of that library), containing parts covered by the terms of the Software
+> License for The Fraunhofer FDK AAC Codec Library for Android, the licensors
+> of this program grant you additional permission to convey the resulting work.
+> Corresponding Source for a non-source form of such a combination shall
+> include the source code for the parts of that library used as well as that of
+> the covered work.
+>
+> This permission covers only the code that the Bookclerk contributors license
+> under the GNU Affero General Public License, version 3 or later. It does not
+> cover code taken from other projects, which stays under its own license, and
+> it grants no patent license.
+
+[ADR: FDK AAC and the license exception](docs/adr/fdk-aac-exception.md) says
+why.
+
 Contributions are accepted under the [Contributor License Agreement](CLA.md).

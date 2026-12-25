@@ -25,9 +25,7 @@
       "query_prefix": "",
       "document_prefix": "",
       "literal_pieces": "added",
-      "full_precision": [
-        "/layers.3/mlp/Wo/MatMul"
-      ],
+      "full_precision": ["/layers.3/mlp/Wo/MatMul"],
       "pack": {
         "model_json_sha256": "4fe507f857f23f564702cb87f264884c32f1125239de708c32ce10c0fe25f0cd",
         "manifest_sha256": "1a6e80f7b46ef32e59d87b2e00171e6250f9f70287e488477b50448d6ecc15ca"

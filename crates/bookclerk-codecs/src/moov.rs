@@ -16,8 +16,8 @@ use std::path::Path;
 
 use bookclerk_mp4::{MoovLocation, Mp4Error};
 
-use crate::error::{MediaError, Result};
 use crate::mux_aac::IO_BUFFER_BYTES;
+use bookclerk_media::{MediaError, Result};
 
 /// Replace the `moov` at `at` with `moov`.
 ///

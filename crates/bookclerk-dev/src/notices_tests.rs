@@ -177,6 +177,7 @@ fn the_notices_list_each_component_and_each_text_once() {
     let text = render(&items, "9.9.9", Some("abc123"));
     assert!(text.starts_with(NOTICES_TITLE));
     assert!(text.contains("Bookclerk 9.9.9 "));
+    assert!(text.contains(FDK_EXCEPTION));
     assert!(text.contains("https://github.com/Bookclerk/bookclerk/tree/abc123\n"));
     assert!(
         text.contains("beta 2.0\n    MIT\n    https://example.com/beta\n    Copyright (c) Beta\n")
@@ -416,6 +417,96 @@ fn the_check_finds_missing_texts_and_leftover_components() {
     fs::remove_file(root.join("helper/LICENSE")).unwrap();
     let err = check_contents(root, &shipped, &metadata).unwrap_err();
     assert!(err.to_string().contains("helper 2.0.0 ships"), "{err}");
+}
+
+#[test]
+fn only_code_under_the_gpl_alone_needs_an_exception() {
+    let dir = tempfile::tempdir().unwrap();
+    let needs = |license: Option<&str>, own: bool| {
+        let krate = krate(dir.path(), license, &[]);
+        let metadata = Metadata {
+            workspace_members: own.then(|| krate.id.clone()).into_iter().collect(),
+            packages: Vec::new(),
+        };
+        needs_exception(&krate, &metadata)
+    };
+    for license in [
+        "GPL-3.0-only",
+        "AGPL-3.0-or-later AND GPL-3.0-only",
+        "MIT AND (GPL-2.0-only OR GPL-3.0-only)",
+    ] {
+        assert!(needs(Some(license), true), "{license}");
+        assert!(needs(Some(license), false), "{license}");
+    }
+    // The exception covers this project's code, not another project's.
+    assert!(!needs(Some("AGPL-3.0-or-later"), true));
+    assert!(needs(Some("AGPL-3.0-or-later"), false));
+    for license in ["MIT", "MIT/Apache-2.0", "LGPL-3.0", "GPL-3.0-only OR MIT"] {
+        assert!(!needs(Some(license), false), "{license}");
+    }
+    assert!(!needs(None, false));
+}
+
+#[test]
+fn the_readme_quotes_the_exception() {
+    let readme = fs::read_to_string(workspace().join("README.md")).unwrap();
+    let quoted: Vec<&str> = readme
+        .lines()
+        .filter_map(|line| line.strip_prefix('>').map(str::trim))
+        .collect();
+    let exception: Vec<&str> = FDK_EXCEPTION.lines().collect();
+    assert!(quoted
+        .windows(exception.len())
+        .any(|part| part == exception));
+}
+
+#[test]
+fn a_program_can_not_mix_fdk_aac_with_gpl_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    small_workspace(root);
+    let programs = BTreeSet::from(["app"]);
+    let check = |helper: &str| {
+        put(
+            root,
+            "helper/Cargo.toml",
+            &format!(
+                "[package]\nname = \"helper\"\nversion = \"2.0.0\"\nedition = \"2021\"\n\
+                 license = \"{helper}\"\n"
+            ),
+        );
+        run_cargo(root, &["generate-lockfile", "--offline"]).unwrap();
+        check_fdk(root, &programs, &read_metadata(root).unwrap())
+    };
+    // GPL code alone is fine.
+    check("GPL-3.0-only").unwrap();
+
+    put(
+        root,
+        "fdk/Cargo.toml",
+        "[package]\nname = \"fdk-aac-sys\"\nversion = \"0.5.0\"\nedition = \"2021\"\nlicense = \"MIT\"\n",
+    );
+    put(root, "fdk/src/lib.rs", "");
+    put(
+        root,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"app\"]\nexclude = [\"helper\", \"fdk\"]\nresolver = \"2\"\n",
+    );
+    // A dependency of one system behind a feature counts too.
+    put(
+        root,
+        "app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+         [dependencies]\nhelper = { path = \"../helper\" }\n\
+         [target.'cfg(windows)'.dependencies]\n\
+         fdk-aac-sys = { path = \"../fdk\", optional = true }\n",
+    );
+    check("MIT").unwrap();
+    let err = check("GPL-3.0-only").unwrap_err();
+    assert!(
+        err.to_string().contains("app links fdk-aac-sys and helper"),
+        "{err}"
+    );
 }
 
 #[test]

@@ -655,7 +655,7 @@ paths = [
 ]
 
 [[test_input]]
-package = "bookclerk-media"
+package = "bookclerk-codecs"
 # The media_decode oracle is shared with the replay test through `#[path]`.
 paths = [
     "fuzz/corpus/media_decode/**",
@@ -663,7 +663,7 @@ paths = [
 ]
 
 [[test_input]]
-package = "bookclerk-media"
+package = "bookclerk-codecs"
 # The chapter_write oracle is shared with the replay test through `#[path]`.
 paths = [
     "fuzz/corpus/chapter_write/**",
@@ -671,7 +671,7 @@ paths = [
 ]
 
 [[test_input]]
-package = "bookclerk-media"
+package = "bookclerk-codecs"
 # The media_keep_codec oracle is shared with the replay test through `#[path]`.
 paths = [
     "fuzz/corpus/media_keep_codec/**",
@@ -1049,6 +1049,7 @@ confinement = [
     "bookclerk-sandbox",
     "bookclerk-jail",
     "bookclerk-media",
+    "bookclerk-codecs",
     "bookclerk-media-worker",
 ]
 tray = ["bookclerk-tray"]

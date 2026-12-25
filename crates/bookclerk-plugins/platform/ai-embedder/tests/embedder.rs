@@ -18,10 +18,11 @@ use bookclerk_plugin_sdk::{
     AiEmbedText, AiInput, AiModel, AiModels, AiRunOk, AiRunParams, AiTextEmbeddingsInput,
     AiTextRole, BindingValues, Bindings, Invocation, PluginErrorCode, PluginWorker,
 };
+use bookclerk_sentencepiece::WORD_BOUNDARY;
 
 #[path = "support/tiny_model.rs"]
 mod tiny_model;
-use tiny_model::{assert_close, expected, framed, in_base, tokenizer, write_model, BOUNDARY};
+use tiny_model::{assert_close, expected, framed, in_base, tokenizer, write_model};
 
 async fn entrypoint(models_dir: &Path) -> Box<dyn AiModels> {
     let root = EmbedderRoot::new(Some(models_dir.to_path_buf()));
@@ -163,7 +164,7 @@ async fn a_query_gets_the_models_query_prefix() {
 /// accepts have rows: missing tokens spelled character by character.
 fn spelled(text: &str, present: impl Fn(u32) -> bool) -> (Vec<u32>, bool) {
     let tokenizer = tokenizer();
-    let boundary = tokenizer.piece_to_id(BOUNDARY).unwrap();
+    let boundary = tokenizer.piece_to_id(WORD_BOUNDARY).unwrap();
     let mut ids = Vec::new();
     let mut fallback = false;
     for id in tokenizer.encode(text, 30) {
@@ -174,7 +175,7 @@ fn spelled(text: &str, present: impl Fn(u32) -> bool) -> (Vec<u32>, bool) {
         fallback = true;
         for character in tokenizer.id_to_piece(id).unwrap().chars() {
             let single = character.to_string();
-            ids.push(if single == BOUNDARY {
+            ids.push(if single == WORD_BOUNDARY {
                 boundary
             } else {
                 tokenizer.piece_to_id(&single).unwrap_or(3)
@@ -241,17 +242,18 @@ async fn changed_files_are_refused_and_broken_directories_are_not_listed() {
     // One byte changed in the head of the rows, or in the graph: the model
     // does not load. One changed in the rows: it loads, and the texts that
     // need one of the rows beside it fail, also once it is loaded.
-    let change = |file: &str, at: fn(usize) -> usize| {
+    let change = |file: &str, at: usize| {
         let mut bytes = std::fs::read(dir.dir.join(file)).unwrap();
-        let at = at(bytes.len());
         bytes[at] ^= 1;
         std::fs::write(dir.dir.join(file), &bytes).unwrap();
     };
-    let cases: [(&str, fn(usize) -> usize); 4] = [
-        ("base.rows", |_| 16),
-        ("core.onnx", |len| len / 2),
-        ("base.rows", |len| len - 1),
-        ("base.rows", |len| len - 1),
+    let length = |file: &str| std::fs::read(dir.dir.join(file)).unwrap().len();
+    let last_row = length("base.rows") - 1;
+    let cases = [
+        ("base.rows", 16),
+        ("core.onnx", length("core.onnx") / 2),
+        ("base.rows", last_row),
+        ("base.rows", last_row),
     ];
     for (file, at) in cases {
         change(file, at);
@@ -259,7 +261,7 @@ async fn changed_files_are_refused_and_broken_directories_are_not_listed() {
         assert_eq!(err.code, PluginErrorCode::Unavailable, "{err:?}");
         assert!(err.message.contains(file), "{err:?}");
         change(file, at);
-        if file == "base.rows" && at(100) == 99 {
+        if at == last_row {
             run(ai.as_ref(), &model, documents(&["a ring"])).await;
         }
     }

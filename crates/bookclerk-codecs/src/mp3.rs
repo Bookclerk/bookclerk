@@ -5,8 +5,8 @@ use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
 
 use crate::decode::{open_audio_file, OutChannels};
-use crate::error::{MediaError, Result};
-use crate::MediaOutcome;
+use bookclerk_media::MediaOutcome;
+use bookclerk_media::{MediaError, Result};
 use mp3lame_encoder::{Builder, DualPcm, Encoder, FlushGap, MonoPcm};
 
 /// Re-encode audio to MP3 (classic Libation `DecryptToLossy`).
@@ -196,31 +196,6 @@ pub fn encode_to_mp3_native(
 
 /// Frames of PCM handed to LAME at a time by [`Mp3Stream`].
 const ENCODE_CHUNK_FRAMES: usize = 1152 * 8;
-
-/// Samples of silence LAME puts before the audio (its encoder delay), at
-/// the stream's rate.
-pub(crate) const LAME_ENCODER_DELAY: u64 = 576;
-
-/// Frames a sample's layout leaves after the delayed audio for what
-/// LAME's flush writes.
-pub(crate) const LAME_FLUSH_FRAMES: u64 = 2;
-
-/// The MP3 sample rates a sample is encoded at, in Hz, slowest first: the
-/// rates (of MPEG-1, -2 and -2.5) at which every frame of a constant bit
-/// rate stream has the same length. The 44.1 kHz family pads some frames
-/// by a byte, so a sample's size could not be known before it is encoded.
-pub(crate) const MP3_RATES_HZ: [u32; 6] = [8_000, 12_000, 16_000, 24_000, 32_000, 48_000];
-
-/// The fastest sample rate ([`MP3_RATES_HZ`]) no faster than `hz`, or the
-/// slowest when `hz` is below every one.
-pub(crate) fn mp3_rate_for(hz: u32) -> u32 {
-    MP3_RATES_HZ
-        .iter()
-        .rev()
-        .copied()
-        .find(|&rate| rate <= hz)
-        .unwrap_or(MP3_RATES_HZ[0])
-}
 
 /// LAME's constant bit rates, by kbit/s.
 const LAME_BITRATES: [(u32, mp3lame_encoder::Bitrate); 16] = {
@@ -567,15 +542,6 @@ fn write_lame_tag(encoder: &Encoder, out_file: &mut File) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A sample is encoded at a rate MP3 has.
-    #[test]
-    fn a_sample_is_encoded_at_an_mp3_rate() {
-        assert_eq!(mp3_rate_for(37_800), 32_000);
-        assert_eq!(mp3_rate_for(44_100), 32_000);
-        assert_eq!(mp3_rate_for(6_000), 8_000);
-        assert_eq!(mp3_rate_for(96_000), 48_000);
-    }
 
     #[test]
     fn linear_resampler_halves_mono_rate() {

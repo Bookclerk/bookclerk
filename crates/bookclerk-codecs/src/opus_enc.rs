@@ -17,21 +17,13 @@ use std::io::{BufWriter, Write};
 use std::path::Path;
 
 use opusic_c::{Application, Bitrate, Channels as OpusChannels, Encoder, SampleRate};
-use serde::{Deserialize, Serialize};
 
 use crate::decode::{open_audio_file, OutChannels};
-use crate::error::{MediaError, Result};
 use crate::mp3::write_output_within_budget;
 use crate::opus_dec::OPUS_RATE_HZ;
 use crate::resample::Resampler;
-use crate::MediaOutcome;
-
-/// Lowest bitrate an Opus copy is encoded at, in kbit/s.
-pub const MIN_OPUS_KBPS: u16 = 6;
-
-/// Highest bitrate an Opus copy is encoded at, in kbit/s (per stream; the
-/// Opus limit for stereo).
-pub const MAX_OPUS_KBPS: u16 = 510;
+use bookclerk_media::MediaOutcome;
+use bookclerk_media::{MediaError, OpusEncodeOptions, Result, MAX_OPUS_KBPS, MIN_OPUS_KBPS};
 
 /// Packet length, in milliseconds.
 const PACKET_MS: u32 = 20;
@@ -52,17 +44,6 @@ const BEGINNING_OF_STREAM: u8 = 0x02;
 
 /// Page header flag: the last page of the stream.
 const END_OF_STREAM: u8 = 0x04;
-
-/// How an Opus copy is encoded.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OpusEncodeOptions {
-    /// Target bitrate in kbit/s, between [`MIN_OPUS_KBPS`] and
-    /// [`MAX_OPUS_KBPS`] (others are clamped). Opus encodes in variable
-    /// bitrate around it.
-    pub bitrate_kbps: u16,
-    /// Mix down to one channel.
-    pub mono: bool,
-}
 
 /// The rates libopus encodes at, as its enum.
 fn opus_rate(hz: u32) -> Option<SampleRate> {

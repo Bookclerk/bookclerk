@@ -119,6 +119,7 @@ Build and agent conventions for this repository live in
 - [Library data model](adr/library-data-model.md): FRBR works, expressions and editions, holdings and edition files
 - [Web API contract checks](adr/web-api-contract-checks.md): the document is checked against examples in tests and against real responses in CI
 - [Project licensing](adr/licensing.md): AGPL for the project, MIT OR Apache-2.0 for the plugin SDKs, a CLA and a trademark policy
+- [FDK AAC and the license exception](adr/fdk-aac-exception.md): why the AAC library stays, the added permission, and codecs only in the media worker
 - [Event delivery model](adr/event-delivery-model.md): events fan out to every subscriber, jobs have one handler, subscriptions follow deployments
 - [Host event names](adr/host-event-names.md): one event states one fact, names fit every kind of book, and the host consumes its own events
 - [Plugin consent scopes](adr/plugin-consent-scopes.md): an Administrator approves what a plugin learns and sends scope by scope, and who an event is about is a scope of its own

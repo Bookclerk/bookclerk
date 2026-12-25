@@ -3585,13 +3585,13 @@ struct OfferedCopy {
 /// The languages a library-copy listing asks for, from the install's
 /// `output.languages`: each in the form the library records copy
 /// languages in (`spa` and `es-MX` as `es`,
-/// [`bookclerk_resolve::language::normalize_language`], else its primary
+/// [`bookclerk_resolve::normalize_language`], else its primary
 /// subtag in lower case), once each, best first.
 fn listed_languages(languages: &[bookclerk_config::OutputLanguage]) -> Vec<String> {
     let mut listed: Vec<String> = Vec::new();
     for language in languages {
         let tag = language.as_str();
-        let key = bookclerk_resolve::language::normalize_language(tag).unwrap_or_else(|| {
+        let key = bookclerk_resolve::normalize_language(tag).unwrap_or_else(|| {
             tag.split(['-', '_'])
                 .next()
                 .unwrap_or_default()
@@ -7913,8 +7913,8 @@ pub(crate) mod tests {
     ) -> AcquireRequest {
         let mut req = edition_req(cache, job, product_id, "user-1");
         req.holding_id = Some(holding_of(store, uuid).await);
-        req.library_copies = LibraryCopySource::new(copies)
-            .read_by(Arc::new(bookclerk_media::MediaPool::in_process()));
+        req.library_copies =
+            LibraryCopySource::new(copies).read_by(Arc::new(bookclerk_codecs::in_process_pool()));
         req
     }
 
@@ -8483,7 +8483,7 @@ pub(crate) mod tests {
             let mut req = edition_req(&cache, job.clone(), "B00CMP", "user-1");
             req.holding_id = Some(holding.clone());
             req.library_copies = LibraryCopySource::new(OneCopy::of(copy))
-                .read_by(Arc::new(bookclerk_media::MediaPool::in_process()));
+                .read_by(Arc::new(bookclerk_codecs::in_process_pool()));
             // Files are kept as delivered, so a FLAC copy can be stored.
             req.options.format = bookclerk_config::OutputFormat::None;
             (req, fetched, taken)
@@ -9119,7 +9119,7 @@ pub(crate) mod tests {
     /// Writes four seconds of real AAC audio as an M4B at `path` (about
     /// 98 kb/s by the probe's size over duration).
     fn real_m4b(path: &Path) {
-        bookclerk_media::package_m4b_from_pcm(
+        bookclerk_codecs::package_m4b_from_pcm(
             &vec![0i16; 48_000 * 2 * 4],
             48_000,
             2,
@@ -9249,12 +9249,7 @@ pub(crate) mod tests {
     /// Runs the media worker in this process for the rest of the test
     /// binary, so real audio encodes without the confined helper.
     pub(super) fn media_in_process() {
-        bookclerk_media::replace_pool(bookclerk_media::MediaPool::new(
-            bookclerk_media::MediaPoolConfig {
-                confinement: bookclerk_media::Confinement::Off,
-                ..bookclerk_media::MediaPoolConfig::default()
-            },
-        ));
+        bookclerk_media::replace_pool(bookclerk_codecs::in_process_pool());
     }
 
     #[tokio::test]
@@ -9357,7 +9352,7 @@ pub(crate) mod tests {
         let taken = second.taken.clone();
         let mut req = edition_req(&cache, job, "B00BADOTHER", "user-1");
         req.library_copies = LibraryCopySource::new(QueuedCopies::of(vec![first, second]))
-            .read_by(Arc::new(bookclerk_media::MediaPool::in_process()));
+            .read_by(Arc::new(bookclerk_codecs::in_process_pool()));
         req.options = destinations.primary_destination().options.clone();
         let before = fetches.load(Ordering::SeqCst);
         let result = acquire_book(&store, &destinations, req, &source)
@@ -10359,7 +10354,7 @@ pub(crate) mod tests {
         let copies = QueuedCopies::of(vec![first, second]);
         let mut req = edition_req(&cache, job, "B00WIN", "user-1");
         req.library_copies = LibraryCopySource::new(copies.clone())
-            .read_by(Arc::new(bookclerk_media::MediaPool::in_process()));
+            .read_by(Arc::new(bookclerk_codecs::in_process_pool()));
         req.options = destinations.primary_destination().options.clone();
 
         let result = acquire_book(&store, &destinations, req, &source)
@@ -10565,7 +10560,7 @@ pub(crate) mod tests {
                     Some("audible"),
                     vec![("Twin.mp3", FileRole::Audio, sent.clone())],
                 )))
-                .read_by(Arc::new(bookclerk_media::MediaPool::in_process()));
+                .read_by(Arc::new(bookclerk_codecs::in_process_pool()));
             }
             let result = acquire_book(&store, &destinations, req, &source)
                 .await
@@ -10642,7 +10637,7 @@ pub(crate) mod tests {
             };
             let mut req = edition_req(&cache, job.clone(), id, "user-1");
             req.library_copies = LibraryCopySource::new(OneCopy::of(copy))
-                .read_by(Arc::new(bookclerk_media::MediaPool::in_process()));
+                .read_by(Arc::new(bookclerk_codecs::in_process_pool()));
             req.options = destinations.primary_destination().options.clone();
             if primary_only {
                 req.write_destinations = Some(vec![destinations.primary_destination().id.clone()]);
@@ -10825,7 +10820,7 @@ pub(crate) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let puts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let destinations = counting_destinations(&tmp.path().join("dest"), puts);
-        let media = Arc::new(bookclerk_media::MediaPool::in_process());
+        let media = Arc::new(bookclerk_codecs::in_process_pool());
         let recorded = crate::record::recording_destinations_probed_by(
             &store,
             &destinations,
@@ -10972,7 +10967,7 @@ pub(crate) mod tests {
             Some(&owner),
             "audible",
             &crate::library_copies::StoredFrom::default(),
-            Arc::new(bookclerk_media::MediaPool::in_process()),
+            Arc::new(bookclerk_codecs::in_process_pool()),
             &crate::record::AcquireRun::new(),
         );
         let backend = &recorded.primary_destination().backend;
@@ -11009,7 +11004,7 @@ pub(crate) mod tests {
             Some(&owner),
             "audible",
             &crate::library_copies::StoredFrom::default(),
-            Arc::new(bookclerk_media::MediaPool::in_process()),
+            Arc::new(bookclerk_codecs::in_process_pool()),
             &crate::record::AcquireRun::new(),
         );
         later
@@ -11799,7 +11794,7 @@ pub(crate) mod tests {
     /// [`ProgressiveFixture`]: bookclerk_mp4::fixture::ProgressiveFixture
     fn two_language_m4b(path: &Path) {
         let one = path.with_extension("one.m4b");
-        bookclerk_media::package_m4b_from_pcm(
+        bookclerk_codecs::package_m4b_from_pcm(
             &vec![0i16; 44_100 * 2 * 2],
             44_100,
             2,
@@ -13144,14 +13139,9 @@ pub(crate) mod tests {
         tokio::fs::create_dir_all(&work_dir).await.unwrap();
         // The MP3 copy is encoded again from the store's MP3 parts, so the
         // parts are real audio and this test runs the codec in-process.
-        bookclerk_media::replace_pool(bookclerk_media::MediaPool::new(
-            bookclerk_media::MediaPoolConfig {
-                confinement: bookclerk_media::Confinement::Off,
-                ..bookclerk_media::MediaPoolConfig::default()
-            },
-        ));
+        bookclerk_media::replace_pool(bookclerk_codecs::in_process_pool());
         let source = work_dir.join("source.m4b");
-        bookclerk_media::package_m4b_from_pcm(
+        bookclerk_codecs::package_m4b_from_pcm(
             &vec![0i16; 48_000 * 2],
             48_000,
             2,
@@ -13307,14 +13297,9 @@ pub(crate) mod tests {
         tokio::fs::create_dir_all(&work_dir).await.unwrap();
         // The MP3 copy is encoded again from the store's MP3 parts, so the
         // parts are real audio and this test runs the codec in-process.
-        bookclerk_media::replace_pool(bookclerk_media::MediaPool::new(
-            bookclerk_media::MediaPoolConfig {
-                confinement: bookclerk_media::Confinement::Off,
-                ..bookclerk_media::MediaPoolConfig::default()
-            },
-        ));
+        bookclerk_media::replace_pool(bookclerk_codecs::in_process_pool());
         let source = work_dir.join("source.m4b");
-        bookclerk_media::package_m4b_from_pcm(
+        bookclerk_codecs::package_m4b_from_pcm(
             &vec![0i16; 48_000 * 2],
             48_000,
             2,

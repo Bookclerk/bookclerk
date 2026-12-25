@@ -1471,7 +1471,7 @@ impl LibraryStore {
         let language = expression
             .as_ref()
             .and_then(|expression| expression.language.as_deref())
-            .and_then(bookclerk_resolve::language::normalize_language);
+            .and_then(bookclerk_resolve::normalize_language);
         let work_id = expression.map(|expression| expression.work_id);
         let runtime = edition
             .duration_minutes

@@ -27,7 +27,6 @@ use bookclerk_model_pack::{
     RowPackSpec, TableSpec, TokenizerSpec, MANIFEST_FILE, PACK_FORMAT,
 };
 use bookclerk_sentencepiece::Tokenizer;
-pub use bookclerk_sentencepiece::WORD_BOUNDARY as BOUNDARY;
 
 /// The test graph.
 const GRAPH: &[u8] = include_bytes!("../fixtures/tiny.onnx");

@@ -188,7 +188,7 @@ See [`docs/contributing/licensing.md`](docs/contributing/licensing.md).
 
 `bookclerk-jail`, `bookclerk-sandbox`, `bookclerk-workerd`,
 `bookclerk-plugin-host`, `bookclerk-plugin-abi` (`plugin.capnp`),
-`bookclerk-db-exec`, `docs/plugins/sql-contract/`, `bookclerk-media-worker`,
+`bookclerk-db-exec`, `docs/plugins/sql-contract/`, `bookclerk-media-worker`, `bookclerk-codecs`,
 `bookclerk-mp4`, `bookclerk-libav`, `bookclerk-keystore`, `bookclerk-secrets`, secrets / `master.key` / operator-token code, and
 `.github/workflows/`.
 
@@ -468,8 +468,10 @@ When exercising real store credentials in this cloud environment:
   recommended for production. A later password wraps existing BCK1 via
   `bookclerk config master-key wrap` or daemon config reload.
 - Audible Adrm/Widevine decrypt is native inside the Audible plugin (sources
-  always return Plain). Host packaging is `bookclerk-media` (MP3 via
-  Symphonia+LAME, metadata fix-up, chapter remux). No installed `ffmpeg`
+  always return Plain). Packaging is `bookclerk-codecs` (MP3 via
+  Symphonia+LAME, AAC via FDK AAC, metadata fix-up, chapter remux), which
+  only `bookclerk-media-worker` links: a host that linked it would mix FDK
+  AAC with code under the GPL alone (`docs/contributing/licensing.md`). No installed `ffmpeg`
   or `aaxclean-cli` is required; release builds and test builds
   compile a pinned, decoders-only FFmpeg from source for WMA, AC-3/E-AC-3
   and AMR (`bookclerk-libav`, needs `curl`, `tar`, `make`; on Windows,

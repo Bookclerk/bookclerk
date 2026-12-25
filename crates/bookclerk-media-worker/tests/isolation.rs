@@ -19,9 +19,10 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 
+use bookclerk_codecs::package_m4b_from_pcm;
 use bookclerk_media::{
-    package_m4b_from_pcm, Confinement, FixupRequest, MediaJob, MediaJobReply, JAIL_BIN_ENV,
-    JAIL_BIN_NAME, WORKER_ENFORCEMENT_ENV,
+    Confinement, FixupRequest, MediaJob, MediaJobReply, JAIL_BIN_ENV, JAIL_BIN_NAME,
+    WORKER_ENFORCEMENT_ENV,
 };
 use bookclerk_sandbox::{CpuRate, Enforcement, NetPolicy, Spec, SPEC_ENV};
 
@@ -137,8 +138,7 @@ struct WorkerRun {
 
 /// Run one job through the worker binary, matching production pool routing.
 ///
-/// - [`Confinement::Off`]: invoke the worker directly (production uses
-///   `Runner::InProcess` and does not require a sandbox allowlist).
+/// - [`Confinement::Off`]: invoke the worker directly, without a sandbox allowlist.
 /// - Required/BestEffort on spawn-only hosts: route through `bookclerk-jail`.
 fn run_worker(job: &MediaJob, confinement: Confinement) -> WorkerRun {
     let request = serde_json::to_vec(job).expect("serialize job");
@@ -309,8 +309,8 @@ fn worker_reports_a_failure_rather_than_dying_silently() {
     let missing = cache.path().join("does-not-exist.m4b");
     let output = out.path().join("tagged.m4b");
 
-    // Confinement::Off must not route through bookclerk-jail: production uses
-    // Runner::InProcess and never builds a sandbox allowlist for Off.
+    // Confinement::Off must not route through bookclerk-jail: production
+    // starts the worker directly when isolation is off.
     let run = run_worker(&fixup_job(&missing, &output), Confinement::Off);
     let reply = run.reply.expect("unconfined worker should emit JSON");
     match reply {
