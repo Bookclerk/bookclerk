@@ -1017,8 +1017,11 @@ impl LibraryStore {
                 Some(mark) if mark.user_id == user_id => PersonState::Bookmark {
                     edition: self.edition_ref(&mark.edition_id).await?,
                     bookmark: mark.id.clone(),
+                    // The catalog's runtime, whatever the language: the
+                    // receiver compares it with its own catalog's.
                     state: Some(BookmarkState {
                         position_ms: mark.position.get(),
+                        language: mark.language.clone().filter(|code| is_language_code(code)),
                         title: wire_text(&mark.title, MAX_BOOKMARK_TITLE_BYTES),
                         runtime_ms: self
                             .playback_edition(&mark.edition_id)
@@ -3206,6 +3209,7 @@ fn bookmark_put_statements(
     now: &str,
 ) -> Vec<TypedDbStatement> {
     let position = i64::try_from(mark.position_ms).unwrap_or(i64::MAX);
+    let language = mark.language.as_deref().unwrap_or_default();
     let title = truncate_text(mark.title.trim(), MAX_BOOKMARK_TITLE_BYTES);
     let cap = i64::try_from(MAX_BOOKMARKS_PER_EDITION).unwrap_or(i64::MAX);
     vec![
@@ -3214,8 +3218,8 @@ fn bookmark_put_statements(
         bump(LiveTopic::Playback),
         batch::exec(
             "INSERT INTO bookmarks \
-             (id, user_id, edition_id, position_ms, title, created_at, updated_at) \
-             SELECT ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (\
+             (id, user_id, edition_id, position_ms, language, title, created_at, updated_at) \
+             SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (\
              SELECT 1 FROM bookmarks WHERE id = ?) AND \
              (SELECT COUNT(*) FROM bookmarks WHERE user_id = ? AND edition_id = ?) < ?",
             vec![
@@ -3223,6 +3227,7 @@ fn bookmark_put_statements(
                 batch::int(user_id),
                 batch::text(edition_id),
                 batch::int(position),
+                batch::text(language),
                 batch::text(&title),
                 batch::text(now),
                 batch::text(now),
@@ -3233,10 +3238,11 @@ fn bookmark_put_statements(
             ],
         ),
         batch::exec(
-            "UPDATE bookmarks SET position_ms = ?, title = ?, updated_at = ? \
+            "UPDATE bookmarks SET position_ms = ?, language = ?, title = ?, updated_at = ? \
              WHERE id = ? AND user_id = ?",
             vec![
                 batch::int(position),
+                batch::text(language),
                 batch::text(&title),
                 batch::text(now),
                 batch::text(bookmark_id),

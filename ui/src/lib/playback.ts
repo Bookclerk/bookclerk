@@ -51,8 +51,13 @@ export interface Bookmark {
   id: string;
   /** The edition it is in. */
   edition_id: string;
-  /** The marked place. */
+  /** The marked place, on the timeline of `language`. */
   position_ms: number;
+  /**
+   * The language the place is measured in; null when the copy has no
+   * choice of languages.
+   */
+  language?: string | null;
   /** The caller's note; may be empty. */
   title: string;
   /** When it was made (RFC 3339). */
@@ -347,17 +352,21 @@ export async function deletePlaybackProgress(editionId: string): Promise<void> {
  * @param editionId - The edition.
  * @param positionMs - The place.
  * @param title - A note; may be empty.
+ * @param language - The language the place is measured in; null for a copy
+ * without a choice, or to let the server tell from what plays.
  * @returns The new bookmark.
  */
 export async function addBookmark(
   editionId: string,
   positionMs: number,
   title: string,
+  language: string | null = null,
 ): Promise<Bookmark> {
   return answer(
     await send("POST", `/api/library/editions/${part(editionId)}/bookmarks`, {
       position_ms: Math.round(positionMs),
       title,
+      ...(language ? { language } : {}),
     }),
   );
 }
@@ -367,10 +376,21 @@ export async function addBookmark(
  *
  * @param id - The bookmark.
  * @param title - The new note; may be empty.
+ * @param language - The language the answer's place is told in: the one
+ * playing.
  * @returns The bookmark after the change.
  */
-export async function editBookmark(id: string, title: string): Promise<Bookmark> {
-  return answer(await send("PUT", `/api/playback/bookmarks/${part(id)}`, { title }));
+export async function editBookmark(
+  id: string,
+  title: string,
+  language: string | null = null,
+): Promise<Bookmark> {
+  return answer(
+    await send("PUT", `/api/playback/bookmarks/${part(id)}`, {
+      title,
+      ...(language ? { language } : {}),
+    }),
+  );
 }
 
 /**

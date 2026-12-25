@@ -335,6 +335,10 @@ def _observability(src: Table | None) -> Any:
             ("signals", _strings(src, "signals")),
             ("encoding", _str(src, "encoding", "otlp-json")),
             ("temporality", _str(src, "temporality", "cumulative")),
+            (
+                "histograms",
+                "exponential" if src.get("histograms") == "exponential" else _SKIP,
+            ),
             ("max_batch_bytes", _int(src, "max_batch_bytes", _MAX_OBSERVABILITY_BATCH_BYTES)),
             ("max_batch_records", _int(src, "max_batch_records", 10_000)),
             ("max_record_bytes", _int(src, "max_record_bytes", 256 * 1024)),
