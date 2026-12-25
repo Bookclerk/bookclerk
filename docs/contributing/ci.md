@@ -1241,8 +1241,8 @@ A change under `ui/`, `tools/site/`, `tools/diagnostics-collector/` or
 selects it; any other change to the host that serves `ui/dist`, or to
 `docs/`, doesn't. Baselines live in a separate repository, and
 `ui/visual/baselines.lock` names the approved image of each screenshot;
-the job records a set every run and compares with the locked images when
-there are any. See
+the job records a set every run and compares the recorded images with the
+locked ones when there are any, without opening the pages again. See
 [Visual and accessibility testing](ui/visual-testing.md#baselines).
 
 After a push to main that the job would see, the `Visual recheck` workflow

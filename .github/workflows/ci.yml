@@ -2065,8 +2065,8 @@ jobs:
     needs: plan
     if: needs.plan.outputs.job_ui_visual == 'true'
     runs-on: ubuntu-latest
-    # Two full Playwright passes (record, then compare with the approved
-    # baselines) of about 9.5 minutes each, plus the builds.
+    # One pass over every page (record) of about 16 minutes, plus the builds.
+    # Comparing the recorded images with the approved ones opens no page.
     timeout-minutes: 35
     container:
       image: mcr.microsoft.com/playwright:v1.66.0-noble@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe
