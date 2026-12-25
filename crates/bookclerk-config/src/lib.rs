@@ -159,7 +159,8 @@ pub use plugins::{
     PluginsJailConfig, SessionCgroups, WebhooksExposure,
 };
 pub use private_file::{
-    create_new_private_file, create_private_dir_all, create_private_file, warn_if_open_to_others,
+    create_new_private_file, create_private_dir_all, create_private_file, replace_private_file,
+    warn_if_open_to_others,
 };
 pub use redact::{
     is_sensitive_field, is_upload_identifying_field, redact_field_value, redact_str,
@@ -180,7 +181,7 @@ pub use report_lookup::{
 pub use secret_registry::{
     contains_registered_secret, hold_secret, register_sealed_secret, register_secret,
     register_secret_bytes, register_secret_url, register_secrets, register_temporary_secret,
-    retire_sealed_secrets, unregister_secret, SecretHold,
+    retire_sealed_secrets, unregister_secret, url_passwords, SecretHold,
 };
 pub use settings::{
     read_node_api_spki_pin, AudioQuality, AuthConfig, Config, DaemonAuthConfig, DaemonConfig,

@@ -6,7 +6,7 @@
 //! profile already keeps others out.
 
 use std::fs::File;
-use std::io;
+use std::io::{self, Write as _};
 use std::path::Path;
 
 /// Permission bits that let anyone but the owner in.
@@ -95,20 +95,58 @@ pub fn create_private_dir_all(path: &Path) -> io::Result<()> {
     builder.create(path)
 }
 
-/// Gives `staged`, a new file about to replace `target`, the permissions an
-/// administrator set on `target`. Without a file there, or with one of
-/// another user or group, `staged` stays private: the same bits would let
-/// different people in.
+/// Replaces `target` with `bytes` in one step, through a private file beside
+/// it that is on disk before it takes the name. An existing file's owner and
+/// permissions are kept.
 ///
 /// # Arguments
 ///
-/// * `staged` - The open file that will replace it.
+/// * `target` - The file; its folder must exist.
+/// * `bytes` - Its new content.
+///
+/// # Errors
+///
+/// Returns an I/O error when the new file can't be written or renamed;
+/// `target` is as it was then.
+pub fn replace_private_file(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    let dir = match target.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let staged = crate::settings::staging_toml_path(dir, target);
+    let replaced = (|| {
+        let mut file = create_new_private_file(&staged)?;
+        keep_access(&file, target)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        crate::atomic_replace::replace_file(&staged, target)
+    })();
+    if replaced.is_err() {
+        let _ = std::fs::remove_file(&staged);
+        return replaced;
+    }
+    if let Ok(folder) = File::open(dir) {
+        let _ = folder.sync_all();
+    }
+    Ok(())
+}
+
+/// Gives `staged`, a new file about to replace `target`, the owner and the
+/// permissions `target` has: root changing a setting must not lock the
+/// daemon's user out. Without a file there, or when this user may not give
+/// files away, `staged` stays private: the same bits under another owner or
+/// group would let different people in.
+///
+/// # Arguments
+///
+/// * `staged` - The open file that will replace it, still empty.
 /// * `target` - The path it will be renamed to.
 ///
 /// # Errors
 ///
 /// Returns an I/O error when the permissions can't be read or changed.
-pub(crate) fn keep_mode(staged: &File, target: &Path) -> io::Result<()> {
+fn keep_access(staged: &File, target: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt as _;
@@ -117,8 +155,15 @@ pub(crate) fn keep_mode(staged: &File, target: &Path) -> io::Result<()> {
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(err) => return Err(err),
         };
+        if !old.is_file() {
+            return Ok(());
+        }
         let new = staged.metadata()?;
-        if old.is_file() && old.uid() == new.uid() && old.gid() == new.gid() {
+        let changed = |old: u32, new: u32| (old != new).then_some(old);
+        let (uid, gid) = (changed(old.uid(), new.uid()), changed(old.gid(), new.gid()));
+        let same_owner =
+            (uid, gid) == (None, None) || std::os::unix::fs::fchown(staged, uid, gid).is_ok();
+        if same_owner {
             staged.set_permissions(old.permissions())?;
         }
     }
@@ -201,7 +246,6 @@ fn open_to_others(_paths: &crate::Paths) -> Vec<OpenPath<'_>> {
 #[cfg(unix)]
 mod tests {
     use super::*;
-    use std::io::Write as _;
     use std::os::unix::fs::PermissionsExt as _;
 
     /// The permission bits of `path`.
@@ -238,6 +282,26 @@ mod tests {
         file.write_all(b"new").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
         assert_eq!(mode(&path), 0o600);
+    }
+
+    #[test]
+    fn a_replaced_file_keeps_its_owner_and_permissions() {
+        use std::os::unix::fs::MetadataExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        replace_private_file(&path, b"one").unwrap();
+        assert_eq!(mode(&path), 0o600);
+        set_mode(&path, 0o640);
+        // Only root may give a file away, as in a container or with `sudo`.
+        let given = std::os::unix::fs::chown(&path, Some(12_345), Some(12_346)).is_ok();
+        replace_private_file(&path, b"two").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"two");
+        assert_eq!(mode(&path), 0o640);
+        if given {
+            let found = std::fs::metadata(&path).unwrap();
+            assert_eq!((found.uid(), found.gid()), (12_345, 12_346));
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]

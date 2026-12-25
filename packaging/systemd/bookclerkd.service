@@ -49,9 +49,11 @@ SystemCallArchitectures=native
 # - MemoryDenyWriteExecute: workerd compiles JavaScript as it runs.
 # - RestrictNamespaces and SystemCallFilter: the plugin and media helpers set
 #   their own, stricter ones, and a filter here would have to allow for both.
-# - UMask=0077: books are shared with media servers that run as other users.
-#   Bookclerk closes the files that hold secrets itself.
-# Creates /var/lib/bookclerk for the service's user and lets it write there.
+# - UMask=0077: books in a folder outside /var/lib/bookclerk are shared with
+#   media servers that run as other users. Bookclerk closes the files that
+#   hold secrets itself.
+# Creates /var/lib/bookclerk for the service's user, closed to every other,
+# and lets it write there.
 StateDirectory=bookclerk
 StateDirectoryMode=0700
 # Decrypt/encode/fixup/split are native Rust — no ffmpeg binary required.

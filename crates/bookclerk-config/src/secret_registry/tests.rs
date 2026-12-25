@@ -105,6 +105,55 @@ fn a_connection_url_also_registers_its_password() {
 }
 
 #[test]
+fn an_unescaped_password_in_a_url_is_registered() {
+    for (url, passwords) in [
+        ("postgres://u:pa/ss@h/db", vec!["pa/ss"]),
+        ("postgres://u:p?a#b@h/db", vec!["p?a#b"]),
+        ("postgres://u:p@ss/w@h/db", vec!["p", "p@ss/w"]),
+        (
+            "postgres://u:pw@h/db?application_name=a@b",
+            vec!["pw", "pw@h/db?application_name=a"],
+        ),
+        ("postgres://u:@h/db", vec![]),
+        ("postgres://u@h:5432/db?application_name=a@b", vec![]),
+        ("https://h:8080/a?mail=x@example.com", vec![]),
+        ("no url", vec![]),
+    ] {
+        assert_eq!(url_passwords(url), passwords, "{url}");
+    }
+    alone(|| {
+        register_secret_url("postgres://book:hunter/2-pw@db.example/library");
+        assert_eq!(redact_str("for hunter/2-pw"), "for [REDACTED]");
+    });
+}
+
+#[test]
+fn an_everyday_url_password_is_not_blanked_everywhere() {
+    alone(|| {
+        for url in [
+            "postgres://bookclerk:bookclerk@db/library",
+            "postgres://reader:library@db/library",
+            "postgres://reader:Database@db/library",
+        ] {
+            register_secret_url(url);
+            assert!(!redact_str(&format!("connect {url}")).contains("reader:"));
+        }
+        let line = "bookclerk opened the library database";
+        assert_eq!(redact_str(line), line);
+    });
+}
+
+#[test]
+fn hexadecimal_is_scrubbed_in_both_cases() {
+    alone(|| {
+        register_secret("s3cr3t");
+        assert_eq!(redact_str("got 733363723374"), "got [REDACTED]");
+        register_secret("m/ne-key");
+        assert_eq!(redact_str("got 6D2F6E652D6B6579"), "got [REDACTED]");
+    });
+}
+
+#[test]
 fn every_line_of_a_multi_line_secret_is_scrubbed() {
     alone(|| {
         register_secret("-----BEGIN X-----\nMIIEvQIBADANBgkqhkiG9w0B\nshort\n-----END X-----");
@@ -244,9 +293,20 @@ fn a_credential_registers_its_secrets_and_not_its_labels() {
     let values = credential_values(
         br#"{"access_token":"tok-7f3a","email":"reader@example.com","marketplace":"amazon.com",
             "expires_at":"2026-12-25T00:00:00Z","device":{"serial":"a1b2c3d4e5f6a7b8c9d0"},
-            "cookies":[{"value":"plain-words","n":5}],"note":"two words","ok":true}"#,
+            "cookies":[{"value":"plain-words","n":5}],"note":"two words","ok":true,
+            "activation_bytes":"1a2b3c4d","state":"active","contact":"a.b@example.com",
+            "home":"https://www.example.com/x","feed":"https://example.com/f?k=abc"}"#,
     );
-    assert_eq!(values, ["a1b2c3d4e5f6a7b8c9d0", "plain-words", "tok-7f3a"]);
+    assert_eq!(
+        values,
+        [
+            "1a2b3c4d",
+            "a1b2c3d4e5f6a7b8c9d0",
+            "https://example.com/f?k=abc",
+            "plain-words",
+            "tok-7f3a",
+        ]
+    );
 }
 
 #[test]

@@ -173,15 +173,20 @@ pub(crate) struct NewTokens {
 }
 
 impl NewTokens {
-    /// A fresh pair, registered for redaction.
+    /// A fresh pair. Call [`Self::register`] once a card holds it.
     fn generate() -> Self {
-        let tokens = Self {
+        Self {
             access: random_token(),
             refresh: random_token(),
-        };
-        bookclerk_config::register_temporary_secret(tokens.access.as_str());
-        bookclerk_config::register_temporary_secret(tokens.refresh.as_str());
-        tokens
+        }
+    }
+
+    /// Registers the pair for redaction. Not before the card is made or
+    /// refreshed: a stranger's failed attempts would push live tokens out of
+    /// the registry.
+    fn register(&self) {
+        bookclerk_config::register_temporary_secret(self.access.as_str());
+        bookclerk_config::register_temporary_secret(self.refresh.as_str());
     }
 }
 
@@ -367,6 +372,7 @@ async fn issue_card(
         .await
         .map_err(|err| PlayerError::failed(ROUTE, &err))?
         .ok_or_else(PlayerError::unauthorized)?;
+    tokens.register();
     let detail =
         json!({ "card": card, "label": label, "browser": password_id.is_none() }).to_string();
     let _ = library
@@ -468,6 +474,7 @@ pub(crate) async fn post_refresh(
         .await
         .map_err(|err| PlayerError::failed(ROUTE, &err))?
         .ok_or_else(PlayerError::unauthorized)?;
+    tokens.register();
     let user_id = card
         .identity
         .user_id

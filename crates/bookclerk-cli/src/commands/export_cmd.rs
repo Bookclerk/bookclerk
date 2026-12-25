@@ -1,6 +1,9 @@
 //! `bookclerk export` — native backup, Libation, library spreadsheet, Postgres.
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use bookclerk_config::Config;
 use bookclerk_migrate::{
@@ -89,6 +92,19 @@ pub enum ExportCommand {
     },
 }
 
+/// Runs `work` until it is done or Ctrl-C is pressed. Dropping it then, rather
+/// than dying, removes the copies of the library it made.
+///
+/// # Errors
+///
+/// Returns an error when Ctrl-C was pressed.
+async fn or_interrupted<F: Future>(work: F) -> anyhow::Result<F::Output> {
+    tokio::select! {
+        done = work => Ok(done),
+        Ok(()) = tokio::signal::ctrl_c() => anyhow::bail!("the export was stopped"),
+    }
+}
+
 /// Dispatches an export subcommand and prints a human or JSON summary.
 pub async fn run(
     command: ExportCommand,
@@ -106,7 +122,7 @@ pub async fn run(
             let files_dir = config.paths().files_dir.clone();
             let live = db::library_is_in_files_dir(config);
             let snapshot = if live && files_dir.join("library.db").exists() {
-                db::snapshot_sqlite_library(config).await?
+                or_interrupted(db::snapshot_sqlite_library(config)).await??
             } else {
                 None
             };
@@ -115,7 +131,8 @@ pub async fn run(
                 (None, true) => NativeLibrary::Empty,
                 (None, false) => NativeLibrary::Elsewhere,
             };
-            let summary = export_native(NativeExportOptions {
+            let stop = Arc::new(AtomicBool::new(false));
+            let options = NativeExportOptions {
                 files_dir,
                 library,
                 dest: path,
@@ -124,7 +141,16 @@ pub async fn run(
                 include_cache,
                 include_logs,
                 include_plugin_databases,
-            })?;
+                stop: Arc::clone(&stop),
+            };
+            let mut export = bookclerk_config::task::spawn_blocking(move || export_native(options));
+            let finished = or_interrupted(&mut export).await;
+            if finished.is_err() {
+                // Wait for it to stop, so it removes what it wrote.
+                stop.store(true, Ordering::Relaxed);
+                let _ = export.await;
+            }
+            let summary = finished???;
             emit(format, &summary, || {
                 println!("exported {} file(s) → {}", summary.files, summary.archive);
                 for item in &summary.included {

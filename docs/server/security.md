@@ -68,7 +68,8 @@ use elevation instead. Details:
 ### Keep the files folder to yourself
 
 On Linux and macOS, Bookclerk creates its files folder, `config.toml`,
-recovery points and exports so that only the user it runs as can open them.
+recovery points and native backups so that only the user it runs as can open
+them.
 It leaves the permissions of folders that exist as they are. When other
 users can open the files folder or read `config.toml`, `bookclerkd` logs a
 warning as it starts, with the command that closes it:

@@ -5,7 +5,6 @@
 //! Host binaries and crates that load [`Config`]. Guest plugins receive opaque
 //! tables in their spawn config and do not parse this module.
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -1330,30 +1329,11 @@ impl Config {
     ///
     /// Returns an error when the operation fails.
     pub fn write_toml_file(&self, path: &Path) -> Result<()> {
-        let dir = match path.parent() {
-            Some(parent) if !parent.as_os_str().is_empty() => {
-                crate::create_private_dir_all(parent)?;
-                parent
-            }
-            _ => Path::new("."),
-        };
+        if let Some(parent) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+            crate::create_private_dir_all(parent)?;
+        }
         let text = self.to_toml_string()?;
-        let tmp = staging_toml_path(dir, path);
-        let staged = (|| {
-            let mut file = crate::create_new_private_file(&tmp)?;
-            crate::private_file::keep_mode(&file, path)?;
-            file.write_all(text.as_bytes())?;
-            file.sync_all()?;
-            Ok::<(), std::io::Error>(())
-        })();
-        if let Err(err) = staged {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(err.into());
-        }
-        crate::atomic_replace::replace_file(&tmp, path)?;
-        if let Ok(dirfd) = std::fs::File::open(dir) {
-            let _ = dirfd.sync_all();
-        }
+        crate::replace_private_file(path, text.as_bytes())?;
         Ok(())
     }
 

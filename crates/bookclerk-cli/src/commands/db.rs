@@ -304,6 +304,7 @@ pub(crate) async fn snapshot_sqlite_library(
     }
     let backups = config.paths().files_dir.join("backups");
     bookclerk_config::create_private_dir_all(&backups)?;
+    remove_stale_scratch(&backups);
     let scratch_dir = backups.join(format!(
         ".export-{}-{}",
         chrono::Utc::now().format("%Y%m%dT%H%M%S%.fZ"),
@@ -373,6 +374,30 @@ pub(crate) async fn snapshot_sqlite_library(
         database,
         _scratch: scratch,
     }))
+}
+
+/// Removes the scratch folders of exports that were killed, each a copy of
+/// the library. One younger than a day may belong to an export that runs.
+fn remove_stale_scratch(backups: &Path) {
+    /// Age past which no export still runs.
+    const STALE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+    let Ok(entries) = std::fs::read_dir(backups) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let is_scratch = entry.file_name().to_string_lossy().starts_with(".export-");
+        let is_stale = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age > STALE);
+        if is_scratch && is_stale {
+            if let Err(err) = std::fs::remove_dir_all(entry.path()) {
+                tracing::warn!(path = %entry.path().display(), error = %err, "could not remove the copy an interrupted export left");
+            }
+        }
+    }
 }
 
 /// Waits for the guest that wrote `database` to fold its write-ahead log into
@@ -629,6 +654,25 @@ impl Drop for UnpackCleanup {
 #[allow(clippy::missing_docs_in_private_items)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_old_export_folders_are_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(25 * 60 * 60);
+        for (name, stale) in [(".export-a", true), (".export-b", false), ("manual", true)] {
+            let path = dir.path().join(name);
+            std::fs::create_dir(&path).unwrap();
+            if stale {
+                std::fs::File::open(&path)
+                    .unwrap()
+                    .set_modified(old)
+                    .unwrap();
+            }
+        }
+        remove_stale_scratch(dir.path());
+        let left = |name: &str| dir.path().join(name).exists();
+        assert!(!left(".export-a") && left(".export-b") && left("manual"));
+    }
 
     #[test]
     fn version_display_never_says_schema_zero_for_unreleased() {

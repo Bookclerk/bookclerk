@@ -198,17 +198,34 @@ fn redact_basic_credentials(input: &str) -> String {
 
 /// Replaces the user name and password in every `scheme://user:password@host`,
 /// and keeps the scheme and the host: a driver's error quotes the connection
-/// URL, often rewritten so that no registered value matches it.
+/// URL, often rewritten so that no registered value matches it. With a
+/// password in it, everything up to the last `@` goes, since people don't
+/// escape the `/`, `?`, `#` or `@` in one.
 ///
 /// # Panics
 ///
 /// If the compiled regex is invalid (static pattern).
 fn redact_url_userinfo(input: &str) -> String {
+    static WITH_PASSWORD: OnceLock<Regex> = OnceLock::new();
     static RE: OnceLock<Regex> = OnceLock::new();
+    if !input.contains("://") {
+        return input.to_owned();
+    }
+    let with_password = WITH_PASSWORD.get_or_init(|| {
+        Regex::new(r##"(?i)\b([a-z][a-z0-9+.\-]*://)([^\s/?#"<>:@]*:[^\s"<>]*)@"##)
+            .expect("URL password regex")
+    });
+    let input = with_password.replace_all(input, |caps: &regex::Captures| {
+        if crate::secret_registry::userinfo_password(&caps[2]).is_some() {
+            format!("{}{REDACTED}@", &caps[1])
+        } else {
+            caps[0].to_owned()
+        }
+    });
     let re = RE.get_or_init(|| {
         Regex::new(r##"(?i)\b([a-z][a-z0-9+.\-]*://)[^\s/?#"<>]*@"##).expect("URL userinfo regex")
     });
-    re.replace_all(input, |caps: &regex::Captures| {
+    re.replace_all(&input, |caps: &regex::Captures| {
         format!("{}{REDACTED}@", &caps[1])
     })
     .into_owned()
@@ -718,6 +735,9 @@ mod tests {
             ("redis://:pw@cache/0", "redis://[REDACTED]@cache/0"),
             ("https://tok3n@host/", "https://[REDACTED]@host/"),
             ("amqp://a:p@ss@host/", "amqp://[REDACTED]@host/"),
+            // Characters people should have escaped.
+            ("amqp://a:p/s?s#x@host/", "amqp://[REDACTED]@host/"),
+            ("amqp://a:p@s/s@host/", "amqp://[REDACTED]@host/"),
         ] {
             assert_eq!(
                 redact_str(&format!("connect {url} failed")),

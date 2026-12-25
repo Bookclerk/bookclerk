@@ -512,21 +512,83 @@ pub fn register_secret_bytes(value: &[u8]) {
 /// Registers a connection URL and, on its own, the password in it: a
 /// driver's error quotes the password or a rewritten URL, not the text the
 /// operator configured.
+///
+/// A password that is a word log lines need, such as `bookclerk` or the
+/// URL's own user or database, is registered only as part of the URL. On its
+/// own it would blank that word everywhere and say what the password is.
 pub fn register_secret_url(url: &str) {
     register_secret(url);
-    if let Some(password) = url_password(url) {
-        register_secret(percent_decode(password));
+    for password in url_passwords(url) {
+        let decoded = percent_decode(password);
+        if is_everyday_password(&decoded, url) {
+            continue;
+        }
+        register_secret(decoded);
         register_secret(password);
     }
 }
 
-/// The password as written in `url`'s userinfo.
-fn url_password(url: &str) -> Option<&str> {
-    let (_, rest) = url.split_once("://")?;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    let (userinfo, _) = authority.rsplit_once('@')?;
-    let (_, password) = userinfo.split_once(':')?;
-    Some(password)
+/// Whether `password` is a product word or another part of `url`.
+fn is_everyday_password(password: &str, url: &str) -> bool {
+    let same = |word: &str| password.eq_ignore_ascii_case(word);
+    [
+        "bookclerk",
+        "postgres",
+        "postgresql",
+        "password",
+        "database",
+    ]
+    .into_iter()
+    .any(same)
+        || url_parts_beside_password(url).any(|part| same(&percent_decode(part)))
+}
+
+/// The user, host and database `url` names.
+fn url_parts_beside_password(url: &str) -> impl Iterator<Item = &str> {
+    let rest = url.split_once("://").map_or("", |(_, rest)| rest);
+    let (userinfo, place) = rest.rsplit_once('@').unwrap_or(("", rest));
+    let user = userinfo.split(':').next();
+    user.into_iter()
+        .chain(place.split(['/', '?', '#', ':', ',']))
+        .filter(|part| !part.is_empty())
+}
+
+/// The passwords as written in the userinfo of `url`, a whole URL.
+///
+/// A password should have `/`, `?`, `#` and `@` escaped. People paste ones
+/// that don't, so a URL that can be read two ways gives both readings, and
+/// an empty list means there is no password in either.
+#[must_use]
+pub fn url_passwords(url: &str) -> Vec<&str> {
+    let Some((_, rest)) = url.split_once("://") else {
+        return Vec::new();
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    let mut found: Vec<&str> = [authority, rest]
+        .into_iter()
+        .filter_map(|text| {
+            let (userinfo, _) = text.rsplit_once('@')?;
+            userinfo_password(userinfo)
+        })
+        .filter(|password| !password.is_empty())
+        .collect();
+    found.dedup();
+    found
+}
+
+/// The password in `userinfo`, the text between `://` and an `@` that may
+/// come after the host already. `host:8080/path` holds a port, not a password.
+pub(crate) fn userinfo_password(userinfo: &str) -> Option<&str> {
+    let (user, password) = userinfo.split_once(':')?;
+    if user.contains(['/', '?', '#']) {
+        return None;
+    }
+    let is_port = password
+        .split_once(['/', '?', '#'])
+        .is_some_and(|(port, _)| {
+            (1..=5).contains(&port.len()) && port.bytes().all(|byte| byte.is_ascii_digit())
+        });
+    (!is_port).then_some(password)
 }
 
 /// Decodes `%XX` escapes; text that is not valid afterwards is kept as is.
@@ -653,7 +715,7 @@ pub(crate) fn clear_registered_secrets() {
 ///
 /// A JSON object or array gives the strings in it that are secret: those
 /// under a sensitive name ([`is_sensitive_field`]) at any depth, and any
-/// other that looks random. Names that describe an account, a store or a
+/// other that isn't plainly words, an address or a link. Names that describe an account, a store or a
 /// time (`email`, `marketplace`, `expires_at`) are never taken from a
 /// credential, since registering `amazon.com` would blank every line about
 /// that store. Any other text is one secret. Bytes that are not text give
@@ -673,10 +735,7 @@ fn credential_values(value: &[u8]) -> Vec<String> {
             }
         },
         Err(_) => {
-            let hex = value.iter().fold(String::new(), |mut hex, byte| {
-                let _ = write!(hex, "{byte:02x}");
-                hex
-            });
+            let hex = hex(value);
             out.extend([hex.to_ascii_uppercase(), hex]);
             for alphabet in [BASE64, BASE64_URL] {
                 out.insert(base64(value, alphabet));
@@ -699,7 +758,7 @@ fn credential_values(value: &[u8]) -> Vec<String> {
 fn collect_secret_strings(value: &serde_json::Value, sensitive: bool, out: &mut BTreeSet<String>) {
     match value {
         serde_json::Value::String(text) => {
-            if sensitive || looks_random(text) {
+            if sensitive || !is_plain_text(text) {
                 out.insert(text.clone());
             }
         }
@@ -759,23 +818,29 @@ fn is_descriptive_field(name: &str) -> bool {
         && !name.ends_with("authorization_code")
 }
 
-/// Whether `text` could only be a generated value: long, unbroken, and
-/// mixing digits with letters. Addresses and links are not.
-fn looks_random(text: &str) -> bool {
-    /// Shortest text called random; a UUID or a 96-bit key in hex is longer.
-    const MIN_RANDOM_LEN: usize = 20;
-    text.len() >= MIN_RANDOM_LEN
-        && !text.contains(char::is_whitespace)
-        && !text.contains("://")
-        && !text.contains('@')
-        && text.contains(|c: char| c.is_ascii_digit())
-        && text.contains(|c: char| c.is_ascii_alphabetic())
+/// Whether `text`, under a name that says nothing about it, is words, an
+/// e-mail address or a link rather than a secret. `active` must not be
+/// blanked in every log line; `1a2b3c4d` may be a key.
+fn is_plain_text(text: &str) -> bool {
+    /// Letters alone, this long and unbroken, are no word.
+    const MAX_WORD_LEN: usize = 20;
+    let words = text
+        .split([' ', '-', '_', '.'])
+        .all(|word| word.len() < MAX_WORD_LEN && word.chars().all(char::is_alphabetic));
+    let address = text.split_once('@').is_some_and(|(_, domain)| {
+        domain.contains('.')
+            && domain
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+    });
+    let link = text.contains("://") && !text.contains(['?', '#']) && url_passwords(text).is_empty();
+    words || address || link
 }
 
 /// Every form `value` is matched in: itself, percent-encoded the ways URL
 /// writers do, inside a JSON string, inside a `Debug` string, inside one of
-/// those within the other, and in base64 at any offset (`Basic` credentials
-/// put the name first).
+/// those within the other, in hexadecimal, and in base64 at any offset
+/// (`Basic` credentials put the name first).
 fn encoded_forms(value: &str) -> BTreeSet<String> {
     let mut forms = BTreeSet::from([value.to_owned()]);
     for (keep, upper) in [
@@ -807,6 +872,8 @@ fn encoded_forms(value: &str) -> BTreeSet<String> {
         forms.insert(debug_escape(once));
     }
     forms.extend(escaped);
+    let hex = hex(value.as_bytes());
+    forms.extend([hex.to_ascii_uppercase(), hex]);
     for alphabet in [BASE64, BASE64_URL] {
         for offset in 0..3 {
             let form = base64_within(value.as_bytes(), offset, alphabet);
@@ -827,6 +894,14 @@ fn encoded_forms(value: &str) -> BTreeSet<String> {
     }
     forms.retain(|form| form.len() >= MIN_SECRET_LEN);
     forms
+}
+
+/// `bytes` in lowercase hexadecimal.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::new(), |mut hex, byte| {
+        let _ = write!(hex, "{byte:02x}");
+        hex
+    })
 }
 
 /// Percent-encodes every byte that is not an ASCII letter or digit or in

@@ -1102,18 +1102,11 @@ fn refuse_secret_argument(dotted: &str, value: &str) -> anyhow::Result<()> {
     }
 }
 
-/// Whether `url` holds a password, as `user:password@` or as a query
-/// parameter.
+/// Whether `url` holds a password: in its userinfo, or in a parameter such as
+/// `password` or `sslpassword`.
 fn url_carries_password(url: &str) -> bool {
-    let (rest, query) = url.split_once('?').unwrap_or((url, ""));
-    let rest = rest.split_once("://").map_or(rest, |(_, rest)| rest);
-    let in_userinfo = rest
-        .rsplit_once('@')
-        .is_some_and(|(userinfo, _)| userinfo.contains(':'));
-    in_userinfo
-        || query
-            .split('&')
-            .any(|pair| pair.to_ascii_lowercase().starts_with("password="))
+    !bookclerk_config::url_passwords(url).is_empty()
+        || url.to_ascii_lowercase().contains("password=")
 }
 
 /// Loads `core.events` without importing a missing document.
@@ -1473,6 +1466,13 @@ mod tests {
         // A URL without a password still goes in.
         refuse_secret_argument("database.postgres.url", "postgres://book@db:5432/library")
             .expect("no secret in it");
+        for url in [
+            "postgres://book:wh?t@db/library",
+            "postgres://book:wh/t@db/library",
+            "postgres://book@db/library?sslkey=k&sslpassword=x",
+        ] {
+            refuse_secret_argument("database.postgres.url", url).expect_err("a password in it");
+        }
     }
 
     #[test]

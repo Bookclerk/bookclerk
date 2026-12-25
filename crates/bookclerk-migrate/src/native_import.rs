@@ -3,7 +3,8 @@
 //! The archive is read twice. The first pass checks every entry
 //! ([`read_backup`]) and decides what will be written, the second writes each
 //! file beside its target. Only when all of them are down are they renamed
-//! into place, so a refused, damaged or half-read archive changes nothing.
+//! into place, so a refused, damaged or half-read archive changes nothing. When
+//! a rename fails, those before it are undone.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -84,13 +85,7 @@ pub fn import_native(opts: NativeImportOptions) -> Result<NativeImportSummary> {
             "the archive changed while it was read".into(),
         ));
     }
-    for sidecar in &plan.stale_sidecars {
-        match std::fs::remove_file(sidecar) {
-            Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err.into()),
-            _ => {}
-        }
-    }
-    staged.publish()?;
+    staged.publish(&plan.stale_sidecars)?;
     Ok(summary)
 }
 
@@ -239,15 +234,111 @@ impl Staged {
         Ok(())
     }
 
-    /// Renames every staged file onto its target. A link there is replaced,
-    /// not followed.
-    fn publish(self) -> std::io::Result<()> {
-        for (staged, target) in self.files {
-            bookclerk_config::replace_file(&staged, &target)?;
-            // Renamed: nothing is left at the staging path to remove.
-            let _ = staged.keep();
+    /// Moves `stale` out of the way and renames every staged file onto its
+    /// target. A link there is replaced, not followed.
+    ///
+    /// # Errors
+    ///
+    /// Returns the I/O error of the first step that failed, with every file
+    /// back as it was.
+    fn publish(self, stale: &BTreeSet<PathBuf>) -> std::io::Result<()> {
+        let mut replaced = Replaced::default();
+        let done = (|| {
+            for path in stale {
+                replaced.set_aside(path)?;
+            }
+            for (staged, target) in self.files {
+                replaced.replace(staged, target)?;
+            }
+            Ok(())
+        })();
+        if done.is_err() {
+            replaced.undo();
+        }
+        done
+    }
+}
+
+/// Every target changed so far and what was there. Dropping it removes the
+/// old files.
+#[derive(Default)]
+struct Replaced {
+    /// In the order they changed, each with a folder that holds the old file
+    /// under its own name; `None` where nothing was.
+    steps: Vec<(PathBuf, Option<tempfile::TempDir>)>,
+}
+
+impl Replaced {
+    /// Makes a folder beside `path`, on the same file system, for the
+    /// file there. `None` when there is none.
+    fn folder_for(path: &Path) -> std::io::Result<Option<(tempfile::TempDir, PathBuf)>> {
+        match std::fs::symlink_metadata(path) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err),
+            Ok(found) if found.is_dir() => {
+                return Err(std::io::Error::other(format!(
+                    "{} is a folder where the backup has a file",
+                    path.display()
+                )));
+            }
+            Ok(_) => {}
+        }
+        let name = path.file_name().unwrap_or_default();
+        let folder = tempfile::Builder::new()
+            .prefix(".bookclerk-replaced-")
+            .tempdir_in(path.parent().unwrap_or(Path::new(".")))?;
+        let old = folder.path().join(name);
+        Ok(Some((folder, old)))
+    }
+
+    /// Moves the file at `path` away, if there is one.
+    fn set_aside(&mut self, path: &Path) -> std::io::Result<()> {
+        if let Some((folder, old)) = Self::folder_for(path)? {
+            std::fs::rename(path, old)?;
+            self.steps.push((path.to_path_buf(), Some(folder)));
         }
         Ok(())
+    }
+
+    /// Renames `staged` onto `target`, keeping what was there.
+    fn replace(&mut self, staged: tempfile::TempPath, target: PathBuf) -> std::io::Result<()> {
+        let kept = Self::folder_for(&target)?;
+        if let Some((_, old)) = &kept {
+            // A second name for the old file leaves no moment without one,
+            // in which a daemon that starts would make a new library.
+            if std::fs::hard_link(&target, old).is_err() {
+                std::fs::rename(&target, old)?;
+            }
+        }
+        let renamed = bookclerk_config::replace_file(&staged, &target);
+        let moved_away = std::fs::symlink_metadata(&target).is_err();
+        if renamed.is_ok() || moved_away {
+            self.steps.push((target, kept.map(|(folder, _)| folder)));
+        }
+        renamed?;
+        // Renamed: nothing is left at the staging path to remove.
+        let _ = staged.keep();
+        Ok(())
+    }
+
+    /// Puts every old file back, the last change first. One that can't be is
+    /// left in its folder, which the log names.
+    fn undo(&mut self) {
+        while let Some((path, kept)) = self.steps.pop() {
+            let Some(folder) = kept else {
+                let _ = std::fs::remove_file(&path);
+                continue;
+            };
+            let old = folder.path().join(path.file_name().unwrap_or_default());
+            if let Err(err) = bookclerk_config::replace_file(&old, &path) {
+                tracing::error!(
+                    error = %err,
+                    kept = %folder.keep().display(),
+                    path = %path.display(),
+                    "could not put a file back after a failed import"
+                );
+            }
+        }
     }
 }
 
@@ -388,6 +479,32 @@ mod tests {
             ]
         );
         assert_eq!(case.text("plugin-databases/p/A.db-wal"), "new wal");
+    }
+
+    #[test]
+    fn a_failed_rename_undoes_the_ones_before_it() {
+        let case = Case::new(&[])
+            .has("config.toml", "old")
+            .has("library.db", "old")
+            .has("library.db-wal", "old wal")
+            .has("logs/x", "kept");
+        let mut staged = Staged::new();
+        // The last one can't be renamed: its target became a folder.
+        for name in ["config.toml", "library.db", "new", "logs"] {
+            staged
+                .write(&case.at(name), &mut b"new".as_slice())
+                .unwrap();
+        }
+        let stale = BTreeSet::from(["library.db-wal", "library.db-shm"].map(|name| case.at(name)));
+        staged.publish(&stale).unwrap_err();
+        assert_eq!(
+            case.files(),
+            ["config.toml", "library.db", "library.db-wal", "logs/x"]
+        );
+        for name in ["config.toml", "library.db"] {
+            assert_eq!(case.text(name), "old");
+        }
+        assert_eq!(case.text("library.db-wal"), "old wal");
     }
 
     #[test]

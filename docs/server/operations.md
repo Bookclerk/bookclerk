@@ -514,10 +514,11 @@ CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 ```
 
-The unit sets no `UMask=`. Bookclerk itself keeps its configuration, keys,
-backups and exports readable by its own user only, and leaves your books
-readable by other programs, such as a media server, as the system's default
-does.
+The unit sets no `UMask=`. Bookclerk itself keeps its configuration, keys
+and backups readable by its own user only, and leaves your books readable by
+other programs, as the system's default does. The default books folder is
+inside `/var/lib/bookclerk`, though, which other users can't enter. To share
+books with a media server, [keep them outside it](#books-outside-the-files-directory).
 
 Give `master.key` a password with `BOOKCLERK_AUTH_PASSWORD`,
 `BOOKCLERK_AUTH_PASSWORD_FILE` or a systemd credential (see
@@ -620,12 +621,30 @@ themselves when `BOOKCLERK_AUTH_PASSWORD` and
 but empty or unreadable stops them from starting, so a fresh key is never
 minted unwrapped by mistake.
 
-If your books live outside the files directory, set an absolute root and
-add it to `ReadWritePaths`:
+### Books outside the files directory
 
-```sh
-bookclerk plugins config set local root /srv/audiobooks
-```
+A media server that runs as another user can't open the files directory, so
+give it books in a folder of their own:
+
+1. Create the folder for the service's user:
+
+   ```sh
+   sudo install -d -o bookclerk -g bookclerk -m 0755 /srv/audiobooks
+   ```
+
+2. Let the service write there, with `sudo systemctl edit bookclerkd`:
+
+   ```ini
+   [Service]
+   ReadWritePaths=/srv/audiobooks
+   ```
+
+3. Set it as the books root, then restart the service:
+
+   ```sh
+   bookclerk plugins config set local root /srv/audiobooks
+   sudo systemctl restart bookclerkd
+   ```
 
 ## Docker
 

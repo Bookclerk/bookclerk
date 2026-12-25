@@ -3,6 +3,8 @@
 use std::fs::File;
 use std::io::{BufWriter, Read as _};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use bookclerk_archive::{BackupLimits, BackupNames};
@@ -67,6 +69,9 @@ pub struct NativeExportOptions {
     pub include_logs: bool,
     /// Include `plugin-databases/` (SQLite binding files; plugin DDL is not migrated).
     pub include_plugin_databases: bool,
+    /// Set from another thread to give the export up, for a caller that has
+    /// a person waiting.
+    pub stop: Arc<AtomicBool>,
 }
 
 /// Options for importing a native backup.
@@ -124,7 +129,8 @@ pub struct NativeImportSummary {
 ///
 /// Returns an error when a file can't be read or the archive can't be
 /// written, when a folder to package holds a link, and when a plugin database
-/// changed while it was copied. No archive is left behind then.
+/// changed while it was copied, and when it was told to stop. A file that was
+/// at `dest` is still there then, as it was.
 pub fn export_native(opts: NativeExportOptions) -> Result<NativeExportSummary> {
     // `files_dir` contains collected entries. `dest` is the operator-selected
     // archive location (absolute, or cwd-relative) and is not joined onto it.
@@ -153,14 +159,28 @@ pub fn export_native(opts: NativeExportOptions) -> Result<NativeExportSummary> {
                 .map_err(|source| err(format!("create {}: {source}", parent.display())))?;
         }
     }
-    let written = write_archive(&dest, &opts, &files_root, entries, &mut summary);
-    if let Err(failed) = written {
-        // Half an archive is no backup. A device or a pipe stays.
-        if std::fs::symlink_metadata(&dest).is_ok_and(|found| found.is_file()) {
-            let _ = std::fs::remove_file(&dest);
-        }
-        return Err(failed);
+    // A pipe or a device is written as it is. A link to an archive stays one.
+    let target = std::fs::canonicalize(&dest).unwrap_or(dest);
+    if std::fs::metadata(&target).is_ok_and(|found| !found.is_file()) {
+        let file = File::options()
+            .write(true)
+            .open(&target)
+            .map_err(|source| err(format!("open {}: {source}", target.display())))?;
+        write_archive(&file, &opts, &files_root, entries, &mut summary)?;
+        return Ok(summary);
     }
+    // Half an archive is no backup, and must not cost an earlier one.
+    let folder = target.parent().unwrap_or(Path::new("."));
+    let staged = tempfile::Builder::new()
+        .prefix(".bookclerk-export-")
+        .tempfile_in(folder)
+        .map_err(|source| err(format!("create a file in {}: {source}", folder.display())))?;
+    write_archive(staged.as_file(), &opts, &files_root, entries, &mut summary)?;
+    let staged = staged.into_temp_path();
+    bookclerk_config::replace_file(&staged, &target)
+        .map_err(|source| err(format!("write {}: {source}", target.display())))?;
+    // Renamed: nothing is left at the staging path to remove.
+    let _ = staged.keep();
     Ok(summary)
 }
 
@@ -202,10 +222,10 @@ fn collect_entries(
     Ok(entries)
 }
 
-/// Writes the archive at `dest`: the manifest, then each entry an import
+/// Writes the archive to `file`: the manifest, then each entry an import
 /// would accept.
 fn write_archive(
-    dest: &Path,
+    file: &File,
     opts: &NativeExportOptions,
     files_root: &Path,
     entries: Vec<(String, PathBuf)>,
@@ -216,8 +236,6 @@ fn write_archive(
         .include_plugin_databases
         .then(|| fingerprint(&entries, &plugin_databases))
         .transpose()?;
-    let file = bookclerk_config::create_private_file(dest)
-        .map_err(|source| err(format!("create {}: {source}", dest.display())))?;
     let enc = GzEncoder::new(BufWriter::new(file), Compression::default());
     let mut builder = tar::Builder::new(enc);
 
@@ -240,6 +258,7 @@ fn write_archive(
         "manifest.json",
         manifest_size,
         manifest_bytes.as_slice(),
+        &opts.stop,
     )?;
     summary.files += 1;
 
@@ -269,7 +288,7 @@ fn write_archive(
         }
         // A log may grow meanwhile. The header has its size already, so a
         // file cut short is an error and one that grew is cut there.
-        append(&mut builder, arc_name, size, file.take(size))?;
+        append(&mut builder, arc_name, size, file.take(size), &opts.stop)?;
         summary.files += 1;
     }
 
@@ -279,7 +298,7 @@ fn write_archive(
     enc.finish()
         .map_err(|e| err(format!("gzip finish: {e}")))?
         .into_inner()
-        .map_err(|e| err(format!("write {}: {e}", dest.display())))?
+        .map_err(|e| err(format!("write the archive: {e}")))?
         .sync_all()
         .or_else(|source| match source.kind() {
             // A pipe or a device has nothing to sync.
@@ -311,19 +330,24 @@ fn write_archive(
 ///
 /// # Errors
 ///
-/// Returns an I/O error when `data` holds other than `size` bytes or the
-/// archive can't be written.
+/// Returns an I/O error when `data` holds other than `size` bytes, the
+/// archive can't be written, or `stop` is set.
 fn append<W: std::io::Write>(
     builder: &mut tar::Builder<W>,
     name: &str,
     size: u64,
     data: impl std::io::Read,
+    stop: &AtomicBool,
 ) -> Result<()> {
     let mut header = tar::Header::new_gnu();
     header.set_entry_type(tar::EntryType::Regular);
     header.set_size(size);
     header.set_mode(0o600);
-    let mut data = Counted { data, read: 0 };
+    let mut data = Counted {
+        data,
+        read: 0,
+        stop,
+    };
     builder.append_data(&mut header, name, &mut data)?;
     if data.read != size {
         return Err(err(format!("{name} changed while it was copied")));
@@ -331,16 +355,22 @@ fn append<W: std::io::Write>(
     Ok(())
 }
 
-/// A reader that counts what it handed out.
-struct Counted<R> {
+/// A reader that counts what it handed out, and fails once told to stop.
+struct Counted<'a, R> {
     /// The file.
     data: R,
     /// Bytes read so far.
     read: u64,
+    /// Whether to give up.
+    stop: &'a AtomicBool,
 }
 
-impl<R: std::io::Read> std::io::Read for Counted<R> {
+impl<R: std::io::Read> std::io::Read for Counted<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.stop.load(Ordering::Relaxed) {
+            // Not `Interrupted`, which a copy answers by reading again.
+            return Err(std::io::Error::other("the export was stopped"));
+        }
         let n = self.data.read(buf)?;
         self.read = self.read.saturating_add(u64::try_from(n).unwrap_or(0));
         Ok(n)
@@ -656,6 +686,7 @@ mod tests {
             include_cache: true,
             include_logs: true,
             include_plugin_databases: true,
+            stop: Arc::default(),
         }
     }
 
@@ -754,6 +785,7 @@ mod tests {
         let summary = export_native(everything(&files, &archive)).unwrap();
         assert_eq!(summary.files, 2);
         assert_eq!(summary.warnings.len(), 1);
+        std::fs::remove_file(&archive).unwrap();
         put(files.join("plugin-databases/p/a:b"), "x");
         assert!(export_native(everything(&files, &archive)).is_err());
         assert!(!archive.exists(), "half an archive must not stay");
@@ -792,6 +824,7 @@ mod tests {
             include_cache: true,
             include_logs: true,
             include_plugin_databases: true,
+            stop: Arc::default(),
         })
         .expect("missing optional dirs are skipped");
         assert!(archive.is_file());
@@ -803,6 +836,27 @@ mod tests {
             .iter()
             .any(|p| p.starts_with("plugin-databases")));
         assert!(!summary.included.iter().any(|p| p.starts_with("plugins")));
+    }
+
+    #[test]
+    fn a_failed_or_stopped_export_leaves_an_earlier_archive() {
+        let tmp = tempfile::tempdir().unwrap();
+        let files = tmp.path().join("files");
+        let dest = tmp.path().join("out/backup.tar.gz");
+        put(files.join("config.toml"), "x = 1\n");
+        put(dest.clone(), "earlier");
+        let stopped = everything(&files, &dest);
+        stopped.stop.store(true, Ordering::Relaxed);
+        export_native(stopped).unwrap_err();
+        let mut missing = everything(&files, &dest);
+        missing.library = NativeLibrary::Copy(tmp.path().join("no such file"));
+        export_native(missing).unwrap_err();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"earlier");
+        let names = || std::fs::read_dir(dest.parent().unwrap()).unwrap().count();
+        assert_eq!(names(), 1);
+        export_native(everything(&files, &dest)).unwrap();
+        assert_ne!(std::fs::read(&dest).unwrap(), b"earlier");
+        assert_eq!(names(), 1);
     }
 
     #[cfg(unix)]
@@ -823,6 +877,7 @@ mod tests {
             include_cache: true,
             include_logs: false,
             include_plugin_databases: false,
+            stop: Arc::default(),
         })
         .expect_err("dangling cache symlink");
         let msg = format!("{err}");
@@ -850,6 +905,7 @@ mod tests {
             include_cache: true,
             include_logs: false,
             include_plugin_databases: false,
+            stop: Arc::default(),
         })
         .expect_err("self-loop cache symlink");
         let msg = format!("{err}");
@@ -880,6 +936,7 @@ mod tests {
             include_cache: true,
             include_logs: false,
             include_plugin_databases: false,
+            stop: Arc::default(),
         })
         .expect_err("two-dir cache symlink loop");
         assert!(format!("{err}").contains("symlink"));

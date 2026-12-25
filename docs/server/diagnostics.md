@@ -429,7 +429,9 @@ Reports are redacted before they leave the machine:
 - A secret is also found percent-encoded, escaped as in JSON, in
   hexadecimal, in base64 (alone or inside a longer value) and, when it has
   several lines, line by line. Secrets shorter than 6 characters are not
-  looked for: they would match ordinary words.
+  looked for: they would match ordinary words. For the same reason a
+  database password that is such a word, or the same as the URL's user or
+  database name, is redacted only inside a URL.
 - `Authorization: Basic` values, and a user name and password in any URL,
   are redacted by shape, whether or not Bookclerk knows them.
 - Titles, paths, account ids and secrets are fully redacted. A field whose
