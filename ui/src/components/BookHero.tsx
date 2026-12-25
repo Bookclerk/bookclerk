@@ -75,7 +75,10 @@ function PlayButton({
   const mine = player.target?.workId === work.id;
   const playing = mine && (player.status === "playing" || player.status === "loading");
   const place = manifest?.progress;
-  const started = mine || (place != null && place.position_ms > 0 && !place.is_finished);
+  // A book that failed to play before it began has not been started.
+  const started =
+    (mine && player.status !== "error") ||
+    (place != null && place.position_ms > 0 && !place.is_finished);
   return (
     <Button
       className="min-h-11 min-w-36 px-5"

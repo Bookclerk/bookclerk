@@ -665,7 +665,7 @@ table. A line whose name has a meaning keeps the same colour in every
 chart, from the same palette as the rest: errors (`ERROR`, `exception`,
 `5xx`) are burnt orange and dashed, warnings (`WARN`, `4xx`,
 `exceededDeadline`) amber and dotted, successes (`ok`, `2xx`) teal,
-`INFO` blue, `DEBUG` and `canceled` lavender, and `TRACE` slate. Other names, such as
+`INFO` and `3xx` blue, `DEBUG`, `canceled` and `1xx` lavender, and `TRACE` slate. Other names, such as
 plugins or job kinds, take colours none of those use (pink, green, plum,
 lime, cyan and raspberry), so they never read as an error or a level. When other
 branches didn't hand over their last minutes, the page says which, as

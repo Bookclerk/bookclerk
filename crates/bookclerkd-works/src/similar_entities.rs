@@ -180,6 +180,17 @@ impl Kind {
         }
     }
 
+    /// Whether a list that names both `a` and `b` would show one person
+    /// twice. The library keeps a person a store gave no id apart from one
+    /// of the same name it cannot match, and readers see only the name.
+    /// Two series may share a name, so they never read as one.
+    fn reads_as_one(self, a: &EntityRef, b: &EntityRef) -> bool {
+        match self {
+            Self::Series => false,
+            Self::Person(_) => letters(&a.name).eq(letters(&b.name)),
+        }
+    }
+
     /// The series or people `works` belong to.
     async fn of_works(
         self,
@@ -203,6 +214,14 @@ impl Kind {
             Self::Person(role) => library.works_of_people(ids, role).await,
         }
     }
+}
+
+/// The letters and digits of a name in lower case: `N.K. Jemisin` and
+/// `N. K. Jemisin` have the same ones.
+fn letters(name: &str) -> impl Iterator<Item = char> + '_ {
+    name.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
 }
 
 /// Who asks, and how the library is read for them.
@@ -552,6 +571,7 @@ async fn shortlist(
             .into_iter()
             .filter(|group| group.entity.id != entity.id && asked.shows(&group.entity))
             .filter(|group| !chosen.iter().any(|kept| kept.id == group.entity.id))
+            .filter(|group| !asked.kind.reads_as_one(&group.entity, entity))
             .filter_map(|group| {
                 let nearest = group
                     .work_ids
@@ -562,12 +582,20 @@ async fn shortlist(
             })
             .collect();
         found.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.id.cmp(&b.1.id)));
-        chosen.extend(
-            found
-                .into_iter()
-                .take(MEASURED_EACH)
-                .map(|(_, entity)| entity),
-        );
+        let mut taken = 0;
+        for (_, entity) in found {
+            if taken == MEASURED_EACH {
+                break;
+            }
+            if chosen
+                .iter()
+                .any(|kept| asked.kind.reads_as_one(kept, &entity))
+            {
+                continue;
+            }
+            chosen.push(entity);
+            taken += 1;
+        }
     }
     let ids: Vec<String> = chosen.iter().map(|entity| entity.id.clone()).collect();
     let mut works_of = asked

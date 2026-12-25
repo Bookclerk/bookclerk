@@ -207,10 +207,15 @@ test("a later page asks the query page one settled on", async () => {
   });
   const hits = await new Catalog(STORE).search(search("Mistborn Sanderson", { page: 2 }));
   assert.deepEqual(
-    hits.map((h) => h.title),
-    ["Mistborn 3: The Hero of Ages 1 of 3"],
+    hits.map((h) => [h.title, h.rankHint]),
+    [["Mistborn 3: The Hero of Ages 1 of 3", 21]],
   );
   assert.deepEqual(asked(fake), ["Mistborn Sanderson", "Mistborn", "Mistborn|2"]);
+  const popular = await new Catalog(STORE).search(search("Mistborn", { sort: "popularity" }));
+  assert.deepEqual(
+    popular.map((h) => h.rankHint),
+    [undefined],
+  );
 });
 
 test("a later page that is the listing, or fails, answers nothing", async () => {

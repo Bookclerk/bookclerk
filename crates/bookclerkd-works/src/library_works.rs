@@ -476,7 +476,7 @@ pub struct WorkSummaryJson {
     /// audio edition beside a held ebook, or a second narration).
     #[schema(example = 1)]
     acquirable_editions: u64,
-    /// Narrators of the work's editions, by name.
+    /// Narrators of the recordings the library holds, by name.
     #[schema(example = json!(["George Guidall"]))]
     narrators: Vec<String>,
     /// The stores the work is held through: the id of the deployed
