@@ -23,6 +23,8 @@ from typing import Any, ClassVar
 
 import tomllib
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[2]
 # The two ClusterFuzzLite run actions: outside .github/, where Dependabot
 # can bump the run image their Dockerfiles pin.
@@ -80,6 +82,42 @@ def _finding(**overrides: Any) -> Any:
     }
     base.update(overrides)
     return triage.Finding(**base)
+
+
+class ParseFindingsTests(unittest.TestCase):
+    """The job with the App key checks what the fuzzing job wrote."""
+
+    SIG = "ab" * 32
+
+    def item(self, **changes: Any) -> dict[str, Any]:
+        base = json.loads(json.dumps(triage.asdict(_finding())))
+        return {**base, "signature": self.SIG, "reproducer": f"{self.SIG}.bin", **changes}
+
+    def test_what_reproduce_writes_is_read(self) -> None:
+        found = triage.parse_findings(json.dumps([self.item()]).encode())
+        self.assertEqual([f.signature for f in found], [self.SIG])
+        self.assertEqual(triage.parse_findings(b"[]"), [])
+
+    def test_anything_else_is_refused(self) -> None:
+        bad: dict[str, Any] = {
+            "a path": [self.item(reproducer="../../../../proc/self/environ")],
+            "another file": [self.item(reproducer="findings.json")],
+            "a short signature": [self.item(signature="ab", reproducer="ab.bin")],
+            "a path as target": [self.item(target="../x")],
+            "an unknown field": [self.item(extra=1)],
+            "a missing field": [{k: v for k, v in self.item().items() if k != "summary"}],
+            "a number as text": [self.item(summary=1)],
+            "a bool as number": [self.item(reproducer_size=True)],
+            "mixed frames": [self.item(frames=["a", 1])],
+            "not an object": ["x"],
+            "not a list": {"signature": self.SIG},
+        }
+        for name, value in bad.items():
+            with self.subTest(name), self.assertRaises(ValueError):
+                triage.parse_findings(json.dumps(value).encode())
+        for raw in (b"", b"\xff\xfe\x00", b"[" * 200_000):
+            with self.subTest(raw=raw[:4]), self.assertRaises(ValueError):
+                triage.parse_findings(raw)
 
 
 class ClassifyTest(unittest.TestCase):
@@ -359,6 +397,21 @@ class WorkflowTest(unittest.TestCase):
                     self.assertIn("uses: ./.github/actions/cflite-free-disk", steps[index - 1], name)
         build = (ROOT / ".clusterfuzzlite" / "build.sh").read_text(encoding="utf-8")
         self.assertIn('rm -rf "$CARGO_TARGET_DIR"', build)
+
+    def test_the_app_key_never_meets_a_fuzzer(self) -> None:
+        """The job that files builds and runs nothing; the output reaches it sealed."""
+        jobs = yaml.safe_load((ROOT / ".github" / "workflows" / "cflite-batch.yml").read_text(encoding="utf-8"))["jobs"]
+        holders = {name for name, job in jobs.items() if "AUTOMATION_APP_" in json.dumps(job)}
+        self.assertEqual(holders, {"file"})
+        text = json.dumps(jobs["file"])
+        for tool in ("build_fuzzers", "docker ", "private-run", "reproduce \\"):
+            self.assertNotIn(tool, text)
+        # Only a kind that is always kept: an empty id would say that nothing
+        # reproduced, in a public log.
+        hand_over = next(s for s in jobs["triage"]["steps"] if s.get("id") == "seal")
+        self.assertIn("--kind fuzz-crashes", hand_over["run"])
+        for step in jobs["file"]["steps"][-2:]:
+            self.assertIn("needs.triage.result == 'success' && github.ref == 'refs/heads/main'", step["if"])
 
     def test_timeout_inputs_are_kept(self) -> None:
         """ClusterFuzzLite drops timeout inputs unless told to keep them."""

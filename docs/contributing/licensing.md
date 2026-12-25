@@ -227,8 +227,9 @@ Who must sign:
   signs, maintainers and organization members included.
 - Only tools are exempt. The project's bots (`dependabot[bot]`,
   `bookclerk[bot]` and `github-actions[bot]`) are recognized by their
-  account type and login, never by the name in a commit, which anyone can
-  set. The account of an AI coding assistant, whether a commit names it as
+  account id, account type and login (`BOT_ALLOWLIST` in the checker), never
+  by the name in a commit, which anyone can set. A login alone is not
+  enough, because a freed one can be registered again. The account of an AI coding assistant, whether a commit names it as
   the author or credits it as a co-author, is recognized by its address
   (`ASSISTANT_EMAILS` in the checker), which only that account can own.
   The pull request author still signs for what they submit.

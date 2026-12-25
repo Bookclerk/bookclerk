@@ -544,13 +544,16 @@ names (hyphenated in workflow YAML); see
 
 | Workflow | Permissions |
 | --- | --- |
-| Deploy | `contents: read`. In workers.dev mode an automation App token ("Variables: write") stores the URL |
+| Deploy | `contents: read`. In workers.dev mode a second job stores the URL with an automation App token ("Variables: write") |
 | Ingest | `contents: read`, `issues: write` |
 
 The secrets are `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`,
 `DIAGNOSTICS_REPORT_API_KEY` and `DIAGNOSTICS_B2_*`. The member dashboard
-also needs `AUTOMATION_APP_CLIENT_ID`, `AUTOMATION_APP_CLIENT_SECRET` and
-`AUTOMATION_APP_PRIVATE_KEY` (GitHub's PKCS#1 key file as downloaded).
+also needs `DASHBOARD_APP_CLIENT_ID`, `DASHBOARD_APP_CLIENT_SECRET` and
+`DASHBOARD_APP_PRIVATE_KEY` (GitHub's PKCS#1 key file as downloaded), from a
+[GitHub App of its own](../../tools/diagnostics-collector/README.md#member-dashboard-setup).
+The Worker answers the internet, so it never gets the automation App's key,
+which can write to the repository.
 
 > [!IMPORTANT]
 > `REPORT_API_KEY` exists only as a Worker secret and the
@@ -1418,8 +1421,8 @@ the collector, and repository maintainers download it here
 
 | Kind | Sent by | Kept |
 | --- | --- | --- |
-| `fuzz-crashes` | `cflite-batch.yml` (batch job) | Listed until the triage report of the same run is stored, deleted after 7 days |
-| `fuzz-triage` | `cflite-batch.yml` (triage job) | While a draft advisory it backs is open, then 14 days, 90 days at most |
+| `fuzz-crashes` | `cflite-batch.yml` (batch job, and the triage job for its unfiled output) | Listed until the triage report of the same run is stored, deleted after 7 days |
+| `fuzz-triage` | `cflite-batch.yml` (file job) | While a draft advisory it backs is open, then 14 days, 90 days at most |
 | `osv-advisories-report` | `osv-advisories.yml` | The newest actionable report of a branch, 30 days at most |
 
 Only reports a maintainer has to act on are kept

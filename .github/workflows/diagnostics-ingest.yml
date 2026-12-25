@@ -41,6 +41,10 @@ concurrency:
   group: diagnostics-ingest
   cancel-in-progress: false
 
+# No job here may restore or save a cache
+# (docs/contributing/ci.md#who-may-write-the-cache).
+cache-mode: none
+
 jobs:
   ingest:
     runs-on: ubuntu-latest

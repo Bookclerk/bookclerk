@@ -200,6 +200,7 @@ jobs:
           retention-days: 7
 
   issue:
+    cache-mode: none
     needs: worker
     if: ${{ !cancelled() }}
     permissions:

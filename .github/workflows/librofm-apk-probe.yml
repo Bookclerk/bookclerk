@@ -21,6 +21,7 @@ on:
         type: boolean
         default: false
   push:
+    branches: [main]
     paths:
       - "scripts/librofm-apk-probe/**"
       - ".github/workflows/librofm-apk-probe.yml"
@@ -40,12 +41,25 @@ on:
 permissions:
   contents: read
 
+# No job here may restore or save a cache
+# (docs/contributing/ci.md#who-may-write-the-cache).
+cache-mode: none
+
 jobs:
   probe:
-    name: extract / smoke / PR
+    name: extract / smoke
     runs-on: ubuntu-latest
+    outputs:
+      exit_code: ${{ steps.probe.outputs.exit_code }}
+      report: ${{ steps.probe.outputs.report }}
+      drift: ${{ steps.probe.outputs.drift }}
+      live_run: ${{ steps.live.outputs.run }}
+      smoke_skipped: ${{ steps.smoke.outputs.skipped }}
+      smoke_exit: ${{ steps.smoke.outputs.exit_code }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install Java (jadx)
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -81,11 +95,13 @@ jobs:
       - name: Decide whether to hit live Libro.fm API
         id: live
         if: always() && steps.probe.outputs.report == 'true'
+        env:
+          FORCE: ${{ github.event.inputs.force_live_smoke }}
+          NEEDED: ${{ steps.probe.outputs.needs_live_smoke }}
         run: |
-          force="${{ github.event.inputs.force_live_smoke }}"
-          if [[ "${{ steps.probe.outputs.needs_live_smoke }}" == "true" || "$force" == "true" ]]; then
+          if [[ "$NEEDED" == "true" || "$FORCE" == "true" ]]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
-            if [[ "$force" == "true" && "${{ steps.probe.outputs.needs_live_smoke }}" != "true" ]]; then
+            if [[ "$FORCE" == "true" && "$NEEDED" != "true" ]]; then
               echo "Live smoke forced via workflow_dispatch (no APK API drift)." >> "$GITHUB_STEP_SUMMARY"
             else
               echo "APK API drift detected — running live auth/download smoke." >> "$GITHUB_STEP_SUMMARY"
@@ -192,50 +208,83 @@ jobs:
             artifacts/librofm-apk-probe/live_smoke.json
           if-no-files-found: warn
 
-      - name: Apply suggested client.ts updates
-        id: apply
+      - name: Fail on hard probe error
+        if: always() && steps.probe.outputs.exit_code == '2'
+        run: |
+          echo "Libro.fm APK probe failed hard (download/decompile/parse)."
+          exit 1
+
+      - name: Fail on auth live smoke failure (schedule / manual)
         if: >
           always()
-          && steps.probe.outputs.drift == 'true'
-          && steps.probe.outputs.report == 'true'
-          && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
           && steps.live.outputs.run == 'true'
           && steps.smoke.outputs.skipped == 'false'
-          && steps.smoke.outputs.exit_code == '0'
+          && steps.smoke.outputs.exit_code == '1'
+          && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        run: |
+          echo "Auth live smoke failed (API JSON and/or media download probe)."
+          exit 1
+
+      - name: Fail on public catalog smoke failure
+        if: always() && steps.public_smoke.outputs.exit_code != '0'
+        run: |
+          echo "Signed-out catalog smoke failed: source-libro's catalog search or details no longer answer as the plugin calls them (see public_smoke.json)."
+          exit 1
+
+  # Writes the issue and the fix pull request. It holds the App key, so it
+  # runs only this repository's own scripts and takes the probe job, which
+  # runs downloaded tools over a third-party APK, as data: the constants are
+  # applied again here from its report, each one checked first
+  # (docs/contributing/automation.md#where-the-app-key-may-be-used).
+  report:
+    name: file issue / open PR
+    needs: probe
+    if: >-
+      !cancelled()
+      && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+      && ((needs.probe.outputs.drift == 'true' && needs.probe.outputs.report == 'true')
+          || needs.probe.outputs.exit_code == '2')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Outside the checkout, so nothing in it can stand in for a script.
+      # A probe that failed early left none, which the issue then says.
+      - name: Fetch the probe reports
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: librofm-apk-probe
+          path: ${{ runner.temp }}/probe
+
+      - name: Apply suggested client.ts updates
+        id: apply
+        if: >-
+          needs.probe.outputs.drift == 'true'
+          && needs.probe.outputs.live_run == 'true'
+          && needs.probe.outputs.smoke_skipped == 'false'
+          && needs.probe.outputs.smoke_exit == '0'
         run: |
           python3 scripts/librofm-apk-probe/apply_client_updates.py \
             --repo-root "$GITHUB_WORKSPACE" \
-            --report "$GITHUB_WORKSPACE/artifacts/librofm-apk-probe/report.json"
+            --report "$RUNNER_TEMP/probe/report.json"
           if git diff --quiet -- crates/bookclerk-plugins/optional/source-libro/src/client.ts crates/bookclerk-plugins/optional/source-libro/modules/client.js; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Mint automation App token
-        id: app
-        if: >
-          always()
-          && ((steps.probe.outputs.drift == 'true' && steps.probe.outputs.report == 'true')
-              || steps.probe.outputs.exit_code == '2')
-          && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          client-id: ${{ secrets.AUTOMATION_APP_CLIENT_ID }}
-          private-key: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
-          permission-contents: write
-          permission-pull-requests: write
-          permission-issues: write
-
       - name: Describe drift outcome
         id: outcome
-        if: always() && steps.app.outcome == 'success'
         env:
-          LIVE_RUN: ${{ steps.live.outputs.run }}
-          SMOKE_SKIPPED: ${{ steps.smoke.outputs.skipped }}
-          SMOKE_EXIT: ${{ steps.smoke.outputs.exit_code }}
+          LIVE_RUN: ${{ needs.probe.outputs.live_run }}
+          SMOKE_SKIPPED: ${{ needs.probe.outputs.smoke_skipped }}
+          SMOKE_EXIT: ${{ needs.probe.outputs.smoke_exit }}
           CHANGED: ${{ steps.apply.outputs.changed }}
-          PROBE_EXIT: ${{ steps.probe.outputs.exit_code }}
+          PROBE_EXIT: ${{ needs.probe.outputs.exit_code }}
         run: |
           set -euo pipefail
           if [[ "$PROBE_EXIT" == "2" ]]; then
@@ -245,7 +294,7 @@ jobs:
             # The fixer rewrites constants only; schema drift (and constants the
             # APK gave no value for) stays for a person, so the PR then must not
             # close the issue.
-            complete="$(python3 - artifacts/librofm-apk-probe/report.json <<'PY'
+            complete="$(python3 - "$RUNNER_TEMP/probe/report.json" <<'PY'
           import json, sys
           fixable = {"DEFAULT_BASE_URL", "OAUTH_TOKEN_PATH", "LIBRARY_PATH", "DOWNLOAD_MANIFEST_PATH",
                      "PACKAGED_M4B_PATH", "APP_VER", "USER_AGENT_VALUE"}
@@ -285,15 +334,24 @@ jobs:
             echo "SUMMARY_EOF"
           } >> "$GITHUB_OUTPUT"
 
+      - name: Mint automation App token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.AUTOMATION_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
+
       - name: File drift issue and open fix PR
-        if: always() && steps.outcome.outcome == 'success'
         uses: ./.github/actions/api-drift-report
         with:
           token: ${{ steps.app.outputs.token }}
           source: librofm
           source-name: Libro.fm
           summary: ${{ steps.outcome.outputs.summary }}
-          report-path: artifacts/librofm-apk-probe/report.md
+          report-path: ${{ runner.temp }}/probe/report.md
           legacy-marker: "<!-- librofm-apk-probe-smoke-fail -->"
           fix-paths: ${{ steps.outcome.outputs.fix_paths }}
           closes-issue: ${{ steps.outcome.outputs.closes_issue }}
@@ -308,26 +366,3 @@ jobs:
             `X-LibroFm-AppVer`, OkHttp user-agent). Wiremock tests bind to the
             path constants, so they follow this bump. Schema field renames are
             **not** auto-applied to Rust structs.
-
-      - name: Fail on hard probe error
-        if: always() && steps.probe.outputs.exit_code == '2'
-        run: |
-          echo "Libro.fm APK probe failed hard (download/decompile/parse)."
-          exit 1
-
-      - name: Fail on auth live smoke failure (schedule / manual)
-        if: >
-          always()
-          && steps.live.outputs.run == 'true'
-          && steps.smoke.outputs.skipped == 'false'
-          && steps.smoke.outputs.exit_code == '1'
-          && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-        run: |
-          echo "Auth live smoke failed (API JSON and/or media download probe)."
-          exit 1
-
-      - name: Fail on public catalog smoke failure
-        if: always() && steps.public_smoke.outputs.exit_code != '0'
-        run: |
-          echo "Signed-out catalog smoke failed: source-libro's catalog search or details no longer answer as the plugin calls them (see public_smoke.json)."
-          exit 1
