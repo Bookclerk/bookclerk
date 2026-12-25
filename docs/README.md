@@ -151,7 +151,8 @@ Build and agent conventions for this repository live in
 - [Model plugins and the AI binding](adr/ai-models.md): models run in jailed plugins behind an `ai` entrypoint, and every caller reaches them through one `AI` binding
 - [The embedder in Rust](adr/rust-embedder.md): the embedder plugin runs one 8-bit model with a Rust runtime and tokenizer, without C or C++
 - [Genre vocabulary](adr/genre-vocabulary.md): one curated vocabulary in four facets; plugins send store labels and ladders unchanged, and the host matches them
-- [Plugin host values](adr/plugin-host-values.md): a plugin reads host variables (only under `BOOKCLERK_PLUGIN_<ID>_`) and files read-only (outside protected system folders), through consent
+- [Sealed values](adr/sealed-values.md): a sealed secret opens only in the row it was stored in, and older formats are refused
+- [Plugin host values](adr/plugin-host-values.md): a plugin reads host variables (only under `BOOKCLERK_PLUGIN_<ID>__`) and files read-only (outside protected system folders), through consent
 - [Copy sources](adr/copy-sources.md): every copy into storage goes through the receiver's acquire, and an offer carries the whole edition in playing order
 - [Sealed CI reports](adr/sealed-ci-reports.md): private output of the fuzzing and OSV advisory workflows goes to the diagnostics collector, encrypted at rest, for repository maintainers only
 - [Sealed report lifetimes](adr/sealed-report-lifetimes.md): the collector keeps a sealed CI report only while a maintainer may need it, and public logs say the same thing whatever a run found

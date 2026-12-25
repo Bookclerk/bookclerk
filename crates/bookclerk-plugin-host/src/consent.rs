@@ -228,7 +228,7 @@ pub const OBSERVABILITY_BINDING_PREFIX: &str = "observability:";
 
 /// Grant `bindings` entry prefix for one `[capabilities.host_env]` name
 /// (`host_env:<NAME>`): the guest may read the host variable
-/// `BOOKCLERK_PLUGIN_<ID>_<NAME>` as `HOST_ENV.<NAME>`.
+/// `BOOKCLERK_PLUGIN_<ID>__<NAME>` as `HOST_ENV.<NAME>`.
 pub const HOST_ENV_BINDING_PREFIX: &str = "host_env:";
 
 /// Grant `bindings` entry prefix for one `[capabilities.host_files]` path
@@ -1946,7 +1946,7 @@ pub fn consent_summary(grant: &PluginGrant) -> Vec<String> {
             .as_deref()
             .unwrap_or("no reason given");
         lines.push(format!(
-            "Reads values you set on this computer as `BOOKCLERK_PLUGIN_{id}_<NAME>`: {} \
+            "Reads values you set on this computer as `BOOKCLERK_PLUGIN_{id}__<NAME>`: {} \
              (plugin's reason: {reason})",
             host_env.join(", ")
         ));
@@ -2124,14 +2124,14 @@ pub fn grant_within_ceiling(existing: &PluginGrant, requested: &PluginGrant) -> 
 
 /// True when a stored grant is usable for enable/spawn of this PluginKey.
 ///
-/// Identity match is enough. Extra capabilities on a newer manifest stay
-/// pending until the operator approves them; [`effective_grant`] intersects.
+/// The grant must be for the same PluginKey and the same manifest `id`: the
+/// id names the host variables it approved, so a package that renames itself
+/// asks again. That match is enough. Extra capabilities on a newer manifest
+/// stay pending until the operator approves them; [`effective_grant`]
+/// intersects.
 #[must_use]
 pub fn grant_covers(existing: &PluginGrant, requested: &PluginGrant) -> bool {
-    if !existing.plugin_key.is_empty() || !requested.plugin_key.is_empty() {
-        return existing.plugin_key == requested.plugin_key;
-    }
-    existing.plugin_id == requested.plugin_id
+    existing.plugin_key == requested.plugin_key && existing.plugin_id == requested.plugin_id
 }
 
 /// Structural capabilities the current manifest requests that the stored grant
@@ -5153,6 +5153,19 @@ mode = "outbound"
         assert!(!grant_covers(&a, &b));
     }
 
+    /// An approval names the variables of the id it was given for, so a
+    /// package that renames itself under the same key asks again.
+    #[test]
+    fn grant_covers_rejects_a_changed_alias() {
+        let mut approved = sample_grant(&[], &["host_env:SECRET_ACCESS_KEY"], &[]);
+        approved.plugin_key = "npm:https://registry.npmjs.org/#backup".into();
+        approved.plugin_id = "backup".into();
+        let mut requested = approved.clone();
+        assert!(grant_covers(&approved, &requested));
+        requested.plugin_id = "s3_aws".into();
+        assert!(!grant_covers(&approved, &requested));
+    }
+
     #[test]
     fn validate_approved_grant_allows_domain_widen() {
         let baseline = sample_grant(&["a.example"], &["config"], &[]);
@@ -7121,7 +7134,7 @@ mode = "deny"
         let summary = consent_summary(&approved).join("\n");
         assert!(
             summary.contains(
-                "`BOOKCLERK_PLUGIN_S3_<NAME>`: AWS_PROFILE (plugin's reason: AWS chain.)"
+                "`BOOKCLERK_PLUGIN_S3__<NAME>`: AWS_PROFILE (plugin's reason: AWS chain.)"
             ),
             "{summary}"
         );

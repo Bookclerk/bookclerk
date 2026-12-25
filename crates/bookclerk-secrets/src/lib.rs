@@ -12,8 +12,10 @@
 //! - [`key_purpose`]: the key each use derives from the DEK, so sealing,
 //!   claim sessions and unsubscribe links never share one.
 //! - [`master_key_recovery`]: the recorded answer about a recovery copy.
-//! - [`secrets`]: the `sealed-v1` format, sealing and unsealing, legacy
-//!   `json-encrypted` reads and the process-wide unseal cache. The
+//! - [`sealed_for`]: the one place a sealed value belongs, authenticated
+//!   with it so a copy elsewhere does not open.
+//! - [`secrets`]: the `sealed-v2` format, sealing and unsealing, and the
+//!   process-wide unseal cache. The
 //!   `encrypted_secrets` table itself is read and written by
 //!   `bookclerk_library::secrets`, which re-exports this module.
 //! - [`database_credential`]: the database plugin's own credential, sealed
@@ -42,6 +44,7 @@ pub mod master_key;
 pub mod master_key_recovery;
 pub mod password;
 pub mod recovery_code;
+pub mod sealed_for;
 pub mod secrets;
 pub mod token_hash;
 

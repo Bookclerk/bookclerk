@@ -950,7 +950,7 @@ class Bindings(TypedDict):
             deliveries the host stored; null unless `[[webhooks]]` is declared and
             granted. Null when the guest does not export this capability.
         hostEnv: `HOST_ENV`: the `[capabilities.host_env]` names the operator approved,
-            each with the value of the host variable `BOOKCLERK_PLUGIN_<ID>_<NAME>`; a
+            each with the value of the host variable `BOOKCLERK_PLUGIN_<ID>__<NAME>`; a
             name whose variable is unset (or longer than `maxHostEnvValueBytes`) is left
             out. Sorted by `key`; empty when none is declared or approved.
         hostFiles: `HOST_FILES`: the contents of the `[capabilities.host_files]` files

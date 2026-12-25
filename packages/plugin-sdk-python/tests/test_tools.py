@@ -13,6 +13,7 @@ from bookclerk_plugin_sdk.tools import (
     fmt_plugin_toml,
     format_manifest,
     generate_types,
+    host_env_variable,
     package_plugin,
     sync_embed,
     validate_plugin_id,
@@ -2568,3 +2569,9 @@ def test_an_account_value_is_an_account_id_without_control_characters():
     for bad in ("line\nbreak", "x" * 5000):
         err = _setting_value_error(entry, bad)
         assert err is not None and "must name an account" in err
+
+
+def test_two_plugins_never_share_a_host_variable() -> None:
+    s3 = host_env_variable("s3", "AWS_SECRET_ACCESS_KEY")
+    assert s3 == "BOOKCLERK_PLUGIN_S3__AWS_SECRET_ACCESS_KEY"
+    assert s3 != host_env_variable("s3_aws", "SECRET_ACCESS_KEY")

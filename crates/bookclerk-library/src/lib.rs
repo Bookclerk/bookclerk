@@ -80,6 +80,7 @@ pub use bookclerk_library_schema::schema_state;
 use bookclerk_library_schema::schema_walk;
 pub use bookclerk_secrets::recovery_code;
 pub mod scope;
+pub use bookclerk_secrets::sealed_for;
 #[path = "secrets_table.rs"]
 pub mod secrets;
 mod session_client;
@@ -229,7 +230,7 @@ pub use scope::{RefreshKeeping, SourceScope};
 pub use secrets::{
     b64_string_to_bytes, build_sealed_record, bytes_to_b64_string, delete_secret,
     delete_secrets_for_account, get_secret, list_secrets, secret_account_type, secret_kind,
-    unseal_secret, upsert_secret, EncryptedSecretRecord, SecretStore, FORMAT_SEALED_V1,
+    unseal_secret, upsert_secret, EncryptedSecretRecord, SecretStore, FORMAT_SEALED_V2,
 };
 pub use session_client::{classify_session_client, SessionClientInfo};
 pub use sql_plan::{

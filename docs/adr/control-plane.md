@@ -1,7 +1,10 @@
 # ADR: Control plane — bootstrap, host identity, and database configuration
 
 - **Status:** Accepted for Phase 0, Phase 1, and Phase 2; Phase 3 decided and
-  implemented (Refs #192). Backend changes now use an
+  implemented (Refs #192). The `sealed-v1` format named under *Secret root*
+  is superseded (2026-12-25) by the `sealed-v2` of
+  [Sealed values](sealed-values.md): a key is checked against any sealed
+  row, and a row in an older format is refused. Backend changes now use an
   [offline cutover](../server/database.md#switch-backends), superseding the
   live database swap on config reload described below. The live socket's change detection (count and
   newest-stamp reads per poll) is superseded by per-topic counters

@@ -3,12 +3,12 @@ import { bindingLabel, hostEnvVariable, hostValueReasons } from "./hostGrants";
 
 describe("host value grants", () => {
   it("names the prefixed variable the host reads", () => {
-    expect(hostEnvVariable("s3", "AWS_PROFILE")).toBe("BOOKCLERK_PLUGIN_S3_AWS_PROFILE");
+    expect(hostEnvVariable("s3", "AWS_PROFILE")).toBe("BOOKCLERK_PLUGIN_S3__AWS_PROFILE");
     expect(bindingLabel("host_env:AWS_PROFILE", "s3")).toEqual({
       label: "Read the value you set for AWS_PROFILE",
-      detail: "BOOKCLERK_PLUGIN_S3_AWS_PROFILE",
+      detail: "BOOKCLERK_PLUGIN_S3__AWS_PROFILE",
     });
-    expect(bindingLabel("host_env:X", undefined).detail).toBe("BOOKCLERK_PLUGIN_<ID>_X");
+    expect(bindingLabel("host_env:X", undefined).detail).toBe("BOOKCLERK_PLUGIN_<ID>__X");
   });
 
   it("shows file paths as read-only and leaves other bindings alone", () => {

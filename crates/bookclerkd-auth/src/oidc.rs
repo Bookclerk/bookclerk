@@ -1327,7 +1327,12 @@ async fn collect_plugin_oidc_templates(state: &AppState) -> Vec<PluginOidcSync> 
     by_key.into_values().collect()
 }
 
-/// Upsert the given plugin templates (tests pass a fixed list).
+/// Upserts the given plugin templates (tests pass a fixed list).
+///
+/// A template that may not have its `client_id` is skipped with a warning and
+/// does not stop the others: a built-in id, one that a custom client or
+/// another plugin owns, or one that several plugins claim while none owns it.
+/// A client whose plugin's settings cannot be read stays as it is.
 ///
 /// # Errors
 ///
@@ -1337,15 +1342,6 @@ pub async fn sync_plugin_oidc_clients_with(
     state: &AppState,
     templates: &[PluginOidcSync],
 ) -> bookclerk_library::Result<()> {
-    let mut seen = std::collections::BTreeMap::<&str, &str>::new();
-    for tmpl in templates {
-        if let Some(prev) = seen.insert(tmpl.client_id.as_str(), tmpl.plugin_id.as_str()) {
-            return Err(bookclerk_library::LibraryError::Conflict(format!(
-                "duplicate OIDC client_id `{}` from plugins `{prev}` and `{}`",
-                tmpl.client_id, tmpl.plugin_id
-            )));
-        }
-    }
     let library = state.library_snapshot().await;
     for tmpl in templates {
         if is_built_in_client_id(&tmpl.client_id) {
@@ -1355,9 +1351,31 @@ pub async fn sync_plugin_oidc_clients_with(
             );
             continue;
         }
-        let base_url = origin_from_instance_document(&library, &tmpl.origin_config_key).await;
+        let contested = templates
+            .iter()
+            .any(|other| other.client_id == tmpl.client_id && other.plugin_id != tmpl.plugin_id);
+        if contested && library.get_oidc_client(&tmpl.client_id).await?.is_none() {
+            tracing::warn!(
+                plugin = %tmpl.plugin_id,
+                client_id = %tmpl.client_id,
+                "skipping a plugin OIDC client whose client id several plugins claim"
+            );
+            continue;
+        }
+        let base_url = match origin_from_instance_document(&library, tmpl).await {
+            Ok(base_url) => base_url,
+            Err(error) => {
+                tracing::warn!(
+                    plugin = %tmpl.plugin_id,
+                    client_id = %tmpl.client_id,
+                    %error,
+                    "keeping a plugin OIDC client as it is: its plugin's settings did not load"
+                );
+                continue;
+            }
+        };
         let redirects = redirect_uris_from_plugin_base(&base_url, &tmpl.callback_path);
-        library
+        let upserted = library
             .upsert_plugin_oidc_client(
                 &tmpl.client_id,
                 &tmpl.plugin_id,
@@ -1366,7 +1384,14 @@ pub async fn sync_plugin_oidc_clients_with(
                 tmpl.issue_refresh_token,
                 &tmpl.default_scopes,
             )
-            .await?;
+            .await;
+        match upserted {
+            Ok(_) => {}
+            Err(bookclerk_library::LibraryError::Conflict(reason)) => {
+                tracing::warn!(%reason, "skipping a plugin OIDC client");
+            }
+            Err(error) => return Err(error),
+        }
     }
     Ok(())
 }
@@ -1381,39 +1406,44 @@ fn integration_origin_field(key: &str) -> Option<(&str, &str)> {
     (!alias.is_empty() && !field.is_empty()).then_some((alias, field))
 }
 
-/// Resolves an origin key against the plugin's default instance document.
+/// Reads a template's origin from its own plugin's default instance document.
 ///
-/// Returns an empty string when no plugin with that alias is enrolled or the
-/// document does not set the field.
+/// # Returns
+///
+/// The operator's setting, or an empty string when the key is malformed or
+/// names another plugin, the plugin is not enrolled, or the document does not
+/// set the field. An alias is not unique, so the key alone does not say whose
+/// settings it means.
+///
+/// # Errors
+///
+/// Returns the store error when a read fails, so that a database error is not
+/// taken for a cleared setting.
 async fn origin_from_instance_document(
     library: &bookclerk_library::LibraryStore,
-    key: &str,
-) -> String {
+    template: &PluginOidcSync,
+) -> bookclerk_library::Result<String> {
     use bookclerk_control_plane::{
         default_instance_for_key, list_plugin_schemas, load_instance_config, SettingValue,
     };
-    let Some((alias, field)) = integration_origin_field(key) else {
-        return String::new();
+    let Some((alias, field)) = integration_origin_field(&template.origin_config_key) else {
+        return Ok(String::new());
     };
-    let Ok(schemas) = list_plugin_schemas(library).await else {
-        return String::new();
+    let schemas = list_plugin_schemas(library).await?;
+    let own = schemas.iter().any(|schema| {
+        schema.plugin_key == template.plugin_id && schema.manifest_id.eq_ignore_ascii_case(alias)
+    });
+    if !own {
+        return Ok(String::new());
+    }
+    let Some(instance) = default_instance_for_key(library, &template.plugin_id).await? else {
+        return Ok(String::new());
     };
-    let Some(pinned) = schemas
-        .iter()
-        .find(|schema| schema.manifest_id.eq_ignore_ascii_case(alias))
-    else {
-        return String::new();
-    };
-    let Ok(Some(instance)) = default_instance_for_key(library, &pinned.plugin_key).await else {
-        return String::new();
-    };
-    let Ok(document) = load_instance_config(library, &instance.id).await else {
-        return String::new();
-    };
-    match document.body.settings.get(field) {
+    let document = load_instance_config(library, &instance.id).await?;
+    Ok(match document.body.settings.get(field) {
         Some(SettingValue::String(text)) => text.trim().to_string(),
         _ => String::new(),
-    }
+    })
 }
 
 /// Build `{origin}{callback_path}` from an operator-set plugin server URL.

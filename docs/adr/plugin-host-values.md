@@ -2,6 +2,8 @@
 
 - **Status:** Accepted (decisions made with the maintainer on 2026-11-30)
 - **Date:** 2026-11-30
+- **Updated:** 2026-12-25 (decision 2: two underscores after the id, and an
+  approval belongs to one id)
 - **Related:** [Plugin capabilities v3](plugin-capabilities-v3.md),
   [Workers RPC and workerd](plugin-workers-rpc-workerd.md),
   [Storage destinations](storage-destinations.md)
@@ -49,10 +51,18 @@ bindings over the same ABI.
 ### 2. Variables only under the plugin's own prefix
 
 Name `N` of plugin `id` is read only from
-`BOOKCLERK_PLUGIN_<ID>_N`, never from `N`. The operator sets each value
+`BOOKCLERK_PLUGIN_<ID>__N`, never from `N`. The operator sets each value
 explicitly for that plugin, nothing outside the prefix can reach a
 plugin, and names starting with `BOOKCLERK_` are refused so a plugin
 can't name the host's own settings.
+
+Two underscores separate the id from the name. An id can't contain two in
+a row, so no two plugins share a variable. With one underscore, `s3_aws`
+asking for `SECRET_ACCESS_KEY` would have read the variable set for the
+`s3` plugin's `AWS_SECRET_ACCESS_KEY`.
+
+The id is part of the approval. A package can't change its `id` in a
+later version, and a grant given under one id doesn't cover another.
 
 ### 3. Read-only, with no way to ask for more
 

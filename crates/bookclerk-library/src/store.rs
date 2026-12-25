@@ -4000,13 +4000,14 @@ impl LibraryStore {
 
     /// Insert a plugin-owned OIDC client when missing; refresh redirect URIs when present.
     ///
-    /// New rows start **disabled**. Existing rows owned by the **same** plugin keep
-    /// `enabled`, name, scopes, and secret. Collisions with custom (operator) clients
-    /// or a different plugin's `client_id` are hard errors — this never mutates
-    /// an unowned row. Alias-era rows (`plugin_id = "audiobookshelf"`) are rewritten
-    /// to the provenance-qualified PluginKey (`…#audiobookshelf`) on the next
-    /// heartbeat from that guest; a different PluginKey with the same alias
-    /// cannot take the client over.
+    /// New rows start **disabled**. Existing rows owned by the **same** PluginKey
+    /// keep `enabled`, name, scopes, and secret, except that an enabled client is
+    /// disabled when its redirect URIs gain a callback path it did not have: the
+    /// operator enables a client after reviewing where it sends people. A new
+    /// origin with the same path keeps it enabled, because the operator sets the
+    /// origin. Collisions with custom (operator) clients or another key's
+    /// `client_id` are hard errors, also when both plugins have the same alias —
+    /// this never mutates an unowned row.
     ///
     /// # Errors
     ///
@@ -4034,7 +4035,7 @@ impl LibraryStore {
                          plugin `{plugin_id}` cannot take it over"
                     )));
                 }
-                Some(owner) if !oidc_plugin_owner_matches(owner, plugin_id) => {
+                Some(owner) if owner != plugin_id => {
                     return Err(LibraryError::Conflict(format!(
                         "OIDC client_id `{client_id}` is owned by plugin `{owner}`, \
                          not `{plugin_id}`"
@@ -4052,8 +4053,14 @@ impl LibraryStore {
                 .ok_or_else(|| LibraryError::Other(anyhow::anyhow!("oidc client vanished")))?
                 .into();
             am.redirect_uris_json = Set(uris);
-            if existing.plugin_id.as_deref() != Some(plugin_id) {
-                am.plugin_id = Set(Some(plugin_id.to_string()));
+            if existing.enabled && gains_callback_path(&existing.redirect_uris, redirect_uris) {
+                tracing::warn!(
+                    plugin = %plugin_id,
+                    client_id = %client_id,
+                    "disabled an OIDC client whose plugin changed its callback path; \
+                     review its redirect URIs before enabling it again"
+                );
+                am.enabled = Set(0);
             }
             let model = am.update(&self.db).await.map_err(LibraryError::Orm)?;
             return Ok(oidc_client_from_model(model));
@@ -7502,19 +7509,22 @@ pub fn now_str() -> String {
 #[doc(hidden)]
 pub use bookclerk_library_schema::store_shared::current_trace_parent;
 
-/// True when `incoming` is the same OIDC owner as `stored`.
+/// True when `new` holds a callback path that no URI of `stored` has.
 ///
-/// Exact match, or an alias-era row (`audiobookshelf`) rewritten to that
-/// plugin's PluginKey (`…#audiobookshelf`). A stored PluginKey never matches
-/// a different key through the alias fragment.
-fn oidc_plugin_owner_matches(stored: &str, incoming: &str) -> bool {
-    if stored == incoming {
-        return true;
-    }
-    let Some((_, alias)) = incoming.rsplit_once('#') else {
-        return false;
-    };
-    !stored.contains(':') && stored == alias
+/// The operator picks the origin (the plugin's server URL) and the plugin the
+/// path, so a new path is the plugin's change, not the operator's.
+fn gains_callback_path(stored: &[String], new: &[String]) -> bool {
+    new.iter().any(|uri| {
+        !stored
+            .iter()
+            .any(|known| callback_path(known) == callback_path(uri))
+    })
+}
+
+/// Everything after `scheme://authority` in a redirect URI.
+fn callback_path(uri: &str) -> &str {
+    let rest = uri.split_once("://").map_or(uri, |(_, rest)| rest);
+    rest.find(['/', '?', '#']).map_or("", |at| &rest[at..])
 }
 
 /// Default OpenID scopes granted to a new Bookclerk-as-IdP client.

@@ -132,8 +132,10 @@ a later change supersedes one, its **Status** says so.
   books, downloads and holdings and asks for downloads through
   `env.LIBRARY`, and searches the stores and reads recommendations through
   `env.DISCOVER`.
+- [Sealed values](sealed-values.md): a sealed secret opens only in the row
+  it was stored in, and older formats are refused.
 - [Plugin host values](plugin-host-values.md): a plugin reads host
-  variables (only under `BOOKCLERK_PLUGIN_<ID>_`) and files read-only,
+  variables (only under `BOOKCLERK_PLUGIN_<ID>__`) and files read-only,
   never inside a protected folder, through consent, and the host reads
   them for it.
 - [Copy sources](copy-sources.md): every copy into storage goes through
