@@ -111,20 +111,27 @@ fn a_wma_file_converts_to_mp3() {
 
 #[test]
 fn surround_sound_folds_to_its_own_sides() {
-    let (format, pcm) = decode(fixtures::AC3_SURROUND, OutChannels::SourceUpToStereo);
-    assert_eq!(format.channels, 2);
-    let side = |at: usize| -> Vec<i16> {
-        // Past the encoder's fade-in.
-        pcm.as_chunks::<2>()
-            .0
-            .iter()
-            .skip(2_000)
-            .take(9_600)
-            .map(|f| f[at])
-            .collect()
-    };
-    assert!((pitch(&side(0), 48_000) - 500.0).abs() < 20.0);
-    assert!((pitch(&side(1), 48_000) - 1_500.0).abs() < 20.0);
+    // Four channels are 3/1 as often as 2/2: only the header tells.
+    for file in [
+        fixtures::AC3_SURROUND,
+        fixtures::AC3_QUAD,
+        fixtures::EAC3_QUAD_MP4,
+    ] {
+        let (format, pcm) = decode(file, OutChannels::SourceUpToStereo);
+        assert_eq!(format.channels, 2);
+        let side = |at: usize| -> Vec<i16> {
+            // Past the encoder's fade-in.
+            pcm.as_chunks::<2>()
+                .0
+                .iter()
+                .skip(2_000)
+                .take(9_600)
+                .map(|f| f[at])
+                .collect()
+        };
+        assert!((pitch(&side(0), 48_000) - 500.0).abs() < 20.0);
+        assert!((pitch(&side(1), 48_000) - 1_500.0).abs() < 20.0);
+    }
 }
 
 /// karbon-audio alone would read the first track.
@@ -229,8 +236,13 @@ fn bytes_that_are_no_audio_are_refused() {
 #[test]
 fn layouts_name_as_many_channels_as_there_are() {
     for count in 1..=16u16 {
-        assert_eq!(layout(count).count(), usize::from(count));
+        assert_eq!(layout(count, None).count(), usize::from(count));
+        // As with channels a dependent frame adds: not what the header says.
+        let stated = Position::FRONT_LEFT | Position::FRONT_RIGHT;
+        assert_eq!(layout(count, Some(stated)).count(), usize::from(count));
     }
+    let stated = Position::FRONT_LEFT | Position::REAR_RIGHT;
+    assert_eq!(layout(2, Some(stated)), Channels::Positioned(stated));
 }
 
 /// A video before the sound neither hides it nor lends it its id.

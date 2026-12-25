@@ -46,6 +46,33 @@ fn stream(number: u8, audio: bool) -> Vec<u8> {
     boxed(STREAM_PROPERTIES, &body)
 }
 
+/// The speakers read from Stream Properties with this format tag and mask.
+fn speakers(tag: u16, mask: u32) -> Option<Position> {
+    let mut body = stream(1, true)[24..].to_vec();
+    body[54..56].copy_from_slice(&tag.to_le_bytes());
+    // Bytes per second, block size, sample size and codec part's length.
+    body.extend([0; 10]);
+    body.extend(24u16.to_le_bytes());
+    body.extend(mask.to_le_bytes());
+    AudioStream::parse(&body).expect("audio").speakers
+}
+
+/// Only the versions that state a mask are asked for one.
+#[test]
+fn newer_wma_states_its_speakers() {
+    let quad =
+        Position::FRONT_LEFT | Position::FRONT_RIGHT | Position::REAR_LEFT | Position::REAR_RIGHT;
+    for tag in [0x0162, 0x0163] {
+        assert_eq!(speakers(tag, 0x33), Some(quad));
+        assert_eq!(speakers(tag, 0), None);
+        assert_eq!(speakers(tag, 0x33 | 1 << 18), None);
+    }
+    assert_eq!(speakers(0x0161, 0x33), None);
+    // A cut format still is a stream.
+    let cut = AudioStream::parse(&stream(1, true)[24..]).expect("audio");
+    assert_eq!(cut.speakers, None);
+}
+
 /// A file with `objects` in its header and `data` as its packets.
 fn with_header(objects: &[Vec<u8>], data: &[u8]) -> Vec<u8> {
     let mut body = vec![0u8; 6];
