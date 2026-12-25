@@ -207,6 +207,10 @@ fn validate_access(field: &str, access: &[ScopeAccess]) -> Result<()> {
 #[allow(clippy::missing_panics_doc)]
 mod tests {
     /// A manifest with `rows` added.
+    ///
+    /// # Errors
+    ///
+    /// What is wrong with the rows.
     fn parse(rows: &str) -> crate::Result<crate::PluginManifest> {
         crate::parse(&format!(
             "api_version = 3\nid = \"echo\"\nruntime = \"native\"\ncommand = \"./echo\"\n\

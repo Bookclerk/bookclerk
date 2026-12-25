@@ -208,6 +208,10 @@ pub fn check_book(book: &BookRef) -> Result<BookName<'_>> {
 }
 
 /// Checks the id of a followed series or person.
+///
+/// # Errors
+///
+/// `invalid_params` for a malformed id.
 fn check_follow(follow: &ActivityFollowRef) -> Result<()> {
     if is_id(&follow.id) {
         Ok(())
@@ -217,6 +221,10 @@ fn check_follow(follow: &ActivityFollowRef) -> Result<()> {
 }
 
 /// Checks display text for a wish.
+///
+/// # Errors
+///
+/// `invalid_params` for text over its limit or with control characters.
 fn check_wish_text(what: &str, text: Option<&String>) -> Result<()> {
     let Some(text) = sent(text) else {
         return Ok(());
@@ -230,6 +238,14 @@ fn check_wish_text(what: &str, text: Option<&String>) -> Result<()> {
 }
 
 /// Checks one star rating.
+///
+/// # Returns
+///
+/// Whether there is a rating; false when it was left out.
+///
+/// # Errors
+///
+/// `invalid_params` for a number that is no rating in half steps.
 fn check_stars(stars: Option<f64>) -> Result<bool> {
     // An unset optional reads as 0 on some codecs, so 0 is "left out".
     let Some(stars) = stars.filter(|stars| *stars != 0.0) else {
@@ -246,6 +262,10 @@ fn check_stars(stars: Option<f64>) -> Result<bool> {
 }
 
 /// Checks the days of a reading status.
+///
+/// # Errors
+///
+/// `invalid_params` for a day that is no calendar date.
 fn check_day(name: &str, day: Option<&String>) -> Result<()> {
     match sent(day) {
         Some(day) if !is_valid_reading_day(day) => Err(PluginError::invalid_params(format!(
