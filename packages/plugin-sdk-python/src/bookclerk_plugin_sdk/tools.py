@@ -4008,8 +4008,44 @@ def _host_target() -> str:
     return f"{sysname}-{machine}"
 
 
+_LICENSE_NAME = re.compile(
+    r"(?:licen[cs]e|copying|notice|third-party-notices)(?:-[a-z0-9.-]+|\.(?:md|txt|rst))?",
+    re.IGNORECASE | re.ASCII,
+)
+"""The name of a license, a notice or a list of third-party notices: alone,
+with a ``-suffix`` (``LICENSE-MIT``), or with a text extension."""
+
+
+def license_files(plugin_dir: Path) -> list[str]:
+    """List the license files at the top of a plugin directory.
+
+    :func:`package_plugin` puts them in the archive.
+
+    Args:
+        plugin_dir: Path to the plugin root.
+
+    Returns:
+        Their names, sorted; empty when the plugin has none.
+
+    Raises:
+        ValueError: If one of the files is a symlink.
+        OSError: If the directory cannot be read.
+    """
+    root = Path(os.path.realpath(cli_user_path(plugin_dir)))
+    names = []
+    for entry in sorted(root.iterdir()):
+        if _LICENSE_NAME.fullmatch(entry.name) is None:
+            continue
+        refuse_symlink_path(root, entry)
+        if entry.is_file():
+            names.append(entry.name)
+    return names
+
+
 def package_plugin(plugin_dir: Path, out_dir: Path) -> Path:
     """Pack a plugin into a ``.tar.gz`` archive and update ``SHA256SUMS``.
+
+    The archive includes the plugin's own license files (:func:`license_files`).
 
     Args:
         plugin_dir: Path to the plugin root.
@@ -4084,6 +4120,9 @@ def package_plugin(plugin_dir: Path, out_dir: Path) -> Path:
             dest = resolve_under(staging, value)
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dest, follow_symlinks=False)
+
+    for name in license_files(root):
+        shutil.copy2(resolve_under(root, name), resolve_under(staging, name), follow_symlinks=False)
 
     archive_name = f"{stem}.tar.gz"
     # Free-form version may embed path segments; contain under out before write.

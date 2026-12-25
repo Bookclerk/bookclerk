@@ -754,7 +754,7 @@ fn read_ported_crate_package(dir: &Path) -> Result<Option<String>> {
 /// # Errors
 ///
 /// Returns when the file exists but cannot be read or is not JSON.
-fn read_npm_package(dir: &Path) -> Result<Option<String>> {
+pub(crate) fn read_npm_package(dir: &Path) -> Result<Option<String>> {
     Ok(read_package_json(dir)?.as_ref().and_then(npm_name))
 }
 

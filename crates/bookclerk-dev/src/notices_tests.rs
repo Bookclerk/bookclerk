@@ -402,20 +402,20 @@ fn the_check_finds_missing_texts_and_leftover_components() {
     let root = dir.path();
     let shipped = [small_workspace(root)];
     let metadata = read_metadata(root).unwrap();
-    check_contents(root, &shipped, &metadata).unwrap();
+    check_contents(root, &shipped, &[], &metadata).unwrap();
     // The web app is left out until it is built.
     fs::remove_file(root.join("ui/dist").join(WEB_LICENSES)).unwrap();
-    check_contents(root, &shipped, &metadata).unwrap();
+    check_contents(root, &shipped, &[], &metadata).unwrap();
 
     let components = fs::read_to_string(root.join(COMPONENTS_FILE)).unwrap();
     let leftover = components.replace("with = [\"app\"]", "with = [\"gone\"]");
     put(root, COMPONENTS_FILE, &leftover);
-    let err = check_contents(root, &shipped, &metadata).unwrap_err();
+    let err = check_contents(root, &shipped, &[], &metadata).unwrap_err();
     assert!(err.to_string().contains("lists `Engine`"), "{err}");
     put(root, COMPONENTS_FILE, &components);
 
     fs::remove_file(root.join("helper/LICENSE")).unwrap();
-    let err = check_contents(root, &shipped, &metadata).unwrap_err();
+    let err = check_contents(root, &shipped, &[], &metadata).unwrap_err();
     assert!(err.to_string().contains("helper 2.0.0 ships"), "{err}");
 }
 
@@ -526,4 +526,109 @@ fn the_desktop_app_is_the_platform_and_the_window() {
     let window = format!("{DESKTOP_CRATE}/window");
     assert!(desktop.features.contains(&window));
     assert!(!platform.features.contains(&window));
+}
+
+/// A plugin in `dir` of a [`small_workspace`]; `package` is set for a
+/// native one.
+fn guest(root: &Path, dir: &str, package: Option<&str>) -> DiscoveredGuest {
+    DiscoveredGuest {
+        id: "thing".to_owned(),
+        kind: "integration".to_owned(),
+        dir: root.join(dir),
+        rel_dir: dir.to_owned(),
+        package: package.map(str::to_owned),
+        bin_name: package.map(str::to_owned),
+        manifest_name: "plugin.toml".to_owned(),
+        runtime: if package.is_some() {
+            "native"
+        } else {
+            "workerd"
+        }
+        .to_owned(),
+    }
+}
+
+#[test]
+fn a_native_plugin_gets_the_licenses_of_its_crates() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    small_workspace(root);
+    let staged = root.join("out/plugin");
+    let native = guest(root, "app", Some("app"));
+    write_plugin_license_files(root, &staged, &native, "1.0.0").unwrap();
+    let notices = fs::read_to_string(staged.join(NOTICES_FILE)).unwrap();
+    assert!(notices.contains("helper 2.0.0\n"), "{notices}");
+    assert!(notices.contains("Engine v9\n"), "{notices}");
+    // The web app is not in a plugin.
+    assert!(!notices.contains("widget"), "{notices}");
+
+    let nameless = DiscoveredGuest {
+        package: None,
+        ..native
+    };
+    let err = write_plugin_license_files(root, &staged, &nameless, "1.0.0").unwrap_err();
+    assert!(err.to_string().contains("no Cargo package"), "{err}");
+}
+
+#[test]
+fn a_workerd_plugin_gets_the_licenses_of_the_npm_packages_it_bundles() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    small_workspace(root);
+    let staged = root.join("out/plugin");
+    let bundled = guest(root, "guest", None);
+    let write = || write_plugin_license_files(root, &staged, &bundled, "1.0.0");
+    let notices = || fs::read_to_string(staged.join(NOTICES_FILE)).unwrap();
+
+    // Development tools and the repository's own linked packages are not in
+    // the plugin.
+    put(root, "guest/package.json", r#"{"name": "thing-guest"}"#);
+    let lock = |more: &str| {
+        let text = format!(
+            r#"{{"packages": {{
+                "": {{"version": "0.1.0"}},
+                "node_modules/tool": {{"version": "1.0.0", "dev": true}},
+                "node_modules/@own/lib": {{"resolved": "../lib", "link": true}}{more}
+            }}}}"#
+        );
+        put(root, "guest/package-lock.json", &text);
+    };
+    lock("");
+    write().unwrap();
+    assert!(
+        notices().ends_with("It contains no third-party software.\n"),
+        "{}",
+        notices()
+    );
+    require_license_files(&staged).unwrap();
+
+    lock(r#", "node_modules/a/node_modules/@x/part": {"version": "2.1.0"}"#);
+    let err = write().unwrap_err();
+    assert!(err.to_string().contains("npm package @x/part"), "{err}");
+    let list = |version: &str| {
+        let text = format!(
+            r#"[{{"name": "@x/part", "version": "{version}", "identifier": "MIT", "text": "part-terms"}}]"#
+        );
+        put(root, "guest/third-party-licenses.json", &text);
+    };
+    list("2.0.0");
+    let err = write().unwrap_err();
+    assert!(err.to_string().contains("lists @x/part 2.0.0"), "{err}");
+    list("2.1.0");
+    write().unwrap();
+    assert!(notices().contains("@x/part 2.1.0\n"), "{}", notices());
+    assert!(notices().contains("part-terms"), "{}", notices());
+    assert!(!notices().contains("Engine"), "{}", notices());
+
+    // A hand-kept component can come with a workerd plugin.
+    let components = fs::read_to_string(root.join(COMPONENTS_FILE)).unwrap();
+    let with_guest = components.replace("\"app\"", "\"thing-guest\"");
+    put(root, COMPONENTS_FILE, &with_guest);
+    write().unwrap();
+    assert!(notices().contains("Engine v9\n"), "{}", notices());
+    let metadata = read_metadata(root).unwrap();
+    check_contents(root, &[], std::slice::from_ref(&bundled), &metadata).unwrap();
+    put(root, "guest/third-party-licenses.json", "[]");
+    let err = check_contents(root, &[], &[bundled], &metadata).unwrap_err();
+    assert!(format!("{err:#}").contains("lists no packages"), "{err:#}");
 }

@@ -13,6 +13,7 @@ from bookclerk_plugin_sdk.tools import (
     fmt_plugin_toml,
     format_manifest,
     generate_types,
+    license_files,
     package_plugin,
     sync_embed,
     validate_plugin_id,
@@ -582,6 +583,39 @@ def test_package_python_vendors_sdk_package(tmp_path: Path):
         names = tar.getnames()
     assert any(n.endswith("bookclerk_plugin_sdk/workerd.py") for n in names)
     assert any(n.endswith("modules/plugin.py") for n in names)
+
+
+def test_package_carries_the_plugins_license_files(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import shutil
+    import tarfile
+
+    from bookclerk_plugin_sdk import cli
+
+    plugin = tmp_path / "plugin"
+    shutil.copytree(ECHO_PY, plugin)
+    for name in license_files(plugin):
+        (plugin / name).unlink()
+    out = tmp_path / "dist"
+    assert cli.main(["package", "--out", str(out), str(plugin)]) == 0
+    assert "has no LICENSE file" in capsys.readouterr().err
+
+    names = ["LICENSE-MIT", "THIRD-PARTY-NOTICES.txt", "license.rst"]
+    for name in [*names, "license.key", "LICENSE_KEY", "licenses.md", "noticeboard"]:
+        (plugin / name).write_text(name, encoding="utf-8")
+    (plugin / "notice").mkdir()
+    assert license_files(plugin) == names
+    with tarfile.open(package_plugin(plugin, out), "r:gz") as tar:
+        packed = {name.removeprefix("./") for name in tar.getnames()}
+    assert packed.issuperset(names)
+    assert not packed & {"license.key", "LICENSE_KEY", "licenses.md", "noticeboard", "notice"}
+    assert cli.main(["package", "--out", str(out), str(plugin)]) == 0
+    assert "has no LICENSE file" not in capsys.readouterr().err
+
+    (plugin / "COPYING").symlink_to("LICENSE-MIT")
+    with pytest.raises(ValueError, match="symlink"):
+        package_plugin(plugin, out)
 
 
 def test_package_refuses_module_symlink_without_outside_bytes(tmp_path: Path):

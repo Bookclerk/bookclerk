@@ -14,11 +14,75 @@ use sha2::{Digest, Sha256};
 
 use bookclerk_plugin_sdk::{Result, SdkError};
 
+/// What the names of the files that carry a plugin's license terms start
+/// with, folded.
+const LICENSE_NAMES: [&str; 5] = [
+    "license",
+    "licence",
+    "copying",
+    "notice",
+    "third-party-notices",
+];
+
+/// Whether a file name is one a license, a notice or a list of third-party
+/// notices has: a word of [`LICENSE_NAMES`] in any case, alone, with a
+/// `-suffix` (`LICENSE-MIT`), or with a `.md`, `.txt` or `.rst` extension.
+fn is_license_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    LICENSE_NAMES
+        .iter()
+        .filter_map(|word| name.strip_prefix(word))
+        .any(|rest| match rest.strip_prefix('-') {
+            Some(suffix) => {
+                !suffix.is_empty()
+                    && suffix
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+            }
+            None => matches!(rest, "" | ".md" | ".txt" | ".rst"),
+        })
+}
+
+/// Lists the license files at the top of a plugin directory, which
+/// [`package_plugin`] puts in the archive.
+///
+/// # Arguments
+///
+/// * `plugin_dir` - Directory containing `plugin.toml`.
+///
+/// # Returns
+///
+/// Their names, sorted; empty when the plugin has none.
+///
+/// # Errors
+///
+/// Returns [`SdkError`] when the directory cannot be read or one of the files
+/// is a symlink.
+pub fn license_files(plugin_dir: &Path) -> Result<Vec<String>> {
+    let root = trusted_plugin_root(plugin_dir)?;
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(&root).map_err(SdkError::from)? {
+        let entry = entry.map_err(SdkError::from)?;
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if !is_license_name(&name) {
+            continue;
+        }
+        if require_existing_source_under(&root, Path::new(&name))?.is_file() {
+            names.push(name);
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
 /// Packages a plugin directory into `out_dir` as a `.tar.gz` plus `SHA256SUMS`.
 ///
 /// Native guests include the binary named by `command` (mode `0755` on Unix)
 /// and name the archive with the host target triple. Workerd guests copy the
-/// `modules_dir` tree and use a `-workerd` archive stem. Existing
+/// `modules_dir` tree and use a `-workerd` archive stem. Both include the
+/// plugin's own [`license_files`]. Existing
 /// `SHA256SUMS` lines for the same archive name are replaced.
 ///
 /// # Arguments
@@ -70,6 +134,10 @@ pub fn package_plugin(plugin_dir: &Path, out_dir: &Path) -> Result<PathBuf> {
             }
             std::fs::copy(&src, &dest).map_err(SdkError::from)?;
         }
+    }
+
+    for name in license_files(&root)? {
+        std::fs::copy(root.join(&name), staging.join(&name)).map_err(SdkError::from)?;
     }
 
     let archive_stem = match manifest.runtime {
@@ -643,6 +711,61 @@ mode = "deny"
             "export default class P {}\n",
         )
         .unwrap();
+    }
+
+    #[test]
+    fn package_carries_the_plugins_license_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugin = dir.path().join("plugin");
+        write_minimal_workerd_plugin(&plugin);
+        assert!(license_files(&plugin).unwrap().is_empty());
+        std::fs::create_dir(plugin.join("licenses")).unwrap();
+        for name in ["LICENSE-MIT", "THIRD-PARTY-NOTICES.txt", "license.ts"] {
+            std::fs::write(plugin.join(name), name).unwrap();
+        }
+        let names = ["LICENSE-MIT", "THIRD-PARTY-NOTICES.txt"];
+        assert_eq!(license_files(&plugin).unwrap(), names);
+
+        let archive = package_plugin(&plugin, &dir.path().join("dist")).unwrap();
+        let packed = std::process::Command::new("tar")
+            .arg("-tzf")
+            .arg(&archive)
+            .output()
+            .unwrap();
+        let packed = String::from_utf8(packed.stdout).unwrap();
+        for name in names {
+            assert!(packed.contains(name), "{packed}");
+        }
+        assert!(!packed.contains("license.ts"), "{packed}");
+
+        std::os::unix::fs::symlink("LICENSE-MIT", plugin.join("COPYING")).unwrap();
+        let err = package_plugin(&plugin, &dir.path().join("dist")).unwrap_err();
+        assert!(err.to_string().contains("symlink"), "{err}");
+    }
+
+    #[test]
+    fn license_names_are_told_from_other_files() {
+        for name in [
+            "LICENSE",
+            "Licence.md",
+            "COPYING.txt",
+            "NOTICE",
+            "license-apache-2.0.txt",
+            "third-party-notices.rst",
+        ] {
+            assert!(is_license_name(name), "{name}");
+        }
+        for name in [
+            "licenses",
+            "license.key",
+            "license-",
+            "license-a b",
+            "LICENSE_KEY",
+            "README.md",
+            "noticeboard.md",
+        ] {
+            assert!(!is_license_name(name), "{name}");
+        }
     }
 
     #[test]
