@@ -3,7 +3,7 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import type { PluginModelsView } from "@/lib/api";
 import { ModelPicker } from "./ModelPicker";
 
-/** The two embedding models, the default installed. */
+/** Two sample models, the default installed. */
 const models: PluginModelsView = {
   setting: "model",
   chosen: "bekko-a8m",

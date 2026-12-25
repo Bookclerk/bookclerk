@@ -22,11 +22,11 @@ may be used. The reasons behind these choices are in
 | `normalize` in `bookclerk-resolve`, ported from audiobookshelf (title and author cleaning moved out of `match_score`) | GPL-3.0-only |
 | Vendored code under `third_party/` and fonts under `ui/public/fonts/` | Their own licenses, next to them |
 | The Thema scheme and the BISAC to Thema mapping, in `crates/bookclerk-genres/vocab/editeur/` | [EDItEUR's licence](https://doi.org/10.4400/nwgj) |
+| `bookclerk-sentencepiece`, ported from the SentencePiece Lite runtime | Apache-2.0 |
 | The WMA decoders in the media worker, the `karbon-audio-lgpl` crate (ported from FFmpeg) | LGPL-2.1-or-later |
 | FFmpeg, which `bookclerk-libav` downloads and builds for tests on Linux only; no package holds it | LGPL-2.1-or-later |
 | The AAC encoder and decoder in the media worker, the `fdk-aac-rs` crates (Fraunhofer's FDK AAC library, ported to Rust), and the C library itself, which tests on Linux compare them with (`fdk-aac-sys`) | [Software License for The Fraunhofer FDK AAC Codec Library for Android](https://android.googlesource.com/platform/external/aac/+/refs/heads/main/NOTICE) |
-| The ONNX Runtime shared library that packages carry beside the `embedder` plugin (downloaded at build time, not in the repository) | MIT |
-| The embedding models published as model packs (built from upstream files by `scripts/model_packs.py`, not in the repository): bekko-a8m and Harrier 270m | MIT |
+| The embedding models published as model packs (built from upstream files by `scripts/model_packs.py`, not in the repository): bekko-a8m | MIT |
 
 The plugin SDKs and everything a third-party plugin built on them links
 are permissive so plugin authors can license their plugins however they
@@ -95,8 +95,7 @@ built, from what that package contains:
   gets the standard text of its license and a line with its authors.
 - **npm packages** in the web app, from the list Vite writes to
   `ui/dist/third-party-licenses.json`.
-- **Everything no lockfile names**, such as `workerd`, ONNX Runtime
-  and the fonts, from
+- **Everything no lockfile names**, such as `workerd` and the fonts, from
   [`packaging/notices/components.toml`](../../packaging/notices/components.toml).
   Each entry names the workspace crates that bring the component into a
   package.
@@ -122,10 +121,6 @@ The second command needs the built web app (`npm run build` in `ui/`).
   the dependency that brought `bookclerk-codecs` into a host.
 - **You add a downloaded library, a font or ported code.** Add an entry to
   `components.toml`.
-- **ONNX Runtime moves to another version.** Replace
-  `packaging/notices/texts/onnxruntime.txt` with the `LICENSE` and
-  `ThirdPartyNotices.txt` of that release, and set the entry's `version`. A
-  test fails until the version equals the pin.
 - **`workerd` moves to another version.** Its version follows the pin by
   itself. Its texts, in `workerd.txt`, change only when `workerd` takes on
   another library, so compare its dependencies from time to time.

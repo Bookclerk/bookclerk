@@ -1,9 +1,9 @@
-//! The Lite runtime gives the ids full SentencePiece gave for the fixture
+//! The tokenizer gives the ids upstream's SentencePiece gave for the fixture
 //! models (`tests/fixtures/make_fixture.py` recorded them).
 // Test code: a failed read or parse is the test failing.
 #![allow(clippy::expect_used, clippy::missing_panics_doc)]
 
-use bookclerk_sentencepiece::{SpecialPiece, Tokenizer, TokenizerError};
+use bookclerk_sentencepiece::{Tokenizer, TokenizerError};
 
 /// The fixture model: a 640-piece BPE model with byte fallback.
 fn tiny() -> Tokenizer {
@@ -20,7 +20,7 @@ fn as_u32(value: &serde_json::Value) -> u32 {
     u32::try_from(value.as_u64().expect("number")).expect("fits u32")
 }
 
-/// Checks one fixture's recorded ids against the Lite runtime.
+/// Checks one fixture's recorded ids against this crate's.
 fn assert_ids_match(model: &[u8], recorded: &str) {
     let tokenizer = Tokenizer::from_bytes(model.to_vec()).expect("fixture loads");
     let reference: serde_json::Value = serde_json::from_str(recorded).expect("fixture json");
@@ -34,10 +34,8 @@ fn assert_ids_match(model: &[u8], recorded: &str) {
             .iter()
             .map(as_u32)
             .collect();
-        let got = tokenizer.encode(text, 1024).expect("encodes");
-        assert_eq!(got.ids, want, "ids differ for {text:?}");
-        assert_eq!(got.total, want.len());
-        assert!(!got.truncated());
+        let got = tokenizer.encode(text, 1024);
+        assert_eq!(got, want, "ids differ for {text:?}");
     }
 }
 
@@ -58,39 +56,32 @@ fn ids_match_for_a_model_without_a_leading_word_boundary() {
 }
 
 #[test]
-fn the_limit_cuts_ids_and_reports_the_total() {
+fn the_limit_keeps_the_first_ids() {
     let tokenizer = tiny();
-    let whole = tokenizer.encode(&"x".repeat(300), 1024).expect("encodes");
-    let cut = tokenizer.encode(&"x".repeat(300), 5).expect("encodes");
-    assert_eq!(cut.ids, whole.ids[..5]);
-    assert_eq!(cut.total, whole.total);
-    assert!(cut.truncated());
-    let none = tokenizer.encode("anything", 0).expect("encodes");
-    assert!(none.ids.is_empty());
-    assert!(none.total > 0);
+    let text = "Dragons guard a stolen ring, xxxxxxxxxx żółć. ".repeat(3);
+    let whole = tokenizer.encode(&text, 1024);
+    assert!(whole.len() > 50);
+    for limit in 0..=whole.len() + 1 {
+        assert_eq!(
+            tokenizer.encode(&text, limit),
+            whole[..limit.min(whole.len())],
+            "{limit}"
+        );
+    }
 }
 
 #[test]
-fn special_ids_and_size_match_the_model() {
+fn the_unknown_piece_and_the_size_match_the_model() {
     let tokenizer = tiny();
     let reference = reference();
     assert_eq!(
         tokenizer.vocab_size(),
         usize::try_from(as_u32(&reference["vocab_size"])).expect("fits")
     );
-    let special = &reference["special"];
-    for (piece, name) in [
-        (SpecialPiece::Padding, "padding"),
-        (SpecialPiece::End, "end"),
-        (SpecialPiece::Begin, "begin"),
-        (SpecialPiece::Unknown, "unknown"),
-    ] {
-        assert_eq!(
-            tokenizer.special_id(piece),
-            Some(as_u32(&special[name])),
-            "{name}"
-        );
-    }
+    assert_eq!(
+        tokenizer.unknown_id(),
+        Some(as_u32(&reference["special"]["unknown"]))
+    );
 }
 
 #[test]
@@ -110,28 +101,40 @@ fn pieces_round_trip_by_text() {
 
 #[test]
 fn bytes_that_are_not_a_model_are_refused() {
+    let whole = include_bytes!("fixtures/tiny.spm.fb");
     for bytes in [
         Vec::new(),
         vec![0_u8; 64],
         b"not a flatbuffer".to_vec(),
-        include_bytes!("fixtures/tiny.spm.fb")[..200].to_vec(),
+        whole[..200].to_vec(),
     ] {
-        assert_eq!(
-            Tokenizer::from_bytes(bytes).err(),
-            Some(TokenizerError::InvalidModel)
-        );
+        assert!(matches!(
+            Tokenizer::from_bytes(bytes),
+            Err(TokenizerError::InvalidModel(_))
+        ));
+    }
+    // Cut anywhere, a model is refused or still answers inside its
+    // vocabulary.
+    for len in (0..whole.len()).step_by(97) {
+        if let Ok(tokenizer) = Tokenizer::from_bytes(whole[..len].to_vec()) {
+            let size = tokenizer.vocab_size();
+            for id in tokenizer.encode("Dragons and a stolen ring", 64) {
+                assert!(usize::try_from(id).expect("fits") < size);
+            }
+        }
     }
 }
 
 #[test]
-fn a_tokenizer_moves_between_threads() {
+fn a_tokenizer_serves_several_threads_at_once() {
     let tokenizer = tiny();
-    let here = tokenizer
-        .encode("Dragons and a stolen ring", 64)
-        .expect("encodes");
-    let there = std::thread::spawn(move || tokenizer.encode("Dragons and a stolen ring", 64))
-        .join()
-        .expect("thread")
-        .expect("encodes");
-    assert_eq!(here, there);
+    let here = tokenizer.encode("Dragons and a stolen ring", 64);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                assert_eq!(tokenizer.encode("Dragons and a stolen ring", 64), here);
+            });
+        }
+    });
+    assert!(format!("{tokenizer:?}").contains("vocab_size: 640"));
 }

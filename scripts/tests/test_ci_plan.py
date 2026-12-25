@@ -574,7 +574,7 @@ class ScenarioTests(unittest.TestCase):
             "ui/package-lock.json",
             "packaging/notices/components.toml",
             "ui/public/fonts/OFL-literata.txt",
-            "crates/bookclerk-onnxruntime/onnxruntime-pin.json",
+            "crates/bookclerk-sentencepiece/LICENSE",
         ):
             with self.subTest(path=path):
                 self.assertTrue(plan(path).selected("license_notices"))
