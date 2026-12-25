@@ -238,6 +238,7 @@ PUT /api/library/works/{id}/state OperatorOrPortal admit_clerk_token > require_o
 GET /api/library/works/{id}/tags OperatorOrUser require_operator_or_user_auth
 PUT /api/library/works/{id}/tags OperatorOrUser require_operator_or_user_auth
 GET /api/live Public -
+POST /api/local/identity Public -
 POST /api/local/wake Public -
 GET /api/me/connected-services OperatorOrUser require_operator_or_user_auth
 POST /api/me/connected-services/confirm OperatorOrUser require_operator_or_user_auth
@@ -381,6 +382,7 @@ GET /jobs OperatorOrAdministrator require_operator_or_administrator_auth
 POST /jobs/{id}/cancel OperatorOrAdministrator require_operator_or_administrator_auth
 GET /oidc/authorize Public -
 POST /oidc/authorize Public -
+GET /oidc/jwks Public -
 POST /oidc/revoke Public -
 POST /oidc/token Public -
 GET /oidc/userinfo Public -

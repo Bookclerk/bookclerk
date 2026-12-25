@@ -2898,14 +2898,13 @@ pub fn validate_daemon_listen_against_auth(
     Ok(())
 }
 
-/// Pushes the reloaded listen set and auth flags into the optional tray companion.
+/// Pushes the reloaded listen set into the optional tray companion.
 async fn refresh_tray_after_reload(state: &AppState, config: &Config) {
     let tray = state.tray.read().await.clone();
     let Some(tray) = tray else {
         return;
     };
-    let auth = state.auth_snapshot().await;
-    crate::tray_companion::update_tray_after_reload(&tray, config, &auth);
+    crate::tray_companion::update_tray_after_reload(&tray, config);
 }
 
 /// Parse `daemon.listen` and reject unsafe auth/listen combinations.

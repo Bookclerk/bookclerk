@@ -68,6 +68,10 @@ pub mod secret_kind {
     pub const WIDEVINE: &str = "widevine";
     /// Daemon HTTP operator API token (Bearer / GUI login).
     pub const OPERATOR_TOKEN: &str = "operator_token";
+    /// The RSA key the daemon's own OIDC provider signs tokens with
+    /// (PKCS#8; `name` = `default`). Made on first use; its public half is
+    /// published at `GET /oidc/jwks`.
+    pub const OIDC_SIGNING_KEY: &str = "oidc_signing_key";
     /// OIDC/OAuth relying-party client secret (`name` = provider id).
     pub const OIDC_CLIENT: &str = "oidc_client";
     /// User TOTP shared secret (`name` = `primary` or `pending`).

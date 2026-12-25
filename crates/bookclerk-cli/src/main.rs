@@ -13,6 +13,7 @@ mod cli_reference;
 mod cli_trace;
 /// Subcommand implementations (`library`, `discover`, `daemon`, …).
 mod commands;
+mod daemon_identity;
 mod daemon_wake;
 mod format_out;
 /// CLI helpers that open the library store and source/integration registries.

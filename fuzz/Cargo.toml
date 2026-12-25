@@ -63,6 +63,8 @@ bookclerk-audible-catalog = { path = "../crates/bookclerk-audible-catalog" }
 # audible_decrypt drives the Audible plugin's progressive decrypt passes.
 bookclerk-plugin-source-audible = { path = "../crates/bookclerk-plugins/optional/source-audible" }
 bookclerk-library = { path = "../crates/bookclerk-library" }
+# local_identity makes a library key from known bytes.
+bookclerk-secrets = { path = "../crates/bookclerk-secrets", features = ["test-support"] }
 bookclerk-search = { path = "../crates/bookclerk-search" }
 bookclerk-library-schema = { path = "../crates/bookclerk-library-schema" }
 # plan_authz drives the scan and acquire planners over an in-memory library.
@@ -1144,6 +1146,13 @@ bench = false
 [[bin]]
 name = "local_wake_request"
 path = "fuzz_targets/local_wake_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "local_identity"
+path = "fuzz_targets/local_identity.rs"
 test = false
 doc = false
 bench = false

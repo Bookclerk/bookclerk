@@ -192,8 +192,8 @@ impl ListenAddrs {
     /// port of [`Self::loopback_addr`] when there is one; else the first
     /// concrete bind (bracketed IPv6 as needed).
     ///
-    /// The tray also calls the daemon here, and sends the operator token
-    /// only when this is a `localhost` URL.
+    /// The tray adds a one-time sign-in code only when this is a `localhost`
+    /// URL.
     #[must_use]
     pub fn tray_base_url(&self) -> String {
         if self.loopback_addr().is_some() {

@@ -180,12 +180,17 @@ The CLI keeps the token on this machine:
   operator auth is off, still use the first listed address.
 - It connects straight to the socket: `HTTP_PROXY`, `HTTPS_PROXY` and
   `ALL_PROXY` are ignored, and it does not follow redirects.
+- Before each request that carries the token, it makes the daemon prove that
+  it holds this library's key, so a program that took the port while the
+  daemon was stopped is not sent the token. The proof is for the address
+  the CLI dialled: a daemon behind a container's port mapping or an SSH
+  tunnel cannot give it. Run the CLI where the daemon runs
+  (`docker exec bookclerk bookclerk …`).
 
 `bookclerk daemon token rotate` still rotates the token when it can't call
 the daemon, and says the reload failed.
 
-The tray follows the same rules: it sends the token only to a loopback
-address, never through a proxy.
+The tray runs inside `bookclerkd` and never sends the token anywhere.
 
 Every command and option is in the [CLI reference](cli-reference.md).
 
@@ -197,7 +202,10 @@ Operator auth is on by default (`[daemon.auth]`).
 
 - The token is sealed in `encrypted_secrets`. Legacy `operator.token`
   files are imported once, then deleted.
-- `BOOKCLERK_OPERATOR_TOKEN` overrides it.
+- `BOOKCLERK_OPERATOR_TOKEN` overrides it. It must be at least 32
+  characters, or the daemon and the CLI refuse to use it: anyone who can
+  reach the daemon can try to guess it. `openssl rand -hex 32` makes a good
+  one.
 - Show the durable Bearer token with `bookclerk daemon token`, and replace
   it with `bookclerk daemon token rotate`.
 - `Authorization: Bearer` API access always works.
@@ -215,7 +223,8 @@ loopback bind.
 
 Under the hood, the CLI calls `POST /api/auth/tray-handoff/prepare` with
 the Bearer token, then opens `GET /api/auth/tray-handoff?code=…` with the
-one-time code. The durable token never appears in the URL.
+one-time code. The tray makes its code inside the daemon. The durable token
+never appears in the URL.
 
 The handoff is refused unless:
 
@@ -239,6 +248,11 @@ More about the code:
   the clipboard if it is still there. It never copies the durable token.
 - **Copy sign-in link** and **Open Bookclerk** each mint a new code, and
   invalidate any unused earlier one.
+- A browser that the tray opens is a program with the link in its command
+  line, which other users of a Linux computer can read. So on Linux a code
+  from the tray works only in a browser of the user `bookclerkd` runs as.
+  A link from `bookclerk login` works in any browser on the computer; treat
+  it like a password until it is used.
 
 Browser operator sessions are stored hashed in `operator_sessions`. They
 survive a restart, and logging out revokes them on the server.
@@ -783,7 +797,7 @@ docker exec bookclerk bookclerk daemon token
 ```
 
 The second command prints the sealed operator token.
-`BOOKCLERK_OPERATOR_TOKEN` overrides it; pass it by name
+`BOOKCLERK_OPERATOR_TOKEN` (at least 32 characters) overrides it; pass it by name
 (`-e BOOKCLERK_OPERATOR_TOKEN`), never with its value on the command line.
 
 ### Platform plugins on start

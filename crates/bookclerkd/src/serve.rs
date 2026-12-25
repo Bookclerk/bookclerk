@@ -171,13 +171,12 @@ async fn bind(serving: &Serving, stop: &Stop) -> Option<Vec<tokio::net::TcpListe
 
 /// Starts the tray the first time, and tells a running one where the
 /// listeners are now.
-async fn start_or_update_tray(state: &AppState) {
+async fn start_or_update_tray(state: &Arc<AppState>) {
     let cfg = state.config.read().await.clone();
     let mut tray_slot = state.tray.write().await;
-    let auth = state.auth_snapshot().await;
     match tray_slot.as_ref() {
-        Some(handle) => tray_companion::update_tray_after_reload(handle, &cfg, &auth),
-        None => *tray_slot = tray_companion::maybe_spawn_tray(&cfg, &auth),
+        Some(handle) => tray_companion::update_tray_after_reload(handle, &cfg),
+        None => *tray_slot = tray_companion::maybe_spawn_tray(&cfg, state),
     }
 }
 

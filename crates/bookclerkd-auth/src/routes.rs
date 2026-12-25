@@ -73,6 +73,8 @@ fn public_routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(crate::auth::signin_methods))
         .routes(routes!(crate::auth::tray_handoff_prepare))
         .routes(routes!(crate::auth::tray_handoff))
+        // Direct loopback only; answers a proof, never a secret.
+        .routes(routes!(crate::local_identity::post_local_identity))
         // Direct loopback and the operator Bearer only; checked in the handler.
         .routes(routes!(crate::local_wake::post_local_wake))
         .routes(routes!(crate::auth::me))

@@ -103,12 +103,25 @@ pub struct AppState {
     pub hooks: OnceLock<Arc<dyn crate::hooks::DaemonHooks>>,
 }
 
+/// Whose browser may use a one-time sign-in code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayHandoffHolder {
+    /// Whoever was given the code: `bookclerk login` printed it for someone
+    /// who may open it in any browser on this computer.
+    AnyoneHere,
+    /// Only a program of the user the daemon runs as: the tray opened that
+    /// user's own browser, and the code may show in its command line.
+    DaemonUser,
+}
+
 /// In-process tray Open Bookclerk ticket: hash of a one-time code plus expiry.
 pub struct TrayHandoffTicket {
     /// SHA-256 hex of the plaintext code returned to the tray (never the code itself).
     pub code_hash: String,
     /// Instant after which GET must fail closed.
     pub deadline: Instant,
+    /// Whose browser may use the code.
+    pub holder: TrayHandoffHolder,
 }
 
 impl AppState {

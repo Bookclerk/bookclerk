@@ -12,25 +12,38 @@
 //! - `PUT /api/config/master-key/recovery-copy/state` records that a copy
 //!   was saved, or that the step was skipped.
 //!
+//! The operator token alone never answers the key. A key wrapped with the
+//! auth password needs that password too, from anywhere. Any other key is
+//! copied only on the computer that holds it: from the desktop window or a
+//! direct loopback connection of an install without a reverse proxy.
+//! Elsewhere, `bookclerk config master-key export` on the server makes the
+//! copy.
+//!
 //! An Owner may read the status, so the web app can remind them to
 //! elevate; making a copy or recording an answer needs the operator (or an
 //! elevated Owner), since holding the key is the operator's (see the
 //! owner-and-operator ADR).
 
+use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 
-use axum::extract::State;
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::extract::{ConnectInfo, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
+use axum::{Extension, Json};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use zeroize::Zeroizing;
 
+use bookclerk_config::Config;
 use bookclerk_library::{MasterKeyFormat, RecoveryCopyChoice, RecoveryCopyState};
 
 use crate::api::AppState;
+use crate::auth::{
+    constant_time_eq, is_direct_loopback_handoff, json_auth_error, too_many_requests,
+    LoginThrottled,
+};
 use crate::http_error::ErrorDetail;
 use crate::openapi::{Access, RouteGroup};
 
@@ -107,6 +120,89 @@ pub struct MasterKeyStatus {
     /// saved.
     #[schema(example = true)]
     pub needs_recovery_copy: bool,
+    /// What `POST …/recovery-copy` needs beside the operator's sign-in, seen
+    /// from this caller.
+    pub recovery_copy_needs: RecoveryCopyNeeds,
+}
+
+/// What stands between this caller and a recovery copy, beside being the
+/// operator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[doc(hidden)]
+pub enum RecoveryCopyNeeds {
+    /// Nothing: the caller is on the computer that holds the key.
+    Nothing,
+    /// The auth password that wraps `master.key`, as `auth_password`.
+    AuthPassword,
+    /// To be on the computer that holds the key; this caller is not.
+    ThisComputer,
+}
+
+impl RecoveryCopyNeeds {
+    /// Decides for a key in `store` and a caller who is (`here`) or is not
+    /// on the computer that holds it.
+    #[must_use]
+    pub fn of(store: MasterKeyStore, here: bool) -> Self {
+        match (store, here) {
+            (MasterKeyStore::PasswordFile, _) => Self::AuthPassword,
+            (
+                MasterKeyStore::File | MasterKeyStore::Keychain | MasterKeyStore::SystemdCreds,
+                true,
+            ) => Self::Nothing,
+            (
+                MasterKeyStore::File | MasterKeyStore::Keychain | MasterKeyStore::SystemdCreds,
+                false,
+            ) => Self::ThisComputer,
+        }
+    }
+}
+
+/// The sign-in throttle bucket for wrong auth passwords: one for the
+/// install, whoever sends them.
+const AUTH_PASSWORD_THROTTLE_KEY: &str = "auth-password";
+
+/// Whether a request comes from the computer the daemon runs on: the desktop
+/// window, or a direct loopback connection.
+///
+/// A proxy on this computer connects from loopback too, and one that adds no
+/// forwarding headers and rewrites `Host` looks like a local browser. So
+/// where the configuration says that there is one, no connection counts.
+fn is_here(
+    config: &Config,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: &HeaderMap,
+) -> bool {
+    bookclerkd_core::embedded::in_window()
+        || (!has_proxy(config)
+            && peer.is_some_and(|Extension(ConnectInfo(addr))| {
+                is_direct_loopback_handoff(addr, headers)
+            }))
+}
+
+/// Whether the configuration names a reverse proxy: trusted proxies, or a
+/// public origin that is not this computer's own loopback.
+fn has_proxy(config: &Config) -> bool {
+    let trusts_one = config
+        .daemon
+        .trusted_proxies
+        .iter()
+        .any(|entry| !entry.trim().is_empty());
+    trusts_one
+        || config
+            .integrations
+            .effective_public_origin()
+            .is_some_and(|origin| !is_loopback_origin(origin.trim()))
+}
+
+/// Whether `origin` is on `localhost` or a loopback address.
+fn is_loopback_origin(origin: &str) -> bool {
+    url::Url::parse(origin).is_ok_and(|url| match url.host() {
+        Some(url::Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    })
 }
 
 /// `POST /api/config/master-key/recovery-copy` body.
@@ -117,12 +213,21 @@ pub struct RecoveryCopyRequest {
     /// it apart from the copy; without it the copy can't be restored.
     #[schema(example = "correct horse battery staple")]
     pub password: String,
+    /// The auth password that wraps `master.key` today. Needed when `store`
+    /// is `password_file`, ignored otherwise.
+    #[serde(default)]
+    #[schema(example = "a password from the server's configuration")]
+    pub auth_password: Option<String>,
 }
 
 impl std::fmt::Debug for RecoveryCopyRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RecoveryCopyRequest")
             .field("password", &"<redacted>")
+            .field(
+                "auth_password",
+                &self.auth_password.as_ref().map(|_| "<redacted>"),
+            )
             .finish()
     }
 }
@@ -166,22 +271,16 @@ pub fn failed(detail: impl std::fmt::Display) -> Response {
         .into_response()
 }
 
-/// Builds the status for the key in use in `files_dir`.
+/// Builds the status for the key in use in `files_dir`, for a caller who is
+/// (`here`) or is not on this computer.
 ///
 /// # Errors
 ///
 /// Returns the failure's message when `master.key` can't be inspected or the
 /// key in use can't be read.
 #[doc(hidden)]
-pub fn status_for(files_dir: &Path) -> Result<MasterKeyStatus, String> {
-    let store = match bookclerk_library::inspect_master_key(files_dir) {
-        Ok(Some(MasterKeyFormat::Raw)) => MasterKeyStore::File,
-        Ok(Some(MasterKeyFormat::Wrapped)) => MasterKeyStore::PasswordFile,
-        Ok(Some(MasterKeyFormat::Keychain)) => MasterKeyStore::Keychain,
-        Ok(Some(MasterKeyFormat::SystemdCreds)) => MasterKeyStore::SystemdCreds,
-        Ok(None) => return Err("this install has no master.key".into()),
-        Err(err) => return Err(err.to_string()),
-    };
+pub fn status_for(files_dir: &Path, here: bool) -> Result<MasterKeyStatus, String> {
+    let store = store_in(files_dir)?;
     // The key in use, from the process cache: no keychain read or Argon2id
     // unwrap per request.
     let key =
@@ -189,12 +288,31 @@ pub fn status_for(files_dir: &Path) -> Result<MasterKeyStatus, String> {
     Ok(status_from(
         store,
         bookclerk_library::recovery_copy_state(files_dir, &key),
+        here,
     ))
 }
 
-/// The status for a key in `store` whose recorded answer is `state`.
+/// Where the install in `files_dir` keeps its key.
+///
+/// # Errors
+///
+/// Returns the failure's message when there is no `master.key` or it can't
+/// be inspected.
+fn store_in(files_dir: &Path) -> Result<MasterKeyStore, String> {
+    Ok(match bookclerk_library::inspect_master_key(files_dir) {
+        Ok(Some(MasterKeyFormat::Raw)) => MasterKeyStore::File,
+        Ok(Some(MasterKeyFormat::Wrapped)) => MasterKeyStore::PasswordFile,
+        Ok(Some(MasterKeyFormat::Keychain)) => MasterKeyStore::Keychain,
+        Ok(Some(MasterKeyFormat::SystemdCreds)) => MasterKeyStore::SystemdCreds,
+        Ok(None) => return Err("this install has no master.key".into()),
+        Err(err) => return Err(err.to_string()),
+    })
+}
+
+/// The status for a key in `store` whose recorded answer is `state`, for a
+/// caller who is (`here`) or is not on this computer.
 #[doc(hidden)]
-pub fn status_from(store: MasterKeyStore, state: RecoveryCopyState) -> MasterKeyStatus {
+pub fn status_from(store: MasterKeyStore, state: RecoveryCopyState, here: bool) -> MasterKeyStatus {
     let (recovery_copy, recorded_at) = match state {
         RecoveryCopyState::Unrecorded => (RecoveryCopyAnswer::Unrecorded, None),
         RecoveryCopyState::Recorded {
@@ -217,6 +335,7 @@ pub fn status_from(store: MasterKeyStore, state: RecoveryCopyState) -> MasterKey
             store,
             MasterKeyStore::Keychain | MasterKeyStore::SystemdCreds
         ) && recovery_copy != RecoveryCopyAnswer::Saved,
+        recovery_copy_needs: RecoveryCopyNeeds::of(store, here),
     }
 }
 
@@ -225,7 +344,7 @@ pub fn status_from(store: MasterKeyStore, state: RecoveryCopyState) -> MasterKey
     get,
     path = "/api/config/master-key",
     responses(
-        (status = 200, description = "Where the key lives and what was recorded about a recovery copy.", body = MasterKeyStatus, example = json!({"store": "keychain", "recovery_copy": "skipped", "recorded_at": "2026-11-21T09:30:00+00:00", "needs_recovery_copy": true})),
+        (status = 200, description = "Where the key lives and what was recorded about a recovery copy.", body = MasterKeyStatus, example = json!({"store": "keychain", "recovery_copy": "skipped", "recorded_at": "2026-11-21T09:30:00+00:00", "needs_recovery_copy": true, "recovery_copy_needs": "nothing"})),
         (status = 401, description = "The caller is not signed in."),
         (status = 403, description = "The caller is neither the operator nor an Owner (`forbidden`), or must enroll a second factor first (`mfa_enrollment_required`).", body = crate::http_error::ErrorJson, examples(
             ("forbidden" = (summary = "The caller is neither the operator nor an Owner.", value = json!({"error": "forbidden", "message": "You do not have access to this resource.", "status": 403}))),
@@ -235,9 +354,19 @@ pub fn status_from(store: MasterKeyStore, state: RecoveryCopyState) -> MasterKey
     ),
 )]
 #[doc(hidden)]
-pub async fn get_master_key_status(State(state): State<Arc<AppState>>) -> Response {
-    let files_dir = state.config.read().await.paths().files_dir.clone();
-    match bookclerk_config::task::spawn_blocking(move || status_for(&files_dir)).await {
+pub async fn get_master_key_status(
+    State(state): State<Arc<AppState>>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+) -> Response {
+    let (here, files_dir) = {
+        let config = state.config.read().await;
+        (
+            is_here(&config, peer, &headers),
+            config.paths().files_dir.clone(),
+        )
+    };
+    match bookclerk_config::task::spawn_blocking(move || status_for(&files_dir, here)).await {
         Ok(Ok(status)) => Json(status).into_response(),
         Ok(Err(detail)) => failed(detail),
         Err(err) => failed(err),
@@ -255,16 +384,23 @@ pub async fn get_master_key_status(State(state): State<Arc<AppState>>) -> Respon
         )),
         (status = 400, description = "The password is shorter than 12 characters (`password_too_short`).", body = ErrorDetail, example = json!({"error": "password_too_short", "detail": "a recovery password needs at least 12 characters"})),
         (status = 401, description = "The caller is not signed in as the operator."),
-        (status = 403, description = "The session is impersonating a user."),
+        (status = 403, description = "The session is impersonating a user, the caller is not on the computer that holds the key (`recovery_copy_not_here`), or the auth password that wraps it is missing or wrong (`auth_password_required`, `auth_password_wrong`).", body = crate::http_error::ErrorJson, examples(
+            ("recovery_copy_not_here" = (summary = "The caller is not on this computer.", value = json!({"error": "recovery_copy_not_here", "message": "Make the copy on the computer Bookclerk runs on, or run `bookclerk config master-key export` there.", "status": 403}))),
+            ("auth_password_required" = (summary = "The key is wrapped with the auth password.", value = json!({"error": "auth_password_required", "message": "This library's key is wrapped with the auth password; send that password too.", "status": 403}))),
+        )),
+        (status = 429, description = "Too many wrong auth passwords; retry after `Retry-After` seconds.", body = LoginThrottled, headers(("Retry-After" = u64, description = "Seconds to wait before retrying.")), example = json!({"error": "too_many_requests", "message": "Too many failed login attempts. Try again in 45 seconds.", "status": 429, "retry_after_secs": 45})),
         (status = 500, description = "The key could not be read or wrapped (`master_key_failed`).", body = ErrorDetail, example = json!({"error": "master_key_failed", "detail": "master key file /home/bookclerk/BookclerkFiles/master.key keeps the key in OS keychain item 6f1c…, which could not be read: the keychain is locked"})),
     ),
 )]
 #[doc(hidden)]
 pub async fn post_recovery_copy(
     State(state): State<Arc<AppState>>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
     Json(body): Json<RecoveryCopyRequest>,
 ) -> Response {
     let recovery = Zeroizing::new(body.password);
+    let given = body.auth_password.map(Zeroizing::new);
     if recovery.trim().chars().count() < MIN_RECOVERY_PASSWORD_CHARS {
         return (
             StatusCode::BAD_REQUEST,
@@ -277,13 +413,31 @@ pub async fn post_recovery_copy(
         )
             .into_response();
     }
-    let (files_dir, password) = {
+    let (here, files_dir, password) = {
         let cfg = state.config.read().await;
         (
+            is_here(&cfg, peer, &headers),
             cfg.paths().files_dir.clone(),
             cfg.auth_password().map(Zeroizing::new),
         )
     };
+    let store = match store_in(&files_dir) {
+        Ok(store) => store,
+        Err(detail) => return failed(detail),
+    };
+    match RecoveryCopyNeeds::of(store, here) {
+        RecoveryCopyNeeds::Nothing => {}
+        RecoveryCopyNeeds::ThisComputer => return json_auth_error(
+            StatusCode::FORBIDDEN,
+            "recovery_copy_not_here",
+            "Make the copy on the computer Bookclerk runs on, or run `bookclerk config master-key export` there.",
+        ),
+        RecoveryCopyNeeds::AuthPassword => {
+            if let Some(answer) = check_auth_password(&state, &given, &password).await {
+                return answer;
+            }
+        }
+    }
     let made = bookclerk_config::task::spawn_blocking(move || {
         bookclerk_library::export_master_key(
             &files_dir,
@@ -297,6 +451,46 @@ pub async fn post_recovery_copy(
         Ok(Err(err)) => failed(err),
         Err(err) => failed(err),
     }
+}
+
+/// Checks the auth password a caller gave against the one in use.
+///
+/// Wrong answers count in one sign-in throttle bucket for the install.
+///
+/// # Returns
+///
+/// The refusal to answer with, or `None` when the password is right.
+async fn check_auth_password(
+    state: &AppState,
+    given: &Option<Zeroizing<String>>,
+    in_use: &Option<Zeroizing<String>>,
+) -> Option<Response> {
+    let auth = state.auth_snapshot().await;
+    if let Some(retry_after) = auth.login_throttle_check(AUTH_PASSWORD_THROTTLE_KEY).await {
+        return Some(too_many_requests(retry_after));
+    }
+    let Some(given) = given.as_ref().filter(|given| !given.is_empty()) else {
+        return Some(json_auth_error(
+            StatusCode::FORBIDDEN,
+            "auth_password_required",
+            "This library's key is wrapped with the auth password; send that password too.",
+        ));
+    };
+    let right = in_use
+        .as_ref()
+        .is_some_and(|in_use| constant_time_eq(given.as_bytes(), in_use.as_bytes()));
+    if right {
+        auth.clear_login_failures(AUTH_PASSWORD_THROTTLE_KEY).await;
+        return None;
+    }
+    if let Some(retry_after) = auth.record_login_failure(AUTH_PASSWORD_THROTTLE_KEY).await {
+        return Some(too_many_requests(retry_after));
+    }
+    Some(json_auth_error(
+        StatusCode::FORBIDDEN,
+        "auth_password_wrong",
+        "That is not the auth password in use.",
+    ))
 }
 
 /// The attachment response carrying `bytes`.
@@ -323,7 +517,7 @@ pub fn recovery_copy_response(bytes: Vec<u8>) -> Response {
     path = "/api/config/master-key/recovery-copy/state",
     request_body = RecoveryCopyStateRequest,
     responses(
-        (status = 200, description = "The answer was recorded for the key in use.", body = MasterKeyStatus, example = json!({"store": "keychain", "recovery_copy": "saved", "recorded_at": "2026-11-21T09:30:00+00:00", "needs_recovery_copy": false})),
+        (status = 200, description = "The answer was recorded for the key in use.", body = MasterKeyStatus, example = json!({"store": "keychain", "recovery_copy": "saved", "recorded_at": "2026-11-21T09:30:00+00:00", "needs_recovery_copy": false, "recovery_copy_needs": "nothing"})),
         (status = 401, description = "The caller is not signed in as the operator."),
         (status = 403, description = "The session is impersonating a user."),
         (status = 500, description = "The key could not be read or the answer could not be written (`master_key_failed`).", body = ErrorDetail, example = json!({"error": "master_key_failed", "detail": "failed to write /home/bookclerk/BookclerkFiles/master-key-recovery.json: No space left on device (os error 28)"})),
@@ -332,18 +526,26 @@ pub fn recovery_copy_response(bytes: Vec<u8>) -> Response {
 #[doc(hidden)]
 pub async fn put_recovery_copy_state(
     State(state): State<Arc<AppState>>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
     Json(body): Json<RecoveryCopyStateRequest>,
 ) -> Response {
-    let files_dir = state.config.read().await.paths().files_dir.clone();
+    let (here, files_dir) = {
+        let config = state.config.read().await;
+        (
+            is_here(&config, peer, &headers),
+            config.paths().files_dir.clone(),
+        )
+    };
     let choice = RecoveryCopyChoice::from(body.state);
     let recorded = bookclerk_config::task::spawn_blocking(move || {
         // Checked first, so nothing is recorded for a key the install lacks.
-        let before = status_for(&files_dir)?;
+        let before = store_in(&files_dir)?;
         let key = bookclerk_library::require_master_key(Some(&files_dir))
             .map_err(|err| err.to_string())?;
         let state = bookclerk_library::record_recovery_copy(&files_dir, &key, choice)
             .map_err(|err| err.to_string())?;
-        Ok::<_, String>(status_from(before.store, state))
+        Ok::<_, String>(status_from(before, state, here))
     })
     .await;
     match recorded {

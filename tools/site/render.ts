@@ -253,6 +253,7 @@ export const NAV: NavSpec[] = [
       "adr/playback",
       "adr/listening-stats",
       "adr/master-key-store",
+      "adr/local-operator-access",
       "adr/desktop-window-identity",
       "adr/store-sign-in-from-apps",
       "adr/install-setup",

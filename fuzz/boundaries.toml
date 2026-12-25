@@ -399,6 +399,13 @@ input_from = "any process on the daemon's machine (direct loopback)"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.local_identity]
+crate = "bookclerk-secrets"
+boundary = "The daemon's proof to a local program before the operator token is sent: the challenge in POST /api/local/identity, and the answer the CLI reads"
+input_from = "any process on the daemon's machine (direct loopback), and whatever program listens on the daemon's port"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.entity_browse_cursor]
 crate = "bookclerk-library"
 boundary = "The cursor query parameter of the Library's series, authors and narrators lists, and of its works ordered or filtered by taste: a token the caller sends back"

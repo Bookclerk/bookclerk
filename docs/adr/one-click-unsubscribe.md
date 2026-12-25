@@ -1,6 +1,7 @@
 # ADR: One-click unsubscribe turns off one notification type at one address
 
-- **Status:** Accepted; built.
+- **Status:** Accepted; built. How the token's key is derived is superseded
+  by [Local operator access](local-operator-access.md).
 - **Date:** 2026-12-06
 - **Related:** [Notifications](notifications.md),
   [Untrusted-input fuzzing](untrusted-input-fuzzing.md),

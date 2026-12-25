@@ -62,6 +62,7 @@ pub use bookclerk_library_schema::migrations;
 /// Public library DTOs and status enums (`AcquireStatus`, prefs) re-exported from this crate.
 #[doc(hidden)]
 pub use bookclerk_library_schema::models;
+pub use bookclerk_secrets::local_identity;
 pub use bookclerk_secrets::master_key;
 pub use bookclerk_secrets::master_key_recovery;
 mod named_atomic;

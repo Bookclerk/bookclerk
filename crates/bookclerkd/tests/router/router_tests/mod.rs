@@ -22,6 +22,7 @@ pub(crate) mod library_link;
 mod library_overrides;
 mod library_works;
 mod live;
+pub(crate) mod local_identity;
 pub(crate) mod local_wake;
 pub(crate) mod master_key_recovery;
 pub(crate) mod node_api;

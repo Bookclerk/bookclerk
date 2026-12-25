@@ -25,7 +25,7 @@ pub mod sni;
 #[cfg(any(windows, target_os = "macos"))]
 mod native_tray;
 
-pub use client::{SharedTrayConfig, TrayConfig};
+pub use client::{DaemonActions, SharedTrayConfig, SignInTicket, TrayConfig};
 #[cfg(target_os = "linux")]
 pub use icon::tray_icon;
 pub use icon::{icon_rgba, IconRgba};

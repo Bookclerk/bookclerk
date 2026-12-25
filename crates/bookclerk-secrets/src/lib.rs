@@ -38,6 +38,7 @@
 pub mod database_credential;
 pub mod error;
 pub mod key_purpose;
+pub mod local_identity;
 pub mod master_key;
 pub mod master_key_recovery;
 pub mod password;
