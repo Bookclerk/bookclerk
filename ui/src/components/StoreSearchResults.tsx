@@ -255,13 +255,13 @@ function StoreCell({
       );
     case "waiting":
       return (
-        <span className="px-2 text-ink/70">
+        <span className="inline-block px-2 py-1 text-ink/70">
           <span aria-hidden>…</span>
           <span className="sr-only">Asking {name}</span>
         </span>
       );
     case "absent":
-      return <span className="px-2 whitespace-nowrap text-ink/70">Not sold</span>;
+      return <span className="inline-block px-2 py-1 whitespace-nowrap text-ink/70">Not sold</span>;
   }
 }
 

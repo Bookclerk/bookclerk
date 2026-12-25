@@ -406,13 +406,18 @@ mod tests {
         let store = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
-        store
-            .upsert_account("audible", "acct", "us", Some("Main"), true, "audible")
-            .await
-            .unwrap();
+        for account in ["gone", "acct"] {
+            store
+                .upsert_account("audible", account, "us", Some("Main"), true, "audible")
+                .await
+                .unwrap();
+        }
         let mut ids = Vec::new();
-        for (asin, title) in [("B002V1OF70", "Dune"), ("B002V1OF71", "Emma")] {
-            let mut book = bookclerk_library::NewBook::minimal(asin, "acct", "us", title);
+        for (asin, account, title) in [
+            ("B002V1OF70", "gone", "Dune"),
+            ("B002V1OF71", "acct", "Emma"),
+        ] {
+            let mut book = bookclerk_library::NewBook::minimal(asin, account, "us", title);
             book.asin = Some(asin.into());
             store.upsert_book(&book).await.unwrap();
             let edition = store
@@ -460,6 +465,27 @@ mod tests {
                 Some(LibraryCopy::OtherEdition),
                 Some(&ids[0]),
             ),
+        ] {
+            let mut hits = joined();
+            join_search_library_copies(&store, scope.as_ref(), &mut hits, plugin_key)
+                .await
+                .unwrap();
+            assert_eq!(hits[0].in_library, copy);
+            assert_eq!(hits[0].library_work_id.as_ref(), work);
+        }
+
+        // The first work is known but no longer held: the second tells the hit.
+        store
+            .remove_account_holdings("audible", "gone", bookclerk_library::HoldingSelection::All)
+            .await
+            .unwrap();
+        for (scope, copy, work) in [
+            (
+                Some(hides("Third")),
+                Some(LibraryCopy::ThisEdition),
+                Some(&ids[1]),
+            ),
+            (Some(hides("Second")), None, None),
         ] {
             let mut hits = joined();
             join_search_library_copies(&store, scope.as_ref(), &mut hits, plugin_key)
