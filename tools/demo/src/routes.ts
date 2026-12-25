@@ -387,6 +387,12 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["POST", "/api/me/linked-libraries/start", "deny"],
   ["POST", "/api/me/linked-libraries/callback", "deny"],
   ["POST", "/api/me/linked-libraries/unlink", "deny"],
+  // Accounts linked for a plugin: no plugin in the demo links any, so the
+  // list (empty) shows and linking or unlinking is refused.
+  ["GET", "/api/me/connected-services", "allow"],
+  ["POST", "/api/me/connected-services/pending", "deny"],
+  ["POST", "/api/me/connected-services/confirm", "deny"],
+  ["POST", "/api/me/connected-services/remove", "deny"],
   ["GET", "/api/me/notifications", "allow"],
   ["PUT", "/api/me/notifications/choices/{type}", "allow"],
   ["DELETE", "/api/me/notifications/choices/{type}", "allow"],
