@@ -1,4 +1,4 @@
-//! CSRF Origin checks for cookie-authenticated mutating `/api/*` requests.
+//! CSRF Origin checks for cookie-authenticated mutating requests.
 
 use std::sync::Arc;
 
@@ -13,9 +13,11 @@ use crate::auth::{PORTAL_SESSION_COOKIE, SESSION_COOKIE};
 use crate::http_error::ErrorJson;
 
 /// Require `Origin` (or `Referer`) matching `integrations.public_origin` host,
-/// or same-origin `Host`, for cookie-authenticated state-changing `/api/*`
-/// requests. Exempts login / redeem / password / bootstrap paths and the
-/// Apple `form_post` OIDC callback (cross-site POST; bound by the
+/// or same-origin `Host`, for cookie-authenticated state-changing requests,
+/// whatever their path: the routes outside `/api/` (`/scan`, `/acquire`, the
+/// OpenID consent form) take the same cookies, and `SameSite` lets another
+/// origin of the same site send them. Exempts login / redeem / bootstrap paths
+/// and the Apple `form_post` OIDC callback (cross-site POST; bound by the
 /// `bookclerk_oidc_tx` cookie + `state`, not Origin). Requests the desktop
 /// window routes in-process carry [`crate::embedded::WindowRequest`] and are
 /// exempt: the window refuses other origins itself before routing, and
@@ -25,9 +27,8 @@ use crate::http_error::ErrorJson;
 ///
 /// The route's response, or a `403` `forbidden` in the standard JSON error
 /// body when a cookie-authenticated state-changing request comes from
-/// another origin. The refusal is JSON whatever `Accept` asks for: every
-/// route behind the check is an API route, and documents only that body.
-pub async fn require_csrf_for_cookie_api(
+/// another origin. The refusal is JSON whatever `Accept` asks for.
+pub async fn require_csrf_for_cookies(
     State(state): State<Arc<AppState>>,
     req: Request,
     next: Next,
@@ -36,13 +37,11 @@ pub async fn require_csrf_for_cookie_api(
         return next.run(req).await;
     }
     let path = req.uri().path();
-    if !path.starts_with("/api/") {
-        return next.run(req).await;
-    }
     // A browser sign-in's pages are admitted by the token in their path and
     // never act on the library session (the host strips cookies before the
     // store sees them), so their forms carry no CSRF proof.
-    if is_csrf_exempt(path) || path.starts_with(bookclerk_integrations::SIGN_IN_MOUNT) {
+    if is_csrf_exempt(req.method(), path) || path.starts_with(bookclerk_integrations::SIGN_IN_MOUNT)
+    {
         return next.run(req).await;
     }
     if req
@@ -81,23 +80,41 @@ fn is_mutating(method: &Method) -> bool {
     )
 }
 
-/// True for login, redeem, bootstrap, and IdP callback paths that cannot send Origin.
+/// Paths whose routes never act on a session cookie: the token in an
+/// unsubscribe or webhook address is its whole credential (and the
+/// unsubscribe page withholds its address, so its own form names no origin),
+/// and a player app sends its card's token.
+const COOKIELESS_PREFIXES: &[&str] = &["/unsubscribe/", "/hooks/", "/player/"];
+
+/// True for login, redeem, bootstrap, and IdP callback paths that cannot send
+/// Origin, and for routes that never act on a session cookie (the
+/// `COOKIELESS_PREFIXES`, and the OpenID token endpoints, which authenticate
+/// the client).
 #[doc(hidden)]
-pub fn is_csrf_exempt(path: &str) -> bool {
-    matches!(
-        path,
-        "/api/auth/login"
-            | "/api/auth/password"
-            | "/api/auth/bootstrap"
-            | "/api/auth/tray-handoff"
-            | "/api/auth/tray-handoff/prepare"
-            | "/api/portal/redeem"
-            | "/api/portal/login/integration"
-            | "/api/auth/oidc/callback"
-            | "/api/auth/passkeys/login/begin"
-            | "/api/auth/passkeys/login/finish"
-            | "/api/auth/totp/login"
-    )
+pub fn is_csrf_exempt(method: &Method, path: &str) -> bool {
+    // The sign-in shares its path with the route that sets a password, which
+    // acts on the session and is checked.
+    if path == "/api/auth/password" {
+        return *method == Method::POST;
+    }
+    COOKIELESS_PREFIXES
+        .iter()
+        .any(|prefix| path.starts_with(prefix))
+        || matches!(
+            path,
+            "/api/auth/login"
+                | "/api/auth/bootstrap"
+                | "/api/auth/tray-handoff"
+                | "/api/auth/tray-handoff/prepare"
+                | "/api/portal/redeem"
+                | "/api/portal/login/integration"
+                | "/api/auth/oidc/callback"
+                | "/api/auth/passkeys/login/begin"
+                | "/api/auth/passkeys/login/finish"
+                | "/api/auth/totp/login"
+                | "/oidc/token"
+                | "/oidc/revoke"
+        )
 }
 
 /// True when the request carries an operator or portal session cookie (CSRF applies).
@@ -202,9 +219,35 @@ mod tests {
 
     #[test]
     fn oidc_callback_is_csrf_exempt() {
-        assert!(is_csrf_exempt("/api/auth/oidc/callback"));
-        assert!(is_csrf_exempt("/api/auth/tray-handoff"));
-        assert!(is_csrf_exempt("/api/auth/tray-handoff/prepare"));
-        assert!(!is_csrf_exempt("/api/auth/logout"));
+        let post = |path: &str| is_csrf_exempt(&Method::POST, path);
+        assert!(post("/api/auth/oidc/callback"));
+        assert!(post("/api/auth/tray-handoff"));
+        assert!(post("/api/auth/tray-handoff/prepare"));
+        assert!(!post("/api/auth/logout"));
+        // Signing in, but not setting a password.
+        assert!(post("/api/auth/password"));
+        assert!(!is_csrf_exempt(&Method::PUT, "/api/auth/password"));
+    }
+
+    #[test]
+    fn only_routes_without_cookies_are_exempt_outside_the_api() {
+        for path in [
+            "/unsubscribe/token",
+            "/hooks/token/name",
+            "/player/login",
+            "/oidc/token",
+            "/oidc/revoke",
+        ] {
+            assert!(is_csrf_exempt(&Method::POST, path), "{path}");
+        }
+        for path in [
+            "/scan",
+            "/acquire",
+            "/jobs/1/cancel",
+            "/integrations/audiobookshelf/scan",
+            "/oidc/authorize",
+        ] {
+            assert!(!is_csrf_exempt(&Method::POST, path), "{path}");
+        }
     }
 }

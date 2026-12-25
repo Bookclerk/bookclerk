@@ -16,7 +16,7 @@ use crate::atomic_ops::{atomic_status, DbAtomicParams, DbAtomicResult};
 use crate::atomic_txn::AtomicTxnBackend;
 use crate::db_atomic::{
     app_err, confirm_totp_params, db_atomic_operation_id, decode_payload, identity_from_atomic,
-    unit_from_atomic, user_from_atomic, AtomicOidcRpState, AtomicWebauthnChallenge,
+    unit_from_atomic, user_from_atomic, AtomicWebauthnChallenge,
 };
 use crate::error::{LibraryError, Result};
 use crate::models::{
@@ -183,7 +183,7 @@ impl<R: NamedAtomicRunner> AtomicTxnBackend for NamedAtomicBackend<R> {
         &self,
         state_hash: &str,
         call: &crate::ConsumeCallId,
-    ) -> Result<Option<(String, String, String, String, Option<i64>)>> {
+    ) -> Result<Option<crate::OidcRpState>> {
         let params = DbAtomicParams::TakeOidcRpState {
             state_hash: state_hash.to_string(),
         };
@@ -195,14 +195,7 @@ impl<R: NamedAtomicRunner> AtomicTxnBackend for NamedAtomicBackend<R> {
         if let Some(err) = app_err(&result.status, LibraryError::missing(EntityKind::OidcState)) {
             return Err(err);
         }
-        let row: AtomicOidcRpState = decode_payload(result.payload, "oidc rp state")?;
-        Ok(Some((
-            row.provider_id,
-            row.pkce_verifier,
-            row.nonce,
-            row.purpose,
-            row.user_id,
-        )))
+        decode_payload(result.payload, "oidc rp state").map(Some)
     }
 
     async fn take_webauthn_challenge(

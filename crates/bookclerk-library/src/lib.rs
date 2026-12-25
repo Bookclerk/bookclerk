@@ -139,7 +139,7 @@ pub use bookclerk_storefront::text::{
 };
 pub use db_atomic::{
     db_atomic_operation_id, db_atomic_request_hash, db_consume_operation_id, execute_db_atomic,
-    execute_named_atomic, ConsumeCallId,
+    execute_named_atomic, ConsumeCallId, OidcRpState,
 };
 pub use email::gravatar_hash;
 pub use error::{EntityKind, LibraryError, Missing, Result};
@@ -215,7 +215,10 @@ pub use operator_token::{
     read_or_create_operator_token, resolve_operator_token, rotate_operator_token,
     ResolveOperatorToken,
 };
-pub use password::{hash_password, verify_password};
+pub use password::{
+    check_new_password, hash_password, verify_password, NewPasswordProblem, MAX_PASSWORD_BYTES,
+    MIN_PASSWORD_CHARS,
+};
 pub use proxy_txn::{
     consume_begin_injection, consume_commit_injection, current_exec_budget,
     inject_atomic_interrupt, inject_atomic_interrupt_after, inject_begin_failures,
@@ -313,6 +316,7 @@ pub use store::{
         ListeningSettingsEdit, OutsideSession, Run, Sitting, SlotListening, StatsZone,
         LISTENED_DAY_MS, MAX_GOAL_TARGET, MAX_OUTSIDE_SESSION_ID_BYTES, SLOT_SECS,
     },
+    oidc_grants::{NewOidcRefreshGrant, OidcAuthCode, OidcRefreshGrant},
     other_language_files,
     overrides::{ConflictCursor, PinOutcome, ResolutionConflict, MAX_CONFLICT_PAGE},
     pacing::{AccountPaceState, DownloadId, DownloadStarter},

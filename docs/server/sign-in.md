@@ -50,6 +50,11 @@ An Owner can **elevate** to operator, with an IdP step-up, a passkey or
 their password. Elevated, they get **Server** and **Plugins** settings and
 impersonation. Administrators can add users but cannot elevate.
 
+The IdP must confirm that the Owner signed in just now, which GitHub and
+Discord can't do; an Owner who signs in with those elevates with a passkey
+or a password (see
+[Elevation and sign-out](integrations.md#elevation-and-sign-out)).
+
 Some changes need elevation because each one decides who can sign in, or
 deletes something hard to rebuild. An Owner's everyday session can read
 these but not change them:
@@ -79,6 +84,16 @@ changes). Misses on any of them add up, and while the account
 is locked each answers `429`. A correct password clears the count.
 
 ## Sign-in methods
+
+### Passwords
+
+- A new password has at least 8 characters and at most 1,024 bytes, and
+  isn't only spaces. This holds wherever one is set: a claim ticket, your
+  account, a reset link, or by an administrator.
+- A password is used exactly as typed, spaces at either end included.
+- Changing yours needs the current one. Setting a first one, on an account
+  that signs in another way, needs a session less than fifteen minutes
+  old: sign out and in again first.
 
 ### Passwords and second factors
 

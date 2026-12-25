@@ -22,7 +22,7 @@ use bookclerk_config::{
 };
 use bookclerk_library::{
     build_sealed_record, hash_token, secret_account_type, secret_kind, EncryptedSecretRecord,
-    LibraryError, SecretStore, UserRecord, UserRole, UserStatus,
+    LibraryError, OidcRpState, SecretStore, UserRecord, UserRole, UserStatus,
 };
 use chrono::{Duration as ChronoDuration, Utc};
 use rand::Rng;
@@ -1226,13 +1226,15 @@ pub async fn login_start(
     }
 }
 
-/// Starts an Owner re-auth elevate flow against a linked IdP (`prompt=login`).
+/// Starts an Owner re-auth elevate flow against a linked IdP (`prompt=login`, `max_age=0`).
+/// The callback elevates only when the ID token's `auth_time` shows a sign-in within the last 11 minutes.
 #[utoipa::path(
     get,
     path = "/api/auth/oidc/elevate",
     params(ProviderQuery),
     security(("portalSession" = [])),
     responses(
+        (status = 303, description = "The provider cannot say when a person signed in (GitHub, Discord): redirects to `/settings?sso_error=reauth`."),
         (status = 307, description = "Redirects to the identity provider for re-authentication, with the transaction cookie set."),
         (status = 400, description = "No provider was named and the Owner has no linked OIDC identity. Browsers get an HTML page; a request that asks for JSON (`Accept` or `Content-Type`) gets the standard error body.", content(
             (crate::http_error::ErrorJson = "application/json"),
@@ -1302,23 +1304,36 @@ pub async fn elevate_start(
         return Err(StatusCode::FORBIDDEN.into());
     }
     let user = user.ok_or(StatusCode::FORBIDDEN)?;
-    let provider_id = match q
+    let named = q
         .provider
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(id) => id.to_string(),
-        None => {
-            let linked = library
-                .list_portal_identities_for_user(user.id)
-                .await
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-            linked
-                .into_iter()
-                .find_map(|p| p.provider.strip_prefix("oidc:").map(str::to_string))
-                .ok_or(StatusCode::BAD_REQUEST)?
-        }
+        .filter(|s| !s.is_empty());
+    let candidates: Vec<String> = match named {
+        Some(id) => vec![id.to_string()],
+        None => library
+            .list_portal_identities_for_user(user.id)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .into_iter()
+            .filter_map(|p| p.provider.strip_prefix("oidc:").map(str::to_string))
+            .collect(),
+    };
+    if candidates.is_empty() {
+        return Err(StatusCode::BAD_REQUEST.into());
+    }
+    let provider_id = {
+        let cfg = state.config.read().await;
+        // A provider that is not configured is `start_authorize`'s to refuse.
+        candidates.into_iter().find(|id| {
+            cfg.auth
+                .oidc
+                .provider(id)
+                .is_none_or(bookclerk_config::OidcProviderConfig::can_step_up)
+        })
+    };
+    let Some(provider_id) = provider_id else {
+        return Ok(sso_error_redirect(STEP_UP_NOT_FRESH));
     };
     Ok(start_authorize(
         &state,
@@ -1328,6 +1343,47 @@ pub async fn elevate_start(
         Some(user.id),
     )
     .await?)
+}
+
+/// How long a sign-in at the provider may take, start to callback.
+const RP_STATE_TTL: ChronoDuration = ChronoDuration::minutes(10);
+
+/// How far the provider's clock may differ from this one.
+const PROVIDER_CLOCK_SKEW: ChronoDuration = ChronoDuration::minutes(1);
+
+/// Where an elevation goes when the provider did not show that the Owner
+/// just signed in there. Settings then offers the password or a passkey.
+const STEP_UP_NOT_FRESH: &str = "/settings?sso_error=reauth";
+
+/// Whether verified ID token claims show a sign-in made for this request.
+///
+/// `prompt=login` and `max_age=0` only ask the provider to sign the person
+/// in again; `auth_time` is what says it did (OpenID Connect Core section
+/// 3.1.2.1). A provider that sends none has not confirmed anything.
+///
+/// # Arguments
+///
+/// * `claims` - The verified claims, if the provider issued an ID token.
+/// * `started_at` - When Bookclerk sent the person to the provider (RFC 3339).
+/// * `now` - The current time.
+///
+/// # Returns
+///
+/// True when `auth_time` is neither before `started_at` nor in the future,
+/// each give or take a minute of clock difference.
+fn signed_in_since(claims: Option<&Value>, started_at: &str, now: chrono::DateTime<Utc>) -> bool {
+    let Ok(started_at) = chrono::DateTime::parse_from_rfc3339(started_at) else {
+        return false;
+    };
+    let Some(at) = claims
+        .and_then(|claims| claims.get("auth_time"))
+        .and_then(Value::as_i64)
+    else {
+        return false;
+    };
+    let earliest = (started_at - PROVIDER_CLOCK_SKEW).timestamp();
+    let latest = (now + PROVIDER_CLOCK_SKEW).timestamp();
+    (earliest..=latest).contains(&at)
 }
 
 /// Persists hashed RP state and redirects to the IdP authorize URL with PKCE.
@@ -1376,7 +1432,7 @@ pub async fn start_authorize(
             &nonce,
             purpose,
             user_id,
-            Utc::now() + ChronoDuration::minutes(10),
+            Utc::now() + RP_STATE_TTL,
         )
         .await
         .map_err(|err| {
@@ -1401,7 +1457,14 @@ pub async fn start_authorize(
         url.push_str(&urlencoding(&nonce));
     }
     if purpose == "elevate" {
-        url.push_str("&prompt=login");
+        url.push_str("&prompt=login&max_age=0");
+        if provider.social_preset() == Some("google") {
+            // Google leaves `auth_time` out unless it is asked for by name.
+            url.push_str("&claims=");
+            url.push_str(&urlencoding(
+                r#"{"id_token":{"auth_time":{"essential":true}}}"#,
+            ));
+        }
     }
     if provider.social_preset() == Some("apple") {
         url.push_str("&response_mode=form_post");
@@ -1441,7 +1504,7 @@ pub struct CallbackParams {
     path = "/api/auth/oidc/callback",
     params(CallbackParams),
     responses(
-        (status = 303, description = "Redirects into the app: to `/` signed in, to `/settings` after an elevation, or with `sso_error` naming why sign-in did not finish (`denied`, `csrf`, `expired`, `nonce`, `sub`, `disabled`, `no_role`, `conflict`, `mismatch`)."),
+        (status = 303, description = "Redirects into the app: to `/` signed in, to `/settings` after an elevation, or with `sso_error` naming why sign-in did not finish (`denied`, `csrf`, `expired`, `nonce`, `sub`, `disabled`, `no_role`, `conflict`, `mismatch`, `reauth`)."),
         (status = 400, description = "The code or the state is missing, or an elevation has no user. Browsers get an HTML page; a request that asks for JSON (`Accept` or `Content-Type`) gets the standard error body.", content(
             (crate::http_error::ErrorJson = "application/json"),
             (String = "text/html"),
@@ -1480,7 +1543,7 @@ pub async fn callback_get(
     path = "/api/auth/oidc/callback",
     request_body(content = CallbackParams, content_type = "application/x-www-form-urlencoded"),
     responses(
-        (status = 303, description = "Redirects into the app: to `/` signed in, to `/settings` after an elevation, or with `sso_error` naming why sign-in did not finish (`denied`, `csrf`, `expired`, `nonce`, `sub`, `disabled`, `no_role`, `conflict`, `mismatch`)."),
+        (status = 303, description = "Redirects into the app: to `/` signed in, to `/settings` after an elevation, or with `sso_error` naming why sign-in did not finish (`denied`, `csrf`, `expired`, `nonce`, `sub`, `disabled`, `no_role`, `conflict`, `mismatch`, `reauth`)."),
         (status = 400, description = "The code or the state is missing, or an elevation has no user. Browsers get an HTML page; a request that asks for JSON (`Accept` or `Content-Type`) gets the standard error body.", content(
             (crate::http_error::ErrorJson = "application/json"),
             (String = "text/html"),
@@ -1544,7 +1607,14 @@ pub async fn finish_callback(
         return Ok(sso_error_redirect("/?sso_error=csrf"));
     }
     let library = state.library_snapshot().await;
-    let Some((provider_id, verifier, nonce, purpose, elevate_user_id)) = library
+    let Some(OidcRpState {
+        provider_id,
+        pkce_verifier: verifier,
+        nonce,
+        purpose,
+        user_id: elevate_user_id,
+        created_at: started_at,
+    }) = library
         .take_oidc_rp_state(
             &hash_token(state_raw),
             &bookclerk_library::ConsumeCallId::new(),
@@ -1664,6 +1734,21 @@ pub async fn finish_callback(
             .ok_or(StatusCode::NOT_FOUND)?;
         if user.role != UserRole::Owner {
             return Err(StatusCode::FORBIDDEN);
+        }
+        if !signed_in_since(verified_claims.as_ref(), &started_at, Utc::now()) {
+            tracing::warn!(
+                user_id = user.id,
+                provider = provider.id.trim(),
+                "operator access refused: the provider did not confirm a fresh sign-in"
+            );
+            let _ = library
+                .insert_security_audit_event(
+                    &format!("user:{}", user.id),
+                    "elevate_failed",
+                    Some(r#"{"reason":"stale_provider_sign_in"}"#),
+                )
+                .await;
+            return Ok(sso_error_redirect(STEP_UP_NOT_FRESH));
         }
         let res = issue_elevation(state, &library, user.id, headers).await?;
         if res.status() == StatusCode::OK {

@@ -53,6 +53,7 @@ import {
   viewFromPath,
   type EntityRoute,
 } from "@/lib/routes";
+import { readStepUpProblem } from "@/lib/stepUp";
 import { EntityNavContext } from "@/lib/entityNav";
 import { canListenAs } from "@/lib/desktop";
 import { showActivityNav, showObservabilityNav, showStatusNav } from "@/lib/nav";
@@ -251,11 +252,10 @@ export default function App() {
   const [welcome, setWelcome] = useState<{ defaultBranchName: string } | null>(null);
   // Which Settings page, from the address.
   const [settingsRoute, setSettingsRoute] = useState<SettingsRoute>(() => openedSettings());
-  // An operator sign-in through a provider came back for someone else. Read
-  // before the address drops the reason; the message goes once Settings has
-  // been left.
-  const [ssoMismatch, setSsoMismatch] = useState(
-    () => new URLSearchParams(window.location.search).get("sso_error") === "mismatch",
+  // Why an operator sign-in through a provider was refused. Read before the
+  // address drops the reason; the message goes once Settings has been left.
+  const [stepUpProblem, setStepUpProblem] = useState(() =>
+    readStepUpProblem(window.location.search),
   );
   // A series, author or narrator page, shown inside the view it was
   // opened from.
@@ -492,7 +492,7 @@ export default function App() {
 
   function navigate(next: AppView, settings: SettingsRoute = { page: null }) {
     setSettingsRoute(settings);
-    setSsoMismatch(false);
+    setStepUpProblem(null);
     setEntity(null);
     if (book) {
       // The page behind the book may show an older address than this one.
@@ -875,8 +875,8 @@ export default function App() {
   } else if (view === "settings") {
     page = (
       <SettingsPage
-        route={ssoMismatch && settingsRoute.page === null ? { page: "account" } : settingsRoute}
-        ssoMismatch={ssoMismatch}
+        route={stepUpProblem && settingsRoute.page === null ? { page: "account" } : settingsRoute}
+        stepUpProblem={stepUpProblem}
         onOpen={(settings) => navigate("settings", settings)}
         onLogout={onLogout}
         onSessionExpired={onLogout}

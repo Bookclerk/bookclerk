@@ -28,8 +28,8 @@
 //!   and `._+-` before the `@`, dotted letter-and-digit labels after it)
 //!   is always accepted.
 //! - Link: the only key is `token`, exactly 64 lowercase hex characters.
-//! - Finish: `token` (as above) and `password` (1 to 1024 bytes once
-//!   trimmed) are required; `totp_code` (six ASCII digits) and `passkey`
+//! - Finish: `token` (as above) and `password` (at least 8
+//!   characters and at most 1024 bytes, not all spaces) are required; `totp_code` (six ASCII digits) and `passkey`
 //!   (an object of exactly `challenge_id`, 1 to 64 printable ASCII bytes,
 //!   and `credential`, an object) and `recovery_code` (at most 40 bytes
 //!   that, ignoring spaces and hyphens and case, and reading `I` and `L`
@@ -222,8 +222,7 @@ fn check_recovery(body: &[u8], shown: &str) -> bool {
             let Value::String(password) = f.get("password")? else {
                 return None;
             };
-            let password = password.trim();
-            (!password.is_empty() && password.len() <= 1024).then(|| (token, password.to_string()))
+            may_set(password).then(|| (token, password.to_string()))
         });
     match want {
         None => {
@@ -244,13 +243,21 @@ fn check_recovery(body: &[u8], shown: &str) -> bool {
     }
 }
 
-/// What a finish body must parse to: the token, the trimmed password and
-/// the second factor.
+/// Whether a link may set this password: something other than spaces, at
+/// least 8 characters and at most 1024 bytes, outer spaces included.
+fn may_set(password: &str) -> bool {
+    password.chars().any(|c| !c.is_whitespace())
+        && password.chars().nth(7).is_some()
+        && password.len() <= 1024
+}
+
+/// What a finish body must parse to: the token, the password and the second
+/// factor.
 #[derive(Debug, PartialEq)]
 struct Finish {
     /// The link's token.
     token: String,
-    /// The password, trimmed.
+    /// The password, exactly as written.
     password: String,
     /// The second factor.
     factor: Factor,
@@ -319,8 +326,7 @@ fn expected_finish(body: &[u8]) -> Option<Finish> {
     let Value::String(password) = fields.get("password")? else {
         return None;
     };
-    let password = password.trim();
-    if password.is_empty() || password.len() > 1024 {
+    if !may_set(password) {
         return None;
     }
     let code = match fields.get("totp_code") {

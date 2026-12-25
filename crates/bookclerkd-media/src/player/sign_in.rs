@@ -669,7 +669,7 @@ pub(crate) async fn get_openid_callback(
     const ROUTE: &str = "GET /player/auth/openid/callback";
     let exchange = parse_openid_callback(uri.query().unwrap_or_default()).map_err(oauth_refusal)?;
     let library = state.library_snapshot().await;
-    let Some((client_id, user_id, redirect_uri, challenge, method, _scope)) = library
+    let Some(code) = library
         .consume_oidc_auth_code(&hash_token(&exchange.code))
         .await
         .map_err(|err| PlayerError::failed(ROUTE, &err))?
@@ -677,11 +677,12 @@ pub(crate) async fn get_openid_callback(
         audit_refusal(&library, "player", "unknown_code").await;
         return Err(PlayerError::unauthorized());
     };
-    let app = bookclerk_player_api::oauth::app_for_redirect(&redirect_uri);
-    let matches = client_id == PLAYER_CLIENT_ID
-        && method == "S256"
+    let user_id = code.user_id;
+    let app = bookclerk_player_api::oauth::app_for_redirect(&code.redirect_uri);
+    let matches = code.client_id == PLAYER_CLIENT_ID
+        && code.code_challenge_method == "S256"
         && app.is_some()
-        && pkce_s256_matches(&exchange.code_verifier, &challenge);
+        && pkce_s256_matches(&exchange.code_verifier, &code.code_challenge);
     let Some(app) = app.filter(|_| matches) else {
         // Any other client's code is spent too, as every failed exchange is.
         audit_refusal(&library, &format!("user:{user_id}"), "code_mismatch").await;
@@ -1095,12 +1096,15 @@ pub(crate) async fn post_player_consent(
         if let Err(err) = library
             .insert_oidc_auth_code(
                 &hash_token(&code),
-                PLAYER_CLIENT_ID,
-                user_id,
-                consent.app_redirect,
-                &body.params.code_challenge,
-                "S256",
-                "player",
+                bookclerk_library::OidcAuthCode {
+                    client_id: PLAYER_CLIENT_ID.to_string(),
+                    user_id,
+                    redirect_uri: consent.app_redirect.to_string(),
+                    code_challenge: body.params.code_challenge.clone(),
+                    code_challenge_method: String::from("S256"),
+                    scope: String::from("player"),
+                    session_id: None,
+                },
                 expires,
             )
             .await

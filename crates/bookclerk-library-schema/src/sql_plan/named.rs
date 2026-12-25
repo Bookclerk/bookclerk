@@ -1309,7 +1309,8 @@ fn wrap_consume_oidc(state_hash: &str, now: &str, ctx: &ReceiptCtx) -> AtomicPla
         format!("oidc:{state_hash}"),
         "json_object(\
             'provider_id', d.provider_id, 'pkce_verifier', d.pkce_verifier, \
-            'nonce', d.nonce, 'purpose', d.purpose, 'user_id', d.user_id)",
+            'nonce', d.nonce, 'purpose', d.purpose, 'user_id', d.user_id, \
+            'created_at', d.created_at)",
         now,
     )
 }
@@ -1630,7 +1631,8 @@ pub fn plan_delete_user(user_id: i64) -> AtomicPlan {
     }
 }
 
-/// Plans a status update that refuses disabling the last active owner and drops elevated sessions.
+/// Plans a status update that refuses disabling the last active owner; disabling
+/// drops elevated sessions, OpenID refresh grants and pending codes.
 pub fn plan_set_user_status(user_id: i64, status: &str, now: &str) -> AtomicPlan {
     let last_owner_disable = format!("(? = 'disabled' AND {})", last_owner_sql());
     let mut outcome_params = vec![j_i64(user_id), j_str(status)];
@@ -1671,6 +1673,19 @@ pub fn plan_set_user_status(user_id: i64, status: &str, now: &str) -> AtomicPlan
                AND EXISTS (SELECT 1 FROM users WHERE id = ? AND status = 'disabled')",
             vec![j_i64(user_id), j_str(status), j_i64(user_id)],
         ),
+        // Enabling the account again must not bring its OpenID grants back.
+        sql(
+            "UPDATE oidc_refresh_tokens SET revoked_at = ? \
+             WHERE user_id = ? AND revoked_at IS NULL AND ? = 'disabled' \
+               AND EXISTS (SELECT 1 FROM users WHERE id = ? AND status = 'disabled')",
+            vec![j_str(now), j_i64(user_id), j_str(status), j_i64(user_id)],
+        ),
+        sql(
+            "DELETE FROM oidc_auth_codes \
+             WHERE user_id = ? AND ? = 'disabled' \
+               AND EXISTS (SELECT 1 FROM users WHERE id = ? AND status = 'disabled')",
+            vec![j_i64(user_id), j_str(status), j_i64(user_id)],
+        ),
         sql(
             "SELECT id, role, status, display_name, login_name, email, password_hash, \
                     security_version, created_at, updated_at, last_seen_at, avatar_source \
@@ -1682,7 +1697,7 @@ pub fn plan_set_user_status(user_id: i64, status: &str, now: &str) -> AtomicPlan
         locks: Vec::new(),
         statements,
         outcome_index: 1,
-        payload_index: Some(4),
+        payload_index: Some(6),
         consume_once: None,
         receipt_select_index: None,
         prior_receipt_index: None,
@@ -1690,7 +1705,8 @@ pub fn plan_set_user_status(user_id: i64, status: &str, now: &str) -> AtomicPlan
     }
 }
 
-/// Plans a password-hash write that bumps `security_version` and clears elevated sessions.
+/// Plans a password-hash write that bumps `security_version` and clears elevated
+/// sessions, OpenID refresh grants and pending codes.
 fn plan_set_user_password_hash(user_id: i64, password_hash: Option<&str>, now: &str) -> AtomicPlan {
     AtomicPlan {
         locks: Vec::new(),
@@ -1717,6 +1733,15 @@ fn plan_set_user_password_hash(user_id: i64, password_hash: Option<&str>, now: &
                 vec![j_i64(user_id)],
             ),
             sql(
+                "UPDATE oidc_refresh_tokens SET revoked_at = ? \
+                 WHERE user_id = ? AND revoked_at IS NULL",
+                vec![j_str(now), j_i64(user_id)],
+            ),
+            sql(
+                "DELETE FROM oidc_auth_codes WHERE user_id = ?",
+                vec![j_i64(user_id)],
+            ),
+            sql(
                 "SELECT id, role, status, display_name, login_name, email, password_hash, \
                         security_version, created_at, updated_at, last_seen_at, avatar_source \
                  FROM users WHERE id = ?",
@@ -1724,7 +1749,7 @@ fn plan_set_user_password_hash(user_id: i64, password_hash: Option<&str>, now: &
             ),
         ],
         outcome_index: 0,
-        payload_index: Some(3),
+        payload_index: Some(5),
         consume_once: None,
         receipt_select_index: None,
         prior_receipt_index: None,
@@ -2083,7 +2108,8 @@ pub fn plan_take_oidc_rp_state(state_hash: &str, now: &str) -> AtomicPlan {
         statements: vec![sql(
             "DELETE FROM oidc_rp_states \
              WHERE state_hash = ? \
-             RETURNING provider_id, pkce_verifier, nonce, purpose, user_id, expires_at",
+             RETURNING provider_id, pkce_verifier, nonce, purpose, user_id, expires_at, \
+             created_at",
             vec![j_str(state_hash)],
         )],
         outcome_index: 0,
@@ -3074,6 +3100,7 @@ fn oidc_rp_state_payload(row: &JsonValue) -> JsonValue {
         "nonce": row.get("nonce").cloned().unwrap_or(JsonValue::Null),
         "purpose": row.get("purpose").cloned().unwrap_or(JsonValue::Null),
         "user_id": row.get("user_id").cloned().unwrap_or(JsonValue::Null),
+        "created_at": row.get("created_at").cloned().unwrap_or(JsonValue::Null),
     })
 }
 

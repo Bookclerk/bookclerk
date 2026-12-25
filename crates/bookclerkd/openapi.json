@@ -2531,7 +2531,7 @@
             }
           },
           "400": {
-            "description": "The email is invalid. As `text/plain`, when the body is not syntactically valid JSON.",
+            "description": "The email is invalid, or the password is blank, shorter than 8 characters or longer than 1024 bytes. As `text/plain`, when the body is not syntactically valid JSON.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2711,7 +2711,7 @@
             }
           },
           "400": {
-            "description": "The password is empty (the standard error body). As `text/plain`, when the body is not syntactically valid JSON.",
+            "description": "The password is blank, shorter than 8 characters or longer than 1024 bytes (the standard error body). As `text/plain`, when the body is not syntactically valid JSON.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2732,7 +2732,7 @@
             }
           },
           "401": {
-            "description": "The caller is not signed in, or the caller already has a password and `current_password` is missing or wrong.",
+            "description": "The caller is not signed in; or they already have a password and `current_password` is missing or wrong; or they set a first password from a session older than 15 minutes, and must sign in again.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2747,7 +2747,7 @@
             }
           },
           "403": {
-            "description": "The caller may not set that user's password: not a provisioner, or a role the caller cannot manage.",
+            "description": "The caller may not set that user's password: not a provisioner, or a role the caller cannot manage. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3488,7 +3488,7 @@
             }
           },
           "400": {
-            "description": "The request is invalid. As `text/plain`, when the body is not syntactically valid JSON.",
+            "description": "The request is invalid, such as a password that is blank, shorter than 8 characters or longer than 1024 bytes. As `text/plain`, when the body is not syntactically valid JSON.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5119,7 +5119,7 @@
             }
           },
           "403": {
-            "description": "The caller's role does not allow this route. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`.",
+            "description": "The caller's role does not allow this route. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5291,7 +5291,7 @@
             }
           },
           "403": {
-            "description": "The caller's role does not allow this route. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`.",
+            "description": "The caller's role does not allow this route. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5572,7 +5572,7 @@
             }
           },
           "403": {
-            "description": "The caller's role does not allow this route. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`.",
+            "description": "The caller's role does not allow this route. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5747,7 +5747,7 @@
             }
           },
           "403": {
-            "description": "The caller's role does not allow this route. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`.",
+            "description": "The caller's role does not allow this route. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
             "content": {
               "application/json": {
                 "schema": {
@@ -39488,7 +39488,7 @@
         "operationId": "list_sessions",
         "responses": {
           "200": {
-            "description": "The caller's sessions.",
+            "description": "The caller's sessions, whichever of their identities they signed in through.",
             "content": {
               "application/json": {
                 "schema": {
@@ -39634,7 +39634,7 @@
         "tags": [
           "Auth"
         ],
-        "summary": "Revoke a session by id. Operators may revoke any operator session;\nportal users may only revoke their own.",
+        "summary": "Revoke a session by id. Operators may revoke any operator session, or\none of the person they act as; portal users may only revoke their own.",
         "operationId": "revoke_session",
         "parameters": [
           {
@@ -54867,7 +54867,7 @@
             }
           },
           "403": {
-            "description": "An operator token was sent, or the user is disabled. Browsers get an HTML page; a request that asks for JSON (`Accept` or `Content-Type`) gets the standard error body.",
+            "description": "An operator token was sent, or the user is disabled. Browsers get an HTML page; a request that asks for JSON (`Accept` or `Content-Type`) gets the standard error body. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
             "content": {
               "application/json": {
                 "schema": {
@@ -54946,7 +54946,7 @@
             }
           },
           "400": {
-            "description": "The request is malformed (`invalid_request`), the code, refresh token or PKCE verifier is invalid, expired or already used, or the token's user is disabled (`invalid_grant`), or the grant type is not supported (`unsupported_grant_type`).",
+            "description": "The request is malformed (`invalid_request`), the code, refresh token or PKCE verifier is invalid, expired or already used (a refresh token used twice ends its whole grant), or the token's user is disabled (`invalid_grant`), or the grant type is not supported (`unsupported_grant_type`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -55088,7 +55088,7 @@
         "tags": [
           "OIDC provider"
         ],
-        "summary": "Best-effort refresh-token revoke; always returns 200 per RFC 7009.",
+        "summary": "Best-effort refresh-token revoke; always returns 200 per RFC 7009. Any\ntoken of a grant ends the grant.",
         "operationId": "revoke",
         "requestBody": {
           "content": {
@@ -56241,7 +56241,7 @@
         "tags": [
           "Auth"
         ],
-        "summary": "Starts an Owner re-auth elevate flow against a linked IdP (`prompt=login`).",
+        "summary": "Starts an Owner re-auth elevate flow against a linked IdP (`prompt=login`, `max_age=0`).\nThe callback elevates only when the ID token's `auth_time` shows a sign-in within the last 11 minutes.",
         "operationId": "elevate_start",
         "parameters": [
           {
@@ -56255,6 +56255,9 @@
           }
         ],
         "responses": {
+          "303": {
+            "description": "The provider cannot say when a person signed in (GitHub, Discord): redirects to `/settings?sso_error=reauth`."
+          },
           "307": {
             "description": "Redirects to the identity provider for re-authentication, with the transaction cookie set."
           },
@@ -56518,7 +56521,7 @@
         ],
         "responses": {
           "303": {
-            "description": "Redirects into the app: to `/` signed in, to `/settings` after an elevation, or with `sso_error` naming why sign-in did not finish (`denied`, `csrf`, `expired`, `nonce`, `sub`, `disabled`, `no_role`, `conflict`, `mismatch`)."
+            "description": "Redirects into the app: to `/` signed in, to `/settings` after an elevation, or with `sso_error` naming why sign-in did not finish (`denied`, `csrf`, `expired`, `nonce`, `sub`, `disabled`, `no_role`, `conflict`, `mismatch`, `reauth`)."
           },
           "400": {
             "description": "The code or the state is missing, or an elevation has no user. Browsers get an HTML page; a request that asks for JSON (`Accept` or `Content-Type`) gets the standard error body.",
@@ -56658,7 +56661,7 @@
         },
         "responses": {
           "303": {
-            "description": "Redirects into the app: to `/` signed in, to `/settings` after an elevation, or with `sso_error` naming why sign-in did not finish (`denied`, `csrf`, `expired`, `nonce`, `sub`, `disabled`, `no_role`, `conflict`, `mismatch`)."
+            "description": "Redirects into the app: to `/` signed in, to `/settings` after an elevation, or with `sso_error` naming why sign-in did not finish (`denied`, `csrf`, `expired`, `nonce`, `sub`, `disabled`, `no_role`, `conflict`, `mismatch`, `reauth`)."
           },
           "400": {
             "description": "The code or the state is missing, or an elevation has no user. Browsers get an HTML page; a request that asks for JSON (`Accept` or `Content-Type`) gets the standard error body.",
@@ -74586,7 +74589,7 @@
               "string",
               "null"
             ],
-            "description": "Optional password; hashed before persist and never stored in plaintext.",
+            "description": "Optional password (at least 8 characters), used exactly as sent; hashed before persist and never stored in plaintext.",
             "example": "correct horse battery staple"
           }
         }
@@ -77872,7 +77875,7 @@
               "string",
               "null"
             ],
-            "description": "Optional password; hashed before persist. Empty or omitted leaves the user passwordless.",
+            "description": "Optional password (at least 8 characters), used exactly as sent; hashed before persist. Empty or omitted leaves the user passwordless.",
             "example": "correct horse battery staple"
           },
           "mint_invite": {
@@ -96839,8 +96842,8 @@
         "properties": {
           "token": {
             "type": "string",
-            "description": "Token to revoke; treated as a refresh token (hashed before lookup).",
-            "example": "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
+            "description": "Token to revoke; treated as a refresh token (hashed before lookup). Its whole grant ends.",
+            "example": "9a8b7c6d5e4f4a3b8c2d1e0f9a8b7c6d.1f2e3d4c5b6a49788695a4b3c2d1e0f9"
           },
           "token_type_hint": {
             "type": [
@@ -98028,7 +98031,7 @@
         "properties": {
           "password": {
             "type": "string",
-            "description": "New password; hashed before persist. Empty is rejected.",
+            "description": "New password, used exactly as sent: at least 8 characters and at most 1024 bytes, not blank. Hashed before persist.",
             "example": "new horse battery staple"
           },
           "current_password": {
@@ -98768,7 +98771,8 @@
         "description": "One OIDC identity provider offered on the sign-in page.",
         "required": [
           "id",
-          "name"
+          "name",
+          "can_step_up"
         ],
         "properties": {
           "id": {
@@ -98788,6 +98792,11 @@
             ],
             "description": "Known social preset the client may style (`google`, `github`, …), when the provider matches one.",
             "example": "google"
+          },
+          "can_step_up": {
+            "type": "boolean",
+            "description": "Whether an Owner can confirm operator access through it: only a provider that says when the person signed in can.",
+            "example": true
           }
         }
       },
@@ -101308,8 +101317,8 @@
               "string",
               "null"
             ],
-            "description": "Refresh token to rotate (`refresh_token` grant).",
-            "example": "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
+            "description": "Refresh token to use (`refresh_token` grant). It works once: the answer\ncarries the one that replaces it.",
+            "example": "9a8b7c6d5e4f4a3b8c2d1e0f9a8b7c6d.1f2e3d4c5b6a49788695a4b3c2d1e0f9"
           }
         }
       },
@@ -101345,8 +101354,8 @@
               "string",
               "null"
             ],
-            "description": "Opaque refresh token when the client is allowed to receive one.",
-            "example": "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
+            "description": "Opaque refresh token when the client is allowed to receive one. Each\nuse replaces it; using a replaced one ends the grant.",
+            "example": "9a8b7c6d5e4f4a3b8c2d1e0f9a8b7c6d.1f2e3d4c5b6a49788695a4b3c2d1e0f9"
           },
           "id_token": {
             "type": "string",

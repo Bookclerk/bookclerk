@@ -14,4 +14,5 @@ use chrono::{Duration as ChronoDuration, Utc};
 use std::sync::Arc;
 use uuid::Uuid;
 
+mod grant_tests;
 mod tests;

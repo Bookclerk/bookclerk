@@ -1974,8 +1974,8 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   An accepted ask address equals the `email` string trimmed and
   lowercased, is at most 254 bytes and has a dotted domain, and a plain
   address is never refused. A link is `token`, exactly 64 lowercase hex
-  characters. A finish body carries `token` and `password` (1 to 1024
-  bytes once trimmed), and at most one of `totp_code` (six digits) and
+  characters. A finish body carries `token` and `password` (at least 8
+  characters and at most 1024 bytes, not all spaces, kept as sent), and at most one of `totp_code` (six digits) and
   `passkey` (exactly `challenge_id`, 1 to 64 printable ASCII bytes, and an
   object `credential`), `null` counting as absent; the parsed values equal
   the ones written. A recovery body is exactly `token` and `password`,

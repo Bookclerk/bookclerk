@@ -292,13 +292,13 @@ async fn a_link_sets_the_password_once_and_signs_every_device_out() {
     let (status, _, _) = post(
         &app,
         "/api/auth/password-reset/finish",
-        &format!(r#"{{"token":"{token}","password":"pw","totp_code":"123456"}}"#),
+        &format!(r#"{{"token":"{token}","password":"pw-12345","totp_code":"123456"}}"#),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
     let new_password = new_password();
-    let finish = format!(r#"{{"token":"{token}","password":" {new_password} "}}"#);
+    let finish = format!(r#"{{"token":"{token}","password":"{new_password}"}}"#);
     let (status, _, json) = post(&app, "/api/auth/password-reset/finish", &finish).await;
     assert_eq!(status, StatusCode::OK, "{json}");
     assert_eq!(json["ok"], true);
@@ -355,7 +355,7 @@ async fn an_authenticator_code_is_asked_for_before_the_link_is_used() {
     let (status, _, json) = post(
         &app,
         uri,
-        &format!(r#"{{"token":"{token}","password":"pw"}}"#),
+        &format!(r#"{{"token":"{token}","password":"pw-12345"}}"#),
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -369,7 +369,7 @@ async fn an_authenticator_code_is_asked_for_before_the_link_is_used() {
     let (status, _, json) = post(
         &app,
         uri,
-        &format!(r#"{{"token":"{token}","password":"pw","totp_code":"{wrong}"}}"#),
+        &format!(r#"{{"token":"{token}","password":"pw-12345","totp_code":"{wrong}"}}"#),
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -378,7 +378,7 @@ async fn an_authenticator_code_is_asked_for_before_the_link_is_used() {
     let (status, _, json) = post(
         &app,
         uri,
-        &format!(r#"{{"token":"{token}","password":"pw","totp_code":"{current}"}}"#),
+        &format!(r#"{{"token":"{token}","password":"pw-12345","totp_code":"{current}"}}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{json}");
@@ -413,7 +413,7 @@ async fn a_recovery_code_stands_in_for_a_lost_authenticator() {
     let (status, _, json) = post(
         &app,
         uri,
-        &format!(r#"{{"token":"{token}","password":"pw","recovery_code":"{stranger}"}}"#),
+        &format!(r#"{{"token":"{token}","password":"pw-12345","recovery_code":"{stranger}"}}"#),
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -423,7 +423,7 @@ async fn a_recovery_code_stands_in_for_a_lost_authenticator() {
     let (status, _, json) = post(
         &app,
         uri,
-        &format!(r#"{{"token":"{token}","password":"pw","recovery_code":"{forged}"}}"#),
+        &format!(r#"{{"token":"{token}","password":"pw-12345","recovery_code":"{forged}"}}"#),
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -433,7 +433,7 @@ async fn a_recovery_code_stands_in_for_a_lost_authenticator() {
     let (status, _, json) = post(
         &app,
         uri,
-        &format!(r#"{{"token":"{token}","password":"pw","recovery_code":"{typed}"}}"#),
+        &format!(r#"{{"token":"{token}","password":"pw-12345","recovery_code":"{typed}"}}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{json}");
@@ -456,7 +456,7 @@ async fn a_recovery_code_stands_in_for_a_lost_authenticator() {
         &app,
         uri,
         &format!(
-            r#"{{"token":"{again}","password":"pw","recovery_code":"{}"}}"#,
+            r#"{{"token":"{again}","password":"pw-12345","recovery_code":"{}"}}"#,
             codes[3]
         ),
     )

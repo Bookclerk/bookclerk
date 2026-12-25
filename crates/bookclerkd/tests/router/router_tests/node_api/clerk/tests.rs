@@ -237,12 +237,15 @@ async fn another_oauth_clients_code_never_redeems_here() {
     store
         .insert_oidc_auth_code(
             &hash_token(code),
-            BRANCH_CLIENT_ID,
-            member,
-            REDIRECT,
-            &pkce_challenge(&verifier),
-            "S256",
-            CLERK_SCOPE,
+            bookclerk_library::OidcAuthCode {
+                client_id: BRANCH_CLIENT_ID.into(),
+                user_id: member,
+                redirect_uri: REDIRECT.into(),
+                code_challenge: pkce_challenge(&verifier),
+                code_challenge_method: "S256".into(),
+                scope: CLERK_SCOPE.into(),
+                session_id: None,
+            },
             chrono::Utc::now() + chrono::Duration::seconds(60),
         )
         .await

@@ -312,6 +312,9 @@ pub fn verify_id_token_with_jwks(
     if let Some(verified) = claims.email_verified() {
         value["email_verified"] = Value::Bool(verified);
     }
+    if let Some(at) = claims.auth_time() {
+        value["auth_time"] = Value::from(at.timestamp());
+    }
     if let Some(azp) = claims.authorized_party() {
         value["azp"] = Value::String(azp.as_str().to_string());
     }

@@ -24,7 +24,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::{Form, Json};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use bookclerk_library::hash_token;
+use bookclerk_library::{hash_token, NewOidcRefreshGrant, OidcAuthCode, OidcRefreshGrant};
 use chrono::{Duration as ChronoDuration, Utc};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
@@ -39,7 +39,8 @@ use crate::auth::{constant_time_eq, PORTAL_SESSION_COOKIE};
 /// Access-token and ID-token lifetime in seconds (1 hour).
 #[doc(hidden)]
 pub const ACCESS_TTL_SECS: i64 = 3600;
-/// Refresh-token lifetime in days; only the hash is stored.
+/// Refresh-token lifetime in days, counted again from each use; only the
+/// hash is stored.
 pub const REFRESH_TTL_DAYS: i64 = 30;
 /// Authorization-code lifetime in seconds; codes are single-use.
 #[doc(hidden)]
@@ -205,7 +206,7 @@ pub async fn authorize(
         return clerk_authorize(raw.as_deref().unwrap_or(""));
     }
     validate_authorize_request(&state, &q).await?;
-    let Some(user_id) = require_user_session(&state, &headers).await? else {
+    let Some(caller) = require_user_session(&state, &headers).await? else {
         // Operator token alone is not enough — send to SPA login.
         let next = format!(
             "/oidc/authorize?{}",
@@ -215,7 +216,7 @@ pub async fn authorize(
             Redirect::temporary(&format!("/?next={}", urlencoding_encode(&next))).into_response(),
         );
     };
-    issue_code_redirect(&state, user_id, &q).await
+    issue_code_redirect(&state, caller, &q).await
 }
 
 /// A `bookclerk-branch` authorize request: checked here (a malformed one is
@@ -323,16 +324,12 @@ pub async fn authorize_consent(
     };
     validate_authorize_request(&state, &q).await?;
     if body.consent.as_deref() == Some("deny") {
-        return Ok(redirect_error(
-            &q.redirect_uri,
-            q.state.as_deref(),
-            "access_denied",
-        ));
+        return redirect_error(&q.redirect_uri, q.state.as_deref(), "access_denied");
     }
-    let Some(user_id) = require_user_session(&state, &headers).await? else {
+    let Some(caller) = require_user_session(&state, &headers).await? else {
         return Err(StatusCode::UNAUTHORIZED);
     };
-    issue_code_redirect(&state, user_id, &q).await
+    issue_code_redirect(&state, caller, &q).await
 }
 
 /// Rejects non-`code` responses, non-S256 PKCE, unknown clients, or unregistered redirects.
@@ -377,9 +374,13 @@ pub async fn validate_authorize_request(
 #[doc(hidden)]
 pub async fn issue_code_redirect(
     state: &AppState,
-    user_id: i64,
+    caller: SignedInUser,
     q: &AuthorizeQuery,
 ) -> Result<Response, StatusCode> {
+    let SignedInUser {
+        user_id,
+        session_id,
+    } = caller;
     let library = state.library_snapshot().await;
     let client = library
         .get_oidc_client(&q.client_id)
@@ -393,19 +394,29 @@ pub async fn issue_code_redirect(
     let scope = intersect_scopes(&requested, &client.allowed_scopes);
     let code = Uuid::new_v4().to_string();
     let expires = Utc::now() + ChronoDuration::seconds(CODE_TTL_SECS);
-    library
+    let stored = library
         .insert_oidc_auth_code(
             &hash_token(&code),
-            &q.client_id,
-            user_id,
-            &q.redirect_uri,
-            &q.code_challenge,
-            q.code_challenge_method.as_deref().unwrap_or("S256"),
-            &scope,
+            OidcAuthCode {
+                client_id: q.client_id.clone(),
+                user_id,
+                redirect_uri: q.redirect_uri.clone(),
+                code_challenge: q.code_challenge.clone(),
+                code_challenge_method: q
+                    .code_challenge_method
+                    .clone()
+                    .unwrap_or_else(|| String::from("S256")),
+                scope,
+                session_id: Some(session_id),
+            },
             expires,
         )
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if !stored {
+        // They signed out while this request ran.
+        return Err(StatusCode::UNAUTHORIZED);
+    }
     let _ = library
         .insert_security_audit_event(
             &format!("user:{user_id}"),
@@ -413,11 +424,44 @@ pub async fn issue_code_redirect(
             Some(&format!(r#"{{"client_id":"{}"}}"#, q.client_id)),
         )
         .await;
-    let mut loc = format!("{}?code={code}", q.redirect_uri);
-    if let Some(state_param) = &q.state {
-        loc.push_str(&format!("&state={state_param}"));
+    client_redirect(&q.redirect_uri, q.state.as_deref(), ("code", &code))
+}
+
+/// Sends the browser back to the client with one answer (`code` or `error`)
+/// and the client's own `state`.
+///
+/// `state` comes from whoever built the authorize link, so it is encoded as
+/// one value: it cannot add a second `code` or `error`, or a fragment. A
+/// query the redirect URI already has is kept (RFC 6749 section 3.1.2).
+///
+/// # Errors
+///
+/// 400 when `redirect_uri` is not an absolute URL.
+fn client_redirect(
+    redirect_uri: &str,
+    state: Option<&str>,
+    (name, value): (&str, &str),
+) -> Result<Response, StatusCode> {
+    let mut to = Url::parse(redirect_uri).map_err(|_| StatusCode::BAD_REQUEST)?;
+    {
+        let mut query = to.query_pairs_mut();
+        query.append_pair(name, value);
+        if let Some(state) = state {
+            query.append_pair("state", state);
+        }
     }
-    Ok(Redirect::temporary(&loc).into_response())
+    Ok(Redirect::temporary(to.as_str()).into_response())
+}
+
+/// The person an authorize request acts for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
+pub struct SignedInUser {
+    /// Their `users.id`.
+    pub user_id: i64,
+    /// The `portal_sessions.id` they are signed in through, which what
+    /// they approve ends with.
+    pub session_id: i64,
 }
 
 /// Require a **User** portal session. Operator bearer/session alone → None / reject.
@@ -430,7 +474,7 @@ pub async fn issue_code_redirect(
 pub async fn require_user_session(
     state: &AppState,
     headers: &HeaderMap,
-) -> Result<Option<i64>, StatusCode> {
+) -> Result<Option<SignedInUser>, StatusCode> {
     // Explicitly reject operator-only credentials for user token minting.
     let auth = state.auth_snapshot().await;
     if auth.enabled {
@@ -444,11 +488,19 @@ pub async fn require_user_session(
     let Some(raw) = cookie_value(headers, PORTAL_SESSION_COOKIE) else {
         return Ok(None);
     };
+    let session_hash = hash_token(&raw);
     let identity = library
-        .get_portal_session_identity(&hash_token(&raw))
+        .get_portal_session_identity(&session_hash)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let Some(identity) = identity else {
+        return Ok(None);
+    };
+    let Some(session_id) = library
+        .portal_session_id(&session_hash)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    else {
         return Ok(None);
     };
     let Some(user_id) = identity.user_id else {
@@ -462,7 +514,10 @@ pub async fn require_user_session(
     if matches!(user.status, bookclerk_library::UserStatus::Disabled) {
         return Err(StatusCode::FORBIDDEN);
     }
-    Ok(Some(user_id))
+    Ok(Some(SignedInUser {
+        user_id,
+        session_id,
+    }))
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -486,8 +541,9 @@ pub struct TokenForm {
     /// PKCE verifier; SHA-256 must match the stored challenge.
     #[schema(example = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")]
     pub code_verifier: Option<String>,
-    /// Refresh token to rotate (`refresh_token` grant).
-    #[schema(example = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d")]
+    /// Refresh token to use (`refresh_token` grant). It works once: the answer
+    /// carries the one that replaces it.
+    #[schema(example = "9a8b7c6d5e4f4a3b8c2d1e0f9a8b7c6d.1f2e3d4c5b6a49788695a4b3c2d1e0f9")]
     pub refresh_token: Option<String>,
 }
 
@@ -506,9 +562,10 @@ pub struct TokenResponse {
     /// Access-token lifetime in seconds (same as [`ACCESS_TTL_SECS`]).
     #[schema(example = 3600)]
     expires_in: i64,
-    /// Opaque refresh token when the client is allowed to receive one.
+    /// Opaque refresh token when the client is allowed to receive one. Each
+    /// use replaces it; using a replaced one ends the grant.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(example = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d")]
+    #[schema(example = "9a8b7c6d5e4f4a3b8c2d1e0f9a8b7c6d.1f2e3d4c5b6a49788695a4b3c2d1e0f9")]
     refresh_token: Option<String>,
     /// HS256 ID token; profile/email claims follow the granted scope.
     #[schema(
@@ -529,7 +586,7 @@ pub struct TokenResponse {
     request_body(content = TokenForm, content_type = "application/x-www-form-urlencoded"),
     responses(
         (status = 200, description = "Tokens.", body = TokenResponse),
-        (status = 400, description = "The request is malformed (`invalid_request`), the code, refresh token or PKCE verifier is invalid, expired or already used, or the token's user is disabled (`invalid_grant`), or the grant type is not supported (`unsupported_grant_type`).", body = TokenError, examples(
+        (status = 400, description = "The request is malformed (`invalid_request`), the code, refresh token or PKCE verifier is invalid, expired or already used (a refresh token used twice ends its whole grant), or the token's user is disabled (`invalid_grant`), or the grant type is not supported (`unsupported_grant_type`).", body = TokenError, examples(
             ("invalid_request" = (summary = "A required parameter is missing.", value = json!({"error": "invalid_request", "error_description": "The code parameter is missing."}))),
             ("invalid_grant" = (summary = "The code was already used or has expired.", value = json!({"error": "invalid_grant", "error_description": "The authorization code is invalid, expired or already used."}))),
             ("unsupported_grant_type" = (summary = "The grant type is not supported.", value = json!({"error": "unsupported_grant_type", "error_description": "Only authorization_code and refresh_token are supported."}))),
@@ -610,7 +667,7 @@ pub async fn token_authorization_code(
             return Err(TokenError::invalid_client());
         }
     }
-    let Some((stored_client, user_id, stored_redirect, challenge, method, scope)) = library
+    let Some(granted) = library
         .consume_oidc_auth_code(&hash_token(code))
         .await
         .map_err(|_| TokenError::server_error())?
@@ -620,22 +677,131 @@ pub async fn token_authorization_code(
             "The authorization code is invalid, expired or already used.",
         ));
     };
-    if stored_client != client_id || stored_redirect != redirect_uri {
+    if granted.client_id != client_id || granted.redirect_uri != redirect_uri {
         return Err(TokenError::new(
             TokenErrorCode::InvalidGrant,
             "The authorization code was issued to another client or redirect URI.",
         ));
     }
-    if method != "S256" || pkce_s256_challenge(verifier) != challenge {
+    if granted.code_challenge_method != "S256"
+        || pkce_s256_challenge(verifier) != granted.code_challenge
+    {
         return Err(TokenError::new(
             TokenErrorCode::InvalidGrant,
             "The code verifier does not match the code challenge.",
         ));
     }
-    mint_tokens(state, headers, client_id, user_id, &scope).await
+    mint_tokens(
+        state,
+        headers,
+        &Grant {
+            client_id,
+            user_id: granted.user_id,
+            scope: &granted.scope,
+            refresh: Refresh::New {
+                session_id: granted.session_id,
+            },
+        },
+    )
+    .await
 }
 
-/// Issues a new token pair from a stored refresh token (confidential clients re-auth).
+/// A refresh token as clients hold it: `<grant id>.<secret>`.
+///
+/// Every token of one grant shares the grant id, so a token that was already
+/// replaced still names its grant.
+struct RefreshToken {
+    /// The token itself. Never logged.
+    raw: String,
+}
+
+impl RefreshToken {
+    /// The first token of a new grant.
+    fn new() -> Self {
+        Self::with_grant(&Uuid::new_v4().simple().to_string())
+    }
+
+    /// A token of `grant` with a fresh secret.
+    fn with_grant(grant: &str) -> Self {
+        Self {
+            raw: format!("{grant}.{}", Uuid::new_v4().simple()),
+        }
+    }
+
+    /// Reads a token a client presents; `None` when it has another shape.
+    fn parse(raw: &str) -> Option<Self> {
+        let hex = |part: &str| part.len() == 32 && part.bytes().all(|b| b.is_ascii_hexdigit());
+        let (grant, secret) = raw.split_once('.')?;
+        (hex(grant) && hex(secret)).then(|| Self {
+            raw: raw.to_owned(),
+        })
+    }
+
+    /// The grant id.
+    fn grant(&self) -> &str {
+        self.raw.split_once('.').map_or("", |(grant, _)| grant)
+    }
+
+    /// SHA-256 hex of the grant id, as stored.
+    fn grant_hash(&self) -> String {
+        hash_token(self.grant())
+    }
+
+    /// SHA-256 hex of the whole token, as stored.
+    fn token_hash(&self) -> String {
+        hash_token(&self.raw)
+    }
+}
+
+/// The refusal for a refresh token that does not work, whatever the reason.
+fn refresh_token_refused() -> TokenError {
+    TokenError::new(
+        TokenErrorCode::InvalidGrant,
+        "The refresh token is invalid, expired, revoked or already used.",
+    )
+}
+
+/// Ends a grant whose refresh token was presented a second time.
+///
+/// The client and somebody else both hold tokens of it, and nothing tells
+/// them apart, so neither keeps it (RFC 9700 section 4.14.2).
+///
+/// # Returns
+///
+/// The refusal for the caller; `server_error` when the grant could not be
+/// ended, so the caller tries again.
+async fn end_replayed_grant(
+    library: &bookclerk_library::LibraryStore,
+    grant_hash: &str,
+    client_id: &str,
+    user_id: i64,
+) -> TokenError {
+    match library.revoke_oidc_refresh_grant(grant_hash).await {
+        Ok(true) => {
+            tracing::warn!(
+                user_id,
+                client_id,
+                "a used OpenID refresh token was presented again; its grant was ended"
+            );
+            let detail = serde_json::json!({ "client_id": client_id }).to_string();
+            let _ = library
+                .insert_security_audit_event(
+                    &format!("user:{user_id}"),
+                    "oidc_refresh_token_reused",
+                    Some(&detail),
+                )
+                .await;
+        }
+        // It ended before this could end it.
+        Ok(false) => {}
+        Err(_) => return TokenError::server_error(),
+    }
+    refresh_token_refused()
+}
+
+/// Issues a new token pair for a refresh token and replaces it
+/// (confidential clients authenticate again). A token that was replaced
+/// before ends its whole grant.
 ///
 /// # Errors
 ///
@@ -650,16 +816,19 @@ pub async fn token_refresh(
         .refresh_token
         .as_deref()
         .ok_or_else(|| TokenError::invalid_request("The refresh_token parameter is missing."))?;
+    let used = RefreshToken::parse(refresh).ok_or_else(refresh_token_refused)?;
     let library = state.library_snapshot().await;
-    let Some((client_id, user_id, scope)) = library
-        .get_oidc_refresh_token(&hash_token(refresh))
+    let Some(OidcRefreshGrant {
+        client_id,
+        user_id,
+        scope,
+        token_hash,
+    }) = library
+        .get_oidc_refresh_grant(&used.grant_hash())
         .await
         .map_err(|_| TokenError::server_error())?
     else {
-        return Err(TokenError::new(
-            TokenErrorCode::InvalidGrant,
-            "The refresh token is invalid, expired or revoked.",
-        ));
+        return Err(refresh_token_refused());
     };
     if let Some(req_client) = form.client_id.as_deref() {
         if req_client != client_id {
@@ -690,24 +859,65 @@ pub async fn token_refresh(
             return Err(TokenError::invalid_client());
         }
     }
-    mint_tokens(state, headers, &client_id, user_id, &scope).await
+    if !constant_time_eq(used.token_hash().as_bytes(), token_hash.as_bytes()) {
+        return Err(end_replayed_grant(&library, &used.grant_hash(), &client_id, user_id).await);
+    }
+    mint_tokens(
+        state,
+        headers,
+        &Grant {
+            client_id: &client_id,
+            user_id,
+            scope: &scope,
+            refresh: Refresh::Replace(&used),
+        },
+    )
+    .await
 }
 
-/// Signs access/ID JWTs and optionally persists a hashed refresh token.
+/// What to mint tokens for.
+struct Grant<'a> {
+    /// The client receiving them.
+    client_id: &'a str,
+    /// The person they sign in.
+    user_id: i64,
+    /// The scopes granted, separated by spaces.
+    scope: &'a str,
+    /// Where the refresh token belongs.
+    refresh: Refresh<'a>,
+}
+
+/// How a token response's refresh token is stored.
+enum Refresh<'a> {
+    /// As the first token of a new grant.
+    New {
+        /// The `portal_sessions.id` it was approved in, if any.
+        session_id: Option<i64>,
+    },
+    /// In place of the token being used, in the same grant.
+    Replace(&'a RefreshToken),
+}
+
+/// Signs access/ID JWTs and, for a client that gets one, stores a refresh
+/// token's hash.
 ///
 /// # Errors
 ///
 /// `invalid_client` when the client is gone or disabled, `invalid_grant`
-/// when the user is gone or disabled, and `server_error` when a read, the
+/// when the user is gone or disabled or another request used the refresh
+/// token first, and `server_error` when a read, the
 /// signing or the refresh token's write fails.
-#[doc(hidden)]
-pub async fn mint_tokens(
+async fn mint_tokens(
     state: &AppState,
     headers: &HeaderMap,
-    client_id: &str,
-    user_id: i64,
-    scope: &str,
+    grant: &Grant<'_>,
 ) -> Result<Json<TokenResponse>, TokenError> {
+    let Grant {
+        client_id,
+        user_id,
+        scope,
+        ref refresh,
+    } = *grant;
     let library = state.library_snapshot().await;
     let client = library
         .get_oidc_client(client_id)
@@ -759,18 +969,56 @@ pub async fn mint_tokens(
     }
     let id_token = sign_jwt(&hmac_key, &id_claims).map_err(|_| TokenError::server_error())?;
     let refresh_token = if client.issue_refresh_token {
-        let refresh_raw = Uuid::new_v4().to_string();
-        library
-            .insert_oidc_refresh_token(
-                &hash_token(&refresh_raw),
-                client_id,
-                user_id,
-                scope,
-                Utc::now() + ChronoDuration::days(REFRESH_TTL_DAYS),
-            )
-            .await
-            .map_err(|_| TokenError::server_error())?;
-        Some(refresh_raw)
+        let expires_at = Utc::now() + ChronoDuration::days(REFRESH_TTL_DAYS);
+        let next = match refresh {
+            Refresh::New { session_id } => {
+                let next = RefreshToken::new();
+                let stored = library
+                    .insert_oidc_refresh_grant(&NewOidcRefreshGrant {
+                        grant_hash: &next.grant_hash(),
+                        token_hash: &next.token_hash(),
+                        client_id,
+                        user_id,
+                        session_id: *session_id,
+                        scope,
+                        expires_at,
+                    })
+                    .await
+                    .map_err(|_| TokenError::server_error())?;
+                if !stored {
+                    return Err(TokenError::new(
+                        TokenErrorCode::InvalidGrant,
+                        "The person signed out before the code was used.",
+                    ));
+                }
+                next
+            }
+            Refresh::Replace(used) => {
+                let next = RefreshToken::with_grant(used.grant());
+                let replaced = library
+                    .rotate_oidc_refresh_token(
+                        &used.grant_hash(),
+                        &used.token_hash(),
+                        &next.token_hash(),
+                        expires_at,
+                    )
+                    .await
+                    .map_err(|_| TokenError::server_error())?;
+                if !replaced {
+                    // Another request used the same token first, or the
+                    // grant ended meanwhile.
+                    return Err(end_replayed_grant(
+                        &library,
+                        &used.grant_hash(),
+                        client_id,
+                        user_id,
+                    )
+                    .await);
+                }
+                next
+            }
+        };
+        Some(next.raw)
     } else {
         None
     };
@@ -1022,15 +1270,16 @@ impl UserinfoResponse {
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 /// Form body for `POST /oidc/revoke` (RFC 7009-style refresh-token revoke).
 pub struct RevokeForm {
-    /// Token to revoke; treated as a refresh token (hashed before lookup).
-    #[schema(example = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d")]
+    /// Token to revoke; treated as a refresh token (hashed before lookup). Its whole grant ends.
+    #[schema(example = "9a8b7c6d5e4f4a3b8c2d1e0f9a8b7c6d.1f2e3d4c5b6a49788695a4b3c2d1e0f9")]
     pub token: String,
     /// Optional hint ignored; this server only stores refresh tokens.
     #[schema(example = "refresh_token")]
     pub token_type_hint: Option<String>,
 }
 
-/// Best-effort refresh-token revoke; always returns 200 per RFC 7009.
+/// Best-effort refresh-token revoke; always returns 200 per RFC 7009. Any
+/// token of a grant ends the grant.
 #[utoipa::path(
     post,
     path = "/oidc/revoke",
@@ -1044,10 +1293,10 @@ pub async fn revoke(
     State(state): State<Arc<AppState>>,
     Form(form): Form<RevokeForm>,
 ) -> StatusCode {
-    let library = state.library_snapshot().await;
-    let _ = library
-        .revoke_oidc_refresh_token(&hash_token(&form.token))
-        .await;
+    if let Some(token) = RefreshToken::parse(&form.token) {
+        let library = state.library_snapshot().await;
+        let _ = library.revoke_oidc_refresh_grant(&token.grant_hash()).await;
+    }
     let _ = form.token_type_hint;
     StatusCode::OK
 }
@@ -1146,13 +1395,17 @@ pub fn pkce_s256_challenge(verifier: &str) -> String {
 }
 
 /// Redirects the RP with `error` (and `state` when present).
+///
+/// # Errors
+///
+/// 400 when `redirect_uri` is not an absolute URL.
 #[doc(hidden)]
-pub fn redirect_error(redirect_uri: &str, state: Option<&str>, error: &str) -> Response {
-    let mut loc = format!("{redirect_uri}?error={error}");
-    if let Some(s) = state {
-        loc.push_str(&format!("&state={s}"));
-    }
-    Redirect::temporary(&loc).into_response()
+pub fn redirect_error(
+    redirect_uri: &str,
+    state: Option<&str>,
+    error: &str,
+) -> Result<Response, StatusCode> {
+    client_redirect(redirect_uri, state, ("error", error))
 }
 
 /// Extracts a non-empty Bearer token from `Authorization`, if present.

@@ -81,6 +81,9 @@ By default the daemon listens on loopback only (`127.0.0.1:8787` and
    address. Behind several proxies, list them all: throttling uses the
    rightmost forwarded address that isn't a listed proxy, so a client
    can't pick its own key by sending a forged `X-Forwarded-For`.
+4. Once everything on that host name works over HTTPS, have the proxy send
+   `Strict-Transport-Security` (see
+   [Always use HTTPS](operations.md#always-use-https-hsts)).
 
 Details: [Operations → Reverse proxy](operations.md#reverse-proxy--tls).
 

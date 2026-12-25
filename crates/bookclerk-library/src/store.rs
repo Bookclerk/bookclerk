@@ -1884,29 +1884,6 @@ impl LibraryStore {
         Ok(out)
     }
 
-    /// Delete all portal sessions for identities linked to `user_id`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the operation fails.
-    pub async fn delete_portal_sessions_for_user(&self, user_id: i64) -> Result<u64> {
-        let identities = portal_identities::Entity::find()
-            .filter(portal_identities::Column::UserId.eq(user_id))
-            .all(&self.db)
-            .await
-            .map_err(LibraryError::Orm)?;
-        let mut total = 0u64;
-        for identity in identities {
-            let result = portal_sessions::Entity::delete_many()
-                .filter(portal_sessions::Column::IdentityId.eq(identity.id))
-                .exec(&self.db)
-                .await
-                .map_err(LibraryError::Orm)?;
-            total = total.saturating_add(result.rows_affected);
-        }
-        Ok(total)
-    }
-
     /// Insert a user invite (store hash only).
     ///
     /// # Errors
@@ -2656,20 +2633,6 @@ impl LibraryStore {
         Ok(result.rows_affected > 0)
     }
 
-    /// Delete a portal session by token hash (logout / revoke).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the operation fails.
-    pub async fn delete_portal_session(&self, token_hash: &str) -> Result<bool> {
-        let result = portal_sessions::Entity::delete_many()
-            .filter(portal_sessions::Column::TokenHash.eq(token_hash))
-            .exec(&self.db)
-            .await
-            .map_err(LibraryError::Orm)?;
-        Ok(result.rows_affected > 0)
-    }
-
     /// List portal sessions for an identity (id, created_at, expires_at).
     ///
     /// # Errors
@@ -2721,25 +2684,6 @@ impl LibraryStore {
                 })
             })
             .collect())
-    }
-
-    /// Delete a portal session by id only if it belongs to `identity_id`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the operation fails.
-    pub async fn delete_portal_session_by_id_for_identity(
-        &self,
-        id: i64,
-        identity_id: i64,
-    ) -> Result<bool> {
-        let result = portal_sessions::Entity::delete_many()
-            .filter(portal_sessions::Column::Id.eq(id))
-            .filter(portal_sessions::Column::IdentityId.eq(identity_id))
-            .exec(&self.db)
-            .await
-            .map_err(LibraryError::Orm)?;
-        Ok(result.rows_affected > 0)
     }
 
     /// Count account_links referencing `account_id`.
@@ -3392,7 +3336,7 @@ impl LibraryStore {
         &self,
         state_hash: &str,
         call: &crate::ConsumeCallId,
-    ) -> Result<Option<(String, String, String, String, Option<i64>)>> {
+    ) -> Result<Option<crate::OidcRpState>> {
         lock_retry::retry_lost_consume(|| async {
             if let Some(atomic) = &self.atomic {
                 return atomic.take_oidc_rp_state(state_hash, call).await;
@@ -3407,7 +3351,7 @@ impl LibraryStore {
     pub(crate) async fn take_oidc_rp_state_on<C: ConnectionTrait>(
         txn: &C,
         state_hash: &str,
-    ) -> Result<Option<(String, String, String, String, Option<i64>)>> {
+    ) -> Result<Option<crate::OidcRpState>> {
         let now = now_str();
         let Some(model) = oidc_rp_states::Entity::find()
             .filter(oidc_rp_states::Column::StateHash.eq(state_hash))
@@ -3427,13 +3371,14 @@ impl LibraryStore {
         if model.expires_at.as_str() <= now.as_str() {
             return Ok(None);
         }
-        Ok(Some((
-            model.provider_id,
-            model.pkce_verifier,
-            model.nonce,
-            model.purpose,
-            model.user_id,
-        )))
+        Ok(Some(crate::OidcRpState {
+            provider_id: model.provider_id,
+            pkce_verifier: model.pkce_verifier,
+            nonce: model.nonce,
+            purpose: model.purpose,
+            user_id: model.user_id,
+            created_at: model.created_at,
+        }))
     }
 
     /// Store a WebAuthn credential for a user.
@@ -4143,20 +4088,6 @@ impl LibraryStore {
         Ok(Some(oidc_client_from_model(model)))
     }
 
-    /// Delete a registered OIDC client by `client_id`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the operation fails.
-    pub async fn delete_oidc_client(&self, client_id: &str) -> Result<bool> {
-        let res = oidc_clients::Entity::delete_many()
-            .filter(oidc_clients::Column::ClientId.eq(client_id))
-            .exec(&self.db)
-            .await
-            .map_err(LibraryError::Orm)?;
-        Ok(res.rows_affected > 0)
-    }
-
     /// List registered OIDC clients, oldest first.
     ///
     /// # Errors
@@ -4186,226 +4117,6 @@ impl LibraryStore {
             return Ok(None);
         };
         Ok(Some(oidc_client_from_model(model)))
-    }
-
-    /// Persists a hashed OIDC authorization code with PKCE metadata.
-    ///
-    /// # Arguments
-    ///
-    /// * `code_hash` - SHA-256 hex digest of the authorization code.
-    /// * `client_id` - OIDC client_id.
-    /// * `user_id` - First-party user id.
-    /// * `redirect_uri` - OAuth redirect URI.
-    /// * `code_challenge` - PKCE code_challenge.
-    /// * `code_challenge_method` - PKCE method (`S256` or `plain`).
-    /// * `scope` - OAuth scope string.
-    /// * `expires_at` - Expiry timestamp.
-    ///
-    /// # Returns
-    ///
-    /// `Result<()>` — `Ok` on success.
-    ///
-    /// # Errors
-    ///
-    /// Returns a crate error when the database operation fails or inputs are invalid.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn insert_oidc_auth_code(
-        &self,
-        code_hash: &str,
-        client_id: &str,
-        user_id: i64,
-        redirect_uri: &str,
-        code_challenge: &str,
-        code_challenge_method: &str,
-        scope: &str,
-        expires_at: chrono::DateTime<Utc>,
-    ) -> Result<()> {
-        let am = oidc_auth_codes::ActiveModel {
-            id: NotSet,
-            code_hash: Set(code_hash.to_string()),
-            client_id: Set(client_id.to_string()),
-            user_id: Set(user_id),
-            redirect_uri: Set(redirect_uri.to_string()),
-            code_challenge: Set(code_challenge.to_string()),
-            code_challenge_method: Set(code_challenge_method.to_string()),
-            scope: Set(scope.to_string()),
-            expires_at: Set(expires_at.to_rfc3339()),
-            consumed_at: Set(None),
-            created_at: Set(now_str()),
-        };
-        am.insert(&self.db).await.map_err(LibraryError::Orm)?;
-        Ok(())
-    }
-
-    /// Reads an unconsumed, unexpired auth code without consuming it; returns
-    /// (client_id, user_id, redirect_uri, challenge, method, scope). For a
-    /// caller that records what the code grants before it consumes the code,
-    /// so a failed write leaves the code usable for a retry.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the read fails.
-    pub async fn peek_oidc_auth_code(
-        &self,
-        code_hash: &str,
-    ) -> Result<Option<(String, i64, String, String, String, String)>> {
-        let row = oidc_auth_codes::Entity::find()
-            .filter(oidc_auth_codes::Column::CodeHash.eq(code_hash))
-            .filter(oidc_auth_codes::Column::ConsumedAt.is_null())
-            .filter(oidc_auth_codes::Column::ExpiresAt.gt(now_str()))
-            .one(&self.db)
-            .await
-            .map_err(LibraryError::Orm)?;
-        Ok(row.map(|row| {
-            (
-                row.client_id,
-                row.user_id,
-                row.redirect_uri,
-                row.code_challenge,
-                row.code_challenge_method,
-                row.scope,
-            )
-        }))
-    }
-
-    /// Atomically consume an auth code; returns (client_id, user_id, redirect_uri, challenge, method, scope).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the operation fails.
-    pub async fn consume_oidc_auth_code(
-        &self,
-        code_hash: &str,
-    ) -> Result<Option<(String, i64, String, String, String, String)>> {
-        use sea_orm::sea_query::Expr;
-
-        let now = now_str();
-        let Some(row) = oidc_auth_codes::Entity::find()
-            .filter(oidc_auth_codes::Column::CodeHash.eq(code_hash))
-            .filter(oidc_auth_codes::Column::ConsumedAt.is_null())
-            .filter(oidc_auth_codes::Column::ExpiresAt.gt(&now))
-            .one(&self.db)
-            .await
-            .map_err(LibraryError::Orm)?
-        else {
-            return Ok(None);
-        };
-        let result = oidc_auth_codes::Entity::update_many()
-            .col_expr(oidc_auth_codes::Column::ConsumedAt, Expr::value(now))
-            .filter(oidc_auth_codes::Column::Id.eq(row.id))
-            .filter(oidc_auth_codes::Column::ConsumedAt.is_null())
-            .exec(&self.db)
-            .await
-            .map_err(LibraryError::Orm)?;
-        if result.rows_affected != 1 {
-            return Ok(None);
-        }
-        Ok(Some((
-            row.client_id,
-            row.user_id,
-            row.redirect_uri,
-            row.code_challenge,
-            row.code_challenge_method,
-            row.scope,
-        )))
-    }
-
-    /// Persists a hashed OIDC refresh token.
-    ///
-    /// # Arguments
-    ///
-    /// * `token_hash` - SHA-256 hex digest of the opaque token.
-    /// * `client_id` - OIDC client_id.
-    /// * `user_id` - First-party user id.
-    /// * `scope` - OAuth scope string.
-    /// * `expires_at` - Expiry timestamp.
-    ///
-    /// # Returns
-    ///
-    /// `Result<()>` — `Ok` on success.
-    ///
-    /// # Errors
-    ///
-    /// Returns a crate error when the database operation fails or inputs are invalid.
-    pub async fn insert_oidc_refresh_token(
-        &self,
-        token_hash: &str,
-        client_id: &str,
-        user_id: i64,
-        scope: &str,
-        expires_at: chrono::DateTime<Utc>,
-    ) -> Result<()> {
-        let am = oidc_refresh_tokens::ActiveModel {
-            id: NotSet,
-            token_hash: Set(token_hash.to_string()),
-            client_id: Set(client_id.to_string()),
-            user_id: Set(user_id),
-            scope: Set(scope.to_string()),
-            expires_at: Set(expires_at.to_rfc3339()),
-            revoked_at: Set(None),
-            created_at: Set(now_str()),
-        };
-        am.insert(&self.db).await.map_err(LibraryError::Orm)?;
-        Ok(())
-    }
-
-    /// Loads a refresh token row by hash, if present.
-    ///
-    /// # Arguments
-    ///
-    /// * `token_hash` - SHA-256 hex digest of the opaque token.
-    ///
-    /// # Returns
-    ///
-    /// `Result<Option<(String, i64, String)>>` — `Ok` on success.
-    ///
-    /// # Errors
-    ///
-    /// Returns a crate error when the database operation fails or inputs are invalid.
-    pub async fn get_oidc_refresh_token(
-        &self,
-        token_hash: &str,
-    ) -> Result<Option<(String, i64, String)>> {
-        let now = now_str();
-        let Some(row) = oidc_refresh_tokens::Entity::find()
-            .filter(oidc_refresh_tokens::Column::TokenHash.eq(token_hash))
-            .filter(oidc_refresh_tokens::Column::RevokedAt.is_null())
-            .filter(oidc_refresh_tokens::Column::ExpiresAt.gt(now))
-            .one(&self.db)
-            .await
-            .map_err(LibraryError::Orm)?
-        else {
-            return Ok(None);
-        };
-        Ok(Some((row.client_id, row.user_id, row.scope)))
-    }
-
-    /// Marks a refresh token revoked; returns whether a row was updated.
-    ///
-    /// # Arguments
-    ///
-    /// * `token_hash` - SHA-256 hex digest of the opaque token.
-    ///
-    /// # Returns
-    ///
-    /// `Result<bool>` — `Ok` on success.
-    ///
-    /// # Errors
-    ///
-    /// Returns a crate error when the database operation fails or inputs are invalid.
-    pub async fn revoke_oidc_refresh_token(&self, token_hash: &str) -> Result<bool> {
-        use sea_orm::sea_query::Expr;
-        let result = oidc_refresh_tokens::Entity::update_many()
-            .col_expr(
-                oidc_refresh_tokens::Column::RevokedAt,
-                Expr::value(now_str()),
-            )
-            .filter(oidc_refresh_tokens::Column::TokenHash.eq(token_hash))
-            .filter(oidc_refresh_tokens::Column::RevokedAt.is_null())
-            .exec(&self.db)
-            .await
-            .map_err(LibraryError::Orm)?;
-        Ok(result.rows_affected > 0)
     }
 
     /// List recent security audit events (newest first).
@@ -8164,6 +7875,7 @@ test_visible_mod! {
     mod listing_ids;
     mod listing_reads;
     mod notifications;
+    mod oidc_grants;
     mod overrides;
     mod pacing;
     mod patron_activity;

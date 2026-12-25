@@ -2330,10 +2330,10 @@ async fn oidc_rp_state_roundtrip_and_expiry() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(taken.0, "corp");
-    assert_eq!(taken.1, "verifier");
-    assert_eq!(taken.2, nonce);
-    assert_eq!(taken.3, "login");
+    assert_eq!(taken.provider_id, "corp");
+    assert_eq!(taken.pkce_verifier, "verifier");
+    assert_eq!(taken.nonce, nonce);
+    assert_eq!(taken.purpose, "login");
     // A retry of the same request (lost response) reuses its call id and
     // replays the receipt instead of returning empty.
     let replayed = store
@@ -9296,7 +9296,11 @@ mod every_profile {
                 .take_oidc_rp_state("state", &crate::ConsumeCallId::new())
                 .await
                 .unwrap();
-            assert_eq!(state.map(|s| s.0).as_deref(), Some("corp"), "{profile:?}");
+            assert_eq!(
+                state.map(|s| s.provider_id).as_deref(),
+                Some("corp"),
+                "{profile:?}"
+            );
 
             store
                 .insert_webauthn_challenge("chal", Some(user.id), "login", "{}", in_five)

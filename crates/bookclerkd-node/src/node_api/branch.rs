@@ -268,16 +268,20 @@ pub async fn post_enroll_oauth(State(state): State<Arc<AppState>>, request: Requ
     // exchange, and a retry after the code is spent redeems the link the
     // first attempt recorded.
     match library.peek_oidc_auth_code(&code_hash).await {
-        Ok(Some((client_id, user_id, redirect_uri, challenge, method, scope))) => {
+        Ok(Some(stored)) => {
+            let user_id = stored.user_id;
             // The scope holds the connection type and the branch name
             // chosen at consent: a code approved for a branch never redeems
             // as a shared branch (or the other way round).
-            let consented = consented_branch(&scope, connection);
-            let matches = client_id == BRANCH_CLIENT_ID
-                && redirect_uri == body.redirect_uri
-                && method == "S256"
+            let consented = consented_branch(&stored.scope, connection);
+            let matches = stored.client_id == BRANCH_CLIENT_ID
+                && stored.redirect_uri == body.redirect_uri
+                && stored.code_challenge_method == "S256"
                 && consented.is_some()
-                && constant_time_eq(pkce_challenge(verifier).as_bytes(), challenge.as_bytes());
+                && constant_time_eq(
+                    pkce_challenge(verifier).as_bytes(),
+                    stored.code_challenge.as_bytes(),
+                );
             let Some(Consented {
                 name: label,
                 bring_connections,
@@ -1543,16 +1547,19 @@ pub async fn post_branch_consent(
     if let Err(err) = library
         .insert_oidc_auth_code(
             &hash_token(&code),
-            BRANCH_CLIENT_ID,
-            user.id,
-            &params.redirect_uri,
-            &params.code_challenge,
-            "S256",
-            &consented_scope(
-                connection,
-                params.branch_name.as_deref().unwrap_or("").trim(),
-                body.bring_connections,
-            ),
+            bookclerk_library::OidcAuthCode {
+                client_id: BRANCH_CLIENT_ID.to_string(),
+                user_id: user.id,
+                redirect_uri: params.redirect_uri.clone(),
+                code_challenge: params.code_challenge.clone(),
+                code_challenge_method: String::from("S256"),
+                scope: consented_scope(
+                    connection,
+                    params.branch_name.as_deref().unwrap_or("").trim(),
+                    body.bring_connections,
+                ),
+                session_id: None,
+            },
             expires,
         )
         .await

@@ -3640,7 +3640,7 @@ impl bookclerk_library::AtomicTxnBackend for RpcAtomicBackend {
         &self,
         state_hash: &str,
         call: &bookclerk_library::ConsumeCallId,
-    ) -> bookclerk_library::Result<Option<(String, String, String, String, Option<i64>)>> {
+    ) -> bookclerk_library::Result<Option<bookclerk_library::OidcRpState>> {
         let params = DbAtomicParams::TakeOidcRpState {
             state_hash: state_hash.to_string(),
         };
@@ -3655,14 +3655,7 @@ impl bookclerk_library::AtomicTxnBackend for RpcAtomicBackend {
         ) {
             return Err(err);
         }
-        let row: AtomicOidcRpState = decode_payload(result.payload, "oidc rp state")?;
-        Ok(Some((
-            row.provider_id,
-            row.pkce_verifier,
-            row.nonce,
-            row.purpose,
-            row.user_id,
-        )))
+        decode_payload(result.payload, "oidc rp state").map(Some)
     }
 
     async fn take_webauthn_challenge(
@@ -4022,22 +4015,6 @@ impl bookclerk_library::AtomicTxnBackend for RpcAtomicBackend {
         }
         Ok(true)
     }
-}
-
-#[derive(serde::Deserialize)]
-/// One-shot OIDC RP state returned by guest `takeOidcRpState` (consumed on read).
-struct AtomicOidcRpState {
-    /// Configured OIDC provider id that minted this state.
-    provider_id: String,
-    /// PKCE code verifier for the pending authorization-code exchange.
-    pkce_verifier: String,
-    /// Nonce that must match the verified ID token.
-    nonce: String,
-    /// Login vs link (or other) purpose recorded when the state was stored.
-    purpose: String,
-    #[serde(default)]
-    /// Existing user to link when this is not a JIT signup, if any.
-    user_id: Option<i64>,
 }
 
 #[derive(serde::Deserialize)]

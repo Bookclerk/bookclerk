@@ -251,8 +251,10 @@ survive a restart, and logging out revokes them on the server.
 - The operator token and elevated Owners can assign any role, including
   Owner.
 - Demoting, disabling or deleting the last active Owner is refused.
-- Changing a password needs the current one (setting the first password
-  from an invite or bootstrap doesn't).
+- Changing your password needs the current one. Setting your first one
+  needs a session less than fifteen minutes old (from an invite or
+  bootstrap it needs neither). See
+  [Passwords](sign-in.md#passwords).
 - An elevated session ends when its Owner is demoted, disabled, deleted
   or has their password changed.
 
@@ -285,9 +287,11 @@ editing TOML.
 
 ### Requests the proxy must allow
 
-- Cookie-authenticated `POST`, `PATCH` and `DELETE` under `/api/*` need a
-  matching `Origin` (or `Referer`) host. Sign-in, redeem and password
-  paths are exempt.
+- `POST`, `PUT`, `PATCH` and `DELETE` requests with a session cookie need a
+  matching `Origin` (or `Referer`) host, on every path. The sign-in and
+  redeem paths are exempt, and so are routes that never use the cookie:
+  unsubscribe links, webhooks, player apps, `/oidc/token` and
+  `/oidc/revoke`. API clients that send the Bearer token need no `Origin`.
 - The web app's live socket (`GET /api/live`) is a WebSocket, as is the
   branch-node socket (`GET /api/node/v1/connect`) in `proxy` mode. The proxy
   must forward the upgrade.
@@ -327,6 +331,19 @@ trusted_proxies = ["127.0.0.1", "::1"]
 [integrations]
 public_origin = "https://bookclerk.example.com"
 ```
+
+### Always use HTTPS (HSTS)
+
+Bookclerk sends no `Strict-Transport-Security` header. The header covers
+every port of the host name, including services Bookclerk knows nothing
+about, so add it at the proxy once everything on that name works over
+HTTPS. In the nginx example, put this in the `server` block:
+
+```nginx
+add_header Strict-Transport-Security "max-age=31536000" always;
+```
+
+Browsers then refuse plain HTTP for that name for a year after each visit.
 
 ### Validate API requests at the proxy
 

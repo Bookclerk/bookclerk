@@ -50,6 +50,7 @@ import { assertPasskey, createPasskey, passkeysSupported } from "@/lib/webauthn"
 import { isOptionalEmailValid } from "@/lib/email";
 import { announceOnReturn } from "@/lib/sessionSync";
 import { minutesUntil } from "@/lib/settingsPages";
+import { STEP_UP_PROBLEMS, type StepUpProblem } from "@/lib/stepUp";
 import { userDisplayLabel } from "@/lib/userLabel";
 import { useStoredDraft } from "@/lib/hooks";
 import { CLOCK_MS, useNow } from "@/components/settings/useNow";
@@ -82,19 +83,19 @@ function providerName(identity: LinkedIdentity, providers: OidcProvider[]): stri
  * they sign in is theirs.
  *
  * @param props - The session, when operator access ends, and what to do
- *   after the session or the account changed. `ssoMismatch` says that a
- *   provider sign-in came back for another account.
+ *   after the session or the account changed. `stepUpProblem` says why an
+ *   operator sign-in through an identity provider was refused, if one just was.
  */
 export function AccountPage({
   session,
   elevatedUntil,
-  ssoMismatch = false,
+  stepUpProblem = null,
   onSessionChange,
   onDeleted,
 }: {
   session: AuthSession | null;
   elevatedUntil: string | null;
-  ssoMismatch?: boolean;
+  stepUpProblem?: StepUpProblem | null;
   onSessionChange?: () => void | Promise<void>;
   onDeleted?: () => void | Promise<void>;
 }) {
@@ -110,7 +111,7 @@ export function AccountPage({
   const [currentPassword, setCurrentPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(
-    ssoMismatch ? "The identity provider account did not match this user." : null,
+    stepUpProblem ? STEP_UP_PROBLEMS[stepUpProblem] : null,
   );
   const [notice, setNotice] = useState<string | null>(null);
   const [elevatePassword, setElevatePassword] = useState("");
@@ -198,7 +199,11 @@ export function AccountPage({
       );
       await onSessionChange?.();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to update password");
+      if (!needsCurrent && isApiError(err) && err.status === 401) {
+        setError("To set a first password, sign out, sign in again, and set it within 15 minutes.");
+      } else {
+        setError(err instanceof Error ? err.message : "Failed to update password");
+      }
     } finally {
       setBusy(false);
     }
@@ -492,7 +497,9 @@ export function AccountPage({
 
   const oidcIdentities = identities.filter((i) => i.provider.startsWith("oidc:"));
   const linkedProviderIds = new Set(oidcIdentities.map((i) => i.provider.replace(/^oidc:/, "")));
-  const elevateProviders = oidcProviders.filter((p) => linkedProviderIds.has(p.id));
+  const elevateProviders = oidcProviders.filter(
+    (p) => p.can_step_up && linkedProviderIds.has(p.id),
+  );
   const showPasskeyBanner = Boolean(user) && oidcIdentities.length > 0 && passkeys.length === 0;
   const canUsePasskeys = passkeysSupported();
   const hasPassword = session?.user?.has_password === true;
@@ -947,7 +954,7 @@ export function AccountPage({
                       <Button
                         type="submit"
                         variant="secondary"
-                        disabled={elevateBusy || !elevatePassword.trim()}
+                        disabled={elevateBusy || !elevatePassword}
                       >
                         Turn on
                       </Button>

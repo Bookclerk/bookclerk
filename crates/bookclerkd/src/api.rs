@@ -1967,10 +1967,10 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
             }),
     );
 
-    // CSRF for cookie-authenticated mutating /api/* (after routes registered).
+    // CSRF for cookie-authenticated mutating requests (after routes registered).
     app = app.layer(middleware::from_fn_with_state(
         state,
-        crate::csrf::require_csrf_for_cookie_api,
+        crate::csrf::require_csrf_for_cookies,
     ));
     // A library card is taken out of every request before routing
     // and put back only for the routes that admit it.
