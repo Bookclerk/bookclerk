@@ -1081,9 +1081,22 @@ async fn only_the_owner_answers_the_widevine_device_question() {
         body["connections"][0]["widevine_device"],
         json!({"answer": "asked", "service_host": "cdm.example"})
     );
-    let (status, _, _) = call(&app, "POST", route, None, allow()).await;
+    let shown = format!("{route}?service_host=cdm.example");
+    let (status, _, _) = call(&app, "POST", &shown, None, allow()).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    let (status, _, body) = call(&app, "POST", route, Some(&cookie), allow()).await;
+    // A page that showed another service answers nothing.
+    for stale in [
+        route.to_owned(),
+        format!("{route}?service_host=old.example"),
+    ] {
+        let (status, _, body) = call(&app, "POST", &stale, Some(&cookie), allow()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(!library
+            .cdm_service_allowed(KEY, ACCOUNT, &service)
+            .await
+            .unwrap());
+    }
+    let (status, _, body) = call(&app, "POST", &shown, Some(&cookie), allow()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["answer"], "allowed");
     assert!(library

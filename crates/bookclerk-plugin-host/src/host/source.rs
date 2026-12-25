@@ -4050,7 +4050,13 @@ mod tests {
         ask_cdm_consent("echo", &scope, "a1", None).await;
         assert_eq!(told(None).await, None);
         assert!(store
-            .answer_cdm_consent(owner.id, scope.plugin_key(), "a1", true)
+            .answer_cdm_consent(
+                owner.id,
+                scope.plugin_key(),
+                "a1",
+                &CdmService::Default,
+                true
+            )
             .await
             .unwrap());
         assert_eq!(told(None).await.as_deref(), Some("default"));

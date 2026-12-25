@@ -1326,7 +1326,13 @@ async fn a_keeping_branch_pushes_newer_sign_ins_to_the_library() {
         .unwrap()
         .id;
     assert!(store
-        .answer_cdm_consent(identity, &plugin_key, "here@example.com", true)
+        .answer_cdm_consent(
+            identity,
+            &plugin_key,
+            "here@example.com",
+            &bookclerk_library::CdmService::Default,
+            true
+        )
         .await
         .unwrap());
     let grants = super::super::work::cdm_services(&store, &state, &handed).await;

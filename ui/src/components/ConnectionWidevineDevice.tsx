@@ -34,13 +34,15 @@ export function ConnectionWidevineDevice({
   if (!device) return null;
   const service = device.service_host ?? "AudibleCdm";
 
+  const serviceHost = device.service_host;
+
   async function answer(allowed: boolean) {
     setSaving(true);
     onSavingChange(true);
     setError(null);
     try {
       const source = connection.plugin_key || connection.source;
-      onChanged(await portalSetWidevineDevice(source, connection.account_id, allowed));
+      onChanged(await portalSetWidevineDevice(source, connection.account_id, serviceHost, allowed));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not save");
     } finally {

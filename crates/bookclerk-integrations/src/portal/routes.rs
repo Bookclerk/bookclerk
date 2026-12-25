@@ -1504,16 +1504,31 @@ async fn widevine_device_view(
     let consent = library.cdm_consent(plugin_key, account_id).await?;
     Ok(consent.map(|consent| WidevineDeviceView {
         answer: consent.answer.as_str(),
-        service_host: match &consent.service {
-            bookclerk_library::CdmService::Default => None,
-            // Never the URL itself, which may hold a key.
-            service @ bookclerk_library::CdmService::Url(_) => Some(
-                service
-                    .host()
-                    .unwrap_or_else(|| "an unnamed service".into()),
-            ),
-        },
+        service_host: shown_service_host(&consent.service),
     }))
+}
+
+/// How the owner is shown a service: [`WidevineDeviceView::service_host`].
+fn shown_service_host(service: &bookclerk_library::CdmService) -> Option<String> {
+    match service {
+        bookclerk_library::CdmService::Default => None,
+        // Never the URL itself, which may hold a key.
+        bookclerk_library::CdmService::Url(_) => Some(
+            service
+                .host()
+                .unwrap_or_else(|| "an unnamed service".into()),
+        ),
+    }
+}
+
+/// Query of the Widevine device route.
+#[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+struct WidevineDeviceQuery {
+    /// The `service_host` the owner was shown, absent when the question had
+    /// none. The answer is refused when the question is now about another
+    /// service.
+    service_host: Option<String>,
 }
 
 /// Largest body `set_connection_widevine_device` reads, in bytes.
@@ -1541,15 +1556,16 @@ struct WidevineDeviceRequestBody {
     operation_id = "portal_set_connection_widevine_device",
     post,
     path = "/sources/{source}/connections/{account_id}/widevine-device",
-    params(("source" = String, Path, description = "Source plugin id or PluginKey."), ("account_id" = String, Path, description = "Store account id.")),
+    params(("source" = String, Path, description = "Source plugin id or PluginKey."), ("account_id" = String, Path, description = "Store account id."), WidevineDeviceQuery),
     request_body(content = WidevineDeviceRequestBody, content_type = "application/json"),
     security(("portalSession" = [])),
     responses(
         (status = 200, description = "The answer was stored; the question as it now stands.", body = WidevineDeviceView),
-        (status = 400, description = "The body is not `{\"enabled\": true|false}`, the account is not linked to this identity, or no download has needed the service.", body = PortalErrorBody, examples(
+        (status = 400, description = "The body is not `{\"enabled\": true|false}`, the account is not linked to this identity, no download has needed the service, or the question is now about another service.", body = PortalErrorBody, examples(
             ("invalid" = (summary = "Not a boolean.", value = json!({"error": "invalid input: widevine-device body: invalid type: string \"yes\", expected a boolean at line 1 column 16"}))),
             ("not_linked" = (summary = "No link between this identity and the account.", value = json!({"error": "account not linked to this identity"}))),
             ("not_asked" = (summary = "Nothing to answer.", value = json!({"error": "no download from this account has needed a Widevine device file"}))),
+            ("service_changed" = (summary = "The library's administrator chose another service since.", value = json!({"error": "the device service changed since the page was loaded; reload it and answer again"}))),
         )),
         (status = 401, description = "The caller is not signed in, or the portal session expired.", body = PortalErrorBody, examples(
             ("not_signed_in" = (summary = "No portal session cookie.", value = json!({"error": "not signed in"}))),
@@ -1565,6 +1581,7 @@ async fn set_connection_widevine_device(
     State(state): State<PortalState>,
     headers: HeaderMap,
     Path((source, account_id)): Path<(String, String)>,
+    Query(query): Query<WidevineDeviceQuery>,
     body: axum::body::Body,
 ) -> Result<Json<WidevineDeviceView>, PortalError> {
     let identity = require_identity(&state, &headers).await?;
@@ -1581,11 +1598,27 @@ async fn set_connection_widevine_device(
     };
     let not_asked =
         || PortalError::bad("no download from this account has needed a Widevine device file");
-    if !library
-        .answer_cdm_consent(identity.id, &link.plugin_key, &link.account_id, allowed)
+    let service = library
+        .cdm_consent(&link.plugin_key, &link.account_id)
         .await?
+        .ok_or_else(not_asked)?
+        .service;
+    // The answer is about the service the owner saw, never one that took its
+    // place while the page was open.
+    if shown_service_host(&service) != query.service_host
+        || !library
+            .answer_cdm_consent(
+                identity.id,
+                &link.plugin_key,
+                &link.account_id,
+                &service,
+                allowed,
+            )
+            .await?
     {
-        return Err(not_asked());
+        return Err(PortalError::bad(
+            "the device service changed since the page was loaded; reload it and answer again",
+        ));
     }
     widevine_device_view(&library, &link.plugin_key, &link.account_id)
         .await?

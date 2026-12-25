@@ -220,12 +220,13 @@ impl LibraryStore {
     /// * `identity_id` - The portal identity that answers.
     /// * `plugin_key` - The account's plugin.
     /// * `account_id` - The account.
-    /// * `allowed` - Whether the service may be asked for a device file.
+    /// * `service` - The service the owner was shown.
+    /// * `allowed` - Whether it may be asked for a device file.
     ///
     /// # Returns
     ///
-    /// `false` when nothing was asked for the account, or it is not this
-    /// identity's.
+    /// `false` when the account was not asked about `service`, or it is not
+    /// this identity's.
     ///
     /// # Errors
     ///
@@ -235,6 +236,7 @@ impl LibraryStore {
         identity_id: i64,
         plugin_key: &str,
         account_id: &str,
+        service: &CdmService,
         allowed: bool,
     ) -> Result<bool> {
         let reply = self
@@ -242,7 +244,7 @@ impl LibraryStore {
                 &format!("cdm-consent-answer-{}", uuid::Uuid::new_v4()),
                 vec![batch::exec(
                     "UPDATE account_cdm_consent SET allowed = ?, updated_at = ? \
-                     WHERE plugin_key = ? AND account_id = ? AND EXISTS \
+                     WHERE plugin_key = ? AND account_id = ? AND service = ? AND EXISTS \
                      (SELECT 1 FROM account_links WHERE identity_id = ? \
                       AND plugin_key = ? AND account_id = ?)",
                     vec![
@@ -250,6 +252,7 @@ impl LibraryStore {
                         batch::text(&now_str()),
                         batch::text(plugin_key),
                         batch::text(account_id),
+                        batch::text(service.as_wire()),
                         batch::int(identity_id),
                         batch::text(plugin_key),
                         batch::text(account_id),
@@ -319,7 +322,7 @@ mod tests {
             assert!(!allowed(CdmService::Default).await, "asked is not allowed");
             // Someone the account is not linked to answers nothing.
             assert!(!store
-                .answer_cdm_consent(owner.id, KEY, "a1", true)
+                .answer_cdm_consent(owner.id, KEY, "a1", &CdmService::Default, true)
                 .await
                 .unwrap());
             store
@@ -327,7 +330,7 @@ mod tests {
                 .await
                 .unwrap();
             assert!(store
-                .answer_cdm_consent(owner.id, KEY, "a1", true)
+                .answer_cdm_consent(owner.id, KEY, "a1", &CdmService::Default, true)
                 .await
                 .unwrap());
             assert!(allowed(CdmService::Default).await);
@@ -343,8 +346,13 @@ mod tests {
             assert!(!allowed(own.clone()).await);
             assert!(!allowed(CdmService::Default).await);
 
+            // An answer about a service that is no longer asked about.
+            assert!(!store
+                .answer_cdm_consent(owner.id, KEY, "a1", &CdmService::Default, true)
+                .await
+                .unwrap());
             assert!(store
-                .answer_cdm_consent(owner.id, KEY, "a1", false)
+                .answer_cdm_consent(owner.id, KEY, "a1", &own, false)
                 .await
                 .unwrap());
             store.ask_cdm_consent(KEY, "a1", &own).await.unwrap();

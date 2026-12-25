@@ -4548,16 +4548,19 @@ export async function portalSetConnectionScan(
  *
  * @param source - Source id or PluginKey from {@link portalConnections}.
  * @param accountId - Store account id from {@link portalConnections}.
+ * @param serviceHost - The `service_host` the question showed, if any.
  * @param enabled - Whether the service may be asked.
  * @returns The question as it now stands.
  */
 export async function portalSetWidevineDevice(
   source: string,
   accountId: string,
+  serviceHost: string | undefined,
   enabled: boolean,
 ): Promise<PortalWidevineDevice> {
+  const shown = serviceHost === undefined ? "" : `?service_host=${encodeURIComponent(serviceHost)}`;
   const res = await fetch(
-    `/api/portal/sources/${encodeURIComponent(source)}/connections/${encodeURIComponent(accountId)}/widevine-device`,
+    `/api/portal/sources/${encodeURIComponent(source)}/connections/${encodeURIComponent(accountId)}/widevine-device${shown}`,
     {
       method: "POST",
       credentials: "include",

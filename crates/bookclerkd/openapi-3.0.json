@@ -71799,6 +71799,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "service_host",
+            "in": "query",
+            "description": "The `service_host` the owner was shown, absent when the question had\nnone. The answer is refused when the question is now about another\nservice.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -71823,7 +71832,7 @@
             }
           },
           "400": {
-            "description": "The body is not `{\"enabled\": true|false}`, the account is not linked to this identity, or no download has needed the service.",
+            "description": "The body is not `{\"enabled\": true|false}`, the account is not linked to this identity, no download has needed the service, or the question is now about another service.",
             "content": {
               "application/json": {
                 "schema": {
@@ -71846,6 +71855,12 @@
                     "summary": "No link between this identity and the account.",
                     "value": {
                       "error": "account not linked to this identity"
+                    }
+                  },
+                  "service_changed": {
+                    "summary": "The library's administrator chose another service since.",
+                    "value": {
+                      "error": "the device service changed since the page was loaded; reload it and answer again"
                     }
                   }
                 }
