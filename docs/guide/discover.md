@@ -124,7 +124,7 @@ An author's page shows their series, the narrators who read them, and their
 books: yours first, then the ones the stores sell, newest first. A
 narrator's page does the same with the authors they read. On a wide enough
 card you can play a book of yours, or hear a sample of a store's book and
-add it to your wishlist, without opening it.
+add it to your wishlist, without opening it. Books on your wishlist say so.
 
 Under **Genres** and **Themes** are the kinds of books these are. Select one
 to see only the books on the page that have it, and select it again, or
@@ -247,17 +247,24 @@ it is a settled interest or still taking shape. There you can:
    page and on every book's chart.
 2. Say how much a group should count: **Less**, **Usual** or **More**.
    Your rows follow at their next ranking.
-3. **Leave out** a book you don't want to shape your taste. Bookclerk
+3. Open **The books behind it** under a group and **Leave out** a book you
+   don't want to shape your taste. Bookclerk
    works your taste out again without it within a minute or so, and lists
    it under **Left out**, where **Take back** puts it back.
 4. Turn off **Let the library's books fill in while I have few of my
    own**. While you have only a few books, the library's books stand in
    for yours and count for less with each book of your own; with this off, only your own books and
    wishes make your taste.
-5. **Reset my choices** to forget every name, weight and left-out book.
+5. **Reset my choices**, beside the page's name, to forget every name, weight
+   and left-out book. It asks first.
 
 A group keeps your name and weight while it is made of mostly the same
 books. A group that goes away keeps them in case it comes back.
+
+**Closest to your taste at the stores**, at the bottom, shows the books in
+your Discover rows that match your taste best, whichever row they are in.
+Open one to see where to buy it or to wish for it. The row is missing while
+Discover knows no such book.
 
 ## Search every store
 
@@ -352,19 +359,30 @@ A branch drops off a book within two days of no longer listing it.
 Add a book to your wishlist from any card or search result. Your wishlist is
 yours, whichever store the book comes from.
 
+**Wishlist** shows it as covers. Open a cover for
+[the book's page](web-app.md#open-a-book), or press the bin beside its title
+to take it off your list.
+
+- **Ready to play**, at the top, has the books you wished for that are in the
+  library now and that you haven't started. Press **Play** to listen. A wished
+  book stays on your list until you remove it.
+- A cover says when the library has bought its book but not downloaded it
+  yet. Otherwise it shows the best price a store asks, if you may see prices.
+
 A wish is for the kind of recording you picked. If you wish for a
 dramatised edition, owning the narrated one doesn't count: the wish stays
 until the library has a dramatised copy. The wishlist names the kind when
 it isn't an unabridged narration.
 
-## Global queue
+## What everyone wishes for
 
-Beside your list, the **Global queue** shows every book that anyone has on
-their wishlist, with the faces of the people who want it.
+Under your list, **Wished for by everyone** shows every book that anyone has
+on their wishlist, with the faces of the people who want it and the best
+price a store asks. Press **Wishlist** on a row to wish for the book too.
 
 - Books more people want rise to the top.
-- When a book on the queue joins the library in the kind of recording
-  people wished for, it leaves the queue. Wishes for different kinds of
+- When a book on the list joins the library in the kind of recording
+  people wished for, it leaves the list. Wishes for different kinds of
   the same book are separate entries.
 - There is no approval step. Whoever buys books for the household can
   simply work down the list.

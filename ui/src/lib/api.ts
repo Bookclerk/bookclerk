@@ -666,6 +666,8 @@ export interface PortalConnection {
   label: string | null;
   connection_status: string;
   source_enabled: boolean;
+  /** How the account is checked for new books. */
+  scan: PortalScan;
   brand?: PortalBrand;
   /** How fast Bookclerk downloads from this account when it starts the downloads itself. */
   pace: PortalPace;
@@ -682,6 +684,16 @@ export interface PortalConnections {
    * list when its sign-in ends, and its account is in `connections` by then.
    */
   signing_in: string[];
+}
+
+/** How a store account is checked for new books. */
+export interface PortalScan {
+  /** Whether scheduled scans include the account. */
+  enabled: boolean;
+  /** When a scan last read the account (RFC 3339); absent before the first one. */
+  checked_at?: string | null;
+  /** Titles the library holds through the account. */
+  title_count: number;
 }
 
 /** A personal-state field a store syncs. */
@@ -4490,6 +4502,31 @@ export async function portalSetConnectionPace(
 }
 
 /**
+ * Sets whether one of the caller's store accounts is checked for new books.
+ *
+ * @param source - Source id or PluginKey from {@link portalConnections}.
+ * @param accountId - Store account id from {@link portalConnections}.
+ * @param enabled - Whether scheduled scans include the account.
+ * @returns The account's checks as they now stand.
+ */
+export async function portalSetConnectionScan(
+  source: string,
+  accountId: string,
+  enabled: boolean,
+): Promise<PortalScan> {
+  const res = await fetch(
+    `/api/portal/sources/${encodeURIComponent(source)}/connections/${encodeURIComponent(accountId)}/scan`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled }),
+    },
+  );
+  return parseJson<PortalScan>(res);
+}
+
+/**
  * Turns the sync of the caller's own position, finished flags, ratings and
  * reviews with one of their store accounts on or off.
  *
@@ -5998,6 +6035,25 @@ export interface TitleRequest {
   taste_match?: number;
 }
 
+/** How far a wished recording has come since the library got hold of it. */
+export interface WishArrival {
+  /** How far its download is. */
+  acquire_status: WorkSummary["acquire_status"];
+  /** The edition to play, once its audio is stored. */
+  play_edition_id?: string | null;
+  /** Whether the reader has begun or finished it. */
+  is_started: boolean;
+}
+
+/** One of the reader's own open wishes. */
+export interface Wish extends TitleRequest {
+  /**
+   * How far the wished recording has come, once the library holds one of the
+   * kind the wish is for and the reader may see it.
+   */
+  arrival?: WishArrival | null;
+}
+
 /**
  * Person who has a title on an open wishlist (global queue avatars).
  */
@@ -6857,7 +6913,7 @@ export async function searchCatalog(
  *
  * @returns Title-request rows.
  */
-export async function fetchWishlist(): Promise<TitleRequest[]> {
+export async function fetchWishlist(): Promise<Wish[]> {
   const res = await fetchWithTimeout(
     "/api/wishlist",
     { credentials: "include" },

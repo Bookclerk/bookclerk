@@ -18,7 +18,8 @@ dark switch, **Add a branch** and **Sign out**.
   [My taste](discover.md#my-taste)).
 - **Library**: every book in the library, whoever bought it, once
   however many accounts or formats it has. See [The Library](#the-library).
-- **Wishlist**: your wishlist and the Global queue everyone shares.
+- **Wishlist**: books you wished for that are ready to play, the rest of
+  your wishlist, and what everyone in the library wishes for.
 - **Accounts**: connect and disconnect your store accounts. See
   [Stores](stores.md).
 - **Activity**: for Administrators, Owners and the operator, what the
@@ -122,7 +123,7 @@ Below that, the page has:
 - what it is about, its genres and its details; **What the stores say** lists
   each store's own words;
 - a button for each store that sells it, which opens the store in a new tab,
-  and its prices when you came from Discover or the wishlist;
+  and its prices when you came from Discover, the wishlist or **My taste**;
 - **Included in series**, with how many of the series you have;
 - [how it fits your taste](discover.md#how-a-book-fits-your-taste);
 - **Your tags**, which only you see;
@@ -250,7 +251,11 @@ Depending on how your library is set up, you can sign in with:
   if your Owner turned one on;
 - your Audiobookshelf account, if your library is connected to one.
 
-New people join with an invite link; see
+Type your username first, then choose **Use a passkey** or enter your
+password.
+
+New people join with an invite link: open it, or choose **I have an
+invitation** on the sign-in page and paste it there. See
 [Sharing with your household](sharing.md).
 
 > [!TIP]
