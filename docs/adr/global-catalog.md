@@ -77,6 +77,16 @@ as immutable generations plus hourly delta files:
 - taste-signal neighbours, recomputed in batch from an inbox prefix in
   the same bucket.
 
+Each set of files has a top-level prefix and a manifest of its own, so
+one source's rebuild never rewrites another's. Beside the sets described
+below (`index/`, `names/`, `records/`, `vectors/` and `wikidata/`), these
+names are reserved for sets that are designed and not built: `fingerprints/`
+(a recording's audio fingerprint, keyed by its digest), `postings/` (the
+index from fingerprint hashes to recordings), `sketches/` and
+`sketch-postings/` (hashed transcript sketches and their index),
+`content-vectors/` and `window-vectors/` (vectors made from a
+recording's transcript, by fingerprint digest).
+
 The Worker reads them with range requests over B2's native API, through
 Backblaze's TypeScript SDK (`@backblaze-labs/b2-sdk`, pinned while it is
 pre-1.0) and [hyparquet](https://github.com/hyparam/hyparquet), a
@@ -310,8 +320,12 @@ An entry is one source's statement about one record, and its kind names
 the source (`RECORD_SOURCES` in `records.ts`): the kinds above are Open
 Library's; Wikidata's facts about a work, an edition and a person, a
 series and a series' link to one of its works are Wikidata's; a work's or
-edition's plot and a person's bio are Wikipedia's. Three more codes are kept for vested
-contributed claims, and no record kind reuses a name kind's code. Each source's import writes and replaces only its own
+edition's plot and a person's bio are Wikipedia's. Three more codes (22 to 24) are kept for vested
+contributed claims, and four (26 to 29) for what audio fingerprints show
+about recordings: two editions holding the same recording, the map of
+positions between them, a segment that recurs across recordings, and a
+partial overlap, which is kept apart so it never counts as merge
+evidence. No record kind reuses a name kind's code. Each source's import writes and replaces only its own
 kinds, in files of its own, so a new Open Library dump or a new Wikidata
 pass never rewrites what another source said, and a statement keeps its
 source's terms. A record a reader sees is those statements joined on the

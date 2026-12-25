@@ -73,6 +73,10 @@ export const RECORD_KINDS = {
   // edition and a person (docs/adr/global-catalog.md#records).
   /** The introduction of a person's Wikipedia article, keyed by the person. */
   personBio: 25,
+  // 26 to 29 are kept for what audio fingerprints show: two editions
+  // holding the same recording (26), the map of positions between them
+  // (27), a segment that recurs across recordings (28) and a partial
+  // overlap that is never merge evidence (29).
 } as const;
 
 /** A record entry's kind code. */
