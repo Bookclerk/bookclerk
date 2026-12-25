@@ -271,6 +271,24 @@ GitLab or cloud API tokens are needed for public assets. Private or
 authenticated buckets are out of scope for v1 (operators can still unpack
 by hand).
 
+### License files
+
+`cargo plugin -- package`, and `package` in the TypeScript and Python SDKs,
+copy the license files at the top of the plugin's folder into the archive:
+files named `LICENSE`, `LICENCE`, `COPYING`, `NOTICE` or
+`THIRD-PARTY-NOTICES` in any case, alone, with a suffix such as
+`LICENSE-MIT`, or with the extension `.md`, `.txt` or `.rst`. A symbolic link
+with such a name is refused.
+
+You choose the license of your plugin, and none is required: `package` prints
+a note when it finds no file. Most licenses do ask that their text travels
+with copies, so before you publish an archive:
+
+1. Put your plugin's license in `LICENSE`.
+2. When the plugin bundles or links other software, list it with its license
+   texts in `THIRD-PARTY-NOTICES.txt`. `cargo about` writes such a file for
+   Rust crates, and most JavaScript bundlers have a license plugin.
+
 ### Checksums and signatures
 
 - **Checksums:** publish `SHA256SUMS` (or a `.sha256` per asset) next to

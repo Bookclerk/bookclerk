@@ -254,6 +254,8 @@ package = "bookclerk-observability"
 paths = [
     "fuzz/corpus/observability_settings/**",
     "fuzz/oracles/observability_settings.rs",
+    "fuzz/corpus/exponential_histogram/**",
+    "fuzz/oracles/exponential_histogram.rs",
     "fuzz/corpus/observability_query_tables/**",
     "fuzz/oracles/observability_query_tables.rs",
 ]
@@ -948,6 +950,10 @@ paths = [
     "ui/vite.config.ts",
     "ui/public/fonts/OFL-*",
     "crates/bookclerk-sentencepiece/LICENSE",
+    # The npm packages a workerd plugin's archive contains.
+    "crates/bookclerk-plugins/optional/*/package.json",
+    "crates/bookclerk-plugins/optional/*/package-lock.json",
+    "crates/bookclerk-plugins/optional/*/third-party-licenses.json",
     "crates/bookclerk-workerd/workerd-pin.json",
 ]
 checks = ["license_notices"]
