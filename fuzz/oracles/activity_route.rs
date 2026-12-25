@@ -15,8 +15,9 @@
 //! - accept only calls inside the ABI rules, restated here: one patron named
 //!   one way, one book named one way, ids, text and stars within bounds, and
 //!   a link label that reads as what it is;
-//! - ask for the consent scope of the kind the body names, so a call is
-//!   never checked against another area's approval;
+//! - ask for the consent scope of the kind the body names (a list that names
+//!   none asks for wishes), so a call is never checked against another
+//!   area's approval;
 //! - parse what it accepts the same way again after the call is written back
 //!   out in the route's JSON form.
 
@@ -140,6 +141,19 @@ fn area_of(kind: &str) -> &'static str {
     }
 }
 
+/// The `kind` a list body names: absent is the wire's zero value, `wish`, and
+/// the JSON form of an enum also allows `{"<kind>": null}`.
+fn listed_kind(kind: Option<&Value>) -> &str {
+    match kind {
+        None => "wish",
+        Some(Value::String(kind)) => kind,
+        Some(Value::Object(tagged)) if tagged.len() == 1 => {
+            tagged.keys().next().map_or("", String::as_str)
+        }
+        Some(other) => panic!("accepted a kind {other}"),
+    }
+}
+
 /// Writes an accepted call back out as its route JSON body.
 fn route_body(call: &ActivityCall) -> Vec<u8> {
     let encoded = match call {
@@ -199,7 +213,7 @@ pub fn check(data: &[u8]) {
             assert!(sent(&query.work_id).is_none_or(id_ok), "work id");
             assert!(cursor_ok(&query.cursor), "cursor");
             assert!(query.limit.unwrap_or(0) <= MAX_ACTIVITY_PAGE, "limit");
-            let kind = fields.get("kind").and_then(Value::as_str).unwrap_or("");
+            let kind = listed_kind(fields.get("kind"));
             let scope = ActivityArea::of_kind(query.kind).read_scope();
             assert_eq!(scope, format!("{}:read", area_of(kind)), "scope");
         }

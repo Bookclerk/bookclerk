@@ -53,12 +53,37 @@ fn id_ok(id: &str) -> bool {
         && id.bytes().all(|b| (0x21..=0x7e).contains(&b))
 }
 
+/// A book's fields by name. The JSON form also allows an array of them in the
+/// schema's order.
+fn book_fields(book: &Value) -> Option<Map<String, Value>> {
+    let names = [
+        "workId",
+        "editionId",
+        "productId",
+        "pluginKey",
+        "asin",
+        "isbn",
+    ];
+    match book {
+        Value::Object(book) => Some(book.clone()),
+        Value::Array(values) if values.len() <= names.len() => Some(
+            names
+                .into_iter()
+                .map(str::to_string)
+                .zip(values.iter().cloned())
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
 /// The book rule, restated: exactly one name, and a store only for a
 /// product id.
 fn book_ok(fields: &Map<String, Value>) -> bool {
-    let Some(Value::Object(book)) = fields.get("book") else {
+    let Some(book) = fields.get("book").and_then(book_fields) else {
         return false;
     };
+    let book = &book;
     let names: Vec<&str> = ["workId", "editionId", "productId", "asin", "isbn"]
         .into_iter()
         .filter_map(|name| sent(book, name))
