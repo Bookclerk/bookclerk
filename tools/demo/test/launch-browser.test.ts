@@ -228,6 +228,8 @@ describe("the launch page in a browser", () => {
   it("renders once for a restore that fires visibilitychange and pageshow", async () => {
     const { page } = await open();
     await act(page, visibility("hidden"));
+    // Without its frame the widget is one that each event alone replaces.
+    await act(page, DROP_FRAME);
     await act(page, visibility("visible") + RESTORED);
     await widgetShown(page);
     assert.deepEqual(await widgets(page), { rendered: 2, removed: 1 });

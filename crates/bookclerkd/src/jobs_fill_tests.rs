@@ -495,15 +495,78 @@ async fn a_destination_deployed_meanwhile_is_filled_too() {
         copy_on(&store, &own, "third").await,
         Some(CopyState::Stored)
     );
+
+    // So does a fill of named books.
+    let named = stored(&store, root, "B00NAMED", true).await;
+    asked.store(0, Ordering::SeqCst);
+    let scope = FillScope {
+        title: Some("B00NAMED"),
+        ..FillScope::default()
+    };
+    let done = fill_destinations(&state, &deployed, &scope, None)
+        .await
+        .unwrap();
+    assert_eq!(done, "filled=2 failed=0");
+    assert_eq!(
+        copy_on(&store, &named, "third").await,
+        Some(CopyState::Stored)
+    );
 }
 
-/// Makes `destination` take only copies in `format`.
-async fn takes_only(store: &LibraryStore, destination: &str, format: &str) {
+/// The safety-net copy of the store's own file cannot be made from the
+/// stored M4B. A fill counts it as not made, keeps its row, and still
+/// copies the M4B to the new destination.
+#[tokio::test]
+async fn a_copy_only_the_store_can_bring_blocks_no_other() {
+    for times in [1, bookclerk_library::MAX_COPY_ATTEMPTS] {
+        let files = tempfile::tempdir().unwrap();
+        let (state, store) = crate::test_support::test_state(&files).await;
+        let root = files.path();
+        let own = stored(&store, root, "B00OWN", true).await;
+        let original = bookclerk_config::OutputCopy::parse("original:original").unwrap();
+        let original = CopyLabel::new(Some(original), None);
+        for _ in 0..times {
+            store
+                .set_copy_pending(&own.edition_id, "local", &original, "refused", Utc::now())
+                .await
+                .unwrap();
+        }
+        let kept = || async {
+            store
+                .copies_of_editions(std::slice::from_ref(&own.edition_id))
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|copy| copy.label == original)
+                .map(|copy| (copy.state, copy.attempts))
+        };
+        let before = kept().await;
+        assert!(before.is_some());
+        let err = fill(&state, root, BOTH, None, None, None)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().starts_with("filled=1 failed=1"), "{err}");
+        assert_eq!(
+            copy_on(&store, &own, "second").await,
+            Some(CopyState::Stored)
+        );
+        assert_eq!(kept().await, before);
+    }
+}
+
+/// Makes one rule the filter of `destination`.
+async fn set_rule(
+    store: &LibraryStore,
+    destination: &str,
+    field: bookclerk_config::FilterField,
+    value: &str,
+    effect: bookclerk_config::FilterEffect,
+) {
     let filter = DestinationFilter {
         rules: vec![bookclerk_config::FilterRule {
-            field: bookclerk_config::FilterField::Format,
-            value: format.into(),
-            effect: bookclerk_config::FilterEffect::Include,
+            field,
+            value: value.into(),
+            effect,
         }],
     };
     bookclerk_control_plane::set_destination_filter(
@@ -527,7 +590,14 @@ async fn copies_the_library_does_not_make_are_passed_over() {
     let (state, store) = crate::test_support::test_state(&files).await;
     let root = files.path();
     let own = stored(&store, root, "B00OWN", true).await;
-    takes_only(&store, "phone", "mp3").await;
+    set_rule(
+        &store,
+        "phone",
+        bookclerk_config::FilterField::Format,
+        "mp3",
+        bookclerk_config::FilterEffect::Include,
+    )
+    .await;
     let done = fill(&state, root, &["local", "phone"], None, None, None)
         .await
         .unwrap();
@@ -635,6 +705,61 @@ fn each_set_of_destinations_keeps_its_place() {
     assert_eq!(walk.others.len(), MAX_OTHER_PLACES);
 }
 
+/// A book moved to another destination by its filters is copied there from
+/// the one that no longer takes it, whether that refuses the book or the
+/// format. The old copy stays recorded.
+#[tokio::test]
+async fn a_destination_that_no_longer_takes_a_book_is_still_a_source() {
+    for refused in [
+        (bookclerk_config::FilterField::Storefront, "audible"),
+        (bookclerk_config::FilterField::Format, "m4b"),
+    ] {
+        let files = tempfile::tempdir().unwrap();
+        let (state, store) = crate::test_support::test_state(&files).await;
+        let root = files.path();
+        let own = stored(&store, root, "B00OWN", true).await;
+        let main = bookclerk_config::OutputCopy::parse("m4b:original").unwrap();
+        let key = own.storage_key.clone().unwrap();
+        // Recorded under its own name, as an acquire records it.
+        store
+            .set_copy_stored(
+                &own.edition_id,
+                "local",
+                &CopyLabel::new(Some(main), None),
+                &key,
+            )
+            .await
+            .unwrap();
+        set_rule(
+            &store,
+            "local",
+            refused.0,
+            refused.1,
+            bookclerk_config::FilterEffect::Exclude,
+        )
+        .await;
+        let done = fill(&state, root, BOTH, None, None, None).await.unwrap();
+        assert_eq!(done, "filled=1 failed=0", "{refused:?}");
+        for destination in BOTH {
+            assert_eq!(
+                copy_on(&store, &own, destination).await,
+                Some(CopyState::Stored),
+                "{destination} {refused:?}"
+            );
+        }
+        assert!(root.join("local").join(&key).exists());
+        assert_eq!(recorded(&store, &own).await.0, AcquireStatus::Acquired);
+        // The backend's own bookkeeping is hidden.
+        let mut there: Vec<_> = std::fs::read_dir(root.join("local"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| !name.starts_with('.'))
+            .collect();
+        there.sort();
+        assert_eq!(there, ["B00OWN"], "nothing is written to the source");
+    }
+}
+
 /// A job pinned to an instance fills only its plugin's books, whether they
 /// are named or not, although an account on another plugin has the same id.
 #[tokio::test]
@@ -678,6 +803,28 @@ async fn a_pinned_fill_stays_on_its_plugin() {
         .await
         .unwrap();
     assert_eq!(done, "filled=1 failed=0");
+}
+
+/// A fill cancelled while another job holds the work lock copies nothing
+/// once it gets it.
+#[tokio::test]
+async fn a_fill_cancelled_at_the_lock_copies_nothing() {
+    let files = tempfile::tempdir().unwrap();
+    let (state, store) = crate::test_support::test_state(&files).await;
+    let own = stored(&store, files.path(), "B00OWN", true).await;
+    let job = claimed_fill(&store).await;
+    let ctx = ctx_of(&job);
+    let held = state.work_lock.lock().await;
+    let run = fill(&state, files.path(), BOTH, Some("B00OWN"), None, Some(&ctx));
+    tokio::pin!(run);
+    // Time for the fill to come to the lock.
+    let waited = tokio::time::timeout(std::time::Duration::from_secs(1), &mut run).await;
+    assert!(waited.is_err(), "the fill waits for the lock");
+    ctx.request_cancel();
+    drop(held);
+    let err = run.await.unwrap_err();
+    assert!(err.to_string().contains("cancelled"), "{err}");
+    assert_eq!(copy_on(&store, &own, "second").await, None);
 }
 
 /// A cancelled fill stops before its next title.
@@ -750,7 +897,8 @@ async fn the_fill_route_queues_a_job_of_its_own() {
     assert_eq!(job.payload.title, None);
     assert_eq!(store.list_jobs(10).await.unwrap().len(), 2);
 
-    let (status, again) = post_fill(&state, serde_json::json!({})).await;
+    // `null` asks for the same as no body.
+    let (status, again) = post_fill(&state, serde_json::Value::Null).await;
     assert_eq!(status, StatusCode::CONFLICT, "{again}");
     assert_eq!(again["job_id"], id);
 }

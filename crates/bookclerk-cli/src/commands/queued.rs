@@ -496,17 +496,8 @@ pub(crate) async fn fill(
     if args.wait {
         require_live_node(store).await?;
     }
-    let account = match args.account {
-        Some(needle) => Some(resolve_account(store, needle, None).await?),
-        None => None,
-    };
-    let plan = plan_fill(
-        store,
-        ScanRequester::Operator,
-        account.as_deref(),
-        args.titles,
-    )
-    .await?;
+    // The planner resolves a label itself, as it does for the web API.
+    let plan = plan_fill(store, ScanRequester::Operator, args.account, args.titles).await?;
     let mut node_bound = node_bound_output_keys(config)?;
     node_bound.extend(local_output_keys_from_instances(store).await?);
     let queued = admit(store, config, JobKind::Acquire, plan, &node_bound).await?;

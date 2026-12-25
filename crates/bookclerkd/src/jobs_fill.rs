@@ -328,21 +328,28 @@ async fn fill_destinations(
             ))
             .into());
         }
-        let mut destinations = answering(&deployed().await?, &mut walk).await?;
-        for book in &titles {
-            stop_when_cancelled(&library, ctx).await?;
-            let outcome = fill_title(
-                state,
-                &mut destinations,
-                book,
-                Filling::FailedAndMissing,
-                ctx,
-                &walk,
-            )
-            .await?;
-            walk.add(outcome);
+        loop {
+            let now = deployed().await?;
+            walk.go_on_with(ids_of(&now));
+            let mut destinations = answering(&now, &mut walk).await?;
+            for book in &titles {
+                stop_when_cancelled(&library, ctx).await?;
+                let outcome = fill_title(
+                    state,
+                    &mut destinations,
+                    book,
+                    Filling::FailedAndMissing,
+                    ctx,
+                    &walk,
+                )
+                .await?;
+                walk.add(outcome);
+            }
+            // One deployed meanwhile gets the books too.
+            if ids_of(&deployed().await?) == walk.place.destinations {
+                return walk.finish();
+            }
         }
-        return walk.finish();
     }
     loop {
         let now = deployed().await?;
@@ -531,6 +538,8 @@ async fn fill_title(
 ) -> anyhow::Result<FillOutcome> {
     let _guard = state.work_lock.lock().await;
     let library = state.library.read().await.clone();
+    // The job may have been cancelled while another one held the lock.
+    stop_when_cancelled(&library, ctx).await?;
     let Some(book) = library
         .title_of_holding(&book.holding_id)
         .await?

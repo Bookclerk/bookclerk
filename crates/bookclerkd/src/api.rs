@@ -6318,12 +6318,12 @@ pub(crate) async fn trigger_convert(
 pub(crate) async fn trigger_fill(
     State(state): State<Arc<AppState>>,
     requester: Option<axum::Extension<ScanRequester>>,
-    body: Option<Json<FillRequestBody>>,
+    body: Option<Json<Option<FillRequestBody>>>,
 ) -> Response {
     let Some(axum::Extension(requester)) = requester else {
         return planner_error_response(None, "fill requester unknown");
     };
-    let body = body.map(|Json(b)| b).unwrap_or_default();
+    let body = body.and_then(|Json(b)| b).unwrap_or_default();
     let ask = crate::jobs::AcquireAsk {
         titles: body.titles,
         account: body.account,

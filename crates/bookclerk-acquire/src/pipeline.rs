@@ -373,7 +373,8 @@ pub async fn acquire_book_indexed(
     source: &dyn ContentSource,
 ) -> Result<AcquireResult> {
     let placed = placed_destinations(destinations, &req)?;
-    let destinations = placed.as_ref().unwrap_or(destinations);
+    let every = destinations;
+    let destinations = placed.as_ref().unwrap_or(every);
     let owner = file_owner_of_request(library, &req).await?;
     pin_call_number(&mut req, owner.as_ref());
     if req.edition.is_some() {
@@ -393,6 +394,23 @@ pub async fn acquire_book_indexed(
         Some(writer) => AcquireRun::guarding_as(writer, guarded),
         None => AcquireRun::guarding(guarded),
     };
+    // A fill has nothing but the stored copies to go by, so it also reads the
+    // ones on destinations whose filter no longer takes the book. They are in
+    // no copy's target set, so nothing is written there.
+    let with_sources = match (&owner, req.filling) {
+        (Some(owner), Some(_)) => {
+            let holders: Vec<String> = library
+                .copies_of_editions(&[owner.id().to_owned()])
+                .await?
+                .into_iter()
+                .filter(|copy| copy.state == bookclerk_library::CopyState::Stored)
+                .map(|copy| copy.destination)
+                .collect();
+            Some(destinations.with_sources(every, &holders))
+        }
+        (_, None) | (None, _) => None,
+    };
+    let destinations = with_sources.as_ref().unwrap_or(destinations);
     let recorded = recording_destinations(
         library,
         destinations,

@@ -1112,6 +1112,9 @@ The fill runs as one job on a host that has the library's destinations:
 - It also makes copies again that failed for good or wait for a retry. A
   copy whose file [went missing](#noticing-changes-made-outside-bookclerk)
   is left as `output.missing_files` left it, unless you name the book.
+- A destination whose filter no longer takes a book still serves as the
+  source of its copy, so changing the filters and filling moves nothing out
+  of reach. Nothing is written there.
 - It gives a destination only copies the library makes now and its filter
   takes. A failed copy in a format since dropped from `output.copies` is
   passed over.
@@ -1119,9 +1122,13 @@ The fill runs as one job on a host that has the library's destinations:
   without listing the destination. A file someone else put there under
   another name is not noticed, and the book is copied beside it.
 - A book it could not copy is left as it was: it stays downloaded where it
-  is, and nothing retries the copy with a download. The job ends as failed
-  with how many there are. Run the fill again to try them again. A
-  destination that did not answer is named the same way.
+  is, and the fill schedules no download for it. A copy that already waited
+  for a retry keeps waiting, and an acquire run may still download it. The
+  job ends as failed with how many there are. Run the fill again to try them
+  again. A destination that did not answer is named the same way.
+- A copy only the store can bring, such as a book's other languages or the
+  extra copy of the store's own file, is left as it is and counts as not
+  copied. The book's other copies are still made.
 - A destination you add while it runs is filled too, when the host running
   the fill has it. When hosts with different destinations took turns at the
   fill, the one that ends it names the destinations it could not finish.
