@@ -76,8 +76,11 @@ After a restore, before you let others back in:
 1. Replace the operator token: `bookclerk daemon token rotate`.
 2. In the app, disable each person who shouldn't have access. That signs
    them out too.
-3. Set a new password for anyone whose old one may be known. That also
-   signs them out everywhere.
+3. Set a new password for anyone whose old one may be known. That signs
+   them out of Bookclerk, but not out of apps that sign in with Bookclerk
+   (OpenID Connect), such as Audiobookshelf: their refresh tokens last up
+   to 30 days. A reset by the person through the emailed link ends those
+   too.
 4. Revoke branches with `bookclerk nodes revoke <node_id>`, and unused
    links with `bookclerk nodes invites revoke <link_id>`.
 5. Check plugin approvals with `bookclerk plugins list`.

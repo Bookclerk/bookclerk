@@ -3974,6 +3974,39 @@ impl LibraryStore {
         enabled: bool,
         plugin_id: Option<&str>,
     ) -> Result<OidcClientRecord> {
+        self.insert_oidc_client_row(
+            client_id,
+            client_secret_hash,
+            redirect_uris,
+            name,
+            issue_refresh_token,
+            allowed_scopes,
+            enabled,
+            plugin_id,
+            None,
+        )
+        .await
+    }
+
+    /// [`Self::insert_oidc_client`], with the plugin setting the redirect
+    /// URIs' origin was read from.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the row cannot be encoded or inserted.
+    #[allow(clippy::too_many_arguments)]
+    async fn insert_oidc_client_row(
+        &self,
+        client_id: &str,
+        client_secret_hash: Option<&str>,
+        redirect_uris: &[String],
+        name: Option<&str>,
+        issue_refresh_token: bool,
+        allowed_scopes: &[String],
+        enabled: bool,
+        plugin_id: Option<&str>,
+        origin_config_key: Option<&str>,
+    ) -> Result<OidcClientRecord> {
         let uris = serde_json::to_string(redirect_uris)
             .map_err(|e| LibraryError::Other(anyhow::anyhow!("redirect_uris json: {e}")))?;
         let scopes = serde_json::to_string(&normalize_oidc_scopes(allowed_scopes))
@@ -3993,6 +4026,7 @@ impl LibraryStore {
             allowed_scopes_json: Set(scopes),
             enabled: Set(i64::from(enabled)),
             plugin_id: Set(plugin),
+            origin_config_key: Set(origin_config_key.map(str::to_string)),
         };
         let model = am.insert(&self.db).await.map_err(LibraryError::Orm)?;
         Ok(oidc_client_from_model(model))
@@ -4002,10 +4036,10 @@ impl LibraryStore {
     ///
     /// New rows start **disabled**. Existing rows owned by the **same** PluginKey
     /// keep `enabled`, name, scopes, and secret, except that an enabled client is
-    /// disabled when its redirect URIs gain a callback path it did not have: the
+    /// disabled when its plugin moves it: when its redirect URIs gain a callback
+    /// path they did not have, or their origin comes from another setting. The
     /// operator enables a client after reviewing where it sends people. A new
-    /// origin with the same path keeps it enabled, because the operator sets the
-    /// origin. Collisions with custom (operator) clients or another key's
+    /// value of the same setting keeps it enabled, because the operator set it. Collisions with custom (operator) clients or another key's
     /// `client_id` are hard errors, also when both plugins have the same alias —
     /// this never mutates an unowned row.
     ///
@@ -4013,11 +4047,13 @@ impl LibraryStore {
     ///
     /// Returns [`LibraryError::Conflict`] when `client_id` is already owned by a
     /// custom client or another plugin.
+    #[allow(clippy::too_many_arguments)]
     pub async fn upsert_plugin_oidc_client(
         &self,
         client_id: &str,
         plugin_id: &str,
         name: &str,
+        origin_config_key: &str,
         redirect_uris: &[String],
         issue_refresh_token: bool,
         allowed_scopes: &[String],
@@ -4045,19 +4081,22 @@ impl LibraryStore {
             }
             let uris = serde_json::to_string(redirect_uris)
                 .map_err(|e| LibraryError::Other(anyhow::anyhow!("redirect_uris json: {e}")))?;
-            let mut am: oidc_clients::ActiveModel = oidc_clients::Entity::find()
+            let model = oidc_clients::Entity::find()
                 .filter(oidc_clients::Column::ClientId.eq(client_id))
                 .one(&self.db)
                 .await
                 .map_err(LibraryError::Orm)?
-                .ok_or_else(|| LibraryError::Other(anyhow::anyhow!("oidc client vanished")))?
-                .into();
+                .ok_or_else(|| LibraryError::Other(anyhow::anyhow!("oidc client vanished")))?;
+            let moved = model.origin_config_key.as_deref() != Some(origin_config_key)
+                || gains_callback_path(&existing.redirect_uris, redirect_uris);
+            let mut am: oidc_clients::ActiveModel = model.into();
             am.redirect_uris_json = Set(uris);
-            if existing.enabled && gains_callback_path(&existing.redirect_uris, redirect_uris) {
+            am.origin_config_key = Set(Some(origin_config_key.to_string()));
+            if existing.enabled && moved {
                 tracing::warn!(
                     plugin = %plugin_id,
                     client_id = %client_id,
-                    "disabled an OIDC client whose plugin changed its callback path; \
+                    "disabled an OIDC client whose plugin changed where it sends people; \
                      review its redirect URIs before enabling it again"
                 );
                 am.enabled = Set(0);
@@ -4070,7 +4109,7 @@ impl LibraryStore {
         } else {
             allowed_scopes.to_vec()
         };
-        self.insert_oidc_client(
+        self.insert_oidc_client_row(
             client_id,
             None,
             redirect_uris,
@@ -4079,6 +4118,7 @@ impl LibraryStore {
             &scopes,
             false,
             Some(plugin_id),
+            Some(origin_config_key),
         )
         .await
     }

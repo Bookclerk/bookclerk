@@ -51,8 +51,7 @@ format column is as writable as the rest of the row, so an attacker would
 only have to mark the copy `sealed-v1`.
 
 No version of Bookclerk has been released, so there is no migration. A
-development library made before this change is reset, or its secrets are
-entered again (see
+development library made before this change is reset (see
 [Libraries sealed by an older build](../server/database.md#libraries-sealed-by-an-older-build)).
 
 ### 3. The key check binds too

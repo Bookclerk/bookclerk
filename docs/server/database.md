@@ -759,17 +759,13 @@ than falling through to an unencrypted fallback.
 
 Builds from before 2026-12-25 sealed secrets as `sealed-v1`, which was not
 bound to its row. Bookclerk refuses those values and doesn't convert them:
-the error names the value and says to connect or set it again. The daemon
-doesn't start while its operator token is one of them.
+the error names the value and says to connect or set it again.
 
-- The simplest way is a new library: `cargo reset --yes` in a development
-  checkout, or an empty files directory.
-- To keep the library, first run `bookclerk daemon token rotate`, which
-  replaces the operator token without reading the old one. Then connect the
-  store accounts again, and enter plugin secrets and sign-in providers'
-  client secrets again. Patrons with an authenticator app sign in with a
-  recovery code, turn it off and set it up again. Webhook addresses, linked libraries and
-  branches have to be made again.
+The library's schema changed in the same build, so such a library doesn't
+open at all (see [Schema versions](#schema-versions)). Start a new one with
+`cargo reset --yes` in a development checkout, or with an empty files
+directory. Then connect the store accounts, enter plugin settings and
+secrets, and make webhook addresses and branch links again.
 
 ### The key in the OS keychain
 

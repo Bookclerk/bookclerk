@@ -1392,7 +1392,8 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         issue_refresh_token INTEGER NOT NULL DEFAULT 1,
         allowed_scopes_json TEXT NOT NULL DEFAULT '["openid","profile","email"]',
         enabled INTEGER NOT NULL DEFAULT 1,
-        plugin_id TEXT
+        plugin_id TEXT,
+        origin_config_key TEXT
     )"#,
     ),
     MigrationOp::Schema(

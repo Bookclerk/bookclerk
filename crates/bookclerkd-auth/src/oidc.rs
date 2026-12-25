@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use url::Url;
+use url::{Position, Url};
 
 use crate::api::AppState;
 use crate::auth::{constant_time_eq, PORTAL_SESSION_COOKIE};
@@ -1380,6 +1380,7 @@ pub async fn sync_plugin_oidc_clients_with(
                 &tmpl.client_id,
                 &tmpl.plugin_id,
                 &tmpl.display_name,
+                &tmpl.origin_config_key,
                 &redirects,
                 tmpl.issue_refresh_token,
                 &tmpl.default_scopes,
@@ -1495,7 +1496,9 @@ fn loopback_redirect_aliases(uri: &str) -> Vec<String> {
     let mut out = vec![uri.to_string()];
     if let Some(alt_host) = alt {
         if url.set_host(Some(alt_host)).is_ok() {
-            let alias = url.as_str().trim_end_matches('/').to_string();
+            // The path as declared, so both URIs differ in the host alone.
+            let path = uri.splitn(4, '/').nth(3).unwrap_or_default();
+            let alias = format!("{}/{path}", &url[..Position::BeforePath]);
             if !out.iter().any(|u| u == &alias) {
                 out.push(alias);
             }
@@ -2021,6 +2024,17 @@ mod tests {
             vec![
                 String::from("http://127.0.0.1:13378/auth/openid/callback"),
                 String::from("http://localhost:13378/auth/openid/callback"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_loopback_alias_keeps_the_declared_path() {
+        assert_eq!(
+            redirect_uris_from_plugin_base("http://127.0.0.1:9000", "/cb/"),
+            vec![
+                String::from("http://127.0.0.1:9000/cb/"),
+                String::from("http://localhost:9000/cb/"),
             ]
         );
     }

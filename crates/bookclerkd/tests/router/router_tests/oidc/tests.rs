@@ -548,6 +548,7 @@ async fn plugin_client_redirects_are_read_only_and_cannot_be_deleted() {
             "audiobookshelf",
             "audiobookshelf",
             "Audiobookshelf",
+            "integrations.audiobookshelf.base_url",
             &[String::from("http://127.0.0.1:13378/auth/openid/callback")],
             true,
             &["openid".into(), "profile".into()],

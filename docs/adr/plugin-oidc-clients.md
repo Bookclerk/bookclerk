@@ -126,10 +126,11 @@ supersedes the parts of *Lifecycle* and *Existing rows* it contradicts.
   names a plugin id, and an id isn't unique. The host reads the setting only
   from the plugin that declared the client; a key that names another plugin
   gives no redirect URIs.
-- **A new callback path needs a new review.** Sync still keeps `enabled`
-  when the operator changes the server URL. When the redirect URIs gain a
-  path the enabled client didn't have, which only the plugin can cause, or
-  the client had none, the host turns the client off.
+- **A client its plugin moves needs a new review.** Sync still keeps
+  `enabled` when the operator changes the server URL. The host turns the
+  client off when the redirect URIs gain a path the client didn't have (or
+  it had none), or when their origin comes from another setting. The row
+  records that setting as `origin_config_key`.
 
 ## Consequences
 

@@ -698,7 +698,10 @@ pub async fn load_oidc_secret_row(
         .map_err(|e| format!("could not load secret snapshot: {e}"))
 }
 
-/// Copies a sealed OIDC row to the next generation name without unsealing plaintext.
+/// Seals a stored OIDC secret again under its next generation name.
+///
+/// A sealed value opens only under the name it was sealed for, so the old
+/// ciphertext can't be copied. An unreadable one stops the save.
 ///
 /// # Errors
 ///
@@ -712,11 +715,21 @@ pub async fn copy_oidc_secret_row(
     if from_name == to_name {
         return Ok(());
     }
-    let Some(mut row) = load_oidc_secret_row(state, from_name).await? else {
+    let Some(row) = load_oidc_secret_row(state, from_name).await? else {
         return Ok(());
     };
-    row.id = None;
-    row.name = to_name.to_string();
+    let plaintext = zeroize::Zeroizing::new(
+        bookclerk_library::unseal_secret(&row).map_err(|e| format!("could not copy secret: {e}"))?,
+    );
+    let row = build_sealed_record(
+        &plaintext,
+        secret_kind::OIDC_CLIENT,
+        "oidc",
+        secret_account_type::OPERATOR,
+        "operator",
+        to_name,
+    )
+    .map_err(|e| format!("could not seal secret: {e}"))?;
     let library = state.library_snapshot().await;
     SecretStore::new(library.db())
         .upsert(&row)

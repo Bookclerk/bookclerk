@@ -762,7 +762,7 @@ it on.
   `base_url` plus Audiobookshelf's callback path,
   `/auth/openid/callback`, not from Bookclerk's own port.
 - Saving another `base_url` keeps the client on. If a plugin update changes
-  the callback path, Bookclerk turns the client off, and you turn it on
+  the callback path, or the setting the address comes from, Bookclerk turns the client off, and you turn it on
   again after you check the new redirect URIs. The same happens when the
   client gets its first redirect URI after you turned it on, so set
   `base_url` first.
