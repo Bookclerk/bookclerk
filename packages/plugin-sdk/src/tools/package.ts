@@ -99,7 +99,8 @@ export function licenseFiles(pluginDir: string): string[] {
  * @param pluginDir - Plugin root containing `plugin.toml`.
  * @param outDir - Destination directory for the archive and checksums.
  * @returns Absolute path to the created `.tar.gz`.
- * @throws {Error} When validation fails, assets are missing, or `tar` fails.
+ * @throws {Error} When validation fails, assets are missing, the native binary
+ *   and a license file would have the same name in the archive, or `tar` fails.
  *
  * @example
  * ```ts
@@ -136,7 +137,8 @@ export function packagePlugin(pluginDir: string, outDir: string): string {
     }
   }
 
-  for (const name of licenseFiles(root)) {
+  const licenses = licenseFiles(root);
+  for (const name of licenses) {
     fs.copyFileSync(path.join(root, name), path.join(staging, name));
   }
 
@@ -157,6 +159,15 @@ export function packagePlugin(pluginDir: string, outDir: string): string {
       throw new Error(`native binary not found for package: ${src}`);
     }
     const binName = path.basename(src);
+    // The binary is packed at the archive's top, beside the licenses.
+    if (
+      licenses.includes(binName) &&
+      fs.realpathSync(src) !== fs.realpathSync(path.join(root, binName))
+    ) {
+      throw new Error(
+        `the native binary ${src} and the license file ${binName} would have the same name in the archive; rename the binary`,
+      );
+    }
     const dest = assertPathInside(staging, binName);
     fs.copyFileSync(src, dest);
     try {

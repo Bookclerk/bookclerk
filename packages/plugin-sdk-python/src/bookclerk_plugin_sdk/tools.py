@@ -4055,7 +4055,8 @@ def package_plugin(plugin_dir: Path, out_dir: Path) -> Path:
         Path to the created ``.tar.gz`` archive.
 
     Raises:
-        ValueError: If the manifest is invalid.
+        ValueError: If the manifest is invalid, or the native binary and a license
+            file would have the same name in the archive.
         FileNotFoundError: If a required native binary, modules tree, or logo is missing.
         subprocess.CalledProcessError: If ``tar`` fails.
 
@@ -4076,6 +4077,9 @@ def package_plugin(plugin_dir: Path, out_dir: Path) -> Path:
     if staging.exists():
         shutil.rmtree(staging)
     staging.mkdir(parents=True)
+    licenses = license_files(root)
+    for name in licenses:
+        shutil.copy2(resolve_under(root, name), resolve_under(staging, name), follow_symlinks=False)
     runtime = m.get("runtime") or "native"
     if runtime == "native":
         shutil.copy2(toml_path, resolve_under(staging, "plugin.toml"))
@@ -4087,6 +4091,12 @@ def package_plugin(plugin_dir: Path, out_dir: Path) -> Path:
             refuse_symlink_path(root, src)
         if src.is_symlink() or not src.is_file():
             raise FileNotFoundError(f"native binary not found for package: {src}")
+        # The binary is packed at the archive's top, beside the licenses.
+        if src.name in licenses and not src.samefile(resolve_under(root, src.name)):
+            raise ValueError(
+                f"the native binary {src} and the license file {src.name} would have "
+                "the same name in the archive; rename the binary"
+            )
         dest = resolve_under(staging, src.name)
         shutil.copy2(src, dest, follow_symlinks=False)
         os.chmod(dest, 0o755)
@@ -4120,9 +4130,6 @@ def package_plugin(plugin_dir: Path, out_dir: Path) -> Path:
             dest = resolve_under(staging, value)
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dest, follow_symlinks=False)
-
-    for name in license_files(root):
-        shutil.copy2(resolve_under(root, name), resolve_under(staging, name), follow_symlinks=False)
 
     archive_name = f"{stem}.tar.gz"
     # Free-form version may embed path segments; contain under out before write.

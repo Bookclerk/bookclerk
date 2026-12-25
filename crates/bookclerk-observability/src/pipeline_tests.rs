@@ -471,7 +471,11 @@ async fn a_destination_that_asks_gets_exponential_histograms() {
                     assert_eq!(h.data_points[0].count, 1);
                     Some(true)
                 }
-                Some(Data::Histogram(_)) => Some(false),
+                Some(Data::Histogram(h)) => {
+                    // Only this interval's: the last one went out exponential.
+                    assert_eq!(h.data_points[0].count, 1);
+                    Some(false)
+                }
                 _ => None,
             })
             .collect();

@@ -146,6 +146,8 @@ export type Manifest = {
     encoding?: string;
     /** Default metrics temporality: `cumulative` (default) or `delta`. */
     temporality?: string;
+    /** Buckets of the histograms it receives: `explicit` (default) or `exponential`. */
+    histograms?: string;
     /** Largest batch body in bytes (65536 to 491520; default 491520). */
     max_batch_bytes?: number;
     /** Most records in one batch (1 to 100000; default 10000). */

@@ -181,8 +181,12 @@ impl ExponentialHistogram {
         ]
         .into_iter()
         .filter_map(|(a, b)| {
-            let (a, b) = (a.range()?, b.range()?);
-            Some(steps_to_fit(a.0.min(b.0), a.1.max(b.1), self.max_buckets))
+            // A sign only `other` has must fit too: it may keep more buckets.
+            let (low, high) = [a.range(), b.range()]
+                .into_iter()
+                .flatten()
+                .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))?;
+            Some(steps_to_fit(low, high, self.max_buckets))
         })
         .max()
         .unwrap_or(0);
@@ -414,5 +418,17 @@ mod tests {
         let mut empty = ExponentialHistogram::new(1, MAX_BUCKETS);
         empty.merge(&whole);
         assert_eq!(empty, whole);
+    }
+
+    #[test]
+    fn merging_a_finer_histogram_keeps_to_the_receivers_buckets() {
+        for sign in [1.0, -1.0] {
+            let values = [sign, sign * 1.000_02];
+            let fine = of(&values, MAX_BUCKETS);
+            assert!(fine.positive.counts.len() + fine.negative.counts.len() > 20);
+            let mut coarse = of(&[0.0], 20);
+            coarse.merge(&fine);
+            assert_eq!(coarse, of(&[0.0, values[0], values[1]], 20));
+        }
     }
 }

@@ -98,7 +98,8 @@ pub fn license_files(plugin_dir: &Path) -> Result<Vec<String>> {
 /// # Errors
 ///
 /// Returns [`SdkError`] when the manifest is invalid, required binaries /
-/// modules are missing, or archive / checksum I/O fails.
+/// modules are missing, the native binary and a license file would have the
+/// same name in the archive, or archive / checksum I/O fails.
 pub fn package_plugin(plugin_dir: &Path, out_dir: &Path) -> Result<PathBuf> {
     // Operator-selected root: resolve once so a symlinked plugin directory is
     // allowed; only manifest-derived children are constrained below.
@@ -136,8 +137,9 @@ pub fn package_plugin(plugin_dir: &Path, out_dir: &Path) -> Result<PathBuf> {
         }
     }
 
-    for name in license_files(&root)? {
-        std::fs::copy(root.join(&name), staging.join(&name)).map_err(SdkError::from)?;
+    let licenses = license_files(&root)?;
+    for name in &licenses {
+        std::fs::copy(root.join(name), staging.join(name)).map_err(SdkError::from)?;
     }
 
     let archive_stem = match manifest.runtime {
@@ -163,6 +165,17 @@ pub fn package_plugin(plugin_dir: &Path, out_dir: &Path) -> Result<PathBuf> {
                 .file_name()
                 .ok_or_else(|| SdkError::message("binary name"))?
                 .to_os_string();
+            // The binary is packed at the archive's top, beside the licenses.
+            if let Some(name) = licenses.iter().find(|name| bin_name == name.as_str()) {
+                let license = root.join(name).canonicalize().map_err(SdkError::from)?;
+                if license != src.canonicalize().map_err(SdkError::from)? {
+                    return Err(SdkError::message(format!(
+                        "the native binary {} and the license file {name} would have the same \
+                         name in the archive; rename the binary",
+                        src.display()
+                    )));
+                }
+            }
             let dest = join_under_root(&staging, &bin_name)?;
             std::fs::copy(&src, &dest).map_err(SdkError::from)?;
             #[cfg(unix)]
@@ -741,6 +754,47 @@ mode = "deny"
         std::os::unix::fs::symlink("LICENSE-MIT", plugin.join("COPYING")).unwrap();
         let err = package_plugin(&plugin, &dir.path().join("dist")).unwrap_err();
         assert!(err.to_string().contains("symlink"), "{err}");
+    }
+
+    #[test]
+    fn a_native_binary_never_replaces_a_license_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let plugin = dir.path().join("plugin");
+        std::fs::create_dir_all(plugin.join("bin")).unwrap();
+        let manifest = |command: &str| {
+            format!(
+                "api_version = 3\nid = \"native_notice\"\nversion = \"0.0.1\"\n\
+                 runtime = \"native\"\ncommand = \"{command}\"\nentrypoints = [\"cli\"]\n\
+                 [capabilities.network]\nmode = \"deny\"\n"
+            )
+        };
+        std::fs::write(plugin.join("NOTICE"), "terms").unwrap();
+        std::fs::write(plugin.join("bin/NOTICE"), "#!/bin/sh\n").unwrap();
+        std::fs::write(plugin.join("plugin.toml"), manifest("bin/NOTICE")).unwrap();
+        let out = dir.path().join("dist");
+        let err = package_plugin(&plugin, &out).unwrap_err();
+        assert!(err.to_string().contains("rename the binary"), "{err}");
+        assert!(!out.join("SHA256SUMS").exists());
+
+        // One file that is both is packed once, and stays executable.
+        std::fs::write(plugin.join("plugin.toml"), manifest("./NOTICE")).unwrap();
+        let archive = package_plugin(&plugin, &out).unwrap();
+        let unpacked = dir.path().join("unpacked");
+        std::fs::create_dir(&unpacked).unwrap();
+        let status = std::process::Command::new("tar")
+            .arg("-xzf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&unpacked)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let mode = std::fs::metadata(unpacked.join("NOTICE"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o111, 0o111);
     }
 
     #[test]

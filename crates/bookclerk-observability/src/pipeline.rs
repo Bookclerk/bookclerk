@@ -604,10 +604,20 @@ impl Pipeline {
                 return;
             }
             let lanes = self.lanes_for(ObservabilitySignalKind::Metrics);
+            // The built-in delta metrics are taken with both kinds of
+            // histogram every interval, wanted or not, so a destination that
+            // changes its kind gets no observation twice.
             let mut collected: HashMap<
                 (TemporalityKind, HistogramKind),
                 Option<ExportMetricsServiceRequest>,
-            > = HashMap::new();
+            > = [HistogramKind::Explicit, HistogramKind::Exponential]
+                .into_iter()
+                .map(|histograms| {
+                    let temporality = TemporalityKind::Delta;
+                    let request = self.inner.metrics.collect(temporality, histograms);
+                    ((temporality, histograms), request)
+                })
+                .collect();
             // Both temporalities are taken every interval, wanted or not,
             // so the delta series start afresh and the largest-value
             // doubles cover one interval.

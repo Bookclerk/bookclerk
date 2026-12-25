@@ -124,7 +124,7 @@ copyright = "Copyright (c) hotchpotch"
 with = ["bookclerk-demo-seed"]
 texts = ["packaging/notices/texts/mit.txt"]
 
-# Certificates copied into the tunnel plugins.
+# Code and certificates ported or copied into the tunnel plugins.
 [[component]]
 name = "cloudflared (its Origin CA root certificates)"
 license = "Apache-2.0"
@@ -134,10 +134,19 @@ with = ["bookclerk-plugin-ingress-cloudflare-tunnel"]
 texts = ["packaging/notices/texts/apache-2.0.txt"]
 
 [[component]]
-name = "ngrok-go (its root certificate)"
+name = "ngrok-go (its agent messages and root certificate)"
 license = "MIT"
 url = "https://github.com/ngrok/ngrok-go"
 copyright = "Copyright 2022 ngrok, Inc."
 version = "1.12.1"
+with = ["bookclerk-plugin-ingress-ngrok"]
+texts = ["packaging/notices/texts/mit.txt"]
+
+[[component]]
+name = "muxado (its framing)"
+license = "MIT"
+url = "https://github.com/ngrok/muxado"
+copyright = "Copyright 2023 ngrok, Inc."
+version = "2.0.2"
 with = ["bookclerk-plugin-ingress-ngrok"]
 texts = ["packaging/notices/texts/mit.txt"]

@@ -98,6 +98,28 @@ mode = "deny"
     packagePlugin(licensed, path.join(tmp, "dist-licensed")),
   );
 
+  // The binary is packed beside the license files and never replaces one.
+  const named = path.join(tmp, "named");
+  fs.mkdirSync(path.join(named, "bin"), { recursive: true });
+  const nativeToml = (command) => `api_version = 3
+id = "native_notice"
+runtime = "native"
+command = "${command}"
+entrypoints = ["cli"]
+[capabilities.network]
+mode = "deny"
+`;
+  fs.writeFileSync(path.join(named, "NOTICE"), "terms");
+  fs.writeFileSync(path.join(named, "bin", "NOTICE"), "#!/bin/sh\n");
+  fs.writeFileSync(path.join(named, "plugin.toml"), nativeToml("bin/NOTICE"));
+  mustThrow(
+    "packagePlugin refuses a binary named like a license file",
+    () => packagePlugin(named, path.join(tmp, "dist-named")),
+    /rename the binary/,
+  );
+  fs.writeFileSync(path.join(named, "plugin.toml"), nativeToml("./NOTICE"));
+  packagePlugin(named, path.join(tmp, "dist-named"));
+
   // Outside TOML via leaf symlink must be refused before archive publish.
   const tomlOutside = path.join(tmp, "evil-plugin.toml");
   fs.copyFileSync(path.join(plugin, "plugin.toml"), tomlOutside);
