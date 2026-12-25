@@ -62,16 +62,17 @@ use bookclerk_control_plane::{
 };
 use bookclerk_library::ChangeOrigin;
 use bookclerk_library::{
-    parse_progress_cursor, parse_track_path, progress_cursor_token, Bookmark, BookmarkEditBody,
-    CopyTimelineCut, EditionProgress, EditionProgressEdit, EntityKind, LibraryError, LibraryStore,
-    NewBookmarkBody, NewPlaybackSession, OfflineListening, OpenSessionBody, PlaybackChange,
-    PlaybackEdition, PlaybackMs, PlaybackSession, PlaybackSyncBody, PlayedCopy, PositionCopy,
-    ProgressEditBody, ProgressEvent, MAX_PLAYBACK_BODY_BYTES, MAX_PLAYBACK_SYNC_BYTES,
-    MAX_PLAYBACK_TRACKS,
+    parse_progress_cursor, parse_track_path, progress_cursor_token, BookmarkEditBody,
+    BookmarkPlace, CopyTimelineCut, EditionProgress, EditionProgressEdit, EntityKind, LibraryError,
+    LibraryStore, NewBookmarkBody, NewPlaybackSession, OfflineListening, OpenSessionBody,
+    PlaybackChange, PlaybackEdition, PlaybackMs, PlaybackSession, PlaybackSyncBody, PlayedCopy,
+    PlayerKind, PositionCopy, ProgressEditBody, ProgressEvent, MAX_PLAYBACK_BODY_BYTES,
+    MAX_PLAYBACK_SYNC_BYTES, MAX_PLAYBACK_TRACKS,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::api::AppState;
+use crate::bookmark_places::{bookmarks_here, heard_here, language_to_store, PlacedBookmark};
 use crate::http_error::ErrorMessage;
 use crate::library_works::{caller_scope, caller_user_id, read_failed, require_in_scope};
 use crate::node_api::copies::serve_file;
@@ -409,9 +410,15 @@ pub struct BookmarkJson {
     /// The edition it is in.
     #[schema(example = "5d2c8e1a-7b3f-4a6e-9c0d-1e2f3a4b5c6d")]
     edition_id: String,
-    /// The marked place, in milliseconds from the edition's start.
+    /// The marked place, in milliseconds from the edition's start, on the
+    /// timeline of `language`: one made in another language is at the same
+    /// point of the same chapter.
     #[schema(example = 754_000)]
     position_ms: u64,
+    /// The language `position_ms` is measured in (`en`); null when the
+    /// edition's copy has no choice of languages.
+    #[schema(example = json!(null))]
+    language: Option<String>,
     /// The caller's note; may be empty.
     #[schema(example = "The storm")]
     title: String,
@@ -421,11 +428,17 @@ pub struct BookmarkJson {
 }
 
 /// The wire form of a bookmark.
-fn bookmark_json(bookmark: Bookmark) -> BookmarkJson {
+fn bookmark_json(placed: PlacedBookmark) -> BookmarkJson {
+    let PlacedBookmark {
+        bookmark,
+        position,
+        language,
+    } = placed;
     BookmarkJson {
         id: bookmark.id,
         edition_id: bookmark.edition_id,
-        position_ms: bookmark.position.get(),
+        position_ms: position.get(),
+        language,
         title: bookmark.title,
         created_at: bookmark.created_at.to_rfc3339(),
     }
@@ -494,12 +507,15 @@ pub struct PlaybackManifestJson {
     /// known.
     #[schema(example = 41_400_000)]
     duration_ms: Option<u64>,
-    /// The tracks in play order; empty when not playable. A session's
-    /// answer adds the stream paths.
+    /// The tracks in play order, those of `language` when each language
+    /// has files of its own; empty when not playable. A session's answer
+    /// adds the stream paths.
     tracks: Vec<TrackJson>,
     /// The caller's progress; null before they first play it.
     progress: Option<ProgressJson>,
-    /// The caller's bookmarks, in timeline order.
+    /// The caller's bookmarks on the timeline of `language`, in timeline
+    /// order. One made in another language is at the same point of the same
+    /// chapter, and left out when the two languages' chapters do not match.
     bookmarks: Vec<BookmarkJson>,
     /// The chapters the edition plays in `language`, in pre-order, each
     /// ending where the next starts and the last at `duration_ms`; empty
@@ -507,8 +523,8 @@ pub struct PlaybackManifestJson {
     chapters: Vec<bookclerk_library::ChapterSpan>,
     /// The languages the caller can choose between (normalized codes,
     /// `en`), the files' default first: only when this node's copy holds
-    /// a stream per language; empty otherwise, and a player shows no
-    /// choice.
+    /// a stream per language or was written once per language; empty
+    /// otherwise, and a player shows no choice.
     #[schema(example = json!(["en", "es"]))]
     languages: Vec<String>,
     /// The language a session would play and `duration_ms` and `chapters`
@@ -519,7 +535,8 @@ pub struct PlaybackManifestJson {
     language: Option<String>,
 }
 
-/// Query string of `GET /api/library/editions/{id}/playback`.
+/// Query string of `GET /api/library/editions/{id}/playback` and
+/// `GET /api/library/editions/{id}/bookmarks`.
 #[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 #[doc(hidden)]
@@ -530,12 +547,53 @@ pub struct ManifestQuery {
     language: Option<String>,
 }
 
+/// The listener's progress as the copy on `destination` times it
+/// ([`LibraryStore::edition_progress_on`]). Of a copy written once per
+/// language, that is the recording in the language the position was
+/// measured in, whichever plays now.
+///
+/// # Arguments
+///
+/// * `destination` - The destination the copy is on.
+/// * `keys` - The keys the copy plays by default.
+/// * `languages` - What the copy holds.
+///
+/// # Errors
+///
+/// Returns the read error.
+pub(crate) async fn progress_in_copy(
+    library: &LibraryStore,
+    user_id: i64,
+    edition_id: &str,
+    destination: &str,
+    keys: &[String],
+    languages: &CopyLanguages,
+) -> Result<Option<EditionProgress>, LibraryError> {
+    let stored = if languages.written_per_language() {
+        library.edition_progress(user_id, edition_id).await?
+    } else {
+        None
+    };
+    let measured = stored.as_ref().and_then(|p| p.language.as_deref());
+    let played = PlayedCopy {
+        destination,
+        key: languages
+            .own_keys(measured)
+            .unwrap_or(keys)
+            .first()
+            .map(String::as_str),
+    };
+    library
+        .edition_progress_on(user_id, edition_id, played)
+        .await
+}
+
 /// The duration and chapters a copy plays in `language`.
 ///
 /// # Arguments
 ///
 /// * `copy` - The copy's destination and keys; `None` when this node has
-///   none.
+///   none. A language with files of its own is timed by those.
 /// * `languages` - What the copy holds.
 /// * `language` - The language chosen; `None` for a copy without a choice.
 /// * `stored` - The listener's progress, whose reported runtime stands
@@ -572,6 +630,8 @@ pub(crate) async fn timeline(
                 .and_then(PlaybackMs::new)
         })
         .or(edition.runtime);
+    let copy =
+        copy.map(|(destination, keys)| (destination, languages.own_keys(language).unwrap_or(keys)));
     let chapters = chapters_in(
         library,
         &edition.edition_id,
@@ -692,79 +752,82 @@ pub(crate) struct PlayedHere {
 ///
 /// # Errors
 ///
-/// A 500 when the library cannot be read.
-pub(crate) async fn played_here(
+/// Returns the read error.
+pub(crate) async fn played_in(
     state: &AppState,
     library: &LibraryStore,
     user_id: i64,
     edition: &PlaybackEdition,
     asked: Option<&str>,
     route: &'static str,
-) -> Result<PlayedHere, PlaybackError> {
-    let plan = plan_playback(library, user_id, &edition.edition_id)
-        .await
-        .map_err(|err| read_failed(route, &err))?;
-    // The copy this node plays: its destination and its tracks' keys.
-    let (tracks, copy) = match plan {
+) -> Result<PlayedHere, LibraryError> {
+    let plan = plan_playback(library, user_id, &edition.edition_id).await?;
+    // The destination this node plays the copy from, with its default
+    // tracks' keys.
+    let found = match &plan {
         Some(plan) => match owner_destinations(state).await {
-            Ok(destinations) => playable_here(&plan, &destinations)
-                .map(|(destination, tracks)| {
-                    let keys: Vec<String> = tracks.iter().map(|track| track.key.clone()).collect();
-                    (
-                        tracks_json(tracks, None),
-                        Some((destination.id.clone(), keys)),
-                    )
-                })
-                .unwrap_or_default(),
+            Ok(destinations) => playable_here(plan, &destinations).map(|(destination, tracks)| {
+                let keys: Vec<String> = tracks.iter().map(|track| track.key.clone()).collect();
+                (plan, destination.id.clone(), keys)
+            }),
             Err(err) => {
                 tracing::warn!(error = %err, route, "no output destination to play from");
-                (Vec::new(), None)
+                None
             }
         },
-        None => (Vec::new(), None),
-    };
-    let cut = match &copy {
-        Some((destination, keys)) => library
-            .copy_cut(
-                &edition.edition_id,
-                destination,
-                keys.first().map(String::as_str),
-            )
-            .await
-            .map_err(|err| read_failed(route, &err))?,
         None => None,
     };
-    // Where the listener is in the copy a session here would play.
-    let progress = match &copy {
-        Some((destination, keys)) => {
-            let played = PlayedCopy {
-                destination,
-                key: keys.first().map(String::as_str),
-            };
-            library
-                .edition_progress_on(user_id, &edition.edition_id, played)
-                .await
-        }
-        None => library.edition_progress(user_id, &edition.edition_id).await,
-    }
-    .map_err(|err| read_failed(route, &err))?;
-    let played = copy
-        .as_ref()
-        .map(|(destination, keys)| (destination.as_str(), keys.as_slice()));
-    let languages = match played {
-        Some((destination, keys)) => {
-            CopyLanguages::read(library, &edition.edition_id, destination, keys)
-                .await
-                .map_err(|err| read_failed(route, &err))?
+    let languages = match &found {
+        Some((plan, destination, _)) => {
+            CopyLanguages::read_plan(library, plan, destination).await?
         }
         None => CopyLanguages::default(),
     };
+    // Where the listener is in the copy a session here would play.
+    let progress = match &found {
+        Some((plan, destination, keys)) => {
+            progress_in_copy(
+                library,
+                user_id,
+                &plan.edition_id,
+                destination,
+                keys,
+                &languages,
+            )
+            .await
+        }
+        None => library.edition_progress(user_id, &edition.edition_id).await,
+    }?;
     let language = languages.choose(
         asked,
         progress.as_ref().and_then(|p| p.language.as_deref()),
         &[],
         edition.language.as_deref(),
     );
+    // The tracks that play, which are the language's own where the copy
+    // was written once per language.
+    let (tracks, copy) = found
+        .and_then(|(plan, destination, _)| {
+            let (tracks, _) = plan.playing_in(&destination, language.as_deref())?;
+            let keys: Vec<String> = tracks.iter().map(|track| track.key.clone()).collect();
+            Some((tracks_json(tracks, None), Some((destination, keys))))
+        })
+        .unwrap_or_default();
+    let cut = match &copy {
+        Some((destination, keys)) => {
+            library
+                .copy_cut(
+                    &edition.edition_id,
+                    destination,
+                    keys.first().map(String::as_str),
+                )
+                .await?
+        }
+        None => None,
+    };
+    let played = copy
+        .as_ref()
+        .map(|(destination, keys)| (destination.as_str(), keys.as_slice()));
     let (duration, chapters) = timeline(
         library,
         edition,
@@ -773,8 +836,7 @@ pub(crate) async fn played_here(
         language.as_deref(),
         progress.as_ref(),
     )
-    .await
-    .map_err(|err| read_failed(route, &err))?;
+    .await?;
     Ok(PlayedHere {
         tracks,
         progress,
@@ -785,6 +847,24 @@ pub(crate) async fn played_here(
         duration,
         chapters,
     })
+}
+
+/// [`played_in`] for a route of the web API.
+///
+/// # Errors
+///
+/// A 500 when the library cannot be read.
+pub(crate) async fn played_here(
+    state: &AppState,
+    library: &LibraryStore,
+    user_id: i64,
+    edition: &PlaybackEdition,
+    asked: Option<&str>,
+    route: &'static str,
+) -> Result<PlayedHere, PlaybackError> {
+    played_in(state, library, user_id, edition, asked, route)
+        .await
+        .map_err(|err| read_failed(route, &err))
 }
 
 /// Reads whether and what the caller may play of an edition, with their
@@ -813,6 +893,14 @@ pub(crate) async fn get_edition_playback(
     let user_id = listener(&state, &headers).await?;
     let library = state.library_snapshot().await;
     let edition = edition_in_scope(&state, &library, &headers, &id, ROUTE).await?;
+    let here = played_here(&state, &library, user_id, &edition, asked.as_deref(), ROUTE).await?;
+    let bookmarks = library
+        .list_bookmarks(user_id, &edition.edition_id)
+        .await
+        .map_err(|err| read_failed(ROUTE, &err))?;
+    let bookmarks = bookmarks_here(&library, &edition, &here, bookmarks)
+        .await
+        .map_err(|err| read_failed(ROUTE, &err))?;
     let PlayedHere {
         tracks,
         progress,
@@ -822,11 +910,7 @@ pub(crate) async fn get_edition_playback(
         language,
         duration,
         chapters,
-    } = played_here(&state, &library, user_id, &edition, asked.as_deref(), ROUTE).await?;
-    let bookmarks = library
-        .list_bookmarks(user_id, &edition.edition_id)
-        .await
-        .map_err(|err| read_failed(ROUTE, &err))?;
+    } = here;
     Ok(Json(PlaybackManifestJson {
         chapters,
         languages: languages.languages().to_vec(),
@@ -868,8 +952,8 @@ pub struct SessionJson {
     /// and the player opens a new one.
     #[schema(example = 86_400)]
     idle_secs: i64,
-    /// The language the session plays, one of `languages`; null when the
-    /// files hold one stream each. Read the manifest with this `language`
+    /// The language the session plays, one of `languages`; null when there
+    /// is no choice. Read the manifest with this `language`
     /// for the chapters it plays.
     #[schema(example = "es")]
     language: Option<String>,
@@ -941,10 +1025,6 @@ pub(crate) async fn post_session(
         unavailable()
     })?;
     let (destination, tracks) = playable_here(&plan, &destinations).ok_or_else(not_playable)?;
-    let digest = plan
-        .digest(&destination.id)
-        .ok_or_else(not_playable)?
-        .to_string();
     let files_dir = state.config.read().await.paths().files_dir.clone();
     let this_node = load_or_create_node_identity(&files_dir).map_err(|err| {
         tracing::warn!(error = %err, route = ROUTE, "no node identity to play from");
@@ -956,17 +1036,19 @@ pub(crate) async fn post_session(
     }
     let keys: Vec<String> = tracks.iter().map(|track| track.key.clone()).collect();
     let copy = Some((destination.id.as_str(), keys.as_slice()));
-    let languages = CopyLanguages::read(&library, &edition.edition_id, &destination.id, &keys)
+    let languages = CopyLanguages::read_plan(&library, &plan, &destination.id)
         .await
         .map_err(|err| read_failed(ROUTE, &err))?;
-    let played = PlayedCopy {
-        destination: &destination.id,
-        key: keys.first().map(String::as_str),
-    };
-    let stored = library
-        .edition_progress_on(user_id, &edition.edition_id, played)
-        .await
-        .map_err(|err| read_failed(ROUTE, &err))?;
+    let stored = progress_in_copy(
+        &library,
+        user_id,
+        &edition.edition_id,
+        &destination.id,
+        &keys,
+        &languages,
+    )
+    .await
+    .map_err(|err| read_failed(ROUTE, &err))?;
     let language = languages.choose(
         open.language.as_deref(),
         stored.as_ref().and_then(|p| p.language.as_deref()),
@@ -983,13 +1065,22 @@ pub(crate) async fn post_session(
     )
     .await
     .map_err(|err| read_failed(ROUTE, &err))?;
+    // The language's own files, where the copy was written once per
+    // language.
+    let (tracks, digest) = plan
+        .playing_in(&destination.id, language.as_deref())
+        .ok_or_else(not_playable)?;
+    let played = PlayedCopy {
+        destination: &destination.id,
+        key: tracks.first().map(|track| track.key.as_str()),
+    };
     let session = library
         .open_playback_session(NewPlaybackSession {
             user_id,
             edition_id: &edition.edition_id,
             serving_node_id: &this_node.node_id,
             played,
-            files_digest: &digest,
+            files_digest: digest,
             client_kind: open.player,
             client_name: &open.player_name,
             language: language.as_deref(),
@@ -1535,7 +1626,8 @@ pub(crate) async fn delete_progress(
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 #[doc(hidden)]
 pub struct BookmarksJson {
-    /// The caller's bookmarks in the edition, in timeline order.
+    /// The caller's bookmarks in the edition, in timeline order, less
+    /// those with no counterpart in the language listed.
     bookmarks: Vec<BookmarkJson>,
 }
 
@@ -1543,9 +1635,10 @@ pub struct BookmarksJson {
 #[utoipa::path(
     get,
     path = "/api/library/editions/{id}/bookmarks",
-    params(("id" = String, Path, description = "Edition id.")),
+    params(("id" = String, Path, description = "Edition id."), ManifestQuery),
     responses(
         (status = 200, description = "The caller's bookmarks, in timeline order.", body = BookmarksJson),
+        (status = 400, description = "The language is not 2 or 3 lowercase letters.", body = ErrorMessage, example = json!({"error": "language must be 2 or 3 lowercase letters"})),
         (status = 401, description = "The session ended.", body = ErrorMessage, example = json!({"error": "sign in again"})),
         (status = 403, description = "The session has no library user.", body = ErrorMessage, example = json!({"error": "this session has no library user to keep listening state for"})),
         (status = 404, description = "No such edition.", body = ErrorMessage, example = json!({"error": "edition 5d2c8e1a-7b3f-4a6e-9c0d-1e2f3a4b5c6d not found"})),
@@ -1556,8 +1649,10 @@ pub(crate) async fn list_edition_bookmarks(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
+    Query(query): Query<ManifestQuery>,
 ) -> Result<Json<BookmarksJson>, PlaybackError> {
     const ROUTE: &str = "GET /api/library/editions/{id}/bookmarks";
+    let asked = language_param(query.language)?;
     let user_id = listener(&state, &headers).await?;
     let library = state.library_snapshot().await;
     let edition = edition_in_scope(&state, &library, &headers, &id, ROUTE).await?;
@@ -1565,6 +1660,15 @@ pub(crate) async fn list_edition_bookmarks(
         .list_bookmarks(user_id, &edition.edition_id)
         .await
         .map_err(|err| read_failed(ROUTE, &err))?;
+    let bookmarks = if bookmarks.is_empty() {
+        Vec::new()
+    } else {
+        let here =
+            played_here(&state, &library, user_id, &edition, asked.as_deref(), ROUTE).await?;
+        bookmarks_here(&library, &edition, &here, bookmarks)
+            .await
+            .map_err(|err| read_failed(ROUTE, &err))?
+    };
     Ok(Json(BookmarksJson {
         bookmarks: bookmarks.into_iter().map(bookmark_json).collect(),
     }))
@@ -1578,7 +1682,7 @@ pub(crate) async fn list_edition_bookmarks(
     request_body = NewBookmarkBody,
     responses(
         (status = 200, description = "The new bookmark.", body = BookmarkJson),
-        (status = 400, description = "The position is past sixty days, or the title is too long or has control characters.", body = ErrorMessage, example = json!({"error": "title must be at most 200 bytes"})),
+        (status = 400, description = "The position is past sixty days, the title is too long or has control characters, or the language is not 2 or 3 lowercase letters.", body = ErrorMessage, example = json!({"error": "title must be at most 200 bytes"})),
         (status = 413, description = "The body is over 4096 bytes.", body = ErrorMessage, example = json!({"error": "the body is at most 4096 bytes"})),
         (status = 401, description = "The session ended.", body = ErrorMessage, example = json!({"error": "sign in again"})),
         (status = 403, description = "The session has no library user.", body = ErrorMessage, example = json!({"error": "this session has no library user to keep listening state for"})),
@@ -1599,8 +1703,24 @@ pub(crate) async fn post_edition_bookmark(
     let user_id = listener(&state, &headers).await?;
     let library = state.library_snapshot().await;
     let edition = edition_in_scope(&state, &library, &headers, &id, ROUTE).await?;
+    let asked = new.language.as_deref();
+    let here = heard_here(
+        &state,
+        &library,
+        user_id,
+        &edition,
+        asked,
+        PlayerKind::Web,
+        ROUTE,
+    )
+    .await
+    .map_err(|err| read_failed(ROUTE, &err))?;
+    let place = BookmarkPlace {
+        position: new.position,
+        language: language_to_store(&here, asked),
+    };
     let bookmark = library
-        .add_bookmark(user_id, &edition.edition_id, new.position, &new.title)
+        .add_bookmark(user_id, &edition.edition_id, place, &new.title)
         .await
         .map_err(|err| write_failed(ROUTE, &err))?
         .ok_or_else(|| {
@@ -1613,7 +1733,7 @@ pub(crate) async fn post_edition_bookmark(
             )
         })?;
     crate::live::poke(bookclerk_control_plane::LiveTopic::Playback);
-    Ok(Json(bookmark_json(bookmark)))
+    Ok(Json(bookmark_json(PlacedBookmark::as_made(bookmark))))
 }
 
 /// The 404 a bookmark that is not the caller's gets.
@@ -1621,7 +1741,9 @@ fn no_bookmark() -> PlaybackError {
     refuse(StatusCode::NOT_FOUND, "unknown_bookmark")
 }
 
-/// Changes one of the caller's bookmarks.
+/// Changes one of the caller's bookmarks. The answer's place is on the
+/// timeline of the language the caller plays, or where the bookmark was
+/// made when it has no counterpart there.
 #[utoipa::path(
     put,
     path = "/api/playback/bookmarks/{id}",
@@ -1629,7 +1751,7 @@ fn no_bookmark() -> PlaybackError {
     request_body = BookmarkEditBody,
     responses(
         (status = 200, description = "The bookmark after the change.", body = BookmarkJson),
-        (status = 400, description = "The position is past sixty days, or the title is too long or has control characters.", body = ErrorMessage, example = json!({"error": "title must be at most 200 bytes"})),
+        (status = 400, description = "The position is past sixty days, the title is too long or has control characters, or the language is not 2 or 3 lowercase letters.", body = ErrorMessage, example = json!({"error": "title must be at most 200 bytes"})),
         (status = 413, description = "The body is over 4096 bytes.", body = ErrorMessage, example = json!({"error": "the body is at most 4096 bytes"})),
         (status = 403, description = "The session has no library user.", body = ErrorMessage, example = json!({"error": "this session has no library user to keep listening state for"})),
         (status = 404, description = "No such bookmark of the caller's (`unknown_bookmark`).", body = ErrorMessage, example = json!({"error": "unknown_bookmark"})),
@@ -1648,18 +1770,46 @@ pub(crate) async fn put_bookmark(
     let user_id = listener(&state, &headers).await?;
     let path = parse_track_path(&id, "0").ok_or_else(no_bookmark)?;
     let library = state.library_snapshot().await;
+    let edition_id = library
+        .bookmark(&path.session_id)
+        .await
+        .map_err(|err| read_failed(ROUTE, &err))?
+        .filter(|bookmark| bookmark.user_id == user_id)
+        .ok_or_else(no_bookmark)?
+        .edition_id;
+    let edition = library
+        .playback_edition(&edition_id)
+        .await
+        .map_err(|err| read_failed(ROUTE, &err))?
+        .ok_or_else(no_bookmark)?;
+    let asked = edit.language.as_deref();
+    let here = heard_here(
+        &state,
+        &library,
+        user_id,
+        &edition,
+        asked,
+        PlayerKind::Web,
+        ROUTE,
+    )
+    .await
+    .map_err(|err| read_failed(ROUTE, &err))?;
+    let place = edit.position.map(|position| BookmarkPlace {
+        position,
+        language: language_to_store(&here, asked),
+    });
     let bookmark = library
-        .edit_bookmark(
-            user_id,
-            &path.session_id,
-            edit.position,
-            edit.title.as_deref(),
-        )
+        .edit_bookmark(user_id, &path.session_id, place, edit.title.as_deref())
         .await
         .map_err(|err| write_failed(ROUTE, &err))?
         .ok_or_else(no_bookmark)?;
     crate::live::poke(bookclerk_control_plane::LiveTopic::Playback);
-    Ok(Json(bookmark_json(bookmark)))
+    let placed = bookmarks_here(&library, &edition, &here, vec![bookmark.clone()])
+        .await
+        .map_err(|err| read_failed(ROUTE, &err))?
+        .pop()
+        .unwrap_or_else(|| PlacedBookmark::as_made(bookmark));
+    Ok(Json(bookmark_json(placed)))
 }
 
 /// Removes one of the caller's bookmarks.

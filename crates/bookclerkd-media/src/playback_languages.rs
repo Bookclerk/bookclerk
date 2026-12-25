@@ -10,11 +10,30 @@
 //! particular, and so does a copy with a file of several streams in a
 //! container that has no single-stream view yet (Matroska, WebM): it plays
 //! that file's default stream.
+//!
+//! A copy the library wrote once per language (an MP3 or Opus copy, whose
+//! format holds one stream) has files of its own for each language
+//! instead: the listener chooses between those recordings, and a session
+//! streams the files of the one it plays.
 
+use bookclerk_control_plane::{PlaybackPlan, PlaybackRecording, PlaybackTrack};
 use bookclerk_library::{
     AudioStream, ChapterLanguage, EditionChapters, LibraryError, LibraryStore, PlaybackEdition,
-    PlaybackMs, ProbedAudioFile,
+    PlaybackMs, ProbedAudioFile, MAX_PLAYBACK_TRACKS,
 };
+
+/// The files of one language's recording of a copy written once per
+/// language.
+#[derive(Debug, Clone)]
+struct Recording {
+    /// The language it was written in (a normalized code).
+    language: String,
+    /// Its tracks' storage keys, in play order.
+    keys: Vec<String>,
+    /// Each track's probed file, in play order; `None` for a file the
+    /// library has no row of.
+    files: Vec<Option<ProbedAudioFile>>,
+}
 
 /// What one copy's files hold, in play order.
 #[derive(Debug, Clone, Default)]
@@ -24,8 +43,29 @@ pub struct CopyLanguages {
     files: Vec<Option<ProbedAudioFile>>,
     /// The languages the copy reads in, the first file's default stream's
     /// first; empty unless some file holds more than one stream and the
-    /// streams read in at least two languages.
+    /// streams read in at least two languages, or the copy was written
+    /// once per language.
     languages: Vec<String>,
+    /// The recordings of a copy written once per language, the one that
+    /// plays by default first; empty for any other copy.
+    recordings: Vec<Recording>,
+}
+
+/// The probed file of each of `keys` on `destination`, in order; `None`
+/// for a key no file is recorded at.
+fn probed_at(
+    files: &[ProbedAudioFile],
+    destination: &str,
+    keys: &[String],
+) -> Vec<Option<ProbedAudioFile>> {
+    keys.iter()
+        .map(|key| {
+            files
+                .iter()
+                .find(|file| file.destination == destination && &file.storage_key == key)
+                .cloned()
+        })
+        .collect()
 }
 
 impl CopyLanguages {
@@ -45,18 +85,68 @@ impl CopyLanguages {
         Ok(Self::of(&files, destination, keys))
     }
 
+    /// What `plan` plays on `destination`: [`Self::read`] over its default
+    /// tracks, with the recordings to choose between where the copy there
+    /// was written once per language.
+    ///
+    /// # Errors
+    ///
+    /// Returns the read error.
+    pub async fn read_plan(
+        library: &LibraryStore,
+        plan: &PlaybackPlan,
+        destination: &str,
+    ) -> Result<Self, LibraryError> {
+        let files = library.edition_audio_files(&plan.edition_id).await?;
+        Ok(Self::of_plan(&files, plan, destination))
+    }
+
+    /// [`Self::read_plan`] over files already read.
+    #[must_use]
+    pub fn of_plan(files: &[ProbedAudioFile], plan: &PlaybackPlan, destination: &str) -> Self {
+        let default: &[PlaybackTrack] = plan
+            .destinations
+            .get(destination)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        Self::of_recordings(files, destination, default, plan.recordings_on(destination))
+    }
+
+    /// The copy on `destination` that plays `default`, or one of
+    /// `recordings` once there are at least two of them.
+    fn of_recordings(
+        files: &[ProbedAudioFile],
+        destination: &str,
+        default: &[PlaybackTrack],
+        recordings: &[PlaybackRecording],
+    ) -> Self {
+        let keys_of = |tracks: &[PlaybackTrack]| -> Vec<String> {
+            tracks.iter().map(|track| track.key.clone()).collect()
+        };
+        let mut read = Self::of(files, destination, &keys_of(default));
+        let recordings: Vec<Recording> = recordings
+            .iter()
+            .filter(|recording| recording.tracks.len() <= MAX_PLAYBACK_TRACKS)
+            .map(|recording| {
+                let keys = keys_of(&recording.tracks);
+                Recording {
+                    language: recording.language.clone(),
+                    files: probed_at(files, destination, &keys),
+                    keys,
+                }
+            })
+            .collect();
+        if recordings.len() > 1 {
+            read.languages = recordings.iter().map(|r| r.language.clone()).collect();
+            read.recordings = recordings;
+        }
+        read
+    }
+
     /// [`Self::read`] over files already read.
     #[must_use]
     pub fn of(files: &[ProbedAudioFile], destination: &str, keys: &[String]) -> Self {
-        let files: Vec<Option<ProbedAudioFile>> = keys
-            .iter()
-            .map(|key| {
-                files
-                    .iter()
-                    .find(|file| file.destination == destination && &file.storage_key == key)
-                    .cloned()
-            })
-            .collect();
+        let files = probed_at(files, destination, keys);
         // Only an MP4 has a single-stream view to serve, so a copy with a
         // file of several streams in another container (Matroska, WebM)
         // plays its default stream and offers no choice.
@@ -87,7 +177,40 @@ impl CopyLanguages {
         if languages.len() < 2 {
             languages.clear();
         }
-        Self { files, languages }
+        Self {
+            files,
+            languages,
+            recordings: Vec::new(),
+        }
+    }
+
+    /// The recording in `language`, of a copy written once per language.
+    fn recording(&self, language: Option<&str>) -> Option<&Recording> {
+        self.recordings
+            .iter()
+            .find(|recording| Some(recording.language.as_str()) == language)
+    }
+
+    /// The files that play in `language`: its own recording's, else the
+    /// copy's default ones.
+    fn files_in(&self, language: Option<&str>) -> &[Option<ProbedAudioFile>] {
+        self.recording(language)
+            .map_or(&self.files, |recording| &recording.files)
+    }
+
+    /// The keys of the files `language` was written in on its own; `None`
+    /// when every language plays from the copy's one set of files.
+    #[must_use]
+    pub fn own_keys(&self, language: Option<&str>) -> Option<&[String]> {
+        self.recording(language)
+            .map(|recording| recording.keys.as_slice())
+    }
+
+    /// True for a copy written once per language: which files play depends
+    /// on the language chosen.
+    #[must_use]
+    pub fn written_per_language(&self) -> bool {
+        !self.recordings.is_empty()
     }
 
     /// The languages a listener can pick between; empty when there is no
@@ -133,9 +256,13 @@ impl CopyLanguages {
 
     /// The language of the first file's default stream: the one a player
     /// that picks none hears, and so the one a position recorded with no
-    /// language was measured in.
+    /// language was measured in. Of a copy written once per language, the
+    /// language its default files were written in.
     #[must_use]
     pub fn default_language(&self) -> Option<&str> {
+        if let Some(default) = self.recordings.first() {
+            return Some(&default.language);
+        }
         self.files
             .iter()
             .flatten()
@@ -148,7 +275,7 @@ impl CopyLanguages {
     /// more than one: a file with one stream is served whole.
     #[must_use]
     pub fn stream_for(&self, index: usize, language: Option<&str>) -> Option<&AudioStream> {
-        let file = self.files.get(index)?.as_ref()?;
+        let file = self.files_in(language).get(index)?.as_ref()?;
         if file.streams.len() < 2 {
             return None;
         }
@@ -159,10 +286,23 @@ impl CopyLanguages {
     /// it through: only an MP4 does.
     #[must_use]
     pub fn view_for(&self, index: usize, language: Option<&str>) -> Option<&AudioStream> {
-        let probe = self.files.get(index)?.as_ref()?.probe.as_ref()?;
+        let file = self.files_in(language).get(index)?.as_ref()?;
+        let probe = file.probe.as_ref()?;
         (probe.content_type == "audio/mp4")
             .then(|| self.stream_for(index, language))
             .flatten()
+    }
+
+    /// How long track `index` plays in `language`, where the copy offers a
+    /// choice of languages and the stream that plays states it.
+    #[must_use]
+    pub fn track_ms(&self, index: usize, language: &str) -> Option<u64> {
+        let language = Some(language);
+        let stream = match self.recording(language) {
+            Some(recording) => recording.files.get(index)?.as_ref()?.stream_in(language),
+            None => self.stream_for(index, language),
+        };
+        stream?.duration_ms
     }
 
     /// The copy's running time in `language`: each file's stream in that
@@ -170,7 +310,7 @@ impl CopyLanguages {
     /// summed; `None` when a file states none.
     #[must_use]
     pub fn duration_ms(&self, language: Option<&str>) -> Option<u64> {
-        self.files.iter().try_fold(0u64, |sum, file| {
+        self.files_in(language).iter().try_fold(0u64, |sum, file| {
             let file = file.as_ref()?;
             let stream = file.stream_in(language)?;
             Some(sum.saturating_add(stream.duration_ms?))

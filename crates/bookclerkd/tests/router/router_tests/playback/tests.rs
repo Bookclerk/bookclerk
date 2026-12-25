@@ -1198,6 +1198,282 @@ fn chapters(entries: &[(&str, u64)]) -> bookclerk_library::ChapterList {
     .expect("list")
 }
 
+/// A copy written once per language (MP3 here) plays each language from its
+/// own file: the manifest offers both, a Spanish session streams the Spanish
+/// file, places move between the languages by chapter, and a bookmark keeps
+/// the language it was made in while each language lists it on its own
+/// timeline (#1969, #1976).
+#[tokio::test]
+async fn a_copy_written_once_per_language_plays_the_file_asked_for() {
+    use bookclerk_library::{ChapterClaimWrite, ChapterLanguage, ChapterSource, FileProbe};
+    const EN: &str = "Ann Author/Two/Two (en).mp3";
+    const ES: &str = "Ann Author/Two/Two (es).mp3";
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let world = world().await;
+    let english_bytes = audio();
+    let spanish_bytes: Vec<u8> = english_bytes.iter().rev().copied().collect();
+    let id = edition(
+        &world,
+        "B0PLAYEACH",
+        "Two",
+        "Ann Author",
+        Some((EN, &english_bytes)),
+    )
+    .await;
+    std::fs::write(world.out.path().join(ES), &spanish_bytes).unwrap();
+    let owner = world
+        .store
+        .edition_file("local", EN)
+        .await
+        .unwrap()
+        .unwrap()
+        .owner;
+    let copy = bookclerk_config::OutputCopy::parse("mp3:64k").unwrap();
+    let writer = bookclerk_library::AcquireWriter::for_run();
+    for (key, role, language, ms) in [
+        (EN, FileRole::Audio, "en", 100_000),
+        (ES, FileRole::Part, "es", 120_000),
+    ] {
+        world
+            .store
+            .record_run_edition_file(
+                "local",
+                key,
+                &owner,
+                role,
+                Some(&copy),
+                Some(language),
+                None,
+                &writer,
+            )
+            .await
+            .unwrap();
+        // The first file's record was there before this write took it over.
+        assert!(world
+            .store
+            .set_written_file_language("local", key, &owner, &writer, Some(language))
+            .await
+            .unwrap());
+        assert!(world
+            .store
+            .set_edition_file_probe(
+                "local",
+                key,
+                &owner,
+                &FileProbe {
+                    content_type: "audio/mpeg".into(),
+                    bitrate_kbps: None,
+                    lossless: false,
+                    source_store: None,
+                },
+                &[bookclerk_library::AudioStream {
+                    language: Some(language.into()),
+                    is_default: true,
+                    duration_ms: Some(ms),
+                    ..bookclerk_library::AudioStream::default()
+                }],
+            )
+            .await
+            .unwrap());
+    }
+    for (list, runtime_ms, language) in [
+        (
+            chapters(&[("One", 0), ("Two", 50_000)]),
+            100_000,
+            ChapterLanguage::Edition,
+        ),
+        (
+            chapters(&[("Uno", 0), ("Dos", 70_000)]),
+            120_000,
+            ChapterLanguage::Other("es".into()),
+        ),
+    ] {
+        world
+            .store
+            .record_chapter_claim(
+                &id,
+                &ChapterClaimWrite {
+                    source: ChapterSource::Processed { input: None },
+                    list,
+                    runtime_ms: Some(runtime_ms),
+                    language,
+                },
+            )
+            .await
+            .unwrap();
+    }
+    world.store.resolve_edition_chapters(&id).await.unwrap();
+    let riley = world.riley.as_str();
+    let manifest_uri = format!("/api/library/editions/{id}/playback");
+
+    // Each language is one track of its own, never both in a row.
+    let manifest = get(&world, &manifest_uri, Some(riley)).await.json();
+    assert_eq!(manifest["languages"], json!(["en", "es"]));
+    assert_eq!(manifest["language"], "en");
+    assert_eq!(manifest["duration_ms"], 100_000);
+    assert_eq!(manifest["tracks"].as_array().unwrap().len(), 1);
+    let answer = post(
+        &world,
+        "/api/playback/sessions",
+        Some(riley),
+        json!({"edition_id": id, "language": "es"}),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+    let session = answer.json();
+    assert_eq!(session["language"], "es");
+    assert_eq!(session["duration_ms"], 120_000);
+    assert_eq!(session["tracks"].as_array().unwrap().len(), 1);
+    let track = session["tracks"][0]["path"].as_str().unwrap();
+    let whole = get(&world, track, Some(riley)).await;
+    assert_eq!(whole.status, StatusCode::OK);
+    assert_eq!(whole.headers[header::CONTENT_TYPE], "audio/mpeg");
+    assert_eq!(whole.bytes, spanish_bytes);
+
+    // A bookmark in the open Spanish session needs no language said.
+    let bookmarks = format!("/api/library/editions/{id}/bookmarks");
+    let made = post(
+        &world,
+        &bookmarks,
+        Some(riley),
+        json!({"position_ms": 75_000, "title": "La puerta"}),
+    )
+    .await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.json());
+    let made = made.json();
+    assert_eq!(made["language"], "es");
+    assert_eq!(made["position_ms"], 75_000);
+
+    let session_id = session["session_id"].as_str().unwrap();
+    let closed = post(
+        &world,
+        &format!("/api/playback/sessions/{session_id}/close"),
+        Some(riley),
+        json!({"position_ms": 75_000, "listened_ms": 1_000}),
+    )
+    .await;
+    assert_eq!(closed.status, StatusCode::OK, "{}", closed.json());
+    let english = post(
+        &world,
+        "/api/playback/sessions",
+        Some(riley),
+        json!({"edition_id": id, "language": "en"}),
+    )
+    .await
+    .json();
+    assert_eq!(english["language"], "en");
+    assert_eq!(english["position_ms"], 55_000, "mapped by chapter");
+    let track = english["tracks"][0]["path"].as_str().unwrap();
+    assert_eq!(
+        get(&world, track, Some(riley)).await.bytes,
+        english_bytes,
+        "the English file"
+    );
+
+    // Another in English, then each language lists both on its timeline.
+    let answer = post(
+        &world,
+        &bookmarks,
+        Some(riley),
+        json!({"position_ms": 25_000, "language": "en"}),
+    )
+    .await;
+    assert_eq!(answer.json()["language"], "en");
+    let places = |answer: Value| -> Vec<(String, u64)> {
+        answer["bookmarks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|mark| {
+                (
+                    mark["language"].as_str().unwrap().to_owned(),
+                    mark["position_ms"].as_u64().unwrap(),
+                )
+            })
+            .collect()
+    };
+    for (language, expected) in [("en", [25_000, 55_000]), ("es", [35_000, 75_000])] {
+        let expected = expected.map(|ms| (language.to_owned(), ms));
+        for uri in [&bookmarks, &manifest_uri] {
+            let listed = get(&world, &format!("{uri}?language={language}"), Some(riley)).await;
+            assert_eq!(listed.status, StatusCode::OK, "{}", listed.json());
+            assert_eq!(places(listed.json()), expected, "{uri} {language}");
+        }
+    }
+    // One that names no language stays at the same time in both.
+    world
+        .store
+        .add_bookmark(
+            world.riley_id,
+            &id,
+            bookclerk_library::BookmarkPlace {
+                position: bookclerk_library::PlaybackMs::new(30_000).unwrap(),
+                language: None,
+            },
+            "Older",
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    for language in ["en", "es"] {
+        let uri = format!("{bookmarks}?language={language}");
+        let listed = places(get(&world, &uri, Some(riley)).await.json());
+        assert_eq!(listed.len(), 3, "{listed:?}");
+        assert!(
+            listed.contains(&(language.to_owned(), 30_000)),
+            "{listed:?}"
+        );
+    }
+    // Renaming one answers its place in the language named, and leaves
+    // the stored place alone.
+    let one = format!("/api/playback/bookmarks/{}", made["id"].as_str().unwrap());
+    let renamed = send(
+        &world,
+        Method::PUT,
+        &one,
+        Some(riley),
+        Some(json!({"title": "The door", "language": "en"})),
+        None,
+    )
+    .await;
+    assert_eq!(renamed.status, StatusCode::OK, "{}", renamed.json());
+    assert_eq!(renamed.json()["position_ms"], 55_000);
+    assert_eq!(renamed.json()["title"], "The door");
+    let stored = world
+        .store
+        .list_bookmarks(world.riley_id, &id)
+        .await
+        .unwrap();
+    let door = stored.iter().find(|mark| mark.title == "The door").unwrap();
+    assert_eq!(door.position.get(), 75_000);
+    assert_eq!(door.language.as_deref(), Some("es"));
+    // Moving it does change the language it is in.
+    let moved = send(
+        &world,
+        Method::PUT,
+        &one,
+        Some(riley),
+        Some(json!({"position_ms": 60_000, "language": "en"})),
+        None,
+    )
+    .await;
+    assert_eq!(moved.json()["position_ms"], 60_000);
+    let stored = world
+        .store
+        .list_bookmarks(world.riley_id, &id)
+        .await
+        .unwrap();
+    let door = stored.iter().find(|mark| mark.title == "The door").unwrap();
+    assert_eq!(
+        (door.position.get(), door.language.as_deref()),
+        (60_000, Some("en"))
+    );
+    for bad in ["Spanish", "ES"] {
+        let refused = get(&world, &format!("{bookmarks}?language={bad}"), Some(riley)).await;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+}
+
 /// An MP4 holding an English and a Spanish reading plays one language
 /// per session: the manifest offers both, each with its own chapters and
 /// running time; a Spanish session streams a file holding the Spanish
