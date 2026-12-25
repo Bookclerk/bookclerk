@@ -959,11 +959,13 @@ def workerd_guest_dirs(workspace: Path) -> list[Path]:
 # source was deleted does not survive the rebuild unnoticed.
 _CLEAR_MODULES = "import shutil; shutil.rmtree('modules', ignore_errors=True)"
 
-# Fails when the rebuilt `modules/` differs from the committed one in any way:
-# a changed or deleted tracked file, or a new untracked one.
+# Fails when the rebuilt `modules/`, or the list of npm packages bundled into
+# it, differs from the committed one in any way: a changed or deleted tracked
+# file, or a new untracked one.
 _MODULES_DRIFT = (
     "import subprocess, sys; "
-    "out = subprocess.run(['git', 'status', '--porcelain', '--untracked-files=all', '--', 'modules'], "
+    "out = subprocess.run(['git', 'status', '--porcelain', '--untracked-files=all', '--', 'modules', "
+    "'third-party-licenses.json'], "
     "capture_output=True, text=True, check=True).stdout; "
     "print(out, end=''); sys.exit(1 if out else 0)"
 )
