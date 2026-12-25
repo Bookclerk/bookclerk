@@ -3895,17 +3895,28 @@ test("My taste shows the stores' books once the server has worked them out", asy
   await page.clock.install();
   const { problems } = await serveSamples(page, "owner");
   let reads = 0;
+  const feed = answer("owner", "GET", "/api/discover/recommendations")!.json as {
+    shelves: object[];
+  };
   await page.route("**/api/discover/recommendations*", (route) => {
     reads += 1;
-    if (reads > 1) return route.fallback();
-    return route.fulfill({ json: { state: "preparing", shelves: [] } });
+    if (reads === 1) return route.fulfill({ json: { state: "preparing", shelves: [] } });
+    // The second answer is an older feed whose replacement is on its way.
+    const older = { ...feed, state: "refreshing", shelves: feed.shelves.slice(0, 1) };
+    return route.fulfill({ json: reads === 2 ? older : feed });
   });
   await page.goto(APP_ORIGIN + "/taste");
   const shelf = page.getByRole("region", { name: "Closest to your taste at the stores" });
   await expect.poll(() => reads).toBe(1);
   await expect(shelf).toHaveCount(0);
-  await page.clock.runFor(31_000);
+  await page.clock.runFor(16_000);
   await expect(shelf.getByRole("listitem").first()).toBeVisible();
+  expect(await shelf.getByRole("listitem").count()).toBeLessThan(6);
+  await page.clock.runFor(16_000);
+  await expect(shelf.getByRole("listitem")).toHaveCount(6);
+  const finished = reads;
+  await page.clock.runFor(16_000);
+  expect(reads, "a finished feed is not asked for again").toBe(finished);
   expect(problems).toEqual([]);
 });
 

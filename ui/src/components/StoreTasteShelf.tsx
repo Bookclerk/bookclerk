@@ -28,8 +28,8 @@ const UNFINISHED_OPEN_POLL_MS = 30_000;
 export function StoreTasteShelf() {
   const [finds, setFinds] = useState<TasteFind[]>([]);
   const [prices, setPrices] = useState<ReadonlyMap<string, string>>(new Map());
-  // The server is still building the feed, and nothing matches so far.
-  const [waiting, setWaiting] = useState(false);
+  // The server is still building the feed, or replacing the books shown.
+  const [unfinished, setUnfinished] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const openBookPage = useOpenBook();
   const startRead = useNewestRead();
@@ -41,7 +41,7 @@ export function StoreTasteShelf() {
       if (!isNewest()) return;
       const found = closestToTaste(feed, wishes, SHELF_BOOKS);
       setFinds(found);
-      setWaiting(found.length === 0 && feed.state !== "ready");
+      setUnfinished(feed.state !== "ready");
       const named = found.map(({ title }) => ({ ...title, entry_key: title.work_key }));
       await followPrices(named, fetchPurchaseHints, isNewest, (lines) =>
         setPrices((shown) => new Map([...shown, ...lines])),
@@ -53,7 +53,7 @@ export function StoreTasteShelf() {
   useLoad(read);
   useBookChanges(() => void read());
   useLiveRefresh(["discover"], read, {
-    enabled: waiting,
+    enabled: unfinished,
     pollMs: UNFINISHED_POLL_MS,
     openPollMs: UNFINISHED_OPEN_POLL_MS,
   });
