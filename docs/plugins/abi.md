@@ -2459,7 +2459,8 @@ first 1,024 bytes hold a PDF's `%PDF-` marker, and stores it for the
 destinations that keep companion PDFs.
 
 The PDF never costs the book. When its body fails, is too large for the
-cache budget or is not a PDF, the host keeps the other files, records the
+cache budget or is not a PDF, or when expanding or packaging the audio
+needs its room in the cache, the host keeps the other files, records the
 PDF as failed and asks for it again with the next acquire. A `rate_limited`
 error from its body still pauses the account. When the PDF cannot be
 fetched, give the file a body that throws the reason rather than leave

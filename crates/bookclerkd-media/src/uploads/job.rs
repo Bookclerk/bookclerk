@@ -18,10 +18,10 @@ use bookclerk_acquire::{storage_key_with_contexts, NamingContext};
 use bookclerk_archive::{ArchiveFormat, EntryPath, Limits, RefusalReason, StopReason, SNIFF_BYTES};
 use bookclerk_config::Config;
 use bookclerk_control_plane::{
-    add_expanded_members, batch_members, finish_batch, load_batch, load_or_create_node_identity,
-    patron_holding_id, record_ingest_acquired, set_member_outcomes, staged_bytes, start_batch,
-    ExpandedEntry, IngestBatch, IngestBatchId, IngestMember, IngestSource, IngestState,
-    MemberOutcome, OutcomeUpdate,
+    add_expanded_members, batch_members, finish_batch, keep_expansion_within, load_batch,
+    load_or_create_node_identity, patron_holding_id, record_ingest_acquired, set_member_outcomes,
+    staged_bytes, start_batch, ExpandedEntry, IngestBatch, IngestBatchId, IngestMember,
+    IngestSource, IngestState, MemberOutcome, OutcomeUpdate,
 };
 use bookclerk_library::{
     call_number, copy_source_id, AcquireStatus, AcquireWriter, AudioStream, FileOwner, FileProbe,
@@ -525,6 +525,29 @@ impl Run<'_> {
             None,
         )
         .await?;
+        // Another upload may have taken the room since it was read.
+        let fits = match self.batch.source {
+            IngestSource::Upload => {
+                keep_expansion_within(
+                    self.library,
+                    &self.batch.id,
+                    self.batch.user_id,
+                    member.member_no,
+                    uploads.max_staged_bytes,
+                    stop_code(StopReason::TotalExceeded),
+                )
+                .await?
+            }
+            IngestSource::Intake => true,
+        };
+        if !fits {
+            let _ = tokio::fs::remove_dir_all(&out).await;
+            return Ok(Err(outcome(
+                member.member_no,
+                MemberOutcome::Failed,
+                stop_code(StopReason::TotalExceeded),
+            )));
+        }
         let mut children = Vec::new();
         for (offset, (entry, source)) in entries.iter().zip(sources).enumerate() {
             let Some(source) = source else { continue };

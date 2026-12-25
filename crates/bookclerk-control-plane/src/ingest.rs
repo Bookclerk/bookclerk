@@ -1230,6 +1230,58 @@ pub async fn add_expanded_members(
     Ok(first)
 }
 
+/// Holds a recorded expansion to the uploader's quota. The room was read
+/// before the archive was expanded, and another upload, on this node or
+/// another, may have taken it since. Whichever is recorded second sees the
+/// other: [`create_upload_batch`] counts the entries recorded before it, and
+/// this counts every batch created before the entries were.
+///
+/// Past the quota the archive and its pending entries become `failed`, with
+/// `reason`.
+///
+/// # Arguments
+///
+/// * `user_id` - The uploader.
+/// * `parent_no` - The expanded archive's member number.
+/// * `max_staged` - The `uploads.max_staged_bytes` setting.
+/// * `reason` - The stable reason recorded when it does not fit.
+///
+/// # Returns
+///
+/// Whether the expansion fits.
+///
+/// # Errors
+///
+/// Returns a read or write error.
+pub async fn keep_expansion_within(
+    store: &LibraryStore,
+    id: &IngestBatchId,
+    user_id: i64,
+    parent_no: u32,
+    max_staged: u64,
+    reason: &str,
+) -> Result<bool> {
+    if staged_bytes(store, user_id).await? <= max_staged {
+        return Ok(true);
+    }
+    let failed: Vec<OutcomeUpdate> = batch_members(store, id)
+        .await?
+        .into_iter()
+        .filter(|member| {
+            member.member_no == parent_no
+                || (member.parent_no == Some(parent_no) && member.outcome == MemberOutcome::Pending)
+        })
+        .map(|member| OutcomeUpdate {
+            member_no: member.member_no,
+            outcome: MemberOutcome::Failed,
+            reason: Some(reason.to_string()),
+            edition_id: None,
+        })
+        .collect();
+    set_member_outcomes(store, id, &failed).await?;
+    Ok(false)
+}
+
 /// Open upload batches on `node_id` idle since before `before`: the
 /// prune cancels them and removes their staged bytes.
 ///

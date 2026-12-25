@@ -512,6 +512,66 @@ async fn a_patron_holding_acquires_its_edition() {
 /// A manifest's member rows share host batches up to the database's
 /// statement and byte limits: 250 members cost three batches where the
 /// D1-era 32 rows per batch cost eight.
+/// The room for an expansion is read before the archive is walked, so an
+/// upload created in between is found when the entries are recorded.
+#[tokio::test]
+async fn an_expansion_overtaken_by_another_upload_is_refused() {
+    for profile in Profile::ALL {
+        let kit = sqlite::memory(profile).await;
+        let store = kit.store();
+        let name = profile.name();
+        let owner = store
+            .create_user(UserRole::Owner, Some("Olu"), None)
+            .await
+            .unwrap();
+        let batch = create_upload_batch(store, owner.id, "node-a", &[spec("a.zip", 10)], QUOTA)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(record_received(store, &batch.id, 0, 10).await.unwrap());
+        assert!(mark_committed(store, &batch.id, "job-1").await.unwrap());
+        assert!(start_batch(store, &batch.id, "job-1").await.unwrap());
+
+        let other = [spec("x.mp3", 1_000), spec("y.mp3", 500)];
+        create_upload_batch(store, owner.id, "node-a", &other, QUOTA)
+            .await
+            .unwrap()
+            .unwrap();
+        let entries = [
+            ExpandedEntry {
+                path: "a/1.mp3".into(),
+                size: 900,
+                outcome: MemberOutcome::Pending,
+                reason: None,
+            },
+            ExpandedEntry {
+                path: "evil".into(),
+                size: 0,
+                outcome: MemberOutcome::Refused,
+                reason: Some("link".into()),
+            },
+        ];
+        add_expanded_members(store, &batch.id, 0, &entries, None)
+            .await
+            .unwrap();
+        assert_eq!(staged_bytes(store, owner.id).await.unwrap(), 2_400);
+        let settle =
+            |max| keep_expansion_within(store, &batch.id, owner.id, 0, max, "archive_too_large");
+        assert!(settle(2_400).await.unwrap(), "{name}: exactly the quota");
+        assert!(!settle(2_000).await.unwrap(), "{name}: overtaken");
+        let members = batch_members(store, &batch.id).await.unwrap();
+        for at in [0, 1] {
+            assert_eq!(members[at].outcome, MemberOutcome::Failed, "{name}");
+            assert_eq!(
+                members[at].reason.as_deref(),
+                Some("archive_too_large"),
+                "{name}"
+            );
+        }
+        assert_eq!(members[2].reason.as_deref(), Some("link"), "{name}");
+    }
+}
+
 #[tokio::test]
 async fn a_large_manifest_writes_its_members_in_few_batches() {
     use sea_orm::PaginatorTrait;

@@ -951,6 +951,33 @@ async fn a_companion_pdf_that_fails_costs_only_itself() {
     }
 }
 
+/// An archive's audio takes the PDF's room when there is not enough beside
+/// it, and leaves the PDF alone when there is.
+#[tokio::test]
+async fn an_expansion_takes_the_companion_pdfs_room() {
+    for resumable in [false, true] {
+        let cache = tempfile::tempdir().unwrap();
+        let resume = cache.path().join("resume");
+        let drain = FetchDrain::new(&options(
+            cache.path(),
+            resumable.then_some(resume.as_path()),
+            Some(100),
+            None,
+        ));
+        drain.prepare().unwrap();
+        let mut files = vec![stream("part-0001", 0, &[1; 30]), pdf(b"%PDF-1.7 a map")];
+        let drained = drain.drain(&mut files, &[]).await.unwrap();
+        let path = &drained.paths["companion-pdf"];
+        let key = std::sync::Mutex::new(Some("companion-pdf".to_string()));
+        assert_eq!(drain.room_before_pdf(50, &key).await.unwrap(), Some(56));
+        assert!(path.exists() && key.lock().unwrap().is_some());
+        assert_eq!(drain.room_before_pdf(60, &key).await.unwrap(), Some(70));
+        assert!(!path.exists() && key.lock().unwrap().is_none());
+        assert!(drained.paths["part-0001"].exists());
+        assert_eq!(drain.room_before_pdf(80, &key).await.unwrap(), Some(70));
+    }
+}
+
 #[tokio::test]
 async fn a_cancelled_acquire_stops_at_the_companion_pdf_too() {
     let cache = tempfile::tempdir().unwrap();

@@ -1806,11 +1806,13 @@ async fn cover_work_dir(work: Option<&ScratchLease>, work_dir: &Path, what: &str
 /// A stage runs with no room left: a fetch that filled the quota exactly
 /// holds its files in the resume folder, and a stage that stores them
 /// without writing scratch (an Original copy) fits. Any byte it writes into
-/// `work_dir` then fails the stage.
+/// `work_dir` then fails the stage, unless dropping the fetched companion
+/// PDF (`pdf`) makes the room: the book goes before its PDF.
 async fn run_stage_enforcing_quota<T, F>(
     library: &LibraryStore,
     req: &AcquireRequest,
     work_dir: &Path,
+    pdf: Option<&FetchedPdf>,
     fut: F,
 ) -> Result<T>
 where
@@ -1822,7 +1824,7 @@ where
     let watchdog = async {
         loop {
             tokio::time::sleep(Duration::from_millis(50)).await;
-            if let Err(err) = cover_work_dir(Some(&work), work_dir, "packaging").await {
+            if let Err(err) = cover_before_pdf(library, req, &work, work_dir, pdf).await {
                 return err;
             }
         }
@@ -1831,8 +1833,45 @@ where
         result = fut => result,
         err = watchdog => Err(err),
     };
-    cover_work_dir(Some(&work), work_dir, "packaging").await?;
+    cover_before_pdf(library, req, &work, work_dir, pdf).await?;
     result
+}
+
+/// Reserves what the work directory holds while a stage packages the audio.
+/// When that does not fit, the fetched companion PDF still in scratch is
+/// removed and the reservation tried once more: the PDF is then recorded as
+/// failed ([`fetched_pdf_file`]) and asked for again with the next acquire.
+///
+/// # Errors
+///
+/// Returns [`AcquireError::Other`] when it does not fit the scratch quota
+/// without the PDF either.
+async fn cover_before_pdf(
+    library: &LibraryStore,
+    req: &AcquireRequest,
+    work: &ScratchLease,
+    work_dir: &Path,
+    pdf: Option<&FetchedPdf>,
+) -> Result<()> {
+    let denied = match cover_work_dir(Some(work), work_dir, "packaging").await {
+        Ok(()) => return Ok(()),
+        Err(err) => err,
+    };
+    let Some(FetchedPdf::File(path)) = pdf else {
+        return Err(denied);
+    };
+    let full = matches!(denied.scratch_denied(), Some(ScratchDenied::Full { .. }));
+    if !full || tokio::fs::remove_file(path).await.is_err() {
+        return Err(denied);
+    }
+    tracing::warn!(
+        id = %status_key(req),
+        "scratch is short; dropping the companion PDF to package the audio"
+    );
+    if let Some(drained) = scratch_lease(library, req, &resume_dir_for(req)) {
+        drained.settle().await;
+    }
+    cover_work_dir(Some(work), work_dir, "packaging").await
 }
 
 /// Removes a scratch directory and unregisters that path after it is gone.
@@ -2509,7 +2548,8 @@ async fn run_source_pipeline(
         store_can_stand_in: audio == AudioFrom::Copy,
         ..CopiesProgress::of(audio)
     };
-    let stored = run_stage_enforcing_quota(library, req, &work_dir, async {
+    let pdf = fetch.companion_pdf.as_ref();
+    let stored = run_stage_enforcing_quota(library, req, &work_dir, pdf, async {
         store_copies_from(
             library,
             copies,
@@ -2639,7 +2679,8 @@ async fn store_rest_from_store(
     req.library_copies
         .stored_from()
         .set_cut(own.timeline_cut.map(copy_cut));
-    run_stage_enforcing_quota(library, req, work_dir, async {
+    let pdf = own.companion_pdf.as_ref();
+    run_stage_enforcing_quota(library, req, work_dir, pdf, async {
         store_copies_from(library, copies, req, work_dir, &own, None, progress).await
     })
     .await
@@ -5011,10 +5052,15 @@ async fn store_companion_pdf_sidecars(
 ///
 /// Returns [`bookclerk_source::SourceError::RateLimited`] when the store
 /// asked the account to slow down, so an acquire that wanted only the PDF
-/// pauses the account, or the reason the PDF did not arrive.
+/// pauses the account, or the reason the PDF did not arrive or is no longer
+/// there.
 fn fetched_pdf_file(pdf: &FetchedPdf) -> Result<&Path> {
     match pdf {
-        FetchedPdf::File(path) => Ok(path),
+        FetchedPdf::File(path) if path.is_file() => Ok(path),
+        // Dropped while the audio was packaged ([`cover_before_pdf`]).
+        FetchedPdf::File(_) => Err(AcquireError::Other(anyhow::anyhow!(
+            "the companion PDF was dropped to make room for the audio"
+        ))),
         FetchedPdf::Failed(why) => Err(AcquireError::Other(anyhow::anyhow!(
             "companion PDF download failed: {why}"
         ))),
@@ -7046,7 +7092,7 @@ pub(crate) mod tests {
         let work_dir = cache.join("acquire").join("B00TEST");
         let req = dummy_req(cache, Some(id), Some(20));
         prepare_work_dir(&store, &req, &work_dir).await.unwrap();
-        let err = run_stage_enforcing_quota(&store, &req, &work_dir, async {
+        let err = run_stage_enforcing_quota(&store, &req, &work_dir, None, async {
             tokio::fs::write(work_dir.join("packaged.m4b"), vec![0u8; 64]).await?;
             Ok(())
         })
@@ -7077,16 +7123,62 @@ pub(crate) mod tests {
 
         // A stage that writes no scratch fits at 0 bytes remaining; one
         // that writes a single byte does not.
-        run_stage_enforcing_quota(&store, &req, &work_dir, async { Ok(()) })
+        run_stage_enforcing_quota(&store, &req, &work_dir, None, async { Ok(()) })
             .await
             .expect("a stage writing no scratch runs at the exact quota");
-        let err = run_stage_enforcing_quota(&store, &req, &work_dir, async {
+        let err = run_stage_enforcing_quota(&store, &req, &work_dir, None, async {
             tokio::fs::write(work_dir.join("packaged.m4b"), [0u8]).await?;
             Ok(())
         })
         .await
         .expect_err("a scratch byte past the exact quota must fail");
         assert!(err.to_string().contains("quota"), "unexpected error: {err}");
+    }
+
+    /// The audio goes before the PDF: a stage that runs out of room takes
+    /// the PDF's, once, and the PDF then counts as failed.
+    #[tokio::test]
+    async fn packaging_takes_the_companion_pdfs_room() {
+        let store = test_store().await;
+        for owned in [false, true] {
+            let id = if owned {
+                Some(job_id(&store).await)
+            } else {
+                None
+            };
+            let tmp = tempfile::tempdir().unwrap();
+            let cache = tmp.path();
+            let work_dir = cache.join("acquire").join("B00TEST");
+            let req = dummy_req(cache, id, Some(100));
+            prepare_work_dir(&store, &req, &work_dir).await.unwrap();
+            let own = resume_dir_for(&req);
+            tokio::fs::create_dir_all(&own).await.unwrap();
+            tokio::fs::write(own.join("whole"), [0u8; 40])
+                .await
+                .unwrap();
+            let path = own.join("companion-pdf.pdf");
+            tokio::fs::write(&path, [0u8; 50]).await.unwrap();
+            scratch_lease(&store, &req, &own).unwrap().settle().await;
+            let pdf = FetchedPdf::File(path.clone());
+            assert!(fetched_pdf_file(&pdf).is_ok());
+
+            let write = |bytes: usize| {
+                let file = work_dir.join("packaged.m4b");
+                async move { Ok(tokio::fs::write(file, vec![0u8; bytes]).await?) }
+            };
+            run_stage_enforcing_quota(&store, &req, &work_dir, Some(&pdf), write(5))
+                .await
+                .expect("it fits beside the PDF");
+            assert!(path.exists(), "a PDF that fits stays");
+            run_stage_enforcing_quota(&store, &req, &work_dir, Some(&pdf), write(55))
+                .await
+                .expect("it fits without the PDF");
+            assert!(!path.exists());
+            assert!(fetched_pdf_file(&pdf).is_err());
+            run_stage_enforcing_quota(&store, &req, &work_dir, Some(&pdf), write(70))
+                .await
+                .expect_err("the audio alone is past the quota");
+        }
     }
 
     /// An earlier copy may be a hard link to the download, so only the one
@@ -7233,13 +7325,13 @@ pub(crate) mod tests {
         );
 
         // A stage that leaves 90 bytes fits; one that leaves 110 does not.
-        run_stage_enforcing_quota(&store, &req, &work_dir, async {
+        run_stage_enforcing_quota(&store, &req, &work_dir, None, async {
             tokio::fs::write(work_dir.join("packaged.m4b"), vec![0u8; 30]).await?;
             Ok(())
         })
         .await
         .expect("a work directory over half the quota still fits");
-        let err = run_stage_enforcing_quota(&store, &req, &work_dir, async {
+        let err = run_stage_enforcing_quota(&store, &req, &work_dir, None, async {
             tokio::fs::write(work_dir.join("more.m4b"), vec![0u8; 20]).await?;
             Ok(())
         })
@@ -7633,11 +7725,9 @@ pub(crate) mod tests {
     /// store's own "slow down" when that is why.
     #[test]
     fn a_pdf_that_did_not_arrive_says_why() {
-        let file = FetchedPdf::File("/scratch/a.pdf".into());
-        assert_eq!(
-            fetched_pdf_file(&file).unwrap(),
-            Path::new("/scratch/a.pdf")
-        );
+        let held = tempfile::NamedTempFile::new().unwrap();
+        let file = FetchedPdf::File(held.path().to_path_buf());
+        assert_eq!(fetched_pdf_file(&file).unwrap(), held.path());
         let failed = fetched_pdf_file(&FetchedPdf::Failed("HTTP 403".into())).unwrap_err();
         assert!(failed.to_string().contains("HTTP 403"), "{failed}");
         let wait = Some(Duration::from_secs(5));

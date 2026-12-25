@@ -36,6 +36,8 @@ Each node enforces its own `[uploads]` limits (see
 An archive counts as the files written out of it once it is expanded, and
 may write no more than the quota and the free-disk floor leave: past the
 quota it fails with `archive_too_large`, past the floor with `disk_full`.
+An upload started while an archive is expanding may take the room first;
+the archive then fails with `archive_too_large` too.
 A node that cannot read its free disk refuses uploads unless
 `free_disk_floor_percent` is 0.
 

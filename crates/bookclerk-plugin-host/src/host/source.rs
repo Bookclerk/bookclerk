@@ -3412,6 +3412,12 @@ async fn drain_reply(
                 parts_before: pending.parts_before,
             })
             .collect();
+    let pdf_key = plain
+        .files
+        .iter()
+        .find(|file| file.role == bookclerk_plugin_abi::FetchedFileRole::CompanionPdf)
+        .filter(|_| failed_pdf.is_none())
+        .map(|file| file.key.clone());
     if plain.pdf_url.is_some() {
         // The host fetches nothing on a guest's word: it holds no network
         // grant to hold the address against.
@@ -3424,12 +3430,15 @@ async fn drain_reply(
     if !archives.is_empty() {
         // Archives are expanded only by the confined media worker; with no
         // worker, the fetch fails rather than parse the store's bytes here.
+        let had_pdf = pdf_key.is_some();
+        let pdf_key = std::sync::Mutex::new(pdf_key);
+        let pdf = &pdf_key;
         super::fetch_archive::expand_archives(
             &mut fetch,
             archives,
             |bytes| async move {
                 drain
-                    .room_beside(bytes)
+                    .room_before_pdf(bytes, pdf)
                     .await
                     .map_err(|err| err.to_string())
             },
@@ -3442,6 +3451,14 @@ async fn drain_reply(
         )
         .await
         .map_err(|err| DrainError::Source(bookclerk_source::SourceError::api(err)))?;
+        let kept = pdf_key
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if had_pdf && kept.is_none() {
+            fetch.companion_pdf = Some(FetchedPdf::Failed(
+                "it was dropped to make room for the audio".into(),
+            ));
+        }
     }
     Ok(fetch)
 }

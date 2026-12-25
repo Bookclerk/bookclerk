@@ -267,6 +267,39 @@ impl FetchDrain {
         }
     }
 
+    /// [`Self::room_beside`] for the audio of a reply that also brought a
+    /// companion PDF: when there is less room than asked for, the PDF is
+    /// removed and its room given to the audio.
+    ///
+    /// # Arguments
+    ///
+    /// * `bytes` - As in [`Self::room_beside`].
+    /// * `pdf` - The drained PDF's key, taken when the PDF is removed.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::room_beside`].
+    pub(crate) async fn room_before_pdf(
+        &self,
+        bytes: u64,
+        pdf: &std::sync::Mutex<Option<String>>,
+    ) -> std::result::Result<Option<u64>, PluginError> {
+        let room = self.room_beside(bytes).await?;
+        if room.is_none_or(|room| room >= bytes) {
+            return Ok(room);
+        }
+        let key = pdf
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        let Some(key) = key else {
+            return Ok(room);
+        };
+        tracing::warn!("scratch is short; dropping the companion PDF to expand the audio");
+        self.discard_pdf(&mut self.read_manifest(), &key)?;
+        self.room_beside(bytes).await
+    }
+
     /// Makes sure the folder may hold `bytes` in total before they land.
     ///
     /// # Errors
