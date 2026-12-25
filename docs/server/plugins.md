@@ -785,6 +785,9 @@ receipt can't redirect `--purge-state` onto another PluginKey.
 [plugins]
 isolation = "required"  # required | best-effort | off
 # jail_bin = "/usr/local/bin/bookclerk-jail"
+
+[plugins.jail]
+# session_cgroups = "auto"  # auto | off (Linux)
 ```
 
 These environment variables override the file:
@@ -793,6 +796,7 @@ These environment variables override the file:
 | --- | --- |
 | `BOOKCLERK_PLUGIN_ISOLATION` | The isolation mode |
 | `BOOKCLERK_PLUGIN_JAIL` | The path to `bookclerk-jail` |
+| `BOOKCLERK_PLUGIN_JAIL_SESSION_CGROUPS` | Whether plugin sessions get cgroups |
 | `BOOKCLERK_PLUGIN_WORKERD` | The path to `bookclerk-workerd` |
 | `BOOKCLERK_WORKERD_BIN` | The path to the pinned `workerd` |
 
@@ -822,6 +826,20 @@ jail is handled. Confirm what is in effect with
 | Linux | Landlock and seccomp-bpf | Allowlist, ABI-probed | Deny list | Per policy | cgroup v2 best-effort (`memory.max`, `cpu.max`, `pids.max`) when the spec sets limits |
 | macOS | Seatbelt (`sandbox_init`) | Deny-default SBPL profile | Not applicable | Per policy | Not supported (file system and network only; no fake enforcement) |
 | Windows | AppContainer | ACL allowlist at spawn | Not applicable | Capability SIDs | Job Object (spec fields override label heuristics) |
+
+### Session cgroups on Linux
+
+Bookclerk puts each plugin session in a cgroup of its own, which holds it
+to its memory, CPU and thread limits and lets the host end every process
+the session started. Many containers and desktop sessions don't allow
+that. Bookclerk then logs `session cgroup unavailable` once each time it
+starts and runs the plugin without those limits; the file, system call and
+network limits stay.
+
+To clear the warning, delegate a cgroup to Bookclerk. If you can't, and
+something else already limits Bookclerk (such as a memory limit on its
+container), set `session_cgroups = "off"`: Bookclerk stops trying and
+stops warning.
 
 ## Installing the launcher
 

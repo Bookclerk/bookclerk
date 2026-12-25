@@ -249,6 +249,10 @@ pub struct JobInfo {
     /// The library's book the job is about, when it names exactly one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub book: Option<JobBookInfo>,
+    /// The node running the job; absent for a job that is not running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = "node-7f3a9c")]
+    pub node_id: Option<String>,
     /// Plugin the job runs or fills from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = "audiobookshelf")]
@@ -6288,6 +6292,12 @@ fn job_info(row: ActivityJob) -> JobInfo {
         superseded,
         ..
     } = row;
+    let node_id = job
+        .lease_owner
+        .as_deref()
+        .filter(|_| job.state == bookclerk_library::JobState::Running)
+        .and_then(bookclerk_control_plane::lease_owner_node)
+        .map(str::to_owned);
     JobInfo {
         id: job.id,
         kind: job.kind,
@@ -6306,6 +6316,7 @@ fn job_info(row: ActivityJob) -> JobInfo {
             work_id: book.work_id,
             title: book.title,
         }),
+        node_id,
         plugin: job.payload.integration_id.or(job.payload.plugin_id),
         convert: job.payload.convert.map(|copy| copy.to_string()),
         pdf_only: job.payload.pdf_only,
@@ -8228,14 +8239,20 @@ async fn discover_catalog_search(
         })
         .collect();
     drop(sources);
-    bookclerk_discover::join_search_branch_availability(&library, &mut page.items, |id| {
-        plugin_keys.get(id).cloned()
-    })
+    bookclerk_discover::join_search_branch_availability(
+        &library,
+        scope.as_ref(),
+        &mut page.items,
+        |id| plugin_keys.get(id).cloned(),
+    )
     .await
     .map_err(internal_err)?;
-    bookclerk_discover::join_search_library_copies(&library, &mut page.items, |id| {
-        plugin_keys.get(id).cloned()
-    })
+    bookclerk_discover::join_search_library_copies(
+        &library,
+        scope.as_ref(),
+        &mut page.items,
+        |id| plugin_keys.get(id).cloned(),
+    )
     .await
     .map_err(internal_err)?;
     let taste = crate::taste_radar::taste_in_scope(
@@ -8650,6 +8667,10 @@ struct PreferencesResponse {
     taste_chart: bookclerk_library::TasteChart,
     /// How the Library shows its titles.
     library_layout: bookclerk_library::LibraryLayout,
+    /// How store search shows its results.
+    store_search_layout: bookclerk_library::StoreSearchLayout,
+    /// How Discover shows its shelves.
+    discover_layout: bookclerk_library::DiscoverLayout,
     /// Whether the web app shows how well books match the caller's taste.
     /// `taste_match` is sent either way.
     #[schema(example = true)]
@@ -8741,6 +8762,8 @@ async fn patch_preferences(
         theme: body.theme,
         taste_chart: body.taste_chart,
         library_layout: body.library_layout,
+        store_search_layout: body.store_search_layout,
+        discover_layout: body.discover_layout,
         show_taste_match: body.show_taste_match,
     };
     let saved = timeout(
@@ -8771,6 +8794,8 @@ fn preferences_response(prefs: &bookclerk_library::UserPreferences) -> Preferenc
         theme: bookclerk_library::normalize_theme(&prefs.theme),
         taste_chart: prefs.taste_chart,
         library_layout: prefs.library_layout,
+        store_search_layout: prefs.store_search_layout,
+        discover_layout: prefs.discover_layout,
         show_taste_match: prefs.show_taste_match,
     }
 }

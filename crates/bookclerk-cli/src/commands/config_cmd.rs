@@ -1321,6 +1321,7 @@ fn lookup(config: &Config, key: &str) -> Option<String> {
         "plugins.isolation" => config.plugins.isolation.as_str().to_string(),
         "plugins.webhooks" => config.plugins.webhooks.as_str().to_string(),
         "plugins.jail_bin" => helper_bin(&config.plugins.jail_bin),
+        "plugins.jail.session_cgroups" => config.plugins.jail.session_cgroups.as_str().to_string(),
         "daemon.listen" => config.daemon.listen.join_comma(),
         "daemon.json_logs" => config.daemon.json_logs.to_string(),
         "diagnostics.share_reports" => config.diagnostics.share_reports.to_string(),

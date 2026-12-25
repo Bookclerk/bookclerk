@@ -44,10 +44,9 @@ symphonia = { version = "0.6", default-features = false, features = [
 # `wma` adds karbon-audio-lgpl, which is under the LGPL.
 karbon-audio = { version = "=0.3.7", default-features = false, features = ["wma"] }
 mp3lame-encoder = "0.3"
-fdk-aac = "0.8"
-# FDK-AAC's C API directly, for the peak bit rate the safe wrapper hides
-# (constant-size frames for book samples; `src/aac_enc.rs`).
-fdk-aac-sys = "0.5"
+# FDK AAC in Rust: a port of Fraunhofer's library that keeps its license and
+# its output. Pinned exactly, for the reason karbon-audio is.
+fdk-aac-rs = "=0.1.0"
 # libopus through its safe bindings (opusic-sys underneath, bundled build):
 # the Opus decoder behind Ogg Opus input and the encoder for Opus output.
 opusic-c = { version = "1.6", default-features = false, features = ["bundled"] }
@@ -61,10 +60,14 @@ bookclerk-tags = { workspace = true, features = ["fixtures"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 bookclerk-archive = { workspace = true, features = ["fixtures"] }
 
-# The reference the WMA, AC-3, E-AC-3 and AMR decoders are compared with
-# (`src/ffmpeg_comparison.rs`). Tests on Linux only; nothing ships it.
+# The references the decoders and the AAC encoder are compared with. Tests on
+# Linux only; nothing ships them.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+# FFmpeg, for WMA, AC-3, E-AC-3 and AMR (`src/ffmpeg_comparison.rs`).
 bookclerk-libav.workspace = true
+# Fraunhofer's C library, which its Rust port is compared with
+# (`src/fdk_comparison.rs`).
+fdk-aac = "0.8"
 
 [lints]
 workspace = true

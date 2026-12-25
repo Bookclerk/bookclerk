@@ -105,6 +105,7 @@ pub use metadata_enrich::{
 };
 pub use passages::{look_up_due_passages, passage_languages, PassageBatch, PASSAGE_BATCH_WORKS};
 pub use people::{look_up_due_people, PersonBatch, PERSON_BATCH};
+pub use pool::catalog_listing;
 pub use precompute::{
     drop_hidden_seed_shelves, feed_standing, fetch_allocated_subject_candidates,
     fetch_subject_candidates, household_blend_weight, load_subject_taste, rank_subject_feed,
@@ -136,7 +137,7 @@ pub use shelves::{
     FeedState, ShelfKindInfo, ShelfLayout, ShelfSort, ShelfTaste, FIRST_SCREEN, MIN_ROW_ITEMS,
     ROW_LEN, SERIES_CAP, SHELF_DEPTH,
 };
-pub use stored_feed::ScoringContext;
+pub use stored_feed::{ScoringContext, STORED_FEED_FORMAT};
 pub use taste_axes::{
     axis_centroid, cluster, genre_paths, genre_rungs, name_axes, narrowest_genres, taste_fit,
     AxisBook, AxisScale, AxisSeed, GenreRung, AXIS_MIN_WORKS, MAX_AXIS_SEEDS, MAX_TASTE_AXES,

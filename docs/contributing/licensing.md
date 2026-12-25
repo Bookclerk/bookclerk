@@ -25,7 +25,7 @@ may be used. The reasons behind these choices are in
 | `bookclerk-sentencepiece`, ported from the SentencePiece Lite runtime | Apache-2.0 |
 | The WMA decoders in the media worker, the `karbon-audio-lgpl` crate (ported from FFmpeg) | LGPL-2.1-or-later |
 | FFmpeg, which `bookclerk-libav` downloads and builds for tests on Linux only; no package holds it | LGPL-2.1-or-later |
-| Fraunhofer's FDK AAC library, which `fdk-aac-sys` compiles into the media worker (the Rust wrapper around it is MIT) | [Software License for The Fraunhofer FDK AAC Codec Library for Android](https://android.googlesource.com/platform/external/aac/+/refs/heads/main/NOTICE) |
+| The AAC encoder and decoder in the media worker, the `fdk-aac-rs` crates (Fraunhofer's FDK AAC library, ported to Rust), and the C library itself, which tests on Linux compare them with (`fdk-aac-sys`) | [Software License for The Fraunhofer FDK AAC Codec Library for Android](https://android.googlesource.com/platform/external/aac/+/refs/heads/main/NOTICE) |
 | The embedding models published as model packs (built from upstream files by `scripts/model_packs.py`, not in the repository): bekko-a8m | MIT |
 
 The plugin SDKs and everything a third-party plugin built on them links
@@ -116,7 +116,7 @@ The second command needs the built web app (`npm run build` in `ui/`).
 - **A crate has no license text.** Add the standard text to
   `packaging/notices/texts/` and to `STANDARD_TEXTS` in `notices.rs`. First
   check that the license can be combined with the AGPL.
-- **A program links `fdk-aac-sys` and a crate that does not allow it.** Move
+- **A program links FDK AAC and a crate that does not allow it.** Move
   what the media worker needs into a crate without the ported code, or drop
   the dependency that brought `bookclerk-codecs` into a host.
 - **You add a downloaded library, a font or ported code.** Add an entry to

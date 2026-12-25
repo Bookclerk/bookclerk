@@ -30,14 +30,23 @@
 #     processes images there, so each visitor's own VM is the boundary. The
 #     jail still applies seccomp, each guest's network policy and the media
 #     worker's own process limits. Shipped builds keep "required".
+#   - plugins.jail.session_cgroups = "off": the container delegates no
+#     cgroup, so every start would warn about something nobody can change
+#     here. The container's own size is the limit.
 #   - bookclerkd listens on all interfaces inside the VM, where only the
 #     Worker reaches it.
+#   - The statement trace is not written to stderr (BOOKCLERK_LOG). Nobody
+#     reads a container's stderr, and a page can make hundreds of database
+#     requests on a quarter of a CPU. Problem reports still carry the trace:
+#     the report ring keeps it whatever this filter says. In the bake it
+#     would push the seed's own lines past BuildKit's log limit.
 #   - The library is seeded at build time (the `seeded` stage, bake-seed.sh):
 #     bookclerk-demo-seed adds a second library user with books, a wishlist
 #     and an offline branch (crates/bookclerk-demo-seed), approves and
 #     deploys the storefronts (their manifest grants, as the Worker does),
-#     fetches each title's record from its store's catalog through them, and writes through the library code of this commit,
-#     never raw SQL. bookclerkd then downloads the default embedding
+#     fetches each title's record from its store's catalog through them,
+#     with the biographies and pictures of its authors, and writes through
+#     the library code of this commit, never raw SQL. bookclerkd then downloads the default embedding
 #     model, embeds the library with it and stores Sam's Discover shelves
 #     (a container never downloads a model, so the image ships it under
 #     /opt/bookclerk/models and the template ships the vectors), and
@@ -112,8 +121,10 @@ RUN test -s /opt/bookclerk/LICENSE \
 COPY version.txt /opt/bookclerk/DEMO_VERSION
 ENV BOOKCLERK_PLUGIN_DIRS=/opt/bookclerk/storefronts \
     BOOKCLERK_PLUGIN_ISOLATION=best-effort \
+    BOOKCLERK_PLUGIN_JAIL_SESSION_CGROUPS=off \
     BOOKCLERK_MEDIA_ISOLATION=best-effort \
-    BOOKCLERK_DAEMON_LISTEN=0.0.0.0:8787
+    BOOKCLERK_DAEMON_LISTEN=0.0.0.0:8787 \
+    BOOKCLERK_LOG=bookclerk=info,warn,sql_trace=off
 USER bookclerk
 
 # Seeds the template with network access (the storefronts' catalogs) and

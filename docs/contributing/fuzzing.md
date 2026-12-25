@@ -1843,9 +1843,11 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   string for `default_view`, `discover_sort`, `discover_sort_dir`,
   `theme` and `discover_language` (present at all, a change), `null` or a
   list of strings for `disabled_shelves` and `discover_excluded_sources`,
-  `null`, `treemap`, `sunburst` or `bubbles` for `taste_chart`, `null`,
-  `shelves`, `covers` or `list` for `library_layout`, and `null`, `true`
-  or `false` for `show_taste_match`. Other
+  `null`, `treemap`, `sunburst` or `bubbles` for `taste_chart`,
+  `null`, `shelves`, `covers` or `list` for `library_layout`,
+  `null`, `covers`, `list` or `prices` for `store_search_layout`,
+  `null`, `spotlight` or `shelves` for `discover_layout`,
+  and `null`, `true` or `false` for `show_taste_match`. Other
   keys are ignored, however often written: their values are skipped as
   JSON without being read, so bytes in their strings that are not UTF-8
   refuse nothing, as in the route's JSON reader. A refused body is
@@ -3028,8 +3030,9 @@ In `dashboard/report-ids.ts`, `dashboard/signature.ts`,
   row. Corpus `corpus/signature/`. Oracle: level counts recounted, a
   signature exactly when an error or warning exists, bounded control-free
   fields, the slowest `latency_ms` recomputed, an install key only when the
-  stored one is 64 lowercase hex characters, and a route only with a
-  signature.
+  stored one is 64 lowercase hex characters, a route only with a
+  signature, every error and warning counted once as a tripping event or as
+  context, and a burst named by events of its trigger's own kind.
 - **Event log** (`eventLog`) renders a report page's stored events. Corpus
   `corpus/signature/` (shared with the signature reader). Oracle: one row
   per event up to 1000, level counts that add up to the rows, no event text

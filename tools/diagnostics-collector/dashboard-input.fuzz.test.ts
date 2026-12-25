@@ -105,7 +105,14 @@ import {
   TRIAGE_MARKER,
   parseIssueReportIds,
 } from "./dashboard/report-ids.ts";
-import { MAX_FIELD_CHARS, MAX_LABEL_CHARS, summarizeReport } from "./dashboard/signature.ts";
+import {
+  MAX_FIELD_CHARS,
+  MAX_GROUPS,
+  MAX_LABEL_CHARS,
+  MAX_TITLE_CHARS,
+  storedTriggerSummary,
+  summarizeReport,
+} from "./dashboard/signature.ts";
 import { choose, mutate, rng, seeds as corpus } from "./test-support/fuzz.ts";
 
 /** Seed inputs of a corpus directory, keyed by file name. */
@@ -288,7 +295,9 @@ function pairValue(e: unknown, name: string): unknown {
 /**
  * Oracle for summarizeReport: recounts levels, checks bounds and that the
  * signature exists exactly when an error or warning does, recomputes the
- * slowest `latency_ms`, and checks the install key, deployment and route.
+ * slowest `latency_ms`, checks that a burst is named by events of its own
+ * kind with every other problem counted as context, and checks the install
+ * key, deployment and route.
  *
  * @param input - Stored report (any JSON value).
  * @param label - Input name for failure messages.
@@ -330,6 +339,32 @@ async function checkSummary(input: unknown, label: string) {
   } else {
     assert.equal(got.route, "", `${label}: a route without a signature`);
   }
+  // What tripped it: every error and warning is counted once, as a tripping
+  // event or as context, and a burst is named by events of its own kind.
+  const t = got.tripped;
+  assert.equal(t.events + t.otherErrors + t.otherWarnings, errors + warnings, `${label}: counts`);
+  assert.ok(t.groups.length <= MAX_GROUPS && t.context.length <= MAX_GROUPS, label);
+  assert.ok(t.groups.reduce((n, g) => n + g.count, 0) <= t.events, `${label}: group counts`);
+  assert.ok(
+    t.groups.every((g) => g.count > 0 && g.count <= (t.groups[0]?.count ?? 0)),
+    `${label}: the most frequent group leads`,
+  );
+  assert.equal(got.title === "", got.signature === null, `${label}: title`);
+  assert.ok(got.title.length <= MAX_TITLE_CHARS, label);
+  const isSlow = (e: unknown): boolean => record(e)?.["target"] === "bookclerk::slow";
+  const isWarn = (e: unknown): boolean => ["WARN", "WARNING"].includes(level(e));
+  const kind = {
+    slow_burst: { basis: "slow", n: events.filter((e) => isWarn(e) && isSlow(e)).length },
+    warn_burst: { basis: "warnings", n: events.filter((e) => isWarn(e) && !isSlow(e)).length },
+    error_burst: { basis: "errors", n: errors },
+    crash: { basis: "crash", n: errors },
+    job_failed: { basis: "job", n: errors },
+    cli_error: { basis: "command", n: errors },
+  }[got.trigger];
+  assert.equal(t.basis, kind && kind.n > 0 ? kind.basis : "first", `${label}: basis`);
+  if (t.basis === "slow") assert.match(got.signatureLabel ?? "", /^bookclerk::slow · /, label);
+  assert.ok(kind === undefined || kind.n === 0 || t.events <= kind.n, `${label}: burst size`);
+  assert.deepEqual(storedTriggerSummary(JSON.stringify(t)), t, `${label}: round trip`);
   assert.ok(got.route.length <= 96, label);
   assert.ok(!/[\u0000-\u001f\u007f]/.test(got.route), `${label}: control character in route`);
   let peak: number | null = null;

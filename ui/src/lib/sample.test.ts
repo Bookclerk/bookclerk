@@ -176,7 +176,8 @@ describe("findPressedSample", () => {
     const player = choices();
     expect(await findPressedSample(player, async () => sample)).toBe(sample);
     expect(await findPressedSample(player, async () => null)).toBeNull();
-    expect(player.drop).toHaveBeenCalledTimes(2);
+    // Only without one may a book that ended meanwhile go on to the next.
+    expect(player.drop.mock.calls.map(([, heard]) => heard)).toEqual([true, false]);
   });
 
   it("gives way to a book started while it was looked up", async () => {
@@ -192,6 +193,8 @@ describe("findPressedSample", () => {
     const player = choices();
     const failed = () => Promise.reject(new Error("offline"));
     await expect(findPressedSample(player, failed)).rejects.toThrow("offline");
+    // The book that plays may go on to the next again.
+    expect(player.drop).toHaveBeenCalledOnce();
     const late = findPressedSample(player, () => {
       player.claim();
       return failed();

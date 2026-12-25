@@ -961,6 +961,8 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         theme TEXT NOT NULL DEFAULT 'system',
         taste_chart TEXT NOT NULL DEFAULT 'treemap',
         library_layout TEXT NOT NULL DEFAULT 'shelves',
+        store_search_layout TEXT NOT NULL DEFAULT 'covers',
+        discover_layout TEXT NOT NULL DEFAULT 'spotlight',
         show_taste_match INTEGER NOT NULL DEFAULT 1,
         updated_at TEXT NOT NULL,
         FOREIGN KEY(identity_id) REFERENCES portal_identities(id) ON DELETE CASCADE

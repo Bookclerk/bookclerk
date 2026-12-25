@@ -115,6 +115,7 @@ mod tests {
         let mut response = PurchaseHintsResponse {
             hints: vec![priced("libro"), priced("audible")],
             best: Some(priced("libro")),
+            member_stores: Vec::new(),
             incomplete: false,
         };
         response.hide_prices_and_links();

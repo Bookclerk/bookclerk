@@ -492,6 +492,8 @@ export class Player {
   private claims = 0;
   /** The {@link Player.claim} still reading, by its count; `null` with none. */
   private reading: number | null = null;
+  /** The book that ended while that claim was reading; `null` with none. */
+  private endedMeanwhile: PlayTarget | null = null;
   /** True between {@link Player.retire} and {@link Player.readmit}: nothing plays. */
   private retired = false;
   /** {@link PlayerDeps.now} at the last move along the timeline; `null` after another jump. */
@@ -533,6 +535,7 @@ export class Player {
   claim(): () => boolean {
     const claim = (this.claims += 1);
     this.reading = claim;
+    this.endedMeanwhile = null;
     return () => claim === this.claims;
   }
 
@@ -547,13 +550,20 @@ export class Player {
 
   /**
    * Says that the request claimed last came to nothing, so the book that
-   * plays is what the listener chose after all.
+   * plays is what the listener chose after all. One that ended by itself
+   * meanwhile goes on to the next now.
    *
    * @param latest - The check {@link Player.claim} gave for it; a request
    *   the listener has since replaced changes nothing.
+   * @param heard - Whether something else plays for it, such as a sample:
+   *   a book that ended meanwhile then stays where it is.
    */
-  drop(latest: () => boolean): void {
-    if (latest()) this.reading = null;
+  drop(latest: () => boolean, heard = false): void {
+    if (!latest()) return;
+    this.reading = null;
+    const ended = this.endedMeanwhile;
+    this.endedMeanwhile = null;
+    if (ended && !heard) this.deps.ended(ended);
   }
 
   /**
@@ -1009,7 +1019,10 @@ export class Player {
     // Whatever the listener pressed while the report was out comes first.
     if (!byItself || !target || !this.ended || this.claims !== chosen) return;
     // A book the listener is about to hear, still being read, comes first.
-    if (this.reading !== null && this.reading === this.claims) return;
+    if (this.reading !== null && this.reading === this.claims) {
+      this.endedMeanwhile = target;
+      return;
+    }
     this.deps.ended(target);
   }
 

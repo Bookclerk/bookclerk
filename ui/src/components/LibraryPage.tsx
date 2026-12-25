@@ -13,7 +13,8 @@ import { AppTopBar } from "@/components/AppTopBar";
 import { ContinueListening } from "@/components/ContinueListening";
 import { EntityBrowseGrid } from "@/components/EntityBrowseGrid";
 import { LibraryFilters, FiltersScreen } from "@/components/LibraryFilters";
-import { useCoverWidth, useLibraryLayoutState } from "@/components/libraryLayoutState";
+import { useLayoutPreference } from "@/components/layoutPreference";
+import { useCoverWidth } from "@/components/libraryLayoutState";
 import { LibraryShelf } from "@/components/LibraryShelf";
 import { LibraryHeading, LibraryToolbar } from "@/components/LibraryToolbar";
 import { WorkListHeading, WorkRow } from "@/components/WorkRow";
@@ -158,7 +159,11 @@ export function LibraryPage({
   );
   const [filtersOpen, setFiltersOpen] = useState(false);
   const wide = useMedia("(min-width: 64rem)");
-  const { layout, choose: chooseLayout, saveFailed: layoutUnsaved } = useLibraryLayoutState();
+  const {
+    layout,
+    choose: chooseLayout,
+    saveFailed: layoutUnsaved,
+  } = useLayoutPreference("library_layout");
   const [coverPx, setCoverPx] = useCoverWidth();
   // Set by See all on Recently added: every title, in the shelf's order.
   const [everything, setEverything] = useState(opened.everything);

@@ -6,7 +6,7 @@
 //! named patron may see, before a call arrives here
 //! ([`bookclerk_plugin_host::LibraryServices`]).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -357,30 +357,14 @@ impl LibraryServices for DaemonLibrary {
         if let Some(scope) = &scope {
             found.retain_in_scope(scope);
         }
-        bookclerk_discover::join_search_library_copies(library, &mut found.items, |id| {
-            keys.0.get(id).cloned()
-        })
+        bookclerk_discover::join_search_library_copies(
+            library,
+            scope.as_ref(),
+            &mut found.items,
+            |id| keys.0.get(id).cloned(),
+        )
         .await
         .map_err(|err| failed("search the stores", &err))?;
-        if scope.is_some() {
-            // The library may know more of a book than its listing says, and
-            // hide it for that: then it is a book the library does not have.
-            let held: Vec<String> = found
-                .items
-                .iter()
-                .filter_map(|hit| hit.library_work_id.clone())
-                .collect();
-            let shown: HashSet<String> = library
-                .held_works_among(&held, scope.as_ref())
-                .await
-                .map_err(|err| failed("search the stores", &err))?
-                .into_iter()
-                .map(|row| row.work_id)
-                .collect();
-            for hit in &mut found.items {
-                hit.library_work_id.take_if(|id| !shown.contains(id));
-            }
-        }
         Ok(StoreBookPage {
             books: found
                 .items

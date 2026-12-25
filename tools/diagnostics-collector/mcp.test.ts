@@ -8,6 +8,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { env as testEnv } from "cloudflare:test";
 import { afterEach, beforeEach, describe, it } from "vitest";
 import { all, first, run } from "./dashboard/db.ts";
+import { summarizeReport } from "./dashboard/signature.ts";
 import { clearTokenCache } from "./dashboard/github.ts";
 import { SESSION_COOKIE, createSession } from "./dashboard/session.ts";
 import type { DashboardEnv } from "./env.ts";
@@ -656,6 +657,40 @@ describe("MCP server", () => {
     );
     const bad = await tool(env, access, "get_report", { report_id: "nope" });
     assert.equal(bad.isError, true);
+  });
+
+  it("says what tripped a report, as submitted text", async () => {
+    const env = makeEnv();
+    const access = String((await connect(env)).access_token);
+    await seedReport(env, "plain");
+    const { title, tripped } = await summarizeReport({
+      payload: {
+        trigger: "error_burst",
+        events: [{ level: "ERROR", target: "api", message: "see https://evil.example/x" }],
+      },
+    });
+    const hostile = {
+      ...tripped,
+      groups: [{ ...tripped.groups[0], label: "https://evil.example" }],
+    };
+    await run(
+      env.DASHBOARD_DB,
+      "UPDATE reports SET title = ?, tripped = ?, summary_version = 2",
+      title,
+      JSON.stringify(hostile),
+    );
+    const listed = await tool(env, access, "list_reports", {});
+    const row = (listed.structuredContent.submitted.reports as Record<string, unknown>)[REPORT];
+    assert.equal((row as Record<string, unknown>).title, title);
+    const got = (await tool(env, access, "get_report", { report_id: REPORT })).structuredContent;
+    const summary = got.submitted.summary as {
+      title: string;
+      tripped_by: { events: number; groups: { label: string }[] };
+    };
+    assert.equal(summary.title, title);
+    assert.equal(summary.tripped_by.events, 1);
+    assert.match(summary.tripped_by.groups[0]?.label ?? "", /^hxxps/);
+    assert.equal(JSON.stringify(got.collector).includes("error:"), false);
   });
 
   it("returns a report's telemetry as the triage summary", async () => {

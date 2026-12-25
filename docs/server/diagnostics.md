@@ -602,9 +602,12 @@ days (see Backblaze's
 > Leave the catch-all rule's hide days empty. A number there would expire
 > reports sooner too.
 
-The dashboard's index row for a report (version, platform, trigger, level
-counts and the error signature, no log text) stays after the report is
-deleted, so counts and issue links keep working. Opening a deleted report
+The dashboard's index row for a report stays after the report is deleted,
+so counts and issue links keep working. It holds the version, platform,
+trigger, level counts and [what tripped it](#what-tripped-a-report):
+messages only with their numbers, IDs, paths, URLs and quoted text
+replaced. When the sender deletes the report, the row keeps its title and
+signature and drops the rest of that summary. Opening a deleted report
 shows that it couldn't be loaded.
 
 ## Report IDs
@@ -675,10 +678,21 @@ Workers AI model for an issue plan as JSON. The model is `TRIAGE_MODEL`,
 by default `@cf/ibm-granite/granite-4.0-h-micro`, with a 131k-token
 context.
 
-Each report in the batch holds its facts, up to 40 events and a cut-down
-[units of work](#units-of-work) section: the ten series with the most
-summed time, the ten newest failed units and the five slowest. **Triage
-now** on a report page builds the same entry.
+Each report in the batch holds:
+
+- its facts;
+- [what tripped it](#what-tripped-a-report), as `tripped_by`: a sentence,
+  the counted groups of events, and the report's other errors and warnings
+  as context. The model is told to judge a report by what tripped it, never
+  by an unrelated warning that is also in the log;
+- up to 40 events: three examples of each group that tripped it (marked
+  `tripped`), then three of each other group of errors and warnings, then
+  the latest of the rest;
+- a cut-down [units of work](#units-of-work) section: the ten series with
+  the most summed time, the ten newest failed units and the five slowest.
+
+The collector builds this entry. `GET /report` returns it with each report
+as `triage_item`, and **Triage now** on a report page sends the same one.
 
 The model has no tools, so a crafted report can at most shape that plan.
 The workflow then validates the plan before anything is filed:
@@ -745,7 +759,7 @@ bound, the collector checks each report against its
 - **Already tracked.** It passes over reports some issue already tracks,
   and moves the cursor past them, so a re-pull from the start can't file
   them again.
-- **Same failure as an open issue.** A report whose error signature an
+- **Same failure as an open issue.** A report whose [signature](#what-tripped-a-report) an
   open, triaged issue already tracks, on the same `major.minor` version
   line, is linked to that issue (`source = signature`) and not returned.
   So a known failure grows its issue instead of reaching the model.
@@ -865,7 +879,7 @@ in with GitHub, and these pages are member-only:
 | --- | --- |
 | `/dash` | The overview: reports per day, the [triage queue](#triage-queue-and-mutes), active installs from [usage check-ins](#share-usage), top signatures, platforms and versions (with errors and warnings per report) |
 | `/reports` | A filterable list of reports (version, platform, trigger, filed, triage state), with the slowest request in each and checkboxes to mark a page of them at once |
-| `/reports/<report_id>` | One report: its facts (route and slowest request when it has them, build commit, CPU and memory limits), triage state and mute, its [units of work](#units-of-work) and its event log |
+| `/reports/<report_id>` | One report, titled by [what tripped it](#what-tripped-a-report): its facts (route and slowest request when it has them, build commit, CPU and memory limits), triage state and mute, its [units of work](#units-of-work) and its event log |
 | `/issues` | Diagnostics issues, their pull requests, the version each fix shipped in, and reports that keep arriving from that version on |
 | `/issues/<number>` | One issue's reports, with the [corrections](#corrections) below, a **Copy branch command** button, and for owners the [close buttons](#closing-issues) |
 | `/demo` | The [hosted demo's runs](#hosted-demo-runs): runs open now, and runs, hours of use, run length and startup time per day over 30, 90 or 365 days |
@@ -1035,18 +1049,53 @@ SHA-256, with the member, their role and the session's times.
 `DASHBOARD_DB` is a D1 database, created on the first deploy, with its
 schema in `tools/diagnostics-collector/migrations/`. It holds one index
 row per report, written by `/submit` after the B2 upload: version,
-platform, trigger, level counts, a signature, the route and slowest
-request when the report has them, whether the hosted demo sent it, its
-install key when it has one, and its triage state.
+platform, trigger, level counts, [what tripped it](#what-tripped-a-report)
+with its signature, the route and slowest request when the report has
+them, whether the hosted demo sent it, its install key when it has one,
+and its triage state. Raw messages stay in B2. The report page downloads
+that one object with the Worker's B2 credentials, never `REPORT_API_KEY`.
 
-The signature is a hash of the first error's target and its message, with
-numbers, IDs, paths, URLs and quoted text replaced (warnings are used
-when there is no error). When that event names an HTTP route (a `route`
-field, or the request span's `http.request.route`), the route template is
-part of the signature too, so slow responses on different routes group
-apart. Raw messages stay in B2. The report page
-downloads that one object with the Worker's B2 credentials, never
-`REPORT_API_KEY`.
+### What tripped a report
+
+A report is named by the events its trigger counted, not by the first
+problem in its log:
+
+| Trigger | Named by |
+| --- | --- |
+| `slow_burst` | Its slow responses |
+| `error_burst` | Its errors |
+| `warn_burst` | Its warnings, without the slow responses |
+| `crash` | The panic |
+| `job_failed`, `cli_error` | The last error |
+| Anything else, or a report without an event of that kind | The first error, or the first warning when there is none |
+
+1. For a burst, only the events within 60 seconds of the last one of that
+   kind count, since the log also holds older ones.
+2. They are grouped by target, message (with numbers, IDs, paths, URLs and
+   quoted text replaced) and HTTP route, when they name one (a `route`
+   field, or the request span's `http.request.route`). A failed job's
+   error and the source file of a panic count too, since their messages are
+   the same for unrelated failures.
+3. The most frequent group names the report. Among equally frequent ones,
+   the one with the most summed latency does.
+
+The hash of that group is the report's **signature**, so slow responses on
+different routes group apart. The title says how much of the report it is,
+for example "20 slow responses, mostly `/api/covers/{token}/{size}` (14, up
+to 4.1 s)". The report page's **What tripped it** panel lists the five
+largest groups (**First problem logged** when nothing tripped the report,
+such as one sent by hand), and the largest groups of other errors and
+warnings as **Also logged**. Lists, the triage queue, triage and the
+[connected agents](#mcp-server-for-agents)' tools use the same summary.
+
+Reports indexed under older rules (by their first error or warning) are
+summarized again from their stored copies, five per scheduled run
+(skipped when the issue sync had much to do), newest first. A report whose copy is gone keeps its old name. A link made before
+that keeps tracking the signature the report had then, so an issue goes on
+matching the failure it was filed for, and not whatever its reports are
+called now, and its regression counts stay. A link a member makes by hand tracks the report's current
+signature. A mute stays on the signature it was set for, so a report that
+gets a new one is back in the queue unless it is marked or filed.
 
 The collector budgets public submissions and queue maintenance against D1's
 100,000 free row writes per UTC day. The default limits reserve capacity for
@@ -1453,8 +1502,8 @@ when an owner signs everyone out is refused rather than completed.
 
 | Tool | Scope | Reads |
 | --- | --- | --- |
-| `list_reports` | `reports:read` | Reports newest first, with the Reports page's filters |
-| `get_report` | `reports:read` | One report's index facts, issue links, a summary of its [units of work](#units-of-work) (the same one triage reads) and a page of its events |
+| `list_reports` | `reports:read` | Reports newest first, each with its title, with the Reports page's filters |
+| `get_report` | `reports:read` | One report's index facts, issue links, [what tripped it](#what-tripped-a-report), a summary of its [units of work](#units-of-work) (the same one triage reads) and a page of its events |
 | `get_report_links` | `reports:read` | A report's issues and pull requests, and reports with the same signature |
 | `list_issue_reports` | `reports:read` | The reports an issue tracks |
 | `list_sealed` | `sealed:read` | Unexpired sealed CI reports |
