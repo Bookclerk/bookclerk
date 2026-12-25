@@ -31,9 +31,7 @@ on:
       - "crates/bookclerk-genres/**"
       - "crates/bookclerk-archive/**"
       - "crates/bookclerk-media/**"
-      # Linked through bookclerk-media's `libav` feature, which the fuzz
-      # build turns on.
-      - "crates/bookclerk-libav/**"
+      - "crates/bookclerk-codecs/**"
       - "crates/bookclerk-config/**"
       - "crates/bookclerk-intake/**"
       - "crates/bookclerk-storefront/**"
@@ -47,6 +45,7 @@ on:
       - "crates/bookclerk-discover/**"
       - "crates/bookclerk-search/**"
       - "crates/bookclerk-model-pack/**"
+      - "crates/bookclerk-sentencepiece/**"
       - "crates/bookclerk-plugin-catalog/**"
       - "crates/bookclerk-player-api/**"
       - "crates/bookclerk-observability/**"

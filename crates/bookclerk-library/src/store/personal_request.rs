@@ -61,10 +61,10 @@ struct ReviewFields {
     post_to_store: bool,
 }
 
-/// The personal-sync body as written.
+/// The body of a route that turns one thing on or off, as written.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PersonalSyncFields {
+struct SwitchFields {
     /// `enabled`.
     enabled: bool,
 }
@@ -573,16 +573,36 @@ pub fn parse_work_state_ratings(body: &[u8]) -> Result<CheckedRatings> {
 /// Returns [`LibraryError::Invalid`] for bytes that are not one JSON object
 /// whose only key is `enabled`, a boolean, written once.
 pub fn parse_personal_sync_request(body: &[u8]) -> Result<bool> {
+    parse_switch(body, "personal-sync")
+}
+
+/// Reads the body of the route that turns the checks of a store account for
+/// new books on or off.
+///
+/// # Returns
+///
+/// Whether the account should be checked.
+///
+/// # Errors
+///
+/// Returns [`LibraryError::Invalid`] for bytes that are not one JSON object
+/// whose only key is `enabled`, a boolean, written once.
+pub fn parse_account_scan_request(body: &[u8]) -> Result<bool> {
+    parse_switch(body, "scan")
+}
+
+/// Reads `{"enabled": <boolean>}`, naming the route `what` in a refusal.
+fn parse_switch(body: &[u8], what: &str) -> Result<bool> {
     struct Body(bool);
     impl<'de> Deserialize<'de> for Body {
         fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
-            let fields: PersonalSyncFields = d.deserialize_map(ObjectOnly(PhantomData))?;
+            let fields: SwitchFields = d.deserialize_map(ObjectOnly(PhantomData))?;
             Ok(Self(fields.enabled))
         }
     }
     serde_json::from_slice::<Body>(body)
         .map(|body| body.0)
-        .map_err(|err| LibraryError::Invalid(format!("personal-sync body: {err}")))
+        .map_err(|err| LibraryError::Invalid(format!("{what} body: {err}")))
 }
 
 /// The request bodies' admission rules.
@@ -754,6 +774,7 @@ mod tests {
     fn the_sync_switch_is_one_boolean() {
         assert!(parse_personal_sync_request(br#"{"enabled":true}"#).unwrap());
         assert!(!parse_personal_sync_request(br#"{"enabled":false}"#).unwrap());
+        assert!(!parse_account_scan_request(br#"{"enabled":false}"#).unwrap());
         for bad in [
             &b"{}"[..],
             br#"{"enabled":"yes"}"#,
@@ -761,6 +782,8 @@ mod tests {
             br#"{"enabled":true,"enabled":false}"#,
         ] {
             assert!(parse_personal_sync_request(bad).is_err());
+            let refused = parse_account_scan_request(bad).unwrap_err();
+            assert!(refused.to_string().contains("scan body"), "{refused}");
         }
     }
 }

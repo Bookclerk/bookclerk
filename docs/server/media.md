@@ -12,11 +12,9 @@ Every decode, encode and packaging step runs in a short-lived
 On Linux and macOS the worker confines itself; on Windows `bookclerk-jail`
 confines it at spawn.
 
-Acquire feeds audio from outside sources through C libraries: LAME
-(`mp3lame-sys`), FDK-AAC (`fdk-aac-sys`), libopus (`opusic-sys`), the
-FFmpeg decoders in release builds (`bookclerk-libav`) and Symphonia's
-native dependencies. Before the pool, those parsers ran on tokio's blocking
-threads, inside the process that holds the master encryption key and an
+Acquire feeds audio from outside sources through decoders in Rust, and
+what they decode through LAME (`mp3lame-sys`), a C library, for MP3.
+Before the pool, those parsers ran on tokio's blocking threads, inside the process that holds the master encryption key and an
 open `library.db`. A parser bug there would have disclosed the key, not
 just failed a book.
 
@@ -50,28 +48,28 @@ It reads these files:
 
 | Container | Codecs |
 | --- | --- |
-| MP4 (`.m4a`, `.m4b`) | AAC, ALAC, FLAC, Opus, and E-AC-3 and AC-3 in release builds |
+| MP4 (`.m4a`, `.m4b`) | AAC, ALAC, FLAC, Opus, E-AC-3, AC-3 |
 | MPEG audio (`.mp3`, `.mp2`) | MP3, MP2, MP1 |
 | ADTS (`.aac`) | AAC |
 | FLAC | FLAC |
 | Ogg (`.opus`, `.ogg`, `.oga`) | Opus, Vorbis |
-| Matroska (`.mka`, `.mkv`), WebM (`.webm`) | AAC, ALAC, FLAC, MP3, Opus, Vorbis |
+| Matroska (`.mka`, `.mkv`), WebM (`.webm`) | AAC, AC-3, ALAC, E-AC-3, FLAC, MP3, Opus, Vorbis |
 | WAV, AIFF, CAF | PCM, IMA ADPCM |
-| ASF (`.wma`), release builds | WMA 1, WMA 2, WMA 9 Pro, WMA 9 Lossless |
-| Raw Dolby (`.ac3`, `.eac3`), release builds | AC-3, E-AC-3 |
-| AMR (`.amr`, `.awb`, `.3gp`), release builds | AMR-NB, AMR-WB |
+| ASF (`.wma`) | WMA 1, WMA 2, WMA 9 Pro, WMA 9 Lossless |
+| Raw Dolby (`.ac3`, `.eac3`) | AC-3, E-AC-3 |
+| AMR (`.amr`, `.awb`, `.3gp`) | AMR-NB, AMR-WB |
 
-Every AAC profile decodes through FDK: AAC-LC, HE-AAC, HE-AAC v2 and
-xHE-AAC (USAC). An HE-AAC book is reported and converted at the rate it
+Every AAC profile decodes through FDK AAC: AAC-LC, HE-AAC, HE-AAC v2 and
+xHE-AAC (USAC). The library is `fdk-aac-rs`, a port of Fraunhofer's to Rust. An HE-AAC book is reported and converted at the rate it
 plays at, not the half rate an MP4 header states for it. Opus decodes
-through libopus at 48 kHz, mono or stereo; a surround Opus stream (more
+through [`kodecs-opus`](https://crates.io/crates/kodecs-opus), a port of
+libopus to Rust, at 48 kHz, mono or stereo; a surround Opus stream (more
 than one stream in the file) fails to open. AC-4 isn't read by any build.
 A Matroska or WebM file with several audio tracks decodes its default
 track, as a player without a track picker would.
 
-The rows marked release builds decode through FFmpeg's decoders. Every
-release archive and the Docker image carry them; a plain `cargo build`
-doesn't (see [FFmpeg decoders](#ffmpeg-decoders)).
+WMA, AC-3, E-AC-3 and AMR decode through the `karbon-audio` crate (see
+[WMA, Dolby and AMR decoders](#wma-dolby-and-amr-decoders)).
 
 Surround is folded to stereo by speaker position: left speakers go left,
 right speakers go right, centre and rear-centre speakers go to both sides
@@ -101,8 +99,8 @@ cover and chapters, so adding them later never moves the audio.
 When an output re-encodes or repackages audio, the acquire takes another
 store's copy from a library only if the worker reads its kind of file and
 the tag reader names its codec. That means AAC or ALAC in MP4, MP3,
-FLAC, Opus or Vorbis in Ogg, those codecs in Matroska or WebM, and in
-release builds E-AC-3 in MP4. WAV,
+FLAC, Opus or Vorbis in Ogg, those codecs in Matroska or WebM, and E-AC-3
+in MP4. WAV,
 AIFF, CAF, ADTS, WMA, raw AC-3 and AMR files decode, but a copy in one of
 them isn't taken, because its codec isn't recorded.
 The lists the acquire checks are in `bookclerk_media::capabilities`. The
@@ -152,7 +150,7 @@ covers don't wait for a job slot, and a cover that panics the decoder
 fails alone. A cover that takes longer than 30 seconds is refused and the
 process is stopped; when the process stops or dies, the next cover starts
 a new one. With `media.isolation = "off"`
-covers are processed in the daemon, like media jobs.
+the process runs unconfined.
 
 A page of covers fits a one-core node: the `budget` test in
 `bookclerk-cover` processes a 20-cover page, one large cover among them,
@@ -202,7 +200,7 @@ the file, caps each file at 128 rounds and 16 MiB, holds at most 64 MiB of
 fetched bytes at once, stops the process when a round takes longer than
 30 seconds or it asks for more than that, and checks every record against
 the reader's limits before using it. A file the reader can't parse fails
-alone. With `media.isolation = "off"` tags are read in the daemon.
+alone. With `media.isolation = "off"` the process runs unconfined.
 
 The reader lives in `bookclerk-tags` and is fuzzed by the `tags_read`,
 `tags_matroska` and `tags_wire` targets (see [Fuzzing](../contributing/fuzzing.md)).
@@ -265,7 +263,10 @@ Every format is encoded at a constant bit rate where each frame or packet
 has the same length, so when the file states its duration the sample's
 size is known before it is encoded. MP3 opens with an Info frame stating
 the frame count; Opus pages carry a fixed number of packets; an AAC
-sample starts with about 46 ms of encoder silence. The worker sends
+sample starts with about 46 ms of encoder silence. The Opus encoder
+writes packets of varying size, so the worker caps each at the fixed size
+and pads the ones that come out shorter. From 64 kbit/s up none do; below
+that, about a tenth of the sample is padding. The worker sends
 exactly the frames its layout names: it pads a short end with silence and
 drops what runs past. The host computes the same size from the worker's
 format reply, refuses a worker that sends more or fewer bytes, and
@@ -297,8 +298,8 @@ ignores `Range` while it is cut; once kept, every sample is served whole
 or by range. The least recently served are removed once the folder
 passes 256 MiB.
 
-Playback never decodes in-process: with `media.isolation = "off"` the
-desktop player refuses to play and no sample is cut. The frames are fuzzed by the
+Playback never decodes in the daemon: without a media worker the desktop
+player refuses to play and no sample is cut. The frames are fuzzed by the
 `media_pcm_wire` target (see [Fuzzing](../contributing/fuzzing.md)).
 
 ### What a stored file's row says
@@ -383,7 +384,7 @@ so comparing two copies of one edition, or telling another install what
 is on offer, is a database read.
 
 A probe never decides whether a file is kept. When the tag process is
-missing and `media.isolation` is `required`, or the reader cannot parse
+missing, or the reader cannot parse
 the file, the file is stored as before and its row stays unprobed.
 
 A branch that acquires a book probes it the same way before offering
@@ -497,9 +498,6 @@ launcher (found the same way):
 cargo build --release -p bookclerk-cli -p bookclerkd -p bookclerk-media-worker -p bookclerk-jail
 ```
 
-Add `--features bookclerk-media-worker/libav` for the FFmpeg decoders, as
-`cargo build-app --release` and `cargo package-platform` do.
-
 The Docker image ships it in the read-only bundle under `/opt/bookclerk`,
 next to `bookclerk` and `bookclerkd` (see
 [Running Bookclerk → Docker](operations.md#docker)).
@@ -510,40 +508,38 @@ The pool looks for the worker in this order:
 2. `BOOKCLERK_MEDIA_WORKER`
 3. `bookclerk-media-worker` beside the running executable
 
-Each candidate must exist, so a stale configured path fails loudly
-instead of quietly encoding unconfined.
+Each candidate must exist, so a stale configured path fails loudly.
+The hosts have no codecs of their own: only the worker links
+`bookclerk-codecs`, so without it media jobs are refused in every
+isolation mode.
 
-### FFmpeg decoders
+### WMA, Dolby and AMR decoders
 
-WMA, AC-3, E-AC-3 and AMR decode through FFmpeg, built from source by the
-`bookclerk-libav` crate behind the worker's `libav` feature:
+WMA, AC-3, E-AC-3 and AMR decode through
+[`karbon-audio`](https://crates.io/crates/karbon-audio), a Rust crate, in
+every build ([ADR](../adr/rust-audio-decoders.md)):
 
-- The build script downloads one pinned FFmpeg release from `ffmpeg.org`,
-  falling back to two source mirrors (Buildroot's and OSU Open Source
-  Lab's) when that host is down, checks its SHA-256, and builds only those decoders, their demuxers (ASF,
-  raw AC-3/E-AC-3, raw AMR and MP4/3GP) and the AC-3 parser. It builds no
-  encoders, filters, protocols, devices, hardware decoders or programs,
-  and none of FFmpeg's GPL or nonfree parts.
-- On Linux and macOS it needs `curl`, `tar` with xz support, a POSIX
-  shell and `make`.
-- On Windows it builds with MSVC (x64 and arm64): FFmpeg's `configure`
-  runs under [MSYS2](https://www.msys2.org/)'s shell, which needs its
-  `make` package (`pacman -S make`). MSYS2 is found at `C:\msys64`, or
-  at `MSYS2_ROOT` when that is set.
-- FFmpeg decodes single-threaded inside the worker's confinement, like
-  every other codec. It never opens a file or a network connection: the
-  worker hands it the bytes.
-- The worker tries Symphonia first. A file that starts like ASF, raw AMR
-  or a raw AC-3 stream goes straight to FFmpeg, and so does a file
-  Symphonia can't read or whose audio it has no decoder for, such as AMR
-  in a 3GP file.
+- A file that starts like ASF, raw AMR or a raw AC-3 stream goes straight to
+  it. Symphonia reads every other file and picks the track. An AC-3 or
+  E-AC-3 track it picks is decoded from its packets. An MP4 it can't read or
+  can't name the audio of, such as AMR in a 3GP file, with or without video,
+  is opened again through `karbon-audio`.
+- Seeking in a WMA file searches the packets' own times, so resuming a long
+  book on remote storage reads a few packets instead of the whole file.
+  A raw AMR file is read and decoded a minute at a time for the same reason.
+- An AC-3 or E-AC-3 stream that changes its sample rate or channels partway
+  fails with an error that says so, because its later audio would come out
+  damaged. A single damaged frame doesn't fail it.
+- Dolby's dynamic range compression isn't applied: the audio keeps the
+  range it was mixed with.
+- The version is pinned exactly, because the crate is young and reads
+  untrusted files.
 
-The release builds of the repository's `cargo` aliases turn the feature on
-by themselves: `cargo build-app --release`, `cargo package-platform` and
-`cargo install-platform --release`. A plain `cargo build --release` needs
-the `--features` flag shown in [Install the worker](#install-the-worker).
-Tests run with it too, so the first test build downloads FFmpeg and takes
-about half a minute longer (a few minutes on Windows).
+On Linux, a test compares the output with FFmpeg's. The `bookclerk-libav`
+crate downloads one pinned FFmpeg release, checks its SHA-256 and builds
+only those decoders, so the first test build takes about half a minute
+longer and needs `curl`, `tar` with xz support, a POSIX shell and `make`. No
+package contains it.
 
 ## Configure it
 
@@ -567,14 +563,12 @@ engage:
   shouldn't decode untrusted audio next to the master key.
 - **`best-effort`**: apply what the platform supports and log the rest.
   For kernels without Landlock, where you accept unconfined codecs.
-- **`off`**: run codecs in-process on a blocking thread, with no jail and
-  no child process. For development only.
+- **`off`**: run the worker without any confinement. For development only.
 
 > [!IMPORTANT]
 > `best-effort` only covers layers the **platform** can't enforce. A
-> worker binary that was never installed is a packaging error, and both
-> `required` and `best-effort` refuse the job rather than fall back to
-> in-process work. Set `isolation = "off"` only if unconfined codecs are
+> worker binary that was never installed is a packaging error, and every
+> mode refuses the job. Set `isolation = "off"` only if unconfined codecs are
 > really what you want.
 
 The pool decides at startup, not at the first acquire. A host that can't
@@ -601,7 +595,7 @@ nothing waits.
 
 ## Troubleshooting
 
-### `refusing to run <job> unconfined: media isolation is required but unavailable`
+### `refusing to run <job>: the media worker is missing or cannot be confined`
 
 Either the worker binary wasn't found (a configured path doesn't exist,
 or nothing sits beside the host) or the platform has no way to confine
@@ -609,8 +603,7 @@ itself. The startup log says which, naming the folder it searched or the
 backend that fell short.
 
 - **The worker is missing.** Install it beside the host binary, or point
-  `media.worker_bin` at it. `best-effort` doesn't help here; only `off`
-  runs without the worker.
+  `media.worker_bin` at it. No isolation mode runs without the worker.
 - **The platform can't confine.** If you accept unconfined codecs, drop to
   `best-effort`.
 

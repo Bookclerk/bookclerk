@@ -2577,6 +2577,7 @@ async fn listening_filters_and_places_follow_every_player_under(profile: Profile
         WorkListening {
             is_finished: false,
             is_started: true,
+            played_here: true,
             position: Some(ms(60_000)),
             duration: Some(ms(600_000)),
         },
@@ -2587,6 +2588,7 @@ async fn listening_filters_and_places_follow_every_player_under(profile: Profile
         WorkListening {
             is_finished: true,
             is_started: true,
+            played_here: true,
             position: None,
             duration: Some(ms(600_000)),
         },
@@ -2646,11 +2648,16 @@ async fn listening_filters_and_places_follow_every_player_under(profile: Profile
     let ended = WorkListening {
         is_finished: true,
         is_started: true,
+        played_here: false,
         position: None,
         duration: None,
     };
-    assert_eq!(places[children], ended, "{profile:?}");
-    assert_eq!(places[messiah], ended, "{profile:?}");
+    assert_eq!(places[children], ended, "{profile:?}: heard elsewhere");
+    let ended_here = WorkListening {
+        played_here: true,
+        ..ended
+    };
+    assert_eq!(places[messiah], ended_here, "{profile:?}");
 
     // Playing it again, here or there, is listening again.
     store

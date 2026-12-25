@@ -394,7 +394,7 @@ def compare_finished(raw: bytes) -> int | None:
 
     Its mismatches (``compare_mismatches``) only stand for every screenshot
     when it did: a run stopped by a setup error (a page server that never
-    started, say) left the rest untested. Each test takes one screenshot, so
+    started, say) left the rest untested. Each test compares one screenshot, so
     the caller also checks that every failed test left a failed screenshot.
 
     # Arguments

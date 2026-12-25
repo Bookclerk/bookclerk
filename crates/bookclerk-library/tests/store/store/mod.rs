@@ -15,7 +15,9 @@ mod account_mail_tests;
 mod entity_identity_tests;
 mod notifications_tests;
 mod paging_tests;
+mod patron_activity_tests;
 mod personal_events_tests;
+mod plugin_library_tests;
 mod recovery_codes_tests;
 mod recovery_requests_tests;
 /// The store's own tests, and helpers the other test modules share.
@@ -49,10 +51,14 @@ pub mod listening_history;
 pub mod listening_stats;
 /// The tests of the library's `patron_places` module.
 pub mod patron_places;
+/// The library's `patron_reviews` module, re-exported with its tests beside it.
+pub mod patron_reviews;
 /// The library's `person_records` module, re-exported with its tests beside it.
 pub mod person_records;
 /// The library's `playback` module, re-exported with its tests beside it.
 pub mod playback;
+/// The tests of the library's `playback_queue` module.
+pub mod playback_queue;
 /// The library's `player_cards` module, re-exported with its tests beside it.
 pub mod player_cards;
 /// The library's `player_catalog` module, re-exported with its tests beside it.
@@ -81,10 +87,10 @@ use crate::entities::{
 };
 use crate::error::{LibraryError, Result};
 use crate::models::{
-    user_prefs_key, AccountRecord, AcquireStatus, AcquireStatusCounts, GlobalQueueEntry,
-    LibraryLayout, ListeningProgressRecord, OidcClientRecord, PortalIdentity, QueueWisher,
-    RequestStatus, StoredPasskey, TasteChart, TitleRequestRecord, TitleRequestSourceRecord,
-    UserPreferences, UserRecord, UserRole, UserStatus,
+    user_prefs_key, AccountRecord, AcquireStatus, AcquireStatusCounts, DiscoverLayout,
+    GlobalQueueEntry, LibraryLayout, ListeningProgressRecord, OidcClientRecord, PortalIdentity,
+    QueueWisher, RequestStatus, StoreSearchLayout, StoredPasskey, TasteChart, TitleRequestRecord,
+    TitleRequestSourceRecord, UserPreferences, UserRecord, UserRole, UserStatus,
 };
 use crate::store_support::{batch, Bump, LiveTopic};
 use crate::AtomicTxnBackend;

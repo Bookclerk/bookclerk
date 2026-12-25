@@ -1350,6 +1350,8 @@ async fn check_user_preferences_roundtrip(store: &LibraryStore) {
     assert_eq!(defaults.theme, "system");
     assert_eq!(defaults.taste_chart, TasteChart::Treemap);
     assert_eq!(defaults.library_layout, LibraryLayout::Shelves);
+    assert_eq!(defaults.store_search_layout, StoreSearchLayout::Covers);
+    assert_eq!(defaults.discover_layout, DiscoverLayout::Spotlight);
     assert!(defaults.show_taste_match);
     assert!(defaults.disabled_shelves.is_empty());
     assert!(store
@@ -1368,6 +1370,8 @@ async fn check_user_preferences_roundtrip(store: &LibraryStore) {
         theme: Some("dark".into()),
         taste_chart: Some(TasteChart::Sunburst),
         library_layout: Some(LibraryLayout::List),
+        store_search_layout: Some(StoreSearchLayout::Prices),
+        discover_layout: Some(DiscoverLayout::Shelves),
         show_taste_match: Some(false),
     };
     let saved = store
@@ -1398,6 +1402,8 @@ async fn check_user_preferences_roundtrip(store: &LibraryStore) {
     assert_eq!(saved.theme, "dark");
     assert_eq!(saved.taste_chart, TasteChart::Sunburst);
     assert_eq!(saved.library_layout, LibraryLayout::List);
+    assert_eq!(saved.store_search_layout, StoreSearchLayout::Prices);
+    assert_eq!(saved.discover_layout, DiscoverLayout::Shelves);
 
     let again = store
         .get_user_preferences(OPERATOR_PREFS_KEY)
@@ -1409,6 +1415,8 @@ async fn check_user_preferences_roundtrip(store: &LibraryStore) {
     assert_eq!(again.discover_excluded_sources, vec!["chirp"]);
     assert_eq!(again.taste_chart, TasteChart::Sunburst);
     assert_eq!(again.library_layout, LibraryLayout::List);
+    assert_eq!(again.store_search_layout, StoreSearchLayout::Prices);
+    assert_eq!(again.discover_layout, DiscoverLayout::Shelves);
 
     // A save of one preference leaves the rest as they are stored now.
     let one = UserPreferencesEdit {
@@ -1428,6 +1436,8 @@ async fn check_user_preferences_roundtrip(store: &LibraryStore) {
     assert_eq!(after.discover_excluded_sources, vec!["chirp"]);
     assert_eq!(after.taste_chart, TasteChart::Sunburst);
     assert_eq!(after.library_layout, LibraryLayout::List);
+    assert_eq!(after.store_search_layout, StoreSearchLayout::Prices);
+    assert_eq!(after.discover_layout, DiscoverLayout::Shelves);
     assert!(!after.show_taste_match);
     assert_eq!(fence().await.unwrap().subject, 3);
 
@@ -1445,6 +1455,8 @@ async fn check_user_preferences_roundtrip(store: &LibraryStore) {
                 disabled_shelves: Some(vec!["narrator".into()]),
                 taste_chart: Some(TasteChart::Bubbles),
                 library_layout: Some(LibraryLayout::Covers),
+                store_search_layout: Some(StoreSearchLayout::List),
+                discover_layout: Some(DiscoverLayout::Spotlight),
                 ..UserPreferencesEdit::default()
             },
         )
@@ -1456,6 +1468,8 @@ async fn check_user_preferences_roundtrip(store: &LibraryStore) {
     assert_eq!(portal.theme, "system");
     assert_eq!(portal.taste_chart, TasteChart::Bubbles);
     assert_eq!(portal.library_layout, LibraryLayout::Covers);
+    assert_eq!(portal.store_search_layout, StoreSearchLayout::List);
+    assert_eq!(portal.discover_layout, DiscoverLayout::Spotlight);
     assert!(portal.show_taste_match);
     assert!(portal.discover_language.is_none());
     assert!(portal.discover_excluded_sources.is_empty());
@@ -4522,6 +4536,8 @@ fn audible_v1_wake_grants() -> String {
     serde_json::to_string(&[EventWakeGrant {
         schema_versions: vec![1],
         filter: Some(serde_json::json!({"source": "audible"})),
+        identity: false,
+        from: Vec::new(),
     }])
     .unwrap()
 }
@@ -7268,6 +7284,63 @@ async fn wake_on_matching_event_makes_delivery_claimable() {
     assert!(woken.run_after <= chrono::Utc::now() + chrono::Duration::seconds(2));
     let resumed = claim_delivery(&store, "wake-resume").await;
     assert_eq!(resumed.id, claimed.id);
+}
+
+/// Registers Echo on one live node for `progress_updated`.
+async fn register_echo_progress(store: &LibraryStore, identity: bool) {
+    let mut subscription = crate::EventCatalogSubscription::new("progress_updated", vec![1]);
+    subscription.identity = identity;
+    store
+        .upsert_event_subscriber("n1", "echo", &[subscription], true)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn refusing_identity_stops_a_parked_wake_on_a_person() {
+    let store = kit_store().await;
+    let parked = park_echo_wake(
+        &store,
+        "book_acquired:person-wake",
+        r#"{"editionId":"one"}"#,
+        "progress_updated",
+        r#"{"userId":"u1"}"#,
+    )
+    .await;
+    let mut row: crate::entities::event_deliveries::ActiveModel =
+        crate::entities::event_deliveries::Entity::find_by_id(&parked.id)
+            .one(store.db())
+            .await
+            .unwrap()
+            .unwrap()
+            .into();
+    row.wake_grants_json = sea_orm::ActiveValue::Set(
+        r#"[{"schemaVersions":[1],"filter":{"userId":"u1"},"identity":true,"from":[]}]"#.into(),
+    );
+    row.update(store.db()).await.unwrap();
+
+    for (identity, wakes) in [(false, false), (true, true)] {
+        register_echo_progress(&store, identity).await;
+        let event = outbox_spec(
+            "progress_updated",
+            if identity { "person-yes" } else { "person-no" },
+            r#"{"userId":"u1","editionId":"e1"}"#,
+        );
+        expect_created(persist_outbox_event(&store, event).await.unwrap());
+        drain_pending_wakes(&store).await;
+        let after = store.get_event_delivery(&parked.id).await.unwrap().unwrap();
+        // Accepting a wake clears its registration and makes the row due.
+        assert_eq!(
+            after.wake_event_type.is_empty(),
+            wakes,
+            "identity allowed: {identity}"
+        );
+        assert_eq!(
+            after.run_after <= chrono::Utc::now() + chrono::Duration::seconds(2),
+            wakes,
+            "identity allowed: {identity}"
+        );
+    }
 }
 
 async fn park_echo_wake(

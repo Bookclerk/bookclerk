@@ -123,7 +123,9 @@ the frames do not fit the adapter's advertised streamed budget
 
 The host grants bindings per invocation on `this.env`: `CONFIG` (`[vars]`
 plus operator settings), `SECRETS` (`[secrets]`), `EVENTS`
-(`[[events.producers]]`), `WORK_FS` (`[work_fs]`), and one
+(`[[events.producers]]` and `[[events.consumers]]`; its `granted(scope)`
+says [what the operator approved](../../abi.md#asking-what-was-approved-enveventsgranted)),
+`WORK_FS` (`[work_fs]`), and one
 `DatabaseBinding` per `[[databases]]` entry under its `binding` name.
 A binding's `limits()` returns the `DbCapabilities` its session negotiated
 (`maxRequestBytes`, `maxStatements`, `maxResultBytes`, `maxResultRows`,
@@ -258,6 +260,46 @@ A remote library whose message announced a new user returns
 returned. Keep returning a user until it is acknowledged, so a reply lost
 on the way to the host does not lose the user. A host older than
 `ackEvents` passes no params; treat each returned user as delivered then.
+
+## What patrons do
+
+A plugin with [`[bindings]`](../../manifest.md#bindings-calls-into-the-library) rows
+gets `this.env.ACTIVITY` and `this.env.PATRONS`. Both are optional in the
+generated `Env`, since an Administrator can refuse them:
+
+```ts
+async wish(chatUserId: string, asin: string): Promise<string> {
+  const patronId = await this.env.PATRONS?.linked(chatUserId);
+  if (!patronId) return "Link your library account first.";
+  const wishlist = this.env.ACTIVITY?.wishlist;
+  if (!wishlist) return "This library doesn't let me add wishes.";
+  const outcome = await wishlist.add({ patronId, book: { asin } });
+  return outcome === "saved" ? "Added to your wishlist." : "It is on your wishlist already.";
+}
+```
+
+See [What patrons do](../../abi.md#what-patrons-do-envactivity) for the
+methods, how books are named and what each outcome means, and
+[Patrons and their outside accounts](../../abi.md#patrons-and-their-outside-accounts-envpatrons)
+for linking.
+
+## What the library and the stores have
+
+The same table of [`[bindings]`](../../manifest.md#bindings-calls-into-the-library)
+rows gives `this.env.LIBRARY` and `this.env.DISCOVER`:
+
+```ts
+async find(patronId: string, words: string): Promise<string[]> {
+  const search = { query: words, forPatron: patronId };
+  const mine = await this.env.LIBRARY?.books?.search(search);
+  if (mine?.books.length) return mine.books.map((book) => book.title);
+  const stores = await this.env.DISCOVER?.search?.(search);
+  return stores?.books.map((book) => book.title) ?? [];
+}
+```
+
+See [What the library has](../../abi.md#what-the-library-has-envlibrary) and
+[Stores and recommendations](../../abi.md#stores-and-recommendations-envdiscover).
 
 ## Inbound webhooks
 

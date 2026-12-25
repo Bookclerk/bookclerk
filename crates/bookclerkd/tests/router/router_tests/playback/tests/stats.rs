@@ -1,8 +1,8 @@
 //! The stats routes through the daemon's router: a patron's own listening,
 //! the patrons' together, the library's, and what may be set for them.
 
-use bookclerk_library::models::ReadingShelf;
-use bookclerk_library::{FieldEdit, OutsideSession, PlaybackMs, UserStateEdit};
+use bookclerk_library::models::{ReadingShelf, UserRole};
+use bookclerk_library::{FieldEdit, OutsideSession, PlaybackMs, Review, UserStateEdit};
 use chrono::{DateTime, Datelike, Days, TimeDelta, Utc};
 
 use super::*;
@@ -227,11 +227,14 @@ async fn patrons_share_their_stats_until_one_of_them_hides() {
     cut(&world, &first, &[0, 600_000, 1_200_000]).await;
     heard(&world, world.riley_id, &first, ago(1, 12), 60).await;
     heard(&world, sam_id, &first, ago(2, 12), 120).await;
-    heard(&world, sam_id, &second, ago(3, 12), 30).await;
+    // On the day they say they finished it, which tells no moment.
+    heard(&world, sam_id, &second, ago(1, 9), 30).await;
     // Both are in the first book now.
     listened(&world, world.riley_id, &first, 1_300_000).await;
     listened(&world, sam_id, &first, 700_000).await;
     finish(&world, sam_id, &second, Some(5.0)).await;
+    // Riley read it elsewhere: the library heard nothing of it.
+    finish(&world, world.riley_id, &second, None).await;
     let uri = "/api/stats/patrons";
 
     let body = read(&world, uri, Some(riley)).await;
@@ -267,6 +270,25 @@ async fn patrons_share_their_stats_until_one_of_them_hides() {
     for kind in ["started", "finished"] {
         assert!(kinds.contains(&kind), "{kind}: {kinds:?}");
     }
+    let finished = body["latest"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|event| event["kind"] == "finished")
+        .unwrap();
+    assert_eq!(
+        finished["day"],
+        ago(1, 0).date_naive().to_string(),
+        "a day they wrote down, not a moment"
+    );
+    let elsewhere = body["latest"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|event| event["kind"] == "finished" && event["user_id"] == world.riley_id)
+        .unwrap();
+    assert_eq!(elsewhere["day"], finished["day"]);
+    assert_ne!(elsewhere["at"], finished["at"], "the start of the day");
     assert!(!body.to_string().contains("rating"), "stars are private");
     assert_eq!(titles(&body), ["First", "Second"]);
 
@@ -329,7 +351,10 @@ async fn patrons_share_their_stats_until_one_of_them_hides() {
     assert!(body["year"]["listened_ms"].as_u64().unwrap() < 120 * MINUTE);
     assert_eq!(body["now"].as_array().unwrap().len(), 1);
     assert_eq!(body["together"], json!([]));
-    assert_eq!(titles(&body), ["First"]);
+    assert_eq!(titles(&body), ["First", "Second"], "Riley's own");
+    for event in body["latest"].as_array().unwrap() {
+        assert_eq!(event["user_id"], world.riley_id);
+    }
     let body = read(&world, uri, Some(sam)).await;
     assert_eq!(body["state"], "hidden");
     assert_eq!(body["board"], json!([]));
@@ -356,7 +381,10 @@ async fn patrons_share_their_stats_until_one_of_them_hides() {
         json!({"stats": false}),
     )
     .await;
-    assert_eq!(answer.json(), json!({"places": true, "stats": false}));
+    assert_eq!(
+        answer.json(),
+        json!({"places": true, "reviews": true, "stats": false})
+    );
     let body = read(&world, uri, Some(riley)).await;
     assert_eq!(body["state"], "off");
     assert_eq!(body["board"], json!([]));
@@ -370,6 +398,165 @@ async fn patrons_share_their_stats_until_one_of_them_hides() {
 
     let operator = get(&world, uri, None).await;
     assert_eq!(operator.status, StatusCode::FORBIDDEN);
+}
+
+/// Stores a taste for `user` in `space` with one interest for each of
+/// `interests`: the books they finished, and the direction they point in.
+async fn store_taste(
+    world: &World,
+    user: i64,
+    space: &bookclerk_library::VectorSpace,
+    interests: &[(&[String], [f32; 3])],
+) {
+    use bookclerk_discover::{AxisDraft, Evidence, ProfileMember, SeedCoverage, SemanticProfile};
+    let drafts = interests
+        .iter()
+        .map(|(works, direction)| AxisDraft {
+            name: "An interest".into(),
+            named_after: None,
+            members: works
+                .iter()
+                .map(|work| {
+                    let member = ProfileMember {
+                        work_id: work.clone(),
+                        weight: 1.0,
+                        evidence: vec![Evidence::Finished],
+                        also: Vec::new(),
+                        built_with: None,
+                    };
+                    (member, direction.as_slice())
+                })
+                .collect(),
+        })
+        .collect();
+    let wanted = interests.iter().map(|(works, _)| works.len()).sum();
+    let seeds = SeedCoverage {
+        wanted,
+        with_vector: wanted,
+    };
+    let profile = SemanticProfile::assemble(space, drafts, Vec::new(), None, seeds);
+    assert_eq!(profile.axes.len(), interests.len(), "each interest stands");
+    world
+        .store
+        .put_discover_taste(
+            &bookclerk_library::DiscoverSubject::User(user),
+            "{}",
+            Some(&profile.encode().unwrap()),
+            bookclerk_library::SeedScope::Own,
+        )
+        .await
+        .unwrap();
+}
+
+/// Patrons see whose taste is close to theirs and what those they may see
+/// finished that fits it, under the sharing rules of their listening.
+#[tokio::test]
+async fn patrons_find_who_reads_alike_and_what_they_finished() {
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let world = world().await;
+    let (riley, sam) = (world.riley.as_str(), world.sam.as_str());
+    let sam_id = sam_id(&world).await;
+    let uri = "/api/stats/taste";
+    let (ghosts, trains) = ([1.0, 0.0, 0.1], [0.0, 1.0, 0.1]);
+    let mut editions = Vec::new();
+    let mut works = Vec::new();
+    for nth in 0..14 {
+        // Twelve ghost stories, the last of them by another author, and two
+        // books about trains.
+        let author = if nth == 11 {
+            "Hidden Hand"
+        } else {
+            "Ann Author"
+        };
+        let id = format!("B0TASTE{nth:03}");
+        let edition = edition(&world, &id, &format!("Book {nth}"), author, None).await;
+        works.push(work(&world, &edition).await);
+        editions.push(edition);
+    }
+    // A model embedded the library; this node runs none.
+    let space = bookclerk_library::VectorSpace {
+        model: "@embedder/tiny".into(),
+        revision: "r1".into(),
+        packs: "en".into(),
+    };
+    let bytes = [ghosts, trains].map(|of| bookclerk_discover::vector_to_bytes(&of));
+    let vectors: Vec<bookclerk_library::NewVector<'_>> = works
+        .iter()
+        .enumerate()
+        .map(|(nth, id)| bookclerk_library::NewVector {
+            target_id: id,
+            vector: &bytes[usize::from(nth >= 12)],
+            text_hash: "h",
+        })
+        .collect();
+    world
+        .store
+        .put_vectors(bookclerk_library::VECTOR_KIND_WORK, &space, 3, &vectors)
+        .await
+        .unwrap();
+    // Sam finished the ghost stories from the sixth on and a train book;
+    // Riley has heard some of the seventh.
+    for at in [6, 7, 8, 9, 10, 11, 12] {
+        finish(&world, sam_id, &editions[at], Some(5.0)).await;
+    }
+    heard(&world, world.riley_id, &editions[7], ago(1, 12), 30).await;
+
+    let body = read(&world, uri, Some(riley)).await;
+    assert_eq!(body["state"], "on");
+    assert_eq!(body["closest"], json!([]), "no taste yet");
+    assert_eq!(body["fitting"], json!([]));
+
+    store_taste(&world, world.riley_id, &space, &[(&works[..6], ghosts)]).await;
+    let mut sams = works[6..11].to_vec();
+    sams.push(works[0].clone());
+    store_taste(&world, sam_id, &space, &[(&sams, ghosts)]).await;
+    let body = read(&world, uri, Some(riley)).await;
+    assert_eq!(body["closest"][0]["user_id"], sam_id, "{body}");
+    assert_eq!(body["closest"][0]["alike"], 100);
+    assert_eq!(body["patrons"].as_array().unwrap().len(), 1);
+    let fitting = body["fitting"].as_array().unwrap();
+    assert_eq!(fitting.len(), 4, "the best four: {body}");
+    for book in fitting {
+        assert_eq!(book["finished_by"], json!([sam_id]));
+        assert_ne!(book["work_id"], works[7], "they started it");
+        assert_ne!(book["work_id"], works[12], "about trains");
+    }
+    for work in body["works"].as_array().unwrap() {
+        assert!(work["taste_match"].as_u64().unwrap() >= 60, "{work}");
+    }
+    assert!(!body.to_string().contains("rating"), "stars are private");
+
+    // A book outside the patron's scope is not offered.
+    for at in [6, 8] {
+        finish(&world, world.riley_id, &editions[at], None).await;
+    }
+    let offered = |body: &Value| body["fitting"].to_string().contains(&works[11]);
+    assert!(offered(&read(&world, uri, Some(riley)).await));
+    hide_from_riley(&world, Some("Hidden Hand")).await;
+    assert!(!offered(&read(&world, uri, Some(riley)).await));
+    hide_from_riley(&world, None).await;
+
+    // Hiding works both ways, and the library's switch for everyone.
+    let hide = json!({"stats": false});
+    let hidden = |body: &Value, state: &str| {
+        assert_eq!(body["state"], state);
+        for list in ["closest", "fitting", "patrons", "works"] {
+            assert_eq!(body[list], json!([]), "{list}");
+        }
+    };
+    set(
+        &world,
+        Method::PATCH,
+        "/api/sharing/me",
+        Some(sam),
+        hide.clone(),
+    )
+    .await;
+    hidden(&read(&world, uri, Some(riley)).await, "on");
+    hidden(&read(&world, uri, Some(sam)).await, "hidden");
+    set(&world, Method::PATCH, "/api/sharing/library", None, hide).await;
+    hidden(&read(&world, uri, Some(riley)).await, "off");
+    assert_eq!(get(&world, uri, None).await.status, StatusCode::FORBIDDEN);
 }
 
 /// The library's own stats count what the reader may see; the operator
@@ -475,6 +662,7 @@ async fn goals_are_set_by_who_they_belong_to() {
     assert_eq!(answer.json(), json!({"hours": 500}));
     let body = read(&world, "/api/stats/patrons", riley).await;
     assert_eq!(body["year"]["goal_hours"], 500);
+    assert_eq!(body["year"]["may_set_goal"], false, "a Member");
     assert_eq!(
         put(None, json!({"hours": 0})).await.status,
         StatusCode::BAD_REQUEST
@@ -486,4 +674,90 @@ async fn goals_are_set_by_who_they_belong_to() {
     put(None, json!({"hours": null})).await;
     let body = read(&world, "/api/stats/patrons", riley).await;
     assert_eq!(body["year"]["goal_hours"], Value::Null);
+
+    // An Administrator is offered the goal only while an Owner lets them
+    // set what applies to every patron.
+    world
+        .store
+        .set_user_role(world.riley_id, UserRole::Administrator)
+        .await
+        .unwrap();
+    let body = read(&world, "/api/stats/patrons", riley).await;
+    assert_eq!(body["year"]["may_set_goal"], true);
+    let switches = format!("/api/users/{}/admin-controls", world.riley_id);
+    let answer = set(
+        &world,
+        Method::PATCH,
+        &switches,
+        None,
+        json!({"changes": {"set_patron_limits": "off"}}),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+    let body = read(&world, "/api/stats/patrons", riley).await;
+    assert_eq!(body["year"]["may_set_goal"], false);
+    assert_eq!(
+        put(riley, json!({"hours": 5})).await.status,
+        StatusCode::FORBIDDEN
+    );
+}
+
+/// A written review shows among the latest listens while both sharing
+/// switches of its writer and the library allow it, never what it says.
+#[tokio::test]
+async fn a_review_shows_only_while_reviews_are_shared() {
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let world = world().await;
+    let (riley, sam) = (world.riley.as_str(), world.sam.as_str());
+    let sam_id = sam_id(&world).await;
+    let first = edition(&world, "B0STATS041", "First", "Ann Author", None).await;
+    let written = work(&world, &first).await;
+    let review = Review {
+        title: None,
+        text: "Kept me awake.".into(),
+    };
+    world
+        .store
+        .write_user_review(sam_id, &written, Some(&review), None)
+        .await
+        .unwrap();
+    let uri = "/api/stats/patrons";
+    let reviewed = |body: &Value| body["latest"].as_array().unwrap().len();
+
+    let body = read(&world, uri, Some(riley)).await;
+    let latest = body["latest"].as_array().unwrap();
+    assert_eq!(latest.len(), 1, "{body}");
+    assert_eq!(latest[0]["kind"], "reviewed");
+    assert_eq!(latest[0]["user_id"], sam_id);
+    assert_eq!(latest[0]["work_id"], written);
+    assert_eq!(titles(&body), ["First"]);
+    assert!(
+        !body.to_string().contains("awake"),
+        "only that there is one"
+    );
+
+    // Sam hides their reviews, then the library stops sharing any.
+    for (who, target) in [
+        (Some(sam), "/api/sharing/me"),
+        (None, "/api/sharing/library"),
+    ] {
+        for shown in [false, true] {
+            let answer = set(
+                &world,
+                Method::PATCH,
+                target,
+                who,
+                json!({"reviews": shown}),
+            )
+            .await;
+            assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+            let body = read(&world, uri, Some(riley)).await;
+            assert_eq!(reviewed(&body), usize::from(shown), "{target}: {body}");
+            assert_eq!(body["patrons"].as_array().unwrap().len(), 2);
+        }
+    }
+
+    hide_from_riley(&world, Some("Ann Author")).await;
+    let body = read(&world, uri, Some(riley)).await;
+    assert_eq!(reviewed(&body), 0, "outside their scope: {body}");
 }

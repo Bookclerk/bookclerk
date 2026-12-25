@@ -821,48 +821,8 @@ fn default_members(root: &Path) -> Result<Vec<String>> {
     Ok(pkgs)
 }
 
-/// Whether a native guest loads ONNX Runtime: `onnxruntime = true` under
-/// `[package.metadata.bookclerk]` in its `Cargo.toml`.
-fn needs_onnxruntime(dir: &Path) -> Result<bool> {
-    let path = dir.join("Cargo.toml");
-    if !path.is_file() {
-        return Ok(false);
-    }
-    let text = fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
-    let value: toml::Value =
-        toml::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
-    Ok(value
-        .get("package")
-        .and_then(|package| package.get("metadata"))
-        .and_then(|metadata| metadata.get("bookclerk"))
-        .and_then(|bookclerk| bookclerk.get("onnxruntime"))
-        .and_then(toml::Value::as_bool)
-        .unwrap_or(false))
-}
-
-/// Puts the pinned ONNX Runtime shared library beside a staged guest's
-/// binary, fetching it into the target directory's cache first.
-///
-/// On a platform ONNX Runtime has no release for, nothing is copied: the
-/// guest is still staged and reports the library as missing.
-fn stage_onnxruntime(bin_dir: &Path, out: &Path) -> Result<()> {
-    let target = bin_dir.parent().unwrap_or(bin_dir);
-    let Some(library) = bookclerk_onnxruntime::ensure_in_target(target)? else {
-        eprintln!(
-            "no ONNX Runtime release for this platform; {} staged without it",
-            out.display()
-        );
-        return Ok(());
-    };
-    let dest = out.join(bookclerk_onnxruntime::LIBRARY_FILE_NAME);
-    fs::copy(&library, &dest)
-        .with_context(|| format!("copy {} -> {}", library.display(), dest.display()))?;
-    Ok(())
-}
-
-/// Copies a guest's `plugin.toml`, binary or modules, embedded logo, model
-/// list and, for a guest that asks for it, the ONNX Runtime library into the
-/// staging root.
+/// Copies a guest's `plugin.toml`, binary or modules, embedded logo and model
+/// list into the staging root.
 fn stage_guest(
     _root: &Path,
     bin_dir: &Path,
@@ -908,9 +868,6 @@ fn stage_guest(
         // Name the file actually staged (`.exe` on Windows), not the Cargo
         // binary name, so the host finds it.
         patch_command(&manifest_dest, staged_name)?;
-        if needs_onnxruntime(&guest.dir)? {
-            stage_onnxruntime(bin_dir, &out)?;
-        }
     } else {
         bail!(
             "native guest `{}` has no Cargo package and no known script stage path ({})",
@@ -1173,16 +1130,6 @@ fn links_daemon_last(release: bool, packages: &[String], lto: Option<&str>) -> b
         && builds("bookclerk-media-worker")
 }
 
-/// Cargo features a release build of `packages` turns on: the media
-/// worker's FFmpeg decoders (`bookclerk-media-worker/libav`) on Unix and
-/// Windows (MSVC). Debug builds leave them off.
-pub(crate) fn release_features(release: bool, packages: &[String]) -> Option<&'static str> {
-    (release
-        && cfg!(any(unix, all(windows, target_env = "msvc")))
-        && packages.iter().any(|p| p == "bookclerk-media-worker"))
-    .then_some("bookclerk-media-worker/libav")
-}
-
 /// `cargo build` command for the selected packages, before stdio is set.
 ///
 /// # Arguments
@@ -1211,9 +1158,6 @@ fn build_command(
     }
     for pkg in packages {
         cmd.args(["-p", pkg]);
-    }
-    if let Some(features) = release_features(release, packages) {
-        cmd.args(["--features", features]);
     }
     if let Some(format) = message_format.filter(|f| !f.is_empty()) {
         cmd.arg("--message-format").arg(format);
@@ -1625,19 +1569,6 @@ mode = "deny"
     }
 
     #[test]
-    fn release_builds_of_the_media_worker_turn_on_ffmpeg() {
-        let worker = vec![
-            "bookclerkd".to_string(),
-            "bookclerk-media-worker".to_string(),
-        ];
-        let want = cfg!(any(unix, all(windows, target_env = "msvc")))
-            .then_some("bookclerk-media-worker/libav");
-        assert_eq!(release_features(true, &worker), want);
-        assert_eq!(release_features(false, &worker), None);
-        assert_eq!(release_features(true, &["bookclerkd".to_string()]), None);
-    }
-
-    #[test]
     fn only_fat_lto_builds_of_the_platform_link_the_daemon_last() {
         let platform = ["bookclerk-cli", "bookclerkd", "bookclerk-media-worker"].map(String::from);
         assert!(links_daemon_last(true, &platform, None));
@@ -1726,10 +1657,7 @@ mode = "deny"
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
-        let mut want = vec!["build", "--release", "-p", "bookclerk-media-worker"];
-        if let Some(features) = release_features(true, &worker) {
-            want.extend(["--features", features]);
-        }
+        let want = ["build", "--release", "-p", "bookclerk-media-worker"];
         assert_eq!(release, want);
     }
 

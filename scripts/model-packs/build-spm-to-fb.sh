@@ -6,15 +6,17 @@
 #
 #   scripts/model-packs/build-spm-to-fb.sh <output directory>
 #
-# The tool lands at <output directory>/spm_to_fb. It is built from the same
-# google/sentencepiece commit the vendored runtime comes from (the pins at
-# the top of scripts/vendor-sentencepiece-lite.sh). Upstream's build fetches
+# The tool lands at <output directory>/spm_to_fb. It is built from the
+# google/sentencepiece commit pinned below, whose Lite runtime
+# crates/bookclerk-sentencepiece is a port of. Upstream's build fetches
 # its other sources by tag while CMake configures, which would run a moved
 # tag's build files before anything could check them. So this script fetches
 # each one itself by the commit pinned below, checks it, and hands CMake the
 # checked directories with fetching turned off. Needs git, cmake and a C++20
 # compiler.
 set -euo pipefail
+
+SENTENCEPIECE_COMMIT="b85b750589487f545a752e0dd51df497ade6f4fc"
 
 # The sources upstream's lite/CMakeLists.txt fetches at the pinned
 # sentencepiece commit: FetchContent name, repository, and the commit of the
@@ -25,7 +27,6 @@ DEPENDENCIES=(
   "googletest https://github.com/google/googletest 063de7e9578f82b369302001269680b4b1553359"        # v1.18.0
   "flatbuffers https://github.com/google/flatbuffers 03fffb25e2d777462b719cb4964249c30b19d58f"      # v25.12.19-2026-02-06-03fffb2
 )
-flatbuffers_pinned="03fffb25e2d777462b719cb4964249c30b19d58f"
 # Declared upstream only behind an option this build turns off, so never
 # fetched.
 NOT_FETCHED=(google_benchmark)
@@ -36,17 +37,6 @@ if [[ $# -ne 1 ]]; then
 fi
 mkdir -p "$1"
 out="$(cd "$1" && pwd)"
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-
-pin() {
-  sed -n "s/^$1=\"\\(.*\\)\"\$/\\1/p" "$root/scripts/vendor-sentencepiece-lite.sh"
-}
-sentencepiece_commit="$(pin SENTENCEPIECE_COMMIT)"
-flatbuffers_commit="$(pin FLATBUFFERS_COMMIT)"
-if [[ -z "$sentencepiece_commit" || "$flatbuffers_commit" != "$flatbuffers_pinned" ]]; then
-  echo "the pins in scripts/vendor-sentencepiece-lite.sh and this script disagree" >&2
-  exit 1
-fi
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -64,7 +54,7 @@ fetch_commit() {
   fi
 }
 
-fetch_commit "$work/sentencepiece" https://github.com/google/sentencepiece "$sentencepiece_commit"
+fetch_commit "$work/sentencepiece" https://github.com/google/sentencepiece "$SENTENCEPIECE_COMMIT"
 
 # Every name upstream declares must be one pinned here, and the other way
 # round, so a new dependency cannot be fetched unchecked.
@@ -88,4 +78,4 @@ cmake -S "$work/sentencepiece/lite" -B "$work/build" -DCMAKE_BUILD_TYPE=Release 
 cmake --build "$work/build" --target spm_to_fb \
   --parallel "$(getconf _NPROCESSORS_ONLN)" >/dev/null
 cp "$work/build/spm_to_fb" "$out/spm_to_fb"
-echo "built $out/spm_to_fb from sentencepiece $sentencepiece_commit"
+echo "built $out/spm_to_fb from sentencepiece $SENTENCEPIECE_COMMIT"

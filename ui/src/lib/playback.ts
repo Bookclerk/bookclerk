@@ -7,7 +7,7 @@
  *
  * @module
  */
-import { ApiError } from "@/lib/api";
+import { ApiError, type QueueWisher, type WorkSummary } from "@/lib/api";
 
 /** One audio file of an edition. */
 export interface PlaybackTrack {
@@ -363,10 +363,138 @@ export async function addBookmark(
 }
 
 /**
+ * Changes the note of one of the caller's bookmarks.
+ *
+ * @param id - The bookmark.
+ * @param title - The new note; may be empty.
+ * @returns The bookmark after the change.
+ */
+export async function editBookmark(id: string, title: string): Promise<Bookmark> {
+  return answer(await send("PUT", `/api/playback/bookmarks/${part(id)}`, { title }));
+}
+
+/**
  * Removes one of the caller's bookmarks.
  *
  * @param id - The bookmark.
  */
 export async function deleteBookmark(id: string): Promise<void> {
   await answer<void>(await send("DELETE", `/api/playback/bookmarks/${part(id)}`));
+}
+
+/** How far somebody is in the edition the listener plays. */
+export interface PatronPlace {
+  /** Whether they finished the book, in any edition or elsewhere. */
+  finished: boolean;
+  /** Whether their place lines up with this edition; the rest is `null` when not. */
+  comparable: boolean;
+  /** The chapter they are in, from 1; `null` once finished or without chapters. */
+  chapter: number | null;
+  /** Chapters heard to the end, from the first. */
+  chapters_heard: number | null;
+  /** The furthest place heard, on this edition's timeline. */
+  position_ms: number | null;
+}
+
+/** Another patron in the book. */
+export interface PatronInBook {
+  /** Who, with what their picture is made from. */
+  patron: QueueWisher;
+  /** How far they are. */
+  place: PatronPlace;
+}
+
+/** Where the patrons are in a book (`GET /api/library/editions/{id}/patrons`). */
+export interface EditionPatrons {
+  /** Whether the library lets patrons see each other's place. */
+  enabled: boolean;
+  /** Whether the listener shows theirs; when not, nobody is listed. */
+  sharing: boolean;
+  /** How many chapters the edition has. */
+  chapters: number | null;
+  /** How far the listener is; `null` before they have started. */
+  you: PatronPlace | null;
+  /** Chapters, from the first, that everybody listed has heard. */
+  safe_chapters: number | null;
+  /** The others, furthest first. */
+  patrons: PatronInBook[];
+}
+
+/**
+ * Reads where the other patrons are in a book.
+ *
+ * @param editionId - The edition the listener plays.
+ * @param language - The language that plays, when there is a choice.
+ * @returns The patrons; nobody while either switch is off.
+ */
+export async function fetchEditionPatrons(
+  editionId: string,
+  language?: string | null,
+): Promise<EditionPatrons> {
+  const query = language ? `?language=${part(language)}` : "";
+  return answer(await send("GET", `/api/library/editions/${part(editionId)}/patrons${query}`));
+}
+
+/**
+ * Shows the listener's place in books to the other patrons, or hides it
+ * and with it theirs.
+ *
+ * @param places - True to show it.
+ */
+export async function shareMyPlaces(places: boolean): Promise<void> {
+  await answer(await send("PATCH", "/api/sharing/me", { places }));
+}
+
+/** A place the listener stopped at in an earlier sitting. */
+export interface HeardPlace {
+  /** The play session that ended there. */
+  session_id: string;
+  /** The place, on the timeline that plays now. */
+  position_ms: number;
+  /** When they were there (ISO-8601). */
+  at: string;
+  /** The kind of player they used. */
+  player: "web" | "desktop" | "app";
+  /** That player's name for itself; may be empty. */
+  player_name: string;
+}
+
+/**
+ * Reads where the listener stopped each time they played an edition.
+ *
+ * @param editionId - The edition.
+ * @param language - The language that plays, when there is a choice.
+ * @returns The places, the latest first.
+ */
+export async function fetchHeardPlaces(
+  editionId: string,
+  language?: string | null,
+): Promise<HeardPlace[]> {
+  const query = language ? `?language=${part(language)}` : "";
+  const found = await answer<{ places: HeardPlace[] }>(
+    await send("GET", `/api/library/editions/${part(editionId)}/history${query}`),
+  );
+  return found.places;
+}
+
+/**
+ * Reads the books the listener put up next.
+ *
+ * @returns The books, the next one first.
+ */
+export async function fetchQueue(): Promise<WorkSummary[]> {
+  return (await answer<{ works: WorkSummary[] }>(await send("GET", "/api/playback/queue"))).works;
+}
+
+/**
+ * Replaces the books up next.
+ *
+ * @param works - Their work ids, the next one first, each once.
+ * @returns The books as stored.
+ */
+export async function putQueue(works: readonly string[]): Promise<WorkSummary[]> {
+  const stored = await answer<{ works: WorkSummary[] }>(
+    await send("PUT", "/api/playback/queue", { works }),
+  );
+  return stored.works;
 }

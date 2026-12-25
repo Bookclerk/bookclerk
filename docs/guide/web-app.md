@@ -6,9 +6,9 @@ gives you.
 
 ## Screens
 
-**Discover**, **Library** and **Wishlist** are across the top of every page,
-or along the bottom on a phone held upright. Everything else is in the account menu: press
-your picture at the top right. It also holds **Preferences**, the light and
+**Discover**, **Library**, **Wishlist** and **Stats** are across the top of
+every page, or along the bottom on a phone held upright. Everything else is
+in the account menu: press your picture at the top right. It also holds **Preferences**, the light and
 dark switch, **Add a branch** and **Sign out**.
 
 - **Discover**: suggestions and catalog search across every store. See
@@ -18,15 +18,24 @@ dark switch, **Add a branch** and **Sign out**.
   [My taste](discover.md#my-taste)).
 - **Library**: every book in the library, whoever bought it, once
   however many accounts or formats it has. See [The Library](#the-library).
-- **Wishlist**: your wishlist and the Global queue everyone shares.
+- **Wishlist**: books you wished for that are ready to play, the rest of
+  your wishlist, and what everyone in the library wishes for.
+- **Stats**: what you listened to, what the patrons listen to together, and
+  what the library holds. See [Stats](stats.md).
 - **Accounts**: connect and disconnect your store accounts. See
   [Stores](stores.md).
 - **Activity**: for Administrators, Owners and the operator, what the
   library is doing now. Press the pulse icon at the top right. See
   [See what the library is doing](#see-what-the-library-is-doing).
 - **Status**: for Administrators, Owners, the operator, and Members who
-  own a branch, the health of the server and of the branches they look
-  after.
+  own a branch, how the library does: how many branches are live, how much
+  of their processor and memory running plugins have set aside, the jobs
+  and messages waiting, and a card for each branch they look after. Those
+  who see Activity also see there what each branch is working on.
+  **Branch settings** leads to where a branch is changed.
+- **Observability**: for Administrators, Owners and the operator, the
+  library's own logs, traces and charts, when a store keeps them. See
+  [The Observability page](../server/observability.md#the-observability-page).
 - **Settings**: your account and the devices you are signed in on; and, for
   the people who run the library, patrons, what they can do, signing in,
   branches, plugins and the server. See [Settings](#settings).
@@ -85,7 +94,7 @@ The page's address keeps your search, filters and order, so you can reload
 or bookmark a view, or send it to someone else who uses the library.
 
 Genres are Bookclerk's own list, so every store's books share one menu. It
-lists genres, audiences (such as *Teen*), forms and themes, with each
+lists genres, audiences (such as _Teen_), forms and themes, with each
 genre's narrower ones under it, and choosing one includes the narrower ones.
 
 In **Covers** and **List** you can sort by title, author, series, purchase
@@ -99,19 +108,63 @@ A percentage beside a small radar says how well a book you have not started
 
 ### Open a book
 
-A book's page has:
+Every book has a page of its own, for the books in your library and the ones
+the stores sell. Open one from the Library, Discover, the wishlist or a series
+page. The page has its own address, so you can keep a link to it, and your
+browser's **Back** returns you to where you were.
 
-- its details and genres; **What the stores say** under the genres lists
-  each store's own words;
-- **More like this** from the library, and
-  [how it fits your taste](discover.md#how-a-book-fits-your-taste);
+The top of the page has the cover, who wrote it and who reads it, and what you
+can do with the book:
+
 - **Play**, when its audio is here (see
-  [Listen in the web app](listening.md));
-- **Your copy**, to mark it finished, rate it (overall, story and
-  narration), write a review and give it your own tags. These are yours
-  alone, even when you share a store account. Tick **Also post on** the
-  store to send the review to your store account too (see
-  [Keep your place in step with the store](stores.md#keep-your-place-in-step-with-the-store)).
+  [Listen in the web app](listening.md)), or **Sample** for a short preview;
+- **Play next**, which puts it at the front of [Up next](listening.md#up-next);
+- **Add to shelf**, for its shelf and the days you started and finished it;
+- **Mark finished**;
+- **Acquire**, for people allowed to download books;
+- **Wishlist**, for a book the library doesn't have, or has only in
+  another kind of recording than the edition you opened, such as a
+  dramatised edition of a book it has as a narration.
+
+Below that, the page has:
+
+- what it is about, its genres and its details; **What the stores say** lists
+  each store's own words;
+- a button for each store that sells it, which opens the store in a new tab,
+  and its prices when you came from Discover, the wishlist or **My taste**;
+- **Included in series**, with how many of the series you have;
+- [how it fits your taste](discover.md#how-a-book-fits-your-taste);
+- **Your tags**, which only you see;
+- its chapters;
+- [ratings and reviews](#ratings-and-reviews);
+- **More like this** from the library.
+
+People who look after the library also see **Look after this book**, with the
+library's own tags, converting its files and lining up its chapters.
+
+### Ratings and reviews
+
+The big score puts every rating Bookclerk can find together: the stores', the
+book sites' and those of the patrons who wrote a review here. A site with more
+ratings counts for more. Choose one store, site or **Patrons** above the
+reviews to see it alone.
+
+Your own rating comes first. Give the book stars for the whole of it, its
+story and its narration, and write a review if you like. Other patrons'
+reviews follow, then the stores'. **Patrons** gets a score of its own once
+three of them gave stars with a review.
+
+> [!IMPORTANT]
+> A review you write is shown, with your name and its stars, to the other
+> patrons who can see the book, unless you or the library turned that off
+> (see [Sharing reviews](../server/playback.md#sharing-reviews)). To turn it
+> off, open your review and choose **Don’t share any of my reviews**, or turn
+> off **Show my reviews** in **Settings → Your account**; you then no longer
+> see the other patrons' either. Stars without a review stay yours
+> alone, as do your shelves, dates and tags.
+
+Tick **Also post on** the store to send the review to your store account too
+(see [Keep your place in step with the store](stores.md#keep-your-place-in-step-with-the-store)).
 
 ### Bring in and download books
 
@@ -163,11 +216,14 @@ Settings is a list of pages in four groups. You see the ones you can use:
 
 - Not sure where something is? Type it in **Find a setting** at the top of
   the list, such as `passkey` or `explicit`.
-- Every page, and every patron's own page, has an address you can bookmark
+- Every page, and the page of every patron and plugin, has an address you can bookmark
   or send, and the browser's Back button returns to where you were.
 - On a phone, Settings opens on the list, and each page has a link back.
-- A red dot beside **All patrons** means someone is waiting to be let back
-  in.
+- A red dot beside a page means it needs you: under **All patrons** someone
+  waits to be let back in, under **Plugins** one asks for something you have
+  not allowed yet.
+- A switch or a choice is saved as soon as you make it. A text has its own
+  **Save**.
 - An Owner turns on the operator's pages with **Operator access** in **Your
   account**. It ends by itself after 15 minutes, or when you choose **End
   now**.
@@ -176,11 +232,11 @@ Settings is a list of pages in four groups. You see the ones you can use:
 
 Everyone in a library has a role. It decides what they can do:
 
-| Role | Can |
-| --- | --- |
-| Member | Browse the library, use Discover and the wishlist, connect their own stores, and look after the branches they own |
-| Administrator | Everything a Member can, plus scan, download books and add people |
-| Owner | Everything an Administrator can, plus manage sign-in options and other Administrators |
+| Role          | Can                                                                                                               |
+| ------------- | ----------------------------------------------------------------------------------------------------------------- |
+| Member        | Browse the library, use Discover and the wishlist, connect their own stores, and look after the branches they own |
+| Administrator | Everything a Member can, plus scan, download books and add people                                                 |
+| Owner         | Everything an Administrator can, plus manage sign-in options and other Administrators                             |
 
 An Owner or Administrator can limit which books a Member sees; see
 [Limit what a patron sees](sharing.md#limit-what-a-patron-sees).
@@ -203,7 +259,11 @@ Depending on how your library is set up, you can sign in with:
   if your Owner turned one on;
 - your Audiobookshelf account, if your library is connected to one.
 
-New people join with an invite link; see
+Type your username first, then choose **Use a passkey** or enter your
+password.
+
+New people join with an invite link: open it, or choose **I have an
+invitation** on the sign-in page and paste it there. See
 [Sharing with your household](sharing.md).
 
 > [!TIP]

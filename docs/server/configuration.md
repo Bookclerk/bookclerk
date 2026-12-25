@@ -86,6 +86,7 @@ Environment variables win over `config.toml`. Settings the database owns
 | `BOOKCLERK_PLUGIN_DIRS` | Extra plugin search folders (an OS path list) |
 | `BOOKCLERK_PLUGIN_ISOLATION` | `required`, `best-effort` or `off`, for plugins |
 | `BOOKCLERK_PLUGIN_JAIL` | Path to `bookclerk-jail` |
+| `BOOKCLERK_PLUGIN_JAIL_SESSION_CGROUPS` | `auto` or `off`: whether plugin sessions get [cgroups of their own](plugins.md#session-cgroups-on-linux) |
 | `BOOKCLERK_PLUGIN_WORKERD` | Path to `bookclerk-workerd`, which every plugin spawns through |
 | `BOOKCLERK_WORKERD_BIN` | Path to the pinned Cloudflare `workerd` (default: beside `bookclerk-workerd`) |
 | `BOOKCLERK_DIAGNOSTICS_COLLECTOR_URL` | The diagnostics collector (at build time or run time) |
@@ -479,8 +480,8 @@ isolation = "required"  # required | best-effort | off
 
 Decoding, encoding and packaging run in `bookclerk-media-worker` child
 processes, each confined to the paths its job declared. `required`
-refuses media work when the jail doesn't engage, including when the
-worker isn't installed. A reload applies changes to new jobs and lets the
+refuses media work when the jail doesn't engage, `off` runs the worker
+unconfined, and every mode needs the worker installed. A reload applies changes to new jobs and lets the
 old pool drain, so no restart is needed. See [Media worker](media.md).
 
 ## Upload limits
@@ -527,8 +528,8 @@ See [Managing plugins](plugins.md).
 ### Model downloads
 
 The `embedder` plugin turns text into vectors for Discover and search.
-It has no network, so each node downloads the chosen model for it (141 MB
-for the default) the first time the plugin starts, and checks every file
+It has no network, so each node downloads the chosen model for it (120 MB)
+the first time the plugin starts, and checks every file
 against digests pinned in the plugin package.
 
 ```toml

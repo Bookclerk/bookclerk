@@ -413,6 +413,13 @@ input_from = "signed-in patron"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.event_consent]
+crate = "bookclerk-plugin-host"
+boundary = "What an approved plugin receives of an event: the approved scopes, and a payload another plugin wrote without who it is about"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.event_read]
 crate = "bookclerk-plugin-abi"
 boundary = "A guest's EVENTS.read request: the /events/read JSON body, its opaque cursor, the Cap'n Proto request and page codecs, and the consent, page and time bounds"
@@ -466,6 +473,20 @@ artifacts = ["bookclerk"]
 [targets.socket_route]
 crate = "bookclerk-workerd"
 boundary = "A workerd isolate's env.SOCKETS calls on the granted reverse channel: the POST /sockets/<op> JSON body for connect, send, close, attachment and list"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.activity_route]
+crate = "bookclerk-workerd"
+boundary = "A workerd plugin's env.ACTIVITY and env.PATRONS calls: the /activity/<op> and /patrons/<op> JSON bodies"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.library_route]
+crate = "bookclerk-workerd"
+boundary = "A workerd plugin's env.LIBRARY and env.DISCOVER calls: the /library/<op> and /discover/<op> JSON bodies"
 input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]
@@ -534,21 +555,21 @@ side = "host"
 artifacts = ["bookclerk"]
 
 [targets.media_decode]
-crate = "bookclerk-media"
+crate = "bookclerk-codecs"
 boundary = "Audio the media worker demuxes and decodes before encoding or repackaging it (store downloads and store samples, library copies, files on storage)"
 input_from = "store"
 side = "host"
 artifacts = ["bookclerk"]
 
 [targets.chapter_write]
-crate = "bookclerk-media"
+crate = "bookclerk-codecs"
 boundary = "M4B files the media worker writes a chapter list into: track ids, chapter references and chunk offsets in moov, and the boxes around the media"
 input_from = "store"
 side = "host"
 artifacts = ["bookclerk"]
 
 [targets.media_keep_codec]
-crate = "bookclerk-media"
+crate = "bookclerk-codecs"
 boundary = "Audio parts the media worker copies into an M4B without re-encoding (output.keep_codec_in_m4b): MP4 sample entries and tables, Ogg and FLAC headers and packets"
 input_from = "store"
 side = "host"
@@ -822,7 +843,7 @@ artifacts = ["bookclerk"]
 
 [targets.title_meta_fill]
 crate = "bookclerk-discover"
-boundary = "A user's title-meta query and the storefront lookups its store editions plan, from POST /api/discover/title-meta, its batch route and POST /api/discover/title-sample"
+boundary = "A user's title-meta query and the storefront lookups its store editions plan, from POST /api/discover/title-meta, its batch route, POST /api/discover/title-ratings and POST /api/discover/title-sample"
 input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]
@@ -878,7 +899,7 @@ artifacts = ["bookclerk"]
 
 [targets.playback_request]
 crate = "bookclerk-library"
-boundary = "What a player sends the playback routes: the bodies that open a session, report or set progress and add or change a bookmark, the progress page cursor, and the stream path of GET /api/playback/sessions/{id}/tracks/{n}"
+boundary = "What a player sends the playback routes: the bodies that open a session, report or set progress and add or change a bookmark, the list of what is up next, the progress page cursor, and the stream path of GET /api/playback/sessions/{id}/tracks/{n}"
 input_from = "any signed-in patron"
 side = "host"
 artifacts = ["bookclerk"]
@@ -985,6 +1006,13 @@ artifacts = ["bookclerk"]
 crate = "bookclerk-library"
 boundary = "Account mail's notifier from PUT /api/notifications/account-mail, and the token of a verification link from POST /api/auth/verify-email"
 input_from = "Administrator, Owner or operator (settings); anyone who can reach the library (verify)"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.connected_services_request]
+crate = "bookclerk-library"
+boundary = "What a patron's browser sends the connected services routes: a link address's one-time token from POST /api/me/connected-services/pending and /confirm, and the link to end from /remove"
+input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]
 
@@ -1138,6 +1166,13 @@ input_from = "store"
 side = "guest"
 artifacts = ["bookclerk"]
 
+[targets.sentencepiece_model]
+crate = "bookclerk-sentencepiece"
+boundary = "The embedder plugin's tokenizer: a tokenizer file, and the book descriptions and search queries it is given"
+input_from = "store"
+side = "guest"
+artifacts = ["bookclerk"]
+
 [targets.model_fetch]
 crate = "bookclerk-plugin-catalog"
 boundary = "What the host parses while it downloads an embedding model: the registry's token reply and the plugin package's model list (models.json)"
@@ -1175,7 +1210,7 @@ artifacts = ["bookclerk"]
 
 [targets.personal_request]
 crate = "bookclerk-library"
-boundary = "What a patron sends about their store sync and reviews: the review of PUT /api/library/works/{id}/state (left out, null or an object) and the body of POST /api/portal/sources/{source}/connections/{account_id}/personal-sync"
+boundary = "What a patron sends about their store sync and reviews: the review of PUT /api/library/works/{id}/state (left out, null or an object) and the body of POST /api/portal/sources/{source}/connections/{account_id}/personal-sync or /scan"
 input_from = "signed-in patron"
 side = "host"
 artifacts = ["bookclerk"]

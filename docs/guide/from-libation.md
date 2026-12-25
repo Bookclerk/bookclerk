@@ -54,7 +54,7 @@ The import needs the Audible plugin, so run it with `--optional` as below.
 4. If your books are already in that folder, have Bookclerk match them
    instead of downloading them again (see
    [Where your books go](where-books-go.md#books-you-already-have)).
-5. Leave **Auto acquire** off until a scan looks right.
+5. Leave **Acquire new books on its own** off until a scan looks right.
 
 ## Going back
 

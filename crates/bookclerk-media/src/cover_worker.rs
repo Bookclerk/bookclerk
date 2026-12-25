@@ -8,8 +8,8 @@
 //! permit, so at most twice the thread count are queued in the worker at
 //! once, which bounds how much untrusted input it holds in memory.
 //!
-//! With isolation off the cover is processed on a blocking thread in this
-//! process instead, exactly like a media job.
+//! Tests without a worker binary process the cover on a blocking thread in
+//! this process instead, exactly like a media job.
 
 use std::collections::HashMap;
 use std::process::Stdio;
@@ -55,7 +55,7 @@ pub(crate) enum CoverRunner {
         /// Required or best-effort.
         confinement: Confinement,
     },
-    /// A blocking thread in this process (isolation off).
+    /// A blocking thread in this process (tests only).
     InProcess,
     /// Refuse every cover, with the reason.
     Refuse(String),

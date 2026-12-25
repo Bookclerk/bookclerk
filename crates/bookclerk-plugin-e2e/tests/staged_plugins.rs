@@ -46,8 +46,7 @@ fn install_tiny_model(config: &Config, plugin: &bookclerk_plugin_host::Discovere
 
 /// The staged `embedder` guest, inside its jail, lists the tiny model and
 /// gives the vectors the model's arithmetic gives: the jail lets it read
-/// its model files, load the ONNX Runtime library beside its binary and
-/// run a graph.
+/// its model files and run a graph.
 // Test helper: a failure here is the test failing.
 #[allow(clippy::expect_used)]
 async fn check_embedder(session: &PluginSession) {

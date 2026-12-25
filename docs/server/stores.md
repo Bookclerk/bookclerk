@@ -51,7 +51,7 @@ Commands for the accounts once they are connected:
 | --- | --- |
 | List accounts | `bookclerk library accounts` |
 | Show library status | `bookclerk library status` |
-| Leave an account out of scans | `bookclerk library set-scan <account> --scan false [--source <id>]` |
+| Leave an account out of scans (its owner can too, on **Accounts**) | `bookclerk library set-scan <account> --scan false [--source <id>]` |
 | Turn store sync of a patron's place, ratings and review on or off | `bookclerk library set-personal-sync <account> --sync false [--source <id>]` |
 | Disconnect an account (its books stop counting as held; files stay) | `bookclerk library revoke-account <account> [--source <id>]` |
 | Scan one store | `bookclerk library scan --source <id> [--instance <plugin-instance-id>]` |
@@ -288,7 +288,7 @@ MP3 or Opus.
 | **Adrm aaxc** | The default, while `output.widevine = false` |
 | **Widevine DASH fMP4/CENC** | With `output.widevine = true`, or automatically after Audible error `000307` when a CDM is available |
 | **MP3** | With `output.format = "single_mp3"` (Symphonia and LAME) |
-| **Opus** | With `output.format = "opus"` (Symphonia and libopus) |
+| **Opus** | With `output.format = "opus"` (Symphonia and kodecs-opus) |
 | **xHE-AAC** | With `output.xhe_aac = true`, on the Widevine path |
 
 Widevine **L3** (software) covers stereo and xHE-AAC. Spatial audio and
@@ -463,7 +463,7 @@ media worker and keeps its audio files in order.
 Catalog search and Discover read GraphicAudio's public store, which needs no
 account. Search and series pages only list a title, a link and a cover. The
 plugin's title-details call reads the product page instead: catalog search
-uses it to fill the GraphicAudio rows on a results page, and title dialogs
+uses it to fill the GraphicAudio rows on a results page, and book pages
 use it for a title GraphicAudio listed. A product page gives the author,
 the cast (shown as narrators), the synopsis, the ISBN, the release date,
 the running time, the genre, the review score and the price.

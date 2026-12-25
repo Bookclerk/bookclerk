@@ -38,6 +38,7 @@ pub mod samples;
 pub mod stats;
 pub mod stored_files;
 pub mod stream_views;
+pub mod up_next;
 pub mod uploads;
 
 // The daemon modules these files name through `crate::`, now in
@@ -46,7 +47,7 @@ pub mod uploads;
 pub(crate) use bookclerkd_core::*;
 
 // The works modules these files name through `crate::`.
-pub(crate) use bookclerkd_works::library_works;
+pub(crate) use bookclerkd_works::{library_works, taste_match, taste_radar};
 
 /// The second-factor gate the player's sign-in checks, under the daemon
 /// path (`totp`) these files name it by; it lives in core.

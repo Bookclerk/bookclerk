@@ -42,6 +42,12 @@ a later change supersedes one, its **Status** says so.
   checked against examples in tests and against real responses in CI.
 - [Project licensing](licensing.md): AGPL for the project, MIT OR
   Apache-2.0 for the plugin SDKs, a CLA and a trademark policy.
+- [FDK AAC and the license exception](fdk-aac-exception.md): the AAC
+  library stays under an added permission, and only the media worker links
+  codecs.
+- [Audio codecs in Rust](rust-audio-decoders.md): every codec but the
+  MP3 encoder is Rust, and FFmpeg, FDK AAC and libopus in C are only test
+  references.
 - [Event delivery model](event-delivery-model.md): events fan out to
   every subscriber, jobs have one handler, and subscriptions follow
   deployments.
@@ -110,9 +116,22 @@ a later change supersedes one, its **Status** says so.
 - [Model plugins and the AI binding](ai-models.md): models run in jailed
   plugins behind an `ai` entrypoint, every caller reaches them through
   one `AI` binding, and the host loads no model.
+- [The embedder in Rust](rust-embedder.md): the embedder plugin runs one
+  8-bit model with a Rust runtime and a Rust tokenizer, without C or C++,
+  to use less time and memory.
 - [Genre vocabulary](genre-vocabulary.md): one curated vocabulary in four
   facets; plugins send store labels and ladders unchanged, and the host
   matches them.
+- [Plugin consent scopes](plugin-consent-scopes.md): an Administrator
+  approves what a plugin learns and sends scope by scope, and who an event is
+  about is a scope of its own
+- [Plugin activity bindings](plugin-activity-bindings.md): a plugin looks
+  up and changes what patrons do with books through `env.ACTIVITY`, and a
+  patron links their outside account to themselves through `env.PATRONS`.
+- [Plugin library bindings](plugin-library-bindings.md): a plugin looks up
+  books, downloads and holdings and asks for downloads through
+  `env.LIBRARY`, and searches the stores and reads recommendations through
+  `env.DISCOVER`.
 - [Plugin host values](plugin-host-values.md): a plugin reads host
   variables (only under `BOOKCLERK_PLUGIN_<ID>_`) and files read-only,
   never inside a protected folder, through consent, and the host reads

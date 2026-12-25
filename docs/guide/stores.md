@@ -14,12 +14,12 @@ adds the books you bought there to your one library.
 
 Each person connects their own store accounts, on the **Accounts** page.
 
-1. Choose **Connect** next to the store.
+1. Under **Add a bookstore**, choose **Connect** next to the store.
 2. Sign in:
    - For **Audible**, you go to Amazon's own sign-in page. Enter your
      two-step verification code there if Amazon asks for one.
    - For the other stores, type your email and password for that store.
-3. The store appears under **Connections** by itself once the sign-in is
+3. The store appears under **Connected** by itself once the sign-in is
    done. Bookclerk then reads the list of books you own there, and they
    show up in the library shortly after.
 
@@ -33,15 +33,30 @@ the same way there: the library keeps the account and gets your books.
 If a store is missing from Accounts, the operator has not turned it on yet.
 See [Turn on your stores](getting-started.md#4-turn-on-your-stores).
 
+## Check for new books
+
+Each card under **Connected** says when Bookclerk last read the account and
+how many books came from it. Clear **Check this account for new books** to
+stop Bookclerk reading that account by itself, for example for one you no
+longer buy from. Its books stay in the library. Tick it again, and the next
+scheduled scan reads the account.
+
+The checks also bring back places, ratings and shelves you changed at the
+store, so leave them on for an account you keep in step.
+
+A card that says **Signed out** needs you to connect the store again.
+
+## Your store passwords
+
 Your store passwords are stored encrypted in the library's database. They
 are never shown again, and nobody else in your household can see them.
 
 ## Download pace
 
 Bookclerk downloads from each store account at a gentle pace, so the store
-doesn't see a burst of downloads. Under each connection on **Accounts** a
-line shows the pace, how many downloads started in the last day, and when
-the next automatic one can start.
+doesn't see a burst of downloads. On each store's card on **Accounts** a
+line shows how many downloads started in the last day, your own included, out
+of how many the account may have, and when the next automatic one can start.
 
 - The pace only slows downloads Bookclerk starts on its own, such as
   auto-acquire. A book you choose to download starts right away.
@@ -57,7 +72,7 @@ reviews in step with your account on a store, so a book you started in the
 store's own app carries on from the same place in Bookclerk, and the
 other way round.
 
-- Under each connection on **Accounts**, **Keep … in step with** turns it
+- On each store's card on **Accounts**, **Keep … in step with** turns it
   on or off. It is on by default for stores that support it, and the line
   names what that store keeps.
 - It works only when the store account is yours alone. An account several
@@ -68,10 +83,13 @@ other way round.
   copies of the same recording.
 - When a store won't take a change, such as clearing a rating on Audible,
   Bookclerk keeps yours.
-- A review stays in Bookclerk unless you tick **Also post on** the store
-  when you save it, because reviews on a store are public. If your account
-  is linked to another library, your review and that tick go there too, and
-  that library may post it to the store account you connected there.
+- A review stays in Bookclerk, where the other patrons can read it unless
+  you or the library turned that off. A patron who hides their own reviews
+  doesn't see yours either. It goes to a store only when you tick **Also
+  post on** the store when you save it, because reviews on a store are
+  public. If your account is linked to another library, your review and
+  that tick go there too, and that library may post it to the store account
+  you connected there.
 - Changes reach the store about a minute after your first change, or a
   few seconds after you close the player, and come back from the store
   after each scan and as you start a book, so it plays from where you
@@ -79,8 +97,8 @@ other way round.
 
 ## Disconnect a store
 
-On **Accounts**, remove the connection. Books you already downloaded stay
-where they are.
+On **Accounts**, choose **Revoke** on the store's card. Books you already
+downloaded stay where they are.
 
 ## Store by store
 
@@ -93,7 +111,7 @@ the sign-in.
 Books that came with a membership, such as Audible Plus, show up in your
 library alongside the ones you bought. When Audible stops letting you play
 one (the book left the Plus catalog, or the membership ended), it stays in
-your library and still counts toward your taste. Its details say **No
+your library and still counts toward your taste. Its page says **No
 longer included**, and it has no **Acquire** button until Audible lets you
 play it again. Bookclerk updates this when it scans your library.
 

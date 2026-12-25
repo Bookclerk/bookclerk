@@ -1,14 +1,11 @@
-import { useRef, useState, type FormEvent } from "react";
-import { Link2, RefreshCw, Share2, Unlink } from "lucide-react";
+import { useRef, useState } from "react";
+import { RefreshCw } from "lucide-react";
 import type { AppNavProps } from "@/components/AppNav";
 import { AppTopBar } from "@/components/AppTopBar";
-import { LogoTile } from "@/components/LogoTile";
 import { PageHeading } from "@/components/PageHeading";
-import { ConnectionPace } from "@/components/ConnectionPace";
-import { ConnectionPersonalSync } from "@/components/ConnectionPersonalSync";
 import { LibraryStoresSection } from "@/components/LibraryStoresSection";
+import { AddStoreCard, StoreAccountCard, STORE_CARD_GRID } from "@/components/StoreCards";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import {
   portalConnections,
   portalRevokeConnection,
@@ -38,6 +35,7 @@ import {
 import { isDesktopWindow } from "@/lib/desktop";
 import { useLiveRefresh } from "@/lib/live";
 import { openInBrowser } from "@/lib/openInBrowser";
+import { accountStoreName } from "@/lib/storeAccounts";
 import { activeConnections, connectedLine, signInEnded, type StoreSignIn } from "@/lib/storeSignIn";
 import { cn, pageHeaderClass, pageWidthClass } from "@/lib/utils";
 import { useKeyChanged, useLoadOn } from "@/lib/hooks";
@@ -86,15 +84,12 @@ export function AccountsPage({
   const [error, setError] = useState<string | null>(null);
   // The first read starts as the panel mounts.
   const [busy, setBusy] = useState(true);
-  // Pace saves in flight, so the page is not refreshed under one.
-  const [paceSaves, setPaceSaves] = useState(0);
-  // Every pace or store-sync change this page applies, numbered, so a
+  // Setting saves in flight, so the page is not refreshed under one.
+  const [saves, setSaves] = useState(0);
+  // Every setting change this page applies, numbered, so a
   // connections read that started before one keeps the rest of its list
   // but never puts the old setting back.
   const localEdits = useRef<{ seq: number; edits: ConnectionEdit[] }>({ seq: 0, edits: [] });
-  const [openSource, setOpenSource] = useState<string | null>(null);
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
   // The browser sign-in this page started in another tab, until it ends.
   const [signIn, setSignIn] = useState<PageSignIn | null>(null);
   // Connections reads, numbered as they start: an answer older than the one
@@ -241,24 +236,23 @@ export function AccountsPage({
   }
   useLoadOn(role, read);
 
-  async function onPasswordLogin(e: FormEvent, source: PortalSource) {
-    e.preventDefault();
+  /** Connects a store by email and password; answers whether it worked. */
+  async function onPasswordLogin(
+    source: PortalSource,
+    credentials: { email: string; password: string },
+  ): Promise<boolean> {
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
-      await portalSourceLogin(source.id, {
-        email: email.trim(),
-        password,
-      });
-      setEmail("");
-      setPassword("");
-      setOpenSource(null);
+      await portalSourceLogin(source.id, credentials);
       setNotice(connectedLine(source.name));
       await refresh();
+      return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : "Login failed");
       setBusy(false);
+      return false;
     }
   }
 
@@ -280,7 +274,6 @@ export function AccountsPage({
         before: activeConnections(list.connections, source.id),
         startedAt: reads.current.started,
       });
-      setOpenSource(null);
       await openInBrowser(res.url);
     } catch (err) {
       setSignIn(null);
@@ -383,7 +376,7 @@ export function AccountsPage({
               <Button
                 variant="secondary"
                 onClick={() => void refresh()}
-                disabled={busy || paceSaves > 0}
+                disabled={busy || saves > 0}
               >
                 <RefreshCw className="h-4 w-4" />
                 Refresh
@@ -391,7 +384,8 @@ export function AccountsPage({
             }
           >
             <p className="text-sm text-ink/70">
-              Link bookstore accounts. Acquired books stay when you revoke.
+              Your accounts at the bookstores. Books already in the library stay when you revoke
+              one.
             </p>
           </PageHeading>
 
@@ -411,82 +405,67 @@ export function AccountsPage({
           ))}
 
           {clerkOnly ? null : (
-            <section className="space-y-3">
-              <h2 className="text-lg font-semibold text-ink">Bookstore sources</h2>
-              {sources === null ? (
-                error ? null : (
-                  <p className="text-sm text-ink/70" role="status" aria-busy="true">
-                    Loading sources…
+            <div className="grid items-start gap-8 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+              <section className="space-y-3" aria-labelledby="accounts-connected">
+                <h2 id="accounts-connected" className="font-display text-xl font-semibold text-ink">
+                  Connected
+                </h2>
+                {connections.length === 0 ? (
+                  <p className="text-sm text-ink/70">No store connections yet.</p>
+                ) : (
+                  <ul className={STORE_CARD_GRID}>
+                    {connections.map((c) => (
+                      <StoreAccountCard
+                        key={`${c.plugin_key}:${c.account_id}`}
+                        connection={c}
+                        name={accountStoreName(c, sources ?? [])}
+                        libraries={libraries.map((link) => ({
+                          id: link.library_id,
+                          name: libraryName(link),
+                        }))}
+                        busy={busy}
+                        onAddTo={(id) => {
+                          const link = libraries.find((library) => library.library_id === id);
+                          if (link) void onAddTo(link, c);
+                        }}
+                        onRevoke={() => void onRevoke(c)}
+                        onRevokeEverywhere={() => void onRevokeEverywhere(c)}
+                        onSaving={(saving) => setSaves((n) => n + (saving ? 1 : -1))}
+                        onChanged={(patch) => applyEdit(c, patch)}
+                      />
+                    ))}
+                  </ul>
+                )}
+              </section>
+
+              <section className="space-y-3" aria-labelledby="accounts-add">
+                <h2 id="accounts-add" className="font-display text-xl font-semibold text-ink">
+                  Add a bookstore
+                </h2>
+                {sources === null ? (
+                  error ? null : (
+                    <p className="text-sm text-ink/70" role="status" aria-busy="true">
+                      Loading stores…
+                    </p>
+                  )
+                ) : sources.length === 0 ? (
+                  <p className="text-sm text-ink/70">
+                    No storefront plugin is deployed on this node.
                   </p>
-                )
-              ) : sources.length === 0 ? (
-                <p className="text-sm text-ink/70">
-                  No storefront plugin is deployed on this node.
-                </p>
-              ) : (
-                <ul className="divide-y divide-ink/10 bg-card">
-                  {sources.map((s) => {
-                    const open = openSource === s.id;
-                    return (
-                      <li key={s.id} className="px-3 py-3">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-3">
-                            <LogoTile
-                              sources={[s.brand.logo]}
-                              name={s.name}
-                              brand={s.brand}
-                              className="h-8 w-8"
-                            />
-                            <div>
-                              <p className="font-medium text-ink">{s.name}</p>
-                              <p className="text-xs text-ink/70">
-                                {s.auth === "oauth" ? "OAuth" : "Email & password"} · {s.id}
-                              </p>
-                            </div>
-                          </div>
-                          <Button
-                            variant="secondary"
-                            disabled={busy || !canConnect}
-                            onClick={() => {
-                              if (s.auth === "oauth") {
-                                void onOauthStart(s);
-                              } else {
-                                setOpenSource(open ? null : s.id);
-                              }
-                            }}
-                          >
-                            <Link2 className="h-4 w-4" />
-                            Connect
-                          </Button>
-                        </div>
-                        {open && s.auth === "password" ? (
-                          <form
-                            className="mt-3 grid gap-2 sm:grid-cols-[1fr_1fr_auto]"
-                            onSubmit={(e) => void onPasswordLogin(e, s)}
-                          >
-                            <Input
-                              type="email"
-                              placeholder="Email"
-                              value={email}
-                              onChange={(e) => setEmail(e.target.value)}
-                              autoComplete="username"
-                              required
-                            />
-                            <Input
-                              type="password"
-                              placeholder="Password"
-                              value={password}
-                              onChange={(e) => setPassword(e.target.value)}
-                              autoComplete="current-password"
-                              required
-                            />
-                            <Button type="submit" disabled={busy}>
-                              Save login
-                            </Button>
-                          </form>
-                        ) : null}
+                ) : (
+                  <ul className={STORE_CARD_GRID}>
+                    {sources.map((s) => (
+                      <AddStoreCard
+                        key={s.id}
+                        name={s.name}
+                        brand={s.brand}
+                        auth={s.auth === "oauth" ? "browser" : "password"}
+                        disabled={busy || !canConnect}
+                        onBrowserSignIn={() => void onOauthStart(s)}
+                        onPassword={(credentials) => onPasswordLogin(s, credentials)}
+                      >
                         {signIn?.sourceId === s.id ? (
-                          <p className="mt-2 text-sm text-ink/70" role="status">
+                          <p className="text-sm text-ink/70" role="status">
                             {signIn.url === null ? (
                               "Finish signing in in your browser and this page updates by itself."
                             ) : (
@@ -505,88 +484,12 @@ export function AccountsPage({
                             )}
                           </p>
                         ) : null}
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </section>
-          )}
-
-          {clerkOnly ? null : (
-            <section className="space-y-3">
-              <h2 className="text-lg font-semibold text-ink">Connections</h2>
-              {connections.length === 0 ? (
-                <p className="text-sm text-ink/70">No store connections yet.</p>
-              ) : (
-                <ul className="divide-y divide-ink/10 bg-card">
-                  {connections.map((c) => (
-                    <li
-                      key={`${c.plugin_key}:${c.account_id}`}
-                      className="flex flex-wrap items-center justify-between gap-2 px-3 py-3"
-                    >
-                      <div className="flex items-center gap-3">
-                        <LogoTile
-                          sources={[c.brand?.logo]}
-                          name={c.source}
-                          brand={c.brand}
-                          className="h-8 w-8"
-                        />
-                        <div>
-                          <p className="font-medium text-ink">{c.label || c.account_id}</p>
-                          <p className="text-xs text-ink/70">
-                            {c.source} · {c.connection_status}
-                            {!c.source_enabled ? " · source not deployed on this node" : ""}
-                          </p>
-                        </div>
-                      </div>
-                      {/* Every listed connection is still linked, so Revoke stays
-                        available: a revoke whose cleanup failed leaves the
-                        account marked revoked but linked, and retrying it
-                        finishes the cleanup. */}
-                      <div className="flex flex-wrap items-center gap-1">
-                        {libraries.map((link) => (
-                          <Button
-                            key={link.library_id}
-                            variant="secondary"
-                            disabled={busy}
-                            onClick={() => void onAddTo(link, c)}
-                          >
-                            <Share2 className="h-4 w-4" />
-                            Add to {libraryName(link)}
-                          </Button>
-                        ))}
-                        <Button variant="ghost" disabled={busy} onClick={() => void onRevoke(c)}>
-                          <Unlink className="h-4 w-4" />
-                          {libraries.length > 0 ? "Revoke here" : "Revoke"}
-                        </Button>
-                        {libraries.length > 0 ? (
-                          <Button
-                            variant="ghost"
-                            disabled={busy}
-                            onClick={() => void onRevokeEverywhere(c)}
-                          >
-                            <Unlink className="h-4 w-4" />
-                            Revoke everywhere
-                          </Button>
-                        ) : null}
-                      </div>
-                      <ConnectionPace
-                        connection={c}
-                        busy={busy}
-                        onSavingChange={(saving) => setPaceSaves((n) => n + (saving ? 1 : -1))}
-                        onChanged={(pace) => applyEdit(c, { pace })}
-                      />
-                      <ConnectionPersonalSync
-                        connection={c}
-                        busy={busy}
-                        onChanged={(personal_sync) => applyEdit(c, { personal_sync })}
-                      />
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>
+                      </AddStoreCard>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            </div>
           )}
         </main>
       </div>

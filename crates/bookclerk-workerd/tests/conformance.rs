@@ -33,19 +33,20 @@ use std::time::Duration;
 use std::sync::{Arc, Mutex};
 
 use bookclerk_plugin_abi::{
-    connect_plugin, AdapterExecuteRequest, ByteRange, Cancellation, CatalogDetailParams, CliArg,
-    CliInvokeParams, ContentSource, CopyResult, Database, DbCapabilities, DbColumn,
-    DbPlanStatementKind, DbResultSelection, DbRow, DbTiming, DbType, DbValue, Destination,
-    DestinationClient, DomainEvent, Entrypoint, EventConsumer, EventConsumerClient, EventPublisher,
-    EventReadPage, EventReadRequest, EventResult, ExecuteReply, ExecuteRequest, ExecuteStreamFrame,
-    ExecuteStreamLimits, GuestDatabase, GuestReceiptPersist, HostBindings, Invocation,
-    JobInvocation, JobOutcome, ListOptions, ListPage, LoginParams, ObjectMetadata, PluginCli,
-    PluginClient, PluginError, PluginErrorCode, PluginEvent, ProgressSink, PublishOk,
-    PurchaseHintParams, PutResult, ReadResult, ResolvedStatement, RevokeAccountParams,
-    SearchCatalogParams, SocketClosed, SocketConnectRequest, SocketFrame, SocketFrameMatch,
-    SocketHandler, SocketHeartbeat, SocketInfo, SocketMessage, Sockets, Source, StatementResult,
-    TypedDbStatement, WebhookHandler, WebhookHeader, WebhookRequest, WriteOptions,
-    MAX_EVENT_PAYLOAD_BYTES, MAX_SCALAR_BYTES, PRODUCT_API_VERSION,
+    connect_plugin, AdapterExecuteRequest, BindingValues, ByteRange, Cancellation,
+    CatalogDetailParams, CliArg, CliInvokeParams, ContentSource, CopyResult, Database,
+    DbCapabilities, DbColumn, DbPlanStatementKind, DbResultSelection, DbRow, DbTiming, DbType,
+    DbValue, Destination, DestinationClient, DomainEvent, Entrypoint, EventConsumer,
+    EventConsumerClient, EventPublisher, EventReadPage, EventReadRequest, EventResult,
+    ExecuteReply, ExecuteRequest, ExecuteStreamFrame, ExecuteStreamLimits, GuestDatabase,
+    GuestReceiptPersist, HostBindings, Invocation, JobInvocation, JobOutcome, ListOptions,
+    ListPage, LoginParams, ObjectMetadata, PluginCli, PluginClient, PluginError, PluginErrorCode,
+    PluginEvent, ProgressSink, PublishOk, PurchaseHintParams, PutResult, ReadResult,
+    ResolvedStatement, RevokeAccountParams, SearchCatalogParams, SocketClosed,
+    SocketConnectRequest, SocketFrame, SocketFrameMatch, SocketHandler, SocketHeartbeat,
+    SocketInfo, SocketMessage, Sockets, Source, StatementResult, TypedDbStatement, WebhookHandler,
+    WebhookHeader, WebhookRequest, WriteOptions, MAX_EVENT_PAYLOAD_BYTES, MAX_SCALAR_BYTES,
+    PRODUCT_API_VERSION,
 };
 use bookclerk_workerd::pin::binary_name;
 use tokio::io::AsyncReadExt;
@@ -516,6 +517,13 @@ async fn events_binding_vectors(client: &PluginClient) {
             },
             HostBindings {
                 events: Some(publisher),
+                values: BindingValues {
+                    scopes: vec![
+                        "library.downloads:read".into(),
+                        "plugins.price_dropped:read".into(),
+                    ],
+                    ..BindingValues::default()
+                },
                 ..HostBindings::default()
             },
         )
@@ -554,6 +562,22 @@ async fn events_binding_vectors(client: &PluginClient) {
     };
     let ok: PublishOk = serde_json::from_str(&reason).expect("PublishOk");
     assert!(ok.duplicate, "host duplicate flag reaches the author");
+
+    let mut asked = sample_event("test_granted");
+    asked.payload = serde_json::json!({ "scopes": [
+        "library.downloads:read",
+        "library.downloads.identity:read",
+        "plugins.price_dropped@platform:bookclerk/source-chirp:read",
+    ] })
+    .to_string()
+    .into_bytes();
+    assert_eq!(
+        deliver(&consumer, asked).await.expect("deliver"),
+        EventResult::Reject {
+            reason: "[true,false,true]".into(),
+        },
+        "the author learns which scopes were approved"
+    );
 
     let forbidden = deliver(&consumer, sample_event("test_publish_forbidden"))
         .await

@@ -1,6 +1,8 @@
 # ADR: One genre vocabulary, matched by the host
 
-- **Status:** Accepted
+- **Status:** Accepted (amended 2026-12-24: EDItEUR's two files are bundled
+  unmodified, as its licence asks, and read at run time; no generated tables
+  are kept, see [Licensing](../contributing/licensing.md#editeurs-thema-files))
 - **Date:** 2026-11-29
 - **Related:** [Library data model](library-data-model.md),
   [Metadata claims and file sync](metadata-claims-and-file-sync.md),

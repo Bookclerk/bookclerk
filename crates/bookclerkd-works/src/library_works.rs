@@ -1051,6 +1051,13 @@ pub fn read_failed(route: &str, err: &bookclerk_library::LibraryError) -> WorksE
 }
 
 impl WorkSummaryJson {
+    /// The work's id.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
     /// Same-origin path of the work's cover, when it has one.
     pub(crate) fn cover_path(&self) -> Option<&str> {
         self.cover_path.as_deref()
@@ -1458,6 +1465,77 @@ async fn search_page_matching(
         },
         None => (0, None),
     };
+    let found = search_from(state, library, q, went_by, start, filters, least).await?;
+    let next = found.next.map(|at| {
+        SearchCursor {
+            q: q.to_string(),
+            filters: match found.order {
+                Order::Words => words_key,
+                Order::Blend => blend_key,
+            },
+            at,
+        }
+        .encode()
+    });
+    Ok((found.rows, next))
+}
+
+/// One page of `q`'s matches by its words alone, by position.
+///
+/// The order never depends on this node's embedding model, so a caller that
+/// only keeps a position can go on from it.
+///
+/// # Returns
+///
+/// The rows, and the position to go on from; `None` when no match is left.
+///
+/// # Errors
+///
+/// A 503 before the node's works index is first built, a 500 when the index
+/// or the library cannot be read.
+#[doc(hidden)]
+pub async fn search_words_from(
+    state: &Arc<AppState>,
+    library: &bookclerk_library::LibraryStore,
+    q: &str,
+    start: usize,
+    filters: &WorkPageQuery,
+) -> Result<(Vec<LibraryWorkRow>, Option<usize>), WorksError> {
+    let words = Some(Order::Words);
+    let found = search_from(state, library, q, words, start, filters, None).await?;
+    Ok((found.rows, found.next))
+}
+
+/// One page of search results, by position.
+struct FoundPage {
+    /// The works, best first.
+    rows: Vec<LibraryWorkRow>,
+    /// The position just past the last match used; `None` when no match is
+    /// left.
+    next: Option<usize>,
+    /// What the page was ordered by.
+    order: Order,
+}
+
+/// The page of `q`'s matches at `start`, as [`search_page`] describes it.
+///
+/// # Arguments
+///
+/// * `went_by` - What the earlier pages were ordered by; `None` for a first
+///   page, which takes the best order this node can give.
+///
+/// # Errors
+///
+/// As [`search_page`], without the cursor's.
+async fn search_from(
+    state: &Arc<AppState>,
+    library: &bookclerk_library::LibraryStore,
+    q: &str,
+    went_by: Option<Order>,
+    start: usize,
+    filters: &WorkPageQuery,
+    least: Option<(&KeptProfile, MatchFloor)>,
+) -> Result<FoundPage, WorksError> {
     let search_error = |err| match err {
         SearchError::NotReady => (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -1487,10 +1565,10 @@ async fn search_page_matching(
             .await
             .map_err(search_error)?,
     };
-    let (candidates, total, filter_key) = match blended {
+    let (candidates, total, order) = match blended {
         Some(ids) => {
             let total = ids.len();
-            (Candidates::Blend(ids), total, blend_key)
+            (Candidates::Blend(ids), total, Order::Blend)
         }
         None if went_by == Some(Order::Blend) => {
             return Err(crate::library_meaning::unavailable(
@@ -1502,7 +1580,7 @@ async fn search_page_matching(
                 .await
                 .map_err(search_error)?;
             let total = window.total;
-            (Candidates::Words(window), total, words_key)
+            (Candidates::Words(window), total, Order::Words)
         }
     };
     let limit = usize::try_from(filters.limit).unwrap_or(usize::MAX).max(1);
@@ -1543,15 +1621,11 @@ async fn search_page_matching(
         size = size.saturating_mul(2).min(limit.max(SEARCH_CHUNK));
     }
     let at = start.saturating_add(consumed);
-    let next = (at < total).then(|| {
-        SearchCursor {
-            q: q.to_string(),
-            filters: filter_key,
-            at,
-        }
-        .encode()
-    });
-    Ok((rows, next))
+    Ok(FoundPage {
+        rows,
+        next: (at < total).then_some(at),
+        order,
+    })
 }
 
 /// How a page is ordered and filtered by the caller's taste.

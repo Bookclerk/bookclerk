@@ -119,7 +119,7 @@ pub(crate) struct SimilarEntityJson {
     /// A series' authors, most books first; empty for a person.
     authors: Vec<EntityLinkJson>,
     /// Path of a person's picture on this server; absent for a series and
-    /// when no store has one.
+    /// when no source has one.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "/api/covers/eyJ1IjoiaHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYy5qcGcifQ")]
     image_path: Option<String>,
@@ -858,11 +858,11 @@ async fn present(
                 .people_of_works(&all, PersonRole::Author)
                 .await
                 .map_err(|err| asked.failed(&err))?;
-            (people, BTreeMap::new())
+            (people, HashMap::new())
         }
         Kind::Person(_) => {
             let images = library
-                .people_images(&ids)
+                .person_pictures(&ids)
                 .await
                 .map_err(|err| asked.failed(&err))?;
             (Vec::new(), images)

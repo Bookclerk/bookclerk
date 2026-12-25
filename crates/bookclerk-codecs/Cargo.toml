@@ -1,0 +1,75 @@
+[package]
+name = "bookclerk-codecs"
+description = "Codecs, muxers and tag writers that run inside the media worker (no DRM)"
+version.workspace = true
+edition.workspace = true
+# karbon-audio needs it.
+rust-version = "1.95"
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+bookclerk-config.workspace = true
+# The jobs this crate carries out and the PCM worker's frames.
+bookclerk-media.workspace = true
+# Embedded tag reader, to see what a file holds before writing its tags.
+bookclerk-tags.workspace = true
+# Bounded archive extraction for the `extract_archive` job.
+bookclerk-archive.workspace = true
+bookclerk-mp4.workspace = true
+tracing.workspace = true
+tempfile.workspace = true
+mp4ameta = "0.13"
+id3 = "1.17"
+symphonia = { version = "0.6", default-features = false, features = [
+    "aac",
+    "adpcm",
+    "aiff",
+    "alac",
+    "caf",
+    "flac",
+    "isomp4",
+    "mkv",
+    "mp1",
+    "mp2",
+    "mp3",
+    "ogg",
+    "pcm",
+    "vorbis",
+    "wav",
+] }
+# WMA, AC-3, E-AC-3 and AMR in pure Rust (`src/karbon.rs`). Pinned exactly: a
+# young crate that reads untrusted files, so each new version is looked at.
+# `wma` adds karbon-audio-lgpl, which is under the LGPL.
+karbon-audio = { version = "=0.3.7", default-features = false, features = ["wma"] }
+mp3lame-encoder = "0.3"
+# FDK AAC in Rust: a port of Fraunhofer's library that keeps its license and
+# its output. Pinned exactly, for the reason karbon-audio is.
+fdk-aac-rs = "=0.1.0"
+# Opus in safe Rust, a port of libopus 1.6.1: the decoder and the encoder.
+# Pinned exactly, for the reason karbon-audio is.
+kodecs-opus = "=0.3.0"
+# Vorbis comment and picture writing for Ogg Opus output; M4B stays on
+# mp4ameta (chapters) and MP3 on id3.
+lofty = "0.26"
+
+[dev-dependencies]
+bookclerk-mp4 = { workspace = true, features = ["fixtures"] }
+bookclerk-tags = { workspace = true, features = ["fixtures"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+bookclerk-archive = { workspace = true, features = ["fixtures"] }
+
+# The references the decoders and encoders are compared with. Tests on
+# Linux only; nothing ships them.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# FFmpeg, for WMA, AC-3, E-AC-3 and AMR (`src/ffmpeg_comparison.rs`).
+bookclerk-libav.workspace = true
+# Fraunhofer's C library, which its Rust port is compared with
+# (`src/fdk_comparison.rs`).
+fdk-aac = "0.8"
+# libopus, which `kodecs-opus` is compared with (`src/opus_comparison.rs`).
+opusic-c = { version = "1.6", default-features = false, features = ["bundled"] }
+
+[lints]
+workspace = true

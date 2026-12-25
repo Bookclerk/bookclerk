@@ -16,12 +16,7 @@ fn stored(root: &Path, key: &str) -> Vec<u8> {
 
 /// Points the media pool at this process (no worker binary in unit tests).
 fn in_process_pool() {
-    bookclerk_media::replace_pool(bookclerk_media::MediaPool::new(
-        bookclerk_media::MediaPoolConfig {
-            confinement: bookclerk_media::Confinement::Off,
-            ..bookclerk_media::MediaPoolConfig::default()
-        },
-    ));
+    bookclerk_media::replace_pool(bookclerk_codecs::in_process_pool());
 }
 
 /// The whole view as a player would read it.

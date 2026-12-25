@@ -2,6 +2,8 @@ import type { AppView, EntityKind } from "@/lib/api";
 import { UPKEEP_PARAM } from "@/lib/activity";
 import { LIBRARY_PARAMS } from "@/lib/libraryAddress";
 import { pathForSettings, settingsFromPath, type SettingsRoute } from "@/lib/settingsPages";
+import { STATS_PARAMS } from "@/lib/stats";
+import { STORE_SEARCH_PARAMS } from "@/lib/storeSearchAddress";
 
 /** The library's consent page for a branch's sign-in. */
 export const JOIN_APPROVE_PATH = "/join/approve";
@@ -21,6 +23,9 @@ export const LINK_CALLBACK_PATH = "/linked-libraries/callback";
 /** The library's consent page for a player app's browser sign-in. */
 export const PLAYER_APPROVE_PATH = "/apps/approve";
 
+/** Where a plugin's link address asks a patron to confirm an outside account. */
+export const CONNECT_ACCOUNT_PATH = "/connected-services/approve";
+
 /** The page a mailed link that verifies an email address opens. */
 export const VERIFY_EMAIL_PATH = "/verify-email";
 
@@ -30,6 +35,25 @@ export const RESET_PASSWORD_PATH = "/reset-password";
 /** The page the link in a recovery notice opens, which cancels the recovery. */
 export const CANCEL_RECOVERY_PATH = "/cancel-recovery";
 
+/**
+ * Every address parameter of the Observability page, which no other page keeps
+ * (`observabilityAddress.ts` reads and writes them).
+ */
+export const OBSERVABILITY_PARAMS = [
+  "view",
+  "range",
+  "trace",
+  "sql",
+  "signal",
+  "dataset",
+  "measure",
+  "of",
+  "split",
+  "where",
+  "op",
+  "value",
+] as const;
+
 /** Document paths the React app owns (served as `index.html` by bookclerkd). */
 const APP_PATHS = new Set([
   "/",
@@ -37,6 +61,7 @@ const APP_PATHS = new Set([
   "/library",
   "/wishlist",
   "/taste",
+  "/stats",
   "/accounts",
   "/library-status",
   "/observability",
@@ -55,6 +80,8 @@ const APP_PATHS = new Set([
   LINK_CALLBACK_PATH,
   // A player app's browser sign-in: the library's consent page.
   PLAYER_APPROVE_PATH,
+  // A plugin's link address: confirming an outside account.
+  CONNECT_ACCOUNT_PATH,
   // Mailed links that verify an email address, reset a password or
   // cancel a recovery; they need no sign-in.
   VERIFY_EMAIL_PATH,
@@ -67,19 +94,32 @@ const APP_PATHS = new Set([
  * (`approve`), a clerk's consent (`clerk-approve`), the joining install's
  * callback (`callback`), this install's library card callback
  * (`clerk-callback`), a patron's linked-library callback
- * (`link-callback`), or a player app's consent (`player-approve`).
+ * (`link-callback`), a player app's consent (`player-approve`), or the
+ * confirmation of an outside account (`connect-account`).
  */
 export type JoinPage =
-  "approve" | "clerk-approve" | "callback" | "clerk-callback" | "link-callback" | "player-approve";
+  | "approve"
+  | "clerk-approve"
+  | "callback"
+  | "clerk-callback"
+  | "link-callback"
+  | "player-approve"
+  | "connect-account";
 
 /**
  * True for a consent page, which keeps its address across a sign-in.
  *
  * @param page - The page, from {@link joinPage}.
- * @returns Whether it is a branch's, a clerk's or a player app's consent page.
+ * @returns Whether it is a branch's, a clerk's or a player app's consent
+ *   page, or the one that confirms an outside account.
  */
 export function isConsentPage(page: JoinPage | null): boolean {
-  return page === "approve" || page === "clerk-approve" || page === "player-approve";
+  return (
+    page === "approve" ||
+    page === "clerk-approve" ||
+    page === "player-approve" ||
+    page === "connect-account"
+  );
 }
 
 /**
@@ -99,7 +139,7 @@ export function keepsAddressAcrossSignIn(page: JoinPage | null): boolean {
  *
  * @param pathname - Document pathname.
  * @returns `approve`, `clerk-approve`, `callback`, `clerk-callback`,
- *   `link-callback`, `player-approve`, or `null`.
+ *   `link-callback`, `player-approve`, `connect-account`, or `null`.
  */
 export function joinPage(pathname: string = window.location.pathname): JoinPage | null {
   switch (normalizePathname(pathname)) {
@@ -115,6 +155,8 @@ export function joinPage(pathname: string = window.location.pathname): JoinPage 
       return "link-callback";
     case PLAYER_APPROVE_PATH:
       return "player-approve";
+    case CONNECT_ACCOUNT_PATH:
+      return "connect-account";
     default:
       return null;
   }
@@ -181,6 +223,21 @@ export function entityHomeView(search: string = window.location.search): AppView
   return new URLSearchParams(search).get("from") === "library" ? "library" : "discover";
 }
 
+/** The views a book's page can be opened from and go back to. */
+const BOOK_HOMES: readonly AppView[] = ["library", "wishlist", "taste", "stats"];
+
+/**
+ * The view a book's page shows as current in the navigation: the one it
+ * was opened from (`?from=wishlist`), else Discover.
+ *
+ * @param search - Document query string.
+ * @returns The view.
+ */
+export function bookHomeView(search: string = window.location.search): AppView {
+  const from = new URLSearchParams(search).get("from");
+  return BOOK_HOMES.find((view) => view === from) ?? "discover";
+}
+
 /**
  * Strips a trailing slash (except for `/`).
  *
@@ -211,6 +268,8 @@ export function viewFromPath(pathname: string): AppView | null {
       return "wishlist";
     case "/taste":
       return "taste";
+    case "/stats":
+      return "stats";
     case "/accounts":
       return "accounts";
     case "/library-status":
@@ -240,6 +299,8 @@ export function pathForView(view: AppView): string {
       return "/wishlist";
     case "taste":
       return "/taste";
+    case "stats":
+      return "/stats";
     case "accounts":
       return "/accounts";
     case "status":
@@ -339,12 +400,38 @@ export function dropTicketUnlessInvitePath(): void {
 }
 
 /**
+ * This library's page for the invitation in `pasted`, a link someone was sent.
+ *
+ * Only the ticket is taken from the link, never its host: the same library can
+ * be reached under another address, and a pasted link must not lead the browser
+ * to another site.
+ *
+ * @param pasted - What was pasted, spaces around it allowed.
+ * @returns A path on this origin, or null when `pasted` is not an invitation link.
+ */
+export function invitationAddress(pasted: string): string | null {
+  let link: URL;
+  try {
+    link = new URL(pasted.trim());
+  } catch {
+    return null;
+  }
+  if (link.protocol !== "https:" && link.protocol !== "http:") return null;
+  if (!isInvitePath(link.pathname)) return null;
+  const ticket = link.searchParams.get("ticket")?.trim();
+  return ticket ? `/invite?${new URLSearchParams({ ticket })}` : null;
+}
+
+/**
  * Updates the URL bar without a full reload.
  *
  * Drops `ticket` and `sso_error` so a claimed invite URL is not kept on
  * `/discover?ticket=…` (a refresh of that path would skip the 410 invite page),
+ * `from`, which only a book's or a person's page has,
  * and `trace` on any page but Observability, so an opened trace stays with its
  * own history entry instead of reopening from the next Observability link.
+ * The Library's and a store search's own parameters stay only while their
+ * page does: both have a `q`, which must not follow from one to the other.
  *
  * @param view - View to reflect in the path.
  * @param mode - History `push` (default) or `replace`.
@@ -363,9 +450,17 @@ export function syncUrlToView(
   const params = new URLSearchParams(window.location.search);
   params.delete("ticket");
   params.delete("sso_error");
-  if (view !== "observability") params.delete("trace");
+  params.delete("from");
+  const from = viewFromPath(window.location.pathname);
+  const drop = (names: readonly string[]) => names.forEach((name) => params.delete(name));
+  if (view !== "observability") drop(OBSERVABILITY_PARAMS);
+  const searchable = view === "library" || view === "discover";
+  if (!searchable || ((from === "library" || from === "discover") && from !== view)) {
+    drop(LIBRARY_PARAMS);
+    drop(STORE_SEARCH_PARAMS);
+  }
   if (view !== "activity") params.delete(UPKEEP_PARAM);
-  if (view !== "library") for (const name of LIBRARY_PARAMS) params.delete(name);
+  if (view !== "stats") drop(STATS_PARAMS);
   const search = params.toString();
   const url = `${next}${search ? `?${search}` : ""}${window.location.hash}`;
   const current = `${normalizePathname(window.location.pathname)}${window.location.search}${window.location.hash}`;

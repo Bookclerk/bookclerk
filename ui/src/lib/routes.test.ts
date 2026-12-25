@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { LIBRARY_PARAMS } from "./libraryAddress";
 import {
+  OBSERVABILITY_PARAMS,
+  bookHomeView,
+  invitationAddress,
   entityFromPath,
   entityHomeView,
   isAppPath,
@@ -10,6 +14,7 @@ import {
   viewFromPath,
   keepsAddressAcrossSignIn,
 } from "./routes";
+import { STORE_SEARCH_PARAMS } from "./storeSearchAddress";
 
 describe("syncUrlToView", () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -48,6 +53,25 @@ describe("syncUrlToView", () => {
     expect(syncFrom("/library", `${filtered}&host=a`, "discover")).toBe("/discover?host=a");
     expect(syncFrom("/", filtered, "library")).toBe(`/library${filtered}`);
   });
+
+  it("leaves the choices of Stats behind on another page", () => {
+    expect(syncFrom("/stats", "?tab=you&period=month&rank=run", "library")).toBe("/library");
+    expect(syncFrom("/", "?tab=you", "stats")).toBe("/stats?tab=you");
+  });
+
+  it("leaves a store search behind on another page", () => {
+    const searched = "?q=voyage&sort=price&store=chirp&owned=hide";
+    expect(syncFrom("/discover", searched, "library")).toBe("/library");
+    expect(syncFrom("/discover", searched, "taste")).toBe("/taste");
+    expect(syncFrom("/", searched, "discover")).toBe(`/discover${searched}`);
+  });
+
+  it("names nothing on two pages, so each keeps all of its own address", () => {
+    const searched = [...LIBRARY_PARAMS, ...STORE_SEARCH_PARAMS];
+    expect(OBSERVABILITY_PARAMS.filter((name) => searched.includes(name))).toEqual([]);
+    expect(syncFrom("/", "?show=all", "library")).toBe("/library?show=all");
+    expect(syncFrom("/", "?signal=spans", "observability")).toBe("/observability?signal=spans");
+  });
 });
 
 describe("syncUrlToView on Settings", () => {
@@ -73,6 +97,12 @@ describe("settings addresses", () => {
 });
 
 describe("routes", () => {
+  it("maps Stats to its own page", () => {
+    expect(viewFromPath("/stats")).toBe("stats");
+    expect(pathForView("stats")).toBe("/stats");
+    expect(isAppPath("/stats")).toBe(true);
+  });
+
   it("maps My Taste to its own page", () => {
     expect(viewFromPath("/taste")).toBe("taste");
     expect(viewFromPath("/taste/")).toBe("taste");
@@ -119,9 +149,45 @@ describe("keepsAddressAcrossSignIn", () => {
     expect(keepsAddressAcrossSignIn("approve")).toBe(true);
     expect(keepsAddressAcrossSignIn("clerk-approve")).toBe(true);
     expect(keepsAddressAcrossSignIn("player-approve")).toBe(true);
+    expect(keepsAddressAcrossSignIn("connect-account")).toBe(true);
     expect(keepsAddressAcrossSignIn("link-callback")).toBe(true);
     expect(keepsAddressAcrossSignIn("callback")).toBe(false);
     expect(keepsAddressAcrossSignIn("clerk-callback")).toBe(false);
     expect(keepsAddressAcrossSignIn(null)).toBe(false);
+  });
+});
+
+describe("bookHomeView", () => {
+  it("is the view a book was opened from, else Discover", () => {
+    expect(bookHomeView("?from=library")).toBe("library");
+    expect(bookHomeView("?from=wishlist")).toBe("wishlist");
+    expect(bookHomeView("?from=taste")).toBe("taste");
+    expect(bookHomeView("?from=settings")).toBe("discover");
+    expect(bookHomeView("")).toBe("discover");
+  });
+});
+
+describe("invitationAddress", () => {
+  it("takes the ticket of an invitation link, and stays on this origin", () => {
+    expect(invitationAddress(" https://books.example.com/invite?ticket=7Qf3 \n")).toBe(
+      "/invite?ticket=7Qf3",
+    );
+    expect(invitationAddress("http://10.0.0.4:8787/invite/?ticket=a%26b")).toBe(
+      "/invite?ticket=a%26b",
+    );
+  });
+
+  it("refuses anything else", () => {
+    for (const pasted of [
+      "",
+      "7Qf3",
+      "/invite?ticket=7Qf3",
+      "https://books.example.com/invite",
+      "https://books.example.com/invite?ticket=",
+      "https://books.example.com/discover?ticket=7Qf3",
+      "javascript:alert(1)//invite?ticket=7Qf3",
+    ]) {
+      expect(invitationAddress(pasted)).toBeNull();
+    }
   });
 });

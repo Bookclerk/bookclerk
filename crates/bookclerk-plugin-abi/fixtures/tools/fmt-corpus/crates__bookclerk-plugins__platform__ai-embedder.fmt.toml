@@ -20,11 +20,7 @@ description = "The model that turns text into vectors for Discover and search. E
 
 [[settings.values]]
 id = "bekko-a8m"
-label = "Bekko (fast)"
-
-[[settings.values]]
-id = "harrier-270m-q4"
-label = "Harrier (most accurate)"
+label = "Bekko"
 
 [ai]
 serves = ["textEmbeddings"]

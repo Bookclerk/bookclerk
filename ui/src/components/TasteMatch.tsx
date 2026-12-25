@@ -4,7 +4,7 @@ import { shownMatch, type MatchProgress } from "@/lib/tasteMatch";
 import { cn } from "@/lib/utils";
 
 /** The mark's icon: a small taste radar, as large as the text beside it. */
-function RadarIcon() {
+export function RadarIcon() {
   return (
     <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" className="h-[1em] w-[1em] shrink-0">
       <path

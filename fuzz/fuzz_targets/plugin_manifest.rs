@@ -9,7 +9,9 @@
 //! a validated network setting is a string with a nonzero port (if any), only
 //! a network setting carries `default_port`, and a destination derived from
 //! its default names a host and a nonzero port; only an observability
-//! store takes `data_points`, and a store never takes `tail`.
+//! store takes `data_points`, and a store never takes `tail`; and the consent
+//! scopes cover everything the manifest subscribes to and sends
+//! (`fuzz/oracles/plugin_scopes.rs`).
 
 #![no_main]
 
@@ -19,6 +21,9 @@ use bookclerk_plugin_manifest::{
     NetworkMode, ObservabilitySignalKind, NETWORK_BINDING,
 };
 use libfuzzer_sys::fuzz_target;
+
+#[path = "../oracles/plugin_scopes.rs"]
+mod plugin_scopes;
 
 /// Largest manifest worth parsing; real ones are a few KiB.
 const MAX_INPUT_BYTES: usize = 32 * 1024;
@@ -37,6 +42,7 @@ fuzz_target!(|data: &[u8]| {
         .validate()
         .expect("parse() validated; validate() must agree");
     let _ = manifest.primary_family();
+    plugin_scopes::check(&manifest);
     if let Some(table) = &manifest.observability {
         assert!(
             !table.sends(ObservabilitySignalKind::DataPoints) || table.store,

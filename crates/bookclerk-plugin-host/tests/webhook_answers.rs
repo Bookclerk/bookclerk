@@ -161,3 +161,21 @@ async fn a_guest_without_the_webhooks_grant_does_not_start() {
         "{err}"
     );
 }
+
+/// Answering speaks for the library to an outside service, so it is
+/// approved for each webhook by name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_webhook_nobody_approved_answering_is_not_handed_over() {
+    let files = tempfile::tempdir().expect("tempdir");
+    let session = spawn(&files, &["webhook_respond:commands"])
+        .await
+        .expect("spawn");
+    let err = session
+        .respond_webhook(request("first"))
+        .await
+        .expect_err("refused");
+    assert!(
+        err.to_string().contains("answer webhook `commands`"),
+        "{err}"
+    );
+}

@@ -98,8 +98,9 @@ in the dashboard once).
 1. Install and approve `cloudflare_relay`.
 2. Run its guided setup. In the Cloudflare dashboard, create an API token
    with **Account: Workers Scripts: Edit** and **Account: Account API
-   Tokens: Edit**. In **Settings**, open the `cloudflare_relay` instance,
-   paste the token and select **Run guided setup**. Leave the account ID
+   Tokens: Edit**. In **Settings → Plugins**, open the `cloudflare_relay`
+   instance, paste the token under **Set it up for me** and select **Set it
+   up**. Leave the account ID
    empty when the token reaches only one account.
 
    The setup checks that the Worker name is free (or already a Bookclerk
@@ -184,9 +185,10 @@ the host holds. It is experimental.
 1. Install and approve `cloudflare_tunnel`.
 2. Run its guided setup. In the Cloudflare dashboard, create an API token
    with **Account: Cloudflare Tunnel: Edit**, **Zone: Zone: Read** and
-   **Zone: DNS: Edit** on the hostname's zone. In **Settings**, open the
-   `cloudflare_tunnel` instance, set the hostname (such as
-   `books.example.com`), paste the token and select **Run guided setup**.
+   **Zone: DNS: Edit** on the hostname's zone. In **Settings →
+   Plugins**, open the `cloudflare_tunnel` instance. Under **Set it up for
+   me**, set the hostname (such as `books.example.com`), paste the token and
+   select **Set it up**.
 
    The setup creates a tunnel named `bookclerk-<hostname>` (or finds the
    one it made before), routes the hostname to it, and points the
@@ -239,9 +241,9 @@ home.
 3. Install and approve `cloudflare_dns`.
 4. Run its guided setup. In the Cloudflare dashboard, create an API token
    with **Zone: Zone: Read** and **Zone: DNS: Edit** on the domain's zone,
-   and **Account: Account API Tokens: Edit**. In **Settings**, open the
-   `cloudflare_dns` instance, set the host name, paste the token and
-   select **Run guided setup**.
+   and **Account: Account API Tokens: Edit**. In **Settings →
+   Plugins**, open the `cloudflare_dns` instance. Under **Set it up for
+   me**, set the host name, paste the token and select **Set it up**.
 
    The setup creates an API token that can read that one zone and edit
    its DNS records, and nothing else. The plugin keeps that token; the

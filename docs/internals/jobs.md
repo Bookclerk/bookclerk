@@ -54,7 +54,12 @@ library-wide max `running` deliveries per `(plugin_id, resource_class)`
 host derives wake grants from declared subscriptions (schema versions plus the
 intersection of `sub.filter` and the requested filter — requested keys only
 add constraints) and wakes matching parked rows in the same account when a
-later event is published. Publish commits `domain_events.wake_pending = 1` and
+later event is published. The grants are checked again against the plugin's
+live subscriptions when that event arrives, so a sleeper whose plugin has
+since lost a scope no longer wakes on it: identity refused later stops a wake
+on `userId`, and a dropped subscription stops the wake altogether. While no
+live node registers the plugin, a filter cannot match on who the event is
+about. Publish commits `domain_events.wake_pending = 1` and
 returns; the dispatcher claims bounded wake slices with a unique UUID fence
 token (`wake_lease_*` + delivery cursor, at most 32 events and one page
 each sized from negotiated `maxBinds`)

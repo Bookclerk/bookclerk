@@ -496,7 +496,7 @@ impl LibraryStore {
             &listing_ids,
             &[holdings::Column::Id],
             |part| {
-                holdings::Entity::find()
+                super::holdings::find_holdings()
                     .filter(holdings::Column::ListingId.is_in(part.iter().cloned()))
             },
         )

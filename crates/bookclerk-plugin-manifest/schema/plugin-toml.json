@@ -218,6 +218,7 @@
     },
     "triggers": { "$ref": "#/$defs/Triggers" },
     "events": { "$ref": "#/$defs/Events" },
+    "bindings": { "$ref": "#/$defs/Bindings" },
     "databases": {
       "type": "array",
       "description": "Named plugin-owned database bindings (Workers-style).",
@@ -600,7 +601,34 @@
         "resource_class": { "type": "string", "enum": ["network"], "default": "network" },
         "filter": { "type": "object" },
         "max_retries": { "type": "integer", "minimum": 0 },
-        "message_retention_period": { "type": "integer", "minimum": 60, "maximum": 1209600 }
+        "message_retention_period": { "type": "integer", "minimum": 60, "maximum": 1209600 },
+        "required": {
+          "type": "boolean",
+          "default": false,
+          "description": "True when the plugin cannot run without this event; needs a reason."
+        },
+        "identity": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Ask to learn who the event is about; without it the host leaves those fields out.",
+          "properties": {
+            "required": { "type": "boolean", "default": false },
+            "reason": { "type": "string", "minLength": 1, "maxLength": 300 }
+          }
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300,
+          "description": "Why the plugin wants the event, shown on the consent screen (one line)."
+        },
+        "from": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1, "maxLength": 512 },
+          "maxItems": 16,
+          "uniqueItems": true,
+          "description": "Plugin keys to accept the event from (`platform:bookclerk/source-chirp`); only for events plugins publish."
+        }
       }
     },
     "EventProducer": {
@@ -613,7 +641,130 @@
           "minLength": 1,
           "pattern": "^[a-z][a-z0-9_]*$"
         },
-        "binding": { "type": "string", "minLength": 1 }
+        "binding": { "type": "string", "minLength": 1 },
+        "required": {
+          "type": "boolean",
+          "default": false,
+          "description": "True when the plugin cannot run without publishing this event; needs a reason."
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300,
+          "description": "Why the plugin publishes the event, shown on the consent screen (one line)."
+        }
+      }
+    },
+    "Bindings": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "What the plugin looks up and changes through `env.LIBRARY`, `env.ACTIVITY`, `env.DISCOVER` and `env.PATRONS`. Each row asks an Administrator for the consent scope of the same name.",
+      "properties": {
+        "library": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "books": { "$ref": "#/$defs/LookupBindingRow" },
+            "downloads": { "$ref": "#/$defs/BindingRow" },
+            "holdings": {
+              "allOf": [{ "$ref": "#/$defs/IdentityBindingRow" }],
+              "properties": { "access": { "items": { "const": "read" } } }
+            }
+          }
+        },
+        "activity": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "wishlist": { "$ref": "#/$defs/IdentityBindingRow" },
+            "follows": { "$ref": "#/$defs/IdentityBindingRow" },
+            "progress": { "$ref": "#/$defs/IdentityBindingRow" },
+            "ratings": { "$ref": "#/$defs/IdentityBindingRow" },
+            "reviews": { "$ref": "#/$defs/IdentityBindingRow" }
+          }
+        },
+        "discover": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "search": { "$ref": "#/$defs/LookupBindingRow" },
+            "shelves": { "$ref": "#/$defs/LookupBindingRow" }
+          }
+        },
+        "patrons": { "$ref": "#/$defs/BindingRow" }
+      }
+    },
+    "BindingAccess": {
+      "type": "array",
+      "items": { "enum": ["read", "write"] },
+      "minItems": 1,
+      "uniqueItems": true,
+      "description": "`read` looks things up, `write` changes them."
+    },
+    "BindingRow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["access"],
+      "properties": {
+        "access": { "$ref": "#/$defs/BindingAccess" },
+        "required": {
+          "type": "boolean",
+          "default": false,
+          "description": "True when the plugin cannot run without all of `access`; needs a reason."
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300,
+          "description": "Why the plugin asks, shown on the consent screen (one line)."
+        }
+      }
+    },
+    "LookupBindingRow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["access"],
+      "properties": {
+        "access": { "type": "array", "items": { "const": "read" }, "minItems": 1, "maxItems": 1 },
+        "required": {
+          "type": "boolean",
+          "default": false,
+          "description": "True when the plugin cannot run without all of `access`; needs a reason."
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300,
+          "description": "Why the plugin asks, shown on the consent screen (one line)."
+        }
+      }
+    },
+    "IdentityBindingRow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["access"],
+      "properties": {
+        "access": { "$ref": "#/$defs/BindingAccess" },
+        "required": {
+          "type": "boolean",
+          "default": false,
+          "description": "True when the plugin cannot run without all of `access`; needs a reason."
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300,
+          "description": "Why the plugin asks, shown on the consent screen (one line)."
+        },
+        "identity": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Ask to learn who each looked-up entry is about; only with `read`.",
+          "properties": {
+            "required": { "type": "boolean", "default": false },
+            "reason": { "type": "string", "minLength": 1, "maxLength": 300 }
+          }
+        }
       }
     },
     "Queues": {
@@ -824,7 +975,7 @@
           "minLength": 10,
           "maxLength": 10,
           "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
-          "description": "Calendar YYYY-MM-DD. A date newer than the pinned workerd compatibility date 2026-12-16 warns and falls back to that pin when the isolate loads. The pattern checks shape only; checkers reject impossible days such as 2026-02-31."
+          "description": "Calendar YYYY-MM-DD. A date newer than the pinned workerd compatibility date 2026-12-17 warns and falls back to that pin when the isolate loads. The pattern checks shape only; checkers reject impossible days such as 2026-02-31."
         },
         "compatibility_flags": {
           "type": "array",

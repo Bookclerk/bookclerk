@@ -1897,12 +1897,28 @@ async fn installed_upgrade_registers_new_events_before_replacing_the_guest() {
 
     // The inherited grant admits only the shared event. Approving v2
     // admits its new consumer while the v1 process is still registered.
-    let _approval = crate::plugin_installs::approve_plugin_version(
-        axum::extract::State(state.clone()),
-        axum::extract::Path((new.version.plugin_key, new.version.version)),
-    )
-    .await
-    .unwrap();
+    // A scope refused with it stays refused until an approval starts afresh.
+    let approve = |refuse: &str, reset: bool| {
+        crate::plugin_installs::approve_plugin_version(
+            axum::extract::State(state.clone()),
+            axum::extract::Path((new.version.plugin_key.clone(), new.version.version.clone())),
+            Some(axum::Json(crate::plugin_installs::PluginVersionApproval {
+                refuse_scopes: refuse
+                    .split_whitespace()
+                    .map(|s| s.parse().unwrap())
+                    .collect(),
+                reset,
+            })),
+        )
+    };
+    for refuse in ["plugins.echo_new:read", ""] {
+        let _approval = approve(refuse, false).await.unwrap();
+        crate::event_worker::upsert_event_subscriber_catalog(&state).await;
+        let left = catalog_events().await;
+        assert_eq!(left.into_iter().collect::<Vec<_>>(), ["book_acquired"]);
+    }
+    assert!(approve("activity.reviews:read", false).await.is_err());
+    let _approval = approve("", true).await.unwrap();
     crate::event_worker::upsert_event_subscriber_catalog(&state).await;
     assert_eq!(catalog_events().await, expected("echo_new"));
     assert!(std::sync::Arc::ptr_eq(

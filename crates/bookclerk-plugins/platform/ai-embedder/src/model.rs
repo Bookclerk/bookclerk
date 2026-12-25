@@ -1,21 +1,20 @@
 //! A model directory: what is in it, and the model loaded from it.
 //!
 //! [`inspect`] is cheap: it reads `model.json` and looks at file sizes, so
-//! the plugin can list its models without loading one. [`load`] reads and
-//! verifies every file against the SHA-256 the description lists, then
-//! builds the tokenizer and the graph. The token rows stay on disk
-//! ([`RowFile`]).
+//! the plugin can list its models without loading one. [`load`] reads the
+//! graph and the tokenizer, checks them against the SHA-256 the description
+//! lists and builds both. The token rows stay on disk and are checked as
+//! they are read ([`RowFile`]).
 
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
 
 use bookclerk_model_pack::{
-    revision, LanguageTag, PackError, PackFile, PackManifest, MANIFEST_FILE, MAX_MANIFEST_BYTES,
+    revision, LanguageTag, PackError, PackFile, PackManifest, RowPlace, MANIFEST_FILE,
+    MAX_MANIFEST_BYTES,
 };
 use bookclerk_plugin_sdk::{AiModel, AiTask};
-use ort::environment::Environment;
 
 use crate::engine::{EngineError, Graph};
 use crate::rows::RowFile;
@@ -46,10 +45,13 @@ pub enum ModelError {
     /// A file every text needs is missing or has another length.
     #[error("`{0}` is missing or incomplete")]
     Incomplete(String),
-    /// The tokenizer could not be set up or failed on a text.
+    /// The rows of a pack changed on disk.
+    #[error("`{0}` is damaged")]
+    Damaged(String),
+    /// The tokenizer could not be set up.
     #[error(transparent)]
     Text(#[from] TextError),
-    /// ONNX Runtime could not load or run the graph.
+    /// The graph could not be loaded or run.
     #[error(transparent)]
     Engine(#[from] EngineError),
     /// The base rows lack a token every text needs.
@@ -138,7 +140,7 @@ pub fn inspect(dir: &Path) -> Result<Listing, ModelError> {
     for file in [
         &manifest.graph.model,
         &manifest.tokenizer.model,
-        &manifest.base_rows,
+        &manifest.base_rows.pack,
     ] {
         if !is_present(dir, file) {
             return Err(ModelError::Incomplete(file.file.as_str().to_owned()));
@@ -147,7 +149,7 @@ pub fn inspect(dir: &Path) -> Result<Listing, ModelError> {
     let languages: Vec<LanguageTag> = manifest
         .languages
         .iter()
-        .filter(|(_, file)| is_present(dir, file))
+        .filter(|(_, rows)| is_present(dir, &rows.pack))
         .map(|(tag, _)| tag.clone())
         .collect();
     let revision = revision(&manifest_bytes, &languages);
@@ -203,8 +205,8 @@ pub struct LoadedModel {
     revision: String,
     /// Numbers per vector.
     dimensions: u32,
-    /// The tokenizer; its runtime is not safe to share between threads.
-    encoder: Mutex<TextEncoder>,
+    /// The tokenizer.
+    encoder: TextEncoder,
     /// The base rows, then one pack per loaded language.
     packs: Vec<RowFile>,
     /// Bytes of one token's row; never zero.
@@ -218,14 +220,13 @@ pub struct LoadedModel {
 /// # Arguments
 ///
 /// * `listing` - What [`inspect`] found.
-/// * `environment` - The process's ONNX Runtime.
 ///
 /// # Errors
 ///
-/// When a file changed since the listing or fails its SHA-256, the
-/// tokenizer or the graph cannot be set up, or the base rows lack a token
-/// every text needs.
-pub fn load(listing: &Listing, environment: &Environment) -> Result<LoadedModel, ModelError> {
+/// When a file changed since the listing or fails its SHA-256 (of a row
+/// pack, its head's), the tokenizer or the graph cannot be set up, or the
+/// base rows lack a token every text needs.
+pub fn load(listing: &Listing) -> Result<LoadedModel, ModelError> {
     let manifest = &listing.manifest;
     let dir = listing.dir.as_path();
     // The description must still be the one listed: every other check
@@ -254,13 +255,12 @@ pub fn load(listing: &Listing, environment: &Environment) -> Result<LoadedModel,
     )?;
     if let Some(missing) = encoder
         .required_ids()
-        .find(|id| packs.first().is_none_or(|base| base.offset(*id).is_none()))
+        .find(|id| packs.first().is_none_or(|base| base.locate(*id).is_none()))
     {
         return Err(ModelError::BaseRow(missing));
     }
     let graph = Graph::load(
-        environment,
-        &read_listed(dir, &manifest.graph.model)?,
+        read_listed(dir, &manifest.graph.model)?,
         &manifest.graph,
         &manifest.tables,
         manifest.dimensions,
@@ -268,7 +268,7 @@ pub fn load(listing: &Listing, environment: &Environment) -> Result<LoadedModel,
     Ok(LoadedModel {
         revision: listing.revision.clone(),
         dimensions: manifest.dimensions,
-        encoder: Mutex::new(encoder),
+        encoder,
         packs,
         row_bytes,
         graph,
@@ -288,28 +288,45 @@ impl LoadedModel {
         self.dimensions
     }
 
-    /// The first pack that holds token `id`, and where its row starts.
-    fn locate(&self, id: u32) -> Option<(&RowFile, u64)> {
+    /// The first pack that holds token `id`, as its position in
+    /// [`Self::packs`], and where its row is.
+    fn locate(&self, id: u32) -> Option<(usize, RowPlace)> {
         self.packs
             .iter()
-            .find_map(|pack| Some((pack, pack.offset(id)?)))
+            .enumerate()
+            .find_map(|(pack, rows)| Some((pack, rows.locate(id)?)))
     }
 
     /// Reads the rows of `ids`, one after another.
     fn read_rows(&self, ids: &[u32]) -> Result<Vec<u8>, ModelError> {
         // At most the model's token limit times its row length.
         let mut rows = vec![0u8; ids.len().saturating_mul(self.row_bytes)];
-        for (id, row) in ids.iter().zip(rows.chunks_exact_mut(self.row_bytes)) {
-            let (pack, offset) = self.locate(*id).ok_or(ModelError::BaseRow(*id))?;
-            pack.read(offset, row)?;
+        let mut wanted = ids
+            .iter()
+            .zip(rows.chunks_exact_mut(self.row_bytes))
+            .map(|(id, row)| {
+                let (pack, place) = self.locate(*id).ok_or(ModelError::BaseRow(*id))?;
+                Ok((pack, place, row))
+            })
+            .collect::<Result<Vec<_>, ModelError>>()?;
+        // In file order, so a block that holds several rows is read once.
+        wanted.sort_unstable_by_key(|(pack, place, _)| (*pack, place.block));
+        let mut block = Vec::new();
+        let mut read = None;
+        for (pack, place, row) in wanted {
+            if read != Some((pack, place.block)) {
+                self.packs[pack].read_block(&place, &mut block)?;
+                read = Some((pack, place.block));
+            }
+            row.copy_from_slice(&block[place.row_start..place.row_start + self.row_bytes]);
         }
         Ok(rows)
     }
 
     /// The ids the graph runs on for a text, and whether a row was missing.
-    fn resolve(&self, text: &str, role: Role) -> Result<(Vec<u32>, bool), ModelError> {
-        let encoder = self.encoder.lock().unwrap_or_else(PoisonError::into_inner);
-        let body = encoder.body_ids(text, role)?;
+    fn resolve(&self, text: &str, role: Role) -> (Vec<u32>, bool) {
+        let encoder = &self.encoder;
+        let body = encoder.body_ids(text, role);
         let mut fallback = false;
         let mut resolved = Vec::with_capacity(body.len());
         for id in body {
@@ -327,7 +344,7 @@ impl LoadedModel {
             }
         }
         // Spelling makes a text longer; the frame cuts it at the limit again.
-        Ok((encoder.frame(resolved), fallback))
+        (encoder.frame(resolved), fallback)
     }
 
     /// Embeds one text.
@@ -339,10 +356,10 @@ impl LoadedModel {
     ///
     /// # Errors
     ///
-    /// When the tokenizer or the graph fails, a row cannot be read, or the
-    /// output is not finite.
+    /// When the graph fails, a row cannot be read or was changed, or
+    /// the output is not finite.
     pub fn embed(&self, text: &str, role: Role) -> Result<Embedding, ModelError> {
-        let (ids, fallback) = self.resolve(text, role)?;
+        let (ids, fallback) = self.resolve(text, role);
         let rows = self.read_rows(&ids)?;
         let rows: Vec<&[u8]> = rows.chunks_exact(self.row_bytes).collect();
         let mut vector = self.graph.run(&rows)?;

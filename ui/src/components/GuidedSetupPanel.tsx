@@ -1,6 +1,14 @@
-import { useEffect, useState, type KeyboardEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
+import {
+  Actions,
+  Field,
+  Fields,
+  Group,
+  PageMessages,
+  PickField,
+  Row,
+} from "@/components/settings/rows";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { initialDrafts, inputValue } from "@/lib/guidedSetup";
 import {
   deprovisionPluginInstance,
@@ -11,10 +19,6 @@ import {
   type PluginSettingsGroup,
   type ProvisioningView,
 } from "@/lib/api";
-
-/** Classes shared with the Settings page's dropdowns. */
-const selectClassName =
-  "w-full rounded-md border border-ink/15 bg-card-strong px-3 py-2 text-sm text-ink shadow-sm focus:border-teal focus:outline-none focus:ring-2 focus:ring-teal/30";
 
 interface GuidedSetupPanelProps {
   /** Instance group the panel sets up. */
@@ -115,118 +119,105 @@ export function GuidedSetupPanel({ plugin, onChanged, onSessionExpired }: Guided
     });
   }
 
-  /** Enter runs the setup instead of submitting the Settings form. */
-  function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
-    if (event.key === "Enter") {
-      event.preventDefault();
-      run();
-    }
+  function onSubmit(event: FormEvent) {
+    event.preventDefault();
+    run();
   }
 
-  const tokenId = `guided-setup-token-${instanceId}`;
   return (
-    <div className="mt-3 border-t border-ink/10 pt-3">
-      <p className="text-xs font-medium text-ink/70">Guided setup</p>
-      <p className="mt-1 text-xs text-ink/70">
-        Paste an API token and this plugin creates what it needs at {table.provider} and fills in
-        its settings. The token is used for this run only and is not stored.
-      </p>
-      {table.token_permissions.length ? (
-        <div className="mt-2 text-xs text-ink/70">
-          <p>The token needs these permissions:</p>
-          <ul className="mt-1 list-disc pl-5">
-            {table.token_permissions.map((line) => (
-              <li key={line}>{line}</li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-      {table.token_url ? (
-        <p className="mt-2 text-xs">
-          <a
-            className="text-teal underline"
-            href={table.token_url}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Create a token at {table.provider}
-          </a>
-        </p>
-      ) : null}
-      <div className="mt-2 grid gap-2 sm:grid-cols-2">
-        {table.inputs.map((key) => {
-          const option = plugin.settings.find((candidate) => candidate.key === key);
-          const fieldId = `guided-setup-${instanceId}-${key}`;
-          return (
-            <label key={key} htmlFor={fieldId} className="grid gap-1 text-xs text-ink/70">
-              {option?.label || key}
-              {option?.choices?.length ? (
-                <select
-                  id={fieldId}
-                  className={selectClassName}
-                  value={inputs[key] ?? ""}
-                  disabled={busy}
-                  onChange={(e) => setInputs({ ...inputs, [key]: e.target.value })}
+    <Group title="Set it up for me">
+      <Row label={`Create what it needs at ${table.provider}`} id="guided-setup">
+        <form className="flex flex-col gap-3.5" onSubmit={onSubmit}>
+          <p className="max-w-[70ch] text-ink/70">
+            Paste an API token and the plugin creates what it needs at {table.provider} and fills in
+            its settings. The token is used once and not kept.
+            {table.token_url ? (
+              <>
+                {" "}
+                <a
+                  className="font-semibold text-teal-text underline"
+                  href={table.token_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
                 >
-                  {option.choices.map((choice) => (
-                    <option key={choice.value} value={choice.value}>
-                      {choice.label}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <Input
-                  id={fieldId}
-                  value={inputs[key] ?? ""}
-                  disabled={busy}
-                  onChange={(e) => setInputs({ ...inputs, [key]: e.target.value })}
-                  onKeyDown={onKeyDown}
-                />
-              )}
-            </label>
-          );
-        })}
-        <label htmlFor={tokenId} className="grid gap-1 text-xs text-ink/70">
-          API token
-          <Input
-            id={tokenId}
-            type="password"
-            autoComplete="off"
-            value={token}
-            disabled={busy}
-            onChange={(e) => setToken(e.target.value)}
-            onKeyDown={onKeyDown}
-          />
-        </label>
-      </div>
-      <div className="mt-2 flex flex-wrap gap-2">
-        <Button type="button" variant="secondary" disabled={busy} onClick={run}>
-          Run guided setup
-        </Button>
-        {table.deprovision ? (
-          <Button
-            type="button"
-            variant="ghost"
-            disabled={busy}
-            title="Removes what the guided setup created, using the stored credentials or the token above"
-            onClick={undo}
-          >
-            Remove what setup created
-          </Button>
-        ) : null}
-      </div>
-      {error ? (
-        <p role="alert" className="mt-2 text-xs text-brick-text">
-          {error}
-        </p>
-      ) : null}
-      {summary.length ? (
-        <ul aria-label="Guided setup result" className="mt-2 list-disc pl-5 text-xs text-ink/70">
-          {summary.map((line) => (
-            <li key={line}>{line}</li>
-          ))}
-        </ul>
-      ) : null}
-    </div>
+                  Create a token at {table.provider}
+                </a>
+              </>
+            ) : null}
+          </p>
+          {table.token_permissions.length ? (
+            <div className="text-ink/70">
+              <p>The token needs these permissions:</p>
+              <ul className="list-disc pl-5">
+                {table.token_permissions.map((line) => (
+                  <li key={line} className="[overflow-wrap:anywhere]">
+                    {line}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+          <fieldset disabled={busy} className="contents">
+            <Fields>
+              {table.inputs.map((key) => {
+                const option = plugin.settings.find((candidate) => candidate.key === key);
+                const label = option?.label || key;
+                return option?.choices?.length ? (
+                  <PickField
+                    key={key}
+                    label={label}
+                    value={inputs[key] ?? ""}
+                    onChange={(e) => setInputs({ ...inputs, [key]: e.target.value })}
+                  >
+                    {option.choices.map((choice) => (
+                      <option key={choice.value} value={choice.value}>
+                        {choice.label}
+                      </option>
+                    ))}
+                  </PickField>
+                ) : (
+                  <Field
+                    key={key}
+                    label={label}
+                    value={inputs[key] ?? ""}
+                    onChange={(e) => setInputs({ ...inputs, [key]: e.target.value })}
+                  />
+                );
+              })}
+              <Field
+                label="API token"
+                type="password"
+                autoComplete="off"
+                value={token}
+                onChange={(e) => setToken(e.target.value)}
+              />
+            </Fields>
+            <Actions>
+              <Button type="submit" variant="secondary">
+                Set it up
+              </Button>
+              {table.deprovision ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  title="Uses the stored credentials or the token above"
+                  onClick={undo}
+                >
+                  Remove what this created
+                </Button>
+              ) : null}
+            </Actions>
+          </fieldset>
+          <PageMessages error={error} />
+          {summary.length ? (
+            <ul aria-label="Guided setup result" className="list-disc pl-5 text-ink">
+              {summary.map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+          ) : null}
+        </form>
+      </Row>
+    </Group>
   );
 }

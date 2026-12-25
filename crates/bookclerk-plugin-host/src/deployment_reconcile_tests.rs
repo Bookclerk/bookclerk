@@ -6,7 +6,7 @@
 
 #![allow(clippy::missing_docs_in_private_items)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -124,6 +124,16 @@ impl DeploymentRuntime for Probe {
             .rev()
             .find(|spawn| spawn.plugin_instance_id == plugin_instance_id)
             .and_then(|spawn| spawn.plugin_root.clone())
+    }
+
+    async fn guest_grant_revision(&self, plugin_instance_id: &str) -> Option<String> {
+        self.spawns
+            .lock()
+            .expect("spawns")
+            .iter()
+            .rev()
+            .find(|spawn| spawn.plugin_instance_id == plugin_instance_id)
+            .map(|spawn| spawn.grant_revision.clone())
     }
 
     async fn retire_instance(&self, plugin_instance_id: &str) {
@@ -551,19 +561,37 @@ async fn an_operator_package_becomes_the_active_version_and_reaches_healthy() {
 
 /// Installs `version` of the fixture plugin as a version of `world.key`.
 async fn publish_version(world: &World, version: &str, activate: crate::Activate) {
-    let stage = world.files.join(format!("v{version}-stage"));
-    std::fs::create_dir_all(&stage).unwrap();
-    std::fs::write(
-        stage.join("plugin.toml"),
-        fixture_manifest("fxdep", "outbound", false).replace("0.1.0", version),
-    )
-    .unwrap();
-    std::fs::write(stage.join("echo"), format!("#!/bin/sh\necho {version}\n")).unwrap();
-    let archive = pack_fixture(&stage, &world.files, &format!("fxdep-{version}"));
     let grant = PluginGrantStore::load(&world.files)
         .unwrap()
         .get_by_plugin_key(&world.key)
         .cloned();
+    publish_manifest(
+        world,
+        version,
+        &fixture_manifest("fxdep", "outbound", false),
+        grant,
+        activate,
+    )
+    .await;
+}
+
+/// Installs `manifest` as `version` of `world.key` under `grant`.
+async fn publish_manifest(
+    world: &World,
+    version: &str,
+    manifest: &str,
+    grant: Option<PluginGrant>,
+    activate: crate::Activate,
+) {
+    let stage = world.files.join(format!("v{version}-stage"));
+    std::fs::create_dir_all(&stage).unwrap();
+    std::fs::write(
+        stage.join("plugin.toml"),
+        manifest.replace("0.1.0", version),
+    )
+    .unwrap();
+    std::fs::write(stage.join("echo"), format!("#!/bin/sh\necho {version}\n")).unwrap();
+    let archive = pack_fixture(&stage, &world.files, &format!("fxdep-{version}"));
     crate::add_package_version(
         &world.store,
         &ConfigActor::Operator { id: "cli".into() },
@@ -3136,6 +3164,7 @@ async fn a_storefront_with_storage_serves_both_registries_from_one_guest() {
         secrets: bookclerk_plugin_sdk::ExtensibleConfig::default(),
         config_revision: 0,
         installed: None,
+        grant_revision: String::new(),
     };
     stage_native_fixture(files, "\"storefront\"");
     let health = runtime.spawn_and_health(&request).await;
@@ -3404,4 +3433,92 @@ fn only_a_registry_guest_with_sockets_in_the_integration_family_gets_a_broker() 
     assert!(broker("both"));
     assert!(!broker("sockets_only"));
     assert!(!broker("consumer_only"));
+}
+
+/// Refusing a scope reaches the guest that already runs, and an upgrade
+/// nobody was asked about keeps the refusal.
+#[tokio::test]
+async fn a_refused_scope_respawns_the_guest_and_survives_an_upgrade() {
+    let _guard = TEST_LOCK.lock().await;
+    let world = open_world(false).await;
+    let probe = Probe::new(world.files.clone(), false);
+    let pass = || async {
+        reconcile_local_deployments(
+            &world.store,
+            &world.config,
+            &world.node_id,
+            &packages(&world),
+            &probe,
+        )
+        .await
+        .expect("reconcile");
+    };
+    let manifest = format!(
+        "{}\n[[events.consumers]]\ntype = \"book_acquired\"\n\n[[events.consumers]]\ntype = \"progress_updated\"\n",
+        fixture_manifest("fxdep", "outbound", false)
+    );
+    let active = || async {
+        load_active_version(&world.store, &world.key)
+            .await
+            .unwrap()
+            .expect("active")
+    };
+    let actor = ConfigActor::Operator { id: "cli".into() };
+    let approve = |grant: PluginGrant, version: &'static str| {
+        let (store, actor, key) = (&world.store, &actor, &world.key);
+        async move {
+            let json = serde_json::to_string(&grant).unwrap();
+            bookclerk_control_plane::approve_version_grant(store, actor, key, version, &json)
+                .await
+                .unwrap();
+        }
+    };
+
+    publish_manifest(&world, "0.2.0", &manifest, None, crate::Activate::Always).await;
+    let version = active().await;
+    approve(
+        crate::approve_version_request(&version, None, &BTreeSet::new()).unwrap(),
+        "0.2.0",
+    )
+    .await;
+    pass().await;
+    pass().await;
+    assert_eq!(probe.spawns.lock().unwrap().len(), 1);
+
+    let progress: crate::Scope = "activity.progress:read".parse().unwrap();
+    let version = active().await;
+    let earlier = crate::earlier_version_grant(&world.store, &version)
+        .await
+        .unwrap();
+    let refused =
+        crate::approve_version_request(&version, earlier.as_ref(), &[progress.clone()].into())
+            .unwrap();
+    assert!(!refused.scopes.contains(&progress));
+    approve(refused.clone(), "0.2.0").await;
+    pass().await;
+    assert_eq!(
+        probe.spawns.lock().unwrap().len(),
+        2,
+        "the running guest is replaced"
+    );
+    assert_eq!(
+        probe.spawns.lock().unwrap()[1].grant_revision,
+        crate::grant_revision(&refused)
+    );
+    pass().await;
+    assert_eq!(probe.spawns.lock().unwrap().len(), 2, "and only once");
+
+    // The next version has no approval of its own to go by.
+    publish_manifest(&world, "0.3.0", &manifest, None, crate::Activate::Always).await;
+    let version = active().await;
+    assert_eq!(version.version, "0.3.0");
+    let earlier = crate::earlier_version_grant(&world.store, &version)
+        .await
+        .unwrap()
+        .expect("the approval of 0.2.0");
+    let next = crate::approve_version_request(&version, Some(&earlier), &BTreeSet::new()).unwrap();
+    assert!(next.refused_scopes.contains(&progress));
+    assert!(!next.scopes.contains(&progress));
+    let afresh = crate::approve_version_request(&version, None, &BTreeSet::new()).unwrap();
+    assert!(afresh.scopes.contains(&progress));
 }

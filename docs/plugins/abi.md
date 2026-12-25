@@ -273,8 +273,9 @@ The host `EventPublisher` writes straight into the library outbox
   under `[[events.producers]]` (`check` and load fail), and the host
   publisher refuses them even from an older grant.
 - **Producer grant.** Publishing needs the manifest to declare
-  `[[events.producers]]` *and* the operator grant to cover those types
-  (the consent request lists them). Publishing a type outside that
+  `[[events.producers]]` *and* the operator to have approved
+  [the scope](capabilities.md#scopes-what-a-plugin-learns-and-sends)
+  `plugins.<event>:write`. Publishing a type outside that
   intersection fails with `forbidden`. With no consented producer and no
   consented consumer (see [Reading past events](#reading-past-events-enveventsread)),
   `env` has no `EVENTS`.
@@ -288,6 +289,13 @@ The host `EventPublisher` writes straight into the library outbox
   publishes.
 - **Availability.** Outbox write failures surface as `unavailable`
   (retryable). The event is never half-written.
+
+- **Who it is about.** Put everything that names a person or an account
+  under a top-level `identity` key of the payload. The host removes that key
+  for a subscriber that isn't approved to learn who an event is about.
+- **Shared names.** Two plugins may publish the same event type. A
+  subscriber tells them apart by `source`, or names the ones it wants with
+  [`from`](manifest.md#events-events-a-plugin-receives-and-sends).
 
 **Transports.** Native guests receive `Bindings.events` as a Cap'n Proto
 capability. Under workerd:
@@ -303,6 +311,28 @@ capability. Under workerd:
    publisher.
 
 Author isolates never see `GRANTED` or the grant token.
+
+## Asking what was approved (`env.EVENTS.granted`)
+
+An operator can turn down an optional scope, so a plugin has to work
+without it. The events then just don't arrive. `granted` tells the plugin
+why, for a status message or to skip work that needs the answer:
+
+```ts
+if (!env.EVENTS?.granted("activity.progress.identity:read")) {
+  // Count finished books, without saying whose they are.
+}
+```
+
+- It takes a [scope](capabilities.md#scopes-what-a-plugin-learns-and-sends)
+  and returns a boolean at once, with no call to the host.
+- A scope that names a publisher (`plugins.<event>@<plugin key>:read`) is
+  granted by the same scope for any publisher.
+- `EVENTS` itself is missing when no event scope was approved, so check for
+  it first. The host decides what the plugin gets either way: `granted` only
+  reports it.
+- Python has `env.EVENTS.granted(scope)`. The Rust SDK has
+  `Bindings::granted(scope)`, which also works when `events` is `None`.
 
 ## Reading past events (`env.EVENTS.read`)
 
@@ -334,9 +364,14 @@ needs a producer.
   exactly as delivery matches them. `types` narrows the read to some of
   those types; an empty list means all of them, and a type outside the
   consent is `forbidden`. Queue messages are never returned.
+- **Who it is about.** A read leaves out the same fields as a delivery when
+  the operator didn't approve
+  [identity](#who-an-event-is-about).
 - **Account scope.** An invocation opened for an account reads only that
-  account's events. An invocation with no account reads every account, as
-  its deliveries do.
+  account's events. That says whose they are, so it reads only the
+  consumers whose identity is approved, and is `forbidden` when there are
+  none. An invocation the host opens for no account, such as an
+  integration's, reads every account, as its deliveries do.
 - **Where it starts.** Pass at most one of `after` (a cursor from an
   earlier page) and `since` (a `Date` or Unix milliseconds; `sinceUnixMs`
   is accepted as the same field). With neither,
@@ -1236,14 +1271,21 @@ Declare durable consumers in `plugin.toml`. Leave them out to receive
 type = "book_acquired"
 schema_versions = [1]
 supports_suspend = false
+reason = "Tells your player to look for the new book."   # shown on the consent screen
+# required = true              # the plugin can't run without it; needs a reason
+# identity = { reason = "…" }  # also ask who each event is about
 # resource_class = "network"   # default; the only accepted value today
-# filter = { accountId = "acct" }
+# filter = { source = "audible" }
 # max_retries = 5
 # message_retention_period = 86400   # seconds; 60..=1209600, default 1 day
 ```
 
 - Any `[[events.consumers]]` row needs an `event(batch)` handler on the
   default export.
+- `reason`, `required`, `identity` and `from` shape what the operator is
+  asked (see
+  [`[events]`](manifest.md#events-events-a-plugin-receives-and-sends)). An
+  operator may turn down an event that isn't required.
 - The optional `resource_class` (default `"network"`, currently the only
   accepted value) is copied onto `event_deliveries`. A typo or `cpu` is
   rejected when the manifest is checked, and skipped (fail closed) at
@@ -1255,6 +1297,28 @@ supports_suspend = false
   delivery may wait without being handed to the plugin before the host
   expires it (see [Retention](#retention-of-undelivered-events)).
 - Echo and Audiobookshelf may leave both out (defaults).
+
+### Who an event is about
+
+A delivery names the patron, the store account or the holder only when the
+row has `identity` *and* the operator approved it. Otherwise the plugin gets
+the event without:
+
+- the envelope's `accountId`, `correlationId` and `causationId`, which are
+  empty;
+- the payload keys in this table, which are gone rather than `null`;
+- the account id inside `reason` and `detail`, which reads `[account]`.
+
+| Events | Keys that need identity |
+| --- | --- |
+| `book_queued`, `book_download_started`, `book_acquired`, `book_acquire_failed`, `book_acquire_reset` | `accountId` |
+| `holding_added`, `holding_removed`, `holding_access_ended`, `holding_access_restored` | `holder`, `holdingId` |
+| `wishlist_added`, `wishlist_updated`, `wishlist_removed` | `identityId`, `userId` |
+| `follow_added`, `follow_updated`, `follow_removed` | `subjectKey` |
+| `progress_started`, `progress_updated`, `progress_finished`, `reading_status_changed`, `rating_saved`, `rating_removed`, `review_saved`, `review_removed` | `userId` |
+| `progress_synced` | `identityIds` |
+| An event of a plugin | `identity` |
+| `edition_linked`, `edition_updated`, `ingest_batch_finished` | None |
 
 ### How events are delivered
 
@@ -1465,14 +1529,17 @@ over a wish for one.
 `origin` and `originPlugin` say who made the change, as on the
 [reading events](#reading-events): `store` is a patron's want-to-read list
 there. Wishes have one more origin, `host`: Bookclerk made the wish from a
-follow, looked it up in the stores, or removed it with its user.
+follow, looked it up in the stores, or removed it with its user. `plugin`
+is a plugin that wished for the patron through
+[`env.ACTIVITY`](#what-patrons-do-envactivity).
 
 - `follow_added`, `follow_updated` and `follow_removed` when someone
   follows a series, author or narrator, changes how they follow it, or
   stops.
 
 Their payload is `subjectKey` (`operator`, `user:{id}` or `portal:{id}`),
-`entityKind` (`series`, `author` or `narrator`), `entityId` and `name`.
+`entityKind` (`series`, `author` or `narrator`), `entityId`, `name`,
+`origin` and `originPlugin`.
 
 ##### Reading events
 
@@ -1496,6 +1563,9 @@ Every reading event has `userId`, `workId`, `origin` and `originPlugin`.
 - `store`: a [store sync](../server/stores.md#store-sync) read it from the
   patron's store account, and `originPlugin` is that store's plugin key;
 - `library`: a library the patron is linked to sent it;
+- `plugin`: a plugin made it for the patron through
+  [`env.ACTIVITY`](#what-patrons-do-envactivity), and `originPlugin` is that
+  plugin's key;
 - `import`: an import of another program's library, or the command line.
 
 A plugin that also writes reading state reads `origin` and `originPlugin`
@@ -1622,6 +1692,14 @@ still waiting. The default in every SDK fails `loginRequest` with
 `callbackPublicBase` are unused and always empty.
 
 #### Price lookups
+
+`searchCatalog`, `catalogDetail`, `purchaseHint` and `purchaseHints`
+answer pages people are looking at, so the host does not hold them behind
+other calls: up to three price calls and four searches or details run at
+once in a plugin, also while a scan or a `fetchTitle` runs, and the rest
+wait their turn. Keep no state
+in a module variable that one of these calls would change under another. A
+call whose page stopped waiting is cancelled.
 
 Each `purchaseHint` query carries `lookup`, which says how to find the
 title:
@@ -1899,9 +1977,9 @@ and enrichment by declaring it:
   `describe()` when `catalogDetail` resolves the product ids your own
   search, expand and deals hits carry to a full record. The host then asks
   your store to fill the lean rows it listed (as above, but by your product
-  id only), and a title dialog asks it for the editions it listed before
+  id only), and a book's page asks it for the editions it listed before
   any ISBN store, for details and for a `sampleUrl` (asked when the
-  dialog opens, so it knows whether to offer **Sample**). A store that
+  page opens, so it knows whether to offer **Sample**). A store that
   leaves it off is never woken for a detail lookup.
 
 - **Series and people listings.** Set `catalog.seriesListing` in
@@ -2868,6 +2946,209 @@ Native guests receive the binding as `Bindings.notify`.
 The binding is handed to the instance's entrypoint calls (not to
 stream copies). A plugin may raise at most 30 notifications a minute per
 session (one per store account the instance works for).
+
+### What patrons do (`env.ACTIVITY`)
+
+A plugin with [`[bindings.activity.*]`](manifest.md#bindings-calls-into-the-library)
+rows can look up what patrons did with books and change it for one of them.
+It is for a plugin that learns of a change by itself, such as a chat bot. A
+store keeps using [`personalState`](#personal-state), which the host calls
+when it syncs.
+
+```ts
+const outcome = await env.ACTIVITY?.wishlist?.add({
+  patronId,
+  book: { asin: "B0WISHED01" },
+  title: "The Tide Clock",
+});
+// "saved", "unchanged" or "outdated"
+```
+
+| Part | Look up (`:read`) | Change (`:write`) |
+| --- | --- | --- |
+| `wishlist` | `list` | `add`, `remove` |
+| `follows` | `list` | `add`, `remove` |
+| `progress` | `list`, `listStatuses` | `setPosition`, `setFinished`, `setStatus` |
+| `ratings` | `list` | `save`, `remove` |
+| `reviews` | `list`, without the text | `save`, `remove` |
+
+**What is there.** `ACTIVITY` is missing when no part was approved, and a
+part is missing when neither access to it was. A call to the other access
+answers `forbidden`. Reading an area is also approved by an event row of that
+area, since it is the same scope.
+
+**Books.** `book` names one book in exactly one way: `workId` or `editionId`
+as events carry them, `asin`, `isbn`, or a store's `productId` with the
+store's `pluginKey` (left out for your own plugin). There is no lookup by
+title. A book the library doesn't know, or this patron may not see, is
+`not_found`. The exception is `wishlist.add`: the host looks the book up in
+the stores, and shows your `title` and `authors` until one answers.
+
+**Patrons.** `patronId` is the patron's id in decimal, as events and
+[`env.PATRONS`](#patrons-and-their-outside-accounts-envpatrons) give it. A
+disabled patron is `forbidden`. You decide who a call is for, so never take
+the id from something a stranger can type.
+
+**Outcomes.** Every change is safe to repeat.
+
+- `saved`: the library stored it and published its
+  [event](#wishlist-and-follow-events), whose `origin` is `plugin` and
+  `originPlugin` your key. Skip your own if you listen to them.
+- `unchanged`: the library held that value already. Nothing is published.
+- `outdated`: you sent a `changedAtUnixMs` older than what the library holds,
+  which stays. Leave the time out for a change made now.
+
+A saved change is like the patron's own: it goes to their stores and linked
+libraries. A review is the exception: it is never posted to a store, even
+when it replaces one the patron chose to post.
+
+**Lookups.** `list` takes `patronId`, `workId` (not for `follows`), `cursor`
+and `limit` (at most 200, the default) and answers `{ entries, cursor }`.
+Entries carry `patronId` only when the row's `identity` was approved, and
+without it a `patronId` filter is `forbidden`. They are
+ordered by what they are about, which says nothing about whose they are.
+
+**Limits.** 120 calls a minute per plugin session, lookups and changes
+together, then `rate_limited`.
+
+Python has the same parts with snake-case names
+(`env.ACTIVITY.progress.set_position(...)`). Native guests receive the
+`Activity` capability as `Bindings.activity`, with `list` and `change`.
+
+### Patrons and their outside accounts (`env.PATRONS`)
+
+A plugin that serves people elsewhere knows their account there, not which
+patron they are. With `patrons:write` the host links the two, and the patron
+confirms it:
+
+```ts
+const patronId = await env.PATRONS.linked(chatUser.id);
+if (!patronId) {
+  const { url } = await env.PATRONS.linkUrl({
+    externalId: chatUser.id,          // the account's own id, never its name
+    label: `@${chatUser.name}`,       // what the patron knows it by
+  });
+  await reply(chatUser, `Link your library account: ${url}`); // to them alone
+}
+```
+
+1. `linkUrl` answers an address that works once, for 15 minutes. A newer one
+   for the same account replaces it.
+2. The person opens it and signs in to the library. The page names your
+   plugin and the `label`, and says what linking means.
+3. They confirm, and `linked(externalId)` answers their patron id from then
+   on. An account linked to someone else before moves to them.
+
+> [!WARNING]
+> Send the address only to the account it is for, in a private message.
+> Whoever opens it links *their* patron account to that outside account.
+
+- `linkUrl` is `unavailable` while the library has no public address.
+- `unlink(externalId)` ends a link. The patron can too, under **Settings →
+  Devices and apps → Connected services**, so ask `linked` each time rather than keep
+  the answer.
+- Links belong to your plugin: you see and end only your own.
+- `list({ cursor, limit })` answers the active patrons as `{ patronId, name
+  }`. It needs `patrons:read`.
+- `label` is at most 128 bytes, without control, invisible or
+  text-direction characters.
+- 60 calls a minute per plugin session, then `rate_limited`.
+
+Using links is up to you. A plugin that can tell its patrons apart in
+another way can call `env.ACTIVITY` with their ids directly.
+
+### What the library has (`env.LIBRARY`)
+
+A plugin with
+[`[bindings.library.*]`](manifest.md#bindings-calls-into-the-library) rows
+can look books up, see how far downloads are, and ask for one:
+
+```ts
+const page = await env.LIBRARY?.books?.search({ query: "tide clock", forPatron: patronId });
+const book = page?.books[0];
+if (book) {
+  await env.LIBRARY?.downloads?.request({ book: { workId: book.workId }, forPatron: patronId });
+}
+```
+
+| Part | Look up (`:read`) | Change (`:write`) |
+| --- | --- | --- |
+| `books` | `search`, `get`, `names` | |
+| `downloads` | `list` | `request` |
+| `holdings` | `list` | |
+
+As with [`env.ACTIVITY`](#what-patrons-do-envactivity), a part is missing
+when no access to it was approved, books are named by one id, and an event
+row of the same area approves its lookups too.
+
+**Books.** `books.search` finds books by words, the best first; without a
+`query` it walks every book the library has, by title. `books.get` answers
+one with its description as plain text, its editions, its series and people,
+and whether the library has it (`held`): it also knows books it does not
+have, such as one a patron wishes for. An episode answers its podcast.
+`books.names` lists the `series`, `author` or `narrator` names of the
+library's books, whose `id` a [follow](#what-patrons-do-envactivity) takes.
+Two people or two series can share a name.
+
+**One patron's view.** With `forPatron`, a lookup answers only what that
+patron may see, and a book they may not see is `not_found`. Without it, it
+answers the whole library. Always pass it when the answer goes to a patron.
+
+**Downloads.** `downloads.list` answers editions as `queued`, `downloading`,
+`acquired` or `failed`, narrowed by `state` and `workId`. `downloads.request`
+queues a download of a book that a store account of the library holds:
+
+- `queued`: it waits its turn, at the account's usual pace. `downloads.list`
+  shows it once that turn comes; until then the edition keeps the state of
+  the attempt before, or is not listed.
+- `unchanged`: the library has it, or was asked before.
+- `forbidden`: no account can download it, or the patron in `forPatron` may
+  not ask for books. A plugin can't buy anything.
+
+**Holdings.** `holdings.list` answers which editions store accounts,
+branches and patrons have, and whether each can still be downloaded. Entries
+carry `patronId` only when the row's `identity` was approved, and without it
+a `patronId` filter is `forbidden`.
+
+**Limits.** Pages hold at most 200 entries (the default), and a session can
+make 120 calls a minute, then `rate_limited`. Finding books by words, asking
+for downloads and everything in `env.DISCOVER` need the running library, and
+answer `unavailable` when it is not there yet.
+
+Python has the same parts with snake-case names
+(`env.LIBRARY.books.search("tide clock", for_patron=...)`). Native guests
+receive the `Library` capability as `Bindings.library`, with `search`,
+`get`, `names`, `downloads`, `request_download` and `holdings`.
+
+### Stores and recommendations (`env.DISCOVER`)
+
+A plugin with
+[`[bindings.discover.*]`](manifest.md#bindings-calls-into-the-library) rows
+can search the connected stores and read what Discover recommends:
+
+```ts
+const found = await env.DISCOVER?.search?.({ query: "tide clock", forPatron: patronId });
+const shelves = await env.DISCOVER?.shelves?.list(patronId);
+```
+
+- `search({ query, forPatron, cursor, limit })` asks the stores. `query` is
+  at least 2 bytes. With `forPatron`, books that patron may not see are left
+  out, so a page can be short, or empty, while `cursor` says more follow.
+- `shelves.list(patronId)` answers the patron's shelves as `{ shelfId, title,
+  books }`, without those they hide. It is empty while the library has not
+  worked them out yet.
+- `shelves.get({ patronId, shelfId, cursor, limit })` answers the books on
+  one. A shelf can be gone after the next ranking, which is `not_found`.
+- A book carries `asin`, `isbn`, and its `listings` as `{ pluginKey,
+  productId }`. Each of these can name the book in
+  `env.ACTIVITY.wishlist.add`. A plugin that also has `library.books:read`
+  gets `workId` when the library knows the book.
+- No answer carries a price, a link, or why a book was recommended.
+- Pages hold at most 48 books. A session can make 20 calls a minute, since a
+  search asks every store.
+
+Python has the same methods with snake-case names. Native guests receive the
+`Discover` capability as `Bindings.discover`.
 
 ### Public addresses (`ingress`)
 

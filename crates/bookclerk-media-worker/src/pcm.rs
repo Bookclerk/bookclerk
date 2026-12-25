@@ -19,7 +19,7 @@ pub fn main() -> ExitCode {
         eprintln!("bookclerk-media-worker: {err}");
         return ExitCode::FAILURE;
     }
-    match bookclerk_media::serve_pcm(std::io::stdin(), std::io::stdout()) {
+    match bookclerk_codecs::serve_pcm(std::io::stdin(), std::io::stdout()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             // The host closed the pipe or broke the protocol; it is no

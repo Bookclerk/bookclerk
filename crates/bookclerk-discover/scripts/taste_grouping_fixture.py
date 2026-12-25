@@ -11,7 +11,7 @@ Steps (each cached in the work folder, so a rerun skips what is done):
   4. export  - writes <out>/<model>/{v3,t1,t2}.tsv and long.txt in the
                harness's six-field format, int8 hex vectors.
 
-usage: taste_grouping_fixture.py <work dir> <out dir> <embed binary> <models dir> <onnxruntime lib> <model id>...
+usage: taste_grouping_fixture.py <work dir> <out dir> <embed binary> <models dir> <model id>...
        taste_grouping_fixture.py fetch-sub <work dir>
 
 With TASTE_FIXTURE_SET=sub the script builds the sub-genre fixture instead:
@@ -312,7 +312,7 @@ def main() -> None:
         os.makedirs(sys.argv[2], exist_ok=True)
         fetch(sys.argv[2])
         return
-    work, out, binary, models, ort, *model_ids = sys.argv[1:]
+    work, out, binary, models, *model_ids = sys.argv[1:]
     os.makedirs(work, exist_ok=True)
     books = fetch(work)
     texts = []
@@ -343,7 +343,7 @@ def main() -> None:
         if cached.get("digest") != digest:
             payload = json.dumps([{"text": t, "query": False} for t in texts])
             started = time.time()
-            res = subprocess.run([binary, models, ort, model], input=payload.encode(),
+            res = subprocess.run([binary, models, model], input=payload.encode(),
                                  capture_output=True, check=True)
             cached = {"digest": digest, "vectors": json.loads(res.stdout)["vectors"]}
             dump(cached, cache)

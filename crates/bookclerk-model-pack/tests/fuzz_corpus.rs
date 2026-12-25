@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use bookclerk_model_pack::{
     encode_rows, Element, GraphSpec, LanguageTag, PackFile, PackFileName, PackManifest, Pooling,
-    TableSpec, TokenizerSpec, PACK_FORMAT,
+    RowPackSpec, TableSpec, TokenizerSpec, PACK_FORMAT,
 };
 
 #[path = "../../../fuzz/oracles/model_pack.rs"]
@@ -44,6 +44,16 @@ fn file(name: &str) -> PackFile {
         PackFileName::try_from(name.to_owned()).expect("name"),
         name.as_bytes(),
     )
+}
+
+/// A row pack entry named `name`: an empty pack of 388-byte rows.
+fn rows(name: &str) -> RowPackSpec {
+    RowPackSpec::describe(
+        PackFileName::try_from(name.to_owned()).expect("name"),
+        &encode_rows(388, &[]).expect("pack"),
+        388,
+    )
+    .expect("describes")
 }
 
 /// A description shaped like bekko-a8m's.
@@ -80,10 +90,10 @@ fn description() -> PackManifest {
                 width: 1,
             },
         ],
-        base_rows: file("base.rows"),
+        base_rows: rows("base.rows"),
         languages: BTreeMap::from([(
             LanguageTag::try_from("en".to_owned()).expect("tag"),
-            file("en.rows"),
+            rows("en.rows"),
         )]),
     }
 }
@@ -113,7 +123,16 @@ fn seeds() -> Vec<(&'static str, Vec<u8>)> {
     let mut huge_count = pack.clone();
     huge_count[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
     let mut bad_magic = pack.clone();
-    bad_magic[6] = b'2';
+    bad_magic[6] = b'1';
+    let mut bad_digest = pack.clone();
+    bad_digest[28] ^= 1;
+    let mut bad_row = pack.clone();
+    if let Some(last) = bad_row.last_mut() {
+        *last ^= 1;
+    }
+    let row = [7u8; 200];
+    let several: Vec<(u32, &[u8])> = (0..45).map(|id| (id * 3, &row[..])).collect();
+    let blocks = encode_rows(200, &several).expect("pack");
     vec![
         ("description.json", as_description(&json)),
         (
@@ -133,8 +152,8 @@ fn seeds() -> Vec<(&'static str, Vec<u8>)> {
             as_description(text.replacen('{', "{\"extra\": 1,", 1).as_bytes()),
         ),
         (
-            "description_format_2.json",
-            as_description(text.replace("\"format\": 1", "\"format\": 2").as_bytes()),
+            "description_format_1.json",
+            as_description(text.replace("\"format\": 2", "\"format\": 1").as_bytes()),
         ),
         (
             "description_cut.json",
@@ -149,6 +168,9 @@ fn seeds() -> Vec<(&'static str, Vec<u8>)> {
         ("rows_unordered.bin", as_rows(3, &unordered)),
         ("rows_huge_count.bin", as_rows(3, &huge_count)),
         ("rows_bad_magic.bin", as_rows(3, &bad_magic)),
+        ("rows_blocks.bin", as_rows(200, &blocks)),
+        ("rows_bad_digest.bin", as_rows(3, &bad_digest)),
+        ("rows_bad_row.bin", as_rows(3, &bad_row)),
         ("rows_cut.bin", as_rows(3, &pack[..pack.len() - 1])),
         ("rows_header_only.bin", as_rows(3, &pack[..12])),
     ]

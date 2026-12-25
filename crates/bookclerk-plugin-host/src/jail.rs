@@ -41,6 +41,8 @@ use std::path::{Path, PathBuf};
 #[cfg(target_os = "linux")]
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(target_os = "linux")]
+use bookclerk_config::SessionCgroups;
 use bookclerk_config::{Config, Isolation};
 use bookclerk_sandbox::{Enforcement, NetPolicy, Spec};
 
@@ -78,6 +80,42 @@ fn note_session_cgroup_unavailable(
             error = %err,
             "session cgroup unavailable; process-group kill is the fallback and does not cover a descendant that calls setsid (later spawns log this at debug)"
         );
+    }
+}
+
+/// Makes a session's cgroup when the operator's setting allows one.
+///
+/// # Arguments
+///
+/// * `mode` - `plugins.jail.session_cgroups`.
+/// * `warned` - Whether this process already warned that it can't.
+/// * `create` - Makes the cgroup; not called when `mode` is
+///   [`SessionCgroups::Off`].
+///
+/// # Returns
+///
+/// The cgroup's directory, or `None` when the setting is off or the system
+/// refused; the session's teardown then kills its process group.
+#[cfg(target_os = "linux")]
+fn session_cgroup_for<E: std::fmt::Display>(
+    mode: SessionCgroups,
+    warned: &std::sync::atomic::AtomicBool,
+    create: impl FnOnce() -> std::result::Result<PathBuf, E>,
+) -> Option<PathBuf> {
+    match mode {
+        SessionCgroups::Auto => match create() {
+            Ok(path) => Some(path),
+            Err(err) => {
+                note_session_cgroup_unavailable(&err, warned);
+                None
+            }
+        },
+        SessionCgroups::Off => {
+            tracing::debug!(
+                "plugins.jail.session_cgroups is off; process-group kill ends the session"
+            );
+            None
+        }
     }
 }
 
@@ -533,16 +571,17 @@ impl GuestJail {
             // extra allowance. `session_limits` stays the process count the
             // Windows outer Job rewrites; it is not copied into the cgroup.
             let thread_limits = session_cgroup_thread_limits(session_limits, spawn.runtime);
-            match bookclerk_sandbox::create_session_cgroup(
-                &thread_limits,
-                &session_cgroup_suffix(plugin),
-            ) {
-                Ok(path) => Some(SessionCgroup::new(path)),
-                Err(err) => {
-                    note_session_cgroup_unavailable(&err, &SESSION_CGROUP_WARNED);
-                    None
-                }
-            }
+            session_cgroup_for(
+                config.plugins.jail.session_cgroups,
+                &SESSION_CGROUP_WARNED,
+                || {
+                    bookclerk_sandbox::create_session_cgroup(
+                        &thread_limits,
+                        &session_cgroup_suffix(plugin),
+                    )
+                },
+            )
+            .map(SessionCgroup::new)
         } else {
             None
         };
@@ -1560,8 +1599,12 @@ mod tests {
         let warned = std::sync::atomic::AtomicBool::new(false);
         tracing::subscriber::with_default(subscriber, || {
             tracing::callsite::rebuild_interest_cache();
-            note_session_cgroup_unavailable(&"no delegated cgroup", &warned);
-            note_session_cgroup_unavailable(&"no delegated cgroup", &warned);
+            for _ in 0..2 {
+                let made = session_cgroup_for(SessionCgroups::Auto, &warned, || {
+                    Err::<PathBuf, _>("no delegated cgroup")
+                });
+                assert_eq!(made, None);
+            }
         });
         let text = String::from_utf8(bytes.lock().expect("log buf").clone()).expect("utf-8 log");
         let lines: Vec<&str> = text.lines().collect();
@@ -1569,6 +1612,24 @@ mod tests {
         assert!(lines[0].contains("WARN"), "{text}");
         assert!(lines[1].contains("DEBUG"), "{text}");
         assert!(warned.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_session_cgroup_is_never_tried_when_the_operator_turned_them_off() {
+        let warned = std::sync::atomic::AtomicBool::new(false);
+        let made = session_cgroup_for(
+            SessionCgroups::Off,
+            &warned,
+            || -> std::result::Result<PathBuf, String> { panic!("tried to make a cgroup") },
+        );
+        assert_eq!(made, None);
+        assert!(!warned.load(std::sync::atomic::Ordering::Relaxed));
+
+        let made = session_cgroup_for(SessionCgroups::Auto, &warned, || {
+            Ok::<_, String>(PathBuf::from("/sys/fs/cgroup/session"))
+        });
+        assert_eq!(made, Some(PathBuf::from("/sys/fs/cgroup/session")));
     }
 
     /// The `media` line a test manifest with `entrypoints` needs: storefronts
@@ -2356,8 +2417,6 @@ entrypoints = ["{entrypoint}"]
             plugin_key: String::new(),
             plugin_id: "echo".into(),
             entrypoints: Default::default(),
-            producers: Default::default(),
-            consumers: Default::default(),
             jobs: Default::default(),
             network_mode: "deny".into(),
             domains: Default::default(),
@@ -2409,8 +2468,6 @@ entrypoints = ["{entrypoint}"]
                 plugin_key: String::new(),
                 plugin_id: "signin".into(),
                 entrypoints: Default::default(),
-                producers: Default::default(),
-                consumers: Default::default(),
                 jobs: Default::default(),
                 network_mode: "deny".into(),
                 domains: Default::default(),
@@ -2558,8 +2615,6 @@ entrypoints = ["{entrypoint}"]
                 plugin_key: String::new(),
                 plugin_id: "native".into(),
                 entrypoints: Default::default(),
-                producers: Default::default(),
-                consumers: Default::default(),
                 jobs: Default::default(),
                 network_mode: "deny".into(),
                 domains: Default::default(),
@@ -2661,8 +2716,6 @@ entrypoints = ["{entrypoint}"]
                 plugin_key: String::new(),
                 plugin_id: "native".into(),
                 entrypoints: Default::default(),
-                producers: Default::default(),
-                consumers: Default::default(),
                 jobs: Default::default(),
                 network_mode: "deny".into(),
                 domains: Default::default(),

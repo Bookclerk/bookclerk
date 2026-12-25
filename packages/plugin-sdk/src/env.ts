@@ -7,6 +7,8 @@
  * `plugin.toml` in terms of these types.
  */
 
+import type { ActivityBinding, PatronsBinding } from "./activity.js";
+import type { DiscoverBinding, LibraryBinding } from "./library.js";
 import type { DatabaseBinding } from "./db-execute.js";
 import type { OriginBinding } from "./origin.js";
 import type {
@@ -293,6 +295,22 @@ export interface EventPublisherBinding {
    *   consumer, `invalid_cursor` for a cursor the host did not issue.
    */
   read(options?: EventReadOptions): Promise<EventReadPage>;
+
+  /**
+   * Whether an Administrator approved a consent scope, so the plugin can
+   * turn off what it cannot do without it. Asks nothing of the host, which
+   * enforces the scopes either way. `EVENTS` itself is absent when no event
+   * scope was approved.
+   *
+   * @param scope - Scope name, such as `activity.progress.identity:read`.
+   * @returns `true` when the scope is approved.
+   *
+   * @example
+   * ```ts
+   * const named = env.EVENTS?.granted("activity.progress.identity:read") ?? false;
+   * ```
+   */
+  granted(scope: string): boolean;
 }
 
 /** Input of a text-embedding model on {@link AiBinding.run}. */
@@ -790,6 +808,14 @@ export interface BookclerkEnv {
   ORIGIN?: OriginBinding;
   /** `[ai].calls` model runner. */
   AI?: AiBinding;
+  /** `[bindings.activity.*]`: what patrons did with books. */
+  ACTIVITY?: ActivityBinding;
+  /** `[bindings.patrons]`: who the patrons are. */
+  PATRONS?: PatronsBinding;
+  /** `[bindings.library.*]`: what the library has, and asking for downloads. */
+  LIBRARY?: LibraryBinding;
+  /** `[bindings.discover.*]`: books in the stores and recommendations. */
+  DISCOVER?: DiscoverBinding;
   /** `[oauth]` browser sign-in: the host serves it, so the surface is reserved. */
   OAUTH?: unknown;
   /**

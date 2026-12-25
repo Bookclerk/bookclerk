@@ -49,12 +49,12 @@ bookclerk-cover = { path = "../crates/bookclerk-cover" }
 bookclerk-tags = { path = "../crates/bookclerk-tags" }
 bookclerk-genres = { path = "../crates/bookclerk-genres" }
 bookclerk-model-pack = { path = "../crates/bookclerk-model-pack" }
+bookclerk-sentencepiece = { path = "../crates/bookclerk-sentencepiece" }
 bookclerk-plugin-catalog = { path = "../crates/bookclerk-plugin-catalog" }
 bookclerk-archive = { path = "../crates/bookclerk-archive" }
 # media_decode drives the media worker's demux and decode path.
-# With the FFmpeg decoders, so media_decode also fuzzes WMA, AC-3/E-AC-3
-# and AMR input.
-bookclerk-media = { path = "../crates/bookclerk-media", features = ["libav"] }
+bookclerk-codecs = { path = "../crates/bookclerk-codecs" }
+bookclerk-media = { path = "../crates/bookclerk-media" }
 # media_keep_codec writes each input to a scratch file for the packager.
 tempfile = "3"
 bookclerk-config = { path = "../crates/bookclerk-config" }
@@ -834,6 +834,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "connected_services_request"
+path = "fuzz_targets/connected_services_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "password_reset_request"
 path = "fuzz_targets/password_reset_request.rs"
 test = false
@@ -1163,8 +1170,29 @@ doc = false
 bench = false
 
 [[bin]]
+name = "sentencepiece_model"
+path = "fuzz_targets/sentencepiece_model.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "model_fetch"
 path = "fuzz_targets/model_fetch.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "activity_route"
+path = "fuzz_targets/activity_route.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "library_route"
+path = "fuzz_targets/library_route.rs"
 test = false
 doc = false
 bench = false
@@ -1227,6 +1255,13 @@ bench = false
 [[bin]]
 name = "personal_request"
 path = "fuzz_targets/personal_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "event_consent"
+path = "fuzz_targets/event_consent.rs"
 test = false
 doc = false
 bench = false

@@ -38,11 +38,14 @@ use crate::library_works::{
 use crate::taste_match::{average, match_cards, shown};
 use crate::taste_radar::{taste_in_scope, KeptProfile};
 
-/// Most collaborators a person page lists.
+/// Most collaborators a person page lists, and most narrators a series page.
 const MAX_COLLABORATORS: usize = 24;
 
 /// Most genre rows a narrator page lists.
 const MAX_GENRE_ROWS: usize = 3;
+
+/// Most works a tile of a Library browse list shows the cover of.
+const TILE_COVERS: usize = 3;
 
 /// Tiles one browse page returns when the caller does not say.
 const DEFAULT_BROWSE_LIMIT: u64 = 60;
@@ -86,6 +89,12 @@ pub(crate) struct StoreTextJson {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "https://www.audible.com/series/B0123")]
     page_url: Option<String>,
+    /// Storefront id of the store the text and the page are from, as a store
+    /// card's `source` names it, or its PluginKey when that store is no
+    /// longer registered here; absent when no store has said anything yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "audible")]
+    source: Option<String>,
     /// How many books the store lists in the series (or by the person).
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = 9)]
@@ -102,8 +111,9 @@ pub(crate) struct PersonCreditJson {
     /// PluginKey of the store or metadata provider that gave it.
     #[schema(example = "wikipedia")]
     provider: String,
-    /// Who wrote or publishes it, as the provider names them; absent for a
-    /// store's own text, which goes by the store's name.
+    /// Who wrote or publishes it, as the provider names them; for a store's
+    /// own text, the store's name. Absent when that store is no longer
+    /// registered here.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "Wikipedia")]
     name: Option<String>,
@@ -227,6 +237,8 @@ pub struct SeriesPageJson {
     name: String,
     /// The series' authors, most books first.
     authors: Vec<EntityLinkJson>,
+    /// Who reads its books, most books first, at most 24.
+    narrators: Vec<EntityLinkJson>,
     /// What a store says about the series.
     store: StoreTextJson,
     /// The kinds of recording the series exists in (narrated, dramatised,
@@ -290,6 +302,16 @@ pub(crate) struct CollaboratorJson {
     works: usize,
 }
 
+impl CollaboratorJson {
+    /// The person's name and id alone.
+    fn into_link(self) -> EntityLinkJson {
+        EntityLinkJson {
+            id: self.id,
+            name: self.name,
+        }
+    }
+}
+
 /// One genre row of a narrator page.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub(crate) struct GenreRowJson {
@@ -323,7 +345,9 @@ pub struct PersonPageJson {
     series: Vec<PersonSeriesJson>,
     /// Their other books the pool knows, newest first.
     others: Vec<Recommendation>,
-    /// On an author page, the narrators of their books, most books first.
+    /// Who they make books with, most books first, without themselves: on an
+    /// author page the narrators of their books, on a narrator page the
+    /// authors they read.
     collaborators: Vec<CollaboratorJson>,
     /// On a narrator page, the top genres of `others`.
     genres: Vec<GenreRowJson>,
@@ -401,10 +425,10 @@ pub(crate) struct EntityTileJson {
     /// Held works it names that the caller may see.
     #[schema(example = 4)]
     works: u64,
-    /// Same-origin path of one of those works' covers.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(example = "/api/covers/eyJ1IjoiaHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYy5qcGcifQ")]
-    cover_path: Option<String>,
+    /// Same-origin paths of the covers of up to three of those works; empty
+    /// when none has one.
+    #[schema(example = json!(["/api/covers/eyJ1IjoiaHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYy5qcGcifQ"]))]
+    cover_paths: Vec<String>,
     /// Same-origin path of the person's picture; absent for a series, and
     /// for a person no source has a picture of.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -735,6 +759,15 @@ async fn store_text(
             .as_deref()
             .and_then(|url| state.covers.path_for(url)),
         page_url: profile.page_url.filter(|_| sees_links),
+        source: match text.profile_key {
+            Some(key) => Some(
+                storefront_ids(state)
+                    .await
+                    .remove(&key.scheme)
+                    .unwrap_or(key.scheme),
+            ),
+            None => None,
+        },
         book_count: profile.book_count,
         filling,
     }
@@ -773,9 +806,10 @@ async fn person_about(
         .as_ref()
         .and_then(|p| p.page_url.clone())
         .filter(|_| sees_links);
+    let store_names = store_names(state).await;
     let of_store = |provider: &str, url: Option<String>| PersonCreditJson {
         provider: provider.to_string(),
-        name: None,
+        name: store_names.get(provider).cloned(),
         url,
         credit: None,
         licence: None,
@@ -995,10 +1029,20 @@ pub(crate) async fn get_series_page(
     )
     .await?
     .into_iter()
-    .map(|p| EntityLinkJson {
-        id: p.id,
-        name: p.name,
-    })
+    .map(CollaboratorJson::into_link)
+    .collect();
+    let narrators = people_by_count(
+        &library,
+        &shown,
+        PersonRole::Narrator,
+        scope.as_ref(),
+        None,
+        ROUTE,
+    )
+    .await?
+    .into_iter()
+    .take(MAX_COLLABORATORS)
+    .map(CollaboratorJson::into_link)
     .collect();
     let missing = if sees_prices {
         bookclerk_discover::missing_price(visible.cards.values())
@@ -1053,6 +1097,7 @@ pub(crate) async fn get_series_page(
         id: page.series.id,
         name: page.series.name,
         authors,
+        narrators,
         store,
         tracks,
         track,
@@ -1064,7 +1109,8 @@ pub(crate) async fn get_series_page(
 
 /// Reads an author or narrator page: their held books, their series,
 /// their other books the pool knows and, on an author page, the narrators
-/// they work with (on a narrator page, the top genres of their books).
+/// they work with (on a narrator page, the authors they read and the top
+/// genres of their books).
 ///
 /// Reads stored data only. When the person's store text is missing or more
 /// than a week old, a catalog fill is queued and `store.filling` is true;
@@ -1147,22 +1193,20 @@ pub(crate) async fn get_person_page(
             name: s.entity.name,
         })
         .collect();
-    let collaborators = match role {
-        RoleParam::Author => {
-            let mut people = people_by_count(
-                &library,
-                &shown,
-                PersonRole::Narrator,
-                scope.as_ref(),
-                None,
-                ROUTE,
-            )
-            .await?;
-            people.truncate(MAX_COLLABORATORS);
-            people
-        }
-        RoleParam::Narrator => Vec::new(),
-    };
+    // Someone who reads their own books is not named beside themselves.
+    let mut collaborators = people_by_count(
+        &library,
+        &shown,
+        match role {
+            RoleParam::Author => PersonRole::Narrator,
+            RoleParam::Narrator => PersonRole::Author,
+        },
+        scope.as_ref(),
+        Some(&page.person.id),
+        ROUTE,
+    )
+    .await?;
+    collaborators.truncate(MAX_COLLABORATORS);
     let taste_match = visible.taste_match();
     let mut held: Vec<WorkSummaryJson> = visible.held.into_values().collect();
     held.sort_by(|a, b| {
@@ -1440,7 +1484,7 @@ async fn browse(
     let cover_works: Vec<String> = page
         .rows
         .iter()
-        .filter_map(|r| r.cover_work_id.clone())
+        .flat_map(|r| r.work_ids.iter().take(TILE_COVERS).cloned())
         .collect();
     let rows = library
         .held_works_among(&cover_works, scope.as_ref())
@@ -1477,10 +1521,12 @@ async fn browse(
                 .is_none_or(|s| !s.hides_name(facet, &r.entity.name))
         })
         .map(|r| EntityTileJson {
-            cover_path: r
-                .cover_work_id
-                .as_ref()
-                .and_then(|w| covers.get(w).cloned().flatten()),
+            cover_paths: r
+                .work_ids
+                .iter()
+                .take(TILE_COVERS)
+                .filter_map(|w| covers.get(w).cloned().flatten())
+                .collect(),
             picture_path: pictures
                 .get(&r.entity.id)
                 .and_then(|url| state.covers.path_for(url)),
@@ -1665,6 +1711,19 @@ pub(crate) async fn storefront_ids(state: &AppState) -> HashMap<String, String> 
         .collect()
 }
 
+/// The name each registered storefront goes by, by PluginKey: what a credit
+/// line calls a store, whose key may be a folder on the server.
+async fn store_names(state: &AppState) -> HashMap<String, String> {
+    state
+        .sources
+        .read()
+        .await
+        .all()
+        .into_iter()
+        .map(|s| (s.plugin_key().to_string(), s.display_name().to_string()))
+        .collect()
+}
+
 /// Whether a scoped patron may see the work in `one`: a held work when the
 /// scope admits its Library row, an unheld one when the scope admits its
 /// store card. A work that is neither held nor carded is hidden, since
@@ -1673,7 +1732,8 @@ pub(crate) async fn storefront_ids(state: &AppState) -> HashMap<String, String> 
 /// # Errors
 ///
 /// Returns the 500 answer when the library or the pool cannot be read.
-async fn work_visible(
+#[doc(hidden)]
+pub async fn work_visible(
     state: &AppState,
     library: &LibraryStore,
     one: &[String; 1],

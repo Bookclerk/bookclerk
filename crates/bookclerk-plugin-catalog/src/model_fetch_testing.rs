@@ -10,7 +10,9 @@ use std::collections::BTreeMap;
 use std::io::{Read as _, Write as _};
 use std::sync::{Arc, Mutex};
 
-use bookclerk_model_pack::{PackManifest, Sha256Hex, MANIFEST_FILE};
+use bookclerk_model_pack::{
+    encode_rows, PackFileName, PackManifest, RowPackSpec, Sha256Hex, MANIFEST_FILE,
+};
 
 use crate::model_fetch::{DescriptionPin, ModelOffer, ModelOffers, ModelRegistry};
 
@@ -26,16 +28,18 @@ impl Pack {
     ///
     /// # Panics
     ///
-    /// When the description cannot be written as JSON, which a test
+    /// When the files cannot be described, which a test
     /// fixture never produces.
     #[must_use]
     pub fn new(model_id: &str) -> Self {
         let mut files = BTreeMap::new();
         files.insert("core.onnx".to_owned(), b"graph bytes".repeat(300));
         files.insert("tokenizer.spm.fb".to_owned(), b"pieces".to_vec());
+        let rows: Vec<(u32, [u8; 4])> = (0..2_000u32).map(|id| (id, id.to_le_bytes())).collect();
+        let rows: Vec<(u32, &[u8])> = rows.iter().map(|(id, row)| (*id, &row[..])).collect();
         files.insert(
             "base.rows".to_owned(),
-            (0..=255u8).cycle().take(9000).collect(),
+            encode_rows(4, &rows).expect("a row pack"),
         );
         let entry = |name: &str| {
             let content = &files[name];
@@ -45,8 +49,14 @@ impl Pack {
                 "sha256": Sha256Hex::of(content).as_str(),
             })
         };
+        let rows = RowPackSpec::describe(
+            PackFileName::try_from("base.rows".to_owned()).expect("a file name"),
+            &files["base.rows"],
+            4,
+        )
+        .expect("a row pack");
         let description = serde_json::json!({
-            "format": 1,
+            "format": bookclerk_model_pack::PACK_FORMAT,
             "model_id": model_id,
             "dimensions": 4,
             "max_tokens": 16,
@@ -59,7 +69,7 @@ impl Pack {
             },
             "tokenizer": { "model": entry("tokenizer.spm.fb") },
             "tables": [{ "input": "rows", "element": "u8", "width": 4 }],
-            "base_rows": entry("base.rows"),
+            "base_rows": rows,
             "languages": {},
         });
         let mut bytes = serde_json::to_vec_pretty(&description).expect("json");

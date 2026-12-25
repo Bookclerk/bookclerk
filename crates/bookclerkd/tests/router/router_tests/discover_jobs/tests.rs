@@ -751,7 +751,11 @@ async fn the_job_list_names_the_book_its_error_and_how_to_try_again() {
         panic!("not queued: {queued:?}");
     };
     let claimed = library
-        .claim_next_job(bookclerk_library::JobResourceClass::Network, "test", 60)
+        .claim_next_job(
+            bookclerk_library::JobResourceClass::Network,
+            &bookclerk_control_plane::local_lease_owner("node-den", "network-0"),
+            60,
+        )
         .await
         .unwrap()
         .expect("the job");
@@ -760,6 +764,8 @@ async fn the_job_list_names_the_book_its_error_and_how_to_try_again() {
         .set_job_progress(&fence, "1/1 acquiring The Hound")
         .await
         .unwrap();
+    let (_, jobs) = get(&app, "/api/jobs").await;
+    assert_eq!(jobs[0]["node_id"], "node-den");
     library
         .fail_job_without_retry(&fence, "store", "the store stopped answering")
         .await
@@ -770,6 +776,10 @@ async fn the_job_list_names_the_book_its_error_and_how_to_try_again() {
     let job = &jobs[0];
     assert_eq!(job["id"], id.as_str());
     assert_eq!(job["error"], "the store stopped answering");
+    assert!(
+        job.get("node_id").is_none(),
+        "a finished job runs nowhere: {job}"
+    );
     assert_eq!(job["book"]["title"], "The Hound");
     assert_eq!(job["title_id"], "B0HOUND001");
     assert_eq!(job["superseded"], false);

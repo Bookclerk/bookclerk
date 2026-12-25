@@ -77,6 +77,12 @@ export default class EventPlugin extends BookclerkEntrypoint {
           }
           break;
         }
+        case "test_granted": {
+          // Report which of the scopes in the payload the operator approved.
+          const events = this.env.EVENTS;
+          msg.reject(JSON.stringify(msg.json().scopes.map((scope) => events.granted(scope))));
+          break;
+        }
         case "test_read": {
           // Read past events through the granted `EVENTS` binding and report
           // the page (payloads decoded) as the reject reason.

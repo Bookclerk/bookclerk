@@ -26,9 +26,16 @@ bookclerk plugins versions [example]         # every installed version; * marks 
 bookclerk plugins update example [--to 1.3]  # install a newer registry version and activate it
 bookclerk plugins rollback example 1.2.0     # activate an earlier installed version
 bookclerk plugins approve example --yes      # record consent on the active version
+bookclerk plugins approve example --yes --refuse-scope activity.progress:read   # without one thing it asks for
 bookclerk plugins deploy example             # run the default instance on this node
 bookclerk plugins uninstall example          # clear the active version; undeploy everywhere
 ```
+
+`--approve-capabilities` approves what the version asks for, except the
+optional [scopes](../plugins/capabilities.md#scopes-what-a-plugin-learns-and-sends)
+you refused in the plugin's earlier approval. `plugins approve --reset`
+forgets those refusals. While an updated version waits for approval, the
+version before it keeps running, with what it was approved for.
 
 ### What installing checks
 
@@ -102,7 +109,9 @@ an `error` observation until it is approved.
 
 A new version carries the previous active version's grant forward when
 that grant still covers everything the new version requests. A version
-that asks for more needs a fresh `approve`.
+that asks for more needs a fresh `approve`. An optional
+[scope](../plugins/capabilities.md#scopes-what-a-plugin-learns-and-sends) you
+turned down stays turned down and isn't asked for again.
 
 ### Materialization
 
@@ -172,7 +181,7 @@ The daemon offers the same operations to an operator session:
 | `GET` | `/api/config/plugins/{key}` | One plugin with its versions and pinned settings `schema`; 404 when not installed |
 | `DELETE` | `/api/config/plugins/{key}` | Uninstall: clear the active version, drop placements, undeploy everywhere |
 | `PUT` | `/api/config/plugins/{key}/active` | `{version}`: update or roll back |
-| `POST` | `/api/config/plugins/{key}/versions/{version}/approve` | Record the requested consent |
+| `POST` | `/api/config/plugins/{key}/versions/{version}/approve` | Record the requested consent. An optional body `{refuse_scopes?, reset?}` refuses [scopes](../plugins/capabilities.md#scopes-what-a-plugin-learns-and-sends) or forgets earlier refusals |
 
 `{key}` is the percent-encoded PluginKey. A conflict with an installed
 version or alias is `409`, and an unknown plugin or version is `404`.
@@ -262,10 +271,17 @@ The daemon offers the same operations to an operator session:
 - A line under the name says what the plugin is for, from the
   [`description`](../plugins/manifest.md#description) of the package
   installed on this node.
-- The Deployed switch writes this node's deployment (after consent, when
-  needed).
+- The switch beside a plugin writes this node's deployment (after consent,
+  when needed).
+- The shield beside it opens its consent again, to read or change.
+- For a plugin with an active installed version, the consent dialog shows
+  and changes that version's grant, as `plugins approve` does. It applies on
+  every node, and a running guest restarts under it.
+- Its page, `/settings/plugins/<id>`, has its settings, where it runs, its
+  permission and its version. An instance that is not the default has its
+  instance id in the address.
 - Secret fields are write-only.
-- Save writes the document with compare-and-swap.
+- Each setting is saved on its own, with compare-and-swap.
 
 `PATCH /api/settings` no longer edits plugin keys (see
 [Configuration](configuration.md) for the keys it takes).
@@ -419,6 +435,36 @@ another.
 Accounts are keyed by plugin key, not instance. Every instance of a
 plugin, on every host, serves the same connected accounts.
 
+## Plugins that act for patrons
+
+Some plugins serve people outside the library, such as a chat bot that adds
+to a wishlist. When you [approve](#consent-rides-on-the-version) such a
+plugin, look for scopes that say **for any patron**: the plugin decides which
+patron a request is for, and Bookclerk makes the change as that patron.
+
+- The plugin can do no more than the patron could, and nothing while the
+  patron is disabled.
+- A plugin can ask Bookclerk to link an account elsewhere to a patron. It
+  hands the person an address that works once, for 15 minutes. They sign in,
+  see which plugin and which account ask, and choose **Link account**.
+- The address starts with the library's public address, so a library without
+  one can't make it (see [Public address](ingress.md)).
+
+A patron finds both under **Settings → Devices and apps → Connected services**: the
+linked accounts, each with **Remove**, and what plugins changed for them in
+the last 90 days. The section is hidden when there is neither. An
+Administrator can't link accounts for someone else, also not while acting as
+them.
+
+Such a plugin may also look up your books, read what Discover recommends to
+a patron, or **ask for downloads**. A download it asks for is one you could
+start yourself: a book an account here already holds, at that account's
+pace. It is recorded with the plugin's name in the audit log, and a patron
+who may not ask for books can't do it through a plugin.
+
+To stop a plugin from acting for anyone, turn off its **for any patron**
+scopes in **Settings → Plugins**; links stay, but do nothing.
+
 ## Placement
 
 By default an operator deploys an instance node by node with
@@ -494,7 +540,8 @@ A node is **live** while its last heartbeat is younger than three
 intervals (90 s). A node where only the CLI ran has no heartbeat and is
 never live.
 
-**Draining** a node (`nodes set --drain`, or the Drain button) stops the
+**Draining** a node (`nodes set --drain`, or **Take no new work** in
+**Settings → Branches**) stops the
 scheduler placing anything there and moves its scheduled replicas
 elsewhere. Deployments made by hand keep running.
 
@@ -600,7 +647,7 @@ over, a paused scheduler cannot replay its old plan.
 
 - `plugins deploy|undeploy` and the deployment API refuse a placed
   instance (409).
-- The Settings Deployed switch is read-only for it.
+- Its switch in Settings is read-only.
 - Enrollment records a new node `unplaced` for it, rather than `present`.
 
 `plugins deploy --manual` (or deleting the placement) hands the
@@ -624,11 +671,13 @@ In the web app:
 - `GET /api/config/plugin-instances` and the Settings plugin groups carry
   each instance's `placement` (requested and placed replicas,
   constraints, detail).
-- **Settings → Plugins** shows "Placed n/m" on the row. Expanded, it has
-  replica and label fields, and **Manage by hand**.
-- **Settings → Branches** shows each node's heartbeat, reservations and
-  measured use against its budget, and availability. It has fields for
-  the budgets and labels, and a Drain switch.
+- **Settings → Plugins** says "On 1 of 2 branches" on the row. Under **Where
+  it runs**, the plugin's page has **Chosen by** (you, on each branch, or
+  Bookclerk), and the number of branches and their label.
+- **Settings → Branches** shows each node's reservations and measured use
+  against its budget, with its heartbeat and availability under **About
+  this branch**. It has fields for the budgets and labels, and **Take no
+  new work** to drain it.
 
 ### Node-local instances
 
@@ -654,7 +703,7 @@ any host (see
 To approve, use **Settings → Branches** on the host, or:
 
 ```sh
-bookclerk libraries approve <plugin_key> --request <DIGEST> [--deny-domain …] [--deny-binding …] [--deny-network]
+bookclerk libraries approve <plugin_key> --request <DIGEST> [--deny-domain …] [--deny-binding …] [--deny-scope …] [--deny-network]
 ```
 
 `<DIGEST>` is the digest of the request being approved, from
@@ -736,6 +785,9 @@ receipt can't redirect `--purge-state` onto another PluginKey.
 [plugins]
 isolation = "required"  # required | best-effort | off
 # jail_bin = "/usr/local/bin/bookclerk-jail"
+
+[plugins.jail]
+# session_cgroups = "auto"  # auto | off (Linux)
 ```
 
 These environment variables override the file:
@@ -744,6 +796,7 @@ These environment variables override the file:
 | --- | --- |
 | `BOOKCLERK_PLUGIN_ISOLATION` | The isolation mode |
 | `BOOKCLERK_PLUGIN_JAIL` | The path to `bookclerk-jail` |
+| `BOOKCLERK_PLUGIN_JAIL_SESSION_CGROUPS` | Whether plugin sessions get cgroups |
 | `BOOKCLERK_PLUGIN_WORKERD` | The path to `bookclerk-workerd` |
 | `BOOKCLERK_WORKERD_BIN` | The path to the pinned `workerd` |
 
@@ -773,6 +826,20 @@ jail is handled. Confirm what is in effect with
 | Linux | Landlock and seccomp-bpf | Allowlist, ABI-probed | Deny list | Per policy | cgroup v2 best-effort (`memory.max`, `cpu.max`, `pids.max`) when the spec sets limits |
 | macOS | Seatbelt (`sandbox_init`) | Deny-default SBPL profile | Not applicable | Per policy | Not supported (file system and network only; no fake enforcement) |
 | Windows | AppContainer | ACL allowlist at spawn | Not applicable | Capability SIDs | Job Object (spec fields override label heuristics) |
+
+### Session cgroups on Linux
+
+Bookclerk puts each plugin session in a cgroup of its own, which holds it
+to its memory, CPU and thread limits and lets the host end every process
+the session started. Many containers and desktop sessions don't allow
+that. Bookclerk then logs `session cgroup unavailable` once each time it
+starts and runs the plugin without those limits; the file, system call and
+network limits stay.
+
+To clear the warning, delegate a cgroup to Bookclerk. If you can't, and
+something else already limits Bookclerk (such as a memory limit on its
+container), set `session_cgroups = "off"`: Bookclerk stops trying and
+stops warning.
 
 ## Installing the launcher
 
@@ -835,10 +902,12 @@ The consent grant is missing, or the plugin widened `capabilities` since
 the last grant. Approve again, then run `bookclerk plugins deploy <id>`.
 Spawning also fails closed until the grant covers the current manifest.
 
-An upgrade that only asks for more (another binding, fetch host, TCP port
-or CIDR) doesn't stop the plugin: it keeps running under the earlier
+An upgrade that only asks for more (another binding, scope, fetch host, TCP
+port or CIDR) doesn't stop the plugin: it keeps running under the earlier
 grant, and `bookclerk plugins info <id>` lists what is waiting for
-consent (see [Upgrades](../plugins/capabilities.md#upgrades)).
+consent (see [Upgrades](../plugins/capabilities.md#upgrades)). An upgrade
+that can't run without a new scope isn't started, and the version already
+running stays.
 
 ## Next steps
 

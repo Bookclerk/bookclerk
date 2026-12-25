@@ -264,7 +264,7 @@ async fn the_works_of_many_are_read_at_once_as_each_page_reads_them() {
         }
 
         // No picture until a store gives one.
-        assert!(store.people_images(&people).await.unwrap().is_empty());
+        assert!(store.person_pictures(&people).await.unwrap().is_empty());
         let pictured = StoreEntityProfile {
             found: true,
             name: Some("James S. A. Corey".into()),
@@ -281,7 +281,7 @@ async fn the_works_of_many_are_read_at_once_as_each_page_reads_them() {
             )
             .await
             .unwrap();
-        let images = store.people_images(&people).await.unwrap();
+        let images = store.person_pictures(&people).await.unwrap();
         assert_eq!(images.len(), 1, "{profile:?}");
         assert_eq!(images[&author], "https://img.example/corey.jpg");
     }
@@ -475,7 +475,7 @@ async fn browse_lists_count_held_works_inside_the_scope_and_page_by_name() {
         assert_eq!(series.rows.len(), 1, "{profile:?}");
         assert_eq!(series.rows[0].entity.name, "Dune");
         assert_eq!(series.rows[0].works, 2);
-        assert!(series.rows[0].cover_work_id.is_some());
+        assert!(!series.rows[0].work_ids.is_empty());
 
         // Authors by name, a page at a time: two Frank Herberts (no store
         // id joins them), then Susanna Clarke.

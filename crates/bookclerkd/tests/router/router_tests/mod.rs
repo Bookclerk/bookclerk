@@ -6,9 +6,11 @@
 pub(crate) mod account_mail;
 pub(crate) mod admin_controls;
 pub(crate) mod auth;
+mod book_pages;
 pub(crate) mod branch_requests;
 pub(crate) mod clerk_link;
 mod collections;
+mod connected_services;
 mod discover_jobs;
 pub(crate) mod download_requests;
 mod entity_pages;

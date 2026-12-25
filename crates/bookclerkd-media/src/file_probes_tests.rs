@@ -12,12 +12,7 @@ const PLUGIN: &str = "platform:bookclerk/audible";
 /// cannot be read stays unprobed for the next walk.
 #[tokio::test]
 async fn the_walk_probes_files_stored_without_a_probe() {
-    bookclerk_media::replace_pool(bookclerk_media::MediaPool::new(
-        bookclerk_media::MediaPoolConfig {
-            confinement: bookclerk_media::Confinement::Off,
-            ..bookclerk_media::MediaPoolConfig::default()
-        },
-    ));
+    bookclerk_media::replace_pool(bookclerk_codecs::in_process_pool());
     let files = tempfile::tempdir().expect("tempdir");
     let storage = tempfile::tempdir().expect("tempdir");
     let (state, library) = crate::node_api::tests::test_state(&files).await;
@@ -201,12 +196,7 @@ async fn a_cancelled_walk_still_holds_off_the_next_one() {
 /// would have read before.
 #[tokio::test]
 async fn the_walk_waits_for_an_acquire_writing_its_file() {
-    bookclerk_media::replace_pool(bookclerk_media::MediaPool::new(
-        bookclerk_media::MediaPoolConfig {
-            confinement: bookclerk_media::Confinement::Off,
-            ..bookclerk_media::MediaPoolConfig::default()
-        },
-    ));
+    bookclerk_media::replace_pool(bookclerk_codecs::in_process_pool());
     let files = tempfile::tempdir().expect("tempdir");
     let storage = tempfile::tempdir().expect("tempdir");
     let (state, library) = crate::node_api::tests::test_state(&files).await;

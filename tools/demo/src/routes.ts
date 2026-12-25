@@ -259,6 +259,10 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["DELETE", "/api/contributors/{id}/biography", "allow"],
   ["GET", "/api/contributors/{id}/similar", "allow"],
   ["GET", "/api/works/{work_id}/entities", "allow"],
+  // A book's own page: how the stores list it, and patrons' reviews.
+  ["GET", "/api/works/{work_id}/card", "allow"],
+  ["GET", "/api/works/{work_id}/reviews", "allow"],
+  ["GET", "/api/store-books/{store}/{product_id}", "allow"],
   // Follows and a series wish: the visitor's own follows and wishes, as
   // the wishlist is (a follow queues the same capped catalog fill).
   ["GET", "/api/follows", "allow"],
@@ -281,6 +285,7 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["POST", "/api/discover/taste/radar", "allow"],
   ["POST", "/api/discover/taste/matches", "allow"],
   ["POST", "/api/discover/title-meta", "allow"],
+  ["POST", "/api/discover/title-ratings", "allow"],
   ["POST", "/api/discover/title-meta/batch", "allow"],
   // A store's public sample for a title: answers a signed same-origin path.
   ["POST", "/api/discover/title-sample", "allow"],
@@ -345,6 +350,9 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   // no edition has audio to stream.
   ["GET", "/api/library/editions/{id}/playback", "allow"],
   ["GET", "/api/library/editions/{id}/patrons", "allow"],
+  ["GET", "/api/library/editions/{id}/history", "allow"],
+  ["GET", "/api/playback/queue", "allow"],
+  ["PUT", "/api/playback/queue", "allow"],
   // A few minutes cut from a held edition; records no listening.
   ["GET", "/api/library/editions/{id}/sample", "allow"],
   ["GET", "/api/library/editions/{id}/bookmarks", "allow"],
@@ -387,6 +395,12 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["POST", "/api/me/linked-libraries/start", "deny"],
   ["POST", "/api/me/linked-libraries/callback", "deny"],
   ["POST", "/api/me/linked-libraries/unlink", "deny"],
+  // Accounts linked for a plugin: no plugin in the demo links any, so the
+  // list (empty) shows and linking or unlinking is refused.
+  ["GET", "/api/me/connected-services", "allow"],
+  ["POST", "/api/me/connected-services/pending", "deny"],
+  ["POST", "/api/me/connected-services/confirm", "deny"],
+  ["POST", "/api/me/connected-services/remove", "deny"],
   ["GET", "/api/me/notifications", "allow"],
   ["PUT", "/api/me/notifications/choices/{type}", "allow"],
   ["DELETE", "/api/me/notifications/choices/{type}", "allow"],
@@ -420,6 +434,7 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["PATCH", "/api/sharing/library", "deny"],
   ["GET", "/api/stats/me", "allow"],
   ["GET", "/api/stats/patrons", "allow"],
+  ["GET", "/api/stats/taste", "allow"],
   ["GET", "/api/stats/library", "allow"],
   ["PATCH", "/api/stats/settings", "allow"],
   ["PUT", "/api/stats/goal", "deny"],
@@ -457,6 +472,9 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   // The store-sync switch only changes what syncs with the visitor's own
   // demo store accounts, which hold no real store data.
   ["POST", "/api/portal/sources/{source}/connections/{account_id}/personal-sync", "allow"],
+  // Whether the visitor's own account is checked for new books: a stored
+  // setting that contacts no store.
+  ["POST", "/api/portal/sources/{source}/connections/{account_id}/scan", "allow"],
   ["POST", "/api/portal/login/integration", "deny"],
   ["POST", "/api/portal/logout", "deny"],
   ["POST", "/api/portal/redeem", "deny"],

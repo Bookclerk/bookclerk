@@ -33,6 +33,10 @@ jobs = ["refresh", "sweep"]
 type = "book_acquired"
 schema_versions = [1, 2]
 supports_suspend = true
+from = []
+reason = "Files the new book."
+identity = { reason = "Finds your shelf.", required = false }
+required = true
 resource_class = "network"
 max_retries = 3
 
@@ -50,7 +54,15 @@ big = 9007199254740993
 low = -9223372036854775808
 whole = 1.0
 
+[[events.consumers]]
+from = ["platform:bookclerk/source-chirp"]
+type = "price_dropped"
+identity = {}
+required = false
+
 [[events.producers]]
+reason = "Tells other plugins."
+required = true
 type = "fmt_full_synced"
 binding = "SYNCED"
 

@@ -32,9 +32,10 @@ use serde_json::Value;
 use tokio::io::AsyncRead;
 use tokio::sync::{mpsc, oneshot, Notify};
 
+use crate::consent::EventAccess;
 use crate::discover::DiscoveredPlugin;
 use crate::event_publisher::{
-    granted_event_subscriptions, manifest_event_subscriptions, EventOutbox, EventReaders,
+    granted_event_subscriptions, without_identity, EventOutbox, EventReaders,
 };
 use crate::host::statement_trace::StatementTrace;
 use crate::kv_binding::KvNamespaces;
@@ -929,6 +930,8 @@ pub struct PluginSession {
     stop: Arc<VatStop>,
     /// The vat's admission slots, taken before a call is queued.
     admission: Arc<VatAdmission>,
+    /// Lanes of [`Self::storefront_lookup`].
+    lookups: LookupLanes,
     /// Provenance-qualified PluginKey (canonical text).
     id: String,
     /// Manifest display alias (`plugin.toml` `id`).
@@ -1105,25 +1108,17 @@ impl PluginSession {
             .as_ref()
             .and_then(|dir| dir.path().map(std::path::Path::to_path_buf));
         let grant = spawned.grant.clone();
+        let approved_scopes: Vec<String> = grant.scopes.iter().map(ToString::to_string).collect();
         // `EVENTS` needs a host outbox plus a manifest producer or consumer
         // the operator grant covers: producers may publish, consumers may
         // read back what they subscribe to.
         let readers = EventReaders {
-            subscriptions: granted_event_subscriptions(
-                &manifest_event_subscriptions(&manifest),
-                &grant.consumers,
-            ),
+            subscriptions: granted_event_subscriptions(&manifest, &grant),
             retention_days: config.events.retention_days,
             settle_secs: bookclerk_library::EVENT_STREAM_SETTLE_SECS,
         };
         let events = services.event_outbox.clone().and_then(|store| {
-            EventOutbox::new(
-                store,
-                &id,
-                manifest.producer_types(),
-                &grant.producers,
-                readers,
-            )
+            EventOutbox::new(store, &id, manifest.producer_types(), &grant, readers)
         });
         // Queue producer bindings likewise need the outbox, a manifest row,
         // and the `queue:<BINDING>` grant token.
@@ -1155,6 +1150,17 @@ impl PluginSession {
                 },
             )
         });
+        // `ACTIVITY` and `PATRONS` need the library and an approved scope of
+        // theirs; the scopes decide each call.
+        let activity = services
+            .event_outbox
+            .clone()
+            .map(|store| crate::activity_binding::HostActivity::new(store, &id, &approved_scopes));
+        // `LIBRARY` and `DISCOVER` likewise.
+        let library = services
+            .event_outbox
+            .clone()
+            .map(|store| crate::library_binding::HostLibrary::new(store, &id, &approved_scopes));
         // `[[kv_namespaces]]` rows live on the same library; the `plugin_kv`
         // grant token covers every row.
         let kv = services
@@ -1308,9 +1314,12 @@ impl PluginSession {
                         datasets,
                         sockets,
                         notify,
+                        activity,
+                        library,
                         origin,
                         webhooks,
                         network,
+                        scopes: approved_scopes,
                         ai,
                         host,
                     },
@@ -1380,6 +1389,7 @@ impl PluginSession {
             guest_ipc_dir,
             spawn_config,
             authority_fence,
+            lookups: LookupLanes::default(),
             #[cfg(windows)]
             package_sid,
         })
@@ -1895,6 +1905,47 @@ impl PluginSession {
         .await
     }
 
+    /// One typed `storefront` method that only reads the store's public
+    /// catalog for a page someone is looking at: a search, a title's detail
+    /// or its prices.
+    ///
+    /// It runs beside the session's queue
+    /// ([`Self::storefront_beside_queue`]), so it waits neither for a scan or
+    /// a download nor, while a lane of its `kind` is free, for the page's
+    /// other lookups; past that, lookups of a kind follow in order. When the returned future is dropped (its deadline passed), the
+    /// guest's call is dropped with it, which tells the guest it is over and
+    /// frees the lane.
+    ///
+    /// # Errors
+    ///
+    /// Returns a plugin error when the guest did not export `storefront`, the
+    /// session has ended or the method fails.
+    pub async fn storefront_lookup<T, F, Fut>(&self, kind: LookupKind, call: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(Box<dyn bookclerk_plugin_sdk::ContentSource>) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = std::result::Result<T, bookclerk_plugin_sdk::PluginError>>
+            + 'static,
+    {
+        let lane = Arc::clone(self.lookups.of(kind))
+            .acquire_owned()
+            .await
+            .map_err(|_| PluginError::unavailable("the plugin session has ended"))?;
+        // Held while the caller waits; dropping it ends the guest's call.
+        let (_waiting, gone) = oneshot::channel::<()>();
+        self.storefront_beside_queue(move |src| async move {
+            let _lane = lane;
+            tokio::select! {
+                biased;
+                out = call(src) => out,
+                _ = gone => Err(bookclerk_plugin_sdk::PluginError::cancelled(
+                    "the caller stopped waiting",
+                )),
+            }
+        })
+        .await
+    }
+
     /// One typed `metadata` method on the opened primary entrypoints.
     ///
     /// `call` runs on the vat thread; its output crosses back to the caller's
@@ -2094,7 +2145,7 @@ impl PluginSession {
     /// Returns a plugin error when the guest did not export
     /// `webhookHandler`, its handler failed, or its response breaks the
     /// contract's bounds, and without calling the guest when the operator's
-    /// grant lacks the `webhooks` token.
+    /// grant lacks the `webhooks` token or the one to answer this webhook.
     pub async fn respond_webhook(
         &self,
         request: bookclerk_plugin_abi::WebhookRequest,
@@ -2104,6 +2155,12 @@ impl PluginSession {
             return Err(PluginError::message(
                 "the operator's grant does not include `webhooks`",
             ));
+        }
+        if !self.grant.allows_webhook_respond(&request.name) {
+            return Err(PluginError::message(format!(
+                "the operator's grant does not let the plugin answer webhook `{}`",
+                request.name
+            )));
         }
         let admission = self
             .admission
@@ -2242,28 +2299,35 @@ impl PluginSession {
     /// Delivers one ordered event batch to the guest `eventConsumer` trigger
     /// (`EventConsumer.event`), aborted when `cancel` is set (fence loss).
     ///
+    /// Every event passes the approved scopes here, whoever queued it: one
+    /// they do not cover is refused, and one they cover without identity
+    /// loses who it is about ([`crate::event_publisher::without_identity`]).
+    ///
     /// Returns exactly one [`EventResult`] per input event.
     ///
     /// # Errors
     ///
-    /// Returns a plugin error when the guest did not export an event
-    /// consumer, the RPC fails, or the delivery is cancelled.
+    /// Returns a plugin error when no approved scope covers an event, the
+    /// guest did not export an event consumer, the RPC fails, or the delivery
+    /// is cancelled.
     pub async fn deliver_events(
         &self,
         batch: Vec<DomainEvent>,
         cancel: Arc<AtomicBool>,
     ) -> Result<Vec<EventResult>> {
-        for event in &batch {
-            if !self
-                .grant
-                .allows_event_consumer(&event.event_type, event.schema_version)
-            {
-                return Err(PluginError::message(format!(
-                    "plugin grant does not authorize event consumer `{}` schema {}",
-                    event.event_type, event.schema_version
-                )));
-            }
-        }
+        let batch = batch
+            .into_iter()
+            .map(
+                |event| match self.grant.event_access(&event.event_type, &event.source) {
+                    Some(EventAccess::WithIdentity) => Ok(event),
+                    Some(EventAccess::WithoutIdentity) => Ok(without_identity(event)),
+                    None => Err(PluginError::message(format!(
+                        "no approved scope lets the plugin receive `{}` events",
+                        event.event_type
+                    ))),
+                },
+            )
+            .collect::<Result<Vec<_>>>()?;
         self.call(|reply| Work::DeliverEvents {
             batch,
             cancel,
@@ -3711,6 +3775,56 @@ struct WebhookAsk {
     reply: oneshot::Sender<Result<bookclerk_plugin_abi::WebhookResponse>>,
 }
 
+/// What a catalog lookup asks a storefront, which decides the lanes it
+/// shares ([`PluginSession::storefront_lookup`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LookupKind {
+    /// Prices, of a page of titles or of one. A batch may take the guest
+    /// several seconds and four store requests at a time.
+    Prices,
+    /// A search or one title's detail, usually a single store request.
+    Titles,
+}
+
+/// Price lookups one storefront session runs at once: a page asks for the
+/// prices of several shelves together.
+const PRICE_LOOKUP_LANES: usize = 3;
+
+/// Searches and title details one storefront session runs at once. With
+/// [`PRICE_LOOKUP_LANES`] full of four-request batches, a store sees at most
+/// sixteen requests from a node.
+const TITLE_LOOKUP_LANES: usize = 4;
+
+/// The lanes of a session's catalog lookups. Each kind has its own, so a
+/// title's detail never waits behind a batch of prices. A lane is free again
+/// once the guest's call has ended.
+#[derive(Debug)]
+struct LookupLanes {
+    /// Lanes of [`LookupKind::Prices`].
+    prices: Arc<tokio::sync::Semaphore>,
+    /// Lanes of [`LookupKind::Titles`].
+    titles: Arc<tokio::sync::Semaphore>,
+}
+
+impl Default for LookupLanes {
+    fn default() -> Self {
+        Self {
+            prices: Arc::new(tokio::sync::Semaphore::new(PRICE_LOOKUP_LANES)),
+            titles: Arc::new(tokio::sync::Semaphore::new(TITLE_LOOKUP_LANES)),
+        }
+    }
+}
+
+impl LookupLanes {
+    /// The lanes lookups of `kind` share.
+    fn of(&self, kind: LookupKind) -> &Arc<tokio::sync::Semaphore> {
+        match kind {
+            LookupKind::Prices => &self.prices,
+            LookupKind::Titles => &self.titles,
+        }
+    }
+}
+
 /// `method` on the span of a storefront call run beside the loop.
 const STOREFRONT_BESIDE_LABEL: &str = "storefront_beside_queue";
 
@@ -3857,6 +3971,10 @@ struct PrimaryState {
     sockets: Option<crate::SocketBroker>,
     /// `NOTIFY` hook; `None` when no type is declared.
     notify: Option<NotifyOutbox>,
+    /// `ACTIVITY` / `PATRONS` hook; `None` without a library.
+    activity: Option<crate::activity_binding::HostActivity>,
+    /// `LIBRARY` / `DISCOVER` hook; `None` without a library.
+    library: Option<crate::library_binding::HostLibrary>,
     /// `ORIGIN`; `None` unless this is the active relay ingress.
     origin: Option<Arc<dyn bookclerk_plugin_abi::Origin + Send + Sync>>,
     /// `WEBHOOKS` store; `None` unless `[[webhooks]]` is declared and granted.
@@ -3868,6 +3986,8 @@ struct PrimaryState {
     /// `HOST_ENV` / `HOST_FILES` source, re-read on every open; `None`
     /// unless something is declared and approved.
     host: Option<crate::HostGrants>,
+    /// Consent scopes in effect, carried by every `open`.
+    scopes: Vec<String>,
 }
 
 /// Host-served bindings every `open` of one session receives: the `EVENTS`
@@ -3887,6 +4007,10 @@ struct BindingHooks {
     sockets: Option<crate::SocketBroker>,
     /// `NOTIFY` hook; `None` when no type is declared.
     notify: Option<NotifyOutbox>,
+    /// `ACTIVITY` / `PATRONS` hook.
+    activity: Option<crate::activity_binding::HostActivity>,
+    /// `LIBRARY` / `DISCOVER` hook.
+    library: Option<crate::library_binding::HostLibrary>,
     /// `ORIGIN`, already filtered by [`granted_origin`].
     origin: Option<Arc<dyn bookclerk_plugin_abi::Origin + Send + Sync>>,
     /// `WEBHOOKS` store.
@@ -3897,6 +4021,8 @@ struct BindingHooks {
     ai: Option<Arc<crate::ai_binding::GrantedAi>>,
     /// `HOST_ENV` / `HOST_FILES` source.
     host: Option<crate::HostGrants>,
+    /// Approved consent scopes, in name order.
+    scopes: Vec<String>,
 }
 
 impl PrimaryState {
@@ -3912,18 +4038,23 @@ impl PrimaryState {
             datasets: hooks.datasets,
             sockets: hooks.sockets,
             notify: hooks.notify,
+            activity: hooks.activity,
+            library: hooks.library,
             origin: hooks.origin,
             webhooks: hooks.webhooks,
             network: hooks.network,
             ai: hooks.ai,
             host: hooks.host,
+            scopes: hooks.scopes,
         }
     }
 
     /// Fills `values` with what every open carries whatever the caller built
-    /// it from: the session's network grant and freshly read host values.
+    /// it from: the session's network grant and consent scopes, and freshly
+    /// read host values.
     fn stamp(&self, values: &mut BindingValues) {
         values.network = self.network.clone();
+        values.scopes = self.scopes.clone();
         let (host_env, host_files) = self
             .host
             .as_ref()
@@ -4093,6 +4224,10 @@ async fn primary_entrypoints<'a>(
                     sockets: primary.sockets_binding(),
                     ai: primary.ai_binding(),
                     notify: primary.notify_for(&invocation),
+                    activity: primary.activity.as_ref().and_then(|a| a.activity()),
+                    patrons: primary.activity.as_ref().and_then(|a| a.patrons()),
+                    library: primary.library.as_ref().and_then(|l| l.library()),
+                    discover: primary.library.as_ref().and_then(|l| l.discover()),
                     origin: primary
                         .origin
                         .clone()
@@ -6461,6 +6596,10 @@ async fn run_stream_copy(
                 webhooks: None,
                 // Nor does it raise notifications or run models.
                 notify: None,
+                activity: None,
+                patrons: None,
+                library: None,
+                discover: None,
                 // Only the active relay ingress reaches the library.
                 origin: None,
                 ai: None,

@@ -24,7 +24,10 @@ export const pageWidthClass = "w-full";
 export const pageHeaderClass =
   "sticky top-0 z-10 border-b border-ink/15 bg-bar px-3 py-2.5 sm:px-5 short:py-1";
 
-/**
- * Title detail dialog width classes — wider than form modals for commerce + reviews.
- */
-export const titleDetailDialogClass = "w-full max-w-3xl lg:max-w-4xl xl:max-w-5xl";
+/** Text from a store or a site, as `prepareDescriptionHtml` makes it: its paragraphs, lists and bold. */
+export const proseClass =
+  "[&_b]:font-semibold [&_strong]:font-semibold [&_p]:mb-2 [&_p:last-child]:mb-0 [&_ul]:my-2 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:my-2 [&_ol]:list-decimal [&_ol]:pl-5";
+
+/** A select, in a row, a form or a query. */
+export const selectClass =
+  "min-h-10 rounded-md border border-ink/15 bg-card-strong px-2.5 text-base text-ink outline-none focus:border-teal focus:ring-2 focus:ring-teal/30 disabled:opacity-60";

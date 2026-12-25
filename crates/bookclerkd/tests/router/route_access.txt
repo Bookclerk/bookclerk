@@ -183,6 +183,7 @@ POST /api/discover/taste/matches OperatorOrPortal admit_clerk_token > require_op
 POST /api/discover/taste/radar OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 POST /api/discover/title-meta OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 POST /api/discover/title-meta/batch OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+POST /api/discover/title-ratings OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 POST /api/discover/title-reviews OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 POST /api/discover/title-sample OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 POST /api/download-requests OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
@@ -217,6 +218,7 @@ POST /api/library/editions/{id}/chapters/realign OperatorOrUser require_operator
 GET /api/library/editions/{id}/cover OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/library/editions/{id}/evidence OperatorOrUser require_operator_or_user_auth
 POST /api/library/editions/{id}/evidence/reviewed OperatorOrUser require_operator_or_user_auth
+GET /api/library/editions/{id}/history OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/library/editions/{id}/patrons OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/library/editions/{id}/playback OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/library/editions/{id}/sample OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
@@ -237,6 +239,10 @@ GET /api/library/works/{id}/tags OperatorOrUser require_operator_or_user_auth
 PUT /api/library/works/{id}/tags OperatorOrUser require_operator_or_user_auth
 GET /api/live Public -
 POST /api/local/wake Public -
+GET /api/me/connected-services OperatorOrUser require_operator_or_user_auth
+POST /api/me/connected-services/confirm OperatorOrUser require_operator_or_user_auth
+POST /api/me/connected-services/pending OperatorOrUser require_operator_or_user_auth
+POST /api/me/connected-services/remove OperatorOrUser require_operator_or_user_auth
 GET /api/me/linked-libraries OperatorOrUser require_operator_or_user_auth
 POST /api/me/linked-libraries/callback OperatorOrUser require_operator_or_user_auth
 POST /api/me/linked-libraries/start OperatorOrUser require_operator_or_user_auth
@@ -281,6 +287,8 @@ PUT /api/playback/bookmarks/{id} OperatorOrPortal admit_clerk_token > require_op
 GET /api/playback/progress OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 DELETE /api/playback/progress/{edition_id} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 PUT /api/playback/progress/{edition_id} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/playback/queue OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+PUT /api/playback/queue OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 POST /api/playback/sessions OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 POST /api/playback/sessions/{id}/close OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 POST /api/playback/sessions/{id}/sync OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
@@ -305,6 +313,7 @@ POST /api/portal/sources/{id}/oauth/start Public -
 POST /api/portal/sources/{source}/connections/{account_id}/pace Public -
 POST /api/portal/sources/{source}/connections/{account_id}/personal-sync Public -
 POST /api/portal/sources/{source}/connections/{account_id}/revoke Public -
+POST /api/portal/sources/{source}/connections/{account_id}/scan Public -
 GET /api/preferences OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 PATCH /api/preferences OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/queues OperatorOrAdministrator require_operator_or_administrator_auth
@@ -324,8 +333,10 @@ GET /api/stats/library OperatorOrPortal admit_clerk_token > require_operator_or_
 GET /api/stats/me OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/stats/patrons OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 PATCH /api/stats/settings OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/stats/taste OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/status OperatorOrAdministrator require_operator_or_administrator_auth
 GET /api/status/media OperatorOrAdministrator require_operator_or_administrator_auth
+GET /api/store-books/{store}/{product_id} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/stores/{id}/icon OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/uploads OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 POST /api/uploads OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
@@ -360,7 +371,9 @@ PUT /api/users/{id}/scope Public -
 GET /api/wishlist OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 POST /api/wishlist OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 DELETE /api/wishlist/{uuid} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/works/{work_id}/card OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/works/{work_id}/entities OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/works/{work_id}/reviews OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /health Public -
 POST /hooks/{token}/{name} Public -
 POST /integrations/{id}/scan OperatorOrAdministrator require_operator_or_administrator_auth
