@@ -3778,7 +3778,11 @@ entrypoint together, each asked the strongest way the store supports (see
 above), so Audible prices up to fifty titles in one catalog request and
 Chirp prices a page in one aliased GraphQL query; Libro.fm and GraphicAudio
 have no bulk endpoint, so the SDK's default `purchaseHints` looks their
-titles up four at a time inside the guest. Audible and Chirp resolve
+titles up four at a time inside the guest. A store's plugin
+answers up to three price calls and, on lanes of their own, four searches
+or title details at once, beside whatever scan or download its plugin is running, so the shelves of a page
+do not wait for each other; a batch the page stopped waiting for is
+cancelled at the store's plugin. Audible and Chirp resolve
 the titles whose product id they already know first, then look the rest up
 by title for at most five seconds, so a slow search never costs a known
 title its price; Audible prices each query in its own marketplace. The batch answers within

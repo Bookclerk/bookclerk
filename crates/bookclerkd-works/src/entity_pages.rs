@@ -89,8 +89,9 @@ pub(crate) struct StoreTextJson {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "https://www.audible.com/series/B0123")]
     page_url: Option<String>,
-    /// PluginKey of the store the text and the page are from; absent when no
-    /// store has said anything yet.
+    /// Storefront id of the store the text and the page are from, as a store
+    /// card's `source` names it, or its PluginKey when that store is no
+    /// longer registered here; absent when no store has said anything yet.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "audible")]
     source: Option<String>,
@@ -110,8 +111,9 @@ pub(crate) struct PersonCreditJson {
     /// PluginKey of the store or metadata provider that gave it.
     #[schema(example = "wikipedia")]
     provider: String,
-    /// Who wrote or publishes it, as the provider names them; absent for a
-    /// store's own text, which goes by the store's name.
+    /// Who wrote or publishes it, as the provider names them; for a store's
+    /// own text, the store's name. Absent when that store is no longer
+    /// registered here.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "Wikipedia")]
     name: Option<String>,
@@ -757,7 +759,15 @@ async fn store_text(
             .as_deref()
             .and_then(|url| state.covers.path_for(url)),
         page_url: profile.page_url.filter(|_| sees_links),
-        source: text.profile_key.map(|key| key.scheme),
+        source: match text.profile_key {
+            Some(key) => Some(
+                storefront_ids(state)
+                    .await
+                    .remove(&key.scheme)
+                    .unwrap_or(key.scheme),
+            ),
+            None => None,
+        },
         book_count: profile.book_count,
         filling,
     }
@@ -796,9 +806,10 @@ async fn person_about(
         .as_ref()
         .and_then(|p| p.page_url.clone())
         .filter(|_| sees_links);
+    let store_names = store_names(state).await;
     let of_store = |provider: &str, url: Option<String>| PersonCreditJson {
         provider: provider.to_string(),
-        name: None,
+        name: store_names.get(provider).cloned(),
         url,
         credit: None,
         licence: None,
@@ -1697,6 +1708,19 @@ pub(crate) async fn storefront_ids(state: &AppState) -> HashMap<String, String> 
         .all()
         .into_iter()
         .map(|s| (s.plugin_key().to_string(), s.id().to_string()))
+        .collect()
+}
+
+/// The name each registered storefront goes by, by PluginKey: what a credit
+/// line calls a store, whose key may be a folder on the server.
+async fn store_names(state: &AppState) -> HashMap<String, String> {
+    state
+        .sources
+        .read()
+        .await
+        .all()
+        .into_iter()
+        .map(|s| (s.plugin_key().to_string(), s.display_name().to_string()))
         .collect()
 }
 

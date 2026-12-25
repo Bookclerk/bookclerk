@@ -254,7 +254,7 @@ The drain runs on the plugin's call thread, inside the same call as
    `TMPDIR` before answering is held to the same budget while the call
    runs, and a stopped call has what it added there removed.
 3. The next attempt at the title cannot read the resume folder while an
-   earlier drain still writes it: calls on one plugin run one at a time.
+   earlier drain still writes it: fetches of one plugin run one at a time.
 
 A failed attempt keeps what arrived. The next one, also after a restart, offers each file back to the
 guest at the bytes already held, with the validator the guest gave it, and
