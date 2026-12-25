@@ -355,7 +355,9 @@ def rewrite_pack_pins(text: str, model_id: str, model_json_sha256: str, manifest
         "model_json_sha256": model_json_sha256,
         "manifest_sha256": manifest_sha256,
     }
-    return json.dumps(raw, indent=2, ensure_ascii=False) + "\n"
+    # Prettier keeps a list on one line when it fits; the lists here have one
+    # short item.
+    return re.sub(r"\[\n\s+(\"[^\n]*\")\n\s+\]", r"[\1]", json.dumps(raw, indent=2, ensure_ascii=False)) + "\n"
 
 
 # ---------------------------------------------------------------------------
