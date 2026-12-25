@@ -58050,7 +58050,8 @@
         "tags": [
           "Auth"
         ],
-        "summary": "Rate-limits and starts passkey login; records a failure on any error.",
+        "summary": "Rate-limits and starts passkey sign-in, for a named account or, with no\n`login`, for whichever account the passkey that answers belongs to.",
+        "description": "Records a failure on any error. Only a finished sign-in clears the\nclient's failures.",
         "operationId": "login_begin",
         "requestBody": {
           "content": {
@@ -58168,7 +58169,7 @@
                 "schema": {
                   "type": "string"
                 },
-                "example": "Failed to deserialize the JSON body into the target type: missing field `login` at line 1 column 2"
+                "example": "Failed to deserialize the JSON body into the target type: login: invalid type: integer `1`, expected a string at line 1 column 10"
               }
             }
           },
@@ -58223,7 +58224,8 @@
         "tags": [
           "Auth"
         ],
-        "summary": "Verifies the assertion, updates the credential counter, and issues a portal session.",
+        "summary": "Rate-limits and finishes passkey sign-in: verifies the assertion, updates\nthe credential counter, and issues a portal session.",
+        "description": "A sign-in begun with no `login` reads the account from the assertion's\nuser handle, and every way the passkey can fail to be that account's\nanswers the same 401. A refused attempt counts toward the client's\nlockout.",
         "operationId": "login_finish",
         "requestBody": {
           "content": {
@@ -58268,7 +58270,7 @@
             }
           },
           "401": {
-            "description": "The assertion does not verify, or the credential is not one of the challenged user's.",
+            "description": "The assertion does not verify, or the credential is not stored for the challenged user, or, when none was named, for the user its handle names.",
             "content": {
               "application/json": {
                 "schema": {
@@ -58327,6 +58329,21 @@
                   "type": "string"
                 },
                 "example": "Failed to deserialize the JSON body into the target type: missing field `challenge_id` at line 1 column 2"
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts from this client; try later.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "too_many_requests",
+                  "message": "Too many requests. Try again shortly.",
+                  "status": 429
+                }
               }
             }
           },
@@ -78163,6 +78180,17 @@
             ],
             "description": "Optional content language code.",
             "example": "en"
+          },
+          "queue_entry": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/QueueEntryRef",
+                "description": "The request-queue entry this wish joins: its `work_id` and\n`recording` as `GET /api/request-queue` answered them. The wish then\nnames that entry's work and edition; when the queue no longer shows\nthe entry, the work is found from the title and identifiers."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -84782,14 +84810,14 @@
       },
       "LoginBegin": {
         "type": "object",
-        "description": "Login-name or email used to start a discoverable-less passkey login.",
-        "required": [
-          "login"
-        ],
+        "description": "Whom a passkey sign-in is for: a named account, or nobody yet.",
         "properties": {
           "login": {
-            "type": "string",
-            "description": "Login name or email looked up before issuing an authentication challenge.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Login name or email of the account whose passkeys may answer. Absent\nor `null` lets any discoverable passkey of this library answer, and\nthe one that does names the account.",
             "example": "dana"
           }
         }
@@ -89129,8 +89157,9 @@
               {
                 "attestation": "none",
                 "authenticatorSelection": {
-                  "residentKey": "required",
-                  "userVerification": "preferred"
+                  "requireResidentKey": false,
+                  "residentKey": "preferred",
+                  "userVerification": "required"
                 },
                 "challenge": "k9u2Xo3cZ1Qp7mT4vW8yA2bC5dE6fG7hI8jK9lM0nO1",
                 "excludeCredentials": [],
@@ -95381,6 +95410,32 @@
           }
         ],
         "description": "Operator JSON for `GET /api/queues/{name}`."
+      },
+      "QueueEntryRef": {
+        "type": "object",
+        "description": "One entry of the shared request queue: its work and the kind of\nrecording its wishes name.\n\nThe work id is never blank, holds no control character and is at most\n[`MAX_QUEUE_ENTRY_WORK_ID_BYTES`] long. Both fields are written as\n`GET /api/request-queue` spells them.",
+        "required": [
+          "work_id"
+        ],
+        "properties": {
+          "work_id": {
+            "type": "string",
+            "description": "The entry's `work_id`.",
+            "example": "5f0c1f0e-6f5b-4a53-9d0c-0d9a3f1b2c4d",
+            "maxLength": 256
+          },
+          "recording": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RecordingTrack",
+                "description": "The entry's `recording`; absent for the entry of wishes that name\nno kind of recording."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
       },
       "QueueInfo": {
         "type": "object",
