@@ -112,8 +112,13 @@ describe("records", () => {
       0,
       16,
       22,
+      23,
       24,
       26,
+      27,
+      28,
+      29,
+      31,
       1.5,
       ...Object.values(NAME_KINDS).flatMap((c) => [c, c + 1]),
     ])
