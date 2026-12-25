@@ -249,10 +249,12 @@ function pluginSql(column: string, op: FilterOp, raw: string, names: PluginNames
   switch (op) {
     case "is":
     case "is not": {
-      const { endings, except } = shortNameEndings(raw, names);
-      const ends = endings
-        .map((ending) => `ends_with(lower(${column}), ${sqlLiteral(ending)})`)
-        .join(" OR ");
+      const { packaged, folders, except } = shortNameEndings(raw, names);
+      const endsIn = (ending: string) => `ends_with(lower(${column}), ${sqlLiteral(ending)})`;
+      const inFolder = folders.length
+        ? ` OR (strpos(${column}, '#') = 0 AND (${folders.map(endsIn).join(" OR ")}))`
+        : "";
+      const ends = `${endsIn(packaged)}${inFolder}`;
       const unnamed = except.length ? `((${ends}) AND NOT ${listed(except)})` : ends;
       const found = `(${listed([raw, ...named])} OR ${unnamed})`;
       return op === "is" ? found : `(${column} IS NULL OR NOT ${found})`;

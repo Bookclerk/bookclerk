@@ -468,13 +468,15 @@ mod tests {
             ("echo", 1),
             ("path:file:///opt/plugins/Echo", 1),
             ("npm:https://registry.npmjs.org/#echo", 1),
+            ("npm:https://registry.npmjs.org/#@me/echo", 0),
             ("path:file:///opt/echo/chirp", 0),
             ("path:file:///opt/plugins/not-echo", 0),
         ] {
             let sql = format!(
                 "WITH named AS (SELECT '{key}' AS plugin FROM logs) \
                  SELECT count(*) FROM named WHERE (plugin IN ('Echo', 'echo') \
-                 OR ends_with(lower(plugin), '#echo') OR ends_with(lower(plugin), '/echo'))"
+                 OR ends_with(lower(plugin), '#echo') \
+                 OR (strpos(plugin, '#') = 0 AND (ends_with(lower(plugin), '/echo'))))"
             );
             let rows = run(&sql, logs(&[1]), 10).await.expect("run");
             assert_eq!(

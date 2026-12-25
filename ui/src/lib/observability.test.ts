@@ -187,10 +187,16 @@ describe("a filter on a plugin", () => {
   });
 
   it("finds a plugin the server gives no name for by its short name", () => {
-    const ends = "ends_with(lower(plugin), '#echo') OR ends_with(lower(plugin), '/echo')";
+    const ends =
+      "ends_with(lower(plugin), '#echo') OR " +
+      "(strpos(plugin, '#') = 0 AND (ends_with(lower(plugin), '/echo')))";
     expect(sql("is", "Echo")).toBe(`(plugin IN ('Echo') OR ${ends})`);
     expect(sql("is not", "Echo")).toBe(`(plugin IS NULL OR NOT (plugin IN ('Echo') OR ${ends}))`);
     expect(sql("is", "My Echo")).toContain("ends_with(lower(plugin), '/my%20echo')");
+    // A scoped package is named whole.
+    expect(sql("is", "@me/shop")).toBe(
+      "(plugin IN ('@me/shop') OR ends_with(lower(plugin), '#@me/shop'))",
+    );
   });
 
   it("leaves out a plugin whose folder has that name but goes by another", () => {

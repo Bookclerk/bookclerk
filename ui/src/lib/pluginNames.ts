@@ -102,31 +102,38 @@ export function pluginsNamed(typed: string, names: PluginNames, whole: boolean):
     .map(([reference]) => reference);
 }
 
+/** How the keys end whose plugins go by one short name. */
+export interface ShortNameEndings {
+  /** For a key that names a package after a `#`: the whole package. */
+  packaged: string;
+  /** For a key with no `#`: the last part of its address, as it may be written. */
+  folders: string[];
+  /** The keys that end so but go by another name. */
+  except: string[];
+}
+
 /**
  * How a key ends whose plugin goes by a short name, for the keys the server
  * gives no name for: a plugin that was removed, or is only on another node.
+ * It finds what {@link pluginKeyShortName} calls by that name.
  *
- * @param typed - The whole short name someone typed, in any letter case.
+ * @param typed - The whole short name someone typed, in any letter case; not empty.
  * @param names - The names the server gave.
- * @returns The endings, in lower case, and the keys that end so but go by
- *   another name.
+ * @returns The endings, in lower case.
  */
-export function shortNameEndings(
-  typed: string,
-  names: PluginNames,
-): { endings: string[]; except: string[] } {
+export function shortNameEndings(typed: string, names: PluginNames): ShortNameEndings {
   const wanted = typed.trim().toLowerCase();
-  if (!wanted) return { endings: [], except: [] };
-  // A package follows its registry; a folder is the last part of an address,
-  // which has its spaces and the like encoded.
-  const endings = [...new Set([`#${wanted}`, `/${wanted}`, `/${encodeURI(wanted).toLowerCase()}`])];
+  // An address has its spaces and the like encoded, and its last part no slash.
+  const folders = wanted.includes("/")
+    ? []
+    : [...new Set([`/${wanted}`, `/${encodeURI(wanted).toLowerCase()}`])];
   const except = [...names]
-    .filter(([reference, name]) => {
-      const lower = reference.toLowerCase();
-      return name.toLowerCase() !== wanted && endings.some((ending) => lower.endsWith(ending));
-    })
+    .filter(
+      ([reference, name]) =>
+        name.toLowerCase() !== wanted && pluginKeyShortName(reference).toLowerCase() === wanted,
+    )
     .map(([reference]) => reference);
-  return { endings, except };
+  return { packaged: `#${wanted}`, folders, except };
 }
 
 /** What each registry's packages are called. */
