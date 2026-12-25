@@ -99,6 +99,24 @@ fn holds_this_edition(hit: &CatalogSearchHit, held: &bookclerk_library::HeldIden
         || products.iter().any(|p| held.product_ids.contains(p))
 }
 
+/// The hit's own ASIN and ISBN that are held, one per query: they can be
+/// held by different works, and the store editions can name yet others.
+fn own_identifiers<'a>(
+    hit: &'a CatalogSearchHit,
+    held: &bookclerk_library::HeldIdentifiers,
+) -> Vec<(Option<&'a str>, Option<&'a str>)> {
+    let asin = hit
+        .asin
+        .as_deref()
+        .filter(|a| held.asins.contains(&a.to_ascii_uppercase()));
+    let isbn = hit.isbn.as_deref().filter(|i| {
+        held.isbns.contains(*i) || held.isbns.contains(&bookclerk_enrich::canonicalize_isbn(i))
+    });
+    let asins = asin.into_iter().map(|a| (Some(a), None));
+    let isbns = isbn.into_iter().map(|i| (None, Some(i)));
+    asins.chain(isbns).collect()
+}
+
 /// Sets `in_library`, `library_work_id` and `library_languages` on every
 /// hit of a catalog search page.
 ///
@@ -165,6 +183,8 @@ pub async fn join_search_library_copies(
         works_of_listings(library, &listings).await?
     };
     let mut works_of_hit: Vec<Vec<String>> = Vec::with_capacity(hits.len());
+    // The works that hold an edition of each hit by its own ASIN or ISBN.
+    let mut own_works: Vec<Vec<String>> = Vec::with_capacity(hits.len());
     for hit in hits.iter() {
         let mut of_hit: Vec<String> = Vec::new();
         for edition in &hit.store_editions {
@@ -174,6 +194,37 @@ pub async fn join_search_library_copies(
                 of_hit.push(work.clone());
             }
         }
+        let mut own: Vec<String> = Vec::new();
+        for (asin, isbn) in own_identifiers(hit, &held) {
+            // A listing under the same id has named the work already.
+            let id = asin.or(isbn);
+            let listed = hit.store_editions.iter().any(|e| {
+                Some(e.product_id.as_str()) == id
+                    && keyed(&e.source, &e.product_id)
+                        .is_some_and(|k| work_of_listing.contains_key(&k))
+            });
+            if listed {
+                continue;
+            }
+            own.extend(
+                library
+                    .work_for(&TitleQuery {
+                        title: &hit.title,
+                        authors: hit.authors.as_deref(),
+                        asin,
+                        isbn,
+                        series: hit.series.as_deref(),
+                        series_index: hit.series_index.as_deref(),
+                    })
+                    .await?,
+            );
+        }
+        for work in &own {
+            if !of_hit.contains(work) {
+                of_hit.push(work.clone());
+            }
+        }
+        own_works.push(own);
         if of_hit.is_empty() && !hit.title.trim().is_empty() {
             of_hit.extend(
                 library
@@ -207,15 +258,21 @@ pub async fn join_search_library_copies(
         None => HashSet::new(),
     };
     held_works.retain(|work, _| !hidden.contains(work));
-    for ((hit, c), works) in hits.iter_mut().zip(copy.iter_mut()).zip(works_of_hit) {
+    for (((hit, c), works), own) in hits
+        .iter_mut()
+        .zip(copy.iter_mut())
+        .zip(works_of_hit)
+        .zip(own_works)
+    {
         let hides_one = works.iter().any(|w| hidden.contains(w));
-        // The visible work one of the hit's own store editions is held of:
-        // that is the copy that plays.
+        // The visible work one of the hit's own store editions, or its own
+        // ASIN or ISBN, is held of: that is the copy that plays.
         let exact = hit
             .store_editions
             .iter()
             .filter(|e| held_product(&e.product_id, &held))
             .filter_map(|e| work_of_listing.get(&keyed(&e.source, &e.product_id)?))
+            .chain(&own)
             .find(|w| held_works.contains_key(*w))
             .cloned();
         let is_exact = exact.is_some();
@@ -536,6 +593,96 @@ mod tests {
             join_search_library_copies(&store, scope.as_ref(), &mut hits, plugin_key)
                 .await
                 .unwrap();
+            assert_eq!(hits[0].in_library, copy);
+            assert_eq!(hits[0].library_work_id.as_ref(), work);
+        }
+    }
+
+    /// A hit's own ASIN counts like its store editions: the visible book it
+    /// is held of tells the hit, though the only listing is of a hidden one,
+    /// and with that book hidden the hit says no more than the other work.
+    #[tokio::test]
+    async fn a_hit_is_told_by_the_work_its_own_asin_is_held_of() {
+        let store = bookclerk_db_testkit_store::sqlite::open_store_memory()
+            .await
+            .unwrap();
+        store
+            .upsert_account("audible", "acct", "us", Some("Main"), true, "audible")
+            .await
+            .unwrap();
+        let mut ids = Vec::new();
+        for (asin, title, tag) in [
+            ("B002V1OF70", "Dune", "First"),
+            ("B002V1OF71", "Emma", "Second"),
+        ] {
+            let mut book = bookclerk_library::NewBook::minimal(asin, "acct", "us", title);
+            book.asin = Some(asin.into());
+            book.authors = Some("Frank Herbert".into());
+            store.upsert_book(&book).await.unwrap();
+            let edition = store
+                .edition_of_listing("audible", "us", asin)
+                .await
+                .unwrap()
+                .unwrap();
+            let work = store.work_of_edition(&edition).await.unwrap().unwrap();
+            store
+                .set_work_tags(&work, &[tag.to_string()])
+                .await
+                .unwrap();
+            ids.push(work);
+        }
+        let hides = |tag: &str| WorkScope {
+            exclude: vec![(
+                bookclerk_library::WorkFacet::Tag,
+                bookclerk_library::facet_key(tag),
+            )],
+            ..WorkScope::default()
+        };
+        let exact = Some(LibraryCopy::ThisEdition);
+        for (scope, copy, work) in [
+            (None, exact, Some(&ids[1])),
+            (Some(hides("First")), exact, Some(&ids[1])),
+            (Some(hides("Second")), exact, Some(&ids[0])),
+        ] {
+            let mut h = hit("audible", "B002V1OF71", "Dune");
+            h.asin = Some("B002V1OF70".into());
+            // The listing's work is Emma's; the hit's own ASIN is Dune's.
+            let mut hits = vec![h];
+            join_search_library_copies(&store, scope.as_ref(), &mut hits, |id| {
+                Some(id.to_string())
+            })
+            .await
+            .unwrap();
+            assert_eq!(hits[0].in_library, copy);
+            assert_eq!(hits[0].library_work_id.as_ref(), work);
+        }
+
+        // Only an unheld listing beside it: the ASIN's own work alone counts.
+        store
+            .upsert_account("audible", "gone", "us", Some("Gone"), true, "audible")
+            .await
+            .unwrap();
+        let mut book =
+            bookclerk_library::NewBook::minimal("B002V1OF73", "gone", "us", "Persuasion");
+        book.asin = Some("B002V1OF73".into());
+        book.authors = Some("Jane Austen".into());
+        store.upsert_book(&book).await.unwrap();
+        store
+            .remove_account_holdings("audible", "gone", bookclerk_library::HoldingSelection::All)
+            .await
+            .unwrap();
+        for (scope, copy, work) in [
+            (Some(hides("Second")), exact, Some(&ids[0])),
+            (Some(hides("First")), None, None),
+        ] {
+            let mut h = hit("audible", "B002V1OF73", "Dune");
+            h.asin = Some("B002V1OF70".into());
+            let mut hits = vec![h];
+            join_search_library_copies(&store, scope.as_ref(), &mut hits, |id| {
+                Some(id.to_string())
+            })
+            .await
+            .unwrap();
             assert_eq!(hits[0].in_library, copy);
             assert_eq!(hits[0].library_work_id.as_ref(), work);
         }

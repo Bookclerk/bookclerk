@@ -14,7 +14,7 @@ import {
   type ResultHandlers,
 } from "@/components/TitleCard";
 import { useReached, useTitlePrices } from "@/components/titlePrices";
-import type { StoreSearchLayout } from "@/lib/api";
+import type { PurchaseHint, StoreSearchLayout } from "@/lib/api";
 import {
   formatSeriesLabel,
   formatShelfBestPrice,
@@ -29,6 +29,9 @@ import { cn } from "@/lib/utils";
 
 /** Genres a row names; its page has them all. */
 const ROW_GENRES = 3;
+
+/** The offers of a result the search found none for. */
+const NO_OFFERS: PurchaseHint[] = [];
 
 /**
  * A result's own state: its prices, looked up once it comes near the
@@ -47,7 +50,9 @@ function useResult(title: CatalogTitle, near: boolean): [TitlePrices, CatalogTit
     isbn: title.isbn,
     store_editions: title.store_editions,
   }));
-  const [seeds] = useState(() => title.purchase_hints ?? []);
+  // The offers are the search's own: other ones, after another search, are
+  // looked up anew.
+  const seeds = title.purchase_hints ?? NO_OFFERS;
   const prices = useTitlePrices(heldEdition(title) ? null : query, seeds, near);
   const priced = useMemo(
     () => (prices.hints.length > 0 ? { ...title, purchase_hints: prices.hints } : title),

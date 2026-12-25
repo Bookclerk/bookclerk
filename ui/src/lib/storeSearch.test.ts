@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CatalogSearchHit, PurchaseHint } from "@/lib/api";
-import { catalogTitleFromHit, type CatalogTitle } from "@/lib/catalogTitle";
+import { catalogTitleFromHit, formatShelfBestPrice, type CatalogTitle } from "@/lib/catalogTitle";
 import {
   countChoice,
   hasStars,
@@ -365,6 +365,15 @@ describe("the price table", () => {
     expect(storePrice(POOL[0]!, "libro", { ...left, loading: false })).toMatchObject({
       label: "$20.00",
     });
+    // So does the best offer: at the price anyone pays, or another store's.
+    expect(formatShelfBestPrice(left.best!)).toBe("$20.00");
+    const both = {
+      hints: [{ ...libro, list_price_cents: 2000 }, hint("chirp", 1799)],
+      best: libro,
+      member_stores: ["libro"],
+    };
+    const unlinked = mergePrices(both, { hints: [hint("libro", 2000)], best: null }, true);
+    expect(unlinked.best?.source).toBe("chirp");
   });
 });
 

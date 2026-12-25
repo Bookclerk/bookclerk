@@ -176,7 +176,8 @@ describe("findPressedSample", () => {
     const player = choices();
     expect(await findPressedSample(player, async () => sample)).toBe(sample);
     expect(await findPressedSample(player, async () => null)).toBeNull();
-    expect(player.drop).toHaveBeenCalledTimes(2);
+    // Only without one may a book that ended meanwhile go on to the next.
+    expect(player.drop.mock.calls.map(([, heard]) => heard)).toEqual([true, false]);
   });
 
   it("gives way to a book started while it was looked up", async () => {

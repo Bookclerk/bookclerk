@@ -203,14 +203,15 @@ export async function findPressedSample(
   find: () => Promise<FoundSample | null>,
 ): Promise<FoundSample | null | "overtaken"> {
   const latest = player.claim();
+  let sample: FoundSample | null = null;
   try {
-    const sample = await find();
+    sample = await find();
     return latest() ? sample : "overtaken";
   } catch (err) {
     if (!latest()) return "overtaken";
     throw err;
   } finally {
-    player.drop(latest);
+    player.drop(latest, sample !== null);
   }
 }
 

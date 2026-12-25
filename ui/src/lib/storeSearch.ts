@@ -592,11 +592,46 @@ export type TitlePrices = {
 export type PriceAnswer = Omit<TitlePrices, "loading">;
 
 /**
+ * A hint as someone without an account at its store sees it: what it asks
+ * of anyone, and no member price.
+ *
+ * @param hint - The hint.
+ * @returns A copy without the member price.
+ */
+function withoutMemberPrice(hint: PurchaseHint): PurchaseHint {
+  const label = priceFor(hint, false);
+  const usual = hint.price_cents === hint.member_price_cents ? null : hint.price_cents;
+  return {
+    ...hint,
+    price_label: label,
+    price_cents: label === null ? null : (hint.list_price_cents ?? usual ?? null),
+    member_price_label: null,
+    member_price_cents: null,
+  };
+}
+
+/**
+ * The offer that asks least, as the server picks it.
+ *
+ * @param hints - The hints, with only the prices the viewer could pay.
+ * @returns The cheapest hint, else the first; null without hints.
+ */
+function cheapestHint(hints: readonly PurchaseHint[]): PurchaseHint | null {
+  const cents = (hint: PurchaseHint) =>
+    hint.member_price_cents ?? hint.price_cents ?? hint.list_price_cents ?? Infinity;
+  return hints.reduce<PurchaseHint | null>(
+    (best, hint) => (best === null || cents(hint) < cents(best) ? hint : best),
+    null,
+  );
+}
+
+/**
  * Joins a new answer to what a title already shows. An unfinished answer
  * never replaces prices or links the title has: it keeps them when they are
  * priced or when the answer brings nothing in their place. Each answer names
  * the viewer's accounts only among its own stores, so an account known
- * before counts until an answer with that store leaves it out.
+ * before counts until an answer with that store leaves it out; the member
+ * price kept from it goes then too, and the best offer is picked again.
  *
  * @param prev - What is shown.
  * @param next - The answer.
@@ -611,16 +646,23 @@ export function mergePrices(
   if (!incomplete) {
     return { hints: next.hints, best: next.best, member_stores: next.member_stores };
   }
-  const keepHints = prev.hints.some((h) => h.price_cents != null) || next.hints.length === 0;
-  const keepBest = prev.best?.price_cents != null || next.best == null;
   const answered = new Set(next.hints.map((hint) => hint.source.toLowerCase()));
   const members = new Set([
     ...(prev.member_stores ?? []).filter((store) => !answered.has(store)),
     ...(next.member_stores ?? []),
   ]);
+  let { hints, best } = prev;
+  if (prev.member_stores?.some((store) => !members.has(store))) {
+    hints = hints.map((hint) =>
+      members.has(hint.source.toLowerCase()) ? hint : withoutMemberPrice(hint),
+    );
+    best = cheapestHint(hints);
+  }
+  const keepHints = hints.some((h) => h.price_cents != null) || next.hints.length === 0;
+  const keepBest = best?.price_cents != null || next.best == null;
   return {
-    hints: keepHints ? prev.hints : next.hints,
-    best: keepBest ? prev.best : next.best,
+    hints: keepHints ? hints : next.hints,
+    best: keepBest ? best : next.best,
     member_stores: members.size > 0 ? [...members] : undefined,
   };
 }
