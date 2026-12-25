@@ -416,7 +416,7 @@ export function TastePage({ onLogout, nav }: { onLogout: () => void; nav: AppNav
                     library's shelves count least. Not finishing a book is not taken as a dislike.
                   </li>
                   <li>
-                    A book's dialog shows how much of it falls in each part. A small shape means
+                    A book's page shows how much of it falls in each part. A small shape means
                     little in common was found, not that you would dislike it.
                   </li>
                   <li>
