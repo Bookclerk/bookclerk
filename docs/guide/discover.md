@@ -126,7 +126,8 @@ first, then the ones the stores sell, newest first. A narrator's page does
 the same with the authors they read.
 
 The books in languages you don't read come last, under a heading for each
-language, such as **In Spanish**. Your languages are the ones your Discover
+language, such as **In Spanish**. Each heading says how many books it has and
+is closed until you press it, unless the page has no others. Your languages are the ones your Discover
 rows are in: your **Preferred language** in Preferences, or the languages
 you listen in when you haven't chosen one. With **All languages** chosen, no
 book is set apart. A book whose store doesn't say its language stays with

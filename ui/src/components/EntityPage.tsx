@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, ChevronRight } from "lucide-react";
 import type { AppNavProps } from "@/components/AppNav";
 import { AppTopBar } from "@/components/AppTopBar";
 import type { LibraryActions } from "@/components/BookPage";
@@ -216,7 +216,8 @@ const partHeadingClass = "font-display text-2xl leading-tight font-semibold text
 
 /**
  * An author's or narrator's books: their series as tiles, the books in the
- * viewer's languages, then each other language on its own.
+ * viewer's languages, then each other language on its own, closed until the
+ * viewer opens it (unless there is nothing else to show).
  *
  * @param props - The page, and the cards of the books to show, in order.
  */
@@ -236,11 +237,26 @@ function PersonBooks({ page, books }: { page: PersonPage; books: readonly Listed
     if (language) {
       const name = languageName(language);
       return (
-        <section key={language} aria-label={`In ${name}`} className="mt-4 flex flex-col gap-4">
-          <h3 className={partHeadingClass}>In {name}</h3>
-          <SeriesTiles series={series} label={`Series in ${name}`} />
-          <ol className={booksGridClass}>{cards.map(({ card }) => card)}</ol>
-        </section>
+        <details
+          key={language}
+          open={sections[0]?.language ? true : undefined}
+          className="group/language border-t border-ink/15 pt-2"
+        >
+          <summary className="flex min-h-11 w-fit cursor-pointer list-none items-center gap-2 rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal [&::-webkit-details-marker]:hidden">
+            <ChevronRight
+              className="h-5 w-5 shrink-0 text-ink/70 transition-transform group-open/language:rotate-90 motion-reduce:transition-none"
+              aria-hidden
+            />
+            <h3 className={partHeadingClass}>In {name}</h3>
+            <span className="text-ink/70">
+              {cards.length} {cards.length === 1 ? "book" : "books"}
+            </span>
+          </summary>
+          <div className="mt-2 flex flex-col gap-4 pb-4">
+            <SeriesTiles series={series} label={`Series in ${name}`} />
+            <ol className={booksGridClass}>{cards.map(({ card }) => card)}</ol>
+          </div>
+        </details>
       );
     }
     return (

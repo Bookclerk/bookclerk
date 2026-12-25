@@ -2883,7 +2883,8 @@ stored.
 - **Languages.** A person page sets the books in languages the caller does
   not read apart: `other_languages` names their works, one group a
   language, most books first, and the web app lists each group under its
-  own heading after the caller's books. The caller's languages come from
+  own heading after the caller's books, closed until it is pressed unless the
+  caller's own part is empty. The caller's languages come from
   the rule the shelves use (`bookclerk_discover::subject_languages`): the
   one chosen in Preferences (`__all__` groups nothing), else the ones in
   their stored taste, else the ones their books show. A held work is judged
