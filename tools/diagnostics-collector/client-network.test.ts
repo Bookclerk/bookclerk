@@ -40,14 +40,21 @@ function limiter(max: number): RateLimiter & { keys: string[] } {
  * @param path - `/submit` or `/checkin`.
  * @param address - The client's address.
  * @param body - The body, as JSON.
+ * @param userAgent - The client's `User-Agent`.
  * @returns The status.
  */
-async function post(env: Env, path: string, address: string, body: unknown): Promise<number> {
+async function post(
+  env: Env,
+  path: string,
+  address: string,
+  body: unknown,
+  userAgent = "bookclerk",
+): Promise<number> {
   const background: Promise<unknown>[] = [];
   const response = await worker.fetch(
     new Request(`https://collector.test${path}`, {
       method: "POST",
-      headers: { "CF-Connecting-IP": address },
+      headers: { "CF-Connecting-IP": address, "User-Agent": userAgent },
       body: JSON.stringify(body),
     }),
     env,
@@ -104,6 +111,8 @@ describe("sender limits", () => {
     };
     // A body that is refused anyway does not use up the sender's turn.
     assert.equal(await post(env, "/submit", "2001:db8:1::1", {}), 400);
+    const secret = `Bearer ${"a".repeat(20)}`;
+    assert.equal(await post(env, "/submit", "2001:db8:1::1", report, secret), 400);
     assert.deepEqual(SUBMIT_LIMIT.keys, []);
     assert.equal(await post(env, "/submit", "2001:db8:1::1", report), 201);
     assert.equal(await post(env, "/submit", "2001:db8:1:9::2", report), 429);
@@ -114,6 +123,24 @@ describe("sender limits", () => {
     env.SUBMIT_LIMIT = { limit: () => Promise.reject(new Error("down")) };
     vi.spyOn(console, "error").mockReturnValue();
     assert.equal(await post(env, "/submit", "203.0.113.7", report), 201);
+  });
+
+  it("stores nothing while the quota cannot be read", async () => {
+    const fetched = vi.fn();
+    vi.stubGlobal("fetch", fetched);
+    vi.spyOn(console, "error").mockReturnValue();
+    const env: Env = {
+      DASHBOARD_DB: {
+        prepare: () => {
+          throw new Error("down");
+        },
+      } as unknown as D1Database,
+      B2_KEY_ID: "id",
+      B2_APPLICATION_KEY: "test-key",
+      B2_BUCKET_ID: "bucket",
+    };
+    assert.equal(await post(env, "/submit", "203.0.113.7", report), 503);
+    assert.equal(fetched.mock.calls.length, 0);
   });
 
   it("takes a short run of reports only while the day's burst share lasts", async () => {

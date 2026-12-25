@@ -770,7 +770,8 @@ async function handleSummaryDone(request: Request, env: Env): Promise<Response> 
  * @param env - Worker bindings.
  * @param ctx - Execution context, for the background index write.
  * @returns 201 with the report's ID and object key, 4xx for a body that is
- *   refused, or 429 past the sender's limit or the daily quota.
+ *   refused, 429 past the sender's limit or the daily quota, or 503 when
+ *   the database that counts it fails.
  */
 async function handleSubmit(request: Request, env: Env, ctx: Background): Promise<Response> {
   // The declared length is only a claim, so it settles nothing alone: the
@@ -790,10 +791,13 @@ async function handleSubmit(request: Request, env: Env, ctx: Background): Promis
   }
   // The install ID never reaches storage: with the dashboard database bound
   // it becomes this month's install key (checkin.ts), otherwise it is
-  // dropped. A database failure only costs the key, never the report.
+  // dropped. Failing to work out the key only costs the key.
   const { install_id: installId, ...payload } = checked;
   const asText = JSON.stringify(payload);
-  if (looksLikeSecretLeak(asText)) {
+  // The stored report keeps the User-Agent, so it is checked here too: a
+  // report refused for its content does not count against its sender.
+  const userAgent = truncate(request.headers.get("user-agent") || "", 200);
+  if (looksLikeSecretLeak(asText) || looksLikeSecretLeak(userAgent)) {
     return json({ error: "payload rejected by secret heuristics" }, 400);
   }
 
@@ -803,12 +807,19 @@ async function handleSubmit(request: Request, env: Env, ctx: Background): Promis
   const receivedAt = Date.now();
   let key: string | null = null;
   if (env.DASHBOARD_DB) {
+    // Asked before the upload, so a flood past the quota stores nothing. The
+    // report could not be recorded without the database either.
+    const cap = queueCap(env, "submit");
+    let left: number;
     try {
-      // Asked before the upload, so a flood past the quota stores nothing.
-      const cap = queueCap(env, "submit");
-      const left = await remainingQuota(env.DASHBOARD_DB, receivedAt, cap, "submit");
-      if (left === 0) return json({ error: "daily ingest limit reached" }, 429);
-      if (!steady && left <= cap * (1 - BURST_SHARE)) return json({ error: tooMany }, 429);
+      left = await remainingQuota(env.DASHBOARD_DB, receivedAt, cap, "submit");
+    } catch (err) {
+      console.error(`ingest quota unavailable: ${errorText(err)}`);
+      return json({ error: "ingest queue unavailable" }, 503);
+    }
+    if (left === 0) return json({ error: "daily ingest limit reached" }, 429);
+    if (!steady && left <= cap * (1 - BURST_SHARE)) return json({ error: tooMany }, 429);
+    try {
       if (isInstallId(installId)) key = await installKey(env.DASHBOARD_DB, installId, receivedAt);
     } catch (err) {
       console.error(`install key failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -821,7 +832,7 @@ async function handleSubmit(request: Request, env: Env, ctx: Background): Promis
     report_id: reportId,
     received_at_unix_ms: receivedAt,
     worker: "bookclerk-diagnostics",
-    user_agent: truncate(request.headers.get("user-agent") || "", 200),
+    user_agent: userAgent,
     ...(key ? { install_key: key } : {}),
     payload,
   };

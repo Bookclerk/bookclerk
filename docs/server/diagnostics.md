@@ -1132,7 +1132,8 @@ days; the cron also drops prior months' salts.
 
 `/submit` checks the admission quota before it uploads the validated report
 to B2. Once the quota is used up it returns 429 and stores nothing, so a
-flood cannot fill the bucket. Uploads that were under way together when the
+flood cannot fill the bucket. When the quota cannot be read it returns 503
+and stores nothing either. Uploads that were under way together when the
 last place was taken also return 429, without an access code or dashboard
 index row, but their B2 objects stay available to the scheduled sweep. Failed queue writes return 503
 and leave the same recovery path. Setting either queue cap to zero disables
