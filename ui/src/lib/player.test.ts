@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "./api";
-import type { Bookmark, PlaybackProgress, PlaybackReport, PlaybackSession } from "./playback";
+import type {
+  Bookmark,
+  ChapterSpan,
+  PlaybackProgress,
+  PlaybackReport,
+  PlaybackSession,
+} from "./playback";
 import {
   Player,
   SKIP_MS,
@@ -32,6 +38,8 @@ class FakeAudio implements AudioLike {
   paused = true;
   /** The speed last assigned. */
   playbackRate = 1;
+  /** The loudness last assigned; left out until a test gives it one. */
+  volume?: number;
   /** What `play()` rejects with; `null` to start. */
   refuse: unknown = null;
   /** The listeners added, by event name. */
@@ -170,11 +178,17 @@ function session(id: string, positionMs: number, tracks = 1): PlaybackSession {
  * @param options - `tracks` and `lengths` (milliseconds per track) shape
  *   the edition; `startMs` is where the server says to start; `languages`
  *   are the readings its file holds, the first played when none is asked
- *   for.
+ *   for; `chapters` are the edition's.
  * @returns The player, its fakes and the requests it made.
  */
 function world(
-  options: { tracks?: number; startMs?: number; lengths?: number[]; languages?: string[] } = {},
+  options: {
+    tracks?: number;
+    startMs?: number;
+    lengths?: number[];
+    languages?: string[];
+    chapters?: ChapterSpan[];
+  } = {},
 ) {
   const audio = new FakeAudio();
   const clock = { now: 0 };
@@ -188,6 +202,8 @@ function world(
   const closed: { id: string; report: PlaybackReport; keepalive: boolean }[] = [];
   const finished: string[] = [];
   const saved: number[] = [];
+  const volumes: number[] = [];
+  const ended: string[] = [];
   const failures: {
     open?: unknown;
     sync?: unknown;
@@ -234,7 +250,7 @@ function world(
         tracks: [],
         progress: null,
         bookmarks: snapshot,
-        chapters: [],
+        chapters: options.chapters ?? [],
       };
     },
     open: async (editionId, language) => {
@@ -298,6 +314,16 @@ function world(
       ms === SWITCH_WAIT_MS
         ? (holds.switchWait ?? new Promise<void>(() => {}))
         : (holds.wait ?? Promise.resolve()),
+    today: () => 1_000_000 + clock.now,
+    ended: (target) => void ended.push(target.editionId),
+    hasVolume: true,
+    loadVolume: () => "0.5",
+    saveVolume: (volume) => void volumes.push(volume),
+    editBookmark: async (id, title) => {
+      const at = bookmarks.findIndex((bookmark) => bookmark.id === id);
+      bookmarks[at] = { ...bookmarks[at], title };
+      return bookmarks[at];
+    },
     loadSpeed: () => "1.5",
     saveSpeed: (speed) => saved.push(speed),
   };
@@ -312,6 +338,8 @@ function world(
     closed,
     finished,
     saved,
+    volumes,
+    ended,
     failures,
     flags,
     holds,
@@ -651,14 +679,287 @@ describe("Player", () => {
     expect(w.player.state.sleepAt).toBeNull();
   });
 
+  describe("with three chapters of a minute", () => {
+    const chapters = [0, 1, 2].map((n) => ({
+      title: `Chapter ${n + 1}`,
+      start_ms: n * 60_000,
+      // The server does not know where the last one ends.
+      end_ms: Math.min(n + 1, 2) * 60_000,
+      depth: 0,
+    }));
+
+    /**
+     * Such a book, playing at its start.
+     *
+     * @returns The world it plays in.
+     */
+    async function playing() {
+      const w = world({ chapters });
+      await w.player.play(TARGET);
+      w.audio.ready(180);
+      await settle();
+      return w;
+    }
+
+    it("sleeps at the end of the chapter chosen", async () => {
+      const w = await playing();
+      w.player.setSleepAfterChapters(2);
+      expect(w.player.state.sleepChapter).toBe(1);
+      w.audio.at(30);
+      // An hour and a half of clock time per hour of book, at this speed.
+      expect(w.player.sleepRemainingMs()).toBe(60_000);
+      w.audio.at(119);
+      expect(w.player.state.status).toBe("playing");
+      w.audio.at(120);
+      expect(w.player.state.status).toBe("paused");
+      expect(w.player.state.sleepChapter).toBeNull();
+      expect(w.player.state.earlier[0]).toMatchObject({ positionMs: 120_000, because: "sleep" });
+    });
+
+    it("keeps the chapters to hear within the ones left", async () => {
+      const w = await playing();
+      w.player.setSleepAfterChapters(9);
+      expect(w.player.state.sleepChapter).toBe(2);
+      w.audio.at(90);
+      expect(w.player.sleepRemainingMs()).toBe(60_000);
+      w.player.setSleepAfterChapters(0);
+      expect(w.player.state.sleepChapter).toBe(1);
+      w.player.setSleep(5);
+      expect(w.player.state.sleepChapter).toBeNull();
+    });
+
+    it("turns the timer off when the listener passes its chapter", async () => {
+      const w = await playing();
+      w.player.setSleepAfterChapters(1);
+      w.player.jump(130_000, "chapter");
+      expect(w.player.state.sleepChapter).toBeNull();
+      expect(w.player.state.status).toBe("playing");
+    });
+  });
+
+  it("counts only chapters with something to hear for the sleep timer", async () => {
+    const chapters = [
+      { title: "Chapter 1", start_ms: 0, end_ms: 60_000, depth: 0 },
+      { title: "Part 2", start_ms: 60_000, end_ms: 60_000, depth: 0 },
+      { title: "Chapter 2", start_ms: 60_000, end_ms: 120_000, depth: 1 },
+    ];
+    const w = world({ chapters });
+    await w.player.play(TARGET);
+    w.audio.ready(120);
+    await settle();
+    w.player.setSleepAfterChapters(2);
+    expect(w.player.state.sleepChapter).toBe(2);
+    w.player.setSleepAfterChapters(1);
+    expect(w.player.state.sleepChapter).toBe(0);
+  });
+
+  it("has no chapter to sleep after in a book without any", async () => {
+    const w = world();
+    await w.player.play(TARGET);
+    w.audio.ready(100);
+    w.player.setSleepAfterChapters(1);
+    expect(w.player.sleepRemainingMs()).toBeNull();
+  });
+
+  it("goes back to where a jump left from", async () => {
+    const w = world();
+    await w.player.play(TARGET);
+    w.audio.ready(600);
+    w.audio.at(40);
+    w.player.jump(300_000, "chapter");
+    expect(w.player.state.positionMs).toBe(300_000);
+    expect(w.player.state.jumpedFrom).toBe(40_000);
+    w.player.goBack();
+    expect(w.player.state.positionMs).toBe(40_000);
+    expect(w.player.state.jumpedFrom).toBeNull();
+    // With nothing to go back to, nothing moves.
+    w.player.goBack();
+    expect(w.player.state.positionMs).toBe(40_000);
+    expect(w.player.state.earlier).toEqual([
+      { positionMs: 40_000, at: 1_000_000, because: "chapter" },
+    ]);
+  });
+
+  it("remembers where a drag along the timeline began, not each step", async () => {
+    const w = world();
+    await w.player.play(TARGET);
+    w.audio.ready(600);
+    w.audio.at(40);
+    for (const to of [50_000, 90_000, 200_000]) w.player.jump(to, "timeline");
+    expect(w.player.state.jumpedFrom).toBe(40_000);
+    w.clock.now += 10_000;
+    w.player.jump(500_000, "timeline");
+    expect(w.player.state.jumpedFrom).toBe(200_000);
+    expect(w.player.state.earlier).toHaveLength(2);
+  });
+
+  it("says a book ended by itself, but not one the sleep timer waited for", async () => {
+    for (const sleeps of [false, true]) {
+      const w = world();
+      await w.player.play(TARGET);
+      w.audio.ready(100);
+      if (sleeps) w.player.setSleep(30);
+      w.audio.at(100);
+      w.audio.paused = true;
+      w.audio.emit("ended");
+      await settle();
+      expect(w.ended).toEqual(sleeps ? [] : ["ed1"]);
+      expect(w.player.state.sleepAt).toBeNull();
+    }
+  });
+
+  it("does not go on from an end the listener moved to", async () => {
+    const w = world();
+    await w.player.play(TARGET);
+    w.audio.ready(100);
+    w.player.jump(99_600, "timeline");
+    w.audio.emit("ended");
+    await settle();
+    expect(w.ended).toEqual([]);
+  });
+
+  it("goes on after a move to the end that was taken back", async () => {
+    const w = world();
+    await w.player.play(TARGET);
+    w.audio.ready(100);
+    w.player.jump(100_000, "timeline");
+    w.player.goBack();
+    w.audio.emit("ended");
+    await settle();
+    expect(w.ended).toEqual(["ed1"]);
+  });
+
+  it("leaves the end to a book the listener asked for that is still read", async () => {
+    for (const dropped of [false, true]) {
+      const w = world();
+      await w.player.play(TARGET);
+      w.audio.ready(100);
+      const latest = w.player.claim();
+      if (dropped) w.player.drop(latest);
+      w.audio.emit("ended");
+      await settle();
+      expect(w.ended).toEqual(dropped ? ["ed1"] : []);
+    }
+  });
+
+  it("counts playing or moving in the ended book as the listener's latest choice", async () => {
+    for (const press of ["resume", "seek"] as const) {
+      const w = world();
+      await w.player.play(TARGET);
+      w.audio.ready(100);
+      w.audio.at(100);
+      w.audio.paused = true;
+      w.audio.emit("ended");
+      await settle();
+      const latest = w.player.claim();
+      if (press === "resume") w.player.resume();
+      else w.player.seek(50_000);
+      expect(latest()).toBe(false);
+    }
+  });
+
+  it("does not go on over what was pressed while the last report was out", async () => {
+    const w = world();
+    await w.player.play(TARGET);
+    w.audio.ready(100);
+    let answer = () => {};
+    w.holds.sync = new Promise((resolve) => (answer = resolve));
+    w.audio.emit("ended");
+    await settle();
+    // As a sample does.
+    w.player.drop(w.player.claim());
+    answer();
+    await settle();
+    expect(w.ended).toEqual([]);
+  });
+
+  it("stays asleep when the timer fires as a track or the book ends", async () => {
+    const chapters = [
+      { title: "One", start_ms: 0, end_ms: 60_000, depth: 0 },
+      { title: "Two", start_ms: 60_000, end_ms: 120_000, depth: 0 },
+    ];
+    const w = world({ chapters, tracks: 2, lengths: [60_000, 60_000] });
+    await w.player.play(TARGET);
+    w.audio.ready(60);
+    await settle();
+    w.player.setSleepAfterChapters(1);
+    w.audio.at(60);
+    w.audio.emit("ended");
+    w.audio.ready(60);
+    await settle();
+    expect(w.player.state.status).toBe("paused");
+    expect(w.audio.paused).toBe(true);
+    w.player.resume();
+    await settle();
+    w.player.setSleepAfterChapters(1);
+    w.audio.at(60);
+    w.audio.emit("ended");
+    await settle();
+    expect(w.player.state.status).toBe("paused");
+    expect(w.ended).toEqual([]);
+  });
+
+  it("keeps a chapter sleep timer as time in a language with other chapters", async () => {
+    const chapters = [{ title: "One", start_ms: 0, end_ms: 90_000, depth: 0 }];
+    const options: Parameters<typeof world>[0] = { chapters, languages: ["en", "fr"] };
+    const w = world(options);
+    await w.player.play(TARGET);
+    w.audio.ready(90);
+    await settle();
+    w.player.setSleepAfterChapters(1);
+    options.chapters = [];
+    await w.player.setLanguage("fr");
+    await settle();
+    expect(w.player.state.sleepChapter).toBeNull();
+    // 90 seconds of book at 1.5 times.
+    expect(w.player.sleepRemainingMs()).toBe(60_000);
+  });
+
+  it("puts a bookmark into the book it was made in", async () => {
+    const w = world();
+    await w.player.play(TARGET);
+    w.audio.ready(100);
+    await settle();
+    const shown = w.player.state.bookmarks;
+    await w.player.addBookmark("The door", 7000, "ed0");
+    expect(w.player.state.bookmarks).toEqual(shown);
+  });
+
+  it("changes loudness, remembers it and applies it to the element", async () => {
+    const w = world();
+    w.audio.volume = 1;
+    await w.player.play(TARGET);
+    expect(w.audio.volume).toBe(0.5);
+    w.player.setVolume(1.4);
+    expect(w.audio.volume).toBe(1);
+    w.player.setVolume(0.25);
+    expect(w.volumes).toEqual([1, 0.25]);
+    await w.player.stop();
+    expect(w.player.state.volume).toBe(0.25);
+  });
+
+  it("marks the place it is given and changes a note", async () => {
+    const w = world();
+    await w.player.play(TARGET);
+    w.audio.ready(600);
+    await settle();
+    w.audio.at(90);
+    await w.player.addBookmark("The door", 60_000);
+    await w.player.editBookmark("b60000", "The blue door");
+    expect(w.player.state.bookmarks.map((b) => [b.position_ms, b.title])).toEqual([
+      [5000, ""],
+      [60_000, "The blue door"],
+    ]);
+  });
+
   it("changes speed, remembers it and applies it to the element", async () => {
     const w = world();
     await w.player.play(TARGET);
     w.audio.ready(100);
-    w.player.setSpeed(2.1);
-    expect(w.player.state.speed).toBe(2);
-    expect(w.audio.playbackRate).toBe(2);
-    expect(w.saved).toEqual([2]);
+    w.player.setSpeed(2.11);
+    expect(w.player.state.speed).toBe(2.1);
+    expect(w.audio.playbackRate).toBe(2.1);
+    expect(w.saved).toEqual([2.1]);
   });
 
   it("opens a new session when the server ended this one", async () => {

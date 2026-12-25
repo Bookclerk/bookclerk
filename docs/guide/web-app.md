@@ -109,6 +109,7 @@ can do with the book:
 
 - **Play**, when its audio is here (see
   [Listen in the web app](listening.md)), or **Sample** for a short preview;
+- **Play next**, which puts it at the front of [Up next](listening.md#up-next);
 - **Add to shelf**, for its shelf and the days you started and finished it;
 - **Mark finished**;
 - **Acquire**, for people allowed to download books;

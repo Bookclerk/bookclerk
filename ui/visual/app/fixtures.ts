@@ -743,6 +743,64 @@ function manifest(editionId: string) {
 }
 
 /**
+ * How far the other patrons are in {@link manifest}'s five chapters: one
+ * done, one ahead and one behind the listener.
+ *
+ * @param editionId - The edition.
+ * @returns The listener's place and the others'.
+ */
+function editionPatrons(editionId: string) {
+  const duration = (BOOKS.find((x) => x.edition === editionId)?.minutes ?? 60) * 60_000;
+  const place = (share: number) => ({
+    finished: share === 1,
+    comparable: true,
+    chapter: share === 1 ? null : Math.floor(share * 5) + 1,
+    chapters_heard: Math.floor(share * 5),
+    position_ms: Math.round(duration * share),
+  });
+  return {
+    enabled: true,
+    sharing: true,
+    chapters: 5,
+    you: place(0.42),
+    safe_chapters: 1,
+    patrons: [
+      { patron: { user_id: 12, display_name: "Dana" }, place: place(1) },
+      { patron: { user_id: 13, display_name: "Eli" }, place: place(0.71) },
+      { patron: { user_id: 14, display_name: "Noor" }, place: place(0.3) },
+    ],
+  };
+}
+
+/**
+ * Where the listener stopped in earlier sittings with an edition.
+ *
+ * @param editionId - The edition.
+ * @returns Two places, the latest first.
+ */
+function heardPlaces(editionId: string) {
+  const duration = (BOOKS.find((x) => x.edition === editionId)?.minutes ?? 60) * 60_000;
+  return {
+    places: [
+      {
+        session_id: "heard-2",
+        position_ms: Math.round(duration * 0.33),
+        at: ago(DAY),
+        player: "app",
+        player_name: "Robin's phone",
+      },
+      {
+        session_id: "heard-1",
+        position_ms: Math.round(duration * 0.2),
+        at: ago(3 * DAY),
+        player: "web",
+        player_name: "Web (Firefox)",
+      },
+    ],
+  };
+}
+
+/**
  * The plugins Settings lists: an S3 destination the library scheduler
  * places on two storage nodes (expanded on one page to show its settings,
  * a table among them), the local folder, and a storefront not yet deployed
@@ -2200,6 +2258,14 @@ function signedIn(viewer: "owner" | "operator"): Routes {
       };
     },
     "GET /api/diagnostics/reports": () => ({ json: { reports: [] } }),
+    "GET /api/playback/queue": () => ({
+      json: { works: [BOOKS[4], BOOKS[3]].flatMap((b) => (b ? [workSummary(b)] : [])) },
+    }),
+    "PUT /api/playback/queue": (body) => {
+      const { works } = body as { works: string[] };
+      const books = works.flatMap((id) => BOOKS.filter((b) => workSummary(b).id === id));
+      return { json: { works: books.map(workSummary) } };
+    },
     "POST /api/playback/sessions": (body) => {
       const id = (body as { edition_id?: string } | null)?.edition_id ?? "";
       const m = manifest(id);
@@ -2913,6 +2979,14 @@ export function answer(
     const playback = /^\/api\/library\/editions\/([^/]+)\/playback$/.exec(pathname);
     if (method === "GET" && playback) {
       return { json: manifest(decodeURIComponent(playback[1] ?? "")) };
+    }
+    const patrons = /^\/api\/library\/editions\/([^/]+)\/patrons$/.exec(pathname);
+    if (method === "GET" && patrons) {
+      return { json: editionPatrons(decodeURIComponent(patrons[1] ?? "")) };
+    }
+    const heard = /^\/api\/library\/editions\/([^/]+)\/history$/.exec(pathname);
+    if (method === "GET" && heard) {
+      return { json: heardPlaces(decodeURIComponent(heard[1] ?? "")) };
     }
     const similar = /^\/api\/library\/works\/([^/]+)\/similar$/.exec(pathname);
     if (method === "GET" && similar) {
