@@ -200,10 +200,7 @@ pub async fn store_product_card(
     }
     let answer = tokio::time::timeout(PRODUCT_LOOKUP_TIMEOUT, store.catalog_detail(product_id));
     match answer.await {
-        Ok(Ok(Some(hit))) => {
-            let candidate = crate::candidates::hit_to_candidate(store.id(), hit);
-            Some(listed_card(candidate, region))
-        }
+        Ok(Ok(Some(hit))) => Some(catalog_hit_card(store.id(), hit, region)),
         Ok(Ok(None)) => None,
         Ok(Err(err)) => {
             tracing::debug!(source = %store.id(), error = %err, "store product lookup failed");
@@ -214,6 +211,26 @@ pub async fn store_product_card(
             None
         }
     }
+}
+
+/// The card of a product as its store described it.
+///
+/// # Arguments
+///
+/// * `store_id` - The storefront's id.
+/// * `hit` - The store's catalog record.
+/// * `region` - Marketplace the card's store link is for (`us`, `uk`, …).
+///
+/// # Returns
+///
+/// The card, with no score and no work id.
+#[must_use]
+pub fn catalog_hit_card(
+    store_id: &str,
+    hit: bookclerk_source::CatalogHit,
+    region: &str,
+) -> Recommendation {
+    listed_card(crate::candidates::hit_to_candidate(store_id, hit), region)
 }
 
 /// What the books a patron is missing from a series cost together.

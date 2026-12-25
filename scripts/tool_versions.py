@@ -142,6 +142,7 @@ TYPESCRIPT_DIRS = (
     "crates/bookclerk-plugins/optional/observability-syslog",
     "crates/bookclerk-plugins/optional/source-chirp",
     "crates/bookclerk-plugins/optional/source-graphicaudio",
+    "crates/bookclerk-plugins/optional/source-librivox",
     "crates/bookclerk-plugins/optional/source-libro",
     "examples/plugins-echo-workerd-fetch",
     "examples/plugins-echo-workerd-ts",

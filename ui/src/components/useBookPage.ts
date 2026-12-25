@@ -11,9 +11,11 @@ import {
   fetchWorkEntities,
   fetchWorks,
   removeWishlistItem,
+  takeFreeTitle,
   triggerAcquire,
   userFacingApiError,
   type GlobalQueueEntry,
+  type PortalSource,
   type PurchaseHint,
   type StoreEdition,
   type TitleMeta,
@@ -40,8 +42,10 @@ import {
   descriptionLooksComplete,
   type CatalogTitle,
 } from "@/lib/catalogTitle";
-import { useNewestRead, useLoad, useLatest } from "@/lib/hooks";
+import { loadEnabledSources } from "@/lib/enabledSources";
+import { useNewestRead, useLoad, useLoadOn, useLatest } from "@/lib/hooks";
 import { useLiveRefresh } from "@/lib/live";
+import { openEdition, unfinishedOpenEdition } from "@/lib/openStores";
 import type { TitleDetail } from "@/lib/titleDetail";
 
 /** How far a book page's first read got. */
@@ -85,6 +89,13 @@ export interface BookPageData {
   sendWish: () => Promise<void>;
   /** Takes the patron's wish for it back. */
   unwish: () => Promise<void>;
+  /**
+   * The edition a store gives away with no sign-in, when the library has no
+   * copy of the book.
+   */
+  freeEdition: StoreEdition | null;
+  /** Adds {@link BookPageData.freeEdition} to the library and downloads it. */
+  addFree: () => Promise<void>;
   /** Queues every held edition that is not acquired yet. */
   acquire: () => Promise<void>;
   /** Takes over the patron's own state after a save. */
@@ -285,6 +296,9 @@ export function useBookPage(route: BookRoute, seed: BookSeed | null): BookPageDa
   // An acquire that finishes, or a scan that adds an edition, shows here.
   useLiveRefresh(["library"], () => latestReload.current(), { pollMs: 0 });
 
+  const [stores, setStores] = useState<PortalSource[]>([]);
+  useLoadOn(null, async () => setStores(await loadEnabledSources()));
+
   const newestWishes = useNewestRead();
   const readWishes = async () => {
     const current = newestWishes();
@@ -431,6 +445,12 @@ export function useBookPage(route: BookRoute, seed: BookSeed | null): BookPageDa
     };
   }, [priceKey]);
 
+  const recordingHeld = work !== null && !found.otherRecording;
+  // Beside a held copy of another kind, only the store's own numbers.
+  const freeEdition = recordingHeld
+    ? unfinishedOpenEdition(work, stores)
+    : openEdition((found.otherRecording ? title : detail)?.store_editions ?? [], stores);
+
   /** Runs one change, with what to say when it fails. */
   async function change(run: () => Promise<void>, failed: string) {
     setBusy(true);
@@ -478,7 +498,8 @@ export function useBookPage(route: BookRoute, seed: BookSeed | null): BookPageDa
     state,
     detail,
     work,
-    recordingHeld: work !== null && !found.otherRecording,
+    recordingHeld,
+    freeEdition,
     workId,
     names: people,
     hints: hints ?? detail?.purchase_hints ?? [],
@@ -496,6 +517,13 @@ export function useBookPage(route: BookRoute, seed: BookSeed | null): BookPageDa
         await readWishes();
         announceBookChange("wish");
       }, "Couldn't remove this book from your wishlist."),
+    addFree: () =>
+      change(async () => {
+        if (!freeEdition) return;
+        await takeFreeTitle(freeEdition);
+        await reload();
+        announceBookChange("library");
+      }, "Couldn't add this book to the library."),
     acquire: () =>
       change(async () => {
         const editions = work ? acquirableEditions(work) : [];

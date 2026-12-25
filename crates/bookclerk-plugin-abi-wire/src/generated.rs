@@ -3304,6 +3304,17 @@ pub struct CatalogCapabilities {
     /// declare it.
     #[serde(default)]
     pub wanted_titles: bool,
+    /// True when every title the store lists is free to download and needs no
+    /// sign-in (public-domain recordings, a publisher's giveaways): the host
+    /// calls `fetchTitle` for it with empty `credentials`. The host lets a
+    /// patron add such a title to the library straight from its catalog record
+    /// (`catalogDetail`, so `detailByProductId` must be true too), and keeps it
+    /// under an account of its own making that holds no sign-in. Only valid with
+    /// `portalAuthMode = none`; the store then counts as one that sells, so its
+    /// titles are listed, priced (`priceCents = 0`) and shown on its feeds'
+    /// shelves like any store's.
+    #[serde(default)]
+    pub open_titles: bool,
 }
 
 /// The scale a store rates titles on.
@@ -8834,6 +8845,7 @@ pub fn write_catalog_capabilities(
     b.set_personal_match(v.personal_match.into());
     write_rating_scale(b.reborrow().init_rating_scale(), &v.rating_scale)?;
     b.set_wanted_titles(v.wanted_titles);
+    b.set_open_titles(v.open_titles);
     Ok(())
 }
 
@@ -8860,6 +8872,7 @@ pub fn read_catalog_capabilities(
         personal_match: r.get_personal_match()?.into(),
         rating_scale: read_rating_scale(r.get_rating_scale()?)?,
         wanted_titles: r.get_wanted_titles(),
+        open_titles: r.get_open_titles(),
     })
 }
 

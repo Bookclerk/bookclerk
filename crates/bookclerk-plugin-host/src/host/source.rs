@@ -389,6 +389,9 @@ pub struct ExternalSource {
     contributor_listing: bool,
     /// Declared `CatalogCapabilities.relatedListing` from `describe()`.
     related_listing: bool,
+    /// Declared `CatalogCapabilities.openTitles` from `describe()`, when
+    /// the rest of the declaration allows it ([`open_titles`]).
+    open_titles: bool,
     /// Declared `CatalogCapabilities.feeds` from `describe()`.
     feeds: bool,
     /// Declared `CatalogCapabilities.personalReads` / `personalWrites`.
@@ -418,6 +421,29 @@ pub struct ExternalSource {
     fetching: Arc<tokio::sync::Mutex<()>>,
     /// When each account's sign-in is next due a refresh.
     sign_ins: Arc<SignIns>,
+}
+
+/// Whether the store's titles are open: `catalog.openTitles`, honoured only
+/// for a store with no sign-in (`portalAuthMode = none`) that answers
+/// `catalogDetail` by product id, as the ABI asks. A declaration without
+/// those is logged and ignored, so a store with accounts never has titles
+/// taken without one.
+fn open_titles(
+    plugin: &str,
+    auth_mode: PortalAuthMode,
+    catalog: &bookclerk_plugin_sdk::CatalogCapabilities,
+) -> bool {
+    if !catalog.open_titles {
+        return false;
+    }
+    let honoured = auth_mode == PortalAuthMode::None && catalog.detail_by_product_id;
+    if !honoured {
+        tracing::warn!(
+            plugin,
+            "ignoring catalog.openTitles: it needs portalAuthMode `none` and detailByProductId"
+        );
+    }
+    honoured
 }
 
 /// Receives the credentials a guest refreshed while it used credentials an
@@ -955,6 +981,7 @@ impl ExternalSource {
         let series_listing = describe.catalog.series_listing;
         let contributor_listing = describe.catalog.contributor_listing;
         let related_listing = describe.catalog.related_listing;
+        let open_titles = open_titles(&plugin.manifest.id, auth_mode, &describe.catalog);
         let feeds = describe.catalog.feeds;
         let personal_state = bookclerk_source::PersonalStateSupport {
             reads: describe.catalog.personal_reads.clone(),
@@ -992,6 +1019,7 @@ impl ExternalSource {
             series_listing,
             contributor_listing,
             related_listing,
+            open_titles,
             feeds,
             personal_state,
             acquire_pace,
@@ -1619,6 +1647,10 @@ impl ContentSource for ExternalSource {
 
     fn answers_related_listing(&self) -> bool {
         self.related_listing
+    }
+
+    fn offers_open_titles(&self) -> bool {
+        self.open_titles
     }
 
     async fn list_entity(

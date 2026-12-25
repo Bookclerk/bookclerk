@@ -367,7 +367,7 @@ metadata providers, the `metadata_files` reader, the
 ingresses, the `b2` and `r2` destinations, the
 `webhook` and `email` notifiers, the `otlp`, `cloudwatch`, `google_cloud`,
 `azure_monitor`, `loki`, `splunk_hec`, `syslog` and `gelf` observability
-destinations, the `chirp`, `libro` and `graphicaudio`
+destinations, the `chirp`, `libro`, `graphicaudio` and `librivox`
 storefronts and the `bestsellers` list storefront are
 first-party **workerd TypeScript** guests in the same tree
 (`crates/bookclerk-plugins/optional/integration-audiobookshelf`,
@@ -378,7 +378,7 @@ first-party **workerd TypeScript** guests in the same tree
 `observability-google-cloud`, `observability-azure-monitor`,
 `observability-loki`, `observability-splunk-hec`, `observability-syslog`,
 `observability-gelf`, `source-chirp`, `source-libro`,
-`source-graphicaudio` and `feeds-bestsellers`). The `store` observability store
+`source-graphicaudio`, `source-librivox` and `feeds-bestsellers`). The `store` observability store
 (`observability-store`) is a native Rust guest with its own Cargo package,
 like the Audible storefront and the PostgreSQL adapter.
 The `media_download` downloader and the `metadata_files` reader and writer

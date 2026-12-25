@@ -486,12 +486,14 @@ const SOURCES = [
     id: "echo",
     name: "Echo Books",
     auth: "password",
+    open_titles: false,
     brand: { bg: "#2f5d50", fg: "#ffffff", accent: "#7fc8a9", logo: "" },
   },
   {
     id: "libro",
     name: "Libro.fm",
     auth: "password",
+    open_titles: false,
     brand: { bg: "#1f3a5f", fg: "#ffffff", accent: "#8fb3e0", logo: "" },
   },
 ];

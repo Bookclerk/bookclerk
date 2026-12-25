@@ -3182,6 +3182,15 @@
             "kind": "bool"
           },
           "offset": 9
+        },
+        {
+          "name": "openTitles",
+          "codeOrder": 14,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 10
         }
       ]
     },

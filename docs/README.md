@@ -12,7 +12,7 @@ others go deeper.
 - [Use Bookclerk](guide/README.md): the shelf for people who buy audiobooks
 - [What is Bookclerk?](guide/what-is-bookclerk.md): what it does, whether it is ready, and how to try the demo
 - [Getting started](guide/getting-started.md): install Bookclerk, create your account, connect a store and bring in your books
-- [Stores](guide/stores.md): Audible, Libro.fm, Chirp and GraphicAudio
+- [Stores](guide/stores.md): Audible, Libro.fm, Chirp, GraphicAudio and LibriVox
 - [Where your books go](guide/where-books-go.md): folders, cloud storage and file names
 - [Discover and wishlist](guide/discover.md): suggestions, catalog search and the wishlist
 - [The web app](guide/web-app.md): the screens, roles and ways to sign in
@@ -151,6 +151,7 @@ Build and agent conventions for this repository live in
 - [Model plugins and the AI binding](adr/ai-models.md): models run in jailed plugins behind an `ai` entrypoint, and every caller reaches them through one `AI` binding
 - [The embedder in Rust](adr/rust-embedder.md): the embedder plugin runs one 8-bit model with a Rust runtime and tokenizer, without C or C++
 - [Genre vocabulary](adr/genre-vocabulary.md): one curated vocabulary in four facets; plugins send store labels and ladders unchanged, and the host matches them
+- [Open stores](adr/open-stores.md): a store whose titles are free needs no accounts, and a patron adds them one at a time
 - [Plugin host values](adr/plugin-host-values.md): a plugin reads host variables (only under `BOOKCLERK_PLUGIN_<ID>_`) and files read-only (outside protected system folders), through consent
 - [Copy sources](adr/copy-sources.md): every copy into storage goes through the receiver's acquire, and an offer carries the whole edition in playing order
 - [Sealed CI reports](adr/sealed-ci-reports.md): private output of the fuzzing and OSV advisory workflows goes to the diagnostics collector, encrypted at rest, for repository maintainers only

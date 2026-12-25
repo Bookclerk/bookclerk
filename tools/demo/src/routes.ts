@@ -129,6 +129,8 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["POST", "/api/branch-requests", "deny"],
   // Asking the library to download a book acquires it: never from the demo.
   ["POST", "/api/download-requests", "deny"],
+  // Adding a free book from a store downloads it: never from the demo.
+  ["POST", "/api/store-books/take", "deny"],
   ["POST", "/api/clerk/v1/token", "deny"],
   ["GET", "/api/clerk/v1/connect", "deny"],
   ["POST", "/api/clerk/v1/sign-out", "deny"],

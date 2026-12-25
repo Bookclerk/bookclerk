@@ -837,7 +837,7 @@ Confining the store plugin's process covers the decryption parser, and
 everything else a store does. First-party stores ship only as plugins
 (native binaries, or workerd isolates like those of Chirp, Libro.fm and
 GraphicAudio), so one jail reaches
-Audible, Libro.fm, Chirp and GraphicAudio together. Hosts always run them as external plugin processes, never
+Audible, Libro.fm, Chirp, GraphicAudio and LibriVox together. Hosts always run them as external plugin processes, never
 inside `bookclerkd`, so decryption stays out of the host. With the default
 `plugins.isolation = "required"`, a store whose jail cannot be applied is
 not loaded at all. See [The guest jail](../internals/guest-jail.md#the-guest-jail).

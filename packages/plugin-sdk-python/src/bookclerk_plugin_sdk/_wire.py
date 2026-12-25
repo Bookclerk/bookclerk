@@ -2298,6 +2298,7 @@ def _write_catalog_capabilities(s: _CapnpStruct, v: Any, caps: _CapTable) -> Non
     if v.get("ratingScale") is not None:
         _rating_scale_codec.write(s.init_struct(2, 1, 0), v["ratingScale"], caps)
     s.set_bool(9, v["wantedTitles"])
+    s.set_bool(10, v["openTitles"])
 
 
 def _read_catalog_capabilities(s: _StructReader, caps: _CapTable) -> Any:
@@ -2316,6 +2317,7 @@ def _read_catalog_capabilities(s: _StructReader, caps: _CapTable) -> Any:
         "personalMatch": _from_ord(A.PERSONAL_MATCHS, s.get_u16(1), "PersonalMatch"),
         "ratingScale": _rating_scale_codec.read(s.get_struct(2, 1, 0), caps),
         "wantedTitles": s.get_bool(9),
+        "openTitles": s.get_bool(10),
     }
 
 

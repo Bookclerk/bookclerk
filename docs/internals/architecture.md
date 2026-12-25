@@ -52,7 +52,7 @@ Bookclerk uses four first-class plugin roles (in-process and/or external):
 
 | Kind | Trait / host | Examples |
 | --- | --- | --- |
-| **Source** | `ContentSource` | `audible`, `libro`, `chirp`, `graphicaudio` |
+| **Source** | `ContentSource` | `audible`, `libro`, `chirp`, `graphicaudio`, `librivox` |
 | **Output / destination** | storage backends under `[output.*]` | `local`, `s3`, `r2`, `b2` |
 | **Database** | SeaORM connection under `[database]` | `sqlite` (default), `postgres` |
 | **Integration** | `Integration` | `audiobookshelf`, SPA portal claim helpers |
@@ -81,7 +81,7 @@ or PostgreSQL 16+
 | Config / paths / logging | `bookclerk-config` |
 | Source trait + registry (host side) | `bookclerk-source` (re-exports `bookclerk-storefront`) |
 | Storefront guest types | `bookclerk-storefront` (DTOs, ABI conversions, listing helpers; no database, ORM, config or OpenAPI) |
-| Store adapters (plugins) | `bookclerk-plugins/optional/source-audible` (lib + guest bin; links only the SDK, `bookclerk-storefront`, `bookclerk-audible-catalog` and `bookclerk-mp4`); `source-chirp`, `source-libro` and `source-graphicaudio` are TypeScript workerd guests on the SDK's storefront helpers, HTML reader and `ScanDelta` |
+| Store adapters (plugins) | `bookclerk-plugins/optional/source-audible` (lib + guest bin; links only the SDK, `bookclerk-storefront`, `bookclerk-audible-catalog` and `bookclerk-mp4`); `source-chirp`, `source-libro` and `source-graphicaudio` are TypeScript workerd guests on the SDK's storefront helpers, HTML reader and `ScanDelta`; `source-librivox` is one too, with no accounts and nothing to scan |
 | Scan deltas for stores with no change feed (plugins) | `bookclerk-scan-delta` (fingerprints in the plugin's own `SCAN_STATE` database, read through a keyed reader; links only the SDK) |
 | ABS integration (plugin) | `bookclerk-plugins/optional/integration-audiobookshelf` (TypeScript workerd guest, no Cargo package; user watch and listening memory in its own `LISTENING_STATE` database) |
 | Media jobs (host side) | `bookclerk-media` (job types, the worker pool and its frames, `capabilities`; no codecs) |

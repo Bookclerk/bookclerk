@@ -55,6 +55,7 @@ crates/bookclerk-plugins/optional/observability-splunk-hec/modules/
 crates/bookclerk-plugins/optional/observability-syslog/modules/
 crates/bookclerk-plugins/optional/source-chirp/modules/
 crates/bookclerk-plugins/optional/source-graphicaudio/modules/
+crates/bookclerk-plugins/optional/source-librivox/modules/
 crates/bookclerk-plugins/optional/source-libro/modules/
 packages/plugin-sdk/src/generated.ts
 packages/plugin-sdk/src/generated-wire.ts

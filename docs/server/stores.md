@@ -24,6 +24,7 @@ library and fetch a title (the shared `ContentSource` interface).
 | `libro` | Email and password | DRM-free M4B or ZIP | Password entered in Accounts |
 | `chirp` | Email and password (GraphQL) | Plain MP3 after URL decryption | Password entered in Accounts |
 | `graphicaudio` | Email and password | Plain web, ZIP or device stream | Password entered in Accounts |
+| `librivox` | None: every book is free to add | DRM-free MP3, one file a section | Public domain recordings, downloaded from the Internet Archive |
 
 The first-party store plugins live in `crates/bookclerk-plugins/optional/`.
 Installed plugins are found on the plugin search path:
@@ -486,6 +487,40 @@ searches are sent once and kept as they come.
 
 Full Magento and device notes:
 [Store candidates](../contributing/research/source-candidates.md).
+
+## LibriVox
+
+The `librivox` plugin adds [LibriVox](https://librivox.org), whose
+volunteers record books that are in the public domain. It has no accounts:
+a patron finds a book in Discover or search and chooses **Add to
+library** on its page.
+
+```bash
+bookclerk plugins deploy librivox
+bookclerk plugins config set librivox quality 64
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `quality` | `128` | Which MP3 files to download: `128` (128 kbps) or `64` (64 kbps, about half the size). A recording that has only one of them is downloaded as it is |
+
+- **What a patron needs.** The **Link store accounts** control
+  (`link_accounts`), since either way they bring in books. A patron's scope
+  applies: a book it hides can't be added.
+- **How it is kept.** Each patron's free books are held through an account
+  Bookclerk makes at the store the first time (`librivox-…`). It has no
+  sign-in, is never scanned and is not shown on **Accounts**.
+  `bookclerk library accounts` lists it, and `library revoke-account` takes
+  the patron's hold on those books away. Books the operator adds are held
+  through `librivox-library`.
+- **Where it reads.** Titles come from LibriVox's public API and audio from
+  the Internet Archive, so approve `librivox.org`, `archive.org` and
+  `*.archive.org` when you turn the plugin on. It asks LibriVox one request at a time, with
+  a pause between them, as LibriVox asks of programs.
+- **Chapters.** Each section is a chapter with its own title and readers.
+- **Copyright.** LibriVox checks that a text is in the public domain in the
+  United States only. Where the law differs, check your own country's
+  before you add a book.
 
 ## Bestseller lists
 

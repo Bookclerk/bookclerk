@@ -141,6 +141,29 @@ fn fuzz_corpus_branch_request_replays() {
     assert!(refused > 0, "every branch_request seed was accepted");
 }
 
+/// The `take_title_request` oracle, shared with the fuzz target: a free
+/// title body is accepted exactly when it names one product of one store
+/// with well-formed ids.
+#[path = "../../../fuzz/oracles/take_title_request.rs"]
+mod take_title_request_oracle;
+
+#[test]
+// A missing or unreadable seed is the test failing.
+#[allow(clippy::expect_used)]
+fn fuzz_corpus_take_title_request_replays() {
+    let (mut accepted, mut refused) = (0, 0);
+    for path in corpus_files("take_title_request") {
+        if take_title_request_oracle::check(&std::fs::read(&path).expect("read")) {
+            accepted += 1;
+        } else {
+            refused += 1;
+        }
+    }
+    // The seeds reach both sides.
+    assert!(accepted > 0, "no take_title_request seed was accepted");
+    assert!(refused > 0, "every take_title_request seed was accepted");
+}
+
 /// The `members_books_request` oracle, shared with the fuzz target: a
 /// members' books body is accepted exactly when it has the
 /// documented shape and a well-formed node id.

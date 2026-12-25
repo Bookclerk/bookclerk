@@ -497,9 +497,11 @@ async fn staged_first_party_plugins_describe() {
 
         // A catalog-only storefront (no sign-in) publishes feeds and
         // refuses everything else, search included: it must name valid
-        // feeds and refuse search as unsupported rather than fail.
+        // feeds and refuse search as unsupported rather than fail. One whose
+        // titles are free to take also needs no sign-in, but does search.
         let catalog_only = session.has_entrypoint(Entrypoint::Storefront)
-            && desc.portal_auth_mode == bookclerk_plugin_abi::PortalAuthMode::None;
+            && desc.portal_auth_mode == bookclerk_plugin_abi::PortalAuthMode::None
+            && !desc.catalog.open_titles;
         if catalog_only {
             let listed = match tokio::time::timeout(
                 STAGED_RPC_TIMEOUT,

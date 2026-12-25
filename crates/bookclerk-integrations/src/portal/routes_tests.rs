@@ -39,6 +39,9 @@ const BRAND: SourceBrand = SourceBrand {
 /// The login URL the OAuth stub hands the portal.
 const LOGIN_URL: &str = "https://login.example/oauth?state=stub";
 
+/// The id of the [`StubSource`] whose titles are free to take.
+const OPEN_STORE: &str = "openbooks";
+
 /// A source that signs in however the test says, without a store.
 struct StubSource {
     /// Display id and alias target (`libro`, `audible`).
@@ -67,6 +70,10 @@ impl ContentSource for StubSource {
 
     fn portal_auth_mode(&self) -> PortalAuthMode {
         self.mode
+    }
+
+    fn offers_open_titles(&self) -> bool {
+        self.id == OPEN_STORE
     }
 
     fn portal_brand(&self) -> SourceBrand {
@@ -576,6 +583,54 @@ async fn catalog_only_storefronts_are_listed_only_when_asked_for() {
             pair("libro", "password"),
             pair("lists", "none")
         ]
+    );
+}
+
+/// A store with free titles says so in the list, and the account a
+/// patron's free titles are held through is no connection of theirs.
+#[tokio::test]
+async fn an_open_store_is_listed_as_one_and_shows_no_connection() {
+    let mut sources = stores();
+    sources.push(Arc::new(StubSource {
+        id: OPEN_STORE,
+        key: "test:source-openbooks",
+        mode: PortalAuthMode::None,
+        refusal: None,
+        stops_member: None,
+    }));
+    let (app, library, cookie) = harness(sources).await;
+    let all = "/sources?include_catalog_only=true";
+    let (_, _, body) = call(&app, "GET", all, Some(&cookie), None).await;
+    for source in body["sources"].as_array().unwrap() {
+        assert_eq!(source["open_titles"], source["id"] == OPEN_STORE, "{body}");
+    }
+
+    let (_, _, me) = call(&app, "GET", "/me", Some(&cookie), None).await;
+    let who = |field: &str| me[field].as_str().unwrap().to_string();
+    let identity = library
+        .get_portal_identity(&who("provider"), &who("external_user_id"))
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+    let account = bookclerk_control_plane::open_store_account(
+        &library,
+        Some(identity),
+        "test:source-openbooks",
+        OPEN_STORE,
+        "us",
+    )
+    .await
+    .unwrap();
+    let (_, _, body) = call(&app, "GET", "/connections", Some(&cookie), None).await;
+    assert_eq!(body["connections"], json!([]), "{body}");
+    let route = format!("/sources/{OPEN_STORE}/connections/{account}/scan");
+    let on = Some(json!({"enabled": true}));
+    let (status, _, body) = call(&app, "POST", &route, Some(&cookie), on).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body,
+        json!({"error": "this store keeps no library to check"})
     );
 }
 
