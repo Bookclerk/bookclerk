@@ -9,7 +9,9 @@ import {
   coverSrc,
   editionCoverUrl,
   workAcquireStatus,
+  type GlobalQueueEntry,
   type PurchaseHint,
+  type QueueEntryRef,
   type StoreEdition,
   type TitleMeta,
   type TitleRequest,
@@ -22,6 +24,7 @@ import {
   type CatalogTitle,
 } from "@/lib/catalogTitle";
 import { pricesVisible } from "@/lib/pricesVisible";
+import { queueEntryRef } from "@/lib/recording";
 import { titleDetailFromCatalog, titleDetailFromWork, type TitleDetail } from "@/lib/titleDetail";
 
 /**
@@ -276,7 +279,30 @@ export function freshen(seed: CatalogTitle | null, card: CatalogTitle): CatalogT
   // the wishes itself.
   out.wishlist_uuid = seed.wishlist_uuid;
   if (seed.reasons?.length) out.reasons = seed.reasons;
+  // The page was opened from that entry: a wish made here joins it.
+  if (seed.queue_entry) out.queue_entry = seed.queue_entry;
   return out;
+}
+
+/**
+ * The request-queue entry a wish made on a book's page joins: the one the
+ * page was opened from, else the only one for the work, when the title names
+ * no edition of its own to wish for.
+ *
+ * @param title - The stores' title the page shows, before anything filled it.
+ * @param queue - Everyone's open wishes.
+ * @param work - The work the page's address names, when it names one.
+ * @returns The entry, or null when the wish is for the title itself.
+ */
+export function joinedQueueEntry(
+  title: CatalogTitle | null,
+  queue: readonly GlobalQueueEntry[],
+  work: string | null,
+): QueueEntryRef | null {
+  if (title?.queue_entry) return title.queue_entry;
+  if (!work || title?.asin || title?.isbn || title?.store_editions.length) return null;
+  const entries = queue.filter((entry) => entry.work_id === work);
+  return entries.length === 1 ? queueEntryRef(entries[0]) : null;
 }
 
 /**

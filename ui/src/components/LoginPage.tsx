@@ -107,8 +107,8 @@ export function LoginPage({
   const [forgotSent, setForgotSent] = useState(false);
   // "I have an invitation": the pasted link, or null while closed.
   const [invitation, setInvitation] = useState<string | null>(null);
-  // Pressing the passkey button before typing a username asks for one.
-  const [needsUsername, setNeedsUsername] = useState(false);
+  // A passkey sign-in with no username did not work: say when one helps.
+  const [passkeyHint, setPasskeyHint] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -227,20 +227,25 @@ export function LoginPage({
   }
 
   async function onPasskeySubmit() {
-    if (!username.trim()) {
-      setNeedsUsername(true);
-      document.getElementById("local-login")?.focus();
-      return;
-    }
+    // Without a username the browser offers its own passkeys for this site.
+    const named = username.trim();
     setBusy(true);
     setError(null);
+    setPasskeyHint(false);
     try {
-      const begin = await passkeyLoginBegin(username.trim());
+      const begin = await passkeyLoginBegin(named || undefined);
       const assertion = await assertPasskey(begin);
       await passkeyLoginFinish(assertion);
       await finishPortal();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Passkey sign-in failed.");
+      if (!named) setPasskeyHint(true);
+      setError(
+        !named && isApiError(err) && err.status === 401
+          ? "This library does not know that passkey."
+          : err instanceof Error
+            ? err.message
+            : "Passkey sign-in failed.",
+      );
     } finally {
       setBusy(false);
     }
@@ -390,14 +395,16 @@ export function LoginPage({
                 value={username}
                 onChange={(e) => {
                   setUsername(e.target.value);
-                  setNeedsUsername(false);
+                  setPasskeyHint(false);
                 }}
                 className="mt-1.5"
-                aria-describedby={needsUsername ? "local-login-hint" : undefined}
+                aria-describedby={passkeyHint ? "local-login-hint" : undefined}
                 required
               />
               <p id="local-login-hint" className="text-sm text-ink/70" aria-live="polite">
-                {needsUsername ? "Enter your username first, then use your passkey." : ""}
+                {passkeyHint
+                  ? "If your browser didn't offer your passkey, enter your username first, then use your passkey."
+                  : ""}
               </p>
               <Button
                 type="button"
