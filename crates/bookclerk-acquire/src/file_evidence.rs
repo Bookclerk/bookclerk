@@ -347,7 +347,7 @@ fn language_check(streams: &[Option<String>], edition: Option<&str>) -> Check {
 /// A language as its two-letter code (`eng`, `en-US`, `English` are all
 /// `en`); `None` when the normalizer does not know it as one.
 fn two_letter_language(raw: &str) -> Option<String> {
-    bookclerk_resolve::language::normalize_language(raw).filter(|code| code.len() == 2)
+    bookclerk_resolve::normalize_language(raw).filter(|code| code.len() == 2)
 }
 
 /// A title as the titles check compares it: lowercase letters and digits,
@@ -1147,7 +1147,7 @@ mod tests {
                 .await
                 .unwrap(),
         );
-        let media = bookclerk_media::MediaPool::in_process();
+        let media = bookclerk_codecs::in_process_pool();
         let source = delivery_source_id("plugin:libro", "123");
         let delivered =
             read_delivered(&media, &library, &[path.as_path()], None, source.clone()).await;

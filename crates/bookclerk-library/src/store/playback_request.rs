@@ -8,6 +8,8 @@
 //!   change a bookmark ([`parse_open_session_request`],
 //!   [`parse_progress_edit_request`], [`parse_new_bookmark_request`],
 //!   [`parse_bookmark_edit_request`]);
+//! - the body of `PUT /api/playback/queue`
+//!   ([`parse_playback_queue_request`]);
 //! - the `cursor` of `GET /api/playback/progress`
 //!   ([`parse_progress_cursor`]);
 //! - the path of `GET /api/playback/sessions/{id}/tracks/{n}`
@@ -20,6 +22,7 @@ use super::playback::{
     PlaybackMs, EditionProgressEdit, PlaybackSync, PlayerKind, ProgressCursor,
     MAX_BOOKMARK_TITLE_BYTES, MAX_PLAYBACK_MS, MAX_PLAYER_NAME_BYTES,
 };
+use super::playback_queue::MAX_QUEUED_WORKS;
 use crate::error::{LibraryError, Result};
 
 /// Largest sync body the routes read, in bytes; a real one is under 100.
@@ -461,6 +464,87 @@ fn bookmark_title(title: &str) -> Result<String> {
         ));
     }
     Ok(title.to_string())
+}
+
+/// `PUT /api/playback/queue` body: the whole list of what is up next.
+#[derive(Debug, utoipa::ToSchema)]
+// Read by the schema only (no unknown fields); `PlaybackQueueFields`
+// enforces it.
+#[serde(deny_unknown_fields)]
+pub struct PlaybackQueueBody {
+    /// The ids of the works, the next one first: at most 50, each once and
+    /// at most 128 bytes. An empty list clears the queue.
+    #[schema(example = json!(["0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b"]))]
+    works: Vec<String>,
+}
+
+/// [`PlaybackQueueBody`]'s fields as JSON carries them; read only from a
+/// JSON object, never from an array.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlaybackQueueFields {
+    /// See [`PlaybackQueueBody::works`].
+    works: Vec<String>,
+}
+
+impl<'de> Deserialize<'de> for PlaybackQueueBody {
+    /// Reads the body from a JSON object only.
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        let fields: PlaybackQueueFields =
+            crate::store_support::json::from_object(deserializer, "a JSON object with works")?;
+        Ok(Self {
+            works: fields.works,
+        })
+    }
+}
+
+impl PlaybackQueueBody {
+    /// Checks the body.
+    ///
+    /// # Returns
+    ///
+    /// The work ids, in order.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Invalid`] for more than
+    /// [`MAX_QUEUED_WORKS`], one named twice, or an id that is empty or over
+    /// [`MAX_EDITION_ID_BYTES`].
+    pub fn validate(self) -> Result<Vec<String>> {
+        if self.works.len() > MAX_QUEUED_WORKS {
+            return Err(LibraryError::Invalid(format!(
+                "at most {MAX_QUEUED_WORKS} books can be up next"
+            )));
+        }
+        let mut seen = std::collections::HashSet::new();
+        for id in &self.works {
+            if id.is_empty() || id.len() > MAX_EDITION_ID_BYTES {
+                return Err(LibraryError::Invalid(format!(
+                    "a work id is 1 to {MAX_EDITION_ID_BYTES} bytes"
+                )));
+            }
+            if !seen.insert(id.as_str()) {
+                return Err(LibraryError::Invalid(
+                    "a book can be up next only once".into(),
+                ));
+            }
+        }
+        Ok(self.works)
+    }
+}
+
+/// Parses and validates a `PUT /api/playback/queue` body from its raw
+/// bytes, sans IO.
+///
+/// # Errors
+///
+/// Returns [`LibraryError::Invalid`] for a body over
+/// [`MAX_PLAYBACK_BODY_BYTES`], bytes that are not the body's JSON shape or
+/// a list [`PlaybackQueueBody::validate`] refuses.
+pub fn parse_playback_queue_request(body: &[u8]) -> Result<Vec<String>> {
+    read_body::<PlaybackQueueBody>(body, "queue body")?.validate()
 }
 
 /// `POST /api/library/editions/{id}/bookmarks` body.

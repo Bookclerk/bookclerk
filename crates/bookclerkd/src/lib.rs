@@ -68,6 +68,7 @@ pub mod openapi;
 mod openapi;
 #[cfg(any(test, feature = "test-support"))]
 mod openapi_contract;
+mod output_example;
 mod patron_reviews;
 mod placement;
 #[cfg(feature = "test-support")]

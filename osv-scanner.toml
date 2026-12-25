@@ -14,7 +14,7 @@ reason = """
 INFO / unmaintained advisory on crates.io `paste` 1.0.15: no CVE, no patched
 registry release, and no safe crates.io substitute under the same package name.
 Pulled only as a compile-time proc-macro by `lofty` 0.26 (tag writing in
-`bookclerk-media`; 0.26.0, released 2026-12-05, is the latest release and still
+`bookclerk-codecs`; 0.26.0, released 2026-12-05, is the latest release and still
 depends on it). A proc-macro runs at compile time, so it does not ship in
 Bookclerk binaries and has no known runtime exploit path. We do not vendor a
 rename-to-`paste` fork: OSV still matches the lockfile package name, so a path

@@ -1497,6 +1497,11 @@ impl LibraryStore {
             .exec(txn)
             .await
             .map_err(LibraryError::Orm)?;
+        crate::entities::playback_queue::Entity::delete_many()
+            .filter(crate::entities::playback_queue::Column::UserId.eq(id))
+            .exec(txn)
+            .await
+            .map_err(LibraryError::Orm)?;
         crate::entities::playback_furthest::Entity::delete_many()
             .filter(crate::entities::playback_furthest::Column::UserId.eq(id))
             .exec(txn)
@@ -8093,6 +8098,7 @@ test_visible_mod! {
     mod personal_merge;
     mod personal_request;
     mod playback;
+    mod playback_queue;
     mod playback_request;
     mod player_cards;
     mod player_catalog;

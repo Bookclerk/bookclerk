@@ -61,15 +61,12 @@ pub(crate) fn holds_one_stream(format: CopyFormat) -> bool {
 /// A stream's language, normalized; `None` when the file names none.
 fn stream_language(stream: &AudioStream) -> Option<String> {
     let raw = stream.language.as_deref()?;
-    Some(
-        bookclerk_resolve::language::normalize_language(raw)
-            .unwrap_or_else(|| raw.to_ascii_lowercase()),
-    )
+    Some(bookclerk_resolve::normalize_language(raw).unwrap_or_else(|| raw.to_ascii_lowercase()))
 }
 
 /// A configured language, normalized the way [`stream_language`] is.
 fn kept_language(language: &OutputLanguage) -> String {
-    bookclerk_resolve::language::normalize_language(language.as_str())
+    bookclerk_resolve::normalize_language(language.as_str())
         .unwrap_or_else(|| language.as_str().to_owned())
 }
 
@@ -466,10 +463,7 @@ mod tests {
 
     /// A media pool that runs jobs in this process.
     fn in_process() -> MediaPool {
-        MediaPool::new(bookclerk_media::MediaPoolConfig {
-            confinement: bookclerk_media::Confinement::Off,
-            ..bookclerk_media::MediaPoolConfig::default()
-        })
+        bookclerk_codecs::in_process_pool()
     }
 
     /// A fetch of `parts`, with `m4b` as its packaged M4B.

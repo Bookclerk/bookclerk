@@ -50,7 +50,7 @@ async fn stored(store: &LibraryStore, root: &std::path::Path) -> String {
         .unwrap());
     let path = root.join(&key);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    bookclerk_media::package_m4b_from_pcm(
+    bookclerk_codecs::package_m4b_from_pcm(
         &vec![0i16; 48_000 * 2 * 2],
         48_000,
         2,
@@ -86,12 +86,7 @@ fn local(root: &std::path::Path) -> AcquireDestinations {
 /// good on a copy it cannot make or a title with nothing stored.
 #[tokio::test]
 async fn a_convert_job_adds_the_copy_and_then_matches_it() {
-    bookclerk_media::replace_pool(bookclerk_media::MediaPool::new(
-        bookclerk_media::MediaPoolConfig {
-            confinement: bookclerk_media::Confinement::Off,
-            ..bookclerk_media::MediaPoolConfig::default()
-        },
-    ));
+    bookclerk_media::replace_pool(bookclerk_codecs::in_process_pool());
     let files = tempfile::tempdir().unwrap();
     let (state, store) = crate::test_support::test_state(&files).await;
     let root = files.path().join("local");

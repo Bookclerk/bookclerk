@@ -35,6 +35,7 @@ import type { SourceRating } from "@/lib/bookPage";
 import { combineRatings, ratersOf } from "@/lib/bookRatings";
 import type { BookRoute, BookSeed } from "@/lib/bookRoute";
 import { storeLabel } from "@/lib/catalogTitle";
+import { bestOffer } from "@/lib/playerExtras";
 import { playableEdition } from "@/lib/playTarget";
 import { prepareDescriptionHtml } from "@/lib/safeHtml";
 import { storeBadgeSources } from "@/lib/storeBadges";
@@ -179,6 +180,16 @@ function BookBody({
         own={own}
         manifest={manifest}
         playable={Boolean(library.canListen && work && playableEdition(work))}
+        sampleOffer={
+          data.recordingHeld || detail.library_edition_id
+            ? undefined
+            : {
+                narrators: detail.narrators ?? null,
+                price: bestOffer(data.hints),
+                wished: Boolean(detail.wishlist_uuid),
+                wish: detail.wishlist_uuid ? null : data.sendWish,
+              }
+        }
         onAcquire={library.canAcquire && work ? () => void data.acquire() : undefined}
         onWish={data.recordingHeld || detail.wishlist_uuid ? undefined : () => void data.wish()}
         onUnwish={detail.wishlist_uuid ? () => void data.unwish() : undefined}

@@ -54,7 +54,8 @@ bookclerk-archive = { path = "../crates/bookclerk-archive" }
 # media_decode drives the media worker's demux and decode path.
 # With the FFmpeg decoders, so media_decode also fuzzes WMA, AC-3/E-AC-3
 # and AMR input.
-bookclerk-media = { path = "../crates/bookclerk-media", features = ["libav"] }
+bookclerk-codecs = { path = "../crates/bookclerk-codecs", features = ["libav"] }
+bookclerk-media = { path = "../crates/bookclerk-media" }
 # media_keep_codec writes each input to a scratch file for the packager.
 tempfile = "3"
 bookclerk-config = { path = "../crates/bookclerk-config" }

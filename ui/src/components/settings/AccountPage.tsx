@@ -13,6 +13,7 @@ import {
   Row,
   SettingsTitle,
 } from "@/components/settings/rows";
+import { SharingGroup } from "@/components/settings/SharingGroup";
 import { SsoSignInButton } from "@/components/SsoProviderMark";
 import { TotpSetupHint } from "@/components/TotpSetupHint";
 import { UserAvatar } from "@/components/UserAvatar";
@@ -668,6 +669,8 @@ export function AccountPage({
           to have a name, a picture and a password.
         </Note>
       )}
+
+      {user && !isImpersonating ? <SharingGroup whose="me" /> : null}
 
       {user && !isImpersonating ? (
         <Group title="How you sign in">

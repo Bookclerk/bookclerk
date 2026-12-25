@@ -121,7 +121,7 @@ impl CopyLanguages {
         let first = self.languages.first()?;
         let preferred = preferred
             .iter()
-            .filter_map(|tag| bookclerk_resolve::language::normalize_language(tag));
+            .filter_map(|tag| bookclerk_resolve::normalize_language(tag));
         [picked.map(str::to_owned), progress.map(str::to_owned)]
             .into_iter()
             .flatten()

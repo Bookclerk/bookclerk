@@ -927,9 +927,9 @@ export default function App() {
             </Button>
           </div>
         ) : null}
-        <div className="min-h-0 flex-1 overflow-hidden">
-          <EntityNavContext.Provider value={openEntity}>
-            <BookNavContext.Provider value={openBook}>
+        <EntityNavContext.Provider value={openEntity}>
+          <BookNavContext.Provider value={openBook}>
+            <div className="min-h-0 flex-1 overflow-hidden">
               {/* Kept behind a book, so Back finds its results and place again. */}
               {book && !behindBook ? null : (
                 <div key={pageRun} hidden={bookOpen} className="h-full">
@@ -952,11 +952,11 @@ export default function App() {
                   />
                 </PageSuspense>
               ) : null}
-            </BookNavContext.Provider>
-          </EntityNavContext.Provider>
-        </div>
-        {/* Below every screen, so a book keeps playing while moving between them. */}
-        <PlayerBar />
+            </div>
+            {/* Below every screen, so a book keeps playing while moving between them. */}
+            <PlayerBar />
+          </BookNavContext.Provider>
+        </EntityNavContext.Provider>
         <AppTabBar view={view} onNavigate={(next) => navigate(next)} />
       </div>
     </PreferencesProvider>
