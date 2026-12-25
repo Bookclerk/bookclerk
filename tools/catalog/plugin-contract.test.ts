@@ -66,6 +66,17 @@ const ISBN = "9780593135204";
 /** The wanted book's title. */
 const TITLE = "Project Hail Mary";
 
+/** Id bytes of the wanted book's audio edition. */
+const AUDIO = Uint8Array.from({ length: 16 }, (_, i) => 0xa0 + i);
+
+/** Its identifiers, one of which the plugin has no scheme for. */
+const AUDIO_IDS = [
+  ["olid", "OL400M"],
+  ["isbn", "9781603935470"],
+  ["asin", "B08G9PRS1K"],
+  ["oclc", "1176322139"],
+] as const;
+
 /** How many editions share the wanted ISBN's prefix. */
 const NEIGHBOURS = 9;
 
@@ -175,6 +186,15 @@ async function publish(): Promise<Published> {
         subjects: ["Astronauts"],
       }),
       { ...entry(work.bytes, RECORD_KINDS.editionOf, LINK_NAME), cid: book.edition },
+      ...(wanted
+        ? [
+            { ...entry(work.bytes, RECORD_KINDS.editionOf, LINK_NAME), cid: AUDIO },
+            {
+              ...entry(work.bytes, RECORD_KINDS.audioEdition, { audio: AUDIO_IDS }),
+              cid: AUDIO,
+            },
+          ]
+        : []),
       entry(work.bytes, RECORD_KINDS.workDescription, {
         text: `Description ${i}.`,
         source: "openlibrary",
@@ -398,6 +418,12 @@ describe("the catalog plugin's client", () => {
     );
     const work = works.get(edition?.work ?? "");
     assert.equal(work?.plot?.text, articleText("Plot", WANTED));
+    assert.deepEqual(work?.audio, [
+      {
+        id: plugin.catalogId("E", recordKey(AUDIO)),
+        identifiers: AUDIO_IDS.slice(0, 3).map(([scheme, value]) => ({ scheme, value })),
+      },
+    ]);
     assert.deepEqual(work?.genres, ["science fiction", "Astronauts"]);
     assert.deepEqual(work?.series, [{ name: "Hail Mary", place: "1" }]);
     const people = await client.records(

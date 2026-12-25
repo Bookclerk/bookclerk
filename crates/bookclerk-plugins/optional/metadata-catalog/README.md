@@ -11,9 +11,13 @@ the [global catalog ADR](../../../../docs/adr/global-catalog.md).
 
 ## What it answers
 
-- `lookup`: one record by ISBN, ASIN or Open Library edition or work id,
+- `lookup`: one record by ISBN, ASIN, or Open Library or catalog edition or
+  work id,
   with its authors, series, genres, description and cover address. A
   credit's `storeContributorId` is the person's catalog id.
+- `editions`: the work each of up to 50 identifiers belongs to, by its
+  catalog id, with that work's audio editions. All of them share each
+  step's requests. The host asks this about the entries of public lists.
 - `search`: works by title and author. The title's hash is looked up in the
   same index, the author is compared here, and the records name no
   identifier and no person id: a likeness fills gaps and never joins two
@@ -22,8 +26,7 @@ the [global catalog ADR](../../../../docs/adr/global-catalog.md).
 - `person`: the introduction of the person's English Wikipedia article. An
   author is found through one of their books, by catalog id, Open Library id
   or name; anyone else by one of those ids.
-- `health` answers without a request. `chapters` and `editions` are
-  not served.
+- `health` answers without a request. `chapters` is not served.
 
 ## What the catalog learns
 

@@ -27862,7 +27862,9 @@
         "openLibraryEdition",
         "openLibraryWork",
         "hardcoverBook",
-        "hardcoverEdition"
+        "hardcoverEdition",
+        "catalogEdition",
+        "catalogWork"
       ]
     },
     "IntegerArithKind": {

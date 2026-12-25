@@ -120,6 +120,11 @@ test("calls sign in through global fetch and report failures as PluginErrors", a
     "rate_limited",
     '{"retryAfterMs":60000}',
   );
+  await rejects(
+    metadata.editions({ identifiers, mediaKinds: ["audio"], credential }),
+    "rate_limited",
+    '{"retryAfterMs":60000}',
+  );
   assert.equal(seen.length, 2, "a failed sign-in answers for the next minute");
   const nobody = { name: "x", roles: [], ids: [], workIdentifiers: [], languages: ["en"] };
   assert.deepEqual(await metadata.person(nobody), { biographies: [], pictures: [] });

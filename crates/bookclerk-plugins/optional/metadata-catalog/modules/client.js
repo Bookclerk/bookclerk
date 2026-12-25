@@ -277,8 +277,20 @@ export class CatalogClient {
      * @throws {ProviderFailure} When the request fails.
      */
     async rows(key) {
-        const prefix = prefixOf(key);
-        return parseRows(await this.ask(PATHS.lookup, [prefix]), prefix);
+        return (await this.rowsOfAll([key])).get(key) ?? [];
+    }
+    /**
+     * Every index row under the prefixes of some keys, in one request.
+     *
+     * @param keys - The whole keys, at most {@link MAX_PREFIXES}; only their
+     *   prefixes are sent.
+     * @returns The rows under each key's prefix, sorted by key.
+     * @throws {ProviderFailure} When the request fails.
+     */
+    async rowsOfAll(keys) {
+        const prefixes = [...new Set(keys.map(prefixOf))].sort();
+        const body = await this.ask(PATHS.lookup, prefixes);
+        return new Map(keys.map((key) => [key, parseRows(body, prefixOf(key))]));
     }
     /**
      * Every record under the prefixes of some catalog ids.

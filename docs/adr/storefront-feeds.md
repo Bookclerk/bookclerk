@@ -54,7 +54,8 @@ Constraints:
    chart included: such a store sells nothing, so its entries can only
    point at audiobooks other stores sell. A recommendation's ISBN goes
    to metadata providers through a new `MetadataProvider.editions` method, which places the ISBN in a work
-   and names the work's audio editions. The host finds or creates the
+   and names the work's audio editions. When several providers know the
+   ISBN, their work ids and audio editions are added together. The host finds or creates the
    catalog work by strong identifiers, as it does for a wished listing,
    and storefronts that declare ISBN lookup price the audio ISBNs. Whole
    feeds are looked up through a queue (`edition_lookups` and the

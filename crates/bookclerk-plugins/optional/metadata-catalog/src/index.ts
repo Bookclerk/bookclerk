@@ -11,6 +11,8 @@ import {
   MetadataEntrypoint,
   PluginError,
   type HealthOk,
+  type MetadataEditions,
+  type MetadataEditionsParams,
   type MetadataLookupParams,
   type MetadataPassages,
   type MetadataPassagesParams,
@@ -21,7 +23,7 @@ import {
   type PluginDescribe,
 } from "@bookclerk/plugin-sdk/workerd";
 import type { Env } from "../bookclerk-configuration.js";
-import { lookup, passages, person, search } from "./books.ts";
+import { editions, lookup, passages, person, search } from "./books.ts";
 import { CatalogClient } from "./client.ts";
 import { ProviderFailure } from "./protocol.ts";
 
@@ -61,7 +63,7 @@ export class Metadata extends MetadataEntrypoint<Env> {
   }
 
   /**
-   * The record of an edition or work, by ISBN, ASIN or Open Library id.
+   * The record of an edition or work, by ISBN, ASIN, Open Library id or catalog id.
    *
    * @param params - Identifiers; the marketplace and result cap change nothing.
    * @returns At most one record.
@@ -79,6 +81,16 @@ export class Metadata extends MetadataEntrypoint<Env> {
    */
   override search(params: MetadataSearchParams): Promise<MetadataRecord[]> {
     return guarded(() => search(client, params));
+  }
+
+  /**
+   * The work each asked identifier belongs to, with its audio editions.
+   *
+   * @param params - The identifiers to place and the wanted carriers.
+   * @returns A group for each identifier the catalog can place.
+   */
+  override editions(params: MetadataEditionsParams): Promise<MetadataEditions> {
+    return guarded(() => editions(client, params));
   }
 
   /**

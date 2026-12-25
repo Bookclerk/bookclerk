@@ -1763,6 +1763,8 @@ fn abi_identifier(
         Stored::OpenLibraryWork => Abi::OpenLibraryWork,
         Stored::HardcoverBook => Abi::HardcoverBook,
         Stored::HardcoverEdition => Abi::HardcoverEdition,
+        Stored::CatalogEdition => Abi::CatalogEdition,
+        Stored::CatalogWork => Abi::CatalogWork,
     };
     Some(bookclerk_plugin_abi::Identifier {
         scheme,
@@ -1777,8 +1779,8 @@ fn abi_identifier(
 fn identifier_rank(scheme: bookclerk_plugin_abi::IdentifierScheme) -> u8 {
     use bookclerk_plugin_abi::IdentifierScheme as Abi;
     match scheme {
-        Abi::HardcoverBook | Abi::OpenLibraryWork => 0,
-        Abi::HardcoverEdition | Abi::OpenLibraryEdition => 1,
+        Abi::HardcoverBook | Abi::OpenLibraryWork | Abi::CatalogWork => 0,
+        Abi::HardcoverEdition | Abi::OpenLibraryEdition | Abi::CatalogEdition => 1,
         Abi::Isbn => 2,
         Abi::Asin => 3,
     }

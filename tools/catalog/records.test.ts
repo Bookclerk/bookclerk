@@ -12,6 +12,8 @@ import {
   editionData,
   type EditionData,
   isRecordKind,
+  AUDIO_EDITIONS,
+  audioEditionJson,
   LINK_NAME,
   personData,
   RECORD_IDENTIFIERS,
@@ -316,6 +318,70 @@ describe("records", () => {
     assert.equal(count(other), 3);
     assert.equal(kept[0]?.kind, RECORD_KINDS.work);
     assert.equal(kept.at(-1)?.kind, RECORD_KINDS.edition);
+  });
+
+  it("keeps the first audio editions of a work apart from its links", async () => {
+    const work = recordKey(new Uint8Array(16).fill(1));
+    async function* stream() {
+      for (let i = 0; i < AUDIO_EDITIONS + 3; i++)
+        yield { key: work, kind: RECORD_KINDS.audioEdition };
+      yield { key: work, kind: RECORD_KINDS.editionOf };
+    }
+    const kept: number[] = [];
+    for await (const e of capLinks(stream(), 1)) kept.push(e.kind);
+    assert.deepEqual(kept, [
+      ...Array.from({ length: AUDIO_EDITIONS }, () => RECORD_KINDS.audioEdition),
+      RECORD_KINDS.editionOf,
+    ]);
+  });
+
+  it("lists a work's audio editions with their identifiers", () => {
+    const [work, audio, print] = [7, 8, 9].map((n) => new Uint8Array(16).fill(n));
+    assert.ok(work !== undefined && audio !== undefined && print !== undefined);
+    const edition = (media: "audio" | "print") =>
+      editionData(
+        {
+          type: "edition",
+          olid: "OL1M",
+          revision: 1,
+          title: "Dune",
+          publishers: [],
+          media,
+          works: [],
+          authors: [],
+          series: [],
+          languages: [],
+          covers: [],
+          identifiers: [{ scheme: "isbn", value: "9781427201430" }],
+        },
+        undefined,
+        [],
+      );
+    assert.equal(audioEditionJson(edition("print")), undefined);
+    const name = audioEditionJson(edition("audio"));
+    assert.ok(name !== undefined && name < LINK_NAME);
+    const key = recordKey(work);
+    const kind = RECORD_KINDS.audioEdition;
+    assert.deepEqual(
+      recordAnswers([
+        { key, name, kind, cid: audio },
+        // Not what the import writes: passed over.
+        { key, name: '{"audio":1}', kind, cid: print },
+        { key, name: "~", kind, cid: print },
+      ]),
+      [
+        {
+          id: formatId({ kind: "work", bytes: work }),
+          type: "work",
+          audio: [
+            {
+              id: formatId({ kind: "edition", bytes: audio }),
+              identifiers: [["isbn", "9781427201430"]],
+            },
+          ],
+        },
+      ],
+    );
   });
 
   it("splits an edition's series statements", () => {

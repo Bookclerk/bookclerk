@@ -107,6 +107,8 @@ fn stored_scheme(scheme: bookclerk_plugin_abi::IdentifierScheme) -> resolve::Ide
         Abi::OpenLibraryWork => Stored::OpenLibraryWork,
         Abi::HardcoverBook => Stored::HardcoverBook,
         Abi::HardcoverEdition => Stored::HardcoverEdition,
+        Abi::CatalogEdition => Stored::CatalogEdition,
+        Abi::CatalogWork => Stored::CatalogWork,
     }
 }
 

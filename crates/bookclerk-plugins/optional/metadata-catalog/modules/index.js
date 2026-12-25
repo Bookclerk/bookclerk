@@ -6,7 +6,7 @@
  * connection and adapts typed failures to `PluginError`.
  */
 import { BookclerkEntrypoint, MetadataEntrypoint, PluginError, } from "@bookclerk/plugin-sdk/workerd";
-import { lookup, passages, person, search } from "./books.js";
+import { editions, lookup, passages, person, search } from "./books.js";
 import { CatalogClient } from "./client.js";
 import { ProviderFailure } from "./protocol.js";
 /** The isolate's connection, so its calls share one sign-in. */
@@ -42,7 +42,7 @@ export class Metadata extends MetadataEntrypoint {
         return Promise.resolve({ ok: true, detail: "" });
     }
     /**
-     * The record of an edition or work, by ISBN, ASIN or Open Library id.
+     * The record of an edition or work, by ISBN, ASIN, Open Library id or catalog id.
      *
      * @param params - Identifiers; the marketplace and result cap change nothing.
      * @returns At most one record.
@@ -59,6 +59,15 @@ export class Metadata extends MetadataEntrypoint {
      */
     search(params) {
         return guarded(() => search(client, params));
+    }
+    /**
+     * The work each asked identifier belongs to, with its audio editions.
+     *
+     * @param params - The identifiers to place and the wanted carriers.
+     * @returns A group for each identifier the catalog can place.
+     */
+    editions(params) {
+        return guarded(() => editions(client, params));
     }
     /**
      * The work's plot summary in English.

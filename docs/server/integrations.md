@@ -445,7 +445,7 @@ otherwise takes three.
 
 | Plugin | Answers | Reaches |
 | --- | --- | --- |
-| `catalog` | Lookups by ISBN, ASIN or Open Library edition or work id; searches by title and author; English plot summaries; English biographies of authors | `api.bookclerk.app` |
+| `catalog` | Lookups by ISBN, ASIN or Open Library edition or work id; the audio editions of a book in a bestseller list; searches by title and author; English plot summaries; English biographies of authors | `api.bookclerk.app` |
 
 It is built so that looking a book up does not tell the catalog which
 book it is:
@@ -465,7 +465,14 @@ Most store identifiers of audiobooks are not in Open Library, so for now
 expect the catalog to know few books by ASIN and more by their print or
 ebook ISBN. A book without an ISBN is searched by its title and author
 instead, and what is found only fills in missing details: it never decides
-that two books are the same.
+that two books are the same. A book found by one of its identifiers also
+gets the catalog's own number for it, so two stores' copies of one book can
+be recognised by it.
+
+For the books in a store's or a newspaper's bestseller list, Bookclerk asks
+every provider that places print editions (this one and Open Library) which
+audiobooks each book has, and adds their answers together. Those lists are
+public, so many books are asked for in one request.
 
 What the catalog can still see is your server's IP address, when it
 asked, and which group of books each request was about. It keeps none of

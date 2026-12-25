@@ -15,7 +15,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { test } from "node:test";
 
-import { person, passages, recordOf } from "../src/books.ts";
+import { editions, person, passages, recordOf } from "../src/books.ts";
 import { CatalogClient } from "../src/client.ts";
 import {
   ProviderFailure,
@@ -363,12 +363,12 @@ test("records answers give records, passages and biographies the host accepts", 
     for (const [id, record] of records) {
       assert.equal(record.id, id);
       checkRecord(record, raw.get(id) ?? []);
-      const isbn = { kind: "edition", id: { scheme: "isbn", value: "9780593135204" } } as const;
+      const isbn = { kind: "index", id: { scheme: "isbn", value: "9780593135204" } } as const;
       const book = record.letter === "E" ? { edition: record } : { work: record };
       const answer = recordOf({ ...book, authors: [...records.values()] }, isbn);
       if (answer === undefined) continue;
       checkText(answer.title, 2048, "title");
-      assert.ok(answer.identifiers.length > 0 && answer.identifiers.length <= 65);
+      assert.ok(answer.identifiers.length > 0 && answer.identifiers.length <= 67);
       for (const genre of answer.genres ?? [])
         for (const piece of genre.path) checkText(piece.name, 800, "genre");
       for (const credit of answer.credits) checkText(credit.name, 800, "name");
@@ -397,6 +397,31 @@ test("records answers give records, passages and biographies the host accepts", 
         checkText(bio.text, 32 * 1024, "biography");
         checkText(bio.sourceUrl ?? "", 2048, "address");
         assert.equal(new URL(bio.sourceUrl ?? "").hostname, "en.wikipedia.org");
+      }
+    }
+    const asked = { scheme: "openLibraryWork", value: "OL105W" } as const;
+    const { groups } = await editions(client, {
+      identifiers: [asked],
+      mediaKinds: ["audio"],
+      credential: { accountId: "", credentials: new Uint8Array(), refreshKeptElsewhere: false },
+    });
+    assert.ok(groups.length <= 1);
+    for (const group of groups) {
+      assert.equal(group.identifier, asked);
+      const [workId] = group.workIdentifiers;
+      const entries = raw.get(workId?.value ?? "") ?? [];
+      assert.ok(entries.length > 0, "the group's work is in the answer");
+      const listed = entries.flatMap((e) => (Array.isArray(e["audio"]) ? e["audio"] : []));
+      assert.ok(group.editions.length <= 64);
+      for (const edition of group.editions) {
+        checkText(edition.title, 2048, "title");
+        assert.equal(edition.mediaKind, "audio");
+        const own = edition.identifiers.find((i) => i.scheme === "catalogEdition")?.value;
+        assert.ok(
+          listed.some((e) => (e as { id?: unknown } | null)?.id === own),
+          "every audio edition is one its work lists",
+        );
+        for (const id of edition.identifiers) checkText(id.value, 100, "identifier");
       }
     }
     const { passages: plots } = await passages(client, {

@@ -538,6 +538,18 @@ function identifier(value) {
             return undefined;
     }
 }
+/**
+ * Reads one of a work's audio editions.
+ *
+ * @param value - Untrusted `{id, identifiers}` entry.
+ * @returns The edition, or `undefined` when its id is not an edition's.
+ */
+function audioEdition(value) {
+    const e = object(value);
+    if (e === undefined || catalogIdHex(e.id, "E") === undefined)
+        return undefined;
+    return { id: e.id, identifiers: list(e.identifiers, identifier) };
+}
 /** Type letter of each record type the plugin reads. */
 const LETTERS = new Map([
     ["edition", "E"],
@@ -611,6 +623,7 @@ export function parseRecord(value) {
         languages: list(data.languages, (l) => typeof l === "string" && /^[a-z]{2,3}$/.test(l) ? l : undefined),
         covers: list(data.covers, (c) => typeof c === "number" && Number.isSafeInteger(c) && c > 0 ? c : undefined),
         identifiers: list(data.identifiers, identifier),
+        audio: letter === "W" ? list(r.audio, audioEdition) : [],
         ...(description === undefined ? {} : { description }),
         ...(plot === undefined ? {} : { plot }),
         ...(bio === undefined ? {} : { bio }),

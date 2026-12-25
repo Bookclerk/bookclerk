@@ -253,6 +253,11 @@ edition. So the `catalog` plugin follows two rules:
   steps the Worker can tell the run, not the book in it. A bucket with
   fewer than four rows is read whole, so there the cover is smaller.
 
+Placing many books at once (`editions`) sends all their prefixes
+together, each with its whole run. If two of them were one book, that
+request would show both of its runs. The host only asks this about the
+entries of public lists, never about what a library holds.
+
 Two cases stay weaker. A person whom no known book leads to is read alone,
 by the id an earlier answer gave. And a book searched by its title because
 it had no ISBN, then asked for by an ASIN the catalog does know, goes out
@@ -401,6 +406,14 @@ catalog id.
   its source, and the answer still carries every source's statement
   (`data`, `wikidata`, `plot`), so a node's own claim resolver can rank
   them its own way.
+- A work's audio editions are listed twice: as links like every edition,
+  and as entries of their own under the work with the edition's
+  identifiers (kind 30, at most 16 a work), returned as the work's
+  `audio`. A node that knows a print edition learns which recordings the
+  book has from the work's record alone. Reading each linked edition to
+  find the audio ones would take a request or more for every book, and
+  the runs of cover multiply that. Only audio editions carry the entry,
+  so it adds next to nothing to the files.
 - A series is a record of its own (`{"name", "qid"}`), under an id
   derived from its Wikidata id (`wd:Q…`) as imported records derive theirs
   from Open Library keys. It lists its works through link entries, capped
@@ -846,9 +859,13 @@ in the plugin contract and all three SDKs together.
 The read side is built
 (`crates/bookclerk-plugins/optional/metadata-catalog`): `lookup` by ISBN,
 ASIN and Open Library id, `passages` from the plots and `person` from the
-bios. It answers no `editions` yet, because a group must name its work and
-the contract has no scheme for a catalog id; those schemes, and vectors
-taken from the catalog, come next. `search` answers a title and author through the title's exact key in the
+bios. `editions` places up to 50 identifiers under their works in one
+lookup and as many record reads as their runs need, and lists each work's
+audio editions from the work's own record. A record found by an identifier
+names itself with the `catalogEdition` and `catalogWork` schemes of the
+plugin contract; the host keeps the work's id as a work identifier, so two
+editions the catalog puts under one work join, as they do by an Open
+Library work id. Vectors taken from the catalog come next. `search` answers a title and author through the title's exact key in the
 lookup route, not the names route, which would see the title: the plugin
 reads the works of a run of at least four titles, compares the author
 itself, and returns records without identifiers or person ids, so a match fills

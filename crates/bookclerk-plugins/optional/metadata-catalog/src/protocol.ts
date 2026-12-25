@@ -506,6 +506,14 @@ export interface SeriesPlace {
   readonly place?: string;
 }
 
+/** One of a work's audio editions, as the work's record lists it. */
+export interface AudioEdition {
+  /** Its catalog id. */
+  readonly id: string;
+  /** Its identifiers the plugin knows, normalized. */
+  readonly identifiers: readonly IndexedId[];
+}
+
 /**
  * One catalog record as far as the plugin uses it. Every list is empty and
  * every other field absent when the catalog does not say.
@@ -539,6 +547,8 @@ export interface CatalogRecord {
   readonly covers: readonly number[];
   /** An edition's identifiers the plugin knows, normalized. */
   readonly identifiers: readonly IndexedId[];
+  /** A work's audio editions. */
+  readonly audio: readonly AudioEdition[];
   /** Description. */
   readonly description?: string;
   /** Plot summary of an edition or work. */
@@ -650,6 +660,18 @@ function identifier(value: unknown): IndexedId | undefined {
   }
 }
 
+/**
+ * Reads one of a work's audio editions.
+ *
+ * @param value - Untrusted `{id, identifiers}` entry.
+ * @returns The edition, or `undefined` when its id is not an edition's.
+ */
+function audioEdition(value: unknown): AudioEdition | undefined {
+  const e = object(value);
+  if (e === undefined || catalogIdHex(e.id, "E") === undefined) return undefined;
+  return { id: e.id as string, identifiers: list(e.identifiers, identifier) };
+}
+
 /** Type letter of each record type the plugin reads. */
 const LETTERS: ReadonlyMap<unknown, IdLetter> = new Map([
   ["edition", "E"],
@@ -730,6 +752,7 @@ export function parseRecord(value: unknown): CatalogRecord | undefined {
       typeof c === "number" && Number.isSafeInteger(c) && c > 0 ? c : undefined,
     ),
     identifiers: list(data.identifiers, identifier),
+    audio: letter === "W" ? list(r.audio, audioEdition) : [],
     ...(description === undefined ? {} : { description }),
     ...(plot === undefined ? {} : { plot }),
     ...(bio === undefined ? {} : { bio }),

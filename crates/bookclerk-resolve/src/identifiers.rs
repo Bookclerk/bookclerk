@@ -92,7 +92,8 @@ impl IdentifierKey {
 ///
 /// ASINs are upper-cased. ISBNs lose hyphens, spaces and Unicode dashes,
 /// are upper-cased (`x` check digit), and a valid ISBN-10 becomes its
-/// ISBN-13. OpenLibrary and Hardcover ids are kept as given.
+/// ISBN-13. OpenLibrary and Hardcover ids are kept as given;
+/// a global catalog id is upper-cased and must have its form.
 ///
 /// # Arguments
 ///
@@ -115,8 +116,29 @@ pub fn normalize_identifier(scheme: IdentifierScheme, raw: &str) -> Option<Strin
         | IdentifierScheme::OpenLibraryWork
         | IdentifierScheme::HardcoverBook
         | IdentifierScheme::HardcoverEdition => value.to_string(),
+        IdentifierScheme::CatalogEdition => catalog_id(value, b'E')?,
+        IdentifierScheme::CatalogWork => catalog_id(value, b'W')?,
     };
     (!normalised.is_empty()).then_some(normalised)
+}
+
+/// A global catalog id: the type `letter` and 26 Crockford base32
+/// characters, 128 bits, so the first is at most `7`.
+///
+/// # Returns
+///
+/// The id upper-cased, or `None` when it has another form.
+fn catalog_id(value: &str, letter: u8) -> Option<String> {
+    let id = value.to_ascii_uppercase();
+    let bytes = id.as_bytes();
+    let formed = bytes.len() == 27
+        && bytes[0] == letter
+        && matches!(bytes[1], b'0'..=b'7')
+        && bytes[2..].iter().all(|b| {
+            b.is_ascii_digit()
+                || (b.is_ascii_uppercase() && !matches!(b, b'I' | b'L' | b'O' | b'U'))
+        });
+    formed.then_some(id)
 }
 
 /// An ISBN without separators, as ISBN-13 when it is a valid ISBN-10.

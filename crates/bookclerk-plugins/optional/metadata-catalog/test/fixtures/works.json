@@ -211,7 +211,18 @@
           "authors": ["P28MRJAGNAK19HEDZN3YGHP9XV1"],
           "subjects": ["Astronauts"]
         },
-        "editions": ["E3P8NNBJTAPJSFZJJVJ7TQN33X4"],
+        "editions": ["E3P8NNBJTAPJSFZJJVJ7TQN33X4", "E50M6HA7955MTKTHADANEPAVBNF"],
+        "audio": [
+          {
+            "id": "E50M6HA7955MTKTHADANEPAVBNF",
+            "identifiers": [
+              ["olid", "OL400M"],
+              ["isbn", "9781603935470"],
+              ["asin", "B08G9PRS1K"],
+              ["oclc", "1176322139"]
+            ]
+          }
+        ],
         "description": {
           "text": "Description 5.",
           "source": "openlibrary"

@@ -9,7 +9,7 @@
  * and every call about a book goes through the same steps, so a later call
  * for its plot or its author sends what the lookup sent and adds nothing.
  */
-import { ARTICLE_LICENCE, FIRST_NAME_SCHEME, MAX_PREFIXES, SCHEMES, TITLE_SCHEME, catalogId, catalogIdHex, coverOf, foldLetters, indexKey, normalizeAsin, normalizeIsbn, normalizeOlid, openLibraryCatalogId, titleKey, } from "./protocol.js";
+import { ARTICLE_LICENCE, FIRST_NAME_SCHEME, MAX_PREFIXES, SCHEMES, TITLE_SCHEME, catalogId, catalogIdHex, coverOf, foldLetters, indexKey, normalizeAsin, normalizeIsbn, normalizeOlid, openLibraryCatalogId, prefixOf, titleKey, } from "./protocol.js";
 /** Most identifiers of editions one call tries, each on its own. */
 export const MAX_EDITION_TRIES = 2;
 /** Edition identifiers in the order they are tried: the likeliest known first. */
@@ -29,41 +29,75 @@ const DEFAULT_SEARCH_LIMIT = 5;
 /** Language of the catalog's plots and biographies. */
 const ARTICLE_LANGUAGE = "en";
 /**
+ * What one identifier lets the plugin ask.
+ *
+ * @param identifier - An identifier from the host.
+ * @returns The ask, or `undefined` when the catalog has no such scheme or
+ *   the value is not valid for it.
+ */
+export async function askOf({ scheme, value }) {
+    switch (scheme) {
+        case "isbn": {
+            const isbn = normalizeIsbn(value);
+            return isbn === undefined ? undefined : { kind: "index", id: { scheme, value: isbn } };
+        }
+        case "asin": {
+            const asin = normalizeAsin(value);
+            return asin === undefined ? undefined : { kind: "index", id: { scheme, value: asin } };
+        }
+        case "openLibraryEdition": {
+            const olid = normalizeOlid(value, "M");
+            return olid === undefined
+                ? undefined
+                : { kind: "index", id: { scheme: "olid", value: olid } };
+        }
+        case "openLibraryWork": {
+            const olid = normalizeOlid(value, "W");
+            return olid === undefined
+                ? undefined
+                : { kind: "work", id: await openLibraryCatalogId("W", olid), olid };
+        }
+        case "catalogEdition":
+        case "catalogWork": {
+            const id = value.trim().toUpperCase();
+            const letter = scheme === "catalogWork" ? "W" : "E";
+            if (catalogIdHex(id, letter) === undefined)
+                return undefined;
+            return { kind: scheme === "catalogWork" ? "work" : "edition", id };
+        }
+        case "hardcoverBook":
+        case "hardcoverEdition":
+            return undefined;
+    }
+}
+/**
+ * An ask's place in the order identifiers of editions are tried.
+ *
+ * @param ask - The ask.
+ * @returns 0 for a catalog id, else 1 and up by {@link TRY_ORDER}.
+ */
+function tryRank(ask) {
+    return ask.kind === "index" ? 1 + TRY_ORDER.indexOf(ask.id.scheme) : 0;
+}
+/**
  * The asks a call's identifiers allow: at most {@link MAX_EDITION_TRIES}
  * identifiers of editions, since they say more, then one work.
  *
  * @param identifiers - Identifiers from the host.
  * @returns Distinct asks, in the host's order within each scheme.
  */
-export function asksOf(identifiers) {
-    const editions = new Map();
-    const works = [];
-    for (const { scheme, value } of identifiers) {
-        let id;
-        if (scheme === "isbn") {
-            const isbn = normalizeIsbn(value);
-            id = isbn === undefined ? undefined : { scheme: "isbn", value: isbn };
-        }
-        else if (scheme === "asin") {
-            const asin = normalizeAsin(value);
-            id = asin === undefined ? undefined : { scheme: "asin", value: asin };
-        }
-        else if (scheme === "openLibraryEdition") {
-            const olid = normalizeOlid(value, "M");
-            id = olid === undefined ? undefined : { scheme: "olid", value: olid };
-        }
-        else if (scheme === "openLibraryWork") {
-            const olid = normalizeOlid(value, "W");
-            if (olid !== undefined)
-                works.push({ kind: "work", olid });
-        }
-        if (id !== undefined)
-            editions.set(`${id.scheme}:${id.value}`, id);
+export async function asksOf(identifiers) {
+    const asks = new Map();
+    for (const identifier of identifiers) {
+        const ask = await askOf(identifier);
+        if (ask !== undefined)
+            asks.set(JSON.stringify([ask.kind, ask.id]), ask);
     }
-    const ordered = [...editions.values()].sort((a, b) => TRY_ORDER.indexOf(a.scheme) - TRY_ORDER.indexOf(b.scheme));
+    const all = [...asks.values()];
+    const editions = all.filter((a) => a.kind !== "work");
     return [
-        ...ordered.slice(0, MAX_EDITION_TRIES).map((id) => ({ kind: "edition", id })),
-        ...works.slice(0, 1),
+        ...editions.sort((a, b) => tryRank(a) - tryRank(b)).slice(0, MAX_EDITION_TRIES),
+        ...all.filter((a) => a.kind === "work").slice(0, 1),
     ];
 }
 /**
@@ -76,6 +110,43 @@ export function asksOf(identifiers) {
 function authorIds(edition, work) {
     const ids = edition !== undefined && edition.authors.length > 0 ? edition.authors : work?.authors;
     return (ids ?? []).slice(0, MAX_AUTHORS);
+}
+/**
+ * The edition an index key names, with its run of neighbours.
+ *
+ * @param rows - Every row under the key's prefix.
+ * @param key - The key.
+ * @param scheme - The identifier's scheme.
+ * @returns The run, or `undefined` when no row has the key.
+ */
+function editionRun(rows, key, scheme) {
+    // Rows of names share the prefixes; one of them would be no cover here.
+    const editions = rows.filter((r) => r.scheme < FIRST_NAME_SCHEME);
+    const at = editions.findIndex((r) => r.key === key && r.scheme === SCHEMES[scheme]);
+    const row = editions[at];
+    if (row === undefined)
+        return undefined;
+    return {
+        id: catalogId("E", row.cid),
+        ids: coverOf(editions, at).map((r) => catalogId("E", r.cid)),
+    };
+}
+/**
+ * The run of neighbours of a record among those under its own prefix.
+ *
+ * @param records - The records read.
+ * @param id - The wanted record's id.
+ * @returns The run's ids, or `undefined` when the record is not there.
+ */
+function recordRun(records, id) {
+    const letter = records.get(id)?.letter;
+    if (letter === undefined)
+        return undefined;
+    const under = (other) => prefixOf(catalogIdHex(other, letter) ?? "");
+    const ids = [...records.values()]
+        .filter((r) => r.letter === letter && under(r.id) === under(id))
+        .map((r) => r.id);
+    return coverOf(ids, ids.indexOf(id));
 }
 /**
  * Finds the book one ask names, with a lookup and up to three record reads.
@@ -91,21 +162,30 @@ export async function findBook(client, ask, people) {
     let run;
     let wanted;
     let works;
-    if (ask.kind === "edition") {
-        const key = await indexKey(ask.id);
-        // Rows of names share the prefixes; one of them would be no cover here.
-        const rows = (await client.rows(key)).filter((r) => r.scheme < FIRST_NAME_SCHEME);
-        const at = rows.findIndex((r) => r.key === key && r.scheme === SCHEMES[ask.id.scheme]);
-        const row = rows[at];
-        if (row === undefined)
-            return undefined;
-        const ids = coverOf(rows, at).map((r) => catalogId("E", r.cid));
-        const id = catalogId("E", row.cid);
-        const editions = await client.records(ids, "E", [id]);
+    if (ask.kind !== "work") {
+        let id;
+        let ids;
+        let editions;
+        if (ask.kind === "index") {
+            const key = await indexKey(ask.id);
+            const found = editionRun(await client.rows(key), key, ask.id.scheme);
+            if (found === undefined)
+                return undefined;
+            ({ id, ids } = found);
+            editions = await client.records(ids, "E", [id]);
+            if (!editions.has(id))
+                return undefined;
+        }
+        else {
+            id = ask.id;
+            editions = await client.records([id], "E", [id]);
+            const cover = recordRun(editions, id);
+            if (cover === undefined)
+                return undefined;
+            ids = cover;
+        }
         wanted = ids.indexOf(id);
         const workId = editions.get(id)?.work;
-        if (!editions.has(id))
-            return undefined;
         run = ids.map((id) => {
             const edition = editions.get(id);
             return edition === undefined ? { workId: undefined } : { edition, workId: edition.work };
@@ -113,14 +193,11 @@ export async function findBook(client, ask, people) {
         works = await client.records(run.flatMap((b) => b.workId ?? []), "W", workId === undefined ? [] : [workId]);
     }
     else {
-        const id = await openLibraryCatalogId("W", ask.olid);
-        works = await client.records([id], "W", [id]);
-        const ids = [...works.values()].filter((r) => r.letter === "W").map((r) => r.id);
-        const at = ids.indexOf(id);
-        if (at < 0)
+        works = await client.records([ask.id], "W", [ask.id]);
+        const cover = recordRun(works, ask.id);
+        if (cover === undefined)
             return undefined;
-        const cover = coverOf(ids, at);
-        wanted = cover.indexOf(id);
+        wanted = cover.indexOf(ask.id);
         run = cover.map((workId) => ({ workId }));
     }
     const books = run.map(({ edition, workId }) => {
@@ -169,14 +246,21 @@ export function recordOf(book, ask) {
         return undefined;
     const media = edition?.media ?? "print";
     const identifiers = hostIdentifiers(edition?.identifiers ?? []);
-    const [asked] = ask === undefined
-        ? []
-        : ask.kind === "work"
-            ? [{ scheme: "openLibraryWork", value: ask.olid }]
-            : hostIdentifiers([ask.id]);
-    if (asked !== undefined &&
-        !identifiers.some((i) => i.scheme === asked.scheme && i.value === asked.value))
-        identifiers.unshift(asked);
+    if (ask !== undefined) {
+        const asked = ask.kind === "index"
+            ? hostIdentifiers([ask.id])
+            : ask.kind === "work" && ask.olid !== undefined
+                ? [{ scheme: "openLibraryWork", value: ask.olid }]
+                : [];
+        for (const id of asked)
+            if (!identifiers.some((i) => i.scheme === id.scheme && i.value === id.value))
+                identifiers.unshift(id);
+        if (edition !== undefined)
+            identifiers.push({ scheme: "catalogEdition", value: edition.id });
+        const workId = work?.id ?? edition?.work;
+        if (workId !== undefined)
+            identifiers.push({ scheme: "catalogWork", value: workId });
+    }
     const genres = work !== undefined && work.genres.length > 0 ? work.genres : edition?.genres;
     const series = work !== undefined && work.series.length > 0 ? work.series : edition?.series;
     const record = {
@@ -251,7 +335,7 @@ function articleUrl(article) {
  * @throws {ProviderFailure} When a request fails.
  */
 export async function lookup(client, params) {
-    for (const ask of asksOf(params.identifiers)) {
+    for (const ask of await asksOf(params.identifiers)) {
         const book = await findBook(client, ask, "authors");
         if (book === undefined)
             continue;
@@ -280,6 +364,125 @@ async function readAll(client, ids, letter, needed) {
             all.set(id, record);
     }
     return all;
+}
+/**
+ * One of a work's audio editions as the host takes it.
+ *
+ * @param edition - The edition.
+ * @param title - The work's title.
+ * @param workId - The work's catalog id.
+ * @returns The record.
+ */
+function audioRecord(edition, title, workId) {
+    return {
+        title,
+        abridgement: "unknown",
+        workKind: "book",
+        expressionKind: "narration",
+        mediaKind: "audio",
+        identifiers: [
+            ...hostIdentifiers(edition.identifiers),
+            { scheme: "catalogEdition", value: edition.id },
+            { scheme: "catalogWork", value: workId },
+        ],
+        credits: [],
+        seriesEntries: [],
+        genres: [],
+    };
+}
+/**
+ * Whether a call's wanted carriers include one.
+ *
+ * @param wanted - The wanted carriers; none means any.
+ * @param media - The carrier.
+ * @returns True when it is wanted.
+ */
+function wantsMedia(wanted, media) {
+    return wanted.length === 0 || wanted.includes(media);
+}
+/** No id at all, for reads whose gaps are no failure. */
+const NOTHING = new Set();
+/**
+ * Answers `MetadataProvider.editions`: the work each asked identifier
+ * belongs to and that work's audio editions.
+ *
+ * The host asks this of the books in a storefront's public lists, many at
+ * once, so all of them share each step's requests: one lookup, then the
+ * runs' editions, then their works, whose records list the audio editions.
+ * Each book still brings its whole run ({@link coverOf}). Editions in other
+ * carriers are not listed, because a work's record does not say what they
+ * are.
+ *
+ * @param client - The catalog connection.
+ * @param params - The asked identifiers and the wanted carriers.
+ * @returns A group for each distinct identifier the catalog can place; none
+ *   for a book whose record the service did not read as far as.
+ * @throws {ProviderFailure} When a request fails.
+ */
+export async function editions(client, params) {
+    const distinct = new Map(params.identifiers.map((id) => [JSON.stringify(id), id]));
+    const asked = [];
+    for (const identifier of distinct.values()) {
+        const ask = await askOf(identifier);
+        if (ask === undefined)
+            continue;
+        asked.push(ask.kind === "index" ? { identifier, ask, key: await indexKey(ask.id) } : { identifier, ask });
+    }
+    const keys = [...new Set(asked.flatMap(({ key }) => key ?? []))];
+    const rows = keys.length === 0 ? new Map() : await client.rowsOfAll(keys);
+    // Which edition or work each identifier leads to, and what is read for it.
+    const wantedEditions = new Map();
+    const wantedWorks = new Map();
+    const editionIds = [];
+    const workIds = [];
+    for (const { identifier, ask, key } of asked) {
+        if (ask.kind === "work") {
+            wantedWorks.set(identifier, ask.id);
+            workIds.push(ask.id);
+        }
+        else if (ask.kind === "edition") {
+            wantedEditions.set(identifier, ask.id);
+            editionIds.push(ask.id);
+        }
+        else if (key !== undefined) {
+            const run = editionRun(rows.get(key) ?? [], key, ask.id.scheme);
+            if (run === undefined)
+                continue;
+            wantedEditions.set(identifier, run.id);
+            editionIds.push(...run.ids);
+        }
+    }
+    // Nothing is needed here: the service cuts the same crowded prefixes short
+    // each time, and one such book must not fail the whole batch again and
+    // again. It is left out instead.
+    const records = await readAll(client, editionIds, "E", NOTHING);
+    for (const [identifier, id] of wantedEditions) {
+        const workId = records.get(id)?.work;
+        if (workId !== undefined)
+            wantedWorks.set(identifier, workId);
+    }
+    // An edition asked by its catalog id has the neighbours its prefix answered.
+    for (const { ask } of asked)
+        if (ask.kind === "edition")
+            editionIds.push(...(recordRun(records, ask.id) ?? []));
+    workIds.push(...editionIds.flatMap((id) => records.get(id)?.work ?? []));
+    const works = await readAll(client, workIds, "W", NOTHING);
+    const groups = [];
+    for (const [identifier, id] of wantedWorks) {
+        const work = works.get(id);
+        if (work === undefined)
+            continue;
+        const { name, audio } = work;
+        groups.push({
+            identifier,
+            workIdentifiers: [{ scheme: "catalogWork", value: id }],
+            editions: name === undefined || !wantsMedia(params.mediaKinds, "audio")
+                ? []
+                : audio.map((edition) => audioRecord(edition, name, id)),
+            otherIdentifiers: [],
+        });
+    }
+    return { groups };
 }
 /**
  * How much a work's record tells, to put the fuller of two records of one
@@ -387,7 +590,7 @@ export async function search(client, params) {
 export async function passages(client, params) {
     if (!wantsEnglish(params.languages))
         return { passages: [] };
-    for (const ask of asksOf(params.identifiers)) {
+    for (const ask of await asksOf(params.identifiers)) {
         const book = await findBook(client, ask, "none");
         if (book === undefined)
             continue;
@@ -487,7 +690,7 @@ export async function person(client, params) {
     }
     const name = foldName(params.name);
     if (params.roles.includes("author")) {
-        for (const ask of asksOf(params.workIdentifiers)) {
+        for (const ask of await asksOf(params.workIdentifiers)) {
             const book = await findBook(client, ask, "authors");
             if (book === undefined)
                 continue;
