@@ -2,7 +2,10 @@
 //! through the router with a storefront loaded from a folder.
 
 use axum::http::StatusCode;
-use bookclerk_control_plane::ConfigActor;
+use bookclerk_control_plane::{
+    activate_version, add_plugin_version, clear_install, ConfigActor, PluginArtifact,
+    PluginVersion, ARTIFACT_BLOB_SCHEME,
+};
 use bookclerk_library::NewBook;
 use serde_json::{json, Value};
 
@@ -10,6 +13,9 @@ use super::connected_services::{call, patron, TOKEN};
 
 /// The key of a storefront loaded from a folder.
 const FOLDER: &str = "path:file:///opt/bookclerk/plugins/graphicaudio";
+
+/// The key of a plugin installed into the library from a registry.
+const INSTALLED: &str = "cargo:https://index.crates.io/#bookclerk-plugin-echo";
 
 /// Reads `uri` as the operator, which must answer.
 async fn read(app: &axum::Router, uri: &str) -> Value {
@@ -69,4 +75,67 @@ async fn plugin_names_cover_instances_and_are_not_for_patrons() {
     let riley = patron(&library, "riley-ext").await;
     let (status, _) = call(&app, Some(&riley), "GET", "/api/plugins/names", None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+/// Version `version` of an echo plugin that calls itself `name`.
+fn echo_version(key: &str, version: &str, name: &str) -> PluginVersion {
+    let digest = |digit: &str| digit.repeat(64);
+    PluginVersion {
+        plugin_key: key.into(),
+        version: version.into(),
+        manifest_id: "echo".into(),
+        manifest_toml: format!(
+            r#"
+api_version = 3
+id = "echo"
+name = "{name}"
+version = "{version}"
+runtime = "native"
+command = "./guest"
+entrypoints = ["cli"]
+
+[capabilities.network]
+mode = "deny"
+"#
+        ),
+        settings: bookclerk_plugin_abi::SettingsSchema::default(),
+        artifacts: vec![PluginArtifact {
+            target: "any".into(),
+            url: format!("{ARTIFACT_BLOB_SCHEME}{}", digest("a")),
+            format: "tar.gz".into(),
+            archive_root: ".".into(),
+            archive_sha256: digest("a"),
+            payload_root_sha256: digest("b"),
+            executable: "guest".into(),
+        }],
+        publisher_verified: true,
+        grant_json: String::new(),
+        coordinate: String::new(),
+        installed_at: String::new(),
+        installed_by: String::new(),
+    }
+}
+
+#[tokio::test]
+async fn a_version_installed_into_the_library_goes_by_its_active_name() {
+    let (_state, app, library) = crate::auth::tests::phase2_harness(TOKEN).await;
+    let actor = ConfigActor::Bootstrap;
+    let key = INSTALLED;
+    for (version, name) in [("1.0.0", "Echo Books"), ("2.0.0", "Echo Plus")] {
+        add_plugin_version(&library, &actor, echo_version(key, version, name))
+            .await
+            .expect("a version");
+    }
+    activate_version(&library, &actor, key, "1.0.0", "node-a")
+        .await
+        .expect("an active version");
+    let names = read(&app, "/api/plugins/names").await;
+    assert_eq!(
+        names["names"][key], "Echo Books",
+        "not the newest, the active"
+    );
+
+    clear_install(&library, &actor, key).await.expect("removed");
+    let names = read(&app, "/api/plugins/names").await;
+    assert_eq!(names["names"][key], "Echo Plus", "its records keep a name");
 }

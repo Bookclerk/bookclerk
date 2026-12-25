@@ -20,10 +20,11 @@ pub(crate) struct PluginNamesResponse {
     names: BTreeMap<String, String>,
 }
 
-/// Lists the names of the plugins installed on this node, to show in place
-/// of the plugin keys and instance ids that jobs, deliveries and
-/// observability records carry. A plugin that is installed only on another
-/// node has no entry for its key.
+/// Lists the names of the plugins installed into the library or in this
+/// node's plugin folders, to show in place of the plugin keys and instance
+/// ids that jobs, deliveries and observability records carry. An uninstalled
+/// plugin keeps the name of its last version. A plugin that is only in
+/// another node's folders has no entry for its key.
 #[utoipa::path(
     get,
     path = "/api/plugins/names",

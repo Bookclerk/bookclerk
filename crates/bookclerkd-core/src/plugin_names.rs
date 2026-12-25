@@ -8,11 +8,11 @@
 //! that was removed, or runs on another branch) goes by
 //! [`plugin_key_short_name`], so a folder's path is never the answer.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use bookclerk_library::LibraryStore;
 use bookclerk_plugin_catalog::plugin_key_short_name;
-use bookclerk_plugin_host::PluginNaming;
+use bookclerk_plugin_host::{PluginManifest, PluginNaming};
 
 use crate::api::AppState;
 
@@ -55,7 +55,8 @@ pub fn store_id_of(stores: &StoreIds, plugin_key: &str) -> String {
 pub struct PluginNames(BTreeMap<String, String>);
 
 impl PluginNames {
-    /// The names of the installed `plugins`.
+    /// The names of the installed `plugins`; the last one given wins where
+    /// two share a key or an id.
     ///
     /// # Arguments
     ///
@@ -91,10 +92,11 @@ impl PluginNames {
         Self(names)
     }
 
-    /// Reads the packages installed here, and the names given to their
-    /// instances.
+    /// Reads the versions installed into the library, the packages in this
+    /// host's plugin folders, and the names given to their instances.
     ///
-    /// A package or a table that cannot be read is logged, and what it would
+    /// A version stays in the library after its plugin is uninstalled, so
+    /// what that plugin left behind keeps its name. A package or a table that cannot be read is logged, and what it would
     /// have named goes by its short name.
     ///
     /// # Arguments
@@ -103,7 +105,11 @@ impl PluginNames {
     /// * `library` - The library the instances are in.
     pub async fn load(state: &AppState, library: &LibraryStore) -> Self {
         let config = state.config.read().await.clone();
-        let plugins = if config.paths.is_none() {
+        let mut plugins = library_names(library).await.unwrap_or_else(|err| {
+            tracing::warn!(error = %err, "installed plugin versions could not be read");
+            Vec::new()
+        });
+        let packages = if config.paths.is_none() {
             Vec::new()
         } else {
             let found = bookclerk_config::task::spawn_blocking(move || {
@@ -122,6 +128,7 @@ impl PluginNames {
                 }
             }
         };
+        plugins.extend(packages);
         let instances = bookclerk_control_plane::list_all_plugin_instances(library)
             .await
             .unwrap_or_else(|err| {
@@ -158,6 +165,34 @@ impl PluginNames {
     pub fn into_map(self) -> BTreeMap<String, String> {
         self.0
     }
+}
+
+/// What the versions installed into the library call themselves, oldest
+/// first and the active ones last.
+///
+/// # Errors
+///
+/// Returns an error when the tables cannot be read. A manifest that no
+/// longer parses is left out.
+async fn library_names(library: &LibraryStore) -> bookclerk_library::Result<Vec<PluginNaming>> {
+    let active: HashSet<(String, String)> = bookclerk_control_plane::list_installs(library)
+        .await?
+        .into_iter()
+        .map(|install| (install.plugin_key, install.version))
+        .collect();
+    let mut versions = bookclerk_control_plane::list_versions(library, None).await?;
+    versions.reverse();
+    let (last, first): (Vec<_>, Vec<_>) = versions
+        .into_iter()
+        .partition(|row| active.contains(&(row.plugin_key.clone(), row.version.clone())));
+    Ok(first
+        .into_iter()
+        .chain(last)
+        .filter_map(|row| {
+            let manifest = PluginManifest::parse(&row.manifest_toml).ok()?;
+            Some(PluginNaming::new(row.plugin_key, manifest))
+        })
+        .collect())
 }
 
 #[cfg(test)]

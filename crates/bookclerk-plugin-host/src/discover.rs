@@ -379,7 +379,32 @@ pub struct PluginNaming {
     pub name: String,
 }
 
-/// What the installed plugins call themselves.
+impl PluginNaming {
+    /// What the plugin `manifest` describes calls itself.
+    ///
+    /// # Arguments
+    ///
+    /// * `plugin_key` - Its canonical plugin key.
+    /// * `manifest` - Its parsed `plugin.toml`.
+    #[must_use]
+    pub fn new(plugin_key: String, manifest: PluginManifest) -> Self {
+        let id = manifest.id;
+        let name = manifest
+            .name
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| id.clone());
+        Self {
+            plugin_key,
+            id,
+            name,
+        }
+    }
+}
+
+/// What the plugins in this host's plugin folders call themselves.
+///
+/// Versions installed into the library are not among them; the library keeps
+/// their manifests.
 ///
 /// Reads their manifests and receipts only: unlike [`discover_plugins`] it
 /// hashes no package, so a page may ask for names whenever it opens. The keys
@@ -406,17 +431,7 @@ pub fn installed_plugin_names(config: &Config) -> Result<Vec<PluginNaming>> {
                     return None;
                 }
             };
-            let id = plugin.manifest.id;
-            let name = plugin
-                .manifest
-                .name
-                .filter(|name| !name.trim().is_empty())
-                .unwrap_or_else(|| id.clone());
-            Some(PluginNaming {
-                plugin_key,
-                id,
-                name,
-            })
+            Some(PluginNaming::new(plugin_key, plugin.manifest))
         })
         .collect())
 }
