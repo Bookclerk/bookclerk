@@ -46,7 +46,7 @@ use symphonia::core::meta::{Metadata, MetadataLog};
 use symphonia::core::packet::Packet;
 use symphonia::core::units::{Duration, Time, TimeBase, Timestamp};
 
-use crate::ac3::{starts_cleanly, Changed, Watch, Watched};
+use crate::ac3::{self, starts_cleanly, Changed, Watch, Watched};
 use crate::amr::{is_amr, AmrReader};
 use crate::asf::{AsfFrom, AsfLayout, HEADER_OBJECT};
 use bookclerk_mp4::boxutil::{
@@ -83,10 +83,14 @@ fn sniff(head: &[u8]) -> bool {
 /// The speaker positions of `count` decoded channels.
 ///
 /// karbon-audio gives channels in the order of the WAVE channel mask but
-/// not the mask, so each count gets its usual layout. The first two are the
-/// front pair in every layout of more than one channel; a less usual layout
-/// only changes how the others fold to stereo, and none is lost.
-fn layout(count: u16) -> Channels {
+/// not the mask. `stated`, what the audio's own header says, is used when it
+/// has a speaker for every channel. Otherwise (AMR, older WMA, or E-AC-3
+/// with channels added by dependent frames) each count gets its usual
+/// layout.
+fn layout(count: u16, stated: Option<Position>) -> Channels {
+    if let Some(stated) = stated.filter(|stated| stated.bits().count_ones() == u32::from(count)) {
+        return Channels::Positioned(stated);
+    }
     let front = Position::FRONT_LEFT | Position::FRONT_RIGHT;
     let centre = front | Position::FRONT_CENTER;
     let side = Position::SIDE_LEFT | Position::SIDE_RIGHT;
@@ -562,10 +566,12 @@ impl KarbonReader {
         let read = read_head(&mut source, &mut head)?;
         let head = &head[..read];
         source.rewind()?;
+        let mut speakers = None;
         let (decoder, input) = if head == HEADER_OBJECT {
             // Checks the numbers the decoder computes with before it does.
             let layout = AsfLayout::read(&mut source).map_err(refused)?;
             source.rewind()?;
+            speakers = layout.speakers();
             let decoder = open_decoder(source.clone());
             let input = Input::Asf {
                 source,
@@ -577,13 +583,14 @@ impl KarbonReader {
             let decoder = AmrReader::open(source).map(|reader| Box::new(reader) as _);
             (decoder, Input::File)
         } else if head.starts_with(&AC3_SYNC) {
+            speakers = ac3::speakers(head);
             (open_decoder(Watched::new(source)), Input::File)
         } else {
             (open_decoder(source), Input::File)
         };
         let decoder = decoder.map_err(refused)?;
         let frames = decoder.estimated_total_frames();
-        Self::new(decoder, input, track_id, frames)
+        Self::new(decoder, input, track_id, frames, speakers)
     }
 
     /// Opens an AC-3 or E-AC-3 `track` of `format`, which reads `source`.
@@ -611,10 +618,11 @@ impl KarbonReader {
             reached: None,
         }));
         let (bytes, _) = TrackBytes::new(Arc::clone(&track)).map_err(refused)?;
+        let speakers = ac3::speakers(&bytes.kept);
         let decoder = open_decoder(bytes).map_err(refused)?;
         let rate = u64::from(decoder.spec().sample_rate);
         let frames = length.map(|ms| ms.saturating_mul(rate) / 1000);
-        Self::new(decoder, Input::Track(track), id, frames)
+        Self::new(decoder, Input::Track(track), id, frames, speakers)
     }
 
     /// A reader over `decoder`.
@@ -625,6 +633,7 @@ impl KarbonReader {
     /// * `input` - What it reads.
     /// * `track_id` - The container's id for the track.
     /// * `frames` - The length in samples per channel, when known.
+    /// * `speakers` - Where the audio says its speakers are, when it does.
     ///
     /// # Errors
     ///
@@ -634,6 +643,7 @@ impl KarbonReader {
         input: Input,
         track_id: u32,
         frames: Option<u64>,
+        speakers: Option<Position>,
     ) -> Result<Self> {
         let spec = decoder.spec();
         let rate = Some(spec.sample_rate).filter(|rate| (1..=MAX_SAMPLE_RATE_HZ).contains(rate));
@@ -647,7 +657,7 @@ impl KarbonReader {
         params
             .for_codec(CODEC_ID_PCM_F32LE)
             .with_sample_rate(spec.sample_rate)
-            .with_channels(layout(spec.channels));
+            .with_channels(layout(spec.channels, speakers));
         let mut track = Track::new(track_id);
         track
             .with_codec_params(CodecParameters::Audio(params))

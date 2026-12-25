@@ -46,6 +46,28 @@ fn the_sample_files_read_header_by_header() {
     }
 }
 
+/// Each mode names a speaker for each of its channels (table 4.3).
+#[test]
+fn a_header_says_where_its_speakers_are() {
+    let mut frame = fixtures::EAC3[..HEADER_LEN].to_vec();
+    for (mode, count) in (0u8..).zip([2, 1, 2, 3, 3, 4, 4, 5]) {
+        for lfe in [0, 1] {
+            frame[4] = frame[4] & 0xF0 | mode << 1 | lfe;
+            let speakers = speakers(&frame).unwrap();
+            assert_eq!(speakers.bits().count_ones(), count + u32::from(lfe));
+            assert_eq!(speakers.contains(Position::LFE1), lfe == 1);
+            assert_eq!(speakers.contains(Position::SIDE_LEFT), mode >= 6);
+            assert_eq!(
+                speakers.contains(Position::REAR_CENTER),
+                [4, 5].contains(&mode)
+            );
+        }
+    }
+    let quad = speakers(fixtures::AC3_QUAD).unwrap();
+    assert!(quad.contains(Position::SIDE_RIGHT) && !quad.contains(Position::FRONT_CENTER));
+    assert_eq!(speakers(&frame[1..]), None);
+}
+
 #[test]
 fn a_stream_that_keeps_its_layout_passes_whatever_the_damage() {
     for stream in [fixtures::AC3, fixtures::EAC3, fixtures::AC3_SURROUND] {
