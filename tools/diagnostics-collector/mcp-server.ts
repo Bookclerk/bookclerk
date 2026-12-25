@@ -22,6 +22,7 @@ import {
   run,
   utcDayOf,
 } from "./dashboard/db.ts";
+import { storedTriggerSummary } from "./dashboard/signature.ts";
 import { readStoredReport, type B2Access } from "./dashboard/storage.ts";
 import { telemetryOf, triageTelemetry, type TriageTelemetry } from "./report-telemetry.ts";
 import { asObject, type JsonObject } from "./json.ts";
@@ -474,6 +475,7 @@ async function listReportsTool(
           arch: r.arch,
           distro: r.distro,
           trigger: r.trigger,
+          title: r.title,
           signature_label: r.signature_label,
           route: r.route,
           rustc: r.rustc,
@@ -559,6 +561,9 @@ async function getReportTool(
     const value = k === "telemetry" ? reportTelemetrySummary(payload) : v;
     if (value !== undefined) Object.defineProperty(rest, k, { value, enumerable: true });
   }
+  // What tripped the report, as its title and counted groups of events.
+  const tripped = storedTriggerSummary(r.tripped);
+  const tripping = { title: r.title, tripped_by: tripped };
   const collector = (count: number): Record<string, unknown> => ({
     report_id: r.report_id,
     received_at: Number(r.received_at),
@@ -588,6 +593,7 @@ async function getReportTool(
     const submitted = {
       provenance: REPORT_PROVENANCE,
       truncated: false,
+      summary: sanitizeValue(tripping, ctx.allow, cuts),
       report: sanitizeValue(rest, ctx.allow, cuts),
       events: sanitizeValue(events.slice(a.eventOffset, a.eventOffset + count), ctx.allow, cuts),
     };
@@ -612,6 +618,7 @@ async function getReportTool(
     const slim = toolAnswer(c, {
       provenance: REPORT_PROVENANCE,
       truncated: true,
+      summary: sanitizeValue(tripping, ctx.allow, cuts2),
       report: sanitizeValue(rest, ctx.allow, cuts2),
       events: [],
     });

@@ -1345,6 +1345,7 @@ describe("pages", () => {
       await call(env, new Request(`${ORIGIN}/reports/${ID1}`, { headers: { cookie } }), b2)
     ).text();
     assert.match(report, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+    assert.match(report, /<h2>What tripped it <span class="note">1 event<\/span><\/h2>/);
     assert.match(report, /\[REDACTED\]/);
     assert.match(report, /0\.9\.0-rc\.2 <span class="fine">\(0123456789ab\)<\/span>/);
     assert.match(report, /<dt>Node limits<\/dt><dd>0\.25 CPU, 1 GiB, 2 visible CPUs<\/dd>/);
@@ -1479,6 +1480,7 @@ describe("pages", () => {
         report_id: same,
         issue_number: 412,
         source: "signature",
+        signature: null,
         linked_by: "ingest",
         linked_at: NOW,
       },
