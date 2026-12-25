@@ -2894,6 +2894,15 @@ stored.
   translation gives it neither title, cover nor price. A series stands with
   the first part of the page that lists one of its books, and its tile
   counts the books in that part's language.
+- **One card a work.** A person page lists works, not recordings:
+  `recordings` names each work's kinds of recording
+  ([tracks](#recording-tracks)), how many there are of each, whether
+  the library holds one and whether it is in a language the caller does not
+  read. The web app writes them on the work's card, so another form of a work
+  (an ebook is a `text` recording) adds words to a card and never a second
+  card. A recording neither held nor listed by a store is left out. A
+  translation the resolver could not tie to its original, as when only its
+  translated title is known, is a work of its own.
 - **Store text.** The description, image, store page and book count come
   from the fullest `store_entities` profile of the page's store ids. When
   none is listed, or the newest is more than seven days old, opening the

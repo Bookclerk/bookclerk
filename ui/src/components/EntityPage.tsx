@@ -55,7 +55,7 @@ import { formatDuration } from "@/lib/libraryFilters";
 import { useLiveRefresh } from "@/lib/live";
 import { rowOffersPlay } from "@/lib/playTarget";
 import { personSections } from "@/lib/personSections";
-import { languageName, recordingLabel } from "@/lib/recording";
+import { languageName, recordingLabel, workForms } from "@/lib/recording";
 import type { EntityRoute } from "@/lib/routes";
 import { useSimilarEntities } from "@/lib/similarEntities";
 import { titleDetailFromCatalog, type TitleDetail } from "@/lib/titleDetail";
@@ -485,6 +485,14 @@ export function EntityPage({
     }
   }
 
+  // A person's page lists each work once, so its card says what forms it
+  // comes in; a series page has a tab for each instead.
+  const formsOf = (workId: string | null | undefined): string | null => {
+    if (!loaded || loaded.kind === "series" || !workId) return null;
+    const work = loaded.page.recordings.find((r) => r.work_id === workId);
+    const group = loaded.page.other_languages.find((g) => g.work_ids.includes(workId));
+    return work ? workForms(work.recordings, group?.language ?? null) : null;
+  };
   const heldCard = (work: WorkSummary, eyebrow: string | null) => {
     const status = workStatus(work, work.listening, { personal: library.canListen, speed });
     const untouched = status.label === "Not started" || status.label === "Acquired";
@@ -497,6 +505,7 @@ export function EntityPage({
         coverPath={work.cover_path}
         eyebrow={eyebrow}
         note={`In your library, ${/^\d/.test(rest) ? rest : rest.toLowerCase()}`}
+        forms={formsOf(work.id)}
         match={work.taste_match}
         listening={work.listening}
         onOpen={() => openBook({ work: work.id }, { title: titleFromWork(work) })}
@@ -518,6 +527,7 @@ export function EntityPage({
         coverPath={card.cover_path}
         eyebrow={eyebrow}
         note={storeNote(card, wished)}
+        forms={formsOf(card.work_id)}
         match={card.taste_match}
         onOpen={() => {
           if (book) openBook(book, { title });

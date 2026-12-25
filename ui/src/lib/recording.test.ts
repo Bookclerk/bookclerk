@@ -7,6 +7,7 @@ import {
   recordingKey,
   recordingLabel,
   sameRecording,
+  workForms,
 } from "@/lib/recording";
 
 const narrated: RecordingTrack = { kind: "narration", abridged: false, language: "en" };
@@ -59,6 +60,38 @@ describe("recording", () => {
     expect(queueEntryKey({ work_id: "w", recording: narrated })).toBe("w#narration:full:en");
     expect(queueEntryKey({ work_id: "w", recording: narrated })).not.toBe(
       queueEntryKey({ work_id: "w", recording: dramatised }),
+    );
+  });
+
+  it("names the forms of a work on its one card", () => {
+    const count = (kind: "narration" | "dramatisation", language: string | null, n = 1) => ({
+      recording: { kind, abridged: false, language },
+      count: n,
+      held: false,
+      other_language: language !== null && language !== "en",
+    });
+    expect(workForms([count("narration", "en")], null, "en")).toBeNull();
+    // A reading in no known language is counted with the viewer's.
+    expect(workForms([count("narration", "en"), count("narration", null)], null, "en")).toBe(
+      "2 narrations",
+    );
+    expect(
+      workForms(
+        [
+          count("narration", "en", 2),
+          count("dramatisation", "en"),
+          count("narration", "de"),
+          count("narration", "fr"),
+        ],
+        null,
+        "en",
+      ),
+    ).toBe("2 narrations · Dramatized · Also in French and German");
+    expect(workForms([count("dramatisation", "en")], null, "en")).toBe("Dramatized");
+    // Under a language's own heading, that language is not named again.
+    expect(workForms([count("narration", "de")], "de", "en")).toBeNull();
+    expect(workForms([count("narration", "de"), count("narration", "es")], "de", "en")).toBe(
+      "Also in Spanish",
     );
   });
 });

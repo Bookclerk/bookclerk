@@ -90284,6 +90284,7 @@
           "series",
           "others",
           "other_languages",
+          "recordings",
           "collaborators",
           "genres"
         ],
@@ -90337,6 +90338,13 @@
               "$ref": "#/components/schemas/LanguageGroupJson"
             },
             "description": "The books of `held` and `others` in languages the caller does not\nread, one group a language, most books first. The caller's languages\nare those of their Discover shelves: the one chosen in Preferences,\nelse the ones they listen in. A book in none of the groups is in one\nof them, or in a language no store gave."
+          },
+          "recordings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkRecordingsJson"
+            },
+            "description": "What the works of `held` and `others` are recorded as, by work id:\neach work is listed once above, whatever forms it comes in. A work\nwhose recordings are of no known kind is left out."
           },
           "collaborators": {
             "type": "array",
@@ -95933,6 +95941,36 @@
               "$ref": "#/components/schemas/BranchAvailability"
             },
             "description": "Branches of this library that currently list this title (they\nanswered a catalog lookup for its work). Filled when the feed is\nread, never stored with it."
+          }
+        }
+      },
+      "RecordingCountJson": {
+        "type": "object",
+        "description": "One kind of recording of a work, with how many there are of it.",
+        "required": [
+          "recording",
+          "count",
+          "held",
+          "other_language"
+        ],
+        "properties": {
+          "recording": {
+            "$ref": "#/components/schemas/RecordingTrack",
+            "description": "The kind, whether it is abridged, and its language."
+          },
+          "count": {
+            "type": "integer",
+            "description": "Recordings of the kind the library holds or a store sells: two\nnarrators' readings are two.",
+            "example": 2,
+            "minimum": 0
+          },
+          "held": {
+            "type": "boolean",
+            "description": "Whether the library holds one of them."
+          },
+          "other_language": {
+            "type": "boolean",
+            "description": "Whether it is in a language the caller does not read."
           }
         }
       },
@@ -103351,6 +103389,28 @@
             "description": "That edition's runtime in milliseconds, once a player reported it.",
             "example": 40920000,
             "minimum": 0
+          }
+        }
+      },
+      "WorkRecordingsJson": {
+        "type": "object",
+        "description": "What one work of a person page is recorded as, so its one card can name\nevery form of it.",
+        "required": [
+          "work_id",
+          "recordings"
+        ],
+        "properties": {
+          "work_id": {
+            "type": "string",
+            "description": "The work, one of `held` or `others`.",
+            "example": "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b"
+          },
+          "recordings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RecordingCountJson"
+            },
+            "description": "Its kinds of recording, the ones the library holds first."
           }
         }
       },

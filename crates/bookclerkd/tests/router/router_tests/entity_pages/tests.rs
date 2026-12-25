@@ -494,6 +494,26 @@ async fn an_author_page_sets_books_in_other_languages_apart() {
         .find(|c| c["title"] == "Destination: Void")
         .expect("the work sold in both");
     assert_eq!(both["candidate_product_id"], "T005", "{both}");
+    // Its one card names both recordings.
+    let recordings = page["recordings"]
+        .as_array()
+        .expect("recordings")
+        .iter()
+        .find(|r| r["work_id"] == both["work_id"])
+        .and_then(|r| r["recordings"].as_array())
+        .expect("the work's recordings");
+    let mut forms: Vec<_> = recordings
+        .iter()
+        .map(|r| {
+            assert_eq!((&r["count"], &r["held"]), (&1.into(), &false.into()));
+            (
+                r["recording"]["language"].as_str().expect("language"),
+                r["other_language"].as_bool().expect("flag"),
+            )
+        })
+        .collect();
+    forms.sort_unstable();
+    assert_eq!(forms, [("en", false), ("es", true)], "{page}");
 
     // The language chosen in Preferences replaces it, and every language
     // sets no book apart.

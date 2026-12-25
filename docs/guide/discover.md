@@ -132,6 +132,10 @@ you listen in when you haven't chosen one. With **All languages** chosen, no
 book is set apart. A book whose store doesn't say its language stays with
 yours, and a book sold in your language and others is shown in yours.
 
+Each book is listed once, however many ways you can get it. When there is
+more than one narration, a dramatization or a translation, its card says so,
+as in **2 narrations · Dramatized · Also in German**.
+
 On a wide enough
 card you can play a book of yours, or hear a sample of a store's book and
 add it to your wishlist, without opening it. Books on your wishlist say so.

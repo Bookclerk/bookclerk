@@ -749,6 +749,36 @@ const TRANSLATIONS = [
   taste_match: 70 - i * 6,
 }));
 
+/**
+ * One kind of recording on an author's page.
+ *
+ * @param kind - Narration or dramatisation.
+ * @param language - Its language code.
+ * @param count - How many recordings of the kind there are.
+ * @param held - Whether the library has one.
+ * @returns The row as the server sends it.
+ */
+function recordingCount(
+  kind: "narration" | "dramatisation",
+  language: string,
+  count: number,
+  held: boolean,
+) {
+  return {
+    recording: { kind, abridged: false, language },
+    count,
+    held,
+    other_language: language !== "en",
+  };
+}
+
+/** What The Hound of the Baskervilles is recorded as. */
+const HOUND_RECORDINGS = [
+  recordingCount("narration", "en", 2, true),
+  recordingCount("dramatisation", "en", 1, false),
+  recordingCount("narration", "fr", 1, false),
+];
+
 /** Sessions the Account tab lists. */
 const SESSIONS = [
   {
@@ -3266,6 +3296,13 @@ function entityAnswer(pathname: string, role: string | null): Answer | undefined
           const work_ids = translated.filter((c) => c.language === language).map((c) => c.work_id);
           return work_ids.length > 0 ? [{ language, work_ids }] : [];
         }),
+        recordings: held.map((b) => ({
+          work_id: b.id,
+          recordings:
+            translated.length > 0 && b.id === "w-hound"
+              ? HOUND_RECORDINGS
+              : [recordingCount("narration", "en", 1, true)],
+        })),
         ...averageMatch([...held.map((b) => MATCHES[b.id]), ...others.map(({ i }) => 86 - i * 3)]),
         collaborators: [...partners.entries()].map(([n, works]) => ({
           id: entityId("ctb", n),

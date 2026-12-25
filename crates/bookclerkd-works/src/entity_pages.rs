@@ -25,7 +25,8 @@ use bookclerk_control_plane::AdminControl;
 use bookclerk_discover::{MissingPrice, Recommendation, ShelfLanguages};
 use bookclerk_library::{
     BiographyBody, BrowseKind, EntityBrowseCursor, EntityRef, EntityStoreText, Follow, FollowKind,
-    LibraryStore, MatchPercent, PersonRole, RecordingTrack, TrackGroup, WorkFacet, WorkScope,
+    LibraryStore, MatchPercent, PersonRole, RecordingTrack, TrackGroup, WorkFacet, WorkRecording,
+    WorkScope,
 };
 use serde::{Deserialize, Serialize};
 
@@ -297,6 +298,32 @@ pub(crate) struct LanguageGroupJson {
     work_ids: Vec<String>,
 }
 
+/// What one work of a person page is recorded as, so its one card can name
+/// every form of it.
+#[derive(Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub(crate) struct WorkRecordingsJson {
+    /// The work, one of `held` or `others`.
+    #[schema(example = "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b")]
+    work_id: String,
+    /// Its kinds of recording, the ones the library holds first.
+    recordings: Vec<RecordingCountJson>,
+}
+
+/// One kind of recording of a work, with how many there are of it.
+#[derive(Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub(crate) struct RecordingCountJson {
+    /// The kind, whether it is abridged, and its language.
+    recording: RecordingTrack,
+    /// Recordings of the kind the library holds or a store sells: two
+    /// narrators' readings are two.
+    #[schema(example = 2)]
+    count: usize,
+    /// Whether the library holds one of them.
+    held: bool,
+    /// Whether it is in a language the caller does not read.
+    other_language: bool,
+}
+
 /// A person a page names with a count of shared books.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub(crate) struct CollaboratorJson {
@@ -361,6 +388,10 @@ pub struct PersonPageJson {
     /// else the ones they listen in. A book in none of the groups is in one
     /// of them, or in a language no store gave.
     other_languages: Vec<LanguageGroupJson>,
+    /// What the works of `held` and `others` are recorded as, by work id:
+    /// each work is listed once above, whatever forms it comes in. A work
+    /// whose recordings are of no known kind is left out.
+    recordings: Vec<WorkRecordingsJson>,
     /// Who they make books with, most books first, without themselves: on an
     /// author page the narrators of their books, on a narrator page the
     /// authors they read.
@@ -545,27 +576,22 @@ pub(crate) async fn caller_languages(
 /// it: one of them the caller reads, or of no known language, keeps it out
 /// of every group. A store card is in the language it is sold in.
 ///
-/// # Errors
+/// # Arguments
 ///
-/// A 500 when the held recordings cannot be read.
-async fn other_languages(
-    library: &LibraryStore,
+/// * `visible` - The page's works.
+/// * `recordings` - Their recordings ([`LibraryStore::work_recordings`]).
+/// * `languages` - The caller's languages.
+fn other_languages(
     visible: &VisibleWorks,
+    recordings: &BTreeMap<String, Vec<WorkRecording>>,
     languages: &ShelfLanguages,
-    route: &str,
-) -> Result<Vec<LanguageGroupJson>, WorksError> {
-    if *languages == ShelfLanguages::Every {
-        return Ok(Vec::new());
-    }
-    let held: Vec<String> = visible.held.keys().cloned().collect();
-    let recordings = library
-        .work_recordings(&held)
-        .await
-        .map_err(|e| read_failed(route, &e))?;
+) -> Vec<LanguageGroupJson> {
     let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (work, recordings) in recordings {
+    for work in visible.held.keys() {
         let others: Option<BTreeSet<String>> = recordings
-            .iter()
+            .get(work)
+            .into_iter()
+            .flatten()
             .filter(|r| r.held)
             .map(|r| {
                 let language = r.track.as_ref().and_then(|t| t.language.as_deref());
@@ -573,7 +599,7 @@ async fn other_languages(
             })
             .collect();
         if let Some(language) = others.and_then(|codes| codes.into_iter().next()) {
-            groups.entry(language).or_default().push(work);
+            groups.entry(language).or_default().push(work.clone());
         }
     }
     for (work, card) in &visible.cards {
@@ -587,7 +613,58 @@ async fn other_languages(
         .collect();
     // Already by code; a stable sort keeps that order among equal counts.
     groups.sort_by_key(|g| std::cmp::Reverse(g.work_ids.len()));
-    Ok(groups)
+    groups
+}
+
+/// The kinds of recording of each work, the held ones first, then the ones
+/// there are most of.
+///
+/// A recording the library neither holds nor knows a store listing of is
+/// left out: nobody can get it here.
+///
+/// # Arguments
+///
+/// * `recordings` - The recordings of the page's works
+///   ([`LibraryStore::work_recordings`]).
+/// * `languages` - The caller's languages.
+fn recording_counts(
+    recordings: BTreeMap<String, Vec<WorkRecording>>,
+    languages: &ShelfLanguages,
+) -> Vec<WorkRecordingsJson> {
+    let mut out = Vec::new();
+    for (work_id, recordings) in recordings {
+        let mut counts: Vec<RecordingCountJson> = Vec::new();
+        for recording in recordings {
+            if !recording.held && recording.listing_ids.is_empty() {
+                continue;
+            }
+            let Some(track) = recording.track else {
+                continue;
+            };
+            if let Some(known) = counts.iter_mut().find(|c| c.recording == track) {
+                known.count += 1;
+                known.held |= recording.held;
+            } else {
+                counts.push(RecordingCountJson {
+                    other_language: languages
+                        .other_language(track.language.as_deref())
+                        .is_some(),
+                    recording: track,
+                    count: 1,
+                    held: recording.held,
+                });
+            }
+        }
+        if counts.is_empty() {
+            continue;
+        }
+        counts.sort_by_key(|c| std::cmp::Reverse((c.held, c.count)));
+        out.push(WorkRecordingsJson {
+            work_id,
+            recordings: counts,
+        });
+    }
+    out
 }
 
 /// A 404 that reads the same for a missing and a hidden page.
@@ -1313,7 +1390,18 @@ pub(crate) async fn get_person_page(
     )
     .await?;
     collaborators.truncate(MAX_COLLABORATORS);
-    let other_languages = other_languages(&library, &visible, &languages, ROUTE).await?;
+    let shown: Vec<String> = visible
+        .held
+        .keys()
+        .chain(visible.cards.keys())
+        .cloned()
+        .collect();
+    let recordings = library
+        .work_recordings(&shown)
+        .await
+        .map_err(|e| read_failed(ROUTE, &e))?;
+    let other_languages = other_languages(&visible, &recordings, &languages);
+    let recordings = recording_counts(recordings, &languages);
     let taste_match = visible.taste_match();
     let mut held: Vec<WorkSummaryJson> = visible.held.into_values().collect();
     held.sort_by(|a, b| {
@@ -1368,6 +1456,7 @@ pub(crate) async fn get_person_page(
         series,
         others,
         other_languages,
+        recordings,
         collaborators,
         genres,
     }))
