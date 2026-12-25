@@ -617,6 +617,13 @@ fn each_set_of_destinations_keeps_its_place() {
         }
     }
     assert_eq!((walk.filled, walk.others.len()), (6, 1));
+    // `b` ends the job: what `a` had begun is named, not taken as done.
+    walk.place.failed = 0;
+    let err = walk.clone().finish().unwrap_err().to_string();
+    assert!(
+        err.starts_with("filled=6 failed=0; not finished: a;"),
+        "{err}"
+    );
     for n in 0..2 * MAX_OTHER_PLACES {
         walk.go_on_with(set(&n.to_string()));
     }

@@ -181,19 +181,33 @@ impl FillWalk {
     ///
     /// # Errors
     ///
-    /// Returns [`JobFailedForGood`] when a destination still lacks a title:
+    /// Returns [`JobFailedForGood`] when a destination still lacks a title,
+    /// or was begun and is not deployed where the walk ended:
     /// running the same walk again at once would meet the same trouble.
     fn finish(self) -> anyhow::Result<String> {
         let FillPlace {
+            destinations,
             failed,
             unreachable,
             ..
         } = self.place;
+        // Ones another node was filling, or that were undeployed meanwhile.
+        let unfinished: BTreeSet<String> = self
+            .others
+            .into_iter()
+            .flat_map(|place| place.destinations)
+            .filter(|id| !destinations.contains(id))
+            .collect();
         let mut detail = format!("filled={} failed={failed}", self.filled);
+        let complete = failed == 0 && unreachable.is_empty();
         if !unreachable.is_empty() {
             let ids: Vec<String> = unreachable.into_iter().collect();
             detail.push_str(&format!("; did not answer: {}", ids.join(", ")));
-        } else if failed == 0 {
+        }
+        if !unfinished.is_empty() {
+            let ids: Vec<String> = unfinished.into_iter().collect();
+            detail.push_str(&format!("; not finished: {}", ids.join(", ")));
+        } else if complete {
             return Ok(detail);
         }
         Err(JobFailedForGood(format!("{detail}; fill again to try what is left")).into())

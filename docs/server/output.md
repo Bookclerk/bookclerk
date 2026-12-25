@@ -1123,7 +1123,8 @@ The fill runs as one job on a host that has the library's destinations:
   with how many there are. Run the fill again to try them again. A
   destination that did not answer is named the same way.
 - A destination you add while it runs is filled too, when the host running
-  the fill has it.
+  the fill has it. When hosts with different destinations took turns at the
+  fill, the one that ends it names the destinations it could not finish.
 
 An acquire run gives a destination the books it lacks too, so with
 `library.auto_acquire` on, the library's own books get there without a
