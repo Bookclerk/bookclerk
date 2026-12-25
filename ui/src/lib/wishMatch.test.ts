@@ -70,6 +70,23 @@ describe("the wish behind a search row", () => {
     expect(wishlistUuidForRec(list, other)).toBeNull();
   });
 
+  it("tells authors of one last name apart, also under a key made from the title", () => {
+    const key = "soft:home";
+    const mine = wish({ title: "Home", authors: "Toni Morrison", work_key: key });
+    const by = (authors: string) => ({ title: "Home", authors, work_key: key });
+    for (const [authors, same] of [
+      ["Jane Morrison", false],
+      ["Marilynne Robinson", false],
+      ["T. Morrison", true],
+      ["Morrison", true],
+    ] as const) {
+      expect(wishMatchesHit(mine, row(by(authors)))).toBe(same);
+      expect(wishlistUuidForRec([mine], card(by(authors)))).toBe(same ? "u1" : null);
+    }
+    const isbn = wish({ title: "Home", authors: "Toni Morrison", work_key: "isbn:1" });
+    expect(wishMatchesHit(isbn, row({ ...by("A. Nother"), work_key: "isbn:1" }))).toBe(true);
+  });
+
   it("is an open one", () => {
     const closed = wish({ title: "Kidnapped", status: "done" as TitleRequest["status"] });
     expect(wishlistUuidForHit([closed], row({}))).toBeNull();

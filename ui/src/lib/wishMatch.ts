@@ -61,39 +61,75 @@ function sameEdition(
   return !!card.isbn && req.work_key === `isbn:${normalizeIsbn(card.isbn)}`;
 }
 
+/** What tells an author's name apart in the spellings stores use. */
+interface AuthorName {
+  /** The last name, in small letters without marks. */
+  last: string;
+  /** The first letters of the other names; empty when none is given. */
+  initials: string[];
+}
+
 /**
- * The last names in a list of authors, in small letters without marks, so
- * `J.R.R. Tolkien` and `J. R. R. Tolkien` compare.
+ * The names in a list of authors, so that `J.R.R. Tolkien`, `J. R. R.
+ * Tolkien` and `Tolkien` compare.
  *
  * @param authors - The authors, as a store lists them.
  * @returns The names; none when no author is known.
  */
-function lastNames(authors: string | null | undefined): string[] {
-  return (authors ?? "")
-    .split(/[,;&]/)
-    .map((name) => name.trim().split(/\s+/).at(-1) ?? "")
-    .map((name) =>
-      name
-        .normalize("NFD")
-        .replace(/[^\p{L}]/gu, "")
-        .toLowerCase(),
-    )
-    .filter((name) => name !== "");
+function authorNames(authors: string | null | undefined): AuthorName[] {
+  return (authors ?? "").split(/[,;&]/).flatMap((name) => {
+    const words = name
+      .normalize("NFD")
+      .toLowerCase()
+      .split(/[\s.]+/)
+      .map((word) => word.replace(/[^\p{L}]/gu, ""))
+      .filter((word) => word !== "");
+    const last = words.pop();
+    return last ? [{ last, initials: words.map((word) => word.charAt(0)) }] : [];
+  });
 }
 
 /**
- * Whether a wish and a card have the same title, and no authors that say
- * they are different books: two books may share a title, and pressing the
- * heart of one must not take the other off the wishlist.
+ * Whether a wish and a card may be by the same author: one name of each has
+ * the same last name and, where both give more than that, an initial in
+ * common.
  *
  * @param req - One of the viewer's wishes.
- * @param card - The card's title and authors.
+ * @param card - The card's authors.
+ * @returns `false` only when both name authors and none can be the same.
+ */
+function mayShareAuthor(req: TitleRequest, card: { authors: string | null }): boolean {
+  const [wished, shown] = [authorNames(req.authors), authorNames(card.authors)];
+  if (!wished.length || !shown.length) return true;
+  return wished.some((a) =>
+    shown.some(
+      (b) =>
+        a.last === b.last &&
+        (!a.initials.length ||
+          !b.initials.length ||
+          a.initials.some((initial) => b.initials.includes(initial))),
+    ),
+  );
+}
+
+/**
+ * Whether a wish and a card have the same key or title, and no authors that
+ * say they are different books: two books may share a title, and pressing
+ * the heart of one must not take the other off the wishlist. A `soft:` key
+ * is made from the title, so it says no more than the title does.
+ *
+ * @param req - One of the viewer's wishes.
+ * @param card - The card's key, title and authors.
  * @returns Whether they may be one book.
  */
-function sameTitle(req: TitleRequest, card: { title: string; authors: string | null }): boolean {
-  if (req.title.trim().toLowerCase() !== card.title.trim().toLowerCase()) return false;
-  const [wished, shown] = [lastNames(req.authors), lastNames(card.authors)];
-  return !wished.length || !shown.length || wished.some((name) => shown.includes(name));
+function sameKeyOrTitle(
+  req: TitleRequest,
+  card: { work_key?: string; title: string; authors: string | null },
+): boolean {
+  const sameKey = !!req.work_key && req.work_key === card.work_key;
+  if (sameKey && !req.work_key.startsWith("soft:")) return true;
+  const named = sameKey || req.title.trim().toLowerCase() === card.title.trim().toLowerCase();
+  return named && mayShareAuthor(req, card);
 }
 
 /**
@@ -121,8 +157,7 @@ export function wishMatchesRec(req: TitleRequest, rec: Recommendation): boolean 
   if (sameEdition(req, rec)) return true;
   if (req.recording) return false;
   if (req.work_id && rec.work_id && req.work_id === rec.work_id) return true;
-  if (req.work_key && rec.work_key && req.work_key === rec.work_key) return true;
-  return sameTitle(req, rec);
+  return sameKeyOrTitle(req, rec);
 }
 
 /**
@@ -138,8 +173,7 @@ export function wishMatchesHit(req: TitleRequest, hit: CatalogSearchHit): boolea
   if (req.status !== "open") return false;
   if (sameEdition(req, hit)) return true;
   if (req.recording) return false;
-  if (req.work_key && hit.work_key && req.work_key === hit.work_key) return true;
-  return sameTitle(req, hit);
+  return sameKeyOrTitle(req, hit);
 }
 
 /**
