@@ -5,7 +5,7 @@
 //! another store only when an output that re-encodes or repackages audio
 //! can read it. The answers follow the crate's decode front: the
 //! Symphonia features this crate enables, FDK for every AAC profile,
-//! libopus for Opus, and karbon-audio for AC-3, E-AC-3, WMA and AMR. The daemon serves the same report at
+//! kodecs-opus for Opus, and karbon-audio for AC-3, E-AC-3, WMA and AMR. The daemon serves the same report at
 //! `GET /api/status/media` and the CLI prints it with
 //! `bookclerk media capabilities`.
 
@@ -52,7 +52,7 @@ pub enum OutputEncoding {
     AacLcM4b,
     /// MP3, through LAME.
     Mp3,
-    /// Opus in an Ogg file, through libopus.
+    /// Opus in an Ogg file, through kodecs-opus.
     Opus,
 }
 

@@ -45,8 +45,9 @@ a later change supersedes one, its **Status** says so.
 - [FDK AAC and the license exception](fdk-aac-exception.md): the AAC
   library stays under an added permission, and only the media worker links
   codecs.
-- [Audio decoders in Rust](rust-audio-decoders.md): WMA, AC-3, E-AC-3 and
-  AMR decode in Rust, and FFmpeg is only a test reference.
+- [Audio codecs in Rust](rust-audio-decoders.md): every codec but the
+  MP3 encoder is Rust, and FFmpeg, FDK AAC and libopus in C are only test
+  references.
 - [Event delivery model](event-delivery-model.md): events fan out to
   every subscriber, jobs have one handler, and subscriptions follow
   deployments.

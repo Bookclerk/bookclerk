@@ -129,7 +129,7 @@ impl SampleCodec {
     }
 }
 
-/// The rates libopus encodes at, in Hz.
+/// The rates Opus encodes at, in Hz.
 const OPUS_RATES_HZ: [u32; 5] = [8_000, 12_000, 16_000, 24_000, 48_000];
 
 /// The rates a sample is encoded in AAC-LC at, in Hz.
@@ -489,7 +489,7 @@ pub fn opus_packets_per_page(packet_bytes: u64) -> u64 {
     (255 / (packet_bytes / 255 + 1)).clamp(1, OPUS_PACKETS_PER_PAGE)
 }
 
-/// libopus's look-ahead in `Application::Audio` at `rate_hz`, in samples:
+/// The Opus encoder's look-ahead in `Application::Audio` at `rate_hz`, in samples:
 /// 6.5 ms.
 #[must_use]
 pub fn opus_lookahead(rate_hz: u32) -> u64 {

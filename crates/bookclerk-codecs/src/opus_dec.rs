@@ -1,7 +1,7 @@
-//! Opus decoding through libopus, plugged into Symphonia.
+//! Opus decoding, plugged into Symphonia.
 //!
 //! Symphonia demuxes Ogg Opus (RFC 7845) but has no Opus decoder. This
-//! wraps libopus's decoder (through the safe `opusic-c` bindings) in
+//! wraps the one in `kodecs-opus`, a port of libopus to safe Rust, in
 //! Symphonia's decoder traits so it slots into the codec registry the
 //! decode front ([`crate::decode`]) uses, the way FDK does for AAC.
 //!
@@ -12,9 +12,7 @@
 //! is known to ship. Output is always 48 kHz, the rate every Opus stream
 //! decodes at, whatever input rate the header records.
 
-use std::sync::{Mutex, PoisonError};
-
-use opusic_c::{Channels as OpusChannels, Decoder, SampleRate};
+use kodecs_opus::{Decoder, Mapping};
 use symphonia::core::audio::{
     AsGenericAudioBufferRef, AudioBuffer, AudioSpec, Channels, GenericAudioBufferRef, Position,
 };
@@ -39,7 +37,7 @@ const SUPPORTED: &[SupportedAudioCodec] = &[SupportedAudioCodec {
     id: CODEC_ID_OPUS,
     info: CodecInfo {
         short_name: "opus",
-        long_name: "Opus (libopus)",
+        long_name: "Opus (kodecs-opus)",
         profiles: &[],
     },
 }];
@@ -114,15 +112,6 @@ impl OpusHead {
         })
     }
 
-    /// The decoder's channel setting for this stream.
-    fn opus_channels(self) -> OpusChannels {
-        if self.channels == 1 {
-            OpusChannels::Mono
-        } else {
-            OpusChannels::Stereo
-        }
-    }
-
     /// The Symphonia layout of the decoded output.
     fn layout(self) -> Channels {
         if self.channels == 1 {
@@ -133,13 +122,10 @@ impl OpusHead {
     }
 }
 
-/// A Symphonia audio decoder backed by libopus.
+/// A Symphonia audio decoder backed by `kodecs-opus`.
 pub(crate) struct OpusDecoder {
-    /// The libopus decoder, at 48 kHz in the header's channel count.
-    /// Symphonia decoders must be `Sync` and the libopus handle is only
-    /// `Send`; every use goes through `&mut self` ([`Mutex::get_mut`]), so
-    /// the lock is never taken.
-    decoder: Mutex<Decoder>,
+    /// The Opus decoder, at 48 kHz in the header's channel count.
+    decoder: Decoder,
     /// The header the decoder was configured from, kept for
     /// [`AudioDecoder::reset`].
     head: OpusHead,
@@ -158,7 +144,7 @@ impl OpusDecoder {
     /// # Errors
     ///
     /// An unsupported-codec error when the track is not Opus, its header is
-    /// missing or refused ([`OpusHead::parse`]), or libopus will not start.
+    /// missing or refused ([`OpusHead::parse`]), or the decoder will not start.
     fn try_new(params: &AudioCodecParameters) -> Result<Self> {
         if params.codec != CODEC_ID_OPUS {
             return unsupported_error("opus: not an Opus track");
@@ -167,7 +153,7 @@ impl OpusDecoder {
         let decoder = configured_decoder(head)?;
         let spec = AudioSpec::new(OPUS_RATE_HZ, head.layout());
         Ok(Self {
-            decoder: Mutex::new(decoder),
+            decoder,
             head,
             params: params.clone(),
             pcm: vec![0.0; MAX_PACKET_FRAMES * usize::from(head.channels)],
@@ -179,20 +165,15 @@ impl OpusDecoder {
     ///
     /// # Errors
     ///
-    /// A decode error for an empty packet (which libopus would conceal as a
-    /// lost one) or one libopus refuses.
+    /// A decode error for an empty packet (which the decoder would conceal
+    /// as a lost one) or one it refuses.
     fn decode_inner(&mut self, data: &[u8]) -> Result<()> {
         self.buf.clear();
         if data.is_empty() {
             return decode_error("opus: empty packet");
         }
-        let decoder = self
-            .decoder
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner);
-        let frames = match decoder.decode_float_to_slice(data, &mut self.pcm, false) {
-            Ok(frames) => frames,
-            Err(err) => return decode_error(err.message()),
+        let Ok(frames) = self.decoder.decode_float(data, &mut self.pcm) else {
+            return decode_error("opus: packet the decoder refuses");
         };
         let width = usize::from(self.head.channels);
         let Some(samples) = frames.checked_mul(width).filter(|n| *n <= self.pcm.len()) else {
@@ -209,18 +190,20 @@ impl OpusDecoder {
     }
 }
 
-/// Starts a libopus decoder for `head`, with its output gain applied.
+/// Starts a decoder for `head`, with its output gain applied.
 ///
 /// # Errors
 ///
-/// An unsupported-codec error when libopus refuses the channel count or
-/// the gain.
+/// An unsupported-codec error when the channel count or the gain is
+/// refused.
 fn configured_decoder(head: OpusHead) -> Result<Decoder> {
-    let Ok(mut decoder) = Decoder::new(head.opus_channels(), SampleRate::Hz48000) else {
+    let Ok(mut decoder) =
+        Mapping::family0(head.channels).and_then(|mapping| Decoder::new(OPUS_RATE_HZ, &mapping))
+    else {
         return unsupported_error("opus: decoder refused the stream layout");
     };
-    // libopus takes the gain in the header's own unit (Q7.8 dB).
-    if decoder.set_gain(i32::from(head.output_gain)).is_err() {
+    // It takes the gain in the header's own unit (Q7.8 dB).
+    if decoder.set_gain(head.output_gain).is_err() {
         return unsupported_error("opus: decoder refused the output gain");
     }
     Ok(decoder)
@@ -233,7 +216,7 @@ impl AudioDecoder for OpusDecoder {
         // so a refusal here would be an allocation failure: keep the old
         // decoder then.
         if let Ok(decoder) = configured_decoder(self.head) {
-            self.decoder = Mutex::new(decoder);
+            self.decoder = decoder;
         }
         self.buf.clear();
     }

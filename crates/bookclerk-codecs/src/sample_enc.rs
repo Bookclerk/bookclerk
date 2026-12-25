@@ -13,11 +13,11 @@
 //! the host computes the same size from the same facts, so it can answer
 //! with `Content-Length` and serve byte ranges while the cut runs.
 
-use opusic_c::{Application, Bitrate, Channels as OpusChannels, Encoder, SampleRate};
+use kodecs_opus::{Application, Encoder};
 
 use crate::aac_enc::AacStream;
 use crate::mp3::Mp3Stream;
-use crate::opus_enc::ogg_crc;
+use crate::opus_enc::{ogg_crc, opus_error};
 use crate::resample::Resampler;
 use bookclerk_media::sample::{
     opus_lookahead, opus_packets_per_page, AAC_FRAME_SAMPLES, OPUS_PACKET_MS, OPUS_VENDOR,
@@ -48,7 +48,7 @@ pub(crate) struct SampleEncoder {
 enum Inner {
     /// LAME, and the gate holding it to its layout.
     Mp3(Mp3Stream, Option<ExactBytes>),
-    /// libopus and its Ogg pages.
+    /// The Opus encoder and its Ogg pages.
     Opus(Box<OpusPages>),
     /// FDK-AAC, and the frames its layout still owes and their size.
     Aac(AacStream, Option<(u64, usize)>),
@@ -306,10 +306,16 @@ impl ExactBytes {
     }
 }
 
-/// libopus in hard constant bit rate, its packets laid on Ogg pages.
+/// Opus packets of one size, laid on Ogg pages.
+///
+/// The encoder only writes packets of varying size, so each gets a buffer
+/// of the wanted size, which it doesn't pass, and is padded to that size
+/// ([`pad_packet`]). From about 64 kbit/s it fills the buffer.
 struct OpusPages {
     /// The encoder.
     encoder: Encoder,
+    /// Interleaved channels: 1 or 2.
+    channels: u8,
     /// Interleaved samples per packet.
     frame: usize,
     /// Samples per channel per packet.
@@ -319,8 +325,6 @@ struct OpusPages {
     scale: u64,
     /// The encoder's look-ahead, in samples at its rate.
     lookahead: u64,
-    /// Bytes every packet has.
-    packet_bytes: usize,
     /// Packets on a full page.
     per_page: usize,
     /// Samples not yet a whole packet.
@@ -335,7 +339,8 @@ struct OpusPages {
     layout: Option<(u64, u64)>,
     /// The next page's sequence number.
     sequence: u32,
-    /// Buffer libopus writes one packet into.
+    /// Buffer the encoder writes one packet into, as long as every packet
+    /// of the sample is.
     scratch: Vec<u8>,
 }
 
@@ -344,45 +349,18 @@ impl OpusPages {
     ///
     /// # Errors
     ///
-    /// [`MediaError::Native`] when libopus refuses a setting or its
+    /// [`MediaError::Native`] when the encoder refuses a setting or its
     /// look-ahead is not the one the layout assumes.
     fn new(encoding: SampleEncoding, layout: Option<SampleLayout>) -> Result<(Self, Vec<u8>)> {
-        let rate = match encoding.rate_hz {
-            8_000 => SampleRate::Hz8000,
-            12_000 => SampleRate::Hz12000,
-            16_000 => SampleRate::Hz16000,
-            24_000 => SampleRate::Hz24000,
-            48_000 => SampleRate::Hz48000,
-            other => {
-                return Err(MediaError::Native(format!(
-                    "opus cannot encode at {other} Hz"
-                )))
-            }
-        };
-        let channels = if encoding.channels == 1 {
-            OpusChannels::Mono
-        } else {
-            OpusChannels::Stereo
-        };
-        let opus_error = |what: &str, err: opusic_c::ErrorCode| {
-            MediaError::Native(format!("opus {what}: {}", err.message()))
-        };
-        let mut encoder = Encoder::new(channels, rate, Application::Audio)
+        let mut encoder = Encoder::new(encoding.rate_hz, encoding.channels, Application::Audio)
             .map_err(|err| opus_error("encoder", err))?;
         encoder
-            .set_bitrate(Bitrate::Value(encoding.bitrate_bps))
+            .set_bitrate(encoding.bitrate_bps)
             .map_err(|err| opus_error("bitrate", err))?;
-        encoder
-            .set_vbr(false)
-            .map_err(|err| opus_error("cbr", err))?;
-        encoder
-            .set_complexity(10)
-            .map_err(|err| opus_error("complexity", err))?;
-        let lookahead = u64::from(
-            encoder
-                .get_look_ahead()
-                .map_err(|err| opus_error("look-ahead", err))?,
-        );
+        let lookahead = encoder
+            .lookahead()
+            .map_err(|err| opus_error("look-ahead", err))?;
+        let lookahead = u64::try_from(lookahead).unwrap_or(u64::MAX);
         if lookahead != opus_lookahead(encoding.rate_hz) {
             return Err(MediaError::Native(format!(
                 "opus look-ahead {lookahead} is not the {} a sample assumes",
@@ -391,22 +369,23 @@ impl OpusPages {
         }
         let scale = u64::from(48_000 / encoding.rate_hz);
         let per_packet = u64::from(encoding.rate_hz * OPUS_PACKET_MS / 1000);
-        let packet_bytes = u64::from(encoding.bitrate_bps / 400);
+        let packet_bytes = encoding.bitrate_bps / 400;
+        let buffer = usize::try_from(packet_bytes).unwrap_or(0);
         let mut pages = Self {
             encoder,
+            channels: encoding.channels,
             frame: usize::try_from(per_packet).unwrap_or(960) * usize::from(encoding.channels),
             per_packet,
             scale,
             lookahead,
-            packet_bytes: usize::try_from(packet_bytes).unwrap_or(0),
-            per_page: usize::try_from(opus_packets_per_page(packet_bytes)).unwrap_or(1),
+            per_page: usize::try_from(opus_packets_per_page(u64::from(packet_bytes))).unwrap_or(1),
             pending: Vec::new(),
             page: Vec::new(),
             packets: 0,
             fed: 0,
             layout: layout.map(|layout| (layout.units, layout.samples)),
             sequence: 0,
-            scratch: vec![0; 4_000],
+            scratch: vec![0; buffer],
         };
         let pre_skip = u16::try_from(lookahead * scale)
             .map_err(|_| MediaError::Native("opus pre-skip out of range".into()))?;
@@ -430,7 +409,7 @@ impl OpusPages {
     /// Queues samples (interleaved floats at the encoder's rate) and
     /// encodes every whole packet the layout has room for.
     fn push(&mut self, samples: &[f32], out: &mut Vec<u8>) -> Result<()> {
-        let frames = samples.len() / usize::from(self.channels()).max(1);
+        let frames = samples.len() / usize::from(self.channels).max(1);
         self.fed += u64::try_from(frames).unwrap_or(0);
         self.pending.extend_from_slice(samples);
         while self.pending.len() >= self.frame {
@@ -441,14 +420,6 @@ impl OpusPages {
             self.encode(&packet, out)?;
         }
         Ok(())
-    }
-
-    /// Interleaved channels.
-    fn channels(&self) -> u8 {
-        match self.encoder.channels() {
-            OpusChannels::Mono => 1,
-            OpusChannels::Stereo => 2,
-        }
     }
 
     /// Whether the layout's packets are all encoded.
@@ -463,20 +434,15 @@ impl OpusPages {
     fn encode(&mut self, packet: &[f32], out: &mut Vec<u8>) -> Result<()> {
         let len = self
             .encoder
-            .encode_float_to_slice(packet, &mut self.scratch)
-            .map_err(|err| MediaError::Native(format!("opus encode: {}", err.message())))?;
-        if len != self.packet_bytes {
-            return Err(MediaError::Native(format!(
-                "opus wrote a {len} byte packet, not {}",
-                self.packet_bytes
-            )));
-        }
+            .encode_float(packet, &mut self.scratch)
+            .map_err(|err| opus_error("encode", err))?;
+        let coded = pad_packet(&self.scratch[..len], self.scratch.len())?;
         if self.page.len() >= self.per_page {
             let granule = self.packets * self.per_packet * self.scale;
             let packets = std::mem::take(&mut self.page);
             self.write_page(0, granule, &packets, out)?;
         }
-        self.page.push(self.scratch[..len].to_vec());
+        self.page.push(coded);
         self.packets += 1;
         Ok(())
     }
@@ -545,6 +511,52 @@ impl OpusPages {
         self.sequence = self.sequence.wrapping_add(1);
         Ok(())
     }
+}
+
+/// Makes a packet that holds one frame `size` bytes long, with the padding
+/// Opus has for constant bit rates (RFC 6716 section 3.2.5): the packet
+/// becomes one of frame count code 3, which states its count and padding.
+///
+/// # Errors
+///
+/// [`MediaError::Native`] when `packet` is empty, longer than `size` or
+/// holds more than one frame, so the sample would not have the size its
+/// layout states.
+fn pad_packet(packet: &[u8], size: usize) -> Result<Vec<u8>> {
+    /// The low two bits of the first byte: the frame count code.
+    const COUNT_CODE: u8 = 0b11;
+    /// The flag in the second byte that padding follows.
+    const PADDED: u8 = 0x40;
+    /// Bytes of padding, itself included, a length byte of 255 stands for.
+    const LONGEST: usize = 255;
+    let missing = size.checked_sub(packet.len());
+    let (Some(missing), Some((&toc, frame))) = (missing, packet.split_first()) else {
+        return Err(MediaError::Native(format!(
+            "opus wrote a {} byte packet for one of {size}",
+            packet.len()
+        )));
+    };
+    if missing == 0 {
+        return Ok(packet.to_vec());
+    }
+    if toc & COUNT_CODE != 0 {
+        return Err(MediaError::Native(
+            "opus wrote a packet of several frames".into(),
+        ));
+    }
+    let mut padded = Vec::with_capacity(size);
+    padded.push(toc | COUNT_CODE);
+    // One frame, and the padding's length when one extra byte isn't enough.
+    if let Some(rest) = (missing - 1).checked_sub(1) {
+        padded.push(PADDED | 1);
+        padded.extend(std::iter::repeat_n(u8::MAX, rest / LONGEST));
+        padded.push(u8::try_from(rest % LONGEST).unwrap_or(0));
+    } else {
+        padded.push(1);
+    }
+    padded.extend_from_slice(frame);
+    padded.resize(size, 0);
+    Ok(padded)
 }
 
 #[cfg(test)]

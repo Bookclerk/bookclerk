@@ -21,7 +21,7 @@ use bookclerk_mp4::TrimRange;
 /// A single codec operation.
 ///
 /// These are the CPU-bound paths that decode or encode attacker-influenced
-/// audio through LAME, FDK-AAC and libopus, all of which are C libraries.
+/// audio, which no host does itself. LAME, which writes the MP3, is in C.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum MediaJob {
@@ -39,7 +39,7 @@ pub enum MediaJob {
         #[serde(default)]
         max_output_bytes: Option<u64>,
     },
-    /// Encode audio to Ogg Opus via Symphonia and libopus.
+    /// Encode audio to Ogg Opus via Symphonia and kodecs-opus.
     EncodeOpus {
         /// Absolute path of the source audio to encode.
         input: PathBuf,

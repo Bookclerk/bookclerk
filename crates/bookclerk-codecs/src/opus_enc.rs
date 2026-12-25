@@ -1,4 +1,4 @@
-//! Opus output: decoded audio encoded by libopus into an Ogg Opus file
+//! Opus output: decoded audio encoded by `kodecs-opus` into an Ogg Opus file
 //! (RFC 7845).
 //!
 //! The audio comes from the decode front, mixed to mono or kept up to
@@ -16,20 +16,20 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
-use opusic_c::{Application, Bitrate, Channels as OpusChannels, Encoder, SampleRate};
+use kodecs_opus::{Application, Encoder};
 
 use crate::decode::{open_audio_file, OutChannels};
 use crate::mp3::write_output_within_budget;
 use crate::opus_dec::OPUS_RATE_HZ;
 use crate::resample::Resampler;
+use bookclerk_media::sample::OPUS_VENDOR;
 use bookclerk_media::MediaOutcome;
 use bookclerk_media::{MediaError, OpusEncodeOptions, Result, MAX_OPUS_KBPS, MIN_OPUS_KBPS};
 
 /// Packet length, in milliseconds.
 const PACKET_MS: u32 = 20;
 
-/// Largest packet libopus is asked to write, in bytes (its recommended
-/// ceiling).
+/// Room for the largest packet, in bytes (the ceiling libopus recommends).
 const MAX_PACKET_BYTES: usize = 4_000;
 
 /// Packets per page: one second of audio, so seeking reads little and the
@@ -45,21 +45,12 @@ const BEGINNING_OF_STREAM: u8 = 0x02;
 /// Page header flag: the last page of the stream.
 const END_OF_STREAM: u8 = 0x04;
 
-/// The rates libopus encodes at, as its enum.
-fn opus_rate(hz: u32) -> Option<SampleRate> {
-    match hz {
-        8_000 => Some(SampleRate::Hz8000),
-        12_000 => Some(SampleRate::Hz12000),
-        16_000 => Some(SampleRate::Hz16000),
-        24_000 => Some(SampleRate::Hz24000),
-        48_000 => Some(SampleRate::Hz48000),
-        _ => None,
-    }
-}
+/// The rates Opus encodes at, in Hz.
+const ENCODER_RATES_HZ: [u32; 5] = [8_000, 12_000, 16_000, 24_000, 48_000];
 
-/// A libopus failure as a media error.
-fn opus_error(what: &str, err: opusic_c::ErrorCode) -> MediaError {
-    MediaError::Native(format!("opus {what}: {}", err.message()))
+/// A failure of the Opus encoder, while doing `what`, as a media error.
+pub(crate) fn opus_error(what: &str, err: kodecs_opus::Error) -> MediaError {
+    MediaError::Native(format!("opus {what}: {err}"))
 }
 
 /// Encodes the audio in `input` to an Ogg Opus file at `output`.
@@ -75,7 +66,7 @@ fn opus_error(what: &str, err: opusic_c::ErrorCode) -> MediaError {
 ///
 /// [`MediaError::InputMissing`] when the input does not exist; what the
 /// decode front returns for audio it cannot open or decode;
-/// [`MediaError::Native`] when libopus refuses a setting or a frame, the
+/// [`MediaError::Native`] when the encoder refuses a setting or a frame, the
 /// input decodes to nothing, or the byte budget would be passed; an I/O
 /// error when the output cannot be written.
 pub fn encode_to_opus_native(
@@ -92,7 +83,7 @@ pub fn encode_to_opus_native(
         output = %output.display(),
         bitrate_kbps = options.bitrate_kbps,
         mono = options.mono,
-        "native opus encode (symphonia + libopus)"
+        "native opus encode (symphonia + kodecs-opus)"
     );
     let mut opened = open_audio_file(input, false)?;
     let layout = if options.mono {
@@ -102,35 +93,28 @@ pub fn encode_to_opus_native(
     };
     let format = opened.pcm_format(layout);
     let channels = usize::from(format.channels);
-    let (encode_hz, rate) = match opus_rate(format.sample_rate) {
-        Some(rate) => (format.sample_rate, rate),
-        None => (OPUS_RATE_HZ, SampleRate::Hz48000),
-    };
-    let opus_channels = if channels == 1 {
-        OpusChannels::Mono
+    let encode_hz = if ENCODER_RATES_HZ.contains(&format.sample_rate) {
+        format.sample_rate
     } else {
-        OpusChannels::Stereo
+        OPUS_RATE_HZ
     };
-    let mut encoder = Encoder::new(opus_channels, rate, Application::Audio)
+    let opus_channels = u8::try_from(format.channels).unwrap_or(2);
+    let mut encoder = Encoder::new(encode_hz, opus_channels, Application::Audio)
         .map_err(|err| opus_error("encoder", err))?;
     let kbps = options.bitrate_kbps.clamp(MIN_OPUS_KBPS, MAX_OPUS_KBPS);
     encoder
-        .set_bitrate(Bitrate::Value(u32::from(kbps) * 1000))
+        .set_bitrate(u32::from(kbps) * 1000)
         .map_err(|err| opus_error("bitrate", err))?;
-    encoder
-        .set_vbr(true)
-        .map_err(|err| opus_error("vbr", err))?;
-    encoder
-        .set_complexity(10)
-        .map_err(|err| opus_error("complexity", err))?;
     let lookahead = encoder
-        .get_look_ahead()
+        .lookahead()
         .map_err(|err| opus_error("look-ahead", err))?;
     // Granule positions and the pre-skip count 48 kHz samples whatever the
     // encoder's rate.
     let scale = u64::from(OPUS_RATE_HZ / encode_hz);
-    let pre_skip = u16::try_from(u64::from(lookahead) * scale)
-        .map_err(|_| MediaError::Native("opus look-ahead longer than a pre-skip holds".into()))?;
+    let pre_skip = u64::try_from(lookahead)
+        .ok()
+        .and_then(|lookahead| u16::try_from(lookahead.checked_mul(scale)?).ok())
+        .ok_or_else(|| MediaError::Native("opus look-ahead longer than a pre-skip holds".into()))?;
 
     let file = File::create(output)?;
     let mut ogg = OggWriter {
@@ -151,6 +135,7 @@ pub fn encode_to_opus_native(
         .then(|| Resampler::new(format.sample_rate, encode_hz, channels));
     let mut stream = PacketStream {
         encoder: &mut encoder,
+        channels,
         frame,
         scale,
         pre_skip: u64::from(pre_skip),
@@ -204,20 +189,21 @@ fn opus_head(channels: u16, pre_skip: u16, input_hz: u32) -> Vec<u8> {
     head
 }
 
-/// A minimal `OpusTags` header: the libopus vendor string, no comments.
+/// A minimal `OpusTags` header: the vendor string, no comments.
 fn opus_tags() -> Vec<u8> {
-    let vendor = format!("libopus {}", opusic_c::version());
     let mut tags = b"OpusTags".to_vec();
-    tags.extend_from_slice(&u32::try_from(vendor.len()).unwrap_or(0).to_le_bytes());
-    tags.extend_from_slice(vendor.as_bytes());
+    tags.extend_from_slice(&u32::try_from(OPUS_VENDOR.len()).unwrap_or(0).to_le_bytes());
+    tags.extend_from_slice(OPUS_VENDOR);
     tags.extend_from_slice(&0u32.to_le_bytes());
     tags
 }
 
 /// Cuts PCM into packets, encodes them and fills pages.
 struct PacketStream<'a> {
-    /// The libopus encoder.
+    /// The encoder.
     encoder: &'a mut Encoder,
+    /// Interleaved channels.
+    channels: usize,
     /// Interleaved samples per packet.
     frame: usize,
     /// 48 kHz samples per encoder-rate sample.
@@ -231,19 +217,11 @@ struct PacketStream<'a> {
     /// Frames (per channel, at the encoder's rate) encoded so far,
     /// padding excluded.
     encoded_frames: u64,
-    /// Buffer libopus writes one packet into.
+    /// Buffer the encoder writes one packet into.
     scratch: Vec<u8>,
 }
 
 impl PacketStream<'_> {
-    /// Interleaved channels.
-    fn channels(&self) -> usize {
-        match self.encoder.channels() {
-            OpusChannels::Mono => 1,
-            OpusChannels::Stereo => 2,
-        }
-    }
-
     /// Queues samples and encodes every whole packet.
     fn push<W: Write>(&mut self, samples: &[f32], ogg: &mut OggWriter<W>) -> Result<()> {
         self.pending.extend_from_slice(samples);
@@ -267,13 +245,13 @@ impl PacketStream<'_> {
     ) -> Result<()> {
         let len = self
             .encoder
-            .encode_float_to_slice(packet, &mut self.scratch)
+            .encode_float(packet, &mut self.scratch)
             .map_err(|err| opus_error("encode", err))?;
         if self.page.len() >= PACKETS_PER_PAGE {
             self.flush_page(0, ogg)?;
         }
         self.page.push(self.scratch[..len].to_vec());
-        let frames = u64::try_from(real / self.channels()).unwrap_or(0);
+        let frames = u64::try_from(real / self.channels).unwrap_or(0);
         self.encoded_frames += frames;
         Ok(())
     }
@@ -402,12 +380,7 @@ mod tests {
     fn the_last_packets_ride_on_the_end_of_stream_page() {
         // 48 packets of audio, then the padding and flush packets make 50:
         // exactly a full page when the stream ends.
-        let mut encoder = Encoder::new(
-            OpusChannels::Stereo,
-            SampleRate::Hz48000,
-            Application::Audio,
-        )
-        .expect("encoder");
+        let mut encoder = Encoder::new(48_000, 2, Application::Audio).expect("encoder");
         let mut out = Vec::new();
         let mut ogg = OggWriter {
             out: &mut out,
@@ -418,6 +391,7 @@ mod tests {
         let frame = 960 * 2;
         let mut stream = PacketStream {
             encoder: &mut encoder,
+            channels: 2,
             frame,
             scale: 1,
             pre_skip: 312,

@@ -127,7 +127,7 @@ pub async fn encode_to_mp3(
     Ok(MediaOutcome { output })
 }
 
-/// Encode audio to Ogg Opus via Symphonia + libopus.
+/// Encode audio to Ogg Opus via Symphonia + kodecs-opus.
 ///
 /// Runs in a confined media worker; see the module documentation.
 ///
