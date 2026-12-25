@@ -1,27 +1,27 @@
 {
-  "release_tag": "v1.20261216.1",
-  "bundled_compat_date": "2026-12-16",
+  "release_tag": "v1.20261217.1",
+  "bundled_compat_date": "2026-12-17",
   "version_stamp": "workerd.version",
   "assets": {
     "linux-x86_64": {
       "artifact": "workerd-linux-64.gz",
-      "sha256_hex": "01fbb9eab372addf12531c1975cca1d6c38c2b0839599f66026b356edae4e09d"
+      "sha256_hex": "12fac0041fb75f73db5e0d31860ae27c328d6d9f39ae7be6894f64cad8c78ea8"
     },
     "linux-aarch64": {
       "artifact": "workerd-linux-arm64.gz",
-      "sha256_hex": "bb06027de4c26fb975b9a119ef9947de08c24a26ac16737718c10ec7e9efe67c"
+      "sha256_hex": "c216e78da8d7bcd61785d83ab0ba6e878e96f9d996d4639a10a1158c64d500a8"
     },
     "macos-x86_64": {
       "artifact": "workerd-darwin-64.gz",
-      "sha256_hex": "7ccd61f970ae5d9b5a606a65469873bb39d7f8f05e4fef3b4f72bf9e4c425aec"
+      "sha256_hex": "634bba1b833d67be8a19d37eefadf4726eeaf6635b1a33b6f83295b9b5de00fc"
     },
     "macos-aarch64": {
       "artifact": "workerd-darwin-arm64.gz",
-      "sha256_hex": "21086bca1cc02149835f5d45b982774ad79ec84879725d030367682ce42432bc"
+      "sha256_hex": "bd10451c0a34f10db8588f47ac330e68b4333bb131b095a06117e730f11b7441"
     },
     "windows-x86_64": {
       "artifact": "workerd-windows-64.gz",
-      "sha256_hex": "0493683f79ea2be2c37a28eb26dcc9436e4c0dd07f7aec644a8f697ae176a8f1"
+      "sha256_hex": "b8a180f45b0a859156182ae23bd1c8547f304ab65d85a9dea5260570d48a836c"
     }
   },
   "pyodide_bundle": {
