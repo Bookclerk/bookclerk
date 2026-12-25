@@ -220,8 +220,8 @@ will need a lasting key registered with more work (see
 Identifiers are normalized to one spelling before anything else touches
 them: ISBN-10s become ISBN-13s and both check digits are verified, OCLC
 numbers lose their `ocm`/`ocn`/`(OCoLC)` prefixes and leading zeros, LCCNs
-follow the Library of Congress normalization, and Open Library keys and
-ASINs keep one case.
+follow the Library of Congress normalization, Open Library keys and
+ASINs keep one case, and a LibriVox book id is its digits.
 
 The index key is the first 16 bytes of SHA-256 over `scheme:value`. Rows
 (key, scheme, catalog id) are sorted by key and split into 4,096 files by
