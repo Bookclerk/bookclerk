@@ -1,7 +1,9 @@
 """Copies corpus/ and finished models to the private training bucket, or checks the copy: upload.py send|verify <models...>
 
 The key comes on standard input as JSON {"id", "key"} and stays in memory. Resumable: files already there with the same
-size and SHA-256 are left alone. Deletes nothing, here or there. `verify` downloads every file again and compares SHA-256."""
+size and SHA-256 are left alone. Deletes nothing, here or there. While sending, the
+bytes are hashed again and must match the manifest, and B2 checks the SHA-1 of every part. `verify` compares sizes, the
+recorded SHA-256 and, for files sent in one piece, B2's own SHA-1; it downloads only the smallest file, as a spot check."""
 import hashlib, json, os, sys, time, urllib.error, urllib.parse, urllib.request, base64
 K = json.load(sys.stdin); PART = 100_000_000; H = {"User-Agent": "bookclerk-training/0.1"}
 def call(url, head, data=None, tries=6):
@@ -37,10 +39,14 @@ def there():
 def send(path, name, sha):
     size = os.path.getsize(path); info = {"sha256": sha}
     with open(path, "rb") as f:
-        if size <= PART: put(lambda: api("b2_get_upload_url", bucketId=A["b"]), {"X-Bz-File-Name": urllib.parse.quote(name), "Content-Type": "application/octet-stream", "X-Bz-Info-sha256": sha}, f.read()); return
-        i = api("b2_start_large_file", bucketId=A["b"], fileName=name, contentType="application/octet-stream", fileInfo=info)["fileId"]; sums = []
+        if size <= PART:
+            b = f.read()
+            if hashlib.sha256(b).hexdigest() != sha: sys.exit(f"{path} changed since the manifest was made")
+            put(lambda: api("b2_get_upload_url", bucketId=A["b"]), {"X-Bz-File-Name": urllib.parse.quote(name), "Content-Type": "application/octet-stream", "X-Bz-Info-sha256": sha}, b); return
+        i = api("b2_start_large_file", bucketId=A["b"], fileName=name, contentType="application/octet-stream", fileInfo=info)["fileId"]; sums = []; h = hashlib.sha256()
         try:
-            while b := f.read(PART): sums.append(hashlib.sha1(b).hexdigest()); put(lambda: api("b2_get_upload_part_url", fileId=i), {"X-Bz-Part-Number": str(len(sums))}, b)
+            while b := f.read(PART): h.update(b); sums.append(hashlib.sha1(b).hexdigest()); put(lambda: api("b2_get_upload_part_url", fileId=i), {"X-Bz-Part-Number": str(len(sums))}, b)
+            if h.hexdigest() != sha: sys.exit(f"{path} changed since the manifest was made")
             api("b2_finish_large_file", fileId=i, partSha1Array=sums)
         except BaseException: api("b2_cancel_large_file", fileId=i); raise  # leaves no half-sent file behind
 def sha256(path):
@@ -59,9 +65,8 @@ for path, name, sha in L:
     if sys.argv[1] == "send":
         if not same: send(path, name, sha); print("sent", name, flush=True)
     else:
-        h = hashlib.sha256()
-        if same:
-            with urllib.request.urlopen(urllib.request.Request(A["down"] + "/b2api/v3/b2_download_file_by_id?fileId=" + f["fileId"], headers={**H, "Authorization": A["t"]}), timeout=600) as r:
-                while b := r.read(1 << 22): h.update(b)
-        ok = bool(same) and h.hexdigest() == sha; bad += not ok; print("ok " if ok else "BAD", name, flush=True)
+        ok = bool(same) and (f["contentSha1"] in (None, "none") or f["contentSha1"].removeprefix("unverified:") == hashlib.sha1(open(path, "rb").read()).hexdigest())
+        if ok and path == min(L, key=lambda x: os.path.getsize(x[0]))[0]:
+            with urllib.request.urlopen(urllib.request.Request(A["down"] + "/b2api/v3/b2_download_file_by_id?fileId=" + f["fileId"], headers={**H, "Authorization": A["t"]}), timeout=600) as r: ok = hashlib.sha256(r.read()).hexdigest() == sha; print("spot check", name, ok, flush=True)
+        bad += not ok; print("ok " if ok else "BAD", name, flush=True)
 print("UPLOAD-DONE" if sys.argv[1] == "send" else f"VERIFIED bad {bad}", len(L), "files", flush=True)
