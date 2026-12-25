@@ -4171,15 +4171,14 @@ test("a dramatised edition can be wished for beside a held narration", async ({ 
   await expect(button).toHaveCount(0);
 });
 
-test("a free book is added to the library from its page", async ({ page }) => {
-  await serveSamples(page, "owner");
+/** Serves a store of free books, whose book 47 the library holds as `held` says. */
+async function serveFreeBook(page: Page, held: () => { work: boolean; recording: boolean }) {
   const list = answer("owner", "GET", "/api/portal/sources")!.json as { sources: object[] };
   const free = { ...list.sources[0], id: "free", name: "Free", auth: "none", open_titles: true };
   await page.route("**/api/portal/sources?*", (route) =>
     route.fulfill({ json: { sources: [...list.sources, free] } }),
   );
   const sample = answer("owner", "GET", "/api/store-books/echo/p-sign")!.json as { card: object };
-  let held = false;
   const card = {
     ...sample.card,
     title: "Emma",
@@ -4188,9 +4187,19 @@ test("a free book is added to the library from its page", async ({ page }) => {
   };
   await page.route("**/api/store-books/free/47", (route) =>
     route.fulfill({
-      json: { held, recording_held: held, card: { ...card, work_id: held ? "w-hound" : null } },
+      json: {
+        held: held().work,
+        recording_held: held().recording,
+        card: { ...card, work_id: held().work ? "w-hound" : null },
+      },
     }),
   );
+}
+
+test("a free book is added to the library from its page", async ({ page }) => {
+  await serveSamples(page, "owner");
+  let held = false;
+  await serveFreeBook(page, () => ({ work: held, recording: held }));
   let taken: object | null = null;
   await page.route("**/api/store-books/take", (route) => {
     taken = route.request().postDataJSON() as object;
@@ -4207,6 +4216,13 @@ test("a free book is added to the library from its page", async ({ page }) => {
   // The page is now the library's record of it.
   await expect(page.getByRole("button", { name: "Add to shelf" })).toBeVisible();
   await expect(add).toHaveCount(0);
+});
+
+test("a free recording can be added beside another one the library has", async ({ page }) => {
+  await serveSamples(page, "owner");
+  await serveFreeBook(page, () => ({ work: true, recording: false }));
+  await page.goto(APP_ORIGIN + "/books/free/47");
+  await expect(page.getByRole("button", { name: "Add to library" })).toBeVisible();
 });
 
 test("a book's address opens it, and its links go on from there", async ({ page }) => {

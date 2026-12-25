@@ -66,6 +66,21 @@ test("a long line of requests is refused, not queued", async () => {
   await Promise.all(calls);
 });
 
+test("a request waiting its turn is dropped when an earlier one is told to slow down", async () => {
+  let asked = 0;
+  serve(() => {
+    asked += 1;
+    return new Response("", { status: 429, headers: { "retry-after": "60" } });
+  });
+  const first = assert.rejects(client.findBook("1"), { code: "rate_limited" });
+  const second = assert.rejects(client.findBook("2"), { code: "rate_limited" });
+  await first;
+  await settle();
+  mock.timers.tick(client.MIN_GAP_MS);
+  await second;
+  assert.equal(asked, 1);
+});
+
 test("only the newest answers are kept", async () => {
   serve((url) => ({ books: [book({ id: url.searchParams.get("id") ?? "", title: "T" })] }));
   for (let id = 1; id <= 65; id++) {

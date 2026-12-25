@@ -192,8 +192,12 @@ function BookBody({
         }
         onAcquire={library.canAcquire && work ? () => void data.acquire() : undefined}
         onAddFree={
-          data.freeEdition && !(work && library.canAcquire) ? () => void data.addFree() : undefined
+          // Acquire downloads a recording the library already lists.
+          data.freeEdition && !(data.recordingHeld && library.canAcquire)
+            ? () => void data.addFree()
+            : undefined
         }
+        freeHeld={data.recordingHeld}
         onWish={data.recordingHeld || detail.wishlist_uuid ? undefined : () => void data.wish()}
         onUnwish={detail.wishlist_uuid ? () => void data.unwish() : undefined}
         busy={data.busy}

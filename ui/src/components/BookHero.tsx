@@ -124,6 +124,8 @@ export interface BookHeroProps {
   onAcquire?: () => void;
   /** Adds a free edition of the book, when a store gives one away. */
   onAddFree?: () => void;
+  /** Whether the library lists that edition already, without a copy of it. */
+  freeHeld?: boolean;
   /** Wishes for the book, when it can be wished for. */
   onWish?: () => void;
   /** Takes the wish back, when there is one. */
@@ -261,12 +263,12 @@ export function BookHero(props: BookHeroProps) {
               ) : null}
               {props.onAddFree ? (
                 <Button className="min-h-11 px-5" disabled={busy} onClick={props.onAddFree}>
-                  {work ? (
+                  {props.freeHeld ? (
                     <Download className="h-4 w-4" aria-hidden />
                   ) : (
                     <Plus className="h-4 w-4" aria-hidden />
                   )}
-                  {work ? "Download" : "Add to library"}
+                  {props.freeHeld ? "Download" : "Add to library"}
                 </Button>
               ) : null}
               {props.onWish ? (

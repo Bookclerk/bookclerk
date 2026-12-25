@@ -168,6 +168,16 @@ async function getJson(service: string, url: string): Promise<unknown> {
 }
 
 /**
+ * Refuses a request while LibriVox has asked to be left alone.
+ *
+ * @throws `rate_limited` until that time is over.
+ */
+function refuseWhilePaused(): void {
+  const left = pausedUntil - Date.now();
+  if (left > 0) throw rateLimited("LibriVox", left);
+}
+
+/**
  * Waits for the next free start time for a request to LibriVox.
  *
  * @throws `rate_limited` while LibriVox has asked to be left alone;
@@ -175,13 +185,17 @@ async function getJson(service: string, url: string): Promise<unknown> {
  */
 async function takeTurn(): Promise<void> {
   const now = Date.now();
-  if (pausedUntil > now) throw rateLimited("LibriVox", pausedUntil - now);
+  refuseWhilePaused();
   const start = Math.max(nextStart, now);
   if (start - now > MAX_WAIT_MS) {
     throw new PluginError("unavailable", "too many requests are waiting for LibriVox");
   }
   nextStart = start + MIN_GAP_MS;
-  if (start > now) await new Promise((resolve) => setTimeout(resolve, start - now));
+  if (start > now) {
+    await new Promise((resolve) => setTimeout(resolve, start - now));
+    // An earlier request may have been told to slow down meanwhile.
+    refuseWhilePaused();
+  }
 }
 
 /**
