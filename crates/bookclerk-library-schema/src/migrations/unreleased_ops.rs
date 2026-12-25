@@ -3038,6 +3038,16 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_playback_sessions_user ON playback_sessions(user_id, started_at)",
     ),
+    // The books a person put up next in the player, a book once each,
+    // `place` 0 first. The whole list is written at a time.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS playback_queue (
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        work_id TEXT NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+        place INTEGER NOT NULL,
+        PRIMARY KEY (user_id, work_id)
+    )",
+    ),
     // When each person listened, by quarter hour: `slot` is the Unix time in
     // seconds over 900, so the days of any time zone can be added up from
     // whole rows. `session_id` is the play session that heard it, or

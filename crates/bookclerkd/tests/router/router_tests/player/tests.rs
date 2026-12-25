@@ -1532,12 +1532,7 @@ async fn a_language_a_copy_does_not_hold_is_not_found_whatever_the_files_type() 
 async fn apps_hear_the_language_the_patron_last_listened_in() {
     use bookclerk_library::{AudioStream, ChapterLanguage, FileProbe};
     use bookclerk_tags::StreamRole;
-    bookclerk_media::replace_pool(bookclerk_media::MediaPool::new(
-        bookclerk_media::MediaPoolConfig {
-            confinement: bookclerk_media::Confinement::Off,
-            ..bookclerk_media::MediaPoolConfig::default()
-        },
-    ));
+    bookclerk_media::replace_pool(bookclerk_codecs::in_process_pool());
     let world = world().await;
     let scratch = tempfile::tempdir().unwrap();
     // The item's file holds an English and a Spanish stream.

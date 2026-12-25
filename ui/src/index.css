@@ -142,6 +142,16 @@
   --color-card-strong: #fffefa;
   /* Modal/drawer overlay — always darkens; not inverted ink. */
   --color-scrim: color-mix(in srgb, #0b3553 40%, transparent);
+  /* The players stay dark on both themes: the full player, the small one,
+     what opens over them, their text and quieter text, what is heard, and
+     the bookmarks. */
+  --color-player: #0d1620;
+  --color-player-bar: #17222d;
+  --color-player-panel: #1d2a37;
+  --color-player-text: #fbf7ee;
+  --color-player-dim: #d9d3c4;
+  --color-player-accent: #ec8a6f;
+  --color-player-mark: #f4c95d;
   --font-display:
     "Literata", "Literata Fallback", "Iowan Old Style", "Palatino Linotype", Palatino, serif;
   --font-sans: "Source Sans 3", "Source Sans 3 Fallback", "Segoe UI", Candara, sans-serif;
@@ -337,4 +347,32 @@ html.dark ::selection {
   textarea {
     font-size: max(16px, 1em);
   }
+}
+
+/* The players' timelines draw their own line, so the range input over it
+   shows only its thumb. */
+.player-range::-webkit-slider-runnable-track {
+  height: 100%;
+  background: transparent;
+}
+.player-range::-moz-range-track {
+  height: 100%;
+  background: transparent;
+}
+.player-range::-webkit-slider-thumb {
+  appearance: none;
+  width: 1rem;
+  height: 1rem;
+  margin-top: calc((var(--player-range-height, 1.75rem) - 1rem) / 2);
+  border-radius: 50%;
+  background: var(--color-player-thumb, var(--color-player-accent));
+  box-shadow: 0 0 0 3px var(--color-player-bar);
+}
+.player-range::-moz-range-thumb {
+  width: 1rem;
+  height: 1rem;
+  border: 0;
+  border-radius: 50%;
+  background: var(--color-player-thumb, var(--color-player-accent));
+  box-shadow: 0 0 0 3px var(--color-player-bar);
 }

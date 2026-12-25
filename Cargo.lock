@@ -1410,6 +1410,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "bookclerk-codecs",
  "bookclerk-config",
  "bookclerk-control-plane",
  "bookclerk-cover",
@@ -1524,6 +1525,30 @@ dependencies = [
  "walkdir 3.1.1",
  "windows-sys 0.101.0",
  "zeroize",
+]
+
+[[package]]
+name = "bookclerk-codecs"
+version = "0.1.0"
+dependencies = [
+ "bookclerk-archive",
+ "bookclerk-codecs",
+ "bookclerk-config",
+ "bookclerk-libav",
+ "bookclerk-media",
+ "bookclerk-mp4",
+ "bookclerk-tags",
+ "fdk-aac",
+ "fdk-aac-sys",
+ "id3",
+ "lofty",
+ "mp3lame-encoder",
+ "mp4ameta",
+ "opusic-c",
+ "symphonia",
+ "tempfile",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -1824,9 +1849,12 @@ version = "0.1.0"
 dependencies = [
  "bookclerk-plugin-abi",
  "html-escape",
+ "quick-xml",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "toml",
+ "zip",
 ]
 
 [[package]]
@@ -1898,6 +1926,10 @@ dependencies = [
  "zbus 6.6.0",
  "zeroize",
 ]
+
+[[package]]
+name = "bookclerk-language"
+version = "0.1.0"
 
 [[package]]
 name = "bookclerk-libav"
@@ -1995,23 +2027,14 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bookclerk-archive",
+ "bookclerk-codecs",
  "bookclerk-config",
  "bookclerk-cover",
- "bookclerk-libav",
- "bookclerk-media",
  "bookclerk-mp4",
  "bookclerk-sandbox",
  "bookclerk-tags",
- "fdk-aac",
- "fdk-aac-sys",
- "id3",
- "lofty",
- "mp3lame-encoder",
- "mp4ameta",
- "opusic-c",
  "serde",
  "serde_json",
- "symphonia",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -2022,6 +2045,7 @@ dependencies = [
 name = "bookclerk-media-worker"
 version = "0.1.0"
 dependencies = [
+ "bookclerk-codecs",
  "bookclerk-cover",
  "bookclerk-media",
  "bookclerk-sandbox",
@@ -2583,6 +2607,7 @@ dependencies = [
 name = "bookclerk-resolve"
 version = "0.1.0"
 dependencies = [
+ "bookclerk-language",
  "unicode-normalization",
 ]
 
@@ -2731,7 +2756,7 @@ dependencies = [
 name = "bookclerk-tags"
 version = "0.1.0"
 dependencies = [
- "bookclerk-resolve",
+ "bookclerk-language",
  "bookclerk-tags",
  "hex",
  "id3",
@@ -2829,6 +2854,7 @@ dependencies = [
  "base64 0.23.1",
  "bookclerk-acquire",
  "bookclerk-archive",
+ "bookclerk-codecs",
  "bookclerk-config",
  "bookclerk-control-plane",
  "bookclerk-cover",
@@ -3060,6 +3086,7 @@ dependencies = [
  "base64 0.23.1",
  "bookclerk-acquire",
  "bookclerk-archive",
+ "bookclerk-codecs",
  "bookclerk-config",
  "bookclerk-control-plane",
  "bookclerk-cover",

@@ -541,21 +541,21 @@ side = "host"
 artifacts = ["bookclerk"]
 
 [targets.media_decode]
-crate = "bookclerk-media"
+crate = "bookclerk-codecs"
 boundary = "Audio the media worker demuxes and decodes before encoding or repackaging it (store downloads and store samples, library copies, files on storage)"
 input_from = "store"
 side = "host"
 artifacts = ["bookclerk"]
 
 [targets.chapter_write]
-crate = "bookclerk-media"
+crate = "bookclerk-codecs"
 boundary = "M4B files the media worker writes a chapter list into: track ids, chapter references and chunk offsets in moov, and the boxes around the media"
 input_from = "store"
 side = "host"
 artifacts = ["bookclerk"]
 
 [targets.media_keep_codec]
-crate = "bookclerk-media"
+crate = "bookclerk-codecs"
 boundary = "Audio parts the media worker copies into an M4B without re-encoding (output.keep_codec_in_m4b): MP4 sample entries and tables, Ogg and FLAC headers and packets"
 input_from = "store"
 side = "host"
@@ -885,7 +885,7 @@ artifacts = ["bookclerk"]
 
 [targets.playback_request]
 crate = "bookclerk-library"
-boundary = "What a player sends the playback routes: the bodies that open a session, report or set progress and add or change a bookmark, the progress page cursor, and the stream path of GET /api/playback/sessions/{id}/tracks/{n}"
+boundary = "What a player sends the playback routes: the bodies that open a session, report or set progress and add or change a bookmark, the list of what is up next, the progress page cursor, and the stream path of GET /api/playback/sessions/{id}/tracks/{n}"
 input_from = "any signed-in patron"
 side = "host"
 artifacts = ["bookclerk"]

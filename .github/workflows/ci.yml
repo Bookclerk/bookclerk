@@ -292,6 +292,7 @@ jobs:
           "$PY" scripts/tests/test_visual_baselines.py
           "$PY" scripts/tests/test_portable_paths.py
           "$PY" scripts/tests/test_env_reads.py
+          "$PY" scripts/tests/test_editeur_files.py
           echo "::$RESUME::"
 
       # Both print workflow commands from the scripts they test; see the

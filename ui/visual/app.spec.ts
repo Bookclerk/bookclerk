@@ -276,6 +276,19 @@ const PAGES: AppPage[] = [
     prepare: settingsRow("Google"),
   },
   { name: "settings-branches", viewer: "owner", path: "/settings/branches" },
+  {
+    name: "settings-branches-operator",
+    viewer: "operator",
+    path: "/settings/branches",
+    scenario: "branch-of",
+    prepare: async (page) => {
+      await settingsRow("library.maple.example")(page);
+      for (const name of ["Name and owner", "Most it may use", "Books it brings", "About this"]) {
+        const row = page.getByRole("region", { name: "Kit's laptop" }).locator("summary");
+        await row.filter({ hasText: name }).click();
+      }
+    },
+  },
   { name: "settings-getting", viewer: "operator", path: "/settings/getting" },
   { name: "settings-server", viewer: "operator", path: "/settings/server" },
   { name: "settings-plugins", viewer: "operator", path: "/settings/plugins" },
@@ -284,21 +297,29 @@ const PAGES: AppPage[] = [
   {
     name: "settings-plugin-detail",
     viewer: "operator",
-    path: "/settings/plugins",
+    path: "/settings/plugins/s3",
     prepare: async (page) => {
-      await page
-        .getByRole("button", { name: /S3 storage/ })
-        .first()
-        .click();
-      await expect(page.getByText("Placement", { exact: true }).first()).toBeVisible();
+      await settingsRow("Folder per collection")(page);
+      await settingsRow("Create what it needs at aws")(page);
     },
   },
+  { name: "settings-plugin-brand", viewer: "operator", path: "/settings/plugins/libro" },
   {
     name: "plugin-consent",
     viewer: "operator",
     path: "/settings/plugins",
     prepare: async (page) => {
-      await page.getByRole("checkbox", { name: "Echo Books deployed" }).click();
+      await page.getByRole("switch", { name: "Echo Books on this branch" }).click();
+      await expect(page.getByRole("dialog")).toBeVisible();
+    },
+  },
+  {
+    // The shield: what a plugin already allowed may do.
+    name: "plugin-consent-accepted",
+    viewer: "operator",
+    path: "/settings/plugins",
+    prepare: async (page) => {
+      await page.getByRole("button", { name: "What Libro.fm may do" }).click();
       await expect(page.getByRole("dialog")).toBeVisible();
     },
   },
@@ -317,6 +338,7 @@ const PAGES: AppPage[] = [
     path: "/settings/reports",
     scenario: "attention",
     prepare: async (page) => {
+      await page.locator("main details summary").first().click();
       await page.getByRole("button", { name: "View", exact: true }).click();
       await expect(page.getByRole("button", { name: "Hide", exact: true })).toBeVisible();
     },
@@ -420,7 +442,13 @@ const PAGES: AppPage[] = [
     viewer: "owner",
     path: "/library",
     idle: false,
-    prepare: startPlaying,
+    prepare: async (page) => {
+      await startPlaying(page);
+      // The faces under the bar's line stay in the window, arrows included.
+      await expect(page.getByRole("button", { name: /Dana/ }).first()).toBeVisible();
+      const wide = await page.evaluate(() => document.documentElement.scrollWidth);
+      expect(wide).toBe(page.viewportSize()?.width);
+    },
   },
   {
     name: "now-playing",
@@ -431,6 +459,21 @@ const PAGES: AppPage[] = [
       await startPlaying(page);
       await page.getByRole("button", { name: "Open the player" }).first().click();
       await expect(page.getByRole("dialog")).toBeVisible();
+    },
+  },
+  {
+    // The player's own address: a reload opens it on the last unfinished book.
+    name: "now-playing-patrons",
+    viewer: "owner",
+    path: "/library",
+    idle: false,
+    prepare: async (page) => {
+      await holdAudio(page);
+      await page.goto(`${APP_ORIGIN}/library?player=patrons`);
+      // The page under it is read again too; its rows fade in.
+      await expect(page.locator("[data-work-id]").first()).toBeVisible();
+      const player = page.getByRole("dialog", { name: /^Now playing/ });
+      await expect(player.getByText("Ahead of you").first()).toBeVisible();
     },
   },
   { name: "sign-in-sso", viewer: "signed-out", path: "/", scenario: "sso" },
@@ -567,6 +610,18 @@ const PAGES: AppPage[] = [
 ];
 
 /**
+ * Leaves the player's audio requests unanswered, so the place stays where
+ * it was. The page then never goes idle.
+ *
+ * @param page - The browser page.
+ */
+async function holdAudio(page: Page): Promise<void> {
+  await page.route(/\/api\/playback\/sessions\/[^/]+\/stream\//, () => {
+    // Held.
+  });
+}
+
+/**
  * Starts the first Continue listening book and pauses it before its audio
  * arrives, so the player shows a fixed place. The audio request is held
  * unanswered, so the page never goes idle (the page sets `idle: false`).
@@ -574,9 +629,7 @@ const PAGES: AppPage[] = [
  * @param page - The browser page.
  */
 async function startPlaying(page: Page): Promise<void> {
-  await page.route(/\/api\/playback\/sessions\/[^/]+\/stream\//, () => {
-    // Held: the audio never loads, so the place stays where it was.
-  });
+  await holdAudio(page);
   const streaming = page.waitForRequest(/\/stream\//);
   await page
     .getByRole("button", { name: /^Continue / })
@@ -795,6 +848,72 @@ test("attachment-only filters show local matches past the linked page boundary",
   // The unfiltered list may still ask for its next page until the filter is
   // on; from the first filtered request on, every request is filtered.
   expect(requests.slice(requests.findIndex((ids) => ids !== null))).not.toContain(null);
+});
+
+test("the full player leads to the page of its book, which puts it up next", async ({ page }) => {
+  await serveSamples(page, "owner");
+  await page.goto(`${APP_ORIGIN}/library`, { waitUntil: "networkidle" });
+  await startPlaying(page);
+  await page.getByRole("button", { name: "Open the player" }).first().click();
+  const player = page.getByRole("dialog", { name: /^Now playing/ });
+  const toBook = async () => {
+    await player.getByRole("button", { name: "More", exact: true }).click();
+    await page.getByRole("button", { name: "Go to the book" }).click();
+    await expect(player).toBeHidden();
+    await expect(page).toHaveURL(/\/books\/[^/?]+(\?from=library)?$/);
+    await expect(page.locator("h1#book-title")).toHaveText("Dracula");
+  };
+  await toBook();
+  await page.getByRole("button", { name: "Play next" }).click();
+  await expect(page.getByText("Dracula is up next.")).toBeVisible();
+  // From the page itself the player only closes: Back still leaves the book.
+  await page.getByRole("button", { name: "Open the player" }).first().click();
+  await toBook();
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(page).toHaveURL(/\/library$/);
+});
+
+test("a list over the small player keeps the keyboard inside", async ({ page, isMobile }) => {
+  test.skip(isMobile, "the lists open over the full player on a phone");
+  await serveSamples(page, "owner");
+  await page.route("**/api/library/editions/*/history", (route) =>
+    route.fulfill({ json: { places: [] } }),
+  );
+  await page.goto(`${APP_ORIGIN}/library`, { waitUntil: "networkidle" });
+  await startPlaying(page);
+  await page.getByRole("button", { name: "Chapters", exact: true }).click();
+  const lists = page.getByRole("dialog", { name: "Player lists" });
+  await expect(lists).toBeVisible();
+  // A list with nothing to press leaves the chosen tab the only stop.
+  await lists.getByRole("tab", { name: "History" }).click();
+  await expect(lists.getByText("Places you leave or stop at are listed here.")).toBeVisible();
+  const chosen = lists.getByRole("tab", { selected: true });
+  await chosen.focus();
+  for (const key of ["Tab", "Tab", "Shift+Tab", "Shift+Tab"]) {
+    await page.keyboard.press(key);
+    await expect(chosen).toBeFocused();
+  }
+});
+
+test("the full player keeps the keyboard inside where it leaves the volume out", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 800, height: 768 });
+  await serveSamples(page, "owner");
+  await page.goto(`${APP_ORIGIN}/library`, { waitUntil: "networkidle" });
+  await startPlaying(page);
+  await page.getByRole("button", { name: "Open the player" }).first().click();
+  const player = page.getByRole("dialog", { name: /^Now playing/ });
+  await expect(player).toBeVisible();
+  await expect(player.getByRole("slider", { name: "Volume", includeHidden: true })).toBeHidden();
+  const close = player.getByRole("button", { name: "Close the player" });
+  await close.focus();
+  await page.keyboard.press("Shift+Tab");
+  // The last control on the screen, not the one that is left out.
+  await expect(close).not.toBeFocused();
+  await expect(player.locator(":focus")).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(close).toBeFocused();
 });
 
 test("recording tabs move on every key press before the pages arrive", async ({ page }) => {

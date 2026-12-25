@@ -159,7 +159,7 @@ boundary extends it.
 | `patron_scope_request`       | A patron scope an Owner or Administrator sets: the bodies of `PUT /api/users/default-scope` and `PUT /api/users/{id}/scope`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `bookclerk-library::config_documents::parse_default_scope_request`, `parse_user_scope_request`                                                                                                                                                                                                                                                                                                              |
 | `chapter_request`            | An Administrator's chapter list for an edition or the claim to pin, the bodies of `PUT /api/library/editions/{id}/chapters` and `PUT /api/library/editions/{id}/chapters/pin`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | `bookclerk-library::parse_chapter_edit_request`, `parse_chapter_pin_request`                                                                                                                                                                                                                                                                                                                                |
 | `work_split_request`         | An Administrator's choice of expressions to move out of a wrongly merged work, the body of `POST /api/library/works/{id}/split`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | `bookclerk-library::parse_work_split_request`                                                                                                                                                                                                                                                                                                                                                               |
-| `playback_request`           | What a player sends the playback routes: the bodies of `POST /api/playback/sessions`, `.../{id}/sync` and `.../close`, `PUT /api/playback/progress/{edition_id}`, `POST /api/library/editions/{id}/bookmarks` and `PUT /api/playback/bookmarks/{id}`, the `cursor` of `GET /api/playback/progress`, and the path of `GET /api/playback/sessions/{id}/tracks/{n}`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | `bookclerk-library::parse_playback_sync_request`, `parse_progress_cursor`, `parse_open_session_request`, `parse_progress_edit_request`, `parse_new_bookmark_request`, `parse_bookmark_edit_request`, `parse_track_path`                                                                                                                                                                                     |
+| `playback_request`           | What a player sends the playback routes: the bodies of `POST /api/playback/sessions`, `.../{id}/sync` and `.../close`, `PUT /api/playback/progress/{edition_id}`, `POST /api/library/editions/{id}/bookmarks` `PUT /api/playback/bookmarks/{id}` and `PUT /api/playback/queue`, the `cursor` of `GET /api/playback/progress`, and the path of `GET /api/playback/sessions/{id}/tracks/{n}`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | `bookclerk-library::parse_playback_sync_request`, `parse_progress_cursor`, `parse_open_session_request`, `parse_progress_edit_request`, `parse_new_bookmark_request`, `parse_bookmark_edit_request`, `parse_playback_queue_request`, `parse_track_path`                                                                                                                                                                                     |
 | `player_request`             | What a player app sends the `/player` API: the bodies of `POST /player/login`, session syncs, offline sessions, progress changes and bookmarks, card tokens (`Authorization: Bearer` or `?token=`), list and detail queries, author, series and file ids and a file's language in paths, and the browser sign-in's queries                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | `bookclerk-player-api::request`, `ids`, `oauth`                                                                                                                                                                                                                                                                                                                                                             |
 | `player_socket`              | Text frames a player app sends on the live socket, `GET /player/socket.io/` (Engine.IO 4 and Socket.IO 5 over a websocket)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | `bookclerk-player-api::socket::parse_client_frame`                                                                                                                                                                                                                                                                                                                                                          |
 | `stats_request` | What a signed-in caller sends the stats routes: the bodies of `PATCH /api/stats/settings` and `PUT /api/stats/goal`, and the `period` and `tz` of the pages | `bookclerk-library::parse_stats_settings_request`, `parse_shared_goal_request`, `parse_stats_query` |
@@ -589,7 +589,7 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   feature, so the target drives FFmpeg's demuxers and decoders through the
   shim; FFmpeg itself is not instrumented for coverage (OSS-Fuzz fuzzes it
   upstream). The shared oracle is
-  `fuzz/oracles/media_decode.rs`, replayed from `bookclerk-media`.
+  `fuzz/oracles/media_decode.rs`, replayed from `bookclerk-codecs`.
 - **`chapter_write`**: the input is a whole M4B. Whether its main stream
   has a chapter list is checked against a second walk of its boxes. Then two
   chapter lists are written into it, one after the other. The independent ISO-BMFF parser in
@@ -600,7 +600,7 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   audio tracks, shared and separate lists, references to a missing track
   and to an audio track, two `mdat` boxes, and boxes cut short. The shared
   oracle is `fuzz/oracles/chapter_write.rs`, replayed from
-  `bookclerk-media`.
+  `bookclerk-codecs`.
 - **`media_keep_codec`**: the input is one audio part, packaged twice
   over into one M4B keeping its audio. A refused part leaves no file
   behind. An accepted M4B has two chapters, the first at 0 ms; the
@@ -610,7 +610,7 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   same bytes always give the same file. Seeds are Ogg Opus, FLAC and ALAC
   parts, plus AAC and damaged files the packager refuses. The shared
   oracle is `fuzz/oracles/media_keep_codec.rs`, replayed from
-  `bookclerk-media`.
+  `bookclerk-codecs`.
 - **`media_pcm_wire`**: the first byte, modulo 3, picks a request body, a
   reply body, or the worker's whole output. An accepted request or reply
   re-encodes to exactly its own bytes, and a reply's fields are within the
@@ -1716,6 +1716,9 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   on a character boundary. A progress body's two lengths and its
   `is_finished` flag are each absent, `null` or in range. A bookmark
   body's title, trimmed, is at most 200 bytes with no control character.
+  For `u` the rest is the body that replaces what is up next: one
+  object with the one key `works`, at most 50 different ids of 1 to 128
+  bytes, returned in order.
   For `q` the rest is a progress page cursor, decoded with the oracle's
   own Base64 decoder: accepted exactly when it is at most 256 bytes of
   canonical unpadded URL-safe Base64 for a change time, a `|` and an
@@ -2151,6 +2154,19 @@ value holds (signed 64-bit in `[vars]`, up to unsigned 64-bit in an event
     `<major>.<minor>`, `<major>` and `latest` when the tag is `v` and
     three dot-separated ASCII numbers of one to nine digits without
     leading zeros.
+
+### EDItEUR files (Python)
+
+- **Thema page reader** (`newest_links` in `scripts/editeur_files.py`).
+  `editeur-files.yml` reads EDItEUR's Thema page each month to find the newest
+  Thema scheme and BISAC mapping, then downloads both to compare them with the
+  bundled copies.
+  - Test and corpus: `scripts/tests/test_editeur_files.py`,
+    `scripts/tests/editeur_files_corpus/`.
+  - Oracle: a refusal, or the newest file of each kind among links whose
+    paths are taken apart by hand. Every address is `https` on EDItEUR's own
+    host, and every name is plain letters, digits, dots, spaces and
+    underscores.
 
 ### Desktop installers (Python)
 
