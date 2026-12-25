@@ -120,7 +120,10 @@ IDs it could not link.
    ID as the Actions secrets `DASHBOARD_APP_CLIENT_ID`,
    `DASHBOARD_APP_CLIENT_SECRET` and `DASHBOARD_APP_PRIVATE_KEY`. Until all
    three are set, a deploy leaves the Worker's current `GITHUB_APP_*`
-   secrets as they are.
+   secrets as they are. An installation that ran the dashboard on the
+   automation App's key still has that key in the Worker: once the new
+   secrets are deployed, delete the automation App's old private key and its
+   client secret, and give the workflows a new key.
 3. Give the Cloudflare token **Account → D1 → Edit** and deploy.
 4. Sign in as an organization owner and press **Index older reports** until
    it reports the reindex finished.

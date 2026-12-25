@@ -113,6 +113,7 @@ jobs:
           # The same set as the desktop job in ci.yml.
           name: desktop
           packages: capnproto libwebkit2gtk-4.1-dev libxdo-dev librsvg2-dev libasound2-dev libfuse2
+          cache: "false"
 
       - name: Install capnproto (macOS)
         if: runner.os == 'macOS'

@@ -516,7 +516,7 @@ which GitHub enforces on the run's cache token:
 
 | Mode | Used by |
 | --- | --- |
-| None set (`main` reads and writes; a pull request or merge group writes only for itself) | CI, CodeQL's analysis, the docs build, the model pack build and the Rust and Worker mutation runs |
+| None set (`main` reads and writes; a pull request or merge group writes only for itself) | CI, CodeQL's analysis, the docs build, the model pack build and the Rust mutation run |
 | `write` | `desktop-debs` in `images-publish.yml`, which runs only `apt` |
 | `read` | Jobs that build with `main`'s caches and must not change them, such as the test of a new workerd |
 | `none` | Everything else |
@@ -1076,8 +1076,8 @@ dropped one of them falls back to apt instead of passing.
 Only `main` saves, and only from the jobs that
 [may write the cache](#who-may-write-the-cache), so a pull request can't
 plant packages that another run installs. Jobs that publish or deploy
-restore none and always fetch from apt, which checks each package against
-the archive's signature. The package sets:
+pass `cache: "false"`: they restore none and always fetch from apt, which
+checks each package against the archive's signature. The package sets:
 
 | Set | Where | Packages |
 | --- | --- | --- |

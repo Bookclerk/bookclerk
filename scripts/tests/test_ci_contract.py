@@ -1881,7 +1881,7 @@ class CiTrustTests(unittest.TestCase):
         ("docs-publish.yml", "build"),
         ("model-packs.yml", "build"),
     })
-    DEFAULT_CACHE_WORKFLOWS = frozenset({"ci.yml", "mutation.yml", "mutation-workers.yml"})
+    DEFAULT_CACHE_WORKFLOWS = frozenset({"ci.yml", "mutation.yml"})
     # Scheduled on main, and runs only apt.
     WRITES_CACHE = frozenset({("images-publish.yml", "desktop-debs")})
     # Third-party actions next to the App key: all pinned, none installs a tool.
@@ -1962,6 +1962,18 @@ class CiTrustTests(unittest.TestCase):
             if writes or secrets:
                 with self.subTest(workflow=name, job=job, writes=sorted(writes), secrets=sorted(secrets)):
                     self.assertEqual(body.get("cache-mode", self.workflows[name].get("cache-mode")), "none")
+
+    def test_a_job_without_a_cache_does_not_ask_for_one(self) -> None:
+        """GitHub refuses the request with a warning on every run."""
+        for name, job, body in self.each_job():
+            if body.get("cache-mode", self.workflows[name].get("cache-mode")) != "none":
+                continue
+            for step in body.get("steps", []):
+                uses = str(step.get("uses", "")).split("@")[0]
+                with self.subTest(workflow=name, job=job, uses=uses):
+                    self.assertNotRegex(uses, r"^actions/cache|/cargo-cache|/install-capnproto$")
+                    if uses == APT_DEBS_ACTION:
+                        self.assertEqual(step["with"].get("cache"), "false")
 
     def test_the_app_key_sits_next_to_our_own_scripts_only(self) -> None:
         found = 0

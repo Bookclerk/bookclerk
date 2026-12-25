@@ -268,10 +268,15 @@ jobs:
           && needs.probe.outputs.smoke_skipped == 'false'
           && needs.probe.outputs.smoke_exit == '0'
         run: |
-          python3 scripts/librofm-apk-probe/apply_client_updates.py \
+          set -euo pipefail
+          # A refused value is the drift most worth a look, so the issue is
+          # still filed.
+          if ! python3 scripts/librofm-apk-probe/apply_client_updates.py \
             --repo-root "$GITHUB_WORKSPACE" \
-            --report "$RUNNER_TEMP/probe/report.json"
-          if git diff --quiet -- crates/bookclerk-plugins/optional/source-libro/src/client.ts crates/bookclerk-plugins/optional/source-libro/modules/client.js; then
+            --report "$RUNNER_TEMP/probe/report.json"; then
+            git checkout --quiet -- crates/bookclerk-plugins/optional/source-libro
+            { echo "changed=false"; echo "refused=true"; } >> "$GITHUB_OUTPUT"
+          elif git diff --quiet -- crates/bookclerk-plugins/optional/source-libro/src/client.ts crates/bookclerk-plugins/optional/source-libro/modules/client.js; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
@@ -284,11 +289,15 @@ jobs:
           SMOKE_SKIPPED: ${{ needs.probe.outputs.smoke_skipped }}
           SMOKE_EXIT: ${{ needs.probe.outputs.smoke_exit }}
           CHANGED: ${{ steps.apply.outputs.changed }}
+          REFUSED: ${{ steps.apply.outputs.refused }}
           PROBE_EXIT: ${{ needs.probe.outputs.exit_code }}
         run: |
           set -euo pipefail
           if [[ "$PROBE_EXIT" == "2" ]]; then
             summary="The Libro.fm APK probe failed hard: the Android APK could not be downloaded, decompiled or parsed (see the run log), so drift could not be checked."
+            echo "fix_paths=" >> "$GITHUB_OUTPUT"
+          elif [[ "$REFUSED" == "true" ]]; then
+            summary="The Android APK no longer matches \`source-libro/src/client.ts\`, and the new constants were refused: at least one points at another site or holds characters no constant needs (see the run log). Check the APK by hand before changing the client."
             echo "fix_paths=" >> "$GITHUB_OUTPUT"
           elif [[ "$CHANGED" == "true" ]]; then
             # The fixer rewrites constants only; schema drift (and constants the

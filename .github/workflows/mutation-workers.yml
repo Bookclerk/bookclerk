@@ -37,6 +37,11 @@ on:
 permissions:
   contents: read
 
+# Stryker comes without a lockfile and runs its packages' install scripts, so
+# no job here may restore or save a cache
+# (docs/contributing/ci.md#who-may-write-the-cache).
+cache-mode: none
+
 concurrency:
   group: mutation-workers
   cancel-in-progress: false
@@ -95,8 +100,6 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .tool-versions
-          cache: npm
-          cache-dependency-path: ${{ matrix.root }}/package-lock.json
 
       - name: Install dependencies and Stryker
         if: steps.lines.outputs.mutate != ''

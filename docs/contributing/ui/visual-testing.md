@@ -472,7 +472,10 @@ strictly (`parse_targets`). The other jobs of the run could upload an
 artifact under any name, so the bot also asks GitHub when each artifact was
 made. It takes the list only if the first job's upload step made it, and a
 pull request's screenshots only if that pull request's own job did
-(`uploaded_by`). The jobs that build and screenshot a
+(`uploaded_by`). That narrows a swap to the seconds around the upload
+rather than ruling it out. A swapped set still can't slip in: the approver
+sees the images it holds, and the pull request's own CI compares what it
+draws with them. The jobs that build and screenshot a
 merge commit have a read-only token and no secrets, like the CI jobs of a
 pull request. The recheck runs on `main`, where a job could otherwise save
 [caches that later runs restore](../ci.md#who-may-write-the-cache), so the

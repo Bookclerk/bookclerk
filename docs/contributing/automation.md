@@ -275,8 +275,9 @@ earlier job without the key, which hands its result on:
 | `demo-deploy.yml`, `diagnostics-collector-deploy.yml` | `deploy` runs Wrangler | The workers.dev URL, checked again |
 
 Every checkout sets `persist-credentials: false`, so no later step finds a
-token in `.git/config`. Files pass between jobs by artifact id, not by name,
-so a later job of the run can't replace them. `CiTrustTests` in
+token in `.git/config`. Where another job of the run could replace a file on
+its way, it passes by artifact id instead of by name, or sealed, and the job
+that reads it checks it again. `CiTrustTests` in
 `scripts/tests/test_ci_contract.py` checks these rules for every workflow.
 
 The diagnostics dashboard needs an App that can sign members in, inside a
