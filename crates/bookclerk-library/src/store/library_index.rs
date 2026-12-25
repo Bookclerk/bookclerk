@@ -2894,6 +2894,7 @@ fn scope_condition(scope: &WorkScope, accounts: Option<&BrowseOwnerAccounts>) ->
             for (plugin, account) in accounts {
                 held = held.add(
                     Condition::all()
+                        .add(vouched_holding())
                         .add(holdings::Column::PluginKey.eq(plugin))
                         .add(holdings::Column::AccountId.eq(account)),
                 );
@@ -3353,16 +3354,24 @@ fn account_works_subquery(account: &str) -> sea_orm::sea_query::SelectStatement 
     )
 }
 
-/// The top-level works a store account linked to `user_id` holds a
-/// listing of, through any of the user's portal identities: one bind
-/// whatever the number of accounts.
+/// A holding last listed by a scan the library trusts, not by a branch of
+/// the patron whose reading limit it would lift (`holdings.vouched`).
+fn vouched_holding() -> sea_orm::sea_query::SimpleExpr {
+    holdings::Column::Vouched.eq(1)
+}
+
+/// The top-level works a store account linked to `user_id` is known to hold
+/// a listing of ([`vouched_holding`]), through any of the user's portal
+/// identities: one bind whatever the number of accounts.
 fn owner_works_subquery(user_id: i64) -> sea_orm::sea_query::SelectStatement {
     use sea_orm::sea_query::ExprTrait as _;
     let mut select = held_works_subquery(
-        Condition::all().add(
-            Expr::col((portal_identities::Entity, portal_identities::Column::UserId))
-                .eq(Expr::val(user_id)),
-        ),
+        Condition::all()
+            .add(
+                Expr::col((portal_identities::Entity, portal_identities::Column::UserId))
+                    .eq(Expr::val(user_id)),
+            )
+            .add(vouched_holding()),
     );
     select
         .inner_join(

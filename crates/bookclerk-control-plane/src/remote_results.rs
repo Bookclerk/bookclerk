@@ -247,11 +247,20 @@ pub async fn accept_scan_rows(
                 .push(sighting.product_id);
         }
     }
+    // A branch trusted only with its owner's work reports that patron's own
+    // word for what they own, which never opens a book their reading limit
+    // hides.
+    let reporter = match node_trust(store, node_id, Claimant::Remote).await? {
+        NodeTrust::All => crate::ScanReporter::Library,
+        NodeTrust::OwnedBy(_) | NodeTrust::AllOfOwner(_) | NodeTrust::Nothing => {
+            crate::ScanReporter::MemberBranch
+        }
+    };
     // Every listed product counts as still held by this pass, so a complete
     // full pass's end leaves it in place.
     for (account_id, product_ids) in listed {
         store
-            .mark_holdings_seen(plugin_key, &account_id, &pass_id, &product_ids)
+            .mark_holdings_seen(plugin_key, &account_id, &pass_id, &product_ids, reporter)
             .await?;
     }
     Ok(ScanAccept::Accepted { upserted })
@@ -442,6 +451,8 @@ pub async fn accept_scan_pass_end(
 /// The sync token the owner hands with a Host scan of one account: the
 /// stored token while the account's last complete pass is recent enough to
 /// build on, otherwise empty (a full pass), as a local pass would start.
+/// Also empty when the account must be read whole
+/// ([`LibraryStore::account_needs_full_scan`]).
 ///
 /// # Errors
 ///
@@ -451,6 +462,12 @@ pub async fn handed_sync_token(
     plugin_key: &str,
     account_id: &str,
 ) -> Result<String> {
+    if store
+        .account_needs_full_scan(plugin_key, account_id)
+        .await?
+    {
+        return Ok(String::new());
+    }
     // A pass the owner stopped part way is not resumed on a Host: the
     // token is the last finished pass's, the one a fresh pass would send.
     let now = chrono::Utc::now();

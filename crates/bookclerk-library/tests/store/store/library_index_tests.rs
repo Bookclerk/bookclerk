@@ -8,7 +8,7 @@ use super::{
 };
 use crate::models::AcquireStatus;
 use crate::store::holdings::HoldingSelection;
-use crate::store::{LibraryStore, NewBook};
+use crate::store::{LibraryStore, NewBook, ScanReporter};
 use crate::test_support::Profile;
 
 /// A store under the kit.
@@ -43,6 +43,16 @@ async fn scan(
     let mut book = NewBook::minimal(asin, account, "us", title);
     book.authors = Some(author.into());
     let saved = store.upsert_book(&book).await.unwrap();
+    store
+        .mark_holdings_seen(
+            "audible",
+            account,
+            "scan",
+            &[asin.to_string()],
+            ScanReporter::Library,
+        )
+        .await
+        .unwrap();
     store
         .work_of_holding(&saved.holding_id)
         .await
@@ -2773,4 +2783,111 @@ async fn listening_filters_and_places_follow_every_player_under(profile: Profile
 /// [`filtered`] over a filter the future owns.
 async fn filtered_owned(store: &LibraryStore, filter: WorkFilter) -> Vec<String> {
     filtered(store, filter).await
+}
+
+/// A holding only the patron's own branch reported does not open its book
+/// against their reading limit, whichever way the page reads what they own;
+/// once the library lists it, it does, and a conditional read is told.
+#[tokio::test]
+async fn a_holding_the_library_never_listed_opens_no_hidden_book() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        let user = store
+            .create_user(crate::UserRole::Member, Some("Patron"), None)
+            .await
+            .unwrap();
+        let identity = store
+            .ensure_local_portal_identity(user.id, None)
+            .await
+            .unwrap();
+        store
+            .link_account(identity.id, "audible", "acct-2", "test")
+            .await
+            .unwrap();
+        let mut book = NewBook::minimal("B001", "acct-2", "us", "Dune");
+        book.authors = Some("Frank Herbert".into());
+        let saved = store.upsert_book(&book).await.unwrap();
+        let work = store
+            .work_of_holding(&saved.holding_id)
+            .await
+            .unwrap()
+            .unwrap();
+        store.refresh_library_works(&[work]).await.unwrap();
+        let query = WorkPageQuery {
+            scope: Some(WorkScope {
+                exclude: vec![(WorkFacet::Author, facet_key("Frank Herbert"))],
+                owner: Some(user.id),
+                ..WorkScope::default()
+            }),
+            limit: 5,
+            ..WorkPageQuery::default()
+        };
+        let shown = |store: LibraryStore, query: WorkPageQuery| async move {
+            let mut pinned = query.clone();
+            assert!(store.pin_browse_accounts(&mut pinned).await.unwrap());
+            [
+                walk_rows(&store, query).await.len(),
+                walk_rows(&store, pinned).await.len(),
+            ]
+        };
+        let listed = ["B001".to_string()];
+        store
+            .mark_holdings_seen(
+                "audible",
+                "acct-2",
+                "p1",
+                &listed,
+                ScanReporter::MemberBranch,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            shown(store.clone(), query.clone()).await,
+            [0, 0],
+            "{profile:?}: only their branch says so"
+        );
+
+        let before = store.browse_revision().await.unwrap();
+        store
+            .mark_holdings_seen("audible", "acct-2", "p2", &listed, ScanReporter::Library)
+            .await
+            .unwrap();
+        assert_eq!(
+            shown(store.clone(), query.clone()).await,
+            [1, 1],
+            "{profile:?}"
+        );
+        let vouched = store.browse_revision().await.unwrap();
+        assert!(vouched > before, "{profile:?}: a kept page is stale");
+
+        // Listing it again changes nothing.
+        store
+            .mark_holdings_seen("audible", "acct-2", "p3", &listed, ScanReporter::Library)
+            .await
+            .unwrap();
+        assert_eq!(
+            shown(store.clone(), query.clone()).await,
+            [1, 1],
+            "{profile:?}"
+        );
+        assert_eq!(
+            store.browse_revision().await.unwrap(),
+            vouched,
+            "{profile:?}"
+        );
+
+        // The branch may have rewritten the listing, so its word takes the
+        // library's back.
+        store
+            .mark_holdings_seen(
+                "audible",
+                "acct-2",
+                "p4",
+                &listed,
+                ScanReporter::MemberBranch,
+            )
+            .await
+            .unwrap();
+        assert_eq!(shown(store.clone(), query).await, [0, 0], "{profile:?}");
+    }
 }

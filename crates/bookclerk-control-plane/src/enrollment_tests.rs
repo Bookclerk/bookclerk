@@ -291,6 +291,7 @@ async fn a_disable_after_the_switch_read_mints_nothing() {
         created_by: "operator:cli",
         created_at: "2026-01-01T00:00:00Z",
         expires_at: "2099-01-01T00:00:00Z",
+        owner_confirmed: false,
     };
     let inserted = super::enrollment::insert_link_while_switch_holds(&store, &seen, &row)
         .await
@@ -1235,4 +1236,42 @@ async fn a_link_for_a_missing_user_names_the_user() {
         .await
         .expect_err("no such user");
     assert_eq!(err.to_string(), "user 9999 not found");
+}
+
+/// What a branch may run follows what was confirmed when its link was made:
+/// a link for a Member stays a Member's through a later promotion, and the
+/// operator assigning a branch confirms it for a privileged owner only.
+#[tokio::test]
+async fn a_link_made_for_a_member_confirms_nothing_for_later() {
+    let _guard = master_key_test_lock_async().await;
+    let (store, _dir) = library().await;
+    let riley = user(&store, UserRole::Member, "Riley").await;
+    let owner = user(&store, UserRole::Owner, "Olive").await;
+    let as_owner = EnrollmentActor::User { user_id: owner };
+    let mut enrolled = Vec::new();
+    for (tag, for_user) in [(1, riley), (2, owner)] {
+        let minted = mint_enrollment_link(&store, &as_owner, for_user, "", None)
+            .await
+            .unwrap();
+        // Promoted between the invite and the join.
+        store
+            .set_user_role(riley, UserRole::Administrator)
+            .await
+            .unwrap();
+        let node = redeem_enrollment_link(&store, &redeem_request(&minted, tag))
+            .await
+            .unwrap();
+        enrolled.push(load_node(&store, &node.node_id).await.unwrap());
+    }
+    assert!(!enrolled[0].owner_confirmed);
+    assert!(enrolled[1].owner_confirmed);
+
+    let node = &enrolled[1].node_id;
+    let sam = user(&store, UserRole::Member, "Sam").await;
+    for (to, confirmed) in [(Some(sam), false), (Some(riley), true), (None, false)] {
+        let moved = set_node_owner(&store, &config_operator(), node, to)
+            .await
+            .unwrap();
+        assert_eq!(moved.owner_confirmed, confirmed, "{to:?}");
+    }
 }

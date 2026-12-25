@@ -551,6 +551,9 @@ pub(super) struct NewLink<'a> {
     pub(super) created_at: &'a str,
     /// RFC 3339 expiry.
     pub(super) expires_at: &'a str,
+    /// The link is for an Owner or Administrator, so making it was confirmed
+    /// (`nodes.owner_confirmed`).
+    pub(super) owner_confirmed: bool,
 }
 
 /// Inserts `row` only while `core.branch_enrollment` is still the enabled
@@ -578,6 +581,7 @@ pub(super) async fn insert_link_while_switch_holds(
         text(row.created_by),
         text(row.created_at),
         text(row.expires_at),
+        int(i64::from(row.owner_confirmed)),
         text(LIBRARY_SCOPE_TYPE),
         text(LIBRARY_SCOPE_ID),
         text(BRANCH_ENROLLMENT_NAMESPACE),
@@ -585,8 +589,9 @@ pub(super) async fn insert_link_while_switch_holds(
     binds.append(&mut switch_binds);
     let sql = format!(
         "INSERT INTO node_enrollment_links (
-            link_id, token_hash, for_user_id, label, created_by, created_at, expires_at
-         ) SELECT ?, ?, ?, ?, ?, ?, ? WHERE {switch_sql}"
+            link_id, token_hash, for_user_id, label, created_by, created_at, expires_at,
+            owner_confirmed
+         ) SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE {switch_sql}"
     );
     let operation_id = format!("enrollment.mint:{}", row.link_id);
     let reply =
@@ -599,6 +604,12 @@ pub(super) async fn insert_link_while_switch_holds(
 /// `ttl` defaults to 24 hours and must be 5 minutes to 7 days. The insert
 /// is predicated on the enrollment switch revision read as enabled, so a
 /// disable that commits while the link is minted wins.
+///
+/// A link for an Owner or Administrator enrolls a branch trusted with every
+/// patron's work, so a caller that acts for a signed-in user must have
+/// checked their second factor first. A link for a Member stays a Member's:
+/// the branch it enrolls needs [`super::confirm_branch`] once they are
+/// promoted.
 ///
 /// # Errors
 ///
@@ -637,7 +648,7 @@ pub async fn mint_enrollment_link(
             "enrollment link label must be at most {MAX_LINK_LABEL_BYTES} bytes without control characters"
         )));
     }
-    active_user(store, for_user_id).await?;
+    let for_user = active_user(store, for_user_id).await?;
 
     let mut raw = Zeroizing::new([0u8; SECRET_BYTES]);
     rand::Rng::fill_bytes(
@@ -660,6 +671,10 @@ pub async fn mint_enrollment_link(
         created_by: &resolved.audit(),
         created_at: &stamp(now),
         expires_at: &stamp(now + ttl),
+        // Only an Owner or the operator makes a link for someone else, so
+        // the minter of a privileged user's link is one the web app asks
+        // for a second factor, or the operator.
+        owner_confirmed: for_user.role.is_privileged(),
     };
     if !insert_link_while_switch_holds(store, &enrollment, &row).await? {
         return Err(enrollment_disabled());
@@ -820,6 +835,10 @@ pub fn authorized_enrollment_link(
 /// the user's shareable accounts again, while the user is still active
 /// and the branch is not revoked.
 ///
+/// `owner_confirmed` is whether the user confirmed the sign-in with a
+/// second factor as an Owner or Administrator; without it the branch runs
+/// only its owner's work, whatever role they get later.
+///
 /// A second call for the same link id leaves the first row as it is.
 ///
 /// # Errors
@@ -834,6 +853,7 @@ pub async fn record_authorized_enrollment_link(
     for_user_id: i64,
     label: &str,
     bring_accounts: bool,
+    owner_confirmed: bool,
 ) -> Result<()> {
     if !is_link_id(link_id) {
         return Err(LibraryError::Invalid("malformed link id".into()));
@@ -863,6 +883,7 @@ pub async fn record_authorized_enrollment_link(
         redeemed_node_id: Set(None),
         revoked_at: Set(None),
         bring_accounts: Set(i64::from(bring_accounts)),
+        owner_confirmed: Set(i64::from(owner_confirmed)),
     };
     node_enrollment_links::Entity::insert(model)
         .on_conflict(
@@ -1149,8 +1170,9 @@ pub async fn redeem_enrollment_link_as(
                     "INSERT INTO nodes (
                         node_id, library_id, created_at, incarnation, heartbeat_at,
                         software_version, schema_state, compatible, target, labels_json,
-                        kind, owner_user_id
-                     ) SELECT ?, ?, ?, '', ?, ?, '', 0, '', '[]', ?, for_user_id
+                        kind, owner_user_id, owner_confirmed
+                     ) SELECT ?, ?, ?, '', ?, ?, '', 0, '', '[]', ?, for_user_id,
+                              owner_confirmed
                          FROM node_enrollment_links
                         WHERE link_id = ? AND redeemed_node_id = ?",
                     vec![

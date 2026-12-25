@@ -44,6 +44,7 @@ async fn add_node(store: &LibraryStore, node_id: &str, kind: &str, owner: Option
         labels_json: Set("[]".into()),
         kind: Set(kind.into()),
         owner_user_id: Set(owner),
+        owner_confirmed: Set(1),
         ..Default::default()
     }
     .insert(store.db())
@@ -2122,4 +2123,45 @@ async fn two_references_to_one_holding_in_a_batch_keep_the_first() {
         .map(|holding| holding.share_ref)
         .collect();
     assert_eq!(shared, vec![Some("audible@us:p1".to_string())]);
+}
+
+/// A reading limit ends a patron's sharing at once: the open session is
+/// lost, the next one is refused and removes what was shared, and lifting
+/// the limit starts over.
+#[tokio::test]
+async fn a_limited_patrons_branch_shares_nothing() {
+    let _lock = master_key_test_lock_async().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, member) = world(dir.path()).await;
+    let session = open(&store, true, false).await;
+    accepted(&store, session.fence, "c1", true, &[title("p1", 10)]).await;
+    let scope = PatronScope {
+        rules: vec![ScopeRule {
+            field: ScopeField::Genre,
+            value: "Horror".into(),
+            effect: RuleEffect::Exclude,
+        }],
+        explicit: Default::default(),
+    };
+    set_patron_scope(&store, member, Some(scope)).await.unwrap();
+
+    assert!(!catalog_fence_live(&store, BRANCH, session.fence)
+        .await
+        .unwrap());
+    let batch = [title("p2", 10)];
+    assert_eq!(
+        accept_catalog_batch(&store, BRANCH, session.fence, "c2", false, &batch)
+            .await
+            .unwrap(),
+        CatalogAccept::Lost
+    );
+    assert_eq!(
+        begin_catalog(&store, BRANCH, true, false).await.unwrap(),
+        CatalogBegin::Refused("reading_limit")
+    );
+    let counts = branch_title_counts(&store, BRANCH).await.unwrap();
+    assert_eq!(counts.shared, 0, "{counts:?}");
+
+    set_patron_scope(&store, member, None).await.unwrap();
+    assert_eq!(open(&store, true, false).await.cursor, "", "from the start");
 }

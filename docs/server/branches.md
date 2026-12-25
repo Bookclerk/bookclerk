@@ -98,10 +98,39 @@ A branch's node appears among the nodes (`bookclerk nodes list`,
 
 - A Member's branch receives only jobs whose store accounts
   belong to that user.
-- An Administrator's or Owner's branch may receive any job, but takes
+- An Administrator's or Owner's branch may receive any job, once
+  [confirmed](#confirming-a-trusted-branch) for them, but takes
   only that user's own work unless the branch's operator turns on
   **Download for other members** for the library (see
   [Work settings on the branch](#work-settings-on-the-branch)).
+
+A branch that joined while its owner was a Member stays a Member's branch
+when they become an Administrator or Owner. **Settings → Branches** then
+shows **Confirm this branch** on it, and
+[the same second factor](#confirming-a-trusted-branch) gives it the new
+role's work.
+
+#### Branches of patrons with a reading limit
+
+A patron always sees the books they own, even ones their
+[reading limit](../guide/sharing.md#limit-what-a-patron-sees) would hide.
+Their own branch runs on their own computer, so the library doesn't take
+its word for what they own. While a Member has a reading limit (rules, or
+explicit books hidden), set for them or as the library's default, their
+branch:
+
+- receives no scans. The library's own nodes, or a confirmed branch of an
+  Administrator or Owner, scan their stores instead.
+- shares no books and answers no catalog questions. Books it shared
+  before are withdrawn, as when a branch
+  [stops sharing](#branches-of-branches).
+
+It keeps downloading the patron's own books and syncing their listening.
+
+> [!NOTE]
+> When a limit is first set, books the patron's own branch had last
+> reported are hidden until the library's next scan of that account finds
+> them in the store. That scan lists the whole account again.
 
 Revoke a branch at any time from **Settings → Branches** or with
 `bookclerk nodes revoke <node_id>`. Its socket closes with 4403 and it
@@ -216,6 +245,9 @@ its owner's work, so allowing it takes one click. The branch of an **Owner
 or Administrator** can be given any patron's work, with the store sign-ins
 that work needs. Allowing one therefore needs a fresh second factor on the
 same page: the 6-digit code from your authenticator app, or your passkey.
+
+The same confirmation gives a branch that joined while you were a Member
+the work of your new role (`POST /api/config/branches/confirm`).
 
 If your account has neither, set one up first: the page can't allow the
 branch until you do. Too many wrong
@@ -1531,8 +1563,9 @@ libraries:
   another edition, the answer is dropped rather than moving it.
 
 An answer names no store account, user, or other library. A asks only
-branches it still trusts, and records answers only for questions it sent
-that branch.
+branches it still trusts whose owner has no
+[reading limit](#branches-of-patrons-with-a-reading-limit), and records
+answers only for questions it sent that branch.
 
 **What B lists.** B always lists its owner's books. It never lists books on a store account linked to no one, such as one a member disconnected. It lists its members'
 books too while **List my members' books to <library>** is on (the

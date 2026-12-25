@@ -48,6 +48,7 @@ function node(id: string, over: Partial<ConfigNodeView> = {}): ConfigNodeView {
     this_node: false,
     kind: "branch",
     relationship: "local_branch",
+    needs_confirmation: false,
     owner: null,
     ...over,
   };

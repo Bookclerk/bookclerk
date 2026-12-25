@@ -873,6 +873,7 @@ mod tests {
             access: "available".into(),
             purchased_at: None,
             seen_pass: None,
+            vouched: 1,
             share_ref: None,
             share_title: None,
             share_digest: None,

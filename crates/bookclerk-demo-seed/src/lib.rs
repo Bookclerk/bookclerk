@@ -53,7 +53,7 @@ use bookclerk_library::EditionEnrichment;
 use bookclerk_library::{
     AcquireStatus, DiscoverSubject, EnqueueJobSpec, EnqueueOutcome, JobKind, JobPayload,
     JobTrigger, LibraryStore, ListingDetail, NewBook, NewTitleRequest, NewTitleRequestSource,
-    RequestStatus, UserRole,
+    RequestStatus, ScanReporter, UserRole,
 };
 use bookclerk_node_proto::{CatalogFile, CatalogMetadata, CatalogTitle};
 use bookclerk_resolve::ListingKey;
@@ -907,6 +907,18 @@ pub async fn seed(
             )
             .await
             .with_context(|| format!("mark {} acquired", sample.title))?;
+        // Seen by the library itself, so it stays the sample patron's own
+        // book when a visitor gives them a reading limit.
+        store
+            .mark_holdings_seen(
+                key,
+                SAMPLE_ACCOUNT,
+                "seed",
+                &[sample.product_id.to_owned()],
+                ScanReporter::Library,
+            )
+            .await
+            .with_context(|| format!("vouch for {}", sample.title))?;
         if let Some(hit) = hit {
             store
                 .enrich_edition(&record.edition_id, &enrichment(sample.store.id, hit))
@@ -1195,6 +1207,7 @@ async fn add_branch(
             labels_json: Set("[]".into()),
             kind: Set("branch".into()),
             owner_user_id: Set(Some(owner)),
+            owner_confirmed: Set(1),
             ..Default::default()
         }
         .insert(store.db())

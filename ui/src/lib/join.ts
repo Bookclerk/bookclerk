@@ -925,6 +925,21 @@ export function windowEntryFormats(entry: WindowEntryView): string[] {
 }
 
 /**
+ * Lets a branch that joined before its owner became an Owner or
+ * Administrator run every patron's work.
+ *
+ * @param nodeId - The branch.
+ * @param stepUp - Its owner's fresh proof; the operator needs none.
+ * @returns The confirmed branch's id.
+ */
+export function confirmBranch(nodeId: string, stepUp?: BranchStepUp): Promise<{ node_id: string }> {
+  return request("/api/config/branches/confirm", {
+    method: "POST",
+    body: { node_id: nodeId, step_up: stepUp },
+  });
+}
+
+/**
  * Removes the entries of titles from branches that stopped sharing or left
  * (one branch, or all). Files already delivered stay in the outputs.
  *

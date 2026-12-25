@@ -1730,7 +1730,8 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         catalog_pass_started_at TEXT,
         catalog_synced_at TEXT,
         catalog_full_pass_at TEXT,
-        acquire_members_books INTEGER NOT NULL DEFAULT 0 CHECK (acquire_members_books IN (0, 1))
+        acquire_members_books INTEGER NOT NULL DEFAULT 0 CHECK (acquire_members_books IN (0, 1)),
+        owner_confirmed INTEGER NOT NULL DEFAULT 0 CHECK (owner_confirmed IN (0, 1))
     )",
     ),
     // Who holds a store listing (docs/adr/library-data-model.md): a store
@@ -1755,7 +1756,10 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     // `refused_digest` / `refused_at` an upload of that digest refused for
     // good (asked for again a day later or once the manifest changes); its
     // `seen_pass` is the branch's catalog pass. Account holdings leave them
-    // empty.
+    // empty. `vouched` is 1 when the scan that last listed an account holding
+    // is one the library trusts for everyone (its own, or one by an Owner's
+    // or Administrator's branch): only those open a book a patron's reading limit hides
+    // (docs/adr/patron-scopes.md).
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS holdings (
         id TEXT PRIMARY KEY NOT NULL,
@@ -1770,6 +1774,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         access TEXT NOT NULL DEFAULT 'available' CHECK (access IN ('available', 'ended')),
         purchased_at TEXT,
         seen_pass TEXT,
+        vouched INTEGER NOT NULL DEFAULT 0 CHECK (vouched IN (0, 1)),
         share_ref TEXT,
         share_title TEXT,
         share_digest TEXT,
@@ -2077,7 +2082,8 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         redeemed_at TEXT,
         redeemed_node_id TEXT,
         revoked_at TEXT,
-        bring_accounts INTEGER NOT NULL DEFAULT 0
+        bring_accounts INTEGER NOT NULL DEFAULT 0,
+        owner_confirmed INTEGER NOT NULL DEFAULT 0 CHECK (owner_confirmed IN (0, 1))
     )",
     ),
     MigrationOp::Schema(

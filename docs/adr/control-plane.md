@@ -967,7 +967,8 @@ administrator. Only an Owner or the operator assigns the Host role.
 
 - Trust follows the role. A Host's node receives only library work whose
   secrets belong to that Host (accounts linked to the user); promoting the
-  user to Administrator lets the node receive any job. The check runs per
+  user to Administrator lets the node receive any job once its owner or the
+  operator confirms the node (`nodes.owner_confirmed`, 2026-12-25). The check runs per
   work item at the owner when the node claims it. Built for jobs (H-4
   step 5, *Per-item trust and the scan planner* below); deliveries and
   instance ownership are not yet.
@@ -1104,9 +1105,11 @@ Built 2026-10-15 (H-4 step 5), on the routed claim above.
 - **Trust predicate** (`control_plane/trust.rs`). `node_trust` reads the
   claiming node's `nodes` row, its `node_credentials`, and its owner's
   `users` row on every call: a shared node (stored kind exactly `shared`)
-  and a Host owned by an active Owner or Administrator are trusted with
-  every job; a Host owned by any other active user is trusted only with
-  that user's work; a Host with no owner, a disabled or unknown owner, an
+  and a confirmed Host (`nodes.owner_confirmed`) owned by an active Owner
+  or Administrator are trusted with every job; a Host owned by any other
+  active user, or not confirmed, is trusted only with that user's work,
+  and with no scan while that user has a reading limit
+  ([patron scopes](patron-scopes.md)); a Host with no owner, a disabled or unknown owner, an
   unparsable role or status, or a missing or revoked credential is trusted
   with nothing. Any kind other than `owner` is judged as a Host. A node id
   with no row is trusted only for a `Claimant::Local` claim (the daemon's

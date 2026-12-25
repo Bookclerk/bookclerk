@@ -35273,6 +35273,238 @@
         "x-bookclerk-access": "The operator, or any signed-in user."
       }
     },
+    "/api/config/branches/confirm": {
+      "post": {
+        "tags": [
+          "Library"
+        ],
+        "summary": "`POST /api/config/branches/confirm`: trust a branch with every patron's\nwork, as its owner's role allows. A branch that joined while its owner\nwas a Member runs only that owner's work, even after they become an\nOwner or Administrator, until it is confirmed here: by its owner with a\nfresh second factor (`step_up`), or by the operator.",
+        "operationId": "post_branch_confirm",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PostBranchConfirm"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The branch is confirmed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BranchConfirmed"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The node is not a branch of an active Owner or Administrator. As `text/plain`, when the body is not syntactically valid JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "node 7d2b9e4c-1f3a-4b8d-9c6e-2a5f8b1d4e7c is not a branch of an active Owner or Administrator"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to parse the request body as JSON: expected value at line 1 column 1"
+              }
+            }
+          },
+          "401": {
+            "description": "The caller is not signed in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "unauthorized",
+                  "message": "Sign in to use this, or check the credentials you sent.",
+                  "status": 401
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The branch is not the caller's, an Owner turned off inviting branches for this Administrator, the caller did not confirm (`step_up_required`, `step_up_failed`, or `step_up_unavailable` with no second factor set up), the session has no user account (the standard error body), or the user must enroll a second factor first (`mfa_enrollment_required`). A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                },
+                "examples": {
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first.",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "no_user": {
+                    "summary": "The session has no user account.",
+                    "value": {
+                      "error": "forbidden",
+                      "message": "You do not have access to this resource.",
+                      "status": 403
+                    }
+                  },
+                  "not_owned": {
+                    "summary": "Another patron's branch, or an unknown one.",
+                    "value": {
+                      "error": "node 7d2b9e4c-1f3a-4b8d-9c6e-2a5f8b1d4e7c is not owned by this user"
+                    }
+                  },
+                  "step_up_required": {
+                    "summary": "The caller sent no second factor.",
+                    "value": {
+                      "detail": "confirm with your authenticator app or a passkey to let this branch join",
+                      "error": "step_up_required"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The operator named an unknown node.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "node 7d2b9e4c-1f3a-4b8d-9c6e-2a5f8b1d4e7c not found"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than 2 MB.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to buffer the request body: length limit exceeded"
+              }
+            }
+          },
+          "415": {
+            "description": "The request did not declare a JSON body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Expected request with `Content-Type: application/json`"
+              }
+            }
+          },
+          "422": {
+            "description": "The JSON does not fit the body: a missing field, a wrong type or an unknown shape.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize the JSON body into the target type: missing field `node_id` at line 1 column 2"
+              }
+            }
+          },
+          "429": {
+            "description": "Too many wrong second factors; wait a few minutes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                },
+                "example": {
+                  "detail": "too many wrong tries; wait a few minutes",
+                  "error": "step_up_locked"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library database could not be read or written.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any signed-in user."
+      }
+    },
     "/api/config/node-credentials/{node_id}": {
       "delete": {
         "tags": [
@@ -75088,6 +75320,20 @@
           }
         }
       },
+      "BranchConfirmed": {
+        "type": "object",
+        "description": "JSON body after a branch was confirmed.",
+        "required": [
+          "node_id"
+        ],
+        "properties": {
+          "node_id": {
+            "type": "string",
+            "description": "The branch, which may now run every patron's work.",
+            "example": "7d2b9e4c-1f3a-4b8d-9c6e-2a5f8b1d4e7c"
+          }
+        }
+      },
       "BranchConsentBody": {
         "allOf": [
           {
@@ -86761,7 +87007,8 @@
           "runtime",
           "this_node",
           "kind",
-          "relationship"
+          "relationship",
+          "needs_confirmation"
         ],
         "properties": {
           "node_id": {
@@ -86881,6 +87128,11 @@
               "null"
             ],
             "description": "A branch's include-branches setting, as it last reported it;\n`null` for a shared node.",
+            "example": false
+          },
+          "needs_confirmation": {
+            "type": "boolean",
+            "description": "True for a branch that joined before its owner became an Owner or\nAdministrator and was not confirmed since\n(`POST /api/config/branches/confirm`): it runs only its owner's work.",
             "example": false
           },
           "owner": {
@@ -94176,6 +94428,32 @@
             "description": "How the session is used: `browser` for a browser session, `clerk`\nfor a library card, whose `client_label` is the name the clerk gave\nitself, `player` for a player app's card (`/player`), whose\n`client_label` is the player password's label or the app's name,\n`person_sync` for a branch's link to the user's account here, which\nonly keeps the user's own state in step and whose `client_label`\nis the branch's name."
           }
         }
+      },
+      "PostBranchConfirm": {
+        "type": "object",
+        "description": "`POST /api/config/branches/confirm` body.",
+        "required": [
+          "node_id"
+        ],
+        "properties": {
+          "node_id": {
+            "type": "string",
+            "description": "The branch to confirm.",
+            "example": "7d2b9e4c-1f3a-4b8d-9c6e-2a5f8b1d4e7c"
+          },
+          "step_up": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StepUp",
+                "description": "The fresh second factor its owner confirms with; not needed by the\noperator."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "PostNodeInvite": {
         "type": "object",

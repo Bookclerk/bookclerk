@@ -3694,6 +3694,11 @@ export interface ConfigNodeView {
    * reports a public address) or `local_branch` (a branch with none).
    */
   relationship: BranchRelationship;
+  /**
+   * True for a branch that joined before its owner became an Owner or Administrator:
+   * it runs only their own work until `confirmBranch`.
+   */
+  needs_confirmation: boolean;
   /** User who administers this node, when one is assigned. */
   owner: { user_id: number; display_name: string | null; role: string } | null;
 }

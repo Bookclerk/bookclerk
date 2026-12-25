@@ -247,8 +247,10 @@ pub use signature::{
     ARTIFACT_REQUEST_MAX_SKEW_SECS, AUTH_DOMAIN, NONCE_LEN,
 };
 #[doc(hidden)]
-pub use step_up::{credential_schema, parse_node_invite, PostNodeInvite};
+pub use step_up::{credential_schema, parse_branch_confirm, parse_node_invite};
 pub use step_up::{parse_step_up, StepUp};
+#[doc(hidden)]
+pub use step_up::{PostBranchConfirm, PostNodeInvite};
 pub use tunnel::{
     normalize_tunnel_path, tunnel_refusal, TunnelExposure, TunnelRefusal, BRANCH_API_PATHS,
     LEGACY_CONTROL_PATHS, OPERATOR_ONLY_PATHS,

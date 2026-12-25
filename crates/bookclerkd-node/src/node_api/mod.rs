@@ -71,13 +71,13 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use bookclerk_control_plane::{
-    list_enrollment_links, load_branch_enrollment, mint_enrollment_link, redeem_enrollment_link,
-    revoke_enrollment_link, revoke_node_credential, set_branch_enrollment_enabled,
-    verify_library_owner, ConfigActor, EnrollmentActor, EnrollmentLink, EnrollmentSecret,
-    NodeCredential, RedeemRequest,
+    confirm_branch, list_enrollment_links, load_branch_enrollment, mint_enrollment_link,
+    redeem_enrollment_link, revoke_enrollment_link, revoke_node_credential,
+    set_branch_enrollment_enabled, verify_library_owner, verify_node_owner, ConfigActor,
+    EnrollmentActor, EnrollmentLink, EnrollmentSecret, NodeCredential, RedeemRequest,
 };
 use bookclerk_library::LibraryError;
-use bookclerk_node_proto::PostNodeInvite;
+use bookclerk_node_proto::{PostBranchConfirm, PostNodeInvite};
 use serde::{Deserialize, Serialize};
 
 pub(crate) use bookclerkd_core::node_gate::check_transport;
@@ -315,24 +315,9 @@ pub async fn post_node_invite(
         (crate::origin::effective_origin_from_config(&cfg, None), pin)
     };
     let library = state.library_snapshot().await;
-    // An Owner can turn off inviting branches for one Administrator; their
-    // nodes keep running. The switch is read for the caller, who mints.
+    // The switch is read for the caller, who mints.
     if let UserCaller::User { user_id } = caller {
-        match bookclerk_control_plane::administrator_switch_allows(
-            &library,
-            user_id,
-            bookclerk_control_plane::AdminControl::InviteBranches,
-        )
-        .await
-        {
-            Ok(true) => {}
-            Ok(false) => {
-                return Err(events_error(bookclerk_library::LibraryError::Forbidden(
-                    "an Owner has turned off inviting branches for you".into(),
-                )))
-            }
-            Err(err) => return Err(events_error(err)),
-        }
+        may_invite_branches(&library, user_id).await?;
         let user = branch::consenting_user(&state, caller).await?;
         branch::confirm_trusted_branch(&state, &headers, &user, body.step_up).await?;
     }
@@ -564,6 +549,111 @@ pub async fn delete_node_credential(
     Ok(Json(NodeCredentialRevoked {
         credential: credential_json(&credential),
     }))
+}
+
+/// JSON body after a branch was confirmed.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct BranchConfirmed {
+    /// The branch, which may now run every patron's work.
+    #[schema(example = "7d2b9e4c-1f3a-4b8d-9c6e-2a5f8b1d4e7c")]
+    pub node_id: String,
+}
+
+/// `POST /api/config/branches/confirm`: trust a branch with every patron's
+/// work, as its owner's role allows. A branch that joined while its owner
+/// was a Member runs only that owner's work, even after they become an
+/// Owner or Administrator, until it is confirmed here: by its owner with a
+/// fresh second factor (`step_up`), or by the operator.
+#[utoipa::path(
+    post,
+    path = "/api/config/branches/confirm",
+    request_body = PostBranchConfirm,
+    responses(
+        (status = 200, description = "The branch is confirmed.", body = BranchConfirmed),
+        (status = 400, description = "The node is not a branch of an active Owner or Administrator.", body = crate::http_error::ErrorMessage, example = json!({"error": "node 7d2b9e4c-1f3a-4b8d-9c6e-2a5f8b1d4e7c is not a branch of an active Owner or Administrator"})),
+        (status = 401, description = "The caller is not signed in."),
+        (status = 403, description = "The branch is not the caller's, an Owner turned off inviting branches for this Administrator, the caller did not confirm (`step_up_required`, `step_up_failed`, or `step_up_unavailable` with no second factor set up), the session has no user account (the standard error body), or the user must enroll a second factor first (`mfa_enrollment_required`).", body = crate::http_error::ErrorAnswer, examples(
+            ("not_owned" = (summary = "Another patron's branch, or an unknown one.", value = json!({"error": "node 7d2b9e4c-1f3a-4b8d-9c6e-2a5f8b1d4e7c is not owned by this user"}))),
+            ("step_up_required" = (summary = "The caller sent no second factor.", value = json!({"error": "step_up_required", "detail": "confirm with your authenticator app or a passkey to let this branch join"}))),
+            ("no_user" = (summary = "The session has no user account.", value = json!({"error": "forbidden", "message": "You do not have access to this resource.", "status": 403}))),
+            ("mfa_enrollment_required" = (summary = "The user must enroll a second factor first.", value = json!({"error": "mfa_enrollment_required", "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.", "status": 403}))),
+        )),
+        (status = 404, description = "The operator named an unknown node.", body = crate::http_error::ErrorMessage, example = json!({"error": "node 7d2b9e4c-1f3a-4b8d-9c6e-2a5f8b1d4e7c not found"})),
+        (status = 429, description = "Too many wrong second factors; wait a few minutes.", body = crate::http_error::ErrorDetail, example = json!({"error": "step_up_locked", "detail": "too many wrong tries; wait a few minutes"})),
+        (status = 500, description = "The library database could not be read or written.", body = crate::http_error::ErrorMessage, example = json!({"error": "ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection"})),
+    ),
+)]
+// A handler: its doc comment is the OpenAPI description, so the error
+// answers are documented in `responses` rather than an `# Errors` section.
+#[allow(clippy::missing_errors_doc)]
+pub async fn post_branch_confirm(
+    State(state): State<Arc<AppState>>,
+    Extension(caller): Extension<UserCaller>,
+    headers: HeaderMap,
+    Json(body): Json<PostBranchConfirm>,
+) -> Result<Json<BranchConfirmed>, Response> {
+    let library = state.library_snapshot().await;
+    let node_id = body.node_id.trim();
+    let by = match caller {
+        UserCaller::Operator => None,
+        UserCaller::User { user_id } => {
+            // Whose branch it is comes first, so a wrong id spends no code.
+            verify_node_owner(&library, user_id, node_id)
+                .await
+                .map_err(events_error)?;
+            may_invite_branches(&library, user_id).await?;
+            let user = branch::consenting_user(&state, caller).await?;
+            // A Member is asked for no second factor, so one promoted
+            // between here and the write must not pass without it.
+            if !user.role.is_privileged() {
+                return Err(events_error(LibraryError::Invalid(format!(
+                    "node {node_id} is not a branch of an active Owner or Administrator"
+                ))));
+            }
+            branch::confirm_trusted_branch(&state, &headers, &user, body.step_up).await?;
+            Some(user_id)
+        }
+    };
+    let node = confirm_branch(&library, node_id, by)
+        .await
+        .map_err(events_error)?;
+    let _ = library
+        .insert_security_audit_event(
+            &by.map_or_else(|| "operator".to_string(), |id| format!("user:{id}")),
+            "branch_confirmed",
+            Some(&serde_json::json!({ "node_id": node.node_id }).to_string()),
+        )
+        .await;
+    tracing::info!(node_id = %node.node_id, "a branch was confirmed for its owner's role");
+    Ok(Json(BranchConfirmed {
+        node_id: node.node_id,
+    }))
+}
+
+/// Checks that an Owner has not turned off inviting branches for
+/// `user_id`, an Administrator; their nodes keep running.
+///
+/// # Errors
+///
+/// Returns 403 when they have, and an error response when the switch cannot
+/// be read.
+async fn may_invite_branches(
+    library: &bookclerk_library::LibraryStore,
+    user_id: i64,
+) -> Result<(), Response> {
+    match bookclerk_control_plane::administrator_switch_allows(
+        library,
+        user_id,
+        bookclerk_control_plane::AdminControl::InviteBranches,
+    )
+    .await
+    {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(events_error(bookclerk_library::LibraryError::Forbidden(
+            "an Owner has turned off inviting branches for you".into(),
+        ))),
+        Err(err) => Err(events_error(err)),
+    }
 }
 
 /// `PUT /api/config/branch-enrollment` body.

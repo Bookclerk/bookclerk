@@ -565,6 +565,7 @@ async fn add_branch_node(store: &LibraryStore, node_id: &str, role: UserRole) {
         labels_json: Set("[]".into()),
         kind: Set("branch".into()),
         owner_user_id: Set(Some(owner)),
+        owner_confirmed: Set(1),
         ..Default::default()
     }
     .insert(store.db())

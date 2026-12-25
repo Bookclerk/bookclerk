@@ -32,6 +32,10 @@ pub struct Model {
     /// store connections to this branch": the redeem answer then carries
     /// the user's own shareable store accounts, sealed to the node.
     pub bring_accounts: i64,
+    /// `1` when making the link was confirmed with a second factor or done
+    /// by the operator; the node it enrolls keeps it
+    /// (`nodes.owner_confirmed`).
+    pub owner_confirmed: i64,
 }
 
 /// Declared SeaORM relations (none).

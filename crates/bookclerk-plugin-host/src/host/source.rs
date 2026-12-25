@@ -2229,6 +2229,15 @@ impl ContentSource for ExternalSource {
                 .scan_state(&account_id)
                 .await
                 .map_err(|e| bookclerk_source::SourceError::api(e.to_string()))?;
+            let whole = scope
+                .account_needs_full_scan(&account_id)
+                .await
+                .map_err(|e| bookclerk_source::SourceError::api(e.to_string()))?;
+            let state = if whole {
+                state.map(bookclerk_library::ScanState::for_full_pass)
+            } else {
+                state
+            };
             let start = bookclerk_library::plan_pass(state.as_ref(), chrono::Utc::now());
             tracing::debug!(
                 plugin = %self.id(),
@@ -2835,7 +2844,12 @@ impl PassLedger<'_> {
             .await
             .map_err(pass_error)?;
         self.scope
-            .mark_holdings_seen(&self.account_id, &self.pass_id, &listed)
+            .mark_holdings_seen(
+                &self.account_id,
+                &self.pass_id,
+                &listed,
+                bookclerk_library::ScanReporter::Library,
+            )
             .await
             .map_err(pass_error)?;
         Ok(stored)

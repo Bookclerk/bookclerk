@@ -14,6 +14,7 @@ use crate::entities::{node_credentials, nodes};
 use crate::master_key::master_key_test_lock_async;
 use crate::models::UserRole;
 use crate::store::{LibraryStore, NewBook};
+use crate::{set_patron_scope, PatronScope, RuleEffect, ScopeField, ScopeRule};
 
 const PLUGIN: &str = "path:file:///tmp/store#audible";
 const BRANCH: &str = "branch-b";
@@ -42,6 +43,7 @@ async fn add_branch(store: &LibraryStore, node_id: &str, owner: i64) {
         labels_json: Set("[]".into()),
         kind: Set("branch".into()),
         owner_user_id: Set(Some(owner)),
+        owner_confirmed: Set(1),
         ..Default::default()
     }
     .insert(store.db())
@@ -466,7 +468,27 @@ async fn an_isbn_on_two_editions_of_the_work_is_dropped() {
 async fn an_untrusted_node_gets_no_questions_and_records_nothing() {
     let _lock = master_key_test_lock_async().await;
     let dir = tempfile::tempdir().unwrap();
-    let (store, _member) = library(dir.path()).await;
+    let (store, member) = library(dir.path()).await;
+    // A patron with a reading limit has a branch that is asked nothing.
+    assert_eq!(trusted_branches(&store).await.unwrap(), [BRANCH]);
+    let scope = PatronScope {
+        rules: vec![ScopeRule {
+            field: ScopeField::Genre,
+            value: "Horror".into(),
+            effect: RuleEffect::Exclude,
+        }],
+        explicit: Default::default(),
+    };
+    set_patron_scope(&store, member, Some(scope)).await.unwrap();
+    assert!(trusted_branches(&store).await.unwrap().is_empty());
+    assert_eq!(
+        pending_questions(&store, BRANCH).await.unwrap(),
+        Some(Vec::new())
+    );
+    assert_eq!(
+        record_answers(&store, BRANCH, &[], &[]).await.unwrap(),
+        AnswersRecorded::Refused("reading_limit")
+    );
     assert_eq!(pending_questions(&store, "stranger").await.unwrap(), None);
     assert_eq!(
         record_answers(&store, "stranger", &[], &[]).await.unwrap(),

@@ -280,7 +280,7 @@ pub async fn post_enroll_oauth(State(state): State<Arc<AppState>>, request: Requ
                 && constant_time_eq(pkce_challenge(verifier).as_bytes(), challenge.as_bytes());
             let Some(Consented {
                 name: label,
-                bring_connections,
+                choices,
             }) = consented.filter(|_| matches)
             else {
                 tracing::warn!(
@@ -319,7 +319,8 @@ pub async fn post_enroll_oauth(State(state): State<Arc<AppState>>, request: Requ
                 &request.secret,
                 user_id,
                 &label,
-                bring_connections,
+                choices.bring_connections,
+                choices.owner_confirmed,
             )
             .await
             {
@@ -776,21 +777,46 @@ const CONSENTED_NAME_MARK: &str = " name:";
 /// this branch".
 const BRING_CONNECTIONS_MARK: &str = " bring:connections";
 
+/// Ends a stored scope approved by an Owner or Administrator with a second
+/// factor, so the branch is trusted with their role's work.
+const OWNER_CONFIRMED_MARK: &str = " confirmed:owner";
+
+/// What a user chose when they approved a sign-in, beside its type and name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct ConsentChoices {
+    /// Bring their store connections to the branch.
+    bring_connections: bool,
+    /// They are an Owner or Administrator and confirmed with a second
+    /// factor.
+    owner_confirmed: bool,
+}
+
 /// The scope stored with a sign-in's authorization code: the connection
 /// type's granted scope ([`bookclerk_node_proto::BRANCH_SCOPE`] for a branch,
 /// [`bookclerk_node_proto::SHARED_BRANCH_GRANTED_SCOPE`] for a shared branch), then the
 /// branch name the user consented to (base64url), then
 /// [`BRING_CONNECTIONS_MARK`] when the user chose to bring their store
-/// connections (a branch only). The redeem enrolls the node under that
+/// connections and [`OWNER_CONFIRMED_MARK`] when they confirmed it as an
+/// Owner or Administrator (both a branch only). The redeem enrolls the node under that
 /// name, not one the redeem body picks, and only as that type.
-fn consented_scope(connection: ConnectionType, branch_name: &str, bring: bool) -> String {
+fn consented_scope(
+    connection: ConnectionType,
+    branch_name: &str,
+    choices: ConsentChoices,
+) -> String {
     use base64::Engine as _;
+    let branch = connection == ConnectionType::Branch;
     format!(
-        "{}{CONSENTED_NAME_MARK}{}{}",
+        "{}{CONSENTED_NAME_MARK}{}{}{}",
         connection.granted_scope(),
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(branch_name.as_bytes()),
-        if bring && connection == ConnectionType::Branch {
+        if branch && choices.bring_connections {
             BRING_CONNECTIONS_MARK
+        } else {
+            ""
+        },
+        if branch && choices.owner_confirmed {
+            OWNER_CONFIRMED_MARK
         } else {
             ""
         }
@@ -802,8 +828,8 @@ fn consented_scope(connection: ConnectionType, branch_name: &str, bring: bool) -
 struct Consented {
     /// The branch name.
     name: String,
-    /// The user chose to bring their store connections.
-    bring_connections: bool,
+    /// What else they chose.
+    choices: ConsentChoices,
 }
 
 /// What [`consented_scope`] wrote for `connection`; `None` for any other
@@ -816,24 +842,37 @@ fn consented_branch(scope: &str, connection: ConnectionType) -> Option<Consented
     let rest = scope
         .strip_prefix(connection.granted_scope())?
         .strip_prefix(CONSENTED_NAME_MARK)?;
-    let (encoded, bring_connections) = match rest.strip_suffix(BRING_CONNECTIONS_MARK) {
-        Some(encoded) if connection == ConnectionType::Branch => (encoded, true),
-        Some(_) => return None,
+    let (rest, owner_confirmed) = match rest.strip_suffix(OWNER_CONFIRMED_MARK) {
+        Some(rest) => (rest, true),
         None => (rest, false),
     };
+    let (encoded, bring_connections) = match rest.strip_suffix(BRING_CONNECTIONS_MARK) {
+        Some(encoded) => (encoded, true),
+        None => (rest, false),
+    };
+    let choices = ConsentChoices {
+        bring_connections,
+        owner_confirmed,
+    };
+    if connection != ConnectionType::Branch && choices != ConsentChoices::default() {
+        return None;
+    }
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(encoded)
         .ok()?;
     let name = String::from_utf8(bytes).ok()?;
-    is_branch_name(&name).then_some(Consented {
-        name,
-        bring_connections,
-    })
+    is_branch_name(&name).then_some(Consented { name, choices })
 }
 
 #[cfg(test)]
 mod scope_tests {
-    use super::{consented_branch, consented_scope, ConnectionType, Consented};
+    use super::{consented_branch, consented_scope, ConnectionType, ConsentChoices, Consented};
+
+    /// "Bring my store connections to this branch", chosen by a Member.
+    const BRING: ConsentChoices = ConsentChoices {
+        bring_connections: true,
+        owner_confirmed: false,
+    };
 
     /// The consented name, when the scope parses for `connection`.
     fn name(scope: &str, connection: ConnectionType) -> Option<String> {
@@ -843,11 +882,15 @@ mod scope_tests {
     #[test]
     fn the_scope_carries_the_type_and_the_consented_name() {
         for connection in [ConnectionType::Branch, ConnectionType::SharedBranch] {
-            let scope = consented_scope(connection, "Den PC", false);
+            let scope = consented_scope(connection, "Den PC", ConsentChoices::default());
             assert_eq!(name(&scope, connection).as_deref(), Some("Den PC"));
         }
-        let branch = consented_scope(ConnectionType::Branch, "Den PC", false);
-        let shared_branch = consented_scope(ConnectionType::SharedBranch, "Den PC", false);
+        let branch = consented_scope(ConnectionType::Branch, "Den PC", ConsentChoices::default());
+        let shared_branch = consented_scope(
+            ConnectionType::SharedBranch,
+            "Den PC",
+            ConsentChoices::default(),
+        );
         assert_eq!(branch, "node:enroll name:RGVuIFBD");
         assert_eq!(
             shared_branch,
@@ -867,7 +910,7 @@ mod scope_tests {
         );
         assert_eq!(
             name(
-                &consented_scope(ConnectionType::SharedBranch, "", false),
+                &consented_scope(ConnectionType::SharedBranch, "", ConsentChoices::default()),
                 ConnectionType::SharedBranch
             ),
             None
@@ -876,17 +919,17 @@ mod scope_tests {
 
     #[test]
     fn only_a_branch_scope_carries_the_choice_to_bring_connections() {
-        let branch = consented_scope(ConnectionType::Branch, "Den PC", true);
+        let branch = consented_scope(ConnectionType::Branch, "Den PC", BRING);
         assert_eq!(branch, "node:enroll name:RGVuIFBD bring:connections");
         assert_eq!(
             consented_branch(&branch, ConnectionType::Branch),
             Some(Consented {
                 name: "Den PC".into(),
-                bring_connections: true,
+                choices: BRING,
             })
         );
         // A shared branch shares the library's database: nothing to bring.
-        let shared_branch = consented_scope(ConnectionType::SharedBranch, "Den PC", true);
+        let shared_branch = consented_scope(ConnectionType::SharedBranch, "Den PC", BRING);
         assert_eq!(
             shared_branch,
             "node:enroll node:shared_branch name:RGVuIFBD"
@@ -901,6 +944,39 @@ mod scope_tests {
         assert_eq!(
             consented_branch(
                 "node:enroll name:RGVuIFBD bring:other",
+                ConnectionType::Branch
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn only_a_branch_scope_carries_an_owners_confirmation() {
+        for bring_connections in [false, true] {
+            let choices = ConsentChoices {
+                bring_connections,
+                owner_confirmed: true,
+            };
+            let branch = consented_scope(ConnectionType::Branch, "Den PC", choices);
+            assert!(branch.ends_with(" confirmed:owner"), "{branch}");
+            assert_eq!(
+                consented_branch(&branch, ConnectionType::Branch).map(|c| c.choices),
+                Some(choices)
+            );
+            let shared = consented_scope(ConnectionType::SharedBranch, "Den PC", choices);
+            assert_eq!(shared, "node:enroll node:shared_branch name:RGVuIFBD");
+        }
+        assert_eq!(
+            consented_branch(
+                "node:enroll node:shared_branch name:RGVuIFBD confirmed:owner",
+                ConnectionType::SharedBranch
+            ),
+            None
+        );
+        // The marks come in one order only.
+        assert_eq!(
+            consented_branch(
+                "node:enroll name:RGVuIFBD confirmed:owner bring:connections",
                 ConnectionType::Branch
             ),
             None
@@ -1582,7 +1658,12 @@ pub async fn post_branch_consent(
             &consented_scope(
                 connection,
                 params.branch_name.as_deref().unwrap_or("").trim(),
-                body.bring_connections,
+                ConsentChoices {
+                    bring_connections: body.bring_connections,
+                    // `confirm_trusted_branch` took this user's second
+                    // factor for the same stored role.
+                    owner_confirmed: user.role.is_privileged(),
+                },
             ),
             expires,
         )

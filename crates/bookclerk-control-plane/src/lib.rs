@@ -343,7 +343,7 @@ pub use output::{
     MAX_OUTPUT_REPLACEMENT_RULES, MAX_OUTPUT_TEMPLATE_BYTES, OUTPUT_NAMESPACE,
     OUTPUT_SCHEMA_VERSION, OUTPUT_SETTING_ALIASES, OUTPUT_SETTING_KEYS,
 };
-pub use ownership::{nodes_owned_by, set_node_owner, verify_node_owner};
+pub use ownership::{confirm_branch, nodes_owned_by, set_node_owner, verify_node_owner};
 pub use patron_links::{
     finish_signed_out_patron_links, forget_patron_link, hold_patron_links, list_patron_links,
     load_patron_card, load_patron_link, patron_link_refusal, patron_links_of, patron_person_link,
@@ -352,12 +352,13 @@ pub use patron_links::{
 };
 pub use patron_scope::{
     assigned_patron_scope, default_patron_scope, default_work_scope, load_default_patron_scope,
-    parse_default_scope_request, parse_user_scope_request, replace_default_patron_scope,
-    replace_patron_scope, role_is_scoped, scope_for_user, set_default_patron_scope,
-    set_patron_scope, verify_patron_administrator, work_scope_for_subject, work_scope_for_user,
-    AssignedScope, ExplicitContent, PatronScope, PutDefaultScope, PutUserScope, RuleEffect,
-    ScopeField, ScopeRule, ScopeVersion, EXPLICIT_FACET_KEY, MAX_SCOPE_JSON_BYTES, MAX_SCOPE_RULES,
-    MAX_SCOPE_VALUE_BYTES, PATRON_SCOPE_NAMESPACE,
+    parse_default_scope_request, parse_user_scope_request, patron_is_limited,
+    replace_default_patron_scope, replace_patron_scope, role_is_scoped, scope_for_user,
+    set_default_patron_scope, set_patron_scope, verify_patron_administrator,
+    work_scope_for_subject, work_scope_for_user, AssignedScope, ExplicitContent, PatronScope,
+    PutDefaultScope, PutUserScope, RuleEffect, ScopeField, ScopeRule, ScopeVersion,
+    EXPLICIT_FACET_KEY, MAX_SCOPE_JSON_BYTES, MAX_SCOPE_RULES, MAX_SCOPE_VALUE_BYTES,
+    PATRON_SCOPE_NAMESPACE,
 };
 pub use patron_sharing::{
     change_patron_sharing, parse_patron_sharing_patch, patron_sharing, PatchPatronSharing,

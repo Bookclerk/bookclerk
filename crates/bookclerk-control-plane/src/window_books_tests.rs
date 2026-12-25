@@ -50,6 +50,7 @@ pub(crate) async fn add_branch(store: &LibraryStore, node_id: &str, owner: i64) 
         labels_json: Set("[]".into()),
         kind: Set("branch".into()),
         owner_user_id: Set(Some(owner)),
+        owner_confirmed: Set(1),
         ..Default::default()
     }
     .insert(store.db())
@@ -126,6 +127,11 @@ pub(crate) async fn hold(
                 .unwrap(),
         );
     }
+    // As this library's own scan of the account does.
+    store
+        .mark_holdings_seen(PLUGIN, account, "scan", asins, crate::ScanReporter::Library)
+        .await
+        .unwrap();
     works
 }
 

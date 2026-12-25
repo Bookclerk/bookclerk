@@ -144,6 +144,10 @@ pub(super) fn invite_routes(state: &Arc<crate::api::AppState>, caller: UserCalle
             "/api/config/node-credentials/{node_id}",
             delete(super::delete_node_credential),
         )
+        .route(
+            "/api/config/branches/confirm",
+            axum::routing::post(super::post_branch_confirm),
+        )
         .layer(axum::Extension(caller))
         .with_state(Arc::clone(state))
 }
