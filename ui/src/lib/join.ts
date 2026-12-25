@@ -45,6 +45,11 @@ export interface LibraryInfoView {
   fingerprint: string | null;
   /** True when the join must confirm `fingerprint` before it can start (self-signed transport). */
   needs_fingerprint: boolean;
+  /**
+   * The library's own identity key (base64url, 43 characters). This install
+   * keeps it and accepts only answers the key signed.
+   */
+  library_key: string;
 }
 
 /** A library this install is a branch of (no key material). */
@@ -269,6 +274,8 @@ export interface BranchSettingsView {
   enrollment: boolean;
   /** The certificate fingerprint a joining install confirms (self-signed transport only). */
   spki_fingerprint: string | null;
+  /** The library's own identity key, which every branch keeps when it joins. */
+  library_key: string;
   /** Each branch of this library, with its reported sharing settings and title counts. */
   branches?: BranchRowView[];
 }
@@ -1358,10 +1365,14 @@ export function formatCountdown(expiresAt: string | number, now: number): string
   return `${minutes}:${ss}`;
 }
 
+/** Copy when a library answers with another identity key than the one this install knows. */
+export const LIBRARY_KEY_CHANGED =
+  "That library answers with another key than the one this server knows it by, so something in between may be answering in its place. Ask the library for a branch invite: it carries the right key.";
+
 /**
- * Splits a `sha256:…` fingerprint into short groups for reading aloud.
+ * Splits a `sha256:…` fingerprint or a library key into short groups for reading aloud.
  *
- * @param fingerprint - The fingerprint.
+ * @param fingerprint - The fingerprint or key.
  * @param size - Characters per group.
  * @returns The groups.
  */
@@ -1389,6 +1400,8 @@ export function joinErrorMessage(error: unknown, fallback: string): string {
         return "This sign-in took too long or was already used. Start again.";
       case "denied":
         return "The library's user did not let this branch join.";
+      case "library_key_changed":
+        return LIBRARY_KEY_CHANGED;
       case "transport_insecure":
         return "That library can only be joined over HTTPS (plain HTTP works only on this machine).";
       case "not_empty":

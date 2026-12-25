@@ -19,7 +19,12 @@
  */
 
 import { ApiError } from "@/lib/api";
-import { request, type ClerkRequestFrom, type LibraryInfoView } from "@/lib/join";
+import {
+  LIBRARY_KEY_CHANGED,
+  request,
+  type ClerkRequestFrom,
+  type LibraryInfoView,
+} from "@/lib/join";
 
 /** `POST /api/config/clerk/callback`: the card this install now holds. */
 export interface ClerkSignedIn {
@@ -289,6 +294,8 @@ export function clerkErrorMessage(error: unknown, fallback: string): string {
         return "That library can only be reached over HTTPS (plain HTTP works only on this machine).";
       case "fingerprint_unconfirmed":
         return "Confirm the library's fingerprint first.";
+      case "library_key_changed":
+        return LIBRARY_KEY_CHANGED;
       case "not_found":
         return "This server holds no card for that library.";
       default:

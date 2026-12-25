@@ -188,6 +188,7 @@ fn link_json(link: &LibraryLink) -> serde_json::Value {
         "owner_origin": link.owner_origin,
         "node_id": link.remote_node_id,
         "pinned": link.spki_pin.is_some(),
+        "library_key": link.library_key,
         "state": link.state,
         "enrolled_at": link.enrolled_at,
     })

@@ -2073,7 +2073,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS node_enrollment_links (
         link_id TEXT PRIMARY KEY NOT NULL,
-        token_hash TEXT NOT NULL UNIQUE,
+        invite_key TEXT NOT NULL UNIQUE,
         for_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         label TEXT NOT NULL DEFAULT '',
         created_by TEXT NOT NULL,
@@ -2106,6 +2106,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         owner_origin TEXT NOT NULL,
         remote_node_id TEXT NOT NULL,
         spki_pin TEXT,
+        library_key TEXT NOT NULL,
         state TEXT NOT NULL CHECK (state IN ('active', 'revoked', 'left')),
         enrolled_at TEXT NOT NULL,
         share_books INTEGER NOT NULL DEFAULT 1 CHECK (share_books IN (0, 1)),
@@ -2666,6 +2667,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         state_hash TEXT PRIMARY KEY NOT NULL,
         owner_origin TEXT NOT NULL,
         spki_pin TEXT,
+        library_key TEXT NOT NULL,
         parent_library_id TEXT NOT NULL,
         library_name TEXT NOT NULL,
         branch_name TEXT NOT NULL,

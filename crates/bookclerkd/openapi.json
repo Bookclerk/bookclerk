@@ -17704,7 +17704,7 @@
             }
           },
           "409": {
-            "description": "The library's fingerprint is not confirmed, or changed since the card signed in (`fingerprint_unconfirmed`), this install holds data of its own for a shared branch join (`not_empty`), joining would make a loop (`join_cycle`) or, for a branch (not a shared branch, which adds no depth), make the tree too deep (`ancestry_too_deep`), or the library's address is not the one given, or no longer the card's library (`origin_mismatch`).",
+            "description": "The library's fingerprint is not confirmed, or changed since the card signed in (`fingerprint_unconfirmed`), this install holds data of its own for a shared branch join (`not_empty`), joining would make a loop (`join_cycle`) or, for a branch (not a shared branch, which adds no depth), make the tree too deep (`ancestry_too_deep`), or the library's address is not the one given, or no longer the card's library (`origin_mismatch`), or the library answers with another key than the one this install knows it by (`library_key_changed`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -29691,7 +29691,7 @@
             }
           },
           "409": {
-            "description": "The library's fingerprint is not confirmed, or changed since the branch joined (`fingerprint_unconfirmed`), this install already joined that library as a branch (`already_joined`), or the library's address is not the one given or no longer the library the branch joined (`origin_mismatch`).",
+            "description": "The library's fingerprint is not confirmed, or changed since the branch joined (`fingerprint_unconfirmed`), this install already joined that library as a branch (`already_joined`), or the library's address is not the one given or no longer the library the branch joined (`origin_mismatch`, or `library_key_changed` when it answers with another key).",
             "content": {
               "application/json": {
                 "schema": {
@@ -31471,7 +31471,7 @@
             }
           },
           "409": {
-            "description": "This branch is not joined to that library, its own link already keeps the patron's state in step, or the patron is not active (`not_linkable`); the patron's link to it is still active (`already_linked`); or the library's address now answers for another library or with another certificate (`origin_mismatch`, `fingerprint_unconfirmed`).",
+            "description": "This branch is not joined to that library, its own link already keeps the patron's state in step, or the patron is not active (`not_linkable`); the patron's link to it is still active (`already_linked`); or the library's address now answers for another library or with another certificate or key (`origin_mismatch`, `fingerprint_unconfirmed`, `library_key_changed`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -68656,13 +68656,13 @@
         "tags": [
           "Node protocol"
         ],
-        "summary": "`POST /api/node/v1/enroll`: redeem an enrollment link. Answers\n`{library_id, node_id}`; 403 `transport_insecure` when the connection\nfails the transport policy, 403 `enrollment_refused` for any link that\ndoes not redeem.",
+        "summary": "`POST /api/node/v1/enroll`: redeem an enrollment link. Answers\n`{library_id, node_id, sig}`; 403 `transport_insecure` when the connection\nfails the transport policy, 403 `enrollment_refused` for any link that\ndoes not redeem.",
         "operationId": "post_enroll",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/EnrollBody"
+                "$ref": "#/components/schemas/InviteEnrollRequest"
               }
             }
           },
@@ -68674,7 +68674,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/EnrolledNodeView"
+                  "$ref": "#/components/schemas/InviteEnrollAnswer"
                 }
               }
             }
@@ -68911,7 +68911,8 @@
                     "summary": "A branch joined.",
                     "value": {
                       "library_id": "c1f2e3d4-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
-                      "node_id": "7d2b9e4c-1f3a-4b8d-9c6e-2a5f8b1d4e7c"
+                      "node_id": "7d2b9e4c-1f3a-4b8d-9c6e-2a5f8b1d4e7c",
+                      "sig": "5vJ0Yq3cT8mXbN1kLrW6hZ2sPdG9fA4uEoV7iCyQxR0tKjMzB5wHnS8gUaDlFe3pI6OvTqX1mYcZkRbW2sJhNA"
                     }
                   },
                   "shared_branch": {
@@ -68920,7 +68921,8 @@
                       "bootstrap": "Qm9va2NsZXJrIHNlYWxlZCBjbGVyayBib290c3RyYXA6IGVwaGVtZXJhbCBrZXkgKyBjaXBoZXJ0ZXh0",
                       "connection": "shared_branch",
                       "library_id": "c1f2e3d4-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
-                      "node_id": "7d2b9e4c-1f3a-4b8d-9c6e-2a5f8b1d4e7c"
+                      "node_id": "7d2b9e4c-1f3a-4b8d-9c6e-2a5f8b1d4e7c",
+                      "sig": "5vJ0Yq3cT8mXbN1kLrW6hZ2sPdG9fA4uEoV7iCyQxR0tKjMzB5wHnS8gUaDlFe3pI6OvTqX1mYcZkRbW2sJhNA"
                     }
                   }
                 }
@@ -75760,6 +75762,7 @@
           "origin",
           "transport",
           "enrollment",
+          "library_key",
           "branches"
         ],
         "properties": {
@@ -75790,6 +75793,11 @@
             ],
             "description": "In `self_signed` mode, the fingerprint a joining operator confirms.",
             "example": "kQ3nUj9Z2vY4xW8pT6rS1aB5cD7eF0gH2iJ4kL6mN8o"
+          },
+          "library_key": {
+            "type": "string",
+            "description": "The library's own identity key, which its branches pin. A person who\njoins with a sign-in can compare it with the one shown there.",
+            "example": "Nflg3bNZ7h6Q7aePwVccVzry1BxzaqtguKtJlkfPE0M"
           },
           "branches": {
             "type": "array",
@@ -80341,44 +80349,6 @@
           }
         }
       },
-      "EnrollBody": {
-        "type": "object",
-        "description": "`POST /api/node/v1/enroll` body. Keys are base64url without padding.",
-        "required": [
-          "link_id",
-          "secret",
-          "sign_pk",
-          "box_pk"
-        ],
-        "properties": {
-          "link_id": {
-            "type": "string",
-            "description": "Link id from the token.",
-            "example": "9f2c7b1e4a8d3c6f0b5e2a7d4c1f8e3b"
-          },
-          "secret": {
-            "type": "string",
-            "description": "Link secret from the token.",
-            "example": "kQ3nUj9Z2vY4xW8pT6rS1aB5cD7eF0gH2iJ4kL6mN8o"
-          },
-          "sign_pk": {
-            "type": "string",
-            "description": "Ed25519 public signing key.",
-            "example": "Nflg3bNZ7h6Q7aePwVccVzry1BxzaqtguKtJlkfPE0M"
-          },
-          "box_pk": {
-            "type": "string",
-            "description": "X25519 public box key.",
-            "example": "hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo"
-          },
-          "software_version": {
-            "type": "string",
-            "description": "Host's Bookclerk version.",
-            "example": "0.4.0"
-          }
-        },
-        "additionalProperties": false
-      },
       "EnrollFinish": {
         "type": "object",
         "description": "First TOTP code that confirms the pending secret.",
@@ -80390,26 +80360,6 @@
             "type": "string",
             "description": "Six-digit code from the authenticator app.",
             "example": "492817"
-          }
-        }
-      },
-      "EnrolledNodeView": {
-        "type": "object",
-        "description": "JSON body after an enrollment link or branch sign-in was redeemed.",
-        "required": [
-          "library_id",
-          "node_id"
-        ],
-        "properties": {
-          "library_id": {
-            "type": "string",
-            "description": "The library the node joined.",
-            "example": "c1f2e3d4-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
-          },
-          "node_id": {
-            "type": "string",
-            "description": "The node id minted for it.",
-            "example": "7d2b9e4c-1f3a-4b8d-9c6e-2a5f8b1d4e7c"
           }
         }
       },
@@ -82299,7 +82249,8 @@
           "origin",
           "transport",
           "enrollment",
-          "needs_fingerprint"
+          "needs_fingerprint",
+          "library_key"
         ],
         "properties": {
           "library_id": {
@@ -82339,6 +82290,11 @@
             "type": "boolean",
             "description": "Whether the operator must confirm `fingerprint` before joining.",
             "example": true
+          },
+          "library_key": {
+            "type": "string",
+            "description": "The library's own identity key, which this install pins when it\njoins. A person can compare it with the library's Settings →\nBranches page.",
+            "example": "Nflg3bNZ7h6Q7aePwVccVzry1BxzaqtguKtJlkfPE0M"
           }
         }
       },
@@ -82711,6 +82667,70 @@
             "type": "string",
             "description": "The whole branch invite (`https://<library>/enroll#bcn1...`).",
             "example": "https://books.example.com/enroll#bcn1.9f2c7b1e4a8d3c6f0b5e2a7d4c1f8e3b.kQ3nUj9Z2vY4xW8pT6rS1aB5cD7eF0gH2iJ4kL6mN8o"
+          }
+        },
+        "additionalProperties": false
+      },
+      "InviteEnrollAnswer": {
+        "type": "object",
+        "description": "`POST /api/node/v1/enroll` answer.",
+        "required": [
+          "library_id",
+          "node_id",
+          "sig"
+        ],
+        "properties": {
+          "library_id": {
+            "type": "string",
+            "description": "The library the node joined.",
+            "example": "c1f2e3d4-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
+          },
+          "node_id": {
+            "type": "string",
+            "description": "The node id minted for it.",
+            "example": "7d2b9e4c-1f3a-4b8d-9c6e-2a5f8b1d4e7c"
+          },
+          "sig": {
+            "type": "string",
+            "description": "The library's Ed25519 signature over the\n[`crate::EnrollAnswerContext`]: this answer and the public keys it\nrecorded. The node checks it with the key its invite names.",
+            "example": "5vJ0Yq3cT8mXbN1kLrW6hZ2sPdG9fA4uEoV7iCyQxR0tKjMzB5wHnS8gUaDlFe3pI6OvTqX1mYcZkRbW2sJhNA"
+          }
+        }
+      },
+      "InviteEnrollRequest": {
+        "type": "object",
+        "description": "`POST /api/node/v1/enroll` body. Keys and the signature are base64url\nwithout padding.",
+        "required": [
+          "link_id",
+          "sig",
+          "sign_pk",
+          "box_pk"
+        ],
+        "properties": {
+          "link_id": {
+            "type": "string",
+            "description": "Link id from the token.",
+            "example": "9f2c7b1e4a8d3c6f0b5e2a7d4c1f8e3b"
+          },
+          "sig": {
+            "type": "string",
+            "description": "Ed25519 signature over the library's key, the link id, both public\nkeys and the version, with the key the link's secret derives. The\nsecret itself is never sent.",
+            "example": "5vJ0Yq3cT8mXbN1kLrW6hZ2sPdG9fA4uEoV7iCyQxR0tKjMzB5wHnS8gUaDlFe3pI6OvTqX1mYcZkRbW2sJhNA"
+          },
+          "sign_pk": {
+            "type": "string",
+            "description": "Ed25519 public signing key.",
+            "example": "Nflg3bNZ7h6Q7aePwVccVzry1BxzaqtguKtJlkfPE0M"
+          },
+          "box_pk": {
+            "type": "string",
+            "description": "X25519 public box key.",
+            "example": "hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo"
+          },
+          "software_version": {
+            "type": "string",
+            "description": "Host's Bookclerk version.",
+            "example": "0.4.0"
           }
         },
         "additionalProperties": false
@@ -84186,6 +84206,14 @@
             "type": "boolean",
             "description": "Whether the link pins the library's self-signed certificate.",
             "example": false
+          },
+          "library_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The library's own identity key, pinned when this install joined;\n`null` when the stored one can't be read, and the link then does not\nconnect.",
+            "example": "Nflg3bNZ7h6Q7aePwVccVzry1BxzaqtguKtJlkfPE0M"
           },
           "state": {
             "type": "string",
@@ -86609,7 +86637,7 @@
           "url": {
             "type": "string",
             "description": "The full enrollment URL with the secret, shown once.",
-            "example": "https://books.example.com/enroll#bcn1.9f2c7b1e4a8d3c6f0b5e2a7d4c1f8e3b.kQ3nUj9Z2vY4xW8pT6rS1aB5cD7eF0gH2iJ4kL6mN8o"
+            "example": "https://books.example.com/enroll#bcn1.9f2c7b1e4a8d3c6f0b5e2a7d4c1f8e3b.kQ3nUj9Z2vY4xW8pT6rS1aB5cD7eF0gH2iJ4kL6mN8o.Nflg3bNZ7h6Q7aePwVccVzry1BxzaqtguKtJlkfPE0M"
           }
         }
       },
@@ -87333,7 +87361,8 @@
         "description": "`POST /api/node/v1/enroll/oauth` answer.",
         "required": [
           "library_id",
-          "node_id"
+          "node_id",
+          "sig"
         ],
         "properties": {
           "library_id": {
@@ -87365,6 +87394,11 @@
             ],
             "description": "For a branch whose user chose \"Bring my store connections to this\nbranch\": the user's own store accounts as a\n[`crate::AccountBundle`] sealed to the node's box key\n([`crate::seal_account_bundle`]), as base64url without padding.\nLeft out when the user did not choose it or had none to bring.",
             "example": "Qm9va2NsZXJrIHNlYWxlZCBhY2NvdW50IGJ1bmRsZTogZXBoZW1lcmFsIGtleSArIGNpcGhlcnRleHQ"
+          },
+          "sig": {
+            "type": "string",
+            "description": "The library's Ed25519 signature over the\n[`crate::EnrollAnswerContext`]: this answer and the public keys it\nrecorded for the install. Base64url without padding.",
+            "example": "5vJ0Yq3cT8mXbN1kLrW6hZ2sPdG9fA4uEoV7iCyQxR0tKjMzB5wHnS8gUaDlFe3pI6OvTqX1mYcZkRbW2sJhNA"
           }
         }
       },
@@ -89209,7 +89243,8 @@
           "library_name",
           "origin",
           "transport",
-          "enrollment"
+          "enrollment",
+          "library_key"
         ],
         "properties": {
           "library_id": {
@@ -89244,6 +89279,11 @@
             ],
             "description": "In `self_signed` mode: base64url SHA-256 of the certificate's\nSubjectPublicKeyInfo, which the joining operator confirms against\nthe owner's Settings → Branches page.",
             "example": "kQ3nUj9Z2vY4xW8pT6rS1aB5cD7eF0gH2iJ4kL6mN8o"
+          },
+          "library_key": {
+            "type": "string",
+            "description": "The library's own Ed25519 identity key. The joining install pins it,\nand shows it so that a person can compare it with the owner's\nSettings → Branches page.",
+            "example": "Nflg3bNZ7h6Q7aePwVccVzry1BxzaqtguKtJlkfPE0M"
           },
           "software_version": {
             "type": "string",

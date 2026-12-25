@@ -235,8 +235,9 @@ pub use schema_walk::{plan_schema_walk, plan_schema_walk_from_state, SchemaWalk}
 pub use scope::{RefreshKeeping, SourceScope};
 pub use secrets::{
     b64_string_to_bytes, build_sealed_record, bytes_to_b64_string, delete_secret,
-    delete_secrets_for_account, get_secret, list_secrets, secret_account_type, secret_kind,
-    unseal_secret, upsert_secret, EncryptedSecretRecord, SecretStore, FORMAT_SEALED_V1,
+    delete_secrets_for_account, get_secret, insert_secret_if_absent, list_secrets,
+    secret_account_type, secret_kind, unseal_secret, upsert_secret, EncryptedSecretRecord,
+    SecretStore, FORMAT_SEALED_V1,
 };
 pub use session_client::{classify_session_client, SessionClientInfo};
 pub use sql_plan::{

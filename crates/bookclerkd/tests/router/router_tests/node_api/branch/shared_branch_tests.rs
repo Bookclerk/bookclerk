@@ -10,7 +10,7 @@ use axum::routing::{get, post};
 use base64::Engine as _;
 use bookclerk_control_plane::{
     authorized_enrollment_link, load_node, load_node_credential, record_authorized_enrollment_link,
-    redeem_enrollment_link_as, NodeKind, RedeemRequest,
+    redeem_enrollment_link_as, NodeKind, RedeemProof, RedeemRequest,
 };
 use bookclerk_library::{LibraryStore, UserRole};
 use bookclerk_node_proto::{
@@ -816,7 +816,9 @@ async fn a_promoted_patrons_branch_needs_a_fresh_confirmation() {
             let keys = bookclerk_control_plane::LibraryLinkKeys::generate();
             let request = RedeemRequest {
                 link_id,
-                secret: link_secret,
+                proof: RedeemProof::SignIn {
+                    secret: link_secret,
+                },
                 sign_public_key: keys.sign_public_key().to_vec(),
                 box_public_key: keys.box_public_key().to_vec(),
                 software_version: "1.0.0".into(),

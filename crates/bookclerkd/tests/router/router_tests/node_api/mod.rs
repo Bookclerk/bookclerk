@@ -16,8 +16,8 @@ use axum::{Extension, Json};
 use bookclerk_control_plane::{
     list_enrollment_links, load_branch_enrollment, mint_enrollment_link, redeem_enrollment_link,
     revoke_enrollment_link, revoke_node_credential, set_branch_enrollment_enabled,
-    verify_library_owner, ConfigActor, EnrollmentActor, EnrollmentLink, EnrollmentSecret,
-    NodeCredential, RedeemRequest,
+    verify_library_owner, ConfigActor, EnrollmentActor, EnrollmentLink, NodeCredential,
+    RedeemProof, RedeemRequest,
 };
 use bookclerk_library::LibraryError;
 pub(crate) use bookclerkd_core::node_gate::check_transport;

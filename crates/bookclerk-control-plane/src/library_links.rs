@@ -21,6 +21,8 @@ use sea_orm::{ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter, QueryOrde
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
+use bookclerk_node_proto::LibraryKey;
+
 use crate::entities::library_links;
 use crate::error::{LibraryError, Result};
 use crate::secrets::{
@@ -138,6 +140,10 @@ pub struct LibraryLink {
     /// SPKI pin of the owner's self-signed certificate, when the link
     /// carried one.
     pub spki_pin: Option<String>,
+    /// The library's identity key as pinned at the join. `None` when the
+    /// stored text is not a key (a hand-edited row): such a link is never
+    /// connected.
+    pub library_key: Option<LibraryKey>,
     /// [`LIBRARY_LINK_ACTIVE`], [`LIBRARY_LINK_REVOKED`], or
     /// [`LIBRARY_LINK_LEFT`].
     pub state: String,
@@ -472,6 +478,7 @@ impl From<library_links::Model> for LibraryLink {
             owner_origin: row.owner_origin,
             remote_node_id: row.remote_node_id,
             spki_pin: row.spki_pin,
+            library_key: LibraryKey::parse(&row.library_key).ok(),
             state: row.state,
             enrolled_at: row.enrolled_at,
             share_books: row.share_books != 0,
@@ -502,6 +509,9 @@ pub struct NewLibraryLink {
     pub remote_node_id: String,
     /// SPKI pin from the enrollment link.
     pub spki_pin: Option<String>,
+    /// The library's identity key: the one the invite named, or for a
+    /// sign-in the one the library's `info` reported.
+    pub library_key: LibraryKey,
 }
 
 /// True for an id the owner could have minted (and the handshake accepts).
@@ -575,6 +585,7 @@ pub async fn record_library_link(
         owner_origin: Set(origin),
         remote_node_id: Set(link.remote_node_id.clone()),
         spki_pin: Set(link.spki_pin.clone()),
+        library_key: Set(link.library_key.to_string()),
         state: Set(LIBRARY_LINK_ACTIVE.into()),
         enrolled_at: Set(Utc::now().to_rfc3339_opts(SecondsFormat::Micros, true)),
         // A re-enrollment keeps the link's settings and ancestry (the
@@ -599,6 +610,7 @@ pub async fn record_library_link(
                 library_links::Column::OwnerOrigin,
                 library_links::Column::RemoteNodeId,
                 library_links::Column::SpkiPin,
+                library_links::Column::LibraryKey,
                 library_links::Column::State,
                 library_links::Column::EnrolledAt,
                 library_links::Column::PersonUserId,
@@ -1339,6 +1351,7 @@ mod tests {
             owner_origin: "HTTPS://Owner.Example:443/enroll".into(),
             remote_node_id: "node-1".into(),
             spki_pin: pin.map(str::to_string),
+            library_key: bookclerk_node_proto::LibraryKey::of_seed(&[7; 32]),
         }
     }
 

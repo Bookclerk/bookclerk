@@ -71,13 +71,16 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use bookclerk_control_plane::{
-    confirm_branch, list_enrollment_links, load_branch_enrollment, mint_enrollment_link,
-    redeem_enrollment_link, revoke_enrollment_link, revoke_node_credential,
+    confirm_branch, library_identity, list_enrollment_links, load_branch_enrollment,
+    mint_enrollment_link, redeem_enrollment_link, revoke_enrollment_link, revoke_node_credential,
     set_branch_enrollment_enabled, verify_library_owner, verify_node_owner, ConfigActor,
-    EnrollmentActor, EnrollmentLink, EnrollmentSecret, NodeCredential, RedeemRequest,
+    EnrollmentActor, EnrollmentLink, NodeCredential, RedeemProof, RedeemRequest,
 };
 use bookclerk_library::LibraryError;
-use bookclerk_node_proto::{PostBranchConfirm, PostNodeInvite};
+use bookclerk_node_proto::{
+    parse_invite_enroll, ConnectionType, EnrollAnswerContext, InviteEnrollAnswer,
+    PostBranchConfirm, PostNodeInvite,
+};
 use serde::{Deserialize, Serialize};
 
 pub(crate) use bookclerkd_core::node_gate::check_transport;
@@ -154,7 +157,7 @@ pub struct NodeInviteCreated {
     pub link: EnrollmentLinkView,
     /// The full enrollment URL with the secret, shown once.
     #[schema(
-        example = "https://books.example.com/enroll#bcn1.9f2c7b1e4a8d3c6f0b5e2a7d4c1f8e3b.kQ3nUj9Z2vY4xW8pT6rS1aB5cD7eF0gH2iJ4kL6mN8o"
+        example = "https://books.example.com/enroll#bcn1.9f2c7b1e4a8d3c6f0b5e2a7d4c1f8e3b.kQ3nUj9Z2vY4xW8pT6rS1aB5cD7eF0gH2iJ4kL6mN8o.Nflg3bNZ7h6Q7aePwVccVzry1BxzaqtguKtJlkfPE0M"
     )]
     pub url: String,
 }
@@ -214,17 +217,6 @@ pub struct BranchEnrollment {
     /// Stored revision; `null` while the default (enabled) applies.
     #[schema(example = 3)]
     pub revision: Option<i64>,
-}
-
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-/// JSON body after an enrollment link or branch sign-in was redeemed.
-pub struct EnrolledNodeView {
-    /// The library the node joined.
-    #[schema(example = "c1f2e3d4-5a6b-4c7d-8e9f-0a1b2c3d4e5f")]
-    pub library_id: String,
-    /// The node id minted for it.
-    #[schema(example = "7d2b9e4c-1f3a-4b8d-9c6e-2a5f8b1d4e7c")]
-    pub node_id: String,
 }
 
 /// `POST /api/config/node-invites`: mint an enrollment link. Any user may
@@ -761,28 +753,6 @@ pub async fn put_branch_enrollment(
 /// Largest enroll request body.
 const MAX_ENROLL_BODY_BYTES: usize = 16 * 1024;
 
-/// `POST /api/node/v1/enroll` body. Keys are base64url without padding.
-#[derive(Deserialize, utoipa::ToSchema)]
-#[serde(deny_unknown_fields)]
-struct EnrollBody {
-    /// Link id from the token.
-    #[schema(example = "9f2c7b1e4a8d3c6f0b5e2a7d4c1f8e3b")]
-    link_id: String,
-    /// Link secret from the token.
-    #[schema(example = "kQ3nUj9Z2vY4xW8pT6rS1aB5cD7eF0gH2iJ4kL6mN8o")]
-    secret: String,
-    /// Ed25519 public signing key.
-    #[schema(example = "Nflg3bNZ7h6Q7aePwVccVzry1BxzaqtguKtJlkfPE0M")]
-    sign_pk: String,
-    /// X25519 public box key.
-    #[schema(example = "hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo")]
-    box_pk: String,
-    /// Host's Bookclerk version.
-    #[serde(default)]
-    #[schema(example = "0.4.0")]
-    software_version: String,
-}
-
 /// JSON error answer for the enroll endpoint.
 #[doc(hidden)]
 pub fn enroll_error(status: StatusCode, error: &str) -> Response {
@@ -799,15 +769,15 @@ pub fn decode_key(raw: &str) -> Option<Vec<u8>> {
 }
 
 /// `POST /api/node/v1/enroll`: redeem an enrollment link. Answers
-/// `{library_id, node_id}`; 403 `transport_insecure` when the connection
+/// `{library_id, node_id, sig}`; 403 `transport_insecure` when the connection
 /// fails the transport policy, 403 `enrollment_refused` for any link that
 /// does not redeem.
 #[utoipa::path(
     post,
     path = "/api/node/v1/enroll",
-    request_body = EnrollBody,
+    request_body = bookclerk_node_proto::InviteEnrollRequest,
     responses(
-        (status = 200, description = "The host is enrolled; its node credential.", body = EnrolledNodeView),
+        (status = 200, description = "The host is enrolled; its node credential.", body = bookclerk_node_proto::InviteEnrollAnswer),
         (status = 400, description = "The body is not an enroll request, or its keys are not base64url.", body = crate::http_error::ErrorMessage, examples(
             ("malformed" = (summary = "The body does not parse as an enroll request.", value = json!({"error": "invalid enroll request"}))),
             ("bad_keys" = (summary = "A public key is not base64url.", value = json!({"error": "sign_pk and box_pk must be base64url"}))),
@@ -831,7 +801,7 @@ pub async fn post_enroll(State(state): State<Arc<AppState>>, request: Request) -
         Ok(body) => body,
         Err(refused) => return refused,
     };
-    let Ok(body) = serde_json::from_slice::<EnrollBody>(&body) else {
+    let Ok(body) = parse_invite_enroll(&body) else {
         return enroll_error(StatusCode::BAD_REQUEST, "invalid enroll request");
     };
     let (Some(sign_public_key), Some(box_public_key)) =
@@ -844,33 +814,49 @@ pub async fn post_enroll(State(state): State<Arc<AppState>>, request: Request) -
     };
     let request = RedeemRequest {
         link_id: body.link_id.trim().to_string(),
-        secret: EnrollmentSecret::from_text(body.secret.trim().to_string()),
+        proof: RedeemProof::Invite { sig: body.sig },
         sign_public_key,
         box_public_key,
         software_version: body.software_version,
     };
     let library = state.library_snapshot().await;
-    redeem_answer(redeem_enrollment_link(&library, &request).await)
+    // Read first: without its key the library could not sign the answer to
+    // a link it had already spent.
+    let identity = match library_identity(&library).await {
+        Ok(identity) => identity,
+        Err(err) => return redeem_refusal(err),
+    };
+    match redeem_enrollment_link(&library, &request).await {
+        Ok(enrolled) => {
+            let sig = identity.sign_enroll_answer(&EnrollAnswerContext {
+                library_id: &enrolled.library_id,
+                node_id: &enrolled.node_id,
+                sign_public_key: &request.sign_public_key,
+                box_public_key: &request.box_public_key,
+                connection: ConnectionType::Branch,
+                bootstrap: None,
+                accounts: None,
+            });
+            Json(InviteEnrollAnswer {
+                library_id: enrolled.library_id,
+                node_id: enrolled.node_id,
+                sig,
+            })
+            .into_response()
+        }
+        Err(err) => redeem_refusal(err),
+    }
 }
 
-/// The answer to a redeem, for links and branch sign-ins alike: `{library_id,
-/// node_id}`, one generic 403 `enrollment_refused` for anything that does
+/// The answer to a redeem that failed, for links and branch sign-ins alike:
+/// one generic 403 `enrollment_refused` for anything that does
 /// not redeem, 400 for malformed keys.
 #[doc(hidden)]
-pub fn redeem_answer(
-    result: bookclerk_library::Result<bookclerk_control_plane::EnrolledNode>,
-) -> Response {
-    match result {
-        Ok(enrolled) => Json(EnrolledNodeView {
-            library_id: enrolled.library_id,
-            node_id: enrolled.node_id,
-        })
-        .into_response(),
-        Err(LibraryError::Forbidden(_)) => {
-            enroll_error(StatusCode::FORBIDDEN, "enrollment_refused")
-        }
-        Err(LibraryError::Invalid(detail)) => enroll_error(StatusCode::BAD_REQUEST, &detail),
-        Err(err) => {
+pub fn redeem_refusal(err: LibraryError) -> Response {
+    match err {
+        LibraryError::Forbidden(_) => enroll_error(StatusCode::FORBIDDEN, "enrollment_refused"),
+        LibraryError::Invalid(detail) => enroll_error(StatusCode::BAD_REQUEST, &detail),
+        err => {
             tracing::warn!(error = %err, "node enroll failed");
             enroll_error(StatusCode::SERVICE_UNAVAILABLE, "enrollment_unavailable")
         }

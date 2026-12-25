@@ -702,7 +702,8 @@ A card can replace a branch instead. `POST /api/config/clerk/start`
 with the address and pinned certificate of the branch link. Only the
 operator may, as only the operator leaves a library (403 otherwise), and
 the library must still answer with the same library id (409
-`origin_mismatch`) and certificate (409 `fingerprint_unconfirmed`). The
+`origin_mismatch`), certificate (409 `fingerprint_unconfirmed`) and
+[library key](branches.md#the-library-key) (409 `library_key_changed`). The
 callback gets the card from the library first, then leaves the branch as
 `POST /api/config/join/leave` does, then seals the card. Both run on their
 own task, so a request cut short still finishes them. The answer's

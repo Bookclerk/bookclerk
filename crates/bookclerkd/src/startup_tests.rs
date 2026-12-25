@@ -785,6 +785,7 @@ async fn a_desktop_that_joined_a_library_serves_from_launch_while_it_is_a_branch
             owner_origin: "https://owner.example".into(),
             remote_node_id: "node-here".into(),
             spki_pin: None,
+            library_key: bookclerk_node_proto::LibraryKey::of_seed(&[7; 32]),
         },
         &bookclerk_control_plane::LibraryLinkKeys::generate(),
     )

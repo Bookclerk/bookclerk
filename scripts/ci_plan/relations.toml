@@ -756,10 +756,20 @@ paths = [
 
 [[test_input]]
 package = "bookclerk-node-proto"
+# The join oracle is shared with the replay test through `#[path]`.
+paths = [
+  "fuzz/corpus/node_enroll/**",
+  "fuzz/oracles/node_enroll.rs",
+  "fuzz/oracles/plain_object.rs",
+]
+
+[[test_input]]
+package = "bookclerk-node-proto"
 # The branch confirmation oracle is shared with the replay test through `#[path]`.
 paths = [
   "fuzz/corpus/branch_confirm_request/**",
   "fuzz/oracles/branch_confirm_request.rs",
+  "fuzz/oracles/plain_object.rs",
 ]
 
 [[test_input]]

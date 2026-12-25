@@ -186,16 +186,40 @@ refused (`403`); see
 [Sharing](../guide/sharing.md#limit-what-an-administrator-may-do).
 
 An invite looks like
-`<public_origin>/enroll#bcn1.<link_id>.<secret>[.<spki_pin>]`. It is a
-single-use secret:
+`<public_origin>/enroll#bcn1.<link_id>.<secret>.<library_key>[.<spki_pin>]`.
+It is a single-use secret:
 
 - The secret sits in the URL fragment, so proxies and access logs never
-  see it.
-- The database keeps only its hash.
+  see it. The branch never sends it either: it proves it holds the invite
+  with a signature.
+- The database keeps only a public key made from it.
+- It names [the library's own key](#the-library-key), so the branch knows it
+  reached the right library.
 - It expires, and it can be revoked.
 - The dialog's answer is sent `Cache-Control: no-store`. The invite is
   never kept in stored SPA state or logged, and is dropped when the
   dialog closes.
+
+### The library key
+
+A library has a key of its own, separate from its TLS certificate. A branch
+keeps the public half when it joins and refuses answers the key did not
+sign. A reverse proxy or a tunnel in front of the library therefore can't
+hand the branch keys of its own to read store sign-ins with.
+
+- **Invites** carry the key, so nobody has to compare anything.
+- **Signing in** takes the key the library shows on that first visit, which
+  you can compare with **Library key** on the library's **Settings →
+  Branches** page. The sign-in itself still passes through whatever ends
+  the library's TLS. If a tunnel or proxy that you don't trust sits in front
+  of the library, join with an invite.
+- **A changed key** stops a sign-in (`library_key_changed`). If the library
+  really was set up again under the same address, join it with a new
+  invite.
+
+The key does not hide everything from such a proxy: it can still read the
+web pages it carries, including passwords typed at the library's sign-in
+page.
 
 ## On the branch: Join a library
 
@@ -215,6 +239,8 @@ Open **Settings → Branches → Join a library**, or the welcome screen.
    the one on the library's **Settings → Branches** page and tick "It
    matches". The fingerprint is pinned with the link (trust on first use).
    Other modes need the certificate to chain to the public web roots.
+   The wizard also shows [the library's own key](#the-library-key), which
+   you can compare on the same page.
 3. **Sign in.** Name the branch (the library's users see this name; it
    defaults to this machine's name) and choose **Sign in to <library>**.
    The browser goes to the library, which shows its normal sign-in
@@ -295,7 +321,8 @@ The exchange runs in five steps:
    active. Then it runs the **same canonical redeem batch** as an invite:
    one `nodes` row (`kind = branch`, owned by the signed-in user),
    `node_credentials` and a receipt.
-5. **Done.** The daemon checks that the answer names the library it read.
+5. **Done.** The daemon checks that the answer names the library it read
+   and is signed with that library's key.
    It seals both private keys into its `encrypted_secrets`, records the
    link in `library_links`, and starts the link's client. A library card
    this install held for the library is signed out, as with

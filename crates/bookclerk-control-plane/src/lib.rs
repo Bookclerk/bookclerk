@@ -60,6 +60,7 @@ mod cron_fires;
 mod deployments;
 mod destination_filters;
 mod download_requests;
+mod library_key;
 mod library_links;
 mod observability;
 use bookclerk_library::config_documents::documents;
@@ -221,7 +222,7 @@ pub use enrollment::{
     revoke_enrollment_link, revoke_node_credential, set_branch_enrollment_enabled,
     verify_library_owner, BranchEnrollmentSettings, BranchEnrollmentSettingsV1, EnrolledNode,
     EnrollmentActor, EnrollmentLink, EnrollmentSecret, EnrollmentToken, MintedLink, NodeCredential,
-    RedeemRequest, AUTHORIZED_LINK_CREATED_BY, BRANCH_ENROLLMENT_NAMESPACE,
+    RedeemProof, RedeemRequest, AUTHORIZED_LINK_CREATED_BY, BRANCH_ENROLLMENT_NAMESPACE,
     BRANCH_ENROLLMENT_SCHEMA_VERSION, DEFAULT_LINK_TTL, ENROLLMENT_TOKEN_PREFIX,
     MAX_LINK_LABEL_BYTES, MAX_LINK_TTL, MIN_LINK_TTL, NODE_PUBLIC_KEY_LEN,
 };
@@ -290,6 +291,7 @@ pub use leases::{
     EVENT_RETENTION_LEASE, JOB_RETENTION_LEASE, KV_EXPIRY_LEASE, MIGRATION_LEASE,
     RECORD_RETENTION_LEASE, SESSION_EXPIRY_LEASE,
 };
+pub use library_key::{library_identity, LibraryIdentity};
 pub use library_links::{
     decode_spki_pin, join_cycle, join_overflows_ancestry, leave_library_link, library_ancestry,
     list_library_links, load_library_link, load_library_link_keys, mark_library_link_revoked,

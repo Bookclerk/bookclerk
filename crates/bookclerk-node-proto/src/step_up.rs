@@ -6,8 +6,8 @@
 //! Each reads one JSON object with no unknown key and no key written twice
 //! at any depth, so what one reader of a request sees is what every other
 //! reader sees. The routes' JSON extractor and [`parse_node_invite`] /
-//! [`parse_branch_confirm`] / [`parse_step_up`], which the `branch_confirm_request` fuzz target and its
-//! replay test drive, read the same types.
+//! [`parse_branch_confirm`] / [`parse_step_up`], which the
+//! `branch_confirm_request` fuzz target and its replay test drive, read the same types.
 
 use std::fmt;
 
@@ -159,7 +159,7 @@ pub fn parse_step_up(body: &[u8]) -> serde_json::Result<StepUp> {
 /// # Errors
 ///
 /// Returns the deserializer's error for another shape or a repeated key.
-fn strict_object<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Value, D::Error> {
+pub(crate) fn strict_object<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Value, D::Error> {
     match Strict::deserialize(deserializer)?.0 {
         object @ Value::Object(_) => Ok(object),
         _ => Err(D::Error::custom("expected an object")),

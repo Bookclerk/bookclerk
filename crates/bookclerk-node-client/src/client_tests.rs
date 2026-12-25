@@ -13,6 +13,9 @@ use tokio_tungstenite::WebSocketStream;
 
 use super::*;
 
+/// The identity seed of the scripted library.
+const LIBRARY_SEED: [u8; 32] = [7; 32];
+
 /// Library id of the scripted owner.
 const LIBRARY: &str = "library-1";
 
@@ -156,6 +159,7 @@ fn start_configured<R: HostJobRunner>(
         owner_origin: format!("http://127.0.0.1:{port}"),
         remote_node_id: NODE.into(),
         spki_pin: None,
+        library_key: Some(bookclerk_node_proto::LibraryKey::of_seed(&LIBRARY_SEED)),
         state: LIBRARY_LINK_ACTIVE.into(),
         enrolled_at: "2026-10-17T00:00:00Z".into(),
         share_books: true,
@@ -248,6 +252,11 @@ async fn send_frame(socket: &mut OwnerSide, id: &str, body: Body) {
 /// Accepts the host's one socket and welcomes it (the scripted owner does
 /// not check the signature).
 async fn accept(listener: &TcpListener) -> OwnerSide {
+    accept_signing(listener, &LIBRARY_SEED).await
+}
+
+/// [`accept`] with a welcome signed by the library key of `library_seed`.
+async fn accept_signing(listener: &TcpListener, library_seed: &[u8; 32]) -> OwnerSide {
     let (tcp, _) = listener.accept().await.unwrap();
     // The callback's error type is tungstenite's, not ours.
     #[allow(clippy::result_large_err)]
@@ -261,15 +270,20 @@ async fn accept(listener: &TcpListener) -> OwnerSide {
     let mut socket = tokio_tungstenite::accept_hdr_async(tcp, select)
         .await
         .unwrap();
-    assert!(matches!(
-        next_frame(&mut socket).await.body,
-        Body::Hello { .. }
-    ));
+    let Body::Hello {
+        incarnation,
+        nonce: node_nonce,
+        ..
+    } = next_frame(&mut socket).await.body
+    else {
+        panic!("expected a hello");
+    };
+    let library_nonce = rand::random::<[u8; 32]>();
     send_frame(
         &mut socket,
         "challenge",
         Body::Challenge {
-            nonce: encode_nonce(&rand::random::<[u8; 32]>()),
+            nonce: encode_nonce(&library_nonce),
             library_id: LIBRARY.into(),
         },
     )
@@ -278,14 +292,27 @@ async fn accept(listener: &TcpListener) -> OwnerSide {
         next_frame(&mut socket).await.body,
         Body::Auth { .. }
     ));
+    let box_key = box_public_key(&[3u8; 32]);
+    let sig = bookclerk_node_proto::sign_welcome(
+        library_seed,
+        &bookclerk_node_proto::WelcomeContext {
+            library_id: LIBRARY,
+            node_id: NODE,
+            incarnation: &incarnation,
+            node_nonce: &bookclerk_node_proto::decode_nonce(&node_nonce).unwrap(),
+            library_nonce: &library_nonce,
+            owner_origin: &format!("http://{}", listener.local_addr().unwrap()),
+            box_key: &box_key,
+        },
+    );
     send_frame(
         &mut socket,
         "welcome",
         Body::Welcome {
             node_id: NODE.into(),
             library_id: LIBRARY.into(),
-            box_key: base64::engine::general_purpose::URL_SAFE_NO_PAD
-                .encode(box_public_key(&[3u8; 32])),
+            box_key: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(box_key),
+            sig,
         },
     )
     .await;
@@ -308,6 +335,24 @@ async fn read_for(
         seen.push(frame);
     }
     seen
+}
+
+/// A welcome another key signed, such as one from a proxy that ends the
+/// library's TLS, ends the connection before anything is sent under it.
+#[tokio::test]
+async fn a_welcome_the_library_did_not_sign_is_refused() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (handle, _stop) = start(listener.local_addr().unwrap().port(), 1);
+    let mut socket = accept_signing(&listener, &[8; 32]).await;
+    let closed = tokio::time::timeout(Duration::from_secs(5), socket.next())
+        .await
+        .expect("the host answers");
+    assert!(
+        matches!(&closed, Some(Ok(Message::Close(Some(frame))))
+            if u16::from(frame.code) == bookclerk_node_proto::CLOSE_PROTOCOL),
+        "{closed:?}"
+    );
+    assert!(!handle.is_connected());
 }
 
 /// An unanswered heartbeat and an unanswered claim are retried on the same

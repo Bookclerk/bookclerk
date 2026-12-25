@@ -12,6 +12,9 @@ use libfuzzer_sys::fuzz_target;
 #[path = "../oracles/branch_confirm_request.rs"]
 mod oracle;
 
+#[path = "../oracles/plain_object.rs"]
+mod plain_object;
+
 fuzz_target!(|data: &[u8]| {
     let _ = oracle::check(data);
 });

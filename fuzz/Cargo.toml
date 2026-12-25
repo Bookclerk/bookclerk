@@ -689,6 +689,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "node_enroll"
+path = "fuzz_targets/node_enroll.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "branch_confirm_request"
 path = "fuzz_targets/branch_confirm_request.rs"
 test = false

@@ -2,11 +2,14 @@
 
 use base64::Engine as _;
 use bookclerk_control_plane::{
-    join_cycle, join_overflows_ancestry, parse_enrollment_token, record_library_link,
-    set_library_link_ancestry, LibraryLink, LibraryLinkKeys, NewLibraryLink,
+    join_cycle, join_overflows_ancestry, load_library_link, parse_enrollment_token,
+    record_library_link, set_library_link_ancestry, LibraryLink, LibraryLinkKeys, NewLibraryLink,
 };
 use bookclerk_library::LibraryStore;
-use serde::Deserialize;
+use bookclerk_node_proto::{
+    sign_invite, ConnectionType, EnrollAnswerContext, InviteContext, InviteEnrollAnswer,
+    InviteEnrollRequest, LibraryKey,
+};
 use zeroize::Zeroizing;
 
 use crate::endpoint::{DialError, OwnerEndpoint, ENROLL_PATH};
@@ -42,6 +45,19 @@ pub enum JoinError {
     /// (its ancestry) could not be read.
     #[error("enrollment could not be recorded: {0}")]
     Record(String),
+    /// The library answers with another identity key than the one the
+    /// invite names, or than the one this install knows it by. Nothing was
+    /// sent yet.
+    #[error(
+        "the library answers with another key ({found}) than the one known for it ({known}); \
+         something between here and the library may be answering for it"
+    )]
+    LibraryKeyChanged {
+        /// The key the invite or the earlier join named.
+        known: Box<LibraryKey>,
+        /// The key the library's `info` names now.
+        found: Box<LibraryKey>,
+    },
     /// The library is this one, or one of its own branches (its ancestry
     /// names this library): joining it would make a cycle.
     #[error("that library is this library or one of its branches; joining it would make a loop")]
@@ -105,17 +121,20 @@ impl JoinError {
 /// Largest `info` answer read.
 const MAX_INFO_BYTES: usize = 64 * 1024;
 
-/// Reads the library's `info` over `endpoint` and refuses a library whose
-/// ancestry names this install's own library id (A ← B ← A). Answers its
-/// ancestry, to record on the link.
+/// Reads the library's `info` over `endpoint` and refuses a library that
+/// names another identity key than `library_key`, or whose ancestry names
+/// this install's own library id (A ← B ← A). Answers its ancestry, to
+/// record on the link.
 ///
 /// # Errors
 ///
-/// Returns [`JoinError::Cycle`] for a cycle, and [`JoinError`] when the
+/// Returns [`JoinError::LibraryKeyChanged`] for another key,
+/// [`JoinError::Cycle`] for a cycle, and [`JoinError`] when the
 /// library cannot be read (fail closed: no join without the check).
 pub async fn check_join_ancestry(
     store: &LibraryStore,
     endpoint: &OwnerEndpoint,
+    library_key: &LibraryKey,
 ) -> Result<Vec<String>, JoinError> {
     let (status, body) = endpoint
         .get_json(bookclerk_node_proto::INFO_PATH, MAX_INFO_BYTES)
@@ -128,8 +147,43 @@ pub async fn check_join_ancestry(
     }
     let info: bookclerk_node_proto::OwnerInfo = serde_json::from_slice(&body)
         .map_err(|_| JoinError::Record("malformed library info".into()))?;
+    same_library_key(library_key, &info.library_key)?;
     refuse_cycle(store, &info.ancestry).await?;
     Ok(info.ancestry)
+}
+
+/// Refuses `found` unless it is the key `known`.
+fn same_library_key(known: &LibraryKey, found: &LibraryKey) -> Result<(), JoinError> {
+    if known == found {
+        return Ok(());
+    }
+    tracing::warn!(%known, %found, "the library answers with another key than the one known for it");
+    Err(JoinError::LibraryKeyChanged {
+        known: Box::new(*known),
+        found: Box::new(*found),
+    })
+}
+
+/// Refuses a sign-in join of library `library_id` when this install joined
+/// it before and knows it by another key than `found`. Only an invite, which
+/// names the library's key itself, may replace the key of a known library.
+///
+/// # Errors
+///
+/// Returns [`JoinError::LibraryKeyChanged`], or [`JoinError::Record`] when
+/// the links cannot be read.
+pub async fn refuse_changed_library_key(
+    store: &LibraryStore,
+    library_id: &str,
+    found: &LibraryKey,
+) -> Result<(), JoinError> {
+    let link = load_library_link(store, library_id)
+        .await
+        .map_err(|err| JoinError::Record(err.to_string()))?;
+    match link.and_then(|link| link.library_key) {
+        Some(known) => same_library_key(&known, found),
+        None => Ok(()),
+    }
 }
 
 /// Refuses `ancestry` when it names this install's own library id, is
@@ -200,21 +254,44 @@ pub(crate) async fn record_ancestry(
     }
 }
 
-/// `POST /api/node/v1/enroll` answer.
-#[derive(Deserialize)]
-struct Enrolled {
-    /// Library id.
-    library_id: String,
-    /// The node id minted for this host.
-    node_id: String,
+/// Checks that the library `library_key` names signed an enroll answer, for
+/// the keys this install sent.
+///
+/// # Errors
+///
+/// Returns [`JoinError::Unsaved`] naming the node of the answer: the real
+/// library may have enrolled one, with these keys or with someone else's.
+pub(crate) fn check_answer(
+    library_key: &LibraryKey,
+    answer: &EnrollAnswerContext<'_>,
+    sig: &str,
+) -> Result<(), JoinError> {
+    library_key
+        .verify_enroll_answer(answer, sig)
+        .map_err(|err| {
+            tracing::error!(
+                %library_key,
+                error = %err,
+                "the enroll answer is not signed with the library's key for this host's keys"
+            );
+            JoinError::Unsaved {
+                node_id: Some(answer.node_id.to_string()),
+                reason:
+                    "its answer is not signed with the library's key; something between here and \
+                     the library may have changed it"
+                        .into(),
+            }
+        })
 }
 
 /// Enrolls this install into the library named by `link`.
 ///
-/// Generates fresh node keys, redeems the link at the owner (under the
-/// transport policy and the link's SPKI pin), then seals the keys into this
-/// install's `encrypted_secrets` and records the `library_links` row. The
-/// link secret is sent once in the request body and never logged.
+/// Generates fresh node keys, signs them with the key the link's secret
+/// derives and redeems the link at the owner (under the transport policy and
+/// the link's SPKI pin). The secret itself is never sent or logged. The
+/// owner's answer must be signed with the library key the link names and
+/// cover those same node keys; then the keys are sealed into this install's
+/// `encrypted_secrets` and the `library_links` row is recorded.
 ///
 /// `link` is the whole link as minted (`https://owner/enroll#bcn1...`):
 /// the origin it names is the one this host dials and signs from then on.
@@ -222,7 +299,8 @@ struct Enrolled {
 /// # Errors
 ///
 /// Returns [`JoinError`] when the link is malformed, the owner is
-/// unreachable or refuses, or the local write fails.
+/// unreachable or refuses, its answer is not signed by the library the link
+/// names ([`JoinError::Unsaved`]), or the local write fails.
 pub async fn join_library(
     store: &LibraryStore,
     link: &str,
@@ -235,17 +313,28 @@ pub async fn join_library(
     })?;
     let endpoint = OwnerEndpoint::new(origin, token.spki_pin.as_deref())?;
     // Before the link is spent: never join this library or one below it.
-    let ancestry = check_join_ancestry(store, &endpoint).await?;
+    let ancestry = check_join_ancestry(store, &endpoint, &token.library_key).await?;
     let keys = LibraryLinkKeys::generate();
     let b64 = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+    let (sign_public_key, box_public_key) = (keys.sign_public_key(), keys.box_public_key());
+    let sig = sign_invite(
+        token.secret.expose(),
+        &InviteContext {
+            library_key: &token.library_key,
+            link_id: &token.link_id,
+            sign_public_key: &sign_public_key,
+            box_public_key: &box_public_key,
+            software_version,
+        },
+    );
     let body = Zeroizing::new(
-        serde_json::to_vec(&serde_json::json!({
-            "link_id": token.link_id,
-            "secret": token.secret.expose(),
-            "sign_pk": b64(&keys.sign_public_key()),
-            "box_pk": b64(&keys.box_public_key()),
-            "software_version": software_version,
-        }))
+        serde_json::to_vec(&InviteEnrollRequest {
+            link_id: token.link_id.clone(),
+            sig,
+            sign_pk: b64(&sign_public_key),
+            box_pk: b64(&box_public_key),
+            software_version: software_version.to_string(),
+        })
         .map_err(|err| JoinError::Record(err.to_string()))?,
     );
     let (status, answer) = endpoint.post_json(ENROLL_PATH, &body).await?;
@@ -260,12 +349,26 @@ pub async fn join_library(
         }
         return Err(JoinError::Http { status, error });
     }
-    let enrolled: Enrolled = serde_json::from_slice(&answer).map_err(|_| JoinError::Unsaved {
-        node_id: serde_json::from_slice::<serde_json::Value>(&answer)
-            .ok()
-            .and_then(|value| value.get("node_id")?.as_str().map(str::to_string)),
-        reason: "malformed enroll answer".into(),
-    })?;
+    let enrolled: InviteEnrollAnswer =
+        serde_json::from_slice(&answer).map_err(|_| JoinError::Unsaved {
+            node_id: serde_json::from_slice::<serde_json::Value>(&answer)
+                .ok()
+                .and_then(|value| value.get("node_id")?.as_str().map(str::to_string)),
+            reason: "malformed enroll answer".into(),
+        })?;
+    check_answer(
+        &token.library_key,
+        &EnrollAnswerContext {
+            library_id: &enrolled.library_id,
+            node_id: &enrolled.node_id,
+            sign_public_key: &sign_public_key,
+            box_public_key: &box_public_key,
+            connection: ConnectionType::Branch,
+            bootstrap: None,
+            accounts: None,
+        },
+        &enrolled.sig,
+    )?;
     let node_id = enrolled.node_id.clone();
     let mut recorded = record_library_link(
         store,
@@ -274,6 +377,7 @@ pub async fn join_library(
             owner_origin: endpoint.origin().to_string(),
             remote_node_id: enrolled.node_id,
             spki_pin: token.spki_pin.clone(),
+            library_key: token.library_key,
         },
         &keys,
     )

@@ -2588,6 +2588,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         transport: "websocket",
         enrollment: true,
         spki_fingerprint: null,
+        library_key: "6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw",
         branches: [
           {
             node_id: "node-kit",

@@ -3930,6 +3930,8 @@ export interface LibraryLinkView {
   node_id: string;
   /** True when the link pins the owner's self-signed certificate. */
   pinned: boolean;
+  /** The library's own identity key this host accepts answers from. */
+  library_key?: string | null;
   /** `active`, `revoked` (by the owner), or `left` (by this host). */
   state: string;
   /** RFC 3339 time of the latest enrollment (a re-enrollment resets it). */

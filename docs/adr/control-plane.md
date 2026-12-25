@@ -1020,8 +1020,9 @@ Decided 2026-10-15 with the owner, for the H-4 design:
 
 Built in the first H-4 slice:
 
-- Owner-database tables `node_enrollment_links` (only `hash_token(secret)`
-  is stored) and `node_credentials` (Ed25519 sign key, X25519 box key,
+- Owner-database tables `node_enrollment_links` (only the public half of
+  a key derived from the secret is stored; see
+  [Library identity key](#library-identity-key)) and `node_credentials` (Ed25519 sign key, X25519 box key,
   `revoked_at`), and the host-database table `library_links` (written by
   the host client, below). All are canonical SQL-v1 with SeaORM entities.
 - `core.branch_enrollment` (`{ "enabled": bool }`), a library document that
@@ -1033,10 +1034,10 @@ Built in the first H-4 slice:
   `POST|GET /api/config/node-invites`, `DELETE …/{id}` for any signed-in
   user). Revoke an enrolled host with `bookclerk nodes revoke <node_id>` or
   `DELETE /api/config/node-credentials/{node_id}` (the operator or an Owner
-  for any host, anyone else for their own). A link is `https://<public_origin>/enroll#bcn1.<link_id>.<secret>`;
+  for any host, anyone else for their own). A link is `https://<public_origin>/enroll#bcn1.<link_id>.<secret>.<library_key>`;
   the 32-byte secret sits in the fragment, is printed once, and is never
   logged. Links live 24 h by default, 5 minutes to 7 days.
-- Redeem is one canonical batch: the claim `UPDATE` re-checks the hash,
+- Redeem is one canonical batch: the claim `UPDATE` re-checks the key,
   expiry, single use, revocation, the link user's status, and that
   `core.branch_enrollment` is still the revision read as enabled; the same
   batch inserts the `nodes` row (`kind = branch`, owned by the link's user),
@@ -1061,7 +1062,7 @@ Built in the first H-4 slice:
   `auth.enabled = false` does not open it). `classify_transport` runs
   before the upgrade. The `bookclerk-node-proto` crate holds the JSON
   frames (`{v:1, id, type, ...}`, 1 MiB, text only) and the handshake:
-  `hello {node_id, incarnation, software_version, resume}` → `challenge
+  `hello {node_id, incarnation, nonce, software_version, resume}` → `challenge
   {nonce, library_id}` → `auth {sig}`, an Ed25519 `verify_strict`
   signature over `bookclerk-node-auth-v1` and length-prefixed library id,
   node id, incarnation, 32-byte nonce, and the owner's canonical origin
@@ -1097,6 +1098,40 @@ Built in the first H-4 slice:
   failure never falls back to plain HTTP. A Pebble issuance test runs when
   `BOOKCLERK_TEST_ACME_DIRECTORY` / `BOOKCLERK_TEST_ACME_CA` are set; CI does
   not run Pebble yet.
+
+### Library identity key
+
+Decided 2026-12-25 with the owner, after a security review found that a
+server ending a library's TLS (a reverse proxy, or a tunnel's edge) could
+swap the unsigned box key in `welcome` and read every store sign-in a
+branch then sealed to it, or redeem an invite with keys of its own.
+
+- **The key.** A library has one Ed25519 identity key
+  (`bookclerk-node-proto::LibraryKey`), made on first use
+  (`library_identity`), sealed with the DEK in `encrypted_secrets`
+  (`kind = library_key`) and shared by its shared nodes. It is not
+  replaced: branches pin it.
+- **What it signs.** The `welcome` and both enroll answers, over
+  length-prefixed fields with a domain tag of their own. `welcome` covers a
+  fresh nonce from the host's hello, so an old one can't be played back;
+  an enroll answer covers the public keys the library recorded, so a key
+  swapped in the request is noticed.
+- **Invites prove, they do not tell.** The secret derives an Ed25519 key;
+  `node_enrollment_links.invite_key` holds its public half, and the request
+  is signed with the private one over the library key, link id, node keys
+  and version. The invite names the library key, so an invite join is
+  protected end to end.
+- **Sign-ins trust on first use.** `info` names the key, both ends show it,
+  and a later sign-in at a known library with another key is refused
+  (`library_key_changed`). What ends the TLS also carries the sign-in and
+  the redeem request, so it can still act as that person during the join;
+  a library behind a server its owner does not trust should add branches
+  with invites.
+
+Rejected: signing every frame after the handshake. Secrets in frames are
+already sealed, and the rest is what such a server can read and block
+anyway. Also rejected: pinning the TLS certificate of a proxied library,
+which changes with every renewal and names the proxy, not the library.
 
 ### Per-item trust and the scan planner
 
@@ -1225,7 +1260,8 @@ Built 2026-10-17 (H-4 step 6), over the node socket and the claim above.
   key checks. A job's bundle is bound by its associated data to the node,
   job, and lease generation, so it cannot be replayed into another claim.
 - **Token write-back** (decision 3). The owner sends a fresh box key per
-  connection in `welcome`; `secret.update {job_id, fence, ref,
+  connection in `welcome`, signed with the library's
+  [identity key](#library-identity-key); `secret.update {job_id, fence, ref,
   sealed_value}` is sealed to it and bound to node, job, fence and ref.
   It is stored (re-sealed with the owner's DEK under the same identity)
   only when, immediately before the write, the credential is live, the
@@ -1310,8 +1346,8 @@ join`) and `bookclerkd/src/library_link.rs`.
   parent library id, `account_type = operator`, `account_id` = the minted
   node id) and the `library_links` row written (`active`; a re-enrollment
   replaces both). A crash between redeem and write loses the keys and
-  needs a new link. The link secret goes once into the request body and
-  is never logged.
+  needs a new link. The link secret is never sent or logged: the
+  request carries a signature made with a key it derives.
 - **Transport** (`OwnerEndpoint`, decision 1). `https` only, except an
   `http` origin whose host is loopback and resolves only to loopback
   addresses; a pinned link never falls back to plain HTTP. With the
@@ -1322,7 +1358,8 @@ join`) and `bookclerkd/src/library_link.rs`.
   `bookclerk-node.v1`.
 - **Handshake.** The hello lists every fence still held. The Host signs
   only a challenge naming the library it enrolled into, and accepts only a
-  welcome naming its own node and library with a valid owner box key; the
+  welcome naming its own node and library with a valid owner box key,
+  signed with the library key it pinned; the
   `resumed` answer cancels work under lost fences.
 - **Session.** One writer task behind a 64-frame queue; requests matched
   to answers by frame id; heartbeats every 30 s from the Host's own

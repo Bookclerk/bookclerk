@@ -27,9 +27,10 @@ use bookclerk_control_plane::{
 use bookclerk_library::LibraryStore;
 use bookclerk_node_proto::{
     canonical_origin, is_branch_name, is_branch_redirect_uri, is_library_name, open_account_bundle,
-    pkce_challenge, AccountBundle, Body, ConnectionType, OAuthEnrollAnswer, OAuthEnrollRequest,
-    OwnerInfo, AUTHORIZE_PATH, BRANCH_CLIENT_ID, BRANCH_SCOPE, ENROLL_OAUTH_PATH, INFO_PATH,
-    MAX_ACCOUNT_BUNDLE_BYTES, SHARED_BRANCH_OFFER_PARAM,
+    pkce_challenge, AccountBundle, Body, ConnectionType, EnrollAnswerContext, LibraryKey,
+    OAuthEnrollAnswer, OAuthEnrollRequest, OwnerInfo, AUTHORIZE_PATH, BRANCH_CLIENT_ID,
+    BRANCH_SCOPE, ENROLL_OAUTH_PATH, INFO_PATH, MAX_ACCOUNT_BUNDLE_BYTES,
+    SHARED_BRANCH_OFFER_PARAM,
 };
 use tokio::sync::watch;
 use zeroize::Zeroizing;
@@ -238,6 +239,9 @@ pub struct BranchRedeem<'a> {
     pub spki_pin: Option<&'a str>,
     /// The library id the library reported before sign-in.
     pub library_id: &'a str,
+    /// The library's identity key as it reported it before sign-in, which
+    /// must sign the answer.
+    pub library_key: LibraryKey,
     /// The code from the callback.
     pub code: &'a str,
     /// The PKCE verifier.
@@ -428,12 +432,15 @@ pub async fn redeem_branch_code(
     // library already redeemed, a check that fails for good (a cycle, or a
     // refusal a repeat gets again) leaves that node enrolled there: the
     // error names it.
-    let ancestry = crate::enroll::check_join_ancestry(
-        store,
-        &OwnerEndpoint::new(redeem.origin, redeem.spki_pin)?,
-    )
-    .await
-    .map_err(|err| ancestry_error(err, redeem.enrolled_node_id))?;
+    let endpoint = OwnerEndpoint::new(redeem.origin, redeem.spki_pin)?;
+    let checked = async {
+        crate::enroll::refuse_changed_library_key(store, redeem.library_id, &redeem.library_key)
+            .await?;
+        crate::enroll::check_join_ancestry(store, &endpoint, &redeem.library_key).await
+    };
+    let ancestry = checked
+        .await
+        .map_err(|err| ancestry_error(err, redeem.enrolled_node_id))?;
     let (endpoint, enrolled) = post_redeem(redeem, keys, ConnectionType::Branch).await?;
     let node_id = enrolled.node_id.clone();
     // A box that does not open loses only the connections, never the join.
@@ -455,6 +462,7 @@ pub async fn redeem_branch_code(
             owner_origin: endpoint.origin().to_string(),
             remote_node_id: enrolled.node_id,
             spki_pin: redeem.spki_pin.map(str::to_string),
+            library_key: redeem.library_key,
         },
         keys,
     )
@@ -501,9 +509,9 @@ pub async fn redeem_branch_code(
 /// # Errors
 ///
 /// Returns [`JoinError`] when the library is unreachable or refuses. Once
-/// the library has enrolled a node, a malformed answer, or one for another
-/// library or connection type, gives [`JoinError::Unsaved`] naming that
-/// node.
+/// the library has enrolled a node, a malformed answer, one its key did not
+/// sign for this install's keys, or one for another library or connection
+/// type, gives [`JoinError::Unsaved`] naming that node.
 pub(crate) async fn post_redeem(
     redeem: &BranchRedeem<'_>,
     keys: &LibraryLinkKeys,
@@ -513,13 +521,14 @@ pub(crate) async fn post_redeem(
     bookclerk_config::register_secret(redeem.code);
     bookclerk_config::register_secret(redeem.verifier);
     let b64 = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+    let (sign_public_key, box_public_key) = (keys.sign_public_key(), keys.box_public_key());
     let body = Zeroizing::new(
         serde_json::to_vec(&OAuthEnrollRequest {
             code: redeem.code.to_string(),
             code_verifier: redeem.verifier.to_string(),
             redirect_uri: redeem.redirect_uri.to_string(),
-            sign_pk: b64(&keys.sign_public_key()),
-            box_pk: b64(&keys.box_public_key()),
+            sign_pk: b64(&sign_public_key),
+            box_pk: b64(&box_public_key),
             branch_name: redeem.branch_name.to_string(),
             software_version: redeem.software_version.to_string(),
             connection,
@@ -548,6 +557,19 @@ pub(crate) async fn post_redeem(
                 .and_then(|value| value.get("node_id")?.as_str().map(str::to_string)),
             reason: "malformed enroll answer".into(),
         })?;
+    crate::enroll::check_answer(
+        &redeem.library_key,
+        &EnrollAnswerContext {
+            library_id: &enrolled.library_id,
+            node_id: &enrolled.node_id,
+            sign_public_key: &sign_public_key,
+            box_public_key: &box_public_key,
+            connection: enrolled.connection,
+            bootstrap: enrolled.bootstrap.as_deref(),
+            accounts: enrolled.accounts.as_deref(),
+        },
+        &enrolled.sig,
+    )?;
     if enrolled.library_id != redeem.library_id {
         return Err(JoinError::Unsaved {
             node_id: Some(enrolled.node_id),
@@ -700,6 +722,7 @@ mod tests {
                 transport: "acme".into(),
                 enrollment: true,
                 spki_fingerprint: None,
+                library_key: bookclerk_node_proto::LibraryKey::of_seed(&[7; 32]),
                 software_version: String::new(),
                 ancestry: vec!["c".into()],
             },

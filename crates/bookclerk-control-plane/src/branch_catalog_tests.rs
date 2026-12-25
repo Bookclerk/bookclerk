@@ -860,6 +860,7 @@ async fn ancestry_lists_this_library_then_every_parent_and_refuses_cycles() {
             owner_origin: "https://parent.example".into(),
             remote_node_id: "node-1".into(),
             spki_pin: None,
+            library_key: bookclerk_node_proto::LibraryKey::of_seed(&[7; 32]),
         },
         &LibraryLinkKeys::generate(),
     )
@@ -952,6 +953,7 @@ async fn a_join_past_the_ancestry_limit_is_refused() {
             owner_origin: "https://other.example".into(),
             remote_node_id: "node-1".into(),
             spki_pin: None,
+            library_key: bookclerk_node_proto::LibraryKey::of_seed(&[7; 32]),
         },
         &LibraryLinkKeys::generate(),
     )

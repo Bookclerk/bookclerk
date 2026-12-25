@@ -1,9 +1,13 @@
 //! Branch-node enrollment: single-use links, redeem, and revocation.
 //!
 //! A link enrolls one independent Bookclerk install (a *branch node*) into this
-//! library. The owner keeps only `hash_token(secret)`; the secret travels in
-//! the URL fragment of `https://<origin>/enroll#bcn1.<link_id>.<secret>`,
-//! which proxies and access logs never see.
+//! library. The secret travels in the URL fragment of
+//! `https://<origin>/enroll#bcn1.<link_id>.<secret>.<library_key>`, which
+//! proxies and access logs never see. It derives an Ed25519 key: the owner
+//! keeps the public half, and the joining install signs its own node keys
+//! with the private one, so the secret is never sent and nothing between
+//! the two can put in its own keys. The library's own key
+//! ([`super::LibraryIdentity`]) comes with the link for the install to pin.
 //!
 //! Who may mint (decision 5 of the H-4 design):
 //!
@@ -11,7 +15,7 @@
 //! - the operator, or an active Owner, for any active user;
 //! - any other active user, for themselves only.
 //!
-//! Redeeming checks the hash, expiry, single use, revocation, the link
+//! Redeeming checks the signature, expiry, single use, revocation, the link
 //! user's status, and the enrollment switch inside one canonical batch that
 //! also inserts the `nodes` row (`kind = branch`, owned by the link's user),
 //! the `node_credentials` row, and an idempotency receipt. Two redeems of one
@@ -35,13 +39,17 @@ use super::documents::{
     import_if_absent, load_document, replace_document, ConfigActor, DocumentKey, ReplaceOutcome,
     StoredDocument, LIBRARY_SCOPE_ID, LIBRARY_SCOPE_TYPE,
 };
+use super::library_key::library_identity;
 use super::node_queue::{notify_all_nodes, NodeMessage};
 use super::{document, ConfigurationDocument};
 use crate::entities::{bookclerk_receipts, node_credentials, node_enrollment_links};
 use crate::error::{LibraryError, Result};
 use crate::models::{UserRecord, UserRole, UserStatus};
 use crate::store::LibraryStore;
-use crate::token_hash::hash_token;
+use bookclerk_node_proto::{
+    invite_public_key, is_link_id, parse_invite_token, verify_invite, InviteContext, InviteToken,
+    LibraryKey,
+};
 
 pub use bookclerk_library::config_documents::documents::BRANCH_ENROLLMENT_NAMESPACE;
 
@@ -49,7 +57,7 @@ pub use bookclerk_library::config_documents::documents::BRANCH_ENROLLMENT_NAMESP
 pub const BRANCH_ENROLLMENT_SCHEMA_VERSION: i64 = 1;
 
 /// Version tag that starts every enrollment token.
-pub const ENROLLMENT_TOKEN_PREFIX: &str = "bcn1";
+pub const ENROLLMENT_TOKEN_PREFIX: &str = bookclerk_node_proto::INVITE_TOKEN_PREFIX;
 
 /// Default lifetime of a link.
 pub const DEFAULT_LINK_TTL: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
@@ -351,7 +359,7 @@ impl std::fmt::Debug for EnrollmentSecret {
     }
 }
 
-/// One link as listings show it. The secret and its hash are not included.
+/// One link as listings show it. The secret and its key are not included.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct EnrollmentLink {
     /// Public link id.
@@ -413,13 +421,20 @@ pub struct MintedLink {
     pub link: EnrollmentLink,
     /// Plaintext secret; put it in the URL fragment and drop it.
     pub secret: EnrollmentSecret,
+    /// This library's public identity key, which the token carries.
+    pub library_key: LibraryKey,
 }
 
 impl MintedLink {
-    /// The `bcn1.<link_id>.<secret>[.<spki_pin>]` token.
+    /// The `bcn1.<link_id>.<secret>.<library_key>[.<spki_pin>]` token.
     #[must_use]
     pub fn token(&self, spki_pin: Option<&str>) -> Zeroizing<String> {
-        format_enrollment_token(&self.link.link_id, &self.secret, spki_pin)
+        format_enrollment_token(
+            &self.link.link_id,
+            &self.secret,
+            &self.library_key,
+            spki_pin,
+        )
     }
 
     /// `<origin>/enroll#<token>`: the secret stays in the fragment.
@@ -434,19 +449,21 @@ impl MintedLink {
     }
 }
 
-/// Formats `bcn1.<link_id>.<secret>[.<spki_pin>]`.
+/// Formats `bcn1.<link_id>.<secret>.<library_key>[.<spki_pin>]`.
 #[must_use]
 pub fn format_enrollment_token(
     link_id: &str,
     secret: &EnrollmentSecret,
+    library_key: &LibraryKey,
     spki_pin: Option<&str>,
 ) -> Zeroizing<String> {
-    let mut token = format!("{ENROLLMENT_TOKEN_PREFIX}.{link_id}.{}", secret.expose());
-    if let Some(pin) = spki_pin.filter(|pin| !pin.is_empty()) {
-        token.push('.');
-        token.push_str(pin);
+    InviteToken {
+        link_id: link_id.to_string(),
+        secret: secret.0.clone(),
+        library_key: *library_key,
+        spki_pin: spki_pin.filter(|pin| !pin.is_empty()).map(str::to_string),
     }
-    Zeroizing::new(token)
+    .to_text()
 }
 
 /// A parsed enrollment token.
@@ -456,6 +473,8 @@ pub struct EnrollmentToken {
     pub link_id: String,
     /// Link secret.
     pub secret: EnrollmentSecret,
+    /// The library's public identity key.
+    pub library_key: LibraryKey,
     /// SPKI pin of the owner's self-signed certificate, when present.
     pub spki_pin: Option<String>,
 }
@@ -469,51 +488,17 @@ pub struct EnrollmentToken {
 ///
 /// Returns [`LibraryError::Invalid`] when the text is not a `bcn1` token.
 pub fn parse_enrollment_token(raw: &str) -> Result<EnrollmentToken> {
-    let raw = raw.trim();
-    let token = raw.rsplit_once('#').map_or(raw, |(_, fragment)| fragment);
-    let invalid = || LibraryError::Invalid("not a bcn1 enrollment link".into());
-    let mut parts = token.split('.');
-    if parts.next() != Some(ENROLLMENT_TOKEN_PREFIX) {
-        return Err(invalid());
-    }
-    let link_id = parts
-        .next()
-        .filter(|id| is_link_id(id))
-        .ok_or_else(invalid)?;
-    let secret = parts
-        .next()
-        .filter(|secret| is_base64url(secret) && !secret.is_empty())
-        .ok_or_else(invalid)?;
-    let spki_pin = match parts.next() {
-        Some(pin) if is_base64url(pin) && !pin.is_empty() => Some(pin.to_string()),
-        Some(_) => return Err(invalid()),
-        None => None,
-    };
-    if parts.next().is_some() {
-        return Err(invalid());
-    }
+    let token = parse_invite_token(raw)
+        .ok_or_else(|| LibraryError::Invalid("not a bcn1 enrollment link".into()))?;
     // A joining host learns the secret only here, so make it known to the
     // log and diagnostics scrubber before any caller can print it.
-    bookclerk_config::register_secret(secret);
+    bookclerk_config::register_secret(&token.secret);
     Ok(EnrollmentToken {
-        link_id: link_id.to_string(),
-        secret: EnrollmentSecret(Zeroizing::new(secret.to_string())),
-        spki_pin,
+        link_id: token.link_id,
+        secret: EnrollmentSecret(token.secret),
+        library_key: token.library_key,
+        spki_pin: token.spki_pin,
     })
-}
-
-/// A minted link id is 32 lowercase hex characters.
-fn is_link_id(raw: &str) -> bool {
-    raw.len() == 32
-        && raw
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-/// True for base64url text without padding.
-fn is_base64url(raw: &str) -> bool {
-    raw.bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// SQL predicate, and its binds after scope and namespace, that holds
@@ -539,8 +524,8 @@ fn switch_unchanged_predicate(
 pub(super) struct NewLink<'a> {
     /// Link id.
     pub(super) link_id: &'a str,
-    /// Hash of the link secret.
-    pub(super) token_hash: &'a str,
+    /// Public key the link secret derives ([`invite_key_text`]).
+    pub(super) invite_key: &'a str,
     /// User the link enrolls a host for.
     pub(super) for_user_id: i64,
     /// Operator-facing label.
@@ -575,7 +560,7 @@ pub(super) async fn insert_link_while_switch_holds(
     let (switch_sql, mut switch_binds) = switch_unchanged_predicate(seen);
     let mut binds = vec![
         text(row.link_id),
-        text(row.token_hash),
+        text(row.invite_key),
         int(row.for_user_id),
         text(row.label),
         text(row.created_by),
@@ -589,7 +574,7 @@ pub(super) async fn insert_link_while_switch_holds(
     binds.append(&mut switch_binds);
     let sql = format!(
         "INSERT INTO node_enrollment_links (
-            link_id, token_hash, for_user_id, label, created_by, created_at, expires_at,
+            link_id, invite_key, for_user_id, label, created_by, created_at, expires_at,
             owner_confirmed
          ) SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE {switch_sql}"
     );
@@ -649,6 +634,7 @@ pub async fn mint_enrollment_link(
         )));
     }
     let for_user = active_user(store, for_user_id).await?;
+    let library_key = library_identity(store).await?.key();
 
     let mut raw = Zeroizing::new([0u8; SECRET_BYTES]);
     rand::Rng::fill_bytes(
@@ -665,7 +651,7 @@ pub async fn mint_enrollment_link(
         .map_err(|_| LibraryError::Invalid("enrollment link ttl is out of range".into()))?;
     let row = NewLink {
         link_id: &link_id,
-        token_hash: &hash_token(secret.expose()),
+        invite_key: &invite_key_text(&secret),
         for_user_id,
         label,
         created_by: &resolved.audit(),
@@ -689,7 +675,17 @@ pub async fn mint_enrollment_link(
         expires_at = %link.expires_at,
         "minted branch enrollment link"
     );
-    Ok(MintedLink { link, secret })
+    Ok(MintedLink {
+        link,
+        secret,
+        library_key,
+    })
+}
+
+/// The public key a link's secret derives, as `node_enrollment_links`
+/// stores it.
+fn invite_key_text(secret: &EnrollmentSecret) -> String {
+    base64_url(&invite_public_key(secret.expose()))
 }
 
 /// base64url without padding.
@@ -873,7 +869,7 @@ pub async fn record_authorized_enrollment_link(
     let now = Utc::now();
     let model = node_enrollment_links::ActiveModel {
         link_id: Set(link_id.to_string()),
-        token_hash: Set(hash_token(secret.expose())),
+        invite_key: Set(invite_key_text(secret)),
         for_user_id: Set(for_user_id),
         label: Set(label.to_string()),
         created_by: Set(format!("{AUTHORIZED_LINK_CREATED_BY}user:{for_user_id}")),
@@ -984,13 +980,31 @@ pub async fn record_node_left(store: &LibraryStore, node_id: &str) -> Result<boo
     Ok(revoked_now)
 }
 
+/// How a redeem shows that it holds the link's secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RedeemProof {
+    /// An invite: the host's signature over its own keys with the key the
+    /// secret derives ([`bookclerk_node_proto::sign_invite`]). The secret
+    /// itself never reaches the library.
+    Invite {
+        /// The signature, base64url without padding.
+        sig: String,
+    },
+    /// A sign-in: the library derived the secret itself from the code and
+    /// the verifier ([`authorized_enrollment_link`]).
+    SignIn {
+        /// The derived secret.
+        secret: EnrollmentSecret,
+    },
+}
+
 /// What a host submits to redeem a link.
 #[derive(Clone, PartialEq, Eq)]
 pub struct RedeemRequest {
     /// Link id from the token.
     pub link_id: String,
-    /// Link secret from the token.
-    pub secret: EnrollmentSecret,
+    /// Proof of the link's secret.
+    pub proof: RedeemProof,
     /// Ed25519 public signing key (32 bytes).
     pub sign_public_key: Vec<u8>,
     /// X25519 public box key (32 bytes).
@@ -1003,7 +1017,7 @@ impl std::fmt::Debug for RedeemRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RedeemRequest")
             .field("link_id", &self.link_id)
-            .field("secret", &self.secret)
+            .field("proof", &self.proof)
             .field("software_version", &self.software_version)
             .finish_non_exhaustive()
     }
@@ -1069,10 +1083,10 @@ pub fn check_redeem_request(req: &RedeemRequest) -> Result<()> {
 /// `nodes` row owned by the link's user, inserts its `node_credentials`,
 /// and records a receipt.
 ///
-/// The batch's predicates re-check the link hash, expiry, single use,
+/// The batch's predicates re-check the link's key, expiry, single use,
 /// revocation, the user's status, and that the enrollment switch is still
 /// the revision read as enabled, so a concurrent disable or second redeem
-/// fails closed. A retry with the same link, secret, and keys after a lost
+/// fails closed. A retry with the same link, proof, and keys after a lost
 /// reply returns the same node (`replayed`).
 ///
 /// # Errors
@@ -1107,12 +1121,12 @@ pub async fn redeem_enrollment_link_as(
 ) -> Result<EnrolledNode> {
     check_redeem_request(req)?;
     let software_version = req.software_version.trim();
-    if !is_link_id(&req.link_id) || !is_base64url(req.secret.expose()) {
+    if !is_link_id(&req.link_id) {
         return Err(redeem_refused());
     }
-    let token_hash = hash_token(req.secret.expose());
+    let invite_key = proven_invite_key(store, req).await?;
     let operation_id = format!("{REDEEM_KIND}:{}", req.link_id);
-    let request_hash = redeem_hash(req, &token_hash, kind);
+    let request_hash = redeem_hash(req, &invite_key, kind);
     if let Some(done) = redeem_replay(store, &operation_id, &request_hash).await? {
         return Ok(done);
     }
@@ -1143,7 +1157,7 @@ pub async fn redeem_enrollment_link_as(
         text(&now_text),
         text(&node_id),
         text(&req.link_id),
-        text(&token_hash),
+        text(&invite_key),
         text(&now_text),
         int(link.for_user_id),
         text(LIBRARY_SCOPE_TYPE),
@@ -1153,7 +1167,7 @@ pub async fn redeem_enrollment_link_as(
     claim_binds.append(&mut switch_binds);
     let claim_sql = format!(
         "UPDATE node_enrollment_links SET redeemed_at = ?, redeemed_node_id = ?
-          WHERE link_id = ? AND token_hash = ?
+          WHERE link_id = ? AND invite_key = ?
             AND redeemed_at IS NULL AND revoked_at IS NULL AND expires_at > ?
             AND for_user_id = ?
             AND for_user_id IN (SELECT id FROM users WHERE status = 'active')
@@ -1252,14 +1266,60 @@ pub async fn redeem_enrollment_link_as(
     Err(redeem_refused())
 }
 
-/// Request hash of a redeem: the link, the secret's hash, both keys, and
+/// The stored text of the invite key `req` proves it holds: checked against
+/// the link's for an invite, and derived for a sign-in (the redeem batch
+/// then matches it against the link's).
+///
+/// # Errors
+///
+/// Returns [`LibraryError::Forbidden`] when an invite's link is unknown or
+/// its signature does not verify, and the read error.
+async fn proven_invite_key(store: &LibraryStore, req: &RedeemRequest) -> Result<String> {
+    let sig = match &req.proof {
+        RedeemProof::SignIn { secret } => return Ok(invite_key_text(secret)),
+        RedeemProof::Invite { sig } => sig,
+    };
+    let Some(link) = node_enrollment_links::Entity::find_by_id(req.link_id.clone())
+        .one(store.db())
+        .await
+        .map_err(LibraryError::Orm)?
+    else {
+        return Err(redeem_refused());
+    };
+    let public_key = decode_invite_key(&link.invite_key).ok_or_else(redeem_refused)?;
+    let library_key = library_identity(store).await?.key();
+    let ctx = InviteContext {
+        library_key: &library_key,
+        link_id: &req.link_id,
+        sign_public_key: &req.sign_public_key,
+        box_public_key: &req.box_public_key,
+        software_version: &req.software_version,
+    };
+    if let Err(err) = verify_invite(&public_key, &ctx, sig) {
+        tracing::warn!(link_id = %req.link_id, error = %err, "branch enrollment redeem refused");
+        return Err(redeem_refused());
+    }
+    Ok(link.invite_key)
+}
+
+/// Reads a stored invite key back ([`invite_key_text`]).
+fn decode_invite_key(raw: &str) -> Option<[u8; 32]> {
+    use base64::Engine as _;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(raw)
+        .ok()?
+        .try_into()
+        .ok()
+}
+
+/// Request hash of a redeem: the link, its invite key, both node keys, and
 /// (for anything but a branch node) the node kind.
-fn redeem_hash(req: &RedeemRequest, token_hash: &str, kind: super::NodeKind) -> String {
+fn redeem_hash(req: &RedeemRequest, invite_key: &str, kind: super::NodeKind) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"bookclerk-enroll-node-v1\0");
     hasher.update(req.link_id.as_bytes());
     hasher.update([0]);
-    hasher.update(token_hash.as_bytes());
+    hasher.update(invite_key.as_bytes());
     hasher.update([0]);
     hasher.update(&req.sign_public_key);
     hasher.update(&req.box_public_key);
@@ -1284,7 +1344,7 @@ async fn redeem_replay(
         return Ok(None);
     };
     if row.operation_kind != REDEEM_KIND || row.request_hash != request_hash || row.status != "ok" {
-        // Same link, different secret or keys: the link is spent.
+        // Same link, different proof or keys: the link is spent.
         return Err(redeem_refused());
     }
     let receipt: RedeemReceipt = serde_json::from_str(row.payload.as_deref().unwrap_or(""))

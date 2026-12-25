@@ -37,7 +37,7 @@ async fn enroll_status(
         .uri("/api/node/v1/enroll")
         .header("content-type", "application/json")
         .body(Body::from(
-            json!({ "link_id": "x", "secret": "y", "sign_pk": "z", "box_pk": "w" }).to_string(),
+            json!({ "link_id": "x", "sig": "y", "sign_pk": "z", "box_pk": "w" }).to_string(),
         ))
         .unwrap();
     let response = app.oneshot(request).await.unwrap();

@@ -262,6 +262,9 @@ describe("joinErrorMessage", () => {
     expect(
       joinErrorMessage(new JoinApiError(409, "use this address", "origin_mismatch"), "f"),
     ).toBe("use this address");
+    expect(joinErrorMessage(new JoinApiError(409, "x", "library_key_changed"), "f")).toMatch(
+      /branch invite/,
+    );
     expect(joinErrorMessage("nope", "fallback")).toBe("fallback");
   });
 

@@ -1949,6 +1949,7 @@ async fn joining_revoking_and_leaving_change_the_libraries_topic() {
         owner_origin: "https://owner.example".into(),
         remote_node_id: "node-1".into(),
         spki_pin: None,
+        library_key: bookclerk_node_proto::LibraryKey::of_seed(&[7; 32]),
     };
     let keys = LibraryLinkKeys::from_bytes(&[1; 32], &[2; 32]);
 

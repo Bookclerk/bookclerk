@@ -59,6 +59,14 @@ function NewBranches({ state, canAddOwn }: { state: Branches; canAddOwn: boolean
           </code>
         </Row>
       ) : null}
+      <Row
+        label="Library key"
+        sub="A new server shows this before it signs in. If the two do not match, something between that server and this library is answering in its place."
+      >
+        <code className="font-mono text-[0.9375rem]/6 text-ink [overflow-wrap:anywhere]">
+          {fingerprintGroups(settings.library_key).join(" ")}
+        </code>
+      </Row>
     </Group>
   );
 }

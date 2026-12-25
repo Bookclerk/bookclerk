@@ -6,7 +6,7 @@
 
 pub(crate) use bookclerkd_node::node_api::branch::*;
 
-use super::{check_transport, decode_key, enroll_error, redeem_answer};
+use super::{check_transport, decode_key, enroll_error, redeem_refusal};
 use crate::api::AppState;
 use crate::auth::{constant_time_eq, UserCaller};
 use axum::extract::{Query, Request, State};

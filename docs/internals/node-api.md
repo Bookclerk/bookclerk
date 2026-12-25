@@ -12,9 +12,9 @@ operator-auth layers, and every request first passes the transport policy.
 
 | Route | Purpose |
 | --- | --- |
-| `GET info` | The library: `{library_id, library_name, origin, transport, enrollment, spki_fingerprint?, software_version, ancestry}` |
-| `POST enroll` | Redeem an invite: `{link_id, secret, sign_pk, box_pk, software_version}` → `{library_id, node_id}` |
-| `POST enroll/oauth` | Redeem an approved sign-in: `{code, code_verifier, redirect_uri, sign_pk, box_pk, branch_name, software_version, connection?}` → `{library_id, node_id}`; for `connection: "shared_branch"` also `{connection, bootstrap}` (sealed to `box_pk`); for a branch whose user chose to bring their store connections, also `accounts`, the user's shareable store accounts and secrets sealed to `box_pk` |
+| `GET info` | The library: `{library_id, library_name, origin, transport, enrollment, spki_fingerprint?, library_key, software_version, ancestry}` |
+| `POST enroll` | Redeem an invite: `{link_id, sig, sign_pk, box_pk, software_version}` → `{library_id, node_id, sig}` (see [The library key](#the-library-key)) |
+| `POST enroll/oauth` | Redeem an approved sign-in: `{code, code_verifier, redirect_uri, sign_pk, box_pk, branch_name, software_version, connection?}` → `{library_id, node_id, sig}`; for `connection: "shared_branch"` also `{connection, bootstrap}` (sealed to `box_pk`); for a branch whose user chose to bring their store connections, also `accounts`, the user's shareable store accounts and secrets sealed to `box_pk` |
 | `GET connect` | The node socket (WebSocket, subprotocol `bookclerk-node.v1`) |
 | `GET artifacts/{sha256}` | An owner plugin archive, for a request signed `Authorization: Bookclerk-Node <node_id> <issued_at> <sig>` |
 | `PUT uploads/{id}/files/{n}`, `POST uploads/{id}/commit` | The files of a copy offer (see [The upload endpoint](../server/branches.md#the-upload-endpoint)) |
@@ -26,10 +26,12 @@ transport policy and its own bearer token:
 | --- | --- |
 | `GET /api/copies/v1/{copy_id}/files/{n}` | One file of a copy the library granted, for `Authorization: Bookclerk-Copy <token>`. A branch gets the token from `copy.grant` on the node socket, a clerk from `copy.grant` on [the clerk socket](../server/sign-in.md#the-clerk-socket) (see [Taking a copy from the library](../server/branches.md#taking-a-copy-from-the-library)) |
 
-**Handshake.** `hello {node_id, incarnation, software_version, resume}` →
+**Handshake.** `hello {node_id, incarnation, nonce, software_version, resume}` →
 `challenge {nonce, library_id}` → `auth {sig}` (Ed25519 over the library,
 node, incarnation, nonce and the owner's canonical origin, so a signature
-relayed through another server fails) → `welcome`. An unknown node or a bad
+relayed through another server fails) → `welcome {node_id, library_id,
+box_key, sig}`. The host checks `sig` with the library key it keeps, and
+closes with 4400 when it does not verify. An unknown node or a bad
 signature closes with 4401, a revoked node with 4403, a newer connection
 for the same node supersedes the old one with 4409, and a binary or
 malformed frame closes with 4400. When the owner closes a session after
@@ -99,6 +101,48 @@ the host writes them back to the owner this way, as the account row the
 job was handed. A single-keeper account the branch keeps for that library
 is the exception: the branch saves the refresh in its own library, and
 its link pushes it up as `accounts.update`.
+
+### The library key
+
+A library often sits behind a reverse proxy or a tunnel that ends its TLS.
+That server can read and rewrite what a branch and the library send, so
+the two do not rely on TLS alone for the keys that protect secrets.
+
+Every library has one Ed25519 identity key, made on first use and sealed in
+`encrypted_secrets` (`kind = library_key`). Shared branches use the same
+one. A branch keeps the public half with its link
+(`library_links.library_key`) and accepts only answers the key signed:
+
+| Signed answer | Covers |
+| --- | --- |
+| `enroll` and `enroll/oauth` | Library id, node id, both public keys the library recorded, the connection type, and the sealed `bootstrap` and `accounts` |
+| `welcome` | Library id, node id, incarnation, the nonces of both sides, the library's origin, and `box_key` |
+
+The branch learns the key when it joins:
+
+- **With an invite**, from the invite itself. The invite's secret is never
+  sent: it derives a second Ed25519 key, and the branch signs the library
+  key, the link id, its own public keys and its version with it. The
+  library stores only that key's public half, so nothing on the way can
+  redeem the invite or put in keys of its own.
+- **With a sign-in**, from the library's `info`, on first use. A server that
+  rewrites every answer from that first request on could name a key of its
+  own. **Settings → Branches** on the library and the page that joins both
+  show the key, so a person can compare them. Such a server also carries
+  the sign-in and the redeem request. If it swaps the branch's keys there,
+  the signed answer gives it away and nothing joins, but what the answer
+  held was sealed to the swapped key: the store accounts that person chose
+  to bring, or a shared branch's database access. Only an invite rules that
+  out.
+
+A sign-in at a library this install joined before is refused with
+`library_key_changed` when the key differs. An invite may replace it.
+
+> [!NOTE]
+> The signature covers the handshake, not each frame after it. A server
+> that ends the TLS can still read frames and drop or change them. Store
+> sign-ins, job secrets and upload tokens stay sealed to keys it does not
+> have.
 
 ## The live socket (`/api/live`)
 

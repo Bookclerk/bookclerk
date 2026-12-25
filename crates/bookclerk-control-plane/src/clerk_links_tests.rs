@@ -194,6 +194,7 @@ async fn merged_view(store: &LibraryStore) {
             owner_origin: "https://beta.example".into(),
             remote_node_id: "node-b".into(),
             spki_pin: None,
+            library_key: bookclerk_node_proto::LibraryKey::of_seed(&[7; 32]),
         },
         &LibraryLinkKeys::generate(),
     )

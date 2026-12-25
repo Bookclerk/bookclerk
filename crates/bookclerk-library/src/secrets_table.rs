@@ -144,8 +144,64 @@ pub async fn upsert_secret_on<C: ConnectionTrait>(
     db: &C,
     record: &EncryptedSecretRecord,
 ) -> Result<()> {
+    encrypted_secrets::Entity::insert(new_row(record))
+        .on_conflict(
+            unique_key()
+                .update_columns([
+                    encrypted_secrets::Column::Format,
+                    encrypted_secrets::Column::Ciphertext,
+                    encrypted_secrets::Column::KdfAlgorithm,
+                    encrypted_secrets::Column::KdfSalt,
+                    encrypted_secrets::Column::KdfMCost,
+                    encrypted_secrets::Column::KdfTCost,
+                    encrypted_secrets::Column::KdfPCost,
+                    encrypted_secrets::Column::CipherAlgorithm,
+                    encrypted_secrets::Column::CipherNonce,
+                    encrypted_secrets::Column::UpdatedAt,
+                ])
+                .to_owned(),
+        )
+        .exec(db)
+        .await
+        .map_err(LibraryError::Orm)?;
+    forget_cached_secret(record);
+    Ok(())
+}
+
+/// Inserts a secret unless its composite key already has one, which then
+/// stays as it is. A caller that must know which secret won reads it back
+/// with [`get_secret`].
+///
+/// # Errors
+///
+/// Returns the write error.
+pub async fn insert_secret_if_absent(
+    db: &DatabaseConnection,
+    record: &EncryptedSecretRecord,
+) -> Result<()> {
+    encrypted_secrets::Entity::insert(new_row(record))
+        .on_conflict(unique_key().do_nothing().to_owned())
+        .exec_without_returning(db)
+        .await
+        .map_err(LibraryError::Orm)?;
+    Ok(())
+}
+
+/// The conflict target of a secret: its composite unique key.
+fn unique_key() -> OnConflict {
+    OnConflict::columns([
+        encrypted_secrets::Column::Kind,
+        encrypted_secrets::Column::Provider,
+        encrypted_secrets::Column::AccountType,
+        encrypted_secrets::Column::AccountId,
+        encrypted_secrets::Column::Name,
+    ])
+}
+
+/// The row that stores `record`, updated now.
+fn new_row(record: &EncryptedSecretRecord) -> encrypted_secrets::ActiveModel {
     let now = now_str();
-    let am = encrypted_secrets::ActiveModel {
+    encrypted_secrets::ActiveModel {
         id: sea_orm::NotSet,
         kind: Set(record.kind.clone()),
         provider: Set(record.provider.clone()),
@@ -167,42 +223,7 @@ pub async fn upsert_secret_on<C: ConnectionTrait>(
             record.created_at.clone()
         }),
         updated_at: Set(now),
-    };
-
-    encrypted_secrets::Entity::insert(am)
-        .on_conflict(
-            OnConflict::columns([
-                encrypted_secrets::Column::Kind,
-                encrypted_secrets::Column::Provider,
-                encrypted_secrets::Column::AccountType,
-                encrypted_secrets::Column::AccountId,
-                encrypted_secrets::Column::Name,
-            ])
-            .update_columns([
-                encrypted_secrets::Column::Format,
-                encrypted_secrets::Column::Ciphertext,
-                encrypted_secrets::Column::KdfAlgorithm,
-                encrypted_secrets::Column::KdfSalt,
-                encrypted_secrets::Column::KdfMCost,
-                encrypted_secrets::Column::KdfTCost,
-                encrypted_secrets::Column::KdfPCost,
-                encrypted_secrets::Column::CipherAlgorithm,
-                encrypted_secrets::Column::CipherNonce,
-                encrypted_secrets::Column::UpdatedAt,
-            ])
-            .to_owned(),
-        )
-        .exec(db)
-        .await
-        .map_err(LibraryError::Orm)?;
-    cache_invalidate_key(&cache_key_parts(
-        &record.kind,
-        record.provider.as_deref(),
-        &record.account_type,
-        record.account_id.as_deref(),
-        &record.name,
-    ));
-    Ok(())
+    }
 }
 
 /// Drops the cached plaintext of `record`'s row, for a caller that rewrote

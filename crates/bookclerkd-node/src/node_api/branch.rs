@@ -62,18 +62,18 @@ use bookclerk_config::DatabasePluginKind;
 use bookclerk_config::NodeApiMode;
 use bookclerk_control_plane::{
     accounts_to_carry_where, authorized_enrollment_link, branch_title_counts, check_redeem_request,
-    enrollment_link_brings_accounts, library_ancestry, list_nodes, load_branch_enrollment,
-    load_library_row, load_node_credential, member_accounts, record_accounts_sent,
+    enrollment_link_brings_accounts, library_ancestry, library_identity, list_nodes,
+    load_branch_enrollment, load_node_credential, member_accounts, record_accounts_sent,
     record_authorized_enrollment_link, redeem_enrollment_link_as, remove_detached_branch_titles,
     set_branch_enrollment_enabled, set_branch_members_books, verify_library_owner, ConfigActor,
-    EnrolledNode, NodeKind, RedeemRequest,
+    EnrolledNode, LibraryIdentity, NodeKind, RedeemProof, RedeemRequest,
 };
 use bookclerk_library::{hash_token, LibraryError, UserStatus};
 use bookclerk_node_proto::{
-    canonical_origin, is_branch_name, pkce_challenge, seal_account_bundle,
-    seal_shared_branch_bootstrap, AccountBundle, ConnectionType, OAuthEnrollAnswer,
-    OAuthEnrollRequest, OwnerInfo, SecretValue, SharedBranchBootstrap, SharedBranchDatabase,
-    StepUp, ACCOUNT_BUNDLE_VERSION, BRANCH_CLIENT_ID, BRANCH_CODE_TTL_SECS,
+    canonical_origin, is_branch_name, parse_oauth_enroll, pkce_challenge, seal_account_bundle,
+    seal_shared_branch_bootstrap, AccountBundle, ConnectionType, EnrollAnswerContext, LibraryKey,
+    OAuthEnrollAnswer, OwnerInfo, SecretValue, SharedBranchBootstrap, SharedBranchDatabase, StepUp,
+    ACCOUNT_BUNDLE_VERSION, BRANCH_CLIENT_ID, BRANCH_CODE_TTL_SECS,
     SHARED_BRANCH_BOOTSTRAP_VERSION,
 };
 use bookclerk_plugin_host::CredentialSharing;
@@ -81,7 +81,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use zeroize::Zeroizing;
 
-use super::{check_transport, decode_key, enroll_error, redeem_answer};
+use super::{check_transport, decode_key, enroll_error, redeem_refusal};
 use crate::api::AppState;
 use crate::auth::{constant_time_eq, UserCaller};
 
@@ -123,12 +123,10 @@ pub fn shared_database(cfg: &bookclerk_config::Config) -> Result<SharedBranchDat
 #[doc(hidden)]
 pub async fn owner_info(state: &Arc<AppState>) -> Result<OwnerInfo, Response> {
     let library = state.library_snapshot().await;
-    let library_id = load_library_row(&library)
-        .await
-        .ok()
-        .flatten()
-        .map(|row| row.library_id)
-        .ok_or_else(|| enroll_error(StatusCode::SERVICE_UNAVAILABLE, "library_unavailable"))?;
+    let identity = library_identity(&library).await.map_err(|err| {
+        tracing::warn!(error = %err, "the library's identity could not be read");
+        enroll_error(StatusCode::SERVICE_UNAVAILABLE, "library_unavailable")
+    })?;
     let enrollment = load_branch_enrollment(&library)
         .await
         .map(|settings| settings.body.enabled)
@@ -145,12 +143,13 @@ pub async fn owner_info(state: &Arc<AppState>) -> Result<OwnerInfo, Response> {
         .then(|| bookclerk_config::read_node_api_spki_pin(&cfg.paths().files_dir))
         .flatten();
     Ok(OwnerInfo {
-        library_id,
+        library_id: identity.library_id().to_string(),
         library_name: library_name(&origin),
         origin,
         transport: mode.as_str().to_string(),
         enrollment,
         spki_fingerprint,
+        library_key: identity.key(),
         software_version: env!("CARGO_PKG_VERSION").to_string(),
         ancestry,
     })
@@ -196,8 +195,8 @@ const MAX_OAUTH_ENROLL_BODY_BYTES: usize = 16 * 1024;
     request_body = bookclerk_node_proto::OAuthEnrollRequest,
     responses(
         (status = 200, description = "The install is enrolled: its library and node ids for a branch, and for a shared branch join also `connection` and the bootstrap sealed to its box key.", body = bookclerk_node_proto::OAuthEnrollAnswer, examples(
-            ("branch" = (summary = "A branch joined.", value = json!({"library_id": "c1f2e3d4-5a6b-4c7d-8e9f-0a1b2c3d4e5f", "node_id": "7d2b9e4c-1f3a-4b8d-9c6e-2a5f8b1d4e7c"}))),
-            ("shared_branch" = (summary = "A shared branch joined; its bootstrap is sealed to its box key.", value = json!({"library_id": "c1f2e3d4-5a6b-4c7d-8e9f-0a1b2c3d4e5f", "node_id": "7d2b9e4c-1f3a-4b8d-9c6e-2a5f8b1d4e7c", "connection": "shared_branch", "bootstrap": "Qm9va2NsZXJrIHNlYWxlZCBjbGVyayBib290c3RyYXA6IGVwaGVtZXJhbCBrZXkgKyBjaXBoZXJ0ZXh0"}))),
+            ("branch" = (summary = "A branch joined.", value = json!({"library_id": "c1f2e3d4-5a6b-4c7d-8e9f-0a1b2c3d4e5f", "node_id": "7d2b9e4c-1f3a-4b8d-9c6e-2a5f8b1d4e7c", "sig": "5vJ0Yq3cT8mXbN1kLrW6hZ2sPdG9fA4uEoV7iCyQxR0tKjMzB5wHnS8gUaDlFe3pI6OvTqX1mYcZkRbW2sJhNA"}))),
+            ("shared_branch" = (summary = "A shared branch joined; its bootstrap is sealed to its box key.", value = json!({"library_id": "c1f2e3d4-5a6b-4c7d-8e9f-0a1b2c3d4e5f", "node_id": "7d2b9e4c-1f3a-4b8d-9c6e-2a5f8b1d4e7c", "connection": "shared_branch", "bootstrap": "Qm9va2NsZXJrIHNlYWxlZCBjbGVyayBib290c3RyYXA6IGVwaGVtZXJhbCBrZXkgKyBjaXBoZXJ0ZXh0", "sig": "5vJ0Yq3cT8mXbN1kLrW6hZ2sPdG9fA4uEoV7iCyQxR0tKjMzB5wHnS8gUaDlFe3pI6OvTqX1mYcZkRbW2sJhNA"}))),
         )),
         (status = 400, description = "The body is not an enroll request, or its keys are not base64url.", body = crate::http_error::ErrorMessage, examples(
             ("malformed" = (summary = "The body does not parse as an enroll request.", value = json!({"error": "invalid enroll request"}))),
@@ -224,7 +223,7 @@ pub async fn post_enroll_oauth(State(state): State<Arc<AppState>>, request: Requ
         Ok(body) => body,
         Err(refused) => return refused,
     };
-    let Ok(body) = serde_json::from_slice::<OAuthEnrollRequest>(&body) else {
+    let Ok(body) = parse_oauth_enroll(&body) else {
         return enroll_error(StatusCode::BAD_REQUEST, "invalid enroll request");
     };
     let (Some(sign_public_key), Some(box_public_key)) =
@@ -251,7 +250,9 @@ pub async fn post_enroll_oauth(State(state): State<Arc<AppState>>, request: Requ
     let (link_id, secret) = authorized_enrollment_link(code, verifier, kind);
     let request = RedeemRequest {
         link_id,
-        secret,
+        proof: RedeemProof::SignIn {
+            secret: secret.clone(),
+        },
         sign_public_key,
         box_public_key,
         software_version: body.software_version,
@@ -259,9 +260,15 @@ pub async fn post_enroll_oauth(State(state): State<Arc<AppState>>, request: Requ
     // Refused before the code is spent, so a malformed request leaves it
     // for a corrected retry.
     if let Err(err) = check_redeem_request(&request) {
-        return redeem_answer(Err(err));
+        return redeem_refusal(err);
     }
     let library = state.library_snapshot().await;
+    // Read before the code is spent: without its key the library could not
+    // sign the answer.
+    let identity = match library_identity(&library).await {
+        Ok(identity) => identity,
+        Err(err) => return redeem_refusal(err),
+    };
     let code_hash = hash_token(code);
     // The code is read, checked and its link recorded before the code is
     // consumed: a failed write leaves the code for a retry of the same
@@ -316,7 +323,7 @@ pub async fn post_enroll_oauth(State(state): State<Arc<AppState>>, request: Requ
             match record_authorized_enrollment_link(
                 &library,
                 &request.link_id,
-                &request.secret,
+                &secret,
                 user_id,
                 &label,
                 choices.bring_connections,
@@ -354,13 +361,15 @@ pub async fn post_enroll_oauth(State(state): State<Arc<AppState>>, request: Requ
     }
     match connection {
         ConnectionType::Branch => match redeem_enrollment_link_as(&library, &request, kind).await {
-            Ok(enrolled) => branch_answer(&state, &library, enrolled, &request).await,
-            Err(err) => redeem_answer(Err(err)),
+            Ok(enrolled) => branch_answer(&state, &library, &identity, &enrolled, &request).await,
+            Err(err) => redeem_refusal(err),
         },
         ConnectionType::SharedBranch => {
             match redeem_enrollment_link_as(&library, &request, kind).await {
-                Ok(enrolled) => shared_branch_answer(&state, &library, &enrolled, &request).await,
-                Err(err) => redeem_answer(Err(err)),
+                Ok(enrolled) => {
+                    shared_branch_answer(&state, &library, &identity, &enrolled, &request).await
+                }
+                Err(err) => redeem_refusal(err),
             }
         }
     }
@@ -536,7 +545,8 @@ pub async fn travelling_accounts(
 async fn branch_answer(
     state: &Arc<AppState>,
     library: &bookclerk_library::LibraryStore,
-    enrolled: EnrolledNode,
+    identity: &LibraryIdentity,
+    enrolled: &EnrolledNode,
     request: &RedeemRequest,
 ) -> Response {
     let bring = enrollment_link_brings_accounts(library, &request.link_id)
@@ -546,18 +556,57 @@ async fn branch_answer(
             false
         });
     let accounts = if bring {
-        sealed_connections(state, library, &enrolled, &request.box_public_key).await
+        sealed_connections(state, library, enrolled, &request.box_public_key).await
     } else {
         None
     };
-    Json(OAuthEnrollAnswer {
-        library_id: enrolled.library_id,
-        node_id: enrolled.node_id,
-        connection: ConnectionType::Branch,
-        bootstrap: None,
+    let answer = signed_answer(identity, enrolled, request, Sealed::Branch { accounts });
+    Json(answer).into_response()
+}
+
+/// The sealed part of an enroll answer, by the connection it is for.
+enum Sealed {
+    /// A branch: its person's store accounts, when they chose to bring them.
+    Branch {
+        /// The sealed account bundle.
+        accounts: Option<String>,
+    },
+    /// A shared branch.
+    SharedBranch {
+        /// The sealed database bootstrap.
+        bootstrap: String,
+    },
+}
+
+/// The answer to a sign-in's redeem, signed with the library's key over the
+/// public keys it recorded for the node.
+fn signed_answer(
+    identity: &LibraryIdentity,
+    enrolled: &EnrolledNode,
+    request: &RedeemRequest,
+    sealed: Sealed,
+) -> OAuthEnrollAnswer {
+    let (connection, bootstrap, accounts) = match sealed {
+        Sealed::Branch { accounts } => (ConnectionType::Branch, None, accounts),
+        Sealed::SharedBranch { bootstrap } => (ConnectionType::SharedBranch, Some(bootstrap), None),
+    };
+    let sig = identity.sign_enroll_answer(&EnrollAnswerContext {
+        library_id: &enrolled.library_id,
+        node_id: &enrolled.node_id,
+        sign_public_key: &request.sign_public_key,
+        box_public_key: &request.box_public_key,
+        connection,
+        bootstrap: bootstrap.as_deref(),
+        accounts: accounts.as_deref(),
+    });
+    OAuthEnrollAnswer {
+        library_id: enrolled.library_id.clone(),
+        node_id: enrolled.node_id.clone(),
+        connection,
+        bootstrap,
         accounts,
-    })
-    .into_response()
+        sig,
+    }
 }
 
 /// The enrolled node owner's shareable store accounts sealed to
@@ -700,6 +749,7 @@ async fn shared_branch_still_allowed(
 async fn shared_branch_answer(
     state: &Arc<AppState>,
     library: &bookclerk_library::LibraryStore,
+    identity: &LibraryIdentity,
     enrolled: &EnrolledNode,
     request: &RedeemRequest,
 ) -> Response {
@@ -758,16 +808,13 @@ async fn shared_branch_answer(
             "a server joined the library as a shared branch (shared node); its bootstrap was sealed to its node key"
         );
     }
-    no_store(
-        Json(OAuthEnrollAnswer {
-            library_id: enrolled.library_id.clone(),
-            node_id: enrolled.node_id.clone(),
-            connection: ConnectionType::SharedBranch,
-            bootstrap: Some(sealed),
-            accounts: None,
-        })
-        .into_response(),
-    )
+    let answer = signed_answer(
+        identity,
+        enrolled,
+        request,
+        Sealed::SharedBranch { bootstrap: sealed },
+    );
+    no_store(Json(answer).into_response())
 }
 
 /// Marks the branch name kept in a code's stored scope.
@@ -1185,6 +1232,10 @@ pub struct BranchesResponse {
     /// In `self_signed` mode, the fingerprint a joining operator confirms.
     #[schema(example = "kQ3nUj9Z2vY4xW8pT6rS1aB5cD7eF0gH2iJ4kL6mN8o")]
     pub spki_fingerprint: Option<String>,
+    /// The library's own identity key, which its branches pin. A person who
+    /// joins with a sign-in can compare it with the one shown there.
+    #[schema(value_type = String, example = "Nflg3bNZ7h6Q7aePwVccVzry1BxzaqtguKtJlkfPE0M")]
+    pub library_key: LibraryKey,
     /// Every branch, newest first.
     pub branches: Vec<BranchView>,
 }
@@ -2012,6 +2063,7 @@ pub async fn get_branches(
         transport: info.transport,
         enrollment: info.enrollment,
         spki_fingerprint: info.spki_fingerprint,
+        library_key: info.library_key,
         branches,
     })
     .into_response()

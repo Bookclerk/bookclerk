@@ -61,6 +61,7 @@ async fn seed(store: &LibraryStore) {
             owner_origin: "https://owner.example".into(),
             remote_node_id: "node-7".into(),
             spki_pin: None,
+            library_key: bookclerk_node_proto::LibraryKey::of_seed(&[7; 32]),
         },
         &LibraryLinkKeys::generate(),
     )
@@ -262,6 +263,7 @@ async fn link_to(store: &LibraryStore, library: &str, node: &str) {
             owner_origin: "https://owner.example".into(),
             remote_node_id: node.into(),
             spki_pin: None,
+            library_key: bookclerk_node_proto::LibraryKey::of_seed(&[7; 32]),
         },
         &LibraryLinkKeys::generate(),
     )
