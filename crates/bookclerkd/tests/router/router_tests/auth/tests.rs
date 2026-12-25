@@ -158,7 +158,7 @@ async fn a_tray_code_works_only_for_the_daemons_own_user() {
     use tower::ServiceExt;
 
     let (state, app, _library) = phase2_harness("op-token-phase2").await;
-    let (code, _) = own_browser_sign_in(&state).await.expect("a code");
+    let code = own_browser_sign_in(&state).await.expect("a code").code;
     let ask = |peer: SocketAddr, local: Option<SocketAddr>| {
         let mut request = with_peer(
             Request::builder()
@@ -2215,6 +2215,7 @@ async fn bootstrap_once_then_conflict() {
             reload_lock: Mutex::new(()),
             listen_reload: Arc::new(Notify::new()),
             last_bound_listen: RwLock::new(None),
+            bound_addrs: RwLock::default(),
             tray: RwLock::new(None),
             tray_handoff: Mutex::new(None),
             deployment_runtime: std::sync::OnceLock::new(),

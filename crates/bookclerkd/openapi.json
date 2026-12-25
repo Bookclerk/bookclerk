@@ -2037,7 +2037,7 @@
             }
           },
           "500": {
-            "description": "The library key is not available.",
+            "description": "The library key or the node identity is not available.",
             "content": {
               "application/json": {
                 "schema": {
@@ -81640,7 +81640,7 @@
         "properties": {
           "proof": {
             "type": "string",
-            "description": "HMAC-SHA256 over the challenge and the address the daemon was\nreached at, as 64 lowercase hex digits.",
+            "description": "HMAC-SHA256 over the challenge, the address the daemon was reached\nat and its node id, as 64 lowercase hex digits.",
             "example": "a41d7c0be9f25836d17e4ab09c63f8512de07b94c6a13f58e2b0d9477c1f6a3e"
           }
         }
@@ -102045,6 +102045,14 @@
             "description": "Seconds until this ticket expires (matches the in-process deadline).",
             "example": 180,
             "minimum": 0
+          },
+          "origin": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Origin the link goes on, an address only this daemon answers at.\nAbsent when the daemon listens on no loopback address.",
+            "example": "http://localhost:8787"
           }
         }
       },

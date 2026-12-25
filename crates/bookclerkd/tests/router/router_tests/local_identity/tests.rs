@@ -27,6 +27,12 @@ fn challenge(peer: SocketAddr, local: Option<SocketAddr>, challenge: &str) -> Re
     request
 }
 
+/// Points the harness at `files`, where its node identity is read.
+async fn use_files_dir(state: &crate::api::AppState, files: &std::path::Path) {
+    let mut config = state.config.write().await;
+    config.paths = Some(bookclerk_config::Paths::from_files_dir(files.to_path_buf()));
+}
+
 /// The daemon's address, and a program's on the same computer.
 fn addresses() -> (SocketAddr, SocketAddr) {
     (
@@ -38,7 +44,12 @@ fn addresses() -> (SocketAddr, SocketAddr) {
 #[tokio::test]
 async fn the_daemon_proves_itself_at_the_address_it_was_reached_at() {
     let _dek = bookclerkd_core::test_support::process_dek_lock().await;
-    let (_state, app, _library) = crate::auth::tests::phase2_harness("op-token-identity").await;
+    let (state, app, _library) = crate::auth::tests::phase2_harness("op-token-identity").await;
+    let files = tempfile::tempdir().unwrap();
+    use_files_dir(&state, files.path()).await;
+    let node = bookclerk_control_plane::load_or_create_node_identity(files.path())
+        .unwrap()
+        .node_id;
     let (daemon, program) = addresses();
     let asked = IdentityChallenge::random();
     let answer = app
@@ -48,14 +59,16 @@ async fn the_daemon_proves_itself_at_the_address_it_was_reached_at() {
     assert_eq!(answer.status(), StatusCode::OK);
     let answer = answer.into_body().collect().await.unwrap().to_bytes();
     let key = bookclerk_library::require_master_key(None).unwrap();
-    assert!(is_local_identity(&key, &asked, daemon, &answer));
+    assert!(is_local_identity(&key, &node, &asked, daemon, &answer));
     let other = SocketAddr::from(([127, 0, 0, 1], 8788));
-    assert!(!is_local_identity(&key, &asked, other, &answer));
+    assert!(!is_local_identity(&key, &node, &asked, other, &answer));
 }
 
 #[tokio::test]
 async fn only_a_direct_local_challenge_is_answered() {
-    let (_state, app, _library) = crate::auth::tests::phase2_harness("op-token-identity").await;
+    let (state, app, _library) = crate::auth::tests::phase2_harness("op-token-identity").await;
+    let files = tempfile::tempdir().unwrap();
+    use_files_dir(&state, files.path()).await;
     let (daemon, program) = addresses();
     let hex = IdentityChallenge::random().to_hex();
     let status = |request: Request<Body>| {

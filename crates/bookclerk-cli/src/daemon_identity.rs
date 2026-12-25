@@ -11,6 +11,7 @@
 
 use std::fmt;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -24,6 +25,30 @@ use bookclerk_tls::ureq;
 /// it may be busy decoding audio on a small computer.
 const PROOF_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// The files directory this process works on, which names its node.
+static FILES_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Says whose daemon may get the operator token: the one that runs on
+/// `files_dir`. Called once, before any request; until then none may.
+pub(crate) fn trust_daemon_of(files_dir: PathBuf) {
+    // The same directory for the whole process.
+    let _ = FILES_DIR.set(files_dir);
+}
+
+/// This computer's node id.
+///
+/// # Errors
+///
+/// [`IdentityError::NoNode`] when `node-identity.json` cannot be read.
+fn this_node() -> Result<String, IdentityError> {
+    let files_dir = FILES_DIR
+        .get()
+        .ok_or_else(|| IdentityError::NoNode("no files directory is known".into()))?;
+    bookclerk_control_plane::node_identity(files_dir)
+        .map(|node| node.node_id)
+        .map_err(|err| IdentityError::NoNode(err.to_string()))
+}
+
 /// Why the operator token was not sent.
 #[derive(Debug)]
 pub(crate) enum IdentityError {
@@ -35,6 +60,8 @@ pub(crate) enum IdentityError {
     NotLoopback,
     /// This process has no library key to check a proof with.
     NoKey(bookclerk_library::KeyError),
+    /// This process does not know its node's id, for this reason.
+    NoNode(String),
 }
 
 impl fmt::Display for IdentityError {
@@ -45,12 +72,13 @@ impl fmt::Display for IdentityError {
                 f,
                 "the operator token was not sent: what listens on {addr} did not prove that it \
                  is this library's bookclerkd. It may be another program, a bookclerkd with \
-                 another library, or one behind a port mapping or tunnel"
+                 another library or files directory, or one behind a port mapping or tunnel"
             ),
             Self::NotLoopback => {
                 f.write_str("the operator token goes only to a loopback address and port")
             }
             Self::NoKey(err) => write!(f, "the library key is not available: {err}"),
+            Self::NoNode(err) => write!(f, "this node's identity is not available: {err}"),
         }
     }
 }
@@ -101,11 +129,12 @@ pub(crate) fn with_operator_token_within<B>(
         .filter(|addr| addr.ip().is_loopback())
         .ok_or(IdentityError::NotLoopback)?;
     let key = bookclerk_library::require_master_key(None).map_err(IdentityError::NoKey)?;
-    require_identity(addr, &key, timeout)?;
+    require_identity(addr, &key, &this_node()?, timeout)?;
     Ok(request.header("Authorization", format!("Bearer {token}")))
 }
 
-/// Asks what listens on `addr` to prove within `timeout` that it holds `key`.
+/// Asks what listens on `addr` to prove within `timeout` that it holds `key`
+/// and runs as `node_id`.
 ///
 /// # Errors
 ///
@@ -114,6 +143,7 @@ pub(crate) fn with_operator_token_within<B>(
 fn require_identity(
     addr: SocketAddr,
     key: &MasterKey,
+    node_id: &str,
     timeout: Duration,
 ) -> Result<(), IdentityError> {
     let challenge = IdentityChallenge::random();
@@ -136,7 +166,7 @@ fn require_identity(
         .limit(limit)
         .read_to_vec()
         .map_err(|_| IdentityError::NotThisLibrary(addr))?;
-    if is_local_identity(key, &challenge, addr, &body) {
+    if is_local_identity(key, node_id, &challenge, addr, &body) {
         Ok(())
     } else {
         Err(IdentityError::NotThisLibrary(addr))
@@ -167,7 +197,7 @@ mod tests {
 
     #[test]
     fn a_program_on_the_daemons_port_never_sees_the_token() {
-        bookclerk_library::master_key::ensure_shared_test_dek();
+        test_daemon::know_this_library();
         let replies: [fn(&str) -> String; 3] = [
             // Says yes to anything.
             |_| r#"{"status":"ok"}"#.to_owned(),
@@ -190,7 +220,7 @@ mod tests {
 
     #[test]
     fn a_stopped_daemon_is_unreachable() {
-        bookclerk_library::master_key::ensure_shared_test_dek();
+        test_daemon::know_this_library();
         // Port 9 (discard) is closed in test environments.
         let err = request_to("127.0.0.1:9").unwrap_err();
         assert!(matches!(err, IdentityError::Unreachable(_)), "{err}");

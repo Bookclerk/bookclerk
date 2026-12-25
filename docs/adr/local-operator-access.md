@@ -47,9 +47,11 @@ them trusted something it could not check:
    are longer. One that an operator sets is refused below that.
 4. **The daemon proves itself before it gets the token.** The CLI sends a
    random challenge to `POST /api/local/identity`, and the daemon answers with
-   an HMAC under a purpose key of the challenge and the address it was reached
-   at. The address stops a program that listens on one loopback address and
-   passes the challenge on to the daemon at another.
+   an HMAC under a purpose key of the challenge, the address it was reached
+   at and its node id. The address stops a program that listens on one
+   loopback address and passes the challenge on to the daemon at another. The
+   node id stops one that passes it on to another node of the library, which
+   has the same key and often the same address.
 5. **The tray does not call the port.** It runs in the daemon's process and
    asks it directly, so it needs no token.
 6. **A code the tray opens a browser with is for the daemon's user.** On
@@ -57,7 +59,11 @@ them trusted something it could not check:
    connection list and refuses another user's. On macOS the tray opens the
    browser through the system, not a command line. A Windows user cannot read
    another user's command lines. A link from `bookclerk login` is given to a
-   person, who may open it in any browser on the computer.
+   person, who may open it in any browser on the computer. Either link names
+   `localhost` only while the daemon holds both `127.0.0.1` and `::1` on its
+   port (or the computer has only one of them). A browser tries both, and
+   another user's program may have taken the other one. Otherwise the link
+   names the address the daemon does hold.
 7. **The window's host knows which page it shows.** The desktop app reports
    each page load. While the page is another site's, only the app's own files
    are served, so the window can go back. A write that names no page has to
@@ -75,8 +81,11 @@ them trusted something it could not check:
   unsubscribe links stop working, and apps that sign in with Bookclerk sign in
   again and need RS256.
 - The CLI cannot send the token through a container's port mapping or an SSH
-  tunnel, because the address it dials is not the one the daemon sees. Run it
-  beside the daemon.
+  tunnel, because the daemon there sees another address or has another files
+  directory. Run it beside the daemon, with the same files directory.
+- A daemon set to listen on `127.0.0.1` alone gives links to `127.0.0.1`,
+  where passkeys don't work. Listening on both loopback addresses, the
+  default, keeps `localhost`.
 - The proof covers the moment before each request. A program that takes the
   port between the proof and the request would need the daemon to stop in
   that instant.

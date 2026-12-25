@@ -29,6 +29,7 @@ use crate::api::{AppState, TrayHandoffHolder, TrayHandoffTicket};
 pub use bookclerkd_core::auth::*;
 use bookclerkd_core::embedded::WindowRequest;
 use bookclerkd_core::node_transport::LocalAddr;
+use bookclerkd_core::origin::sign_in_origin;
 
 /// Elevated Administrator→Operator session lifetime.
 pub const ELEVATION_TTL: Duration = Duration::from_secs(15 * 60);
@@ -763,6 +764,7 @@ pub async fn tray_handoff_prepare(
     Ok(Json(TrayHandoffPrepareResponse {
         code,
         expires_in_secs,
+        origin: sign_in_origin(&state.bound_addrs.read().await),
     })
     .into_response())
 }
@@ -851,6 +853,23 @@ struct TrayHandoffPrepareResponse {
     /// Seconds until this ticket expires (matches the in-process deadline).
     #[schema(example = 180)]
     expires_in_secs: u64,
+    /// Origin the link goes on, an address only this daemon answers at.
+    /// Absent when the daemon listens on no loopback address.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "http://localhost:8787")]
+    origin: Option<String>,
+}
+
+/// A one-time sign-in for the browser of the daemon's own user.
+#[derive(Debug)]
+#[doc(hidden)]
+pub struct OwnBrowserSignIn {
+    /// The one-time code.
+    pub code: String,
+    /// How many seconds it works.
+    pub expires_in_secs: u64,
+    /// Origin the link goes on; see [`sign_in_origin`].
+    pub origin: Option<String>,
 }
 
 /// Makes the code the daemon's own tray opens a browser with.
@@ -861,13 +880,18 @@ struct TrayHandoffPrepareResponse {
 ///
 /// # Returns
 ///
-/// The one-time code and how many seconds it works, or `None` when operator
+/// The code and where to open it, or `None` when operator
 /// authentication is off and no sign-in is needed.
-pub async fn own_browser_sign_in(state: &AppState) -> Option<(String, u64)> {
+pub async fn own_browser_sign_in(state: &AppState) -> Option<OwnBrowserSignIn> {
     if !state.auth_snapshot().await.enabled {
         return None;
     }
-    Some(mint_tray_handoff(state, TrayHandoffHolder::DaemonUser).await)
+    let (code, expires_in_secs) = mint_tray_handoff(state, TrayHandoffHolder::DaemonUser).await;
+    Some(OwnBrowserSignIn {
+        code,
+        expires_in_secs,
+        origin: sign_in_origin(&state.bound_addrs.read().await),
+    })
 }
 
 /// Replace the in-process tray ticket with a fresh hashed code and deadline.

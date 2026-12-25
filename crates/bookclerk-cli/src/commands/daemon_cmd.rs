@@ -314,11 +314,13 @@ pub async fn run_login(config: &Config, format: OutputFormat) -> anyhow::Result<
     let prepare_url = format!("{base}/api/auth/tray-handoff/prepare");
     let body = post_prepare_async(&prepare_url, token.as_deref()).await?;
     let (code, expires_in_secs) = parse_prepare_response(&body)?;
-    // The browser opens the link on `localhost`, at the port of the
-    // loopback bind the prepare call reached: the origin the tray's link
-    // uses, and the one passkeys need (a WebAuthn relying party cannot be
-    // a raw IP address). Browsers try both loopback families for it.
-    let url = sign_in_url(&config.daemon.listen.tray_base_url(), &code);
+    // The daemon says where: `localhost` only while nobody else can listen
+    // on one of its addresses.
+    let origin = body
+        .get("origin")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("bookclerkd listens on no loopback address"))?;
+    let url = sign_in_url(origin, &code);
     emit(
         format,
         &serde_json::json!({ "url": url, "expires_in_secs": expires_in_secs }),
@@ -485,7 +487,7 @@ pub(crate) mod test_daemon {
     pub(crate) fn serve_once_proven(
         body: &'static str,
     ) -> (SocketAddr, std::thread::JoinHandle<String>) {
-        bookclerk_library::master_key::ensure_shared_test_dek();
+        know_this_library();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let handle = bookclerk_config::task::thread(move || {
@@ -499,6 +501,26 @@ pub(crate) mod test_daemon {
         (addr, handle)
     }
 
+    /// Gives this process a library key and a node id, as opening a library
+    /// does.
+    pub(crate) fn know_this_library() {
+        bookclerk_library::master_key::ensure_shared_test_dek();
+        node_id();
+    }
+
+    /// The test node's id, in a files directory that lives as long as the
+    /// process.
+    fn node_id() -> &'static str {
+        static NODE: std::sync::OnceLock<(tempfile::TempDir, String)> = std::sync::OnceLock::new();
+        let (_, id) = NODE.get_or_init(|| {
+            let files = tempfile::tempdir().unwrap();
+            let node = bookclerk_control_plane::load_or_create_node_identity(files.path()).unwrap();
+            crate::daemon_identity::trust_daemon_of(files.path().to_path_buf());
+            (files, node.node_id)
+        });
+        id
+    }
+
     /// The daemon's answer to the challenge in `request`, for a daemon
     /// reached at `at`.
     pub(crate) fn proof(request: &str, at: SocketAddr) -> String {
@@ -508,7 +530,8 @@ pub(crate) mod test_daemon {
         let body: serde_json::Value = serde_json::from_str(body).unwrap();
         let challenge = IdentityChallenge::parse(body["challenge"].as_str().unwrap()).unwrap();
         let key = bookclerk_library::require_master_key(None).unwrap();
-        serde_json::json!({ "proof": prove_local_identity(&key, &challenge, at) }).to_string()
+        serde_json::json!({ "proof": prove_local_identity(&key, node_id(), &challenge, at) })
+            .to_string()
     }
 
     /// Answers one connection's request with `200` and the JSON `reply`

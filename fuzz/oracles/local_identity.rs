@@ -10,7 +10,7 @@
 //! The invariants: a challenge is accepted exactly when it is 64 lowercase
 //! hex digits. An answer is accepted exactly when it is at most 1024 bytes
 //! of JSON whose `proof` is [`PROOF`], which was worked out apart from the
-//! code under test, and never for another key, challenge or address.
+//! code under test, and never for another key, node, challenge or address.
 
 use std::net::SocketAddr;
 
@@ -20,9 +20,9 @@ use bookclerk_secrets::local_identity::{
 use bookclerk_secrets::MasterKey;
 use serde_json::Value;
 
-/// The proof for the library key `07…07`, the challenge `09…09` and
-/// `127.0.0.1:8787`, from the documented HKDF-SHA256 and HMAC-SHA256 steps.
-const PROOF: &str = "a88a3987b033ecebede8424be4cc03763c87837b95a23550c57cd6dfb0a69337";
+/// The proof for the library key `07…07`, the node `node-1`, the challenge
+/// `09…09` and `127.0.0.1:8787`, from the documented HKDF-SHA256 and HMAC-SHA256 steps.
+const PROOF: &str = "9dc807f1818403a8e3c1a6afccc941abe7a5f88f5414be0f0494d63c8b3099eb";
 
 /// Which readings of an input were accepted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,7 +61,7 @@ pub fn check(data: &[u8]) -> Accepted {
     let key = MasterKey::from_test_bytes([7; 32]);
     let challenge = known_challenge("09");
     let at = address("127.0.0.1:8787");
-    assert_eq!(prove_local_identity(&key, &challenge, at), PROOF);
+    assert_eq!(prove_local_identity(&key, "node-1", &challenge, at), PROOF);
     let is_answer = data.len() <= 1024
         && serde_json::from_slice::<Value>(data)
             .ok()
@@ -71,18 +71,28 @@ pub fn check(data: &[u8]) -> Accepted {
             .and_then(Value::as_str)
             == Some(PROOF);
     assert_eq!(
-        is_local_identity(&key, &challenge, at, data),
+        is_local_identity(&key, "node-1", &challenge, at, data),
         is_answer,
         "{text:?}"
     );
     if is_answer {
         // The proof stands for nothing else.
         let other_key = MasterKey::from_test_bytes([8; 32]);
-        assert!(!is_local_identity(&other_key, &challenge, at, data));
-        assert!(!is_local_identity(&key, &known_challenge("0a"), at, data));
+        assert!(!is_local_identity(
+            &other_key, "node-1", &challenge, at, data
+        ));
+        assert!(!is_local_identity(&key, "node-2", &challenge, at, data));
+        assert!(!is_local_identity(
+            &key,
+            "node-1",
+            &known_challenge("0a"),
+            at,
+            data
+        ));
         for elsewhere in ["127.0.0.1:8788", "[::1]:8787"] {
             assert!(!is_local_identity(
                 &key,
+                "node-1",
                 &challenge,
                 address(elsewhere),
                 data

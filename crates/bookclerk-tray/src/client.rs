@@ -39,6 +39,8 @@ pub struct SignInTicket {
     pub code: String,
     /// How long the code works.
     pub expires_in: Duration,
+    /// `http://host:port` the link goes on, where only the daemon answers.
+    pub origin: String,
 }
 
 /// Configuration for the in-process tray (no child `bookclerkd` process).
@@ -68,23 +70,6 @@ struct SignInLink {
 
 /// Shared tray config so the daemon can refresh `base_url` after listen rebinds.
 pub type SharedTrayConfig = Arc<Mutex<TrayConfig>>;
-
-/// Whether `base` (an `http://host:port` URL) names `localhost`,
-/// `127.0.0.1` or `::1`: the only hosts a sign-in link works on.
-fn is_loopback_base(base: &str) -> bool {
-    let Some(rest) = base.strip_prefix("http://") else {
-        return false;
-    };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host = if let Some(v6) = authority.strip_prefix('[') {
-        v6.split(']').next().unwrap_or_default()
-    } else {
-        authority
-            .rsplit_once(':')
-            .map_or(authority, |(host, _)| host)
-    };
-    matches!(host, "localhost" | "127.0.0.1" | "::1")
-}
 
 /// Opens `url` in the user's default browser.
 ///
@@ -133,13 +118,7 @@ impl TrayConfig {
         let Some(ticket) = self.daemon.sign_in_ticket()? else {
             return Ok(None);
         };
-        anyhow::ensure!(
-            is_loopback_base(&self.base_url),
-            "bookclerkd listens on no loopback address ({}); a sign-in link works only on \
-             127.0.0.1 or ::1",
-            self.base_url
-        );
-        let base = self.base_url.trim_end_matches('/');
+        let base = ticket.origin.trim_end_matches('/');
         Ok(Some(SignInLink {
             url: format!("{base}/api/auth/tray-handoff?code={}", ticket.code),
             expires_in: ticket.expires_in,
@@ -309,6 +288,7 @@ pub(crate) mod tests {
             Ok(self.auth_enabled.then(|| SignInTicket {
                 code: "abc".to_owned(),
                 expires_in: Duration::from_secs(60),
+                origin: "http://127.0.0.1:8787".to_owned(),
             }))
         }
 
@@ -337,17 +317,15 @@ pub(crate) mod tests {
         let link = config.sign_in_link().unwrap().unwrap();
         assert_eq!(
             link.url,
-            "http://localhost:8787/api/auth/tray-handoff?code=abc"
+            "http://127.0.0.1:8787/api/auth/tray-handoff?code=abc"
         );
         assert_eq!(link.expires_in, Duration::from_secs(60));
     }
 
     #[test]
-    fn no_sign_in_link_without_operator_auth_or_off_loopback() {
+    fn no_sign_in_link_without_operator_auth() {
         let (open, _) = config("http://192.168.1.5:9000", false);
         assert!(open.sign_in_link().unwrap().is_none());
-        let (remote, _) = config("http://192.168.1.5:9000", true);
-        assert!(remote.sign_in_link().is_err());
     }
 
     #[test]
@@ -355,18 +333,6 @@ pub(crate) mod tests {
         let (config, daemon) = config("http://localhost:8787", true);
         config.trigger_scan().unwrap();
         assert_eq!(daemon.scans.load(Ordering::SeqCst), 1);
-    }
-
-    #[test]
-    fn only_loopback_bases_are_loopback() {
-        assert!(is_loopback_base("http://localhost:8787"));
-        assert!(is_loopback_base("http://127.0.0.1:8787/"));
-        assert!(is_loopback_base("http://[::1]:8787"));
-        assert!(!is_loopback_base("http://192.168.1.5:9000"));
-        assert!(!is_loopback_base("http://127.0.0.2:8787"));
-        assert!(!is_loopback_base("http://localhost.example:8787"));
-        assert!(!is_loopback_base("http://[2001:db8::1]:8787"));
-        assert!(!is_loopback_base("https://localhost:8787"));
     }
 
     #[test]

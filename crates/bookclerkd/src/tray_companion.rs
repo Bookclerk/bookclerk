@@ -39,9 +39,19 @@ impl DaemonActions for TrayDaemon {
         let ticket = self
             .runtime
             .block_on(crate::auth::own_browser_sign_in(&state));
-        Ok(ticket.map(|(code, expires_in_secs)| SignInTicket {
-            code,
-            expires_in: Duration::from_secs(expires_in_secs),
+        let Some(ticket) = ticket else {
+            return Ok(None);
+        };
+        let origin = ticket.origin.ok_or_else(|| {
+            anyhow::anyhow!(
+                "bookclerkd listens on no loopback address; a sign-in link works only on \
+                 127.0.0.1 or ::1"
+            )
+        })?;
+        Ok(Some(SignInTicket {
+            code: ticket.code,
+            expires_in: Duration::from_secs(ticket.expires_in_secs),
+            origin,
         }))
     }
 

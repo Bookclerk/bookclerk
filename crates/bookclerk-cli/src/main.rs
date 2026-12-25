@@ -242,6 +242,9 @@ async fn cli_main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Some(paths) = &config.paths {
+        daemon_identity::trust_daemon_of(paths.files_dir.clone());
+    }
     // New keys (a first mint, a joined shared branch's key, an import) go
     // where `[auth].key_store` says; the CLI's default is the file.
     bookclerk_library::set_key_store_preference(

@@ -7,7 +7,7 @@
 //! `public_origin`; forwarded headers are for login throttling via
 //! `daemon.trusted_proxies`, not for minting issuers.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::str::FromStr;
 
 use axum::http::uri::Authority;
@@ -158,6 +158,64 @@ pub fn loopback_fallback(listen: &ListenAddrs) -> String {
     listen.localhost_origin()
 }
 
+/// Where a browser on this computer opens a one-time sign-in link.
+///
+/// `http://localhost:<port>` is the origin passkeys need, but a browser tries
+/// both `::1` and `127.0.0.1` for it, and another user's program may listen
+/// on whichever the daemon does not hold. So the link names `localhost` only
+/// when the daemon holds both, or the other does not exist here; otherwise it
+/// names the address the daemon does hold.
+///
+/// # Arguments
+///
+/// * `bound` - The addresses the daemon's web listeners hold.
+///
+/// # Returns
+///
+/// The origin, or `None` when the daemon holds no loopback address.
+#[must_use]
+pub fn sign_in_origin(bound: &[SocketAddr]) -> Option<String> {
+    sign_in_origin_where(bound, |missing, held| {
+        // Port 0 asks for any free port, so it fails only without the address.
+        std::net::TcpListener::bind((held, 0)).is_ok()
+            && std::net::TcpListener::bind((missing, 0)).is_err()
+    })
+}
+
+/// [`sign_in_origin`], with `is_absent(missing, held)` saying whether this
+/// computer has no address `missing` while it has `held`.
+fn sign_in_origin_where(
+    bound: &[SocketAddr],
+    is_absent: impl Fn(IpAddr, IpAddr) -> bool,
+) -> Option<String> {
+    let loopbacks = [
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(Ipv6Addr::LOCALHOST),
+    ];
+    let holds = |ip: IpAddr, port: u16| {
+        bound.iter().any(|addr| {
+            addr.port() == port
+                && (addr.ip() == ip
+                    || (addr.ip().is_unspecified() && addr.is_ipv4() == ip.is_ipv4()))
+        })
+    };
+    let mut literal = None;
+    for port in bound.iter().map(SocketAddr::port) {
+        let [v4, v6] = loopbacks.map(|ip| holds(ip, port));
+        let held = match (v4, v6) {
+            (true, true) => return Some(format!("http://localhost:{port}")),
+            (true, false) => 0,
+            (false, true) => 1,
+            (false, false) => continue,
+        };
+        if is_absent(loopbacks[1 - held], loopbacks[held]) {
+            return Some(format!("http://localhost:{port}"));
+        }
+        literal.get_or_insert_with(|| format!("http://{}", SocketAddr::new(loopbacks[held], port)));
+    }
+    literal
+}
+
 /// Origin detected from this request, rewritten to `localhost` on loopback IPs.
 ///
 /// Ignores `Origin` / `Host` when any forwarding header is present, or when the
@@ -201,6 +259,26 @@ pub fn effective_origin_from_config(cfg: &Config, headers: Option<&HeaderMap>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sign_in_link_never_points_where_another_program_could_listen() {
+        let origin = |bound: &[&str], other_exists: bool| {
+            let bound: Vec<SocketAddr> = bound.iter().map(|a| a.parse().unwrap()).collect();
+            sign_in_origin_where(&bound, |_, _| !other_exists)
+        };
+        let localhost = Some(String::from("http://localhost:8787"));
+        assert_eq!(origin(&["127.0.0.1:8787", "[::1]:8787"], true), localhost);
+        assert_eq!(origin(&["0.0.0.0:8787", "[::]:8787"], true), localhost);
+        // `[::1]:8787` was taken when the daemon started, or is not configured.
+        let v4 = origin(&["127.0.0.1:8787"], true);
+        assert_eq!(v4.as_deref(), Some("http://127.0.0.1:8787"));
+        let v6 = origin(&["[::1]:8787", "127.0.0.1:9000"], true);
+        assert_eq!(v6.as_deref(), Some("http://[::1]:8787"));
+        // A computer without IPv6.
+        assert_eq!(origin(&["127.0.0.1:8787"], false), localhost);
+        assert_eq!(origin(&["192.0.2.7:8787"], true), None);
+        assert_eq!(origin(&[], true), None);
+    }
     use axum::http::HeaderValue;
 
     fn listen_8787() -> ListenAddrs {

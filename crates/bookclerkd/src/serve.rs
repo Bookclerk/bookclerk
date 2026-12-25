@@ -141,6 +141,10 @@ async fn bind(serving: &Serving, stop: &Stop) -> Option<Vec<tokio::net::TcpListe
         let err = match bind_listen_addrs(&listen).await {
             Ok(listeners) => {
                 *state.last_bound_listen.write().await = Some(listen);
+                *state.bound_addrs.write().await = listeners
+                    .iter()
+                    .filter_map(|listener| listener.local_addr().ok())
+                    .collect();
                 return Some(listeners);
             }
             Err(err) => err,

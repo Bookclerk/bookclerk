@@ -74,6 +74,10 @@ pub struct AppState {
     pub listen_reload: Arc<Notify>,
     /// Last successfully bound listen set; used to roll back a failed rebind.
     pub last_bound_listen: RwLock<Option<ListenAddrs>>,
+    /// Addresses the web listeners hold now, which can be fewer than
+    /// configured: an address another program has is skipped. Decides where
+    /// a sign-in link may point (see [`crate::origin::sign_in_origin`]).
+    pub bound_addrs: RwLock<Vec<std::net::SocketAddr>>,
     /// Optional tray handle so reload can refresh token / auth_enabled / listen.
     pub tray: RwLock<Option<bookclerk_tray::SharedTrayConfig>>,
     /// Single-use tray Open Bookclerk ticket (hash + deadline). Replaced on prepare; restart clears it.

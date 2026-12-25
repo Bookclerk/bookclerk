@@ -183,8 +183,9 @@ The CLI keeps the token on this machine:
 - Before each request that carries the token, it makes the daemon prove that
   it holds this library's key, so a program that took the port while the
   daemon was stopped is not sent the token. The proof is for the address
-  the CLI dialled: a daemon behind a container's port mapping or an SSH
-  tunnel cannot give it. Run the CLI where the daemon runs
+  the CLI dialled and this files directory's node: a daemon behind a
+  container's port mapping or an SSH tunnel cannot give it. Run the CLI
+  where the daemon runs, with the same files directory
   (`docker exec bookclerk bookclerk …`).
 
 `bookclerk daemon token rotate` still rotates the token when it can't call
@@ -220,6 +221,12 @@ For a browser session, use the tray's **Copy sign-in link**, or run
 `bookclerk login`. Either gives a one-time loopback URL:
 `http://localhost:<port>/api/auth/tray-handoff?code=…`, on the port of the
 loopback bind.
+
+The link names `localhost` only while the daemon holds both `127.0.0.1` and
+`::1` on that port, as it does by default. Otherwise another program could
+answer at the other address, so the link names the one the daemon holds.
+Passkeys don't work there; add the missing address to `daemon.listen`, or
+stop the program that took it, to get `localhost` back.
 
 Under the hood, the CLI calls `POST /api/auth/tray-handoff/prepare` with
 the Bearer token, then opens `GET /api/auth/tray-handoff?code=…` with the

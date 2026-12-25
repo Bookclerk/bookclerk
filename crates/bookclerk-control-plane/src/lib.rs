@@ -226,8 +226,8 @@ pub use enrollment::{
 };
 pub use identity::{
     current_process_incarnation, encode_node_identity_file, install_node_identity, list_node_ids,
-    list_nodes, load_node, load_or_create_node_identity, node_identity_path, node_target,
-    BranchRelationship, NodeIdentity, NodeKind, NodeRecord, NODE_IDENTITY_FILE,
+    list_nodes, load_node, load_or_create_node_identity, node_identity, node_identity_path,
+    node_target, BranchRelationship, NodeIdentity, NodeKind, NodeRecord, NODE_IDENTITY_FILE,
 };
 pub use ingest::{
     add_expanded_members, batch_exists, batch_members, cancel_batch, create_intake_batch,

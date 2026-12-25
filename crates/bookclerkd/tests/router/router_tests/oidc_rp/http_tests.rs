@@ -81,6 +81,7 @@ async fn harness(
         reload_lock: Mutex::new(()),
         listen_reload: Arc::new(Notify::new()),
         last_bound_listen: RwLock::new(None),
+        bound_addrs: RwLock::default(),
         tray: RwLock::new(None),
         tray_handoff: Mutex::new(None),
         deployment_runtime: std::sync::OnceLock::new(),
