@@ -1180,6 +1180,13 @@ input_from = "store"
 side = "guest"
 artifacts = ["bookclerk"]
 
+[targets.artifact_url]
+crate = "bookclerk-plugin-catalog"
+boundary = "The address a registry's package manifest names for its archive, and the recorded package coordinate that says whether a file on this host may be named instead"
+input_from = "store"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.model_fetch]
 crate = "bookclerk-plugin-catalog"
 boundary = "What the host parses while it downloads an embedding model: the registry's token reply and the plugin package's model list (models.json)"

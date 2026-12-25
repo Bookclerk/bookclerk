@@ -1529,7 +1529,7 @@ impl ArtifactSource {
 /// Returns an error for text that is no absolute URL, another scheme,
 /// `http:` to any host but `127.0.0.1`, `::1` and `localhost` exactly, and
 /// a URL carrying a user name or password.
-pub(crate) fn check_remote_url(url: &str) -> Result<Url> {
+pub fn check_remote_url(url: &str) -> Result<Url> {
     let refused = || {
         CatalogError::message("remote install requires https:// (or localhost http for fixtures)")
     };

@@ -56,8 +56,8 @@ pub use identity::{
     PLATFORM_PRODUCT, PLUGIN_KEY_FS_ID_HEX_CHARS,
 };
 pub use install::{
-    fetch_artifact, ArtifactSource, InstallOptions, InstallOutcome, Installer, DOWNLOAD_TIMEOUT,
-    MAX_DOWNLOAD_BYTES, PLUGIN_HOLD_DIR,
+    check_remote_url, fetch_artifact, ArtifactSource, InstallOptions, InstallOutcome, Installer,
+    DOWNLOAD_TIMEOUT, MAX_DOWNLOAD_BYTES, PLUGIN_HOLD_DIR,
 };
 pub use kind::{PluginKind, RuntimeIdentity};
 pub use ledger::{
