@@ -491,9 +491,14 @@ unsupported. Bookclerk does not signal pids read from `cgroup.procs`. Creating t
 leaf or writing `pids.max` is often refused inside desktop app
 cgroup scopes (browsers, IDEs) and unprivileged containers. Bookclerk warns
 about it once per process (later sessions log it at debug, since the cause
-doesn't change) and falls back to process-group SIGKILL. That fallback is a different path: a descendant that
-has called `setsid` is outside the group, and without a delegated cgroup
-this path does not own it. The host
+doesn't change) and falls back to process-group SIGKILL. That fallback is a
+different path: a descendant that has called `setsid` is outside the group,
+and without a delegated cgroup this path does not own it. The warning comes
+under every isolation mode.
+`plugins.jail.session_cgroups = "off"` skips the attempt, and so the
+warning, on a host whose operator knows there is no cgroup to use; the
+hosted demo's image sets it, because each visitor's container is a virtual
+machine with its own limits. The host
 records each leader's pid and start time (`/proc/<pid>/stat` starttime on
 Linux, `sysctl(KERN_PROC_PID)` `kinfo_proc` on macOS, which still answers
 for an unreaped zombie). It observes leader exit with `waitid`

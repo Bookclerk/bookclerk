@@ -23,9 +23,9 @@ use bookclerk_config::Config;
 use bookclerk_control_plane::strip_install_state;
 use bookclerk_demo_seed::{
     best_match, committed_records, configure_store, covers, deploy_on_node, distinct_records,
-    finish_install_files, lookups, merge_records, parse_mode, queue_visitor_fetch, records_json,
-    search_query, seed, seed_visitor, JobLimits, Lookup, Mode, Seeded, StoreRecords, VisitorSeeded,
-    OBSERVABILITY_STORE, STOREFRONTS, VISITOR_PASSWORD_ENV,
+    finish_install_files, lookups, merge_records, pages, parse_mode, queue_visitor_fetch,
+    records_json, search_query, seed, seed_visitor, JobLimits, Lookup, Mode, Seeded, StoreRecords,
+    VisitorSeeded, OBSERVABILITY_STORE, STOREFRONTS, VISITOR_PASSWORD_ENV,
 };
 use bookclerk_plugin_host::{consent_request, HostControlPlane, PluginGrantStore, SessionServices};
 use bookclerk_source::{CatalogHit, CatalogSearchOpts};
@@ -73,6 +73,7 @@ async fn run() -> anyhow::Result<()> {
         Mode::BakeFinish => return bake_finish(&config).await,
         Mode::QueueVisitorFetch => return queue_visitor(&config).await,
         Mode::ListCovers(path) => return list_covers(&config, &path).await,
+        Mode::FillPages => return fill_pages(&config).await,
         Mode::BakeCovers { list, base } => return bake_covers(&config, &list, &base),
     };
     let host = bookclerk_plugin_host::open_host_control_plane(&config)
@@ -318,6 +319,35 @@ async fn list_covers(config: &Config, path: &std::path::Path) -> anyhow::Result<
     eprintln!(
         "bookclerk-demo-seed: listed {} cover(s) to bake",
         urls.len()
+    );
+    Ok(())
+}
+
+/// `--fill-pages`: reads the store text and pictures of the authors and
+/// series of the seeded books, so their pages show them at once.
+///
+/// # Errors
+///
+/// Returns an error when the library cannot be opened, the storefronts do
+/// not start, or a library read or write fails. A store that fails on a
+/// page is reported, not fatal.
+async fn fill_pages(config: &Config) -> anyhow::Result<()> {
+    let host = bookclerk_plugin_host::open_host_control_plane(config)
+        .await
+        .context("open the library")?;
+    let services = SessionServices::from_outbox(Some(&host.store));
+    let sources = host
+        .load_sources(&services)
+        .await
+        .context("start the storefronts")?;
+    let started = std::time::Instant::now();
+    let report = pages::fill_pages(&host.store, &sources.all(), pages::FILL_BUDGET).await?;
+    eprintln!(
+        "bookclerk-demo-seed: filled {} author and series page(s) in {:.1} s, {} with a picture; {} left",
+        report.filled,
+        started.elapsed().as_secs_f64(),
+        report.pictures,
+        report.left
     );
     Ok(())
 }

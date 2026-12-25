@@ -17,6 +17,7 @@ path = "src/main.rs"
 anyhow.workspace = true
 bookclerk-config.workspace = true
 bookclerk-cover.workspace = true
+bookclerk-discover.workspace = true
 bookclerk-library.workspace = true
 bookclerk-control-plane.workspace = true
 bookclerk-node-proto.workspace = true
@@ -33,6 +34,7 @@ tracing-subscriber.workspace = true
 ureq.workspace = true
 
 [dev-dependencies]
+async-trait.workspace = true
 bookclerk-plugin-database-sqlite.workspace = true
 bookclerk-plugin-manifest.workspace = true
 rand.workspace = true

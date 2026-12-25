@@ -24,6 +24,15 @@ sells, for Sam's books and the branch's titles alike.
 A title not found live uses its committed store record
 (`crates/bookclerk-demo-seed/records.json`) when there is one, and otherwise
 keeps built-in fields under a made-up `demo-…` id.
+Each record is pooled first, as a store's catalog answer is, because it
+carries the store's own ids of the authors and series, which the rows a
+scan of names alone writes do not. `bookclerk-demo-seed --fill-pages` then
+asks each storefront for those authors and series: the biography, the
+picture and the first page of books (Audible is the store that has
+biographies and pictures). Their pages show them at once, and `bookclerkd`
+does not go on to list every book of every author. An author only another
+store sells has no biography, and neither have narrators: Audible has no id
+for them, and the image ships no metadata plugin that would.
 The seed also adds the visitor's own account, the library's Owner
 ("Demo visitor", login `demo`, with the public `VISITOR_PASSWORD` the banner
 shows, which `packaging/demo/bake-seed.sh` passes to the seed in
@@ -60,9 +69,11 @@ fails when the model was not installed or the library was not embedded.
 Next it bakes the covers a new session shows first, so a container does
 not download and decode them while the visitor waits on a quarter of a
 CPU. With `bookclerkd` stopped, `bookclerk-demo-seed --list-covers` lists
-each held work's cover (as the Library page shows it), then the covers of
-the store listings Discover ranks from (its cached store calls and stored
-candidates), at most 400. `bookclerkd` runs again while
+what the visitor sees first at the front: the first twelve cards of each of
+their stored Discover shelves, each held work's cover (as the Library page
+shows it), the wished books, the pictures of authors and series, the rest
+of the visitor's shelves, and then the other store listings Discover ranks
+from, at most 500 in all. `bookclerkd` runs again while
 `bookclerk-demo-seed --bake-covers` requests each one from it, which
 downloads it through the `media_download` plugin and stores the processed JPEGs
 in `cache/covers/`. A cover that fails is left for a container to fetch.
@@ -241,7 +252,9 @@ them, so the web app loads every image from the demo's own origin.
 Plugins and the media worker run with `isolation = "best-effort"` because
 the Containers kernel has no Landlock. This is a demo-only exception: each
 visitor's VM is the boundary, seccomp and network policy still apply, and
-shipped builds keep `"required"`.
+shipped builds keep `"required"`. The image also sets
+`BOOKCLERK_PLUGIN_JAIL_SESSION_CGROUPS=off`, because the container delegates
+no cgroup and each start would otherwise warn about it.
 
 ## Limits
 

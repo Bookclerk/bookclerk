@@ -37,6 +37,7 @@
 //! never verify a signature.
 
 pub mod covers;
+pub mod pages;
 
 use anyhow::{bail, Context};
 use bookclerk_control_plane::{
@@ -812,6 +813,7 @@ pub async fn seed(
             .await
             .with_context(|| format!("link the sample {} account", front.id))?;
     }
+    pool_records(store, plugin_keys, records, when).await?;
     let bought = when - Duration::days(40);
     let mut books = 0;
     for (i, sample) in LIBRARY.iter().enumerate() {
@@ -880,6 +882,47 @@ pub async fn seed(
         branch_titles,
         wishlist: WISHLIST.len(),
     }))
+}
+
+/// Marketplace the sample accounts shop in and their records were read from.
+const SAMPLE_MARKETPLACE: &str = "us";
+
+/// Pools the storefront record of every sample title, before any of them is
+/// held, shared or wished for.
+///
+/// The rows the seed writes afterwards name people and series by name only.
+/// A record also carries the store's own ids for them, which is what lets
+/// bookclerkd ask the store for an author's biography and picture, and what
+/// tells the library that two stores' "Andy Weir" is one person. A title
+/// without a record has no such ids and is left out.
+///
+/// # Errors
+///
+/// Returns an error when a write fails.
+async fn pool_records(
+    store: &LibraryStore,
+    plugin_keys: &BTreeMap<&str, String>,
+    records: &StoreRecords,
+    when: DateTime<Utc>,
+) -> anyhow::Result<()> {
+    let listings: Vec<_> = lookups()
+        .iter()
+        .filter_map(|lookup| {
+            let plugin_key = plugin_keys.get(lookup.store)?;
+            let hit = records.get(lookup.key)?;
+            Some(bookclerk_discover::catalog_listing(
+                plugin_key,
+                SAMPLE_MARKETPLACE,
+                hit,
+                when,
+            ))
+        })
+        .collect();
+    store
+        .record_catalog_listings(&listings)
+        .await
+        .context("pool the sample titles' store records")?;
+    Ok(())
 }
 
 /// Writes each seeded title's storefront record onto its store listing, as
@@ -1247,6 +1290,10 @@ pub enum Mode {
     /// ([`queue_visitor_fetch`]) and print its subject key. Run with
     /// bookclerkd stopped, after Sam's fetch has finished.
     QueueVisitorFetch,
+    /// `--fill-pages`: read the store text and pictures of the seeded
+    /// books' authors and series ([`pages::fill_pages`]). Run with
+    /// bookclerkd stopped, after the seed.
+    FillPages,
     /// `--bake-covers <path> <base-url>`: request each cover listed in the
     /// path from the bookclerkd at the base URL, so the bake's cover cache
     /// holds them ([`covers::warm`]).
@@ -1401,6 +1448,7 @@ pub fn parse_mode(mut args: impl Iterator<Item = String>) -> anyhow::Result<Mode
         },
         Some(flag) if flag == "--bake-finish" => Mode::BakeFinish,
         Some(flag) if flag == "--queue-visitor-fetch" => Mode::QueueVisitorFetch,
+        Some(flag) if flag == "--fill-pages" => Mode::FillPages,
         Some(flag) if flag == "--list-covers" => match args.next() {
             Some(path) => Mode::ListCovers(path.into()),
             None => bail!("--list-covers needs a path"),
