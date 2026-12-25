@@ -16,6 +16,7 @@
 // and lookups in, record entries out.
 
 import { derivedId, formatId, openLibraryPersonId, type CatalogId } from "./ids.ts";
+import { languageCode } from "./languages.ts";
 import type { LibrivoxAuthor, LibrivoxBook, LibrivoxPerson } from "./librivox-feed.ts";
 import type { NameFile } from "./name-files.ts";
 import type { NameEntry } from "./name-runs.ts";
@@ -81,70 +82,6 @@ export interface LibrivoxJoins {
    */
   readonly worksTitled?: (author: string, title: string) => readonly Uint8Array[];
 }
-
-/**
- * Open Library's code for each language LibriVox names. A name missing here
- * gives the edition no language rather than a guess.
- */
-const LANGUAGES: ReadonlyMap<string, string> = new Map([
-  ["Afrikaans", "afr"],
-  ["Ancient Greek", "grc"],
-  ["Arabic", "ara"],
-  ["Bulgarian", "bul"],
-  ["Cantonese Chinese", "chi"],
-  ["Catalan", "cat"],
-  ["Bisaya/Cebuano", "ceb"],
-  ["Chinese", "chi"],
-  ["Church Slavonic", "chu"],
-  ["Croatian", "hrv"],
-  ["Czech", "cze"],
-  ["Danish", "dan"],
-  ["Dholuo/Luo", "luo"],
-  ["Dutch", "dut"],
-  ["English", "eng"],
-  ["Esperanto", "epo"],
-  ["Estonian", "est"],
-  ["Finnish", "fin"],
-  ["French", "fre"],
-  ["German", "ger"],
-  ["Greek", "gre"],
-  ["Hebrew", "heb"],
-  ["Hindi", "hin"],
-  ["Hungarian", "hun"],
-  ["Indonesian", "ind"],
-  ["Irish", "gle"],
-  ["Italian", "ita"],
-  ["Japanese", "jpn"],
-  ["Javanese", "jav"],
-  ["Korean", "kor"],
-  ["Latin", "lat"],
-  ["Latvian", "lav"],
-  ["Lithuanian", "lit"],
-  ["Luxembourgish", "ltz"],
-  ["Macedonian", "mac"],
-  ["Maori", "mao"],
-  ["Middle English", "enm"],
-  ["Multilingual", "mul"],
-  ["Norwegian", "nor"],
-  ["Old English", "ang"],
-  ["Persian", "per"],
-  ["Persian/Farsi", "per"],
-  ["Polish", "pol"],
-  ["Portuguese", "por"],
-  ["Romanian", "rum"],
-  ["Russian", "rus"],
-  ["Sanskrit", "san"],
-  ["Spanish", "spa"],
-  ["Swedish", "swe"],
-  ["Tagalog", "tgl"],
-  ["Tamil", "tam"],
-  ["Telugu", "tel"],
-  ["Turkish", "tur"],
-  ["Ukrainian", "ukr"],
-  ["Urdu", "urd"],
-  ["Welsh", "wel"],
-  ["Yiddish", "yid"],
-]);
 
 /**
  * Id of a LibriVox recording.
@@ -354,7 +291,7 @@ export async function librivoxEntries(
     authors.map((a) => formatId(a.id)),
     joins,
   );
-  const code = LANGUAGES.get(book.language ?? "");
+  const code = languageCode(book.language ?? "");
   const identifiers: [string, string][] = [["librivox", book.id]];
   const recording: RecordingData = {
     seconds: book.seconds,

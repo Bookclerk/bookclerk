@@ -1,0 +1,189 @@
+// Translation links: which Wikidata claims make one, and which do not.
+
+import assert from "node:assert/strict";
+import { describe, it } from "vitest";
+
+import { formatId, openLibraryWorkId } from "./ids.ts";
+import { languageCode } from "./languages.ts";
+import { recordAnswers, recordKey } from "./records.ts";
+import {
+  translationClaim,
+  translationEntries,
+  Translations,
+  type TranslationClaim,
+  type TranslationLink,
+} from "./translations.ts";
+import type { WikidataEntity } from "./wikidata-dump.ts";
+
+/**
+ * An entity with only the fields a test sets.
+ *
+ * @param qid - Its id.
+ * @param fields - The fields set.
+ * @returns The entity.
+ */
+function entity(qid: string, fields: Partial<WikidataEntity> = {}): WikidataEntity {
+  return {
+    qid,
+    instanceOf: [],
+    identifiers: [],
+    authors: [],
+    series: [],
+    genres: [],
+    awards: [],
+    viaf: [],
+    isni: [],
+    pseudonyms: [],
+    ...fields,
+  };
+}
+
+const french = entity("Q150", { label: "French" });
+const english = entity("Q1860", { label: "English" });
+const british = entity("Q7979", { label: "British English" });
+const odd = entity("Q9", { label: "A language no table lists" });
+const original = entity("Q191838", {
+  identifiers: [{ scheme: "olid", value: "OL1W" }],
+  languages: ["Q150"],
+});
+const linked = new Map([french, english, british, odd, original].map((e) => [e.qid, e]));
+const edition = entity("Q500", {
+  instanceOf: ["Q3331189"],
+  editionOf: "Q191838",
+  languages: ["Q1860"],
+});
+
+/**
+ * The id bytes of an Open Library work.
+ *
+ * @param n - Its number.
+ * @returns The 16 bytes.
+ */
+async function work(n: number): Promise<Uint8Array> {
+  return (await openLibraryWorkId(`OL${n}W`)).bytes;
+}
+
+/**
+ * Settles claims given as [translated work, original work, item number].
+ *
+ * @param claims - The claims; originals are French.
+ * @param languages - Codes of each work's editions' languages, English by default.
+ * @returns The links.
+ */
+async function settle(
+  claims: readonly (readonly [number, number, number])[],
+  languages: Readonly<Record<number, readonly string[]>> = {},
+): Promise<TranslationLink[]> {
+  const all = new Translations();
+  const spoken = new Map<string, Set<string>>();
+  for (const [translated, from, item] of claims) {
+    const claim: TranslationClaim = {
+      item: `Q${item}`,
+      original: `OL${from}W`,
+      originalLanguages: ["fre"],
+    };
+    const id = await work(translated);
+    all.add(claim, [id]);
+    spoken.set(recordKey(id), new Set(languages[translated] ?? ["eng"]));
+  }
+  return all.links((key) => spoken.get(key));
+}
+
+describe("translation claims", () => {
+  it("reads an edition in another language than its work", () => {
+    assert.deepEqual(translationClaim(edition, linked), {
+      item: "Q500",
+      original: "OL1W",
+      originalLanguages: ["fre"],
+    });
+  });
+
+  it("makes none of anything less certain", () => {
+    const none = (fields: Partial<WikidataEntity>, over: WikidataEntity[] = []): void => {
+      const all = new Map([...linked, ...over.map((e) => [e.qid, e] as const)]);
+      assert.equal(translationClaim({ ...edition, ...fields }, all), undefined);
+    };
+    // An omnibus or another kind of book, even one that is also an edition.
+    none({ instanceOf: ["Q3331189", "Q13137339"] });
+    none({ instanceOf: ["Q7725634"] });
+    none({ instanceOf: [] });
+    // The original's own language, or one that is not known.
+    none({ languages: ["Q150"] });
+    none({ languages: ["Q1860", "Q150"] });
+    none({ languages: ["Q9"] });
+    none({ languages: [] });
+    none({}, [{ ...original, languages: [] }]);
+    none({ languages: ["Q7979"] }, [{ ...original, languages: ["Q1860"] }]);
+    // No original, or one that Open Library has twice or not at all.
+    none({ editionOf: "Q404" });
+    none({}, [{ ...original, identifiers: [] }]);
+    none({}, [
+      {
+        ...original,
+        identifiers: [
+          { scheme: "olid", value: "OL1W" },
+          { scheme: "olid", value: "OL2W" },
+        ],
+      },
+    ]);
+  });
+
+  it("knows the variants of a language as one", () => {
+    assert.equal(languageCode("British English"), languageCode("English"));
+    assert.equal(languageCode("Klingon"), undefined);
+  });
+});
+
+describe("translation links", () => {
+  it("links a work to its original once, by the item with the smallest number", async () => {
+    const links = await settle([
+      [2, 1, 1000],
+      [2, 1, 90],
+    ]);
+    assert.deepEqual(links, [{ work: await work(2), original: await work(1), item: "Q90" }]);
+    const entries = links.flatMap(translationEntries);
+    const answers = new Map(recordAnswers(entries).map((a) => [a.id, a]));
+    const from = formatId({ kind: "work", bytes: await work(1) });
+    const to = formatId({ kind: "work", bytes: await work(2) });
+    assert.deepEqual(answers.get(to), {
+      id: to,
+      type: "work",
+      translationOf: { id: from, item: "Q90", property: "P629" },
+    });
+    assert.deepEqual(answers.get(from), { id: from, type: "work", translations: [to] });
+  });
+
+  it("links nothing when claims or editions disagree", async () => {
+    // Two originals: a collection.
+    const two = await settle([
+      [2, 1, 10],
+      [2, 3, 11],
+    ]);
+    assert.deepEqual(two, []);
+    // An edition in the original's language, or none with a known language.
+    assert.deepEqual(await settle([[2, 1, 10]], { 2: ["eng", "fre"] }), []);
+    assert.deepEqual(await settle([[2, 1, 10]], { 2: [] }), []);
+    // The translation already sits in the original's work.
+    assert.deepEqual(await settle([[1, 1, 10]]), []);
+  });
+
+  it("follows a chain to the first text and leaves circles alone", async () => {
+    const chain = await settle([
+      [3, 2, 10],
+      [2, 1, 11],
+    ]);
+    assert.deepEqual(
+      new Map(chain.map((l) => [recordKey(l.work), recordKey(l.original)])),
+      new Map([
+        [recordKey(await work(3)), recordKey(await work(1))],
+        [recordKey(await work(2)), recordKey(await work(1))],
+      ]),
+    );
+    const circle = await settle([
+      [1, 2, 10],
+      [2, 1, 11],
+      [3, 1, 12],
+    ]);
+    assert.deepEqual(circle, []);
+  });
+});

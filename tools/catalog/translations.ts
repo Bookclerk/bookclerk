@@ -1,0 +1,207 @@
+// Which works of the catalog are translations of which
+// (docs/adr/global-catalog.md#translations).
+//
+// Open Library often files a translation as a work of its own. Wikidata
+// says of many editions which work they are an edition or translation of
+// (P629), so an edition in another language ties its Open Library work to
+// the original's. A link is made only when nothing speaks against it; a
+// title never makes one. Sans-IO: entities and lookups in, links out.
+
+import { languageCode } from "./languages.ts";
+import { openLibraryWorkId } from "./ids.ts";
+import type { NameEntry } from "./name-runs.ts";
+import { LINK_NAME, RECORD_KINDS, recordKey, type TranslationData } from "./records.ts";
+import type { WikidataEntity } from "./wikidata-dump.ts";
+
+/**
+ * Wikidata's classes for an edition or a translation of one text: version,
+ * edition or translation; book edition; audiobook edition; edition of a
+ * translation; first edition; reprint; translation. An item of any other
+ * class (an omnibus, a volume, a guide) may hold more or less than the
+ * original, so it makes no link.
+ */
+const EDITION_CLASSES: ReadonlySet<string> = new Set([
+  "Q3331189",
+  "Q57933693",
+  "Q122731938",
+  "Q21112633",
+  "Q10898227",
+  "Q1962297",
+  "Q7553",
+]);
+
+/** What one Wikidata item says about a translation. */
+export interface TranslationClaim {
+  /** The item. */
+  readonly item: string;
+  /** The original's Open Library work id. */
+  readonly original: string;
+  /** Codes of the original's languages. */
+  readonly originalLanguages: readonly string[];
+}
+
+/** One translated work and its original. */
+export interface TranslationLink {
+  /** The translated work's id bytes. */
+  readonly work: Uint8Array;
+  /** The original's id bytes. */
+  readonly original: Uint8Array;
+  /** The item that states it; of several, the one with the smallest number. */
+  readonly item: string;
+}
+
+/**
+ * The codes of an entity's languages.
+ *
+ * @param entity - A book.
+ * @param linked - Entities of the second pass, by id, for the languages' names.
+ * @returns The codes, or undefined when it has no language or one with no
+ *   known code.
+ */
+function languagesOf(
+  entity: WikidataEntity,
+  linked: ReadonlyMap<string, WikidataEntity>,
+): string[] | undefined {
+  const codes: string[] = [];
+  for (const qid of entity.languages ?? []) {
+    const code = languageCode(linked.get(qid)?.label ?? "");
+    if (code === undefined) return undefined;
+    codes.push(code);
+  }
+  return codes.length === 0 ? undefined : codes;
+}
+
+/**
+ * What an item says about a translation.
+ *
+ * @param entity - A book item.
+ * @param linked - Entities of the second pass, by id.
+ * @returns The claim, or undefined unless the item is only an edition or
+ *   translation (EDITION_CLASSES) of one work, that work has exactly one
+ *   Open Library work id, and the two share no language.
+ */
+export function translationClaim(
+  entity: WikidataEntity,
+  linked: ReadonlyMap<string, WikidataEntity>,
+): TranslationClaim | undefined {
+  if (entity.editionOf === undefined || entity.instanceOf.length === 0) return undefined;
+  if (!entity.instanceOf.every((c) => EDITION_CLASSES.has(c))) return undefined;
+  const parent = linked.get(entity.editionOf);
+  if (parent === undefined) return undefined;
+  const works = parent.identifiers.filter((i) => i.scheme === "olid" && i.value.endsWith("W"));
+  const [original] = works;
+  if (original === undefined || works.length !== 1) return undefined;
+  const from = languagesOf(parent, linked);
+  const to = languagesOf(entity, linked);
+  if (from === undefined || to === undefined || to.some((c) => from.includes(c))) return undefined;
+  return { item: entity.qid, original: original.value, originalLanguages: from };
+}
+
+/** Collects claims, then settles which works they link. */
+export class Translations {
+  /** Claims by the translated work's record key. */
+  private readonly claims = new Map<string, { work: Uint8Array; claims: TranslationClaim[] }>();
+
+  /**
+   * Notes an item's claim about each work it is an edition of.
+   *
+   * @param claim - The claim.
+   * @param works - Those works' ids.
+   */
+  add(claim: TranslationClaim, works: Iterable<Uint8Array>): void {
+    for (const work of works) {
+      const held = this.claims.get(recordKey(work));
+      if (held === undefined) this.claims.set(recordKey(work), { work, claims: [claim] });
+      else held.claims.push(claim);
+    }
+  }
+
+  /** Record keys of every work some claim is about. */
+  works(): Set<string> {
+    return new Set(this.claims.keys());
+  }
+
+  /**
+   * The links nothing speaks against. A work that claims tie to two
+   * originals (a collection), that is its own original, or that also has an
+   * edition in the original's language (a second copy of the original, or a
+   * mix) gets none, nor does one whose editions' languages are unknown.
+   *
+   * An original is never a translation itself: a translation made from a
+   * translation is linked to the first text, and works whose claims run in
+   * a circle get no link.
+   *
+   * @param languages - Codes of a work's editions' languages, by record key.
+   * @returns The links, in the order of their works' keys.
+   */
+  async links(
+    languages: (work: string) => ReadonlySet<string> | undefined,
+  ): Promise<TranslationLink[]> {
+    const steps = new Map<string, TranslationLink & { readonly from: ReadonlySet<string> }>();
+    for (const [key, { work, claims }] of this.claims) {
+      const [first] = claims;
+      if (first === undefined || claims.some((c) => c.original !== first.original)) continue;
+      const from = new Set(claims.flatMap((c) => c.originalLanguages));
+      if (!foreign(languages(key), from)) continue;
+      const original = (await openLibraryWorkId(first.original)).bytes;
+      const item = claims
+        .map((c) => c.item)
+        .reduce((a, b) => (Number(b.slice(1)) < Number(a.slice(1)) ? b : a));
+      steps.set(key, { work, original, item, from });
+    }
+    const out: TranslationLink[] = [];
+    for (const [key, step] of [...steps].sort(([a], [b]) => (a < b ? -1 : 1))) {
+      const seen = new Set([key]);
+      let last = step;
+      for (;;) {
+        const at = recordKey(last.original);
+        if (seen.has(at)) break;
+        seen.add(at);
+        const next = steps.get(at);
+        if (next !== undefined) {
+          last = next;
+          continue;
+        }
+        if (foreign(languages(key), last.from))
+          out.push({ work: step.work, original: last.original, item: step.item });
+        break;
+      }
+    }
+    return out;
+  }
+}
+
+/**
+ * Whether a work's editions are all in other languages than a text's.
+ *
+ * @param spoken - Codes of the editions' languages, when known.
+ * @param from - Codes of the text's languages.
+ * @returns False too when no edition's language is known.
+ */
+function foreign(spoken: ReadonlySet<string> | undefined, from: ReadonlySet<string>): boolean {
+  return spoken !== undefined && spoken.size > 0 && [...from].every((code) => !spoken.has(code));
+}
+
+/**
+ * The record entries of one link: one on each work.
+ *
+ * @param link - The link.
+ * @returns The translated work's entry and the original's.
+ */
+export function translationEntries({ work, original, item }: TranslationLink): NameEntry[] {
+  const data: TranslationData = { item, property: "P629" };
+  return [
+    {
+      key: recordKey(work),
+      name: JSON.stringify(data),
+      kind: RECORD_KINDS.workTranslationOf,
+      cid: original,
+    },
+    {
+      key: recordKey(original),
+      name: LINK_NAME,
+      kind: RECORD_KINDS.workTranslation,
+      cid: work,
+    },
+  ];
+}

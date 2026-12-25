@@ -8,10 +8,10 @@ import { dirname, join } from "node:path";
 import { parquetReadObjects, type AsyncBuffer } from "hyparquet";
 
 import { indexKey, SCHEMES, type Identifier } from "../identifiers.ts";
-import { parseId } from "../ids.ts";
+import { formatId, parseId } from "../ids.ts";
 import { RECORD_LAYOUT, streamNameFiles, type NameFile } from "../name-files.ts";
 import { buildNameRun, mergeNameStreams, type NameEntry, type RunPieces } from "../name-runs.ts";
-import { capLinks, RECORD_KINDS, recordKey } from "../records.ts";
+import { capLinks, keyBytes, RECORD_KINDS, recordKey, type EditionData } from "../records.ts";
 
 /** Bytes read from a spilled run at a time while merging. */
 const PIECE = 1024 * 1024;
@@ -120,6 +120,46 @@ export async function editionSummaries(
       title: typeof title === "string" ? title : "",
       ...(id?.kind === "work" ? { work: id.bytes } : {}),
     });
+  }
+  return found;
+}
+
+/** What a pack reads of a work's editions. */
+export interface WorkEditions {
+  /** Codes of the editions' languages. */
+  readonly languages: Set<string>;
+  /** Whether some audio edition has an ISBN or ASIN. */
+  audio: boolean;
+}
+
+/**
+ * Reads the languages of some works' editions from a catalog generation's
+ * records.
+ *
+ * @param folder - A folder laid out like the bucket.
+ * @param of - The catalog generation.
+ * @param works - Record keys (recordKey) of the works wanted.
+ * @returns The works that have editions, by record key.
+ */
+export async function workEditions(
+  folder: string,
+  of: string,
+  works: ReadonlySet<string>,
+): Promise<Map<string, WorkEditions>> {
+  const found = new Map<string, WorkEditions>();
+  // Editions name their work by its text form; most name none wanted, so tell before parsing.
+  const ids = new Map<string, string>();
+  for (const key of works) ids.set(formatId({ kind: "work", bytes: keyBytes(key) }), key);
+  for await (const { name, kind } of parquetRows(join(folder, "records", of))) {
+    if (kind !== RECORD_KINDS.edition || typeof name !== "string") continue;
+    const key = ids.get(/"work":"(W[0-9A-Z]{26})"/.exec(name)?.[1] ?? "");
+    if (key === undefined) continue;
+    const data = JSON.parse(name) as EditionData;
+    const held = found.get(key) ?? { languages: new Set<string>(), audio: false };
+    for (const code of data.languages) held.languages.add(code);
+    held.audio ||=
+      data.media === "audio" && data.identifiers.some(([s]) => s === "isbn" || s === "asin");
+    found.set(key, held);
   }
   return found;
 }

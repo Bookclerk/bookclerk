@@ -12,7 +12,8 @@
 // out like the bucket (index/<catalog generation>/, records/<catalog
 // generation>/), a book's ISBNs are joined to the catalog's editions
 // through the identifier index, and each edition's facts are carried to
-// its work, read from the edition's record. bios.jsonl is fetch-plots.ts's
+// its work, read from the edition's record; works that are translations of
+// one another are linked (translations.ts). bios.jsonl is fetch-plots.ts's
 // output in its `bios` mode: a person's bio is filed with their record. Entries are sorted in runs of RUN_ENTITIES entities,
 // spilled to <out folder>/runs/, then merged into files under
 // <out folder>/wikidata/<generation>/; the manifest goes to
@@ -28,6 +29,7 @@ import { openLibraryEditionId } from "../ids.ts";
 import { recordKey } from "../records.ts";
 import type { WikidataEntity } from "../wikidata-dump.ts";
 import {
+  catalogIdsOf,
   FACTS_GENERATION_PATTERN,
   FACTS_MANIFEST_KEY,
   factEntries,
@@ -37,7 +39,8 @@ import {
   type CatalogJoins,
 } from "../wikidata-facts.ts";
 import { parseBioFact, parsePlotFact, type PlotFact } from "../wikipedia-plot.ts";
-import { editionSummaries, idsByIdentifier, Packing } from "./pack-support.ts";
+import { translationClaim, translationEntries, Translations } from "../translations.ts";
+import { editionSummaries, idsByIdentifier, Packing, workEditions } from "./pack-support.ts";
 
 /** Entities sorted together before a run is spilled to disk. */
 const RUN_ENTITIES = 200_000;
@@ -147,6 +150,8 @@ const byIdentifier = new Packing(runFolder, "facts");
 /** Wikidata's rows of the catalog's records, keyed by catalog id. */
 const byId = new Packing(runFolder, "records");
 let count = 0;
+/** What the books say about which works are translations. */
+const translations = new Translations();
 
 /**
  * Adds one entity's entries to both sets, spilling a run of each every
@@ -164,8 +169,26 @@ async function add(entity: WikidataEntity, role: "book" | "person"): Promise<voi
   }
 }
 
-for await (const book of entities(books)) await add(book, "book");
+for await (const book of entities(books)) {
+  await add(book, "book");
+  const claim = translationClaim(book, linked);
+  if (claim === undefined) continue;
+  const { works, editions } = await catalogIdsOf(book, joins);
+  const reached = [...editions.keys()].flatMap((key) => joins.workOf?.(key) ?? []);
+  translations.add(claim, [...works.values(), ...reached]);
+}
 for (const entity of linked.values()) await add(entity, "person");
+if (catalog !== undefined && catalogGeneration !== undefined) {
+  const claimed = translations.works();
+  const read = await workEditions(catalog, catalogGeneration, claimed);
+  const links = await translations.links((key) => read.get(key)?.languages);
+  for (const link of links) byId.add(translationEntries(link));
+  const audio = links.filter((l) => read.get(recordKey(l.work))?.audio === true).length;
+  const originals = new Set(links.map((l) => recordKey(l.original))).size;
+  console.log(
+    `${claimed.size} works claimed as translations, ${links.length} linked to ${originals} originals, ${audio} of them with an audiobook ISBN or ASIN`,
+  );
+}
 
 const files = await byIdentifier.write(outFolder, (n) => factFilePath(generation, n), false);
 const records = await byId.write(outFolder, (n) => factRecordPath(generation, n), true);

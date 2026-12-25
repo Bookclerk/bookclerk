@@ -345,6 +345,34 @@ export interface CatalogJoins {
 }
 
 /**
+ * The catalog's works and editions a book entity stands for: the works it
+ * names, and the editions it names or its ISBNs belong to.
+ *
+ * @param entity - A book.
+ * @param joins - Lookups in the catalog.
+ * @returns Their ids, by record key.
+ */
+export async function catalogIdsOf(
+  entity: WikidataEntity,
+  joins: CatalogJoins,
+): Promise<{ works: Map<string, Uint8Array>; editions: Map<string, Uint8Array> }> {
+  const works = new Map<string, Uint8Array>();
+  const editions = new Map<string, Uint8Array>();
+  for (const id of entity.identifiers) {
+    if (id.scheme === "isbn") {
+      for (const cid of joins.editionsOf?.(id.value) ?? []) editions.set(recordKey(cid), cid);
+    } else if (id.scheme === "olid" && id.value.endsWith("W")) {
+      const cid = (await openLibraryWorkId(id.value)).bytes;
+      works.set(recordKey(cid), cid);
+    } else if (id.scheme === "olid" && id.value.endsWith("M")) {
+      const cid = (await openLibraryEditionId(id.value)).bytes;
+      editions.set(recordKey(cid), cid);
+    }
+  }
+  return { works, editions };
+}
+
+/**
  * The record entries of one entity: Wikidata's own rows of the catalog's
  * records, keyed by catalog id.
  *
@@ -400,20 +428,7 @@ export async function recordEntries(
     }
     return out;
   }
-  // The works the entity names, and the editions it names or its ISBNs belong to.
-  const works = new Map<string, Uint8Array>();
-  const editions = new Map<string, Uint8Array>();
-  for (const id of entity.identifiers) {
-    if (id.scheme === "isbn") {
-      for (const cid of joins.editionsOf?.(id.value) ?? []) editions.set(recordKey(cid), cid);
-    } else if (id.scheme === "olid" && id.value.endsWith("W")) {
-      const cid = (await openLibraryWorkId(id.value)).bytes;
-      works.set(recordKey(cid), cid);
-    } else if (id.scheme === "olid" && id.value.endsWith("M")) {
-      const cid = (await openLibraryEditionId(id.value)).bytes;
-      editions.set(recordKey(cid), cid);
-    }
-  }
+  const { works, editions } = await catalogIdsOf(entity, joins);
   if (works.size === 0 && editions.size === 0) return out;
   const series: { id: CatalogId; qid: string; name: string }[] = [];
   for (const s of entity.series) {

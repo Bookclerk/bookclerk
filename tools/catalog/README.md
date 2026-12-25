@@ -41,6 +41,8 @@ plugin. The design is in the
 | `ol-dump.ts`                 | Sans-IO parser for Open Library dump lines                                                                |
 | `wikidata-dump.ts`           | Sans-IO parser and text filters for Wikidata dump lines                                                   |
 | `wikidata-facts.ts`          | Wikidata facts filed under identifier index keys and catalog ids, their files, manifest and answers                       |
+| `languages.ts` | Language names to the codes Open Library uses |
+| `translations.ts` | Which works are translations of which, from Wikidata's claims about their editions |
 | `librivox-feed.ts` | Sans-IO parser for pages of LibriVox's catalog feed |
 | `librivox-records.ts` | LibriVox recordings as catalog records: their works, narrators and chapters, files and manifest |
 | `inflate.ts`                 | Resumable gzip decoder that stops at DEFLATE block boundaries                                             |

@@ -87,6 +87,11 @@ export const RECORD_KINDS = {
   librivoxMaybeOf: 34,
   /** A person only LibriVox names: a reader, or an author not yet tied to another source. */
   librivoxPerson: 35,
+  // 36 is taken by the same pending change as 30.
+  /** A translated work's link to the work it was translated from (translations.ts). */
+  workTranslationOf: 37,
+  /** A work's link to a work that is a translation of it. */
+  workTranslation: 38,
   // 26 to 29 are kept for what audio fingerprints show: two editions
   // holding the same recording (26), the map of positions between them
   // (27), a segment that recurs across recordings (28) and a partial
@@ -126,6 +131,8 @@ export const RECORD_SOURCES: Readonly<Record<RecordKindCode, RecordSource>> = {
   33: "librivox",
   34: "librivox",
   35: "librivox",
+  37: "wikidata",
+  38: "wikidata",
 };
 
 /**
@@ -246,6 +253,14 @@ export interface ChaptersData {
 export interface WorkAudioData {
   /** The edition's identifiers as [scheme, value]. */
   readonly audio: [string, string][];
+}
+
+/** What a translated work's link to its original holds. */
+export interface TranslationData {
+  /** The Wikidata item that states it: an edition of the translated work. */
+  readonly item: string;
+  /** The Wikidata property that states it. */
+  readonly property: "P629";
 }
 
 /** What a work record holds. */
@@ -419,6 +434,7 @@ const LINK_KINDS: ReadonlySet<number> = new Set([
   RECORD_KINDS.seriesWork,
   RECORD_KINDS.librivoxEditionOf,
   RECORD_KINDS.librivoxMaybeOf,
+  RECORD_KINDS.workTranslation,
 ]);
 
 /**
@@ -483,6 +499,8 @@ export const RECORD_KIND_OF: Readonly<Record<RecordKindCode, CatalogKind>> = {
   33: "work",
   34: "work",
   35: "person",
+  37: "work",
+  38: "work",
 };
 
 /** A series as its record holds it. */
@@ -550,6 +568,10 @@ export interface RecordAnswer {
   readonly maybeEditions?: string[];
   /** An audio edition's chapters, when their times are known. */
   readonly chapters?: ChaptersData;
+  /** The work this one is a translation of, and the statement that says so. */
+  readonly translationOf?: TranslationData & { readonly id: string };
+  /** Works that are translations of this one. */
+  readonly translations?: string[];
   /** The source of `data`, when it is not Open Library. */
   readonly source?: RecordSource;
   /** A series' works' ids, when it has any. */
@@ -683,6 +705,8 @@ function plotOrder(a: PlotFact, b: PlotFact): number {
  * - a LibriVox recording is its edition's record, its chapters `chapters`,
  *   and its link one of its work's `editions` or, when only the authors
  *   and title agree, `maybeEditions`;
+ * - a translation's links become its `translationOf` and the original's
+ *   `translations`;
  * - Wikidata's facts become `wikidata`, a Wikipedia plot `plot`;
  * - `resolved` folds the sources' statements (resolveRecord).
  *
@@ -705,6 +729,8 @@ export function recordAnswers(
     editions: string[];
     maybeEditions: string[];
     chapters?: ChaptersData;
+    translationOf?: TranslationData & { readonly id: string };
+    translations: string[];
     works: string[];
     description?: DescriptionData;
     maybeSame: string[];
@@ -726,6 +752,7 @@ export function recordAnswers(
         type,
         editions: [],
         maybeEditions: [],
+        translations: [],
         works: [],
         maybeSame: [],
       };
@@ -743,6 +770,9 @@ export function recordAnswers(
         continue;
       case RECORD_KINDS.librivoxMaybeOf:
         draft(e.key, type).maybeEditions.push(formatId({ kind: "edition", bytes: e.cid }));
+        continue;
+      case RECORD_KINDS.workTranslation:
+        draft(e.key, type).translations.push(formatId({ kind: "work", bytes: e.cid }));
         continue;
       case RECORD_KINDS.seriesWork:
         draft(e.key, type).works.push(formatId({ kind: "work", bytes: e.cid }));
@@ -766,6 +796,7 @@ export function recordAnswers(
       case RECORD_KINDS.librivoxEdition:
       case RECORD_KINDS.librivoxChapters:
       case RECORD_KINDS.librivoxPerson:
+      case RECORD_KINDS.workTranslationOf:
         break;
     }
     let data: unknown;
@@ -799,6 +830,16 @@ export function recordAnswers(
           (d.viaEdition === undefined || qidOrder(facts.qid, d.viaEdition.qid) < 0)
         )
           d.viaEdition = facts;
+        continue;
+      }
+      case RECORD_KINDS.workTranslationOf: {
+        const { item, property } = data as { item?: unknown; property?: unknown };
+        if (typeof item === "string" && property === "P629")
+          draft(e.key, type).translationOf = {
+            id: formatId({ kind: "work", bytes: e.cid }),
+            item,
+            property,
+          };
         continue;
       }
       case RECORD_KINDS.librivoxChapters: {
@@ -853,6 +894,8 @@ export function recordAnswers(
       ...(d.editions.length === 0 ? {} : { editions: d.editions }),
       ...(d.maybeEditions.length === 0 ? {} : { maybeEditions: d.maybeEditions }),
       ...(d.chapters === undefined ? {} : { chapters: d.chapters }),
+      ...(d.translationOf === undefined ? {} : { translationOf: d.translationOf }),
+      ...(d.translations.length === 0 ? {} : { translations: d.translations }),
       ...(d.works.length === 0 ? {} : { works: d.works }),
       ...(d.description === undefined ? {} : { description: d.description }),
       ...(d.maybeSame.length === 0 ? {} : { maybeSame: d.maybeSame }),
@@ -917,7 +960,9 @@ export function isRecordKind(kind: number): kind is RecordKindCode {
     Number.isInteger(kind) &&
     ((kind >= RECORD_KINDS.edition && kind <= RECORD_KINDS.workEditionFacts) ||
       kind === RECORD_KINDS.personBio ||
-      (kind >= RECORD_KINDS.librivoxEdition && kind <= RECORD_KINDS.librivoxPerson))
+      (kind >= RECORD_KINDS.librivoxEdition && kind <= RECORD_KINDS.librivoxPerson) ||
+      kind === RECORD_KINDS.workTranslationOf ||
+      kind === RECORD_KINDS.workTranslation)
   );
 }
 

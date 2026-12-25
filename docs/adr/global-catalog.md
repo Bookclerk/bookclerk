@@ -335,7 +335,8 @@ Library's; Wikidata's facts about a work, an edition and a person, a
 series and a series' link to one of its works are Wikidata's; a work's or
 edition's plot and a person's bio are Wikipedia's; a recording, its
 chapters, a work's links to its recordings and a person only LibriVox
-names (31 to 35) are [LibriVox's](#librivox-import). Three more codes (22 to 24) are kept for vested
+names (31 to 35) are [LibriVox's](#librivox-import), and the links
+between a translated work and its original (37 and 38) are Wikidata's. Three more codes (22 to 24) are kept for vested
 contributed claims, and four (26 to 29) for what audio fingerprints show
 about recordings: two editions holding the same recording, the map of
 positions between them, a segment that recurs across recordings, and a
@@ -631,7 +632,7 @@ other languages:
   and LibriVox author (P1899) and reader (P14217) ids. Each kind has a
   name of its own because a site numbers editions, works and people
   apart.
-- **Translations.** An item's languages (P407; a work's own is its
+- **Translations** (see [Translations](#translations)). An item's languages (P407; a work's own is its
   original language), its translators (P655) and the work it is an
   edition or translation of (P629, only when it names one).
 
@@ -750,6 +751,35 @@ The plot fetch adds several hours of mostly idle Container time to a
 pass: some tens of thousands of articles at about two requests a second.
 That is under a dollar of Container memory time per pass (estimated, not
 measured), and Wikipedia's API charges nothing.
+
+### Translations
+
+Open Library often files a translation as a work of its own, with nothing
+but title text to say what it translates. The catalog keeps both works
+and links them: a translated work's answer holds `translationOf` (the
+original's catalog id, with the Wikidata item and property that state
+it), and the original's holds `translations`.
+
+Wikidata names the work an edition is of (P629). When the edition sits in
+one Open Library work and the named work is another, the pack
+(`translations.ts`) links the two, but only when all of this holds:
+
+- Wikidata classes the item as nothing but an edition, version or
+  translation, so an omnibus, a volume or a guide makes no link;
+- it names one original, which has exactly one Open Library work;
+- both languages are known and differ (British and American English are
+  one language here);
+- every claim about the translated work names the same original;
+- no edition of the translated work is in the original's language, which
+  would make it a second copy of the original or a mix of both.
+
+An original is never itself a translation: a translation made from a
+translation is linked to the first text, and claims that run in a circle
+make no link. So a reader joins works in one step, in any order.
+
+A title never makes a link, and Open Library's `translation_of` field,
+which is title text, is not read. An edition's `translatedFrom` is a fact
+about it and links nothing.
 
 ### LibriVox import
 
