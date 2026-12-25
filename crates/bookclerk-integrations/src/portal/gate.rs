@@ -17,7 +17,9 @@ pub enum PortalAttempt<'a> {
     /// A username and password an integration checks with its own system;
     /// counted for the client and for the account.
     Integration {
-        /// The integration's id.
+        /// The integration that checks them: its instance id, or its id
+        /// without one. Never the spelling the caller typed, which would
+        /// give each spelling a count of its own.
         provider: &'a str,
         /// The username as typed.
         username: &'a str,

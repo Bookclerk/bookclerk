@@ -628,6 +628,8 @@ pub async fn post_password_reset_finish(
         )
     };
     let mut stored = required.stored();
+    // The time step of the authenticator code this reset used up.
+    let mut code_step = None;
     match (required, &finish.second_factor) {
         (ResetFactor::None, ResetSecondFactor::None) => {}
         (ResetFactor::Totp | ResetFactor::Passkey, ResetSecondFactor::RecoveryCode(code)) => {
@@ -655,7 +657,7 @@ pub async fn post_password_reset_finish(
             // more guesses.
             let step = SignInStep::ResetSecondFactor;
             match check_code_counted(&auth, &library, &user, code, step, &client).await {
-                Ok(CodeCheck::Right) => {}
+                Ok(CodeCheck::Right(time_step)) => code_step = Some(time_step),
                 Ok(CodeCheck::Wrong) => {
                     let _ = auth.record_login_failure(&key).await;
                     return wrong_factor();
@@ -718,8 +720,15 @@ pub async fn post_password_reset_finish(
             )
         }
     }
+    // A fault from here on leaves the code usable for another try.
+    let failed = || async {
+        if let Some(time_step) = code_step {
+            auth.release_code_step(user.id, time_step).await;
+        }
+        unavailable()
+    };
     let Ok(hash) = hash_new_password(&finish.password).await else {
-        return unavailable();
+        return failed().await;
     };
     // One atomic write sets the password, signs every session out and
     // spends the link, and repeats the factor check: a factor enrolled
@@ -734,7 +743,7 @@ pub async fn post_password_reset_finish(
             let _ = auth.record_login_failure(&key).await;
             return invalid_link();
         }
-        Err(_) => return unavailable(),
+        Err(_) => return failed().await,
     };
     auth.clear_account_lockouts(user.id).await;
     if let Some(address) = user.email.as_deref() {

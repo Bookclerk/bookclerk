@@ -1667,12 +1667,16 @@ async fn check_shared_branch_consent(
         }
         Some(StepUp::Totp { code }) => {
             let code = Zeroizing::new(code);
-            crate::totp::verify_user_totp(&library, user, &code)
+            let time_step = crate::totp::verify_user_totp(&library, user, &code)
                 .await
                 .map_err(|_| {
                     consent_error(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "try again")
-                })?
-                .is_some()
+                })?;
+            match time_step {
+                // A code someone saw used elsewhere confirms nothing.
+                Some(time_step) => auth.use_code_step(user.id, time_step).await,
+                None => false,
+            }
         }
         Some(StepUp::Passkey {
             challenge_id,

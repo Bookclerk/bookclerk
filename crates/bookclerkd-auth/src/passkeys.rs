@@ -31,6 +31,7 @@ use crate::auth::{
     resolve_portal_caller_identity, CallerRefusal, ClientIp, Elevated, OkResponse,
     PortalSessionIssued,
 };
+use bookclerkd_core::account_throttle::SignInAccount;
 
 /// Passkey HTTP routes. They carry no auth layer: each handler resolves the
 /// session it needs.
@@ -681,8 +682,9 @@ pub struct LoginBegin {
     pub login: String,
 }
 
-/// Rate-limits and starts passkey login; a refusal counts as a failure and
-/// does not say why.
+/// Rate-limits and starts passkey login; a refusal does not say why.
+///
+/// Each refusal counts toward the client's sign-in throttle.
 #[utoipa::path(
     post,
     path = "/api/auth/passkeys/login/begin",
@@ -814,6 +816,7 @@ pub async fn login_begin_inner(
 #[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn login_finish(
     State(state): State<Arc<AppState>>,
+    ClientIp(client): ClientIp,
     headers: HeaderMap,
     Json(body): Json<AssertionFinish>,
 ) -> Result<Response, StatusCode> {
@@ -864,7 +867,13 @@ pub async fn login_finish(
     if matches!(user.status, UserStatus::Disabled) {
         return Err(StatusCode::FORBIDDEN);
     }
-    issue_portal_session(&state, &library, &user, &headers, "passkey_login").await
+    let res = issue_portal_session(&state, &library, &user, &headers, "passkey_login").await?;
+    state
+        .auth_snapshot()
+        .await
+        .remember_sign_in_client(SignInAccount::User(user.id), &client)
+        .await;
+    Ok(res)
 }
 
 /// Starts Owner elevation; 403 unless the signed-in user is an Owner with passkeys.

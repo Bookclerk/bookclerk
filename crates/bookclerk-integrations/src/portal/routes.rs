@@ -366,6 +366,7 @@ struct IntegrationLoginBody {
             ("library_failed" = (summary = "The library database refused the step.", value = json!({"error": "The library could not complete the sign-in. Try again."}))),
         )),
         (status = 429, description = "Too many failed attempts from this client or for this account; try again after `Retry-After` seconds.", body = PortalErrorBody, headers(("Retry-After" = u64, description = "Seconds to wait before retrying.")), example = json!({"error": "Too many failed sign-in attempts. Try again in 45 seconds."})),
+        (status = 503, description = "The integration's system did not answer; the attempt does not count.", body = PortalErrorBody, example = json!({"error": "The app this account belongs to did not answer. Try again later."})),
     ),
 )]
 async fn login_integration(
@@ -403,7 +404,10 @@ async fn login_integration(
         .begin(
             &request,
             PortalAttempt::Integration {
-                provider: &body.provider,
+                // Not as typed: the registry accepts several spellings.
+                provider: integration
+                    .plugin_instance_id()
+                    .unwrap_or_else(|| integration.id()),
                 username,
             },
         )
@@ -418,13 +422,19 @@ async fn login_integration(
             user
         }
         Err(err) => {
-            attempt.settle(refusal_or_fault(&err)).await;
+            let outcome = refusal_or_fault(&err);
+            attempt.settle(outcome).await;
             // What the integration's system answered can name internal hosts
             // and is for the operator, not for whoever tries to sign in.
-            warn!(provider = %body.provider, error = %err, "integration sign-in refused");
-            return Err(PortalError::bad(
-                "The sign-in was refused. Check the username and password, and try again.",
-            ));
+            warn!(provider = %body.provider, error = %err, "integration sign-in failed");
+            return Err(match outcome {
+                AttemptOutcome::Refused => PortalError::bad(
+                    "The sign-in was refused. Check the username and password, and try again.",
+                ),
+                AttemptOutcome::NotChecked | AttemptOutcome::Succeeded => PortalError::unavailable(
+                    "The app this account belongs to did not answer. Try again later.",
+                ),
+            });
         }
     };
     let identity = {
@@ -2125,14 +2135,15 @@ pub(super) async fn read_json_body(
         .map_err(|_| PortalError::too_large(max))
 }
 
-/// How a failed check counts: a refusal, unless the check itself failed. An
-/// integration cannot say that its system was down, so its other errors
-/// count as refusals.
+/// How a failed check counts: a refusal, unless what checks it failed or
+/// did not answer.
 fn refusal_or_fault(err: &IntegrationError) -> AttemptOutcome {
     match err {
         IntegrationError::Library(_)
         | IntegrationError::Config(_)
-        | IntegrationError::RateLimited { .. } => AttemptOutcome::NotChecked,
+        | IntegrationError::RateLimited { .. }
+        | IntegrationError::Unavailable(_) => AttemptOutcome::NotChecked,
+        IntegrationError::Api { status, .. } if *status >= 500 => AttemptOutcome::NotChecked,
         IntegrationError::Api { .. }
         | IntegrationError::Other(_)
         | IntegrationError::Message(_) => AttemptOutcome::Refused,
@@ -2181,6 +2192,7 @@ impl PortalError {
             }
             other @ (IntegrationError::Api { .. }
             | IntegrationError::Config(_)
+            | IntegrationError::Unavailable(_)
             | IntegrationError::Other(_)) => {
                 warn!(route, error = %other, "sign-in could not be completed");
                 return Self::bad("The library could not complete the sign-in. Try again.");

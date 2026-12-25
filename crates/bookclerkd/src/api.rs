@@ -2780,7 +2780,7 @@ pub async fn reload_daemon_config_held(state: &AppState) -> anyhow::Result<Strin
             let previous = auth_guard.clone();
             let mut next = candidate_auth;
             next.install_token_grace_from(&previous, auth::OPERATOR_TOKEN_GRACE);
-            next.take_session_state_from(&previous).await;
+            next.take_session_state_from(&previous);
             *auth_guard = Arc::new(next);
         }
         {

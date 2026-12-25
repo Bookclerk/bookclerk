@@ -3009,7 +3009,7 @@
             }
           },
           "429": {
-            "description": "Too many attempts from this client; retry after `Retry-After` seconds.",
+            "description": "Too many failed attempts from this client or for this account; retry after `Retry-After` seconds.",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -58086,7 +58086,8 @@
         "tags": [
           "Auth"
         ],
-        "summary": "Rate-limits and starts passkey login; records a failure on any error.",
+        "summary": "Rate-limits and starts passkey login; a refusal does not say why.",
+        "description": "Each refusal counts toward the client's sign-in throttle.",
         "operationId": "login_begin",
         "requestBody": {
           "content": {
@@ -58131,46 +58132,16 @@
             }
           },
           "401": {
-            "description": "No user has this login name or email.",
+            "description": "No passkey sign-in for this name (`passkey_unavailable`): nobody has it, or the account is disabled or has no usable passkey.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiError"
+                  "$ref": "#/components/schemas/ErrorJson"
                 },
                 "example": {
-                  "error": "unauthorized",
-                  "message": "Sign in to use this, or check the credentials you sent.",
+                  "error": "passkey_unavailable",
+                  "message": "No passkey sign-in for that name. Check the name, or sign in another way.",
                   "status": 401
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The user is disabled.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                },
-                "example": {
-                  "error": "forbidden",
-                  "message": "You do not have access to this resource.",
-                  "status": 403
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "The user has no usable passkeys.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                },
-                "example": {
-                  "error": "not_found",
-                  "message": "That page or resource was not found.",
-                  "status": 404
                 }
               }
             }
@@ -58209,15 +58180,26 @@
             }
           },
           "429": {
-            "description": "Too many failed attempts from this client; try later.",
+            "description": "Too many failed attempts from this client; retry after `Retry-After` seconds.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before retrying."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiError"
+                  "$ref": "#/components/schemas/LoginThrottled"
                 },
                 "example": {
                   "error": "too_many_requests",
-                  "message": "Too many requests. Try again shortly.",
+                  "message": "Too many failed login attempts. Try again in 45 seconds.",
+                  "retry_after_secs": 45,
                   "status": 429
                 }
               }
@@ -58818,15 +58800,26 @@
             }
           },
           "429": {
-            "description": "Too many failed attempts from this client; try later.",
+            "description": "Too many failed attempts from this client or for this account; retry after `Retry-After` seconds.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before retrying."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiError"
+                  "$ref": "#/components/schemas/LoginThrottled"
                 },
                 "example": {
                   "error": "too_many_requests",
-                  "message": "Too many requests. Try again shortly.",
+                  "message": "Too many failed login attempts. Try again in 45 seconds.",
+                  "retry_after_secs": 45,
                   "status": 429
                 }
               }
@@ -60330,7 +60323,7 @@
           "Auth"
         ],
         "summary": "Finishes a reset: checks the account's second factor when it has one,\nuses the link up, sets the password, signs every device out and mails\na password-changed notice to the verified address.",
-        "description": "Access: anyone holding the link; a wrong second factor or a link that\ndoes not work counts toward the client's sign-in throttle.",
+        "description": "Access: anyone holding the link; a wrong second factor or a link that\ndoes not work counts toward the client's sign-in throttle, and a wrong\nauthenticator code toward the account's own as well.",
         "operationId": "post_password_reset_finish",
         "requestBody": {
           "content": {
@@ -60414,7 +60407,7 @@
             }
           },
           "429": {
-            "description": "Too many failed attempts from this client; retry after `Retry-After` seconds.",
+            "description": "Too many failed attempts from this client, or too many wrong codes for this account; retry after `Retry-After` seconds.",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -62509,6 +62502,27 @@
                   "type": "string"
                 },
                 "example": "Failed to deserialize the JSON body into the target type: missing field `username` at line 1 column 2"
+              }
+            }
+          },
+          "429": {
+            "description": "Too many refused sign-ins from this client; try again after `Retry-After` seconds.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before retrying."
+              }
+            },
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Too Many Requests"
               }
             }
           },
@@ -70259,6 +70273,29 @@
               }
             }
           },
+          "429": {
+            "description": "Too many tickets from this client did not redeem; try again after `Retry-After` seconds.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before retrying."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "example": {
+                  "error": "Too many failed sign-in attempts. Try again in 45 seconds."
+                }
+              }
+            }
+          },
           "503": {
             "description": "The library's atomic redeem did not answer in time or its reply was lost; redeem again with the same ticket and nonce.",
             "content": {
@@ -70267,7 +70304,7 @@
                   "$ref": "#/components/schemas/PortalErrorBody"
                 },
                 "example": {
-                  "error": "deadline_exceeded: host RPC deadline elapsed"
+                  "error": "The library did not answer in time. Try again."
                 }
               }
             }
@@ -70327,7 +70364,7 @@
                   "library_failed": {
                     "summary": "The library database refused the step.",
                     "value": {
-                      "error": "ORM / database plugin error: Execution Error: error returned from database: database is locked"
+                      "error": "The library could not complete the sign-in. Try again."
                     }
                   },
                   "no_credential_login": {
@@ -70345,7 +70382,7 @@
                   "refused": {
                     "summary": "The integration rejected the credentials.",
                     "value": {
-                      "error": "internal: integration API error (401): Invalid user or password"
+                      "error": "The sign-in was refused. Check the username and password, and try again."
                     }
                   }
                 }
@@ -70388,6 +70425,42 @@
                   "type": "string"
                 },
                 "example": "Failed to deserialize the JSON body into the target type: missing field `provider` at line 1 column 2"
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts from this client or for this account; try again after `Retry-After` seconds.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before retrying."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "example": {
+                  "error": "Too many failed sign-in attempts. Try again in 45 seconds."
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The integration's system did not answer; the attempt does not count.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "example": {
+                  "error": "The app this account belongs to did not answer. Try again later."
+                }
               }
             }
           },

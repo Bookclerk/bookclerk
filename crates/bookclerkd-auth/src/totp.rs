@@ -613,7 +613,7 @@ async fn login_verify_counted(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::UNAUTHORIZED)?;
     let account = SignInAccount::User(uid);
-    match check_code_counted(
+    let time_step = match check_code_counted(
         auth,
         library,
         &user,
@@ -623,11 +623,17 @@ async fn login_verify_counted(
     )
     .await?
     {
-        CodeCheck::Right => {}
+        CodeCheck::Right(time_step) => time_step,
         CodeCheck::Wrong => return Ok((invalid_authenticator_code(), false)),
         CodeCheck::Locked(retry_after) => return Ok((too_many_requests(retry_after), false)),
-    }
-    let res = issue_portal_session(state, library, &user, headers, "totp_login").await?;
+    };
+    let res = match issue_portal_session(state, library, &user, headers, "totp_login").await {
+        Ok(res) => res,
+        Err(status) => {
+            auth.release_code_step(uid, time_step).await;
+            return Err(status);
+        }
+    };
     auth.remember_sign_in_client(account, client_key).await;
     Ok((res, true))
 }
@@ -636,8 +642,9 @@ async fn login_verify_counted(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CodeCheck {
     /// The code was right and is now used up; the account's count for the
-    /// step was cleared.
-    Right,
+    /// step was cleared. Carries the code's time step, to release it
+    /// ([`OperatorAuthState::release_code_step`]) if what it was for fails.
+    Right(u64),
     /// The code was wrong or already used, or the user has no authenticator;
     /// the miss was counted.
     Wrong,
@@ -684,7 +691,7 @@ pub(crate) async fn check_code_counted(
     if let Some(time_step) = time_step {
         if auth.use_code_step(user.id, time_step).await {
             auth.account_attempt_succeeded(&attempt).await;
-            return Ok(CodeCheck::Right);
+            return Ok(CodeCheck::Right(time_step));
         }
     }
     crate::auth::audit_account_lockout(library, account, step, &attempt).await;

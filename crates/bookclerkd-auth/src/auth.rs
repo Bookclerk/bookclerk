@@ -2459,6 +2459,8 @@ pub async fn reset_user_password(
         .set_user_password_hash(user_id, None)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    // The misses were against the password that is gone.
+    auth.clear_account_lockouts(user_id).await;
     let revoked = library
         .delete_portal_sessions_for_user(user_id)
         .await
@@ -2945,7 +2947,9 @@ async fn password_login_counted(
         .get_user_by_login_name(&body.login)
         .await
         .map_err(failed)?;
+    let mut step = SignInStep::Password;
     if user.is_none() {
+        step = SignInStep::PasswordByEmail;
         user = library
             .get_user_by_email(&body.login)
             .await
@@ -2955,10 +2959,7 @@ async fn password_login_counted(
         Some(user) => SignInAccount::User(user.id),
         None => SignInAccount::Unknown(&body.login),
     };
-    let attempt = match auth
-        .begin_account_attempt(account, SignInStep::Password, client_key)
-        .await
-    {
+    let attempt = match auth.begin_account_attempt(account, step, client_key).await {
         Ok(attempt) => attempt,
         Err(retry_after) => {
             return Ok(PasswordLoginResult::Refused(too_many_requests(retry_after)))
@@ -2979,7 +2980,7 @@ async fn password_login_counted(
         }
     };
     let Some(user) = user.filter(|_| right) else {
-        audit_account_lockout(library, account, SignInStep::Password, &attempt).await;
+        audit_account_lockout(library, account, step, &attempt).await;
         return Ok(PasswordLoginResult::Refused(invalid_login_or_password()));
     };
     auth.account_attempt_succeeded(&attempt).await;
@@ -3851,7 +3852,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             resolve_client_ip_key(Some(peer), &headers, &trusted),
-            "2001:db8::5"
+            "2001:db8::/64"
         );
         let v4 = header_lines("forwarded", &["for=198.51.100.7, for=203.0.113.10:443"]);
         assert_eq!(

@@ -125,9 +125,13 @@ pub struct OperatorAuthState {
     /// buckets such as `password:<user_id>` (password re-checks by a signed-in
     /// user: elevation, step-up re-auth, password change) and
     /// `shared-branch-step-up:<user_id>` (shared branch join step-up).
-    login_attempts: Mutex<HashMap<String, LoginThrottleBucket>>,
-    /// Sign-in misses per account, whichever client they come from.
-    account_throttle: Mutex<AccountThrottle>,
+    ///
+    /// Shared with the state a reload replaces, so an attempt that began
+    /// before the reload settles in the counts that are in use after it.
+    login_attempts: Arc<Mutex<HashMap<String, LoginThrottleBucket>>>,
+    /// Sign-in misses per account, whichever client they come from. Shared
+    /// across reloads like [`Self::login_attempts`].
+    account_throttle: Arc<Mutex<AccountThrottle>>,
 }
 
 impl OperatorAuthState {
@@ -149,8 +153,8 @@ impl OperatorAuthState {
             // Failures count within the same period as the lockout by default.
             login_window: login_lockout,
             login_lockout,
-            login_attempts: Mutex::new(HashMap::new()),
-            account_throttle: Mutex::default(),
+            login_attempts: Arc::default(),
+            account_throttle: Arc::default(),
         }
     }
 
@@ -171,17 +175,13 @@ impl OperatorAuthState {
         }
     }
 
-    /// Preserve in-memory login throttle buckets across auth reload swaps.
+    /// Shares `previous`'s sign-in throttle, so a reload keeps its counts.
     ///
     /// Operator sessions live in SQLite (`operator_sessions`) and do not need
-    /// to be copied here.
-    pub async fn take_session_state_from(&mut self, previous: &Self) {
-        let mut old = previous.login_attempts.lock().await;
-        let mut new = self.login_attempts.lock().await;
-        *new = std::mem::take(&mut *old);
-        drop((old, new));
-        let mut old = previous.account_throttle.lock().await;
-        *self.account_throttle.lock().await = std::mem::take(&mut *old);
+    /// to be carried over.
+    pub fn take_session_state_from(&mut self, previous: &Self) {
+        self.login_attempts = Arc::clone(&previous.login_attempts);
+        self.account_throttle = Arc::clone(&previous.account_throttle);
     }
 
     /// Constant-time compare against the current token or a still-valid grace token.
@@ -340,6 +340,15 @@ impl OperatorAuthState {
             .lock()
             .await
             .use_code_step(user_id, step)
+    }
+
+    /// Makes a code [`Self::use_code_step`] used up usable again, when what
+    /// it was for could not be completed.
+    pub async fn release_code_step(&self, user_id: i64, step: u64) {
+        self.account_throttle
+            .lock()
+            .await
+            .release_code_step(user_id, step);
     }
 
     /// Lifts every lockout of a user whose password was just set: sign-in,

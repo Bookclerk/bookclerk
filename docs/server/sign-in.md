@@ -112,8 +112,8 @@ a name nobody has and an account without a password, so a guess does not
 show who has an account. A disabled account is told so only after its right
 password.
 
-Each authenticator code works once. A code already used to sign in or to
-reset a password is refused; wait for the app to show the next one.
+A code already used to sign in, to reset a password or to approve a shared
+branch is refused; wait for the app to show the next one.
 
 ### Too many failed sign-ins
 
@@ -124,7 +124,7 @@ nothing.
 | Count | Covers | Lockout |
 | --- | --- | --- |
 | Per client | Every attempt from one address: passwords, authenticator codes, password-reset links, integration sign-ins. Claim tickets and player passwords each have a count of their own | `login_lockout_secs` (60 seconds) after `login_max_failures` (5) misses |
-| Per account | Every attempt at one account, from any address, apart for its password, its authenticator code and the code on a reset link | The same at first. It doubles each time another `login_max_failures` misses are reached, up to an hour |
+| Per account | Every attempt at one account, from any address, apart for its password by login name, its password by email address, its authenticator code and the code on a reset link | The same at first. It doubles each time another `login_max_failures` misses are reached, up to an hour |
 
 - **A client** is an IPv4 address, or the `/64` network of an IPv6 address.
   Behind a proxy, list it in `daemon.trusted_proxies` (see

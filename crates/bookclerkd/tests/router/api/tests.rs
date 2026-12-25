@@ -2425,7 +2425,7 @@ async fn auth_reload_enables_middleware_before_public_listen() {
         let previous = auth.clone();
         let mut next = OperatorAuthState::new("reload-token-value-001".into(), 12, true, 5, 30);
         next.install_token_grace_from(&previous, crate::auth::OPERATOR_TOKEN_GRACE);
-        next.take_session_state_from(&previous).await;
+        next.take_session_state_from(&previous);
         *auth = Arc::new(next);
     }
     state.config.write().await.daemon.listen = ListenAddrs::parse_list("0.0.0.0:8787").unwrap();

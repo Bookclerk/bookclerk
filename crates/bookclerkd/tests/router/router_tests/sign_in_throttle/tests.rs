@@ -103,11 +103,9 @@ async fn enroll_totp(library: &LibraryStore, user_id: i64) -> String {
     secret
 }
 
-/// A code that is wrong now and in the time steps next to it.
+/// A six-digit code that is not the current one.
 fn wrong_code(secret: &str) -> String {
     let near = crate::totp::current_test_code(secret);
-    // Two tries of one digit pattern cannot both be near codes in practice;
-    // the one that differs from the current code is used.
     ["000000", "111111"]
         .into_iter()
         .find(|code| *code != near)
@@ -198,7 +196,7 @@ async fn starting_a_provider_sign_in_keeps_the_failure_count() {
 async fn starting_a_passkey_sign_in_keeps_the_failure_count() {
     use webauthn_authenticator_rs::softpasskey::SoftPasskey;
     use webauthn_authenticator_rs::WebauthnAuthenticator;
-    use webauthn_rs::prelude::CreationChallengeResponse;
+    use webauthn_rs::prelude::{CreationChallengeResponse, RequestChallengeResponse};
 
     let (state, app, library) = phase2_harness("op-throttle-passkey").await;
     state.config.write().await.integrations.public_origin = Some("http://localhost:8787".into());
@@ -225,11 +223,10 @@ async fn starting_a_passkey_sign_in_keeps_the_failure_count() {
     assert_eq!(begun.status, StatusCode::OK, "{}", begun.json);
     let creation: CreationChallengeResponse =
         serde_json::from_value(json!({ "publicKey": begun.json["publicKey"] })).expect("options");
-    let attestation = SoftPasskey::new(true)
-        .do_registration(
-            url::Url::parse("http://localhost:8787").expect("origin"),
-            creation,
-        )
+    let origin = url::Url::parse("http://localhost:8787").expect("origin");
+    let mut device = SoftPasskey::new(true);
+    let attestation = device
+        .do_registration(origin.clone(), creation)
         .expect("registers");
     let stored = post(
         &app,
@@ -259,6 +256,57 @@ async fn starting_a_passkey_sign_in_keeps_the_failure_count() {
     let _ = guess(&app, peer, "name-last").await;
     let status = guess(&app, peer, "name-after").await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+
+    // A completed passkey sign-in makes the client known to the account, so
+    // strangers cannot lock its password there.
+    let home = "198.51.100.8";
+    let begun = post(
+        &app,
+        home,
+        "/api/auth/passkeys/login/begin",
+        None,
+        &json!({ "login": "passkey-holder" }),
+    )
+    .await;
+    let request: RequestChallengeResponse =
+        serde_json::from_value(json!({ "publicKey": begun.json["publicKey"] })).expect("options");
+    let assertion = device.do_authentication(origin, request).expect("signs");
+    let signed_in = post(
+        &app,
+        home,
+        "/api/auth/passkeys/login/finish",
+        None,
+        &json!({ "challenge_id": begun.json["challenge_id"], "credential": assertion }),
+    )
+    .await;
+    assert_eq!(signed_in.status, StatusCode::OK, "{}", signed_in.json);
+    for i in 1..=CAP {
+        let _ = guess(&app, &format!("203.0.113.{i}"), "passkey-holder").await;
+    }
+    let password = phase2_owner_password();
+    let elsewhere = sign_in(&app, "203.0.113.99", "passkey-holder", &password).await;
+    assert_eq!(elsewhere.status, StatusCode::TOO_MANY_REQUESTS);
+    let at_home = sign_in(&app, home, "passkey-holder", &password).await;
+    assert_eq!(at_home.status, StatusCode::OK);
+}
+
+/// A lockout reached through a login name does not show at the email
+/// address, which would tell that both belong to one account.
+#[tokio::test]
+async fn a_lockout_does_not_link_a_login_name_to_its_email() {
+    let (_state, app, library) = phase2_harness("op-throttle-alias").await;
+    let owner = owner_id(&library).await;
+    library
+        .set_user_email(owner, Some("owner@example.com"))
+        .await
+        .expect("email");
+    for i in 1..=CAP {
+        let _ = guess(&app, &format!("203.0.113.{i}"), "owner").await;
+    }
+    let by_name = guess(&app, "203.0.113.98", "owner").await;
+    assert_eq!(by_name, StatusCode::TOO_MANY_REQUESTS);
+    let by_email = guess(&app, "203.0.113.99", "owner@example.com").await;
+    assert_eq!(by_email, StatusCode::UNAUTHORIZED);
 }
 
 /// Signing in to one's own account does not clear the misses the same
@@ -323,11 +371,13 @@ async fn a_right_password_does_not_reset_wrong_codes() {
 /// gets no more of them than the same guesses one by one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_burst_of_guesses_is_held_to_the_cap() {
+    use bookclerk_config::task::JoinSetExt as _;
+
     let (_state, app, _library) = phase2_harness("op-throttle-burst").await;
     let mut burst = tokio::task::JoinSet::new();
     for _ in 0..CAP * 4 {
         let app = app.clone();
-        burst.spawn(async move { guess(&app, "198.51.100.7", "owner").await });
+        burst.spawn_traced(async move { guess(&app, "198.51.100.7", "owner").await });
     }
     let mut answers: HashMap<StatusCode, usize> = HashMap::new();
     while let Some(status) = burst.join_next().await {
@@ -447,6 +497,11 @@ impl bookclerk_integrations::Integration for Door {
         password: &str,
     ) -> bookclerk_integrations::Result<bookclerk_integrations::ExternalUser> {
         self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if username == "outage" {
+            return Err(bookclerk_integrations::IntegrationError::Unavailable(
+                "http://door.internal:9000 did not answer".into(),
+            ));
+        }
         if username == "dana" && password == phase2_owner_password() {
             return Ok(bookclerk_integrations::ExternalUser {
                 provider: "door".into(),
@@ -491,7 +546,20 @@ async fn integration_sign_ins_count_for_the_client_and_the_account() {
     let locked = door_sign_in(&app, "203.0.113.99", "Dana ", &phase2_owner_password()).await;
     assert_eq!(locked.status, StatusCode::TOO_MANY_REQUESTS);
     assert!(locked.retry_after.is_some());
+    // Spelling the integration another way is the same account.
+    let body =
+        json!({ "provider": " DOOR ", "username": "dana", "password": phase2_owner_password() });
+    let uri = "/api/portal/login/integration";
+    let respelled = post(&app, "203.0.113.98", uri, None, &body).await;
+    assert_eq!(respelled.status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(asked(), CAP, "a locked account is not passed on");
+
+    // An outage is not a wrong password, and is not described to strangers.
+    for _ in 0..=CAP {
+        let down = door_sign_in(&app, "198.51.100.9", "outage", &wrong_password()).await;
+        assert_eq!(down.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(!down.json.to_string().contains("door.internal"));
+    }
 
     // One client trying many names is held to its own count.
     let peer = "198.51.100.7";

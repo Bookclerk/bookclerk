@@ -63,8 +63,13 @@ pub enum SignInAccount<'a> {
 /// The step of signing in whose misses count together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SignInStep {
-    /// The password of a password sign-in.
+    /// The password of a password sign-in by login name (or by the username
+    /// of an integration, or a name nobody has).
     Password,
+    /// The password of a password sign-in by email address. It is counted
+    /// apart from [`Self::Password`], as two names nobody has are, so a
+    /// lockout does not tell which address belongs to which login name.
+    PasswordByEmail,
     /// The authenticator code that follows a right password.
     SecondFactor,
     /// The code or recovery code that finishes a password reset. It is
@@ -78,7 +83,7 @@ impl SignInStep {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Password => "password",
+            Self::Password | Self::PasswordByEmail => "password",
             Self::SecondFactor => "second_factor",
             Self::ResetSecondFactor => "reset_second_factor",
         }
@@ -227,9 +232,19 @@ impl AccountThrottle {
         Ok(AccountAttempt { key, lockout })
     }
 
-    /// Clears the count `attempt` went to: what it presented was right.
+    /// Clears the count `attempt` went to: what it presented was right. A
+    /// right password clears both password counts.
     pub(crate) fn succeed(&mut self, attempt: &AccountAttempt) {
         self.buckets.remove(&attempt.key);
+        let other = match attempt.key.step {
+            SignInStep::Password => SignInStep::PasswordByEmail,
+            SignInStep::PasswordByEmail => SignInStep::Password,
+            SignInStep::SecondFactor | SignInStep::ResetSecondFactor => return,
+        };
+        self.buckets.remove(&BucketKey {
+            step: other,
+            ..attempt.key.clone()
+        });
     }
 
     /// Takes `attempt` out of its count, with the lockout it started: a
@@ -255,6 +270,16 @@ impl AccountThrottle {
             Some(_) | None => {
                 self.code_steps.insert(user_id, step);
                 true
+            }
+        }
+    }
+
+    /// Makes the code of time step `step`, the last one `user_id` used,
+    /// usable again: what it was for failed. Earlier codes stay used up.
+    pub(crate) fn release_code_step(&mut self, user_id: i64, step: u64) {
+        if let Some(last) = self.code_steps.get_mut(&user_id) {
+            if *last == step {
+                *last = step.saturating_sub(1);
             }
         }
     }
@@ -287,17 +312,22 @@ impl AccountThrottle {
         self.known_clients.remove(&Holder::User(user_id));
     }
 
-    /// Whose count `account` goes to. Names are compared as the library
-    /// compares login names: trimmed, whatever their case.
+    /// Whose count `account` goes to.
+    ///
+    /// Names nobody has are folded exactly as the library folds login names
+    /// and email addresses (trimmed, ASCII letters lowercased). Folding more
+    /// would let one name lock another only when nobody has the other. An
+    /// integration's system may fold more, so its names are lowercased fully.
     fn holder(&self, account: SignInAccount<'_>) -> Holder {
-        let slot = |provider: &str, name: &str| {
-            self.slots.hash_one((provider, name.trim().to_lowercase())) % NAME_SLOTS
-        };
+        let slot =
+            |provider: &str, name: String| self.slots.hash_one((provider, name)) % NAME_SLOTS;
         match account {
             SignInAccount::User(id) => Holder::User(id),
-            SignInAccount::Unknown(name) => Holder::Unknown(slot("", name)),
+            SignInAccount::Unknown(name) => {
+                Holder::Unknown(slot("", name.trim().to_ascii_lowercase()))
+            }
             SignInAccount::Integration { provider, username } => {
-                Holder::Integration(slot(provider, username))
+                Holder::Integration(slot(provider, username.trim().to_lowercase()))
             }
         }
     }
@@ -394,6 +424,44 @@ mod tests {
             miss(&mut throttle, SignInStep::Password, "a", 4, quiet),
             None
         );
+    }
+
+    /// The library tells `K` (Kelvin sign) from `k`, so the count must too.
+    #[test]
+    fn unknown_names_are_folded_as_the_library_folds_them() {
+        let throttle = AccountThrottle::default();
+        let holder = |name| throttle.holder(SignInAccount::Unknown(name));
+        assert_eq!(holder(" FRANK "), holder("frank"));
+        assert_ne!(holder("fran\u{212A}"), holder("frank"));
+    }
+
+    #[test]
+    fn a_right_password_clears_both_password_counts() {
+        let mut throttle = AccountThrottle::default();
+        let now = Instant::now();
+        miss(&mut throttle, SignInStep::PasswordByEmail, "a", 4, now);
+        let right = throttle
+            .begin(LIMITS, USER, SignInStep::Password, "a", now)
+            .expect("admitted");
+        throttle.succeed(&right);
+        assert_eq!(
+            miss(&mut throttle, SignInStep::PasswordByEmail, "a", 4, now),
+            None
+        );
+    }
+
+    #[test]
+    fn a_released_code_works_again_but_older_ones_do_not() {
+        let mut throttle = AccountThrottle::default();
+        assert!(throttle.use_code_step(7, 100));
+        assert!(!throttle.use_code_step(7, 100));
+        throttle.release_code_step(7, 100);
+        assert!(!throttle.use_code_step(7, 99));
+        assert!(throttle.use_code_step(7, 100));
+        assert!(throttle.use_code_step(7, 101));
+        // A newer code was used meanwhile, so the older one stays used up.
+        throttle.release_code_step(7, 100);
+        assert!(!throttle.use_code_step(7, 101));
     }
 
     #[test]
