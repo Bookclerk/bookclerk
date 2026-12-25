@@ -865,7 +865,10 @@ The read side is built
 ASIN and Open Library id, `passages` from the plots and `person` from the
 bios. `editions` places up to 50 identifiers under their works in one
 lookup and as many record reads as their runs need, and lists each work's
-audio editions from the work's own record. A record found by an identifier
+audio editions from the work's own record. The host asks for 20 at a time,
+at most seven requests, so the plugin's spacing fits the call's time limit.
+A book whose records the service cut short is left out of the answer, and
+the host keeps the placement it had. A record found by an identifier
 names itself with the `catalogEdition` and `catalogWork` schemes of the
 plugin contract; the host keeps the work's id as a work identifier, so two
 editions the catalog puts under one work join, as they do by an Open

@@ -12,12 +12,22 @@
 
 use bookclerk_enrich::{MetadataProviders, ProvidedEditionGroup};
 use bookclerk_library::{EditionLookup, EditionLookupOutcome, LibraryStore};
-use bookclerk_plugin_abi::{
-    Identifier, IdentifierScheme, MediaKind, MetadataEditionsParams, MAX_METADATA_EDITION_IDS,
-};
+use bookclerk_plugin_abi::{Identifier, IdentifierScheme, MediaKind, MetadataEditionsParams};
 use chrono::{DateTime, Utc};
 
 use crate::error::DiscoverError;
+
+/// Most ISBNs one batch asks about.
+///
+/// Fewer than the plugin contract allows, because a provider that spaces
+/// its requests to a service's rate limit must finish the whole batch
+/// within the host's call timeout. Placing a book reads its edition and its
+/// work, and the catalog plugin reads each with up to six neighbours: 20
+/// books are at most seven of its requests.
+const LOOKUP_BATCH_ISBNS: u64 = 20;
+
+/// Most work ids a feed entry's listing carries beside its ISBN.
+const MAX_WORK_IDS: usize = bookclerk_resolve::listing::MAX_IDENTIFIERS - 1;
 
 /// What one lookup batch did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -44,7 +54,7 @@ pub fn isbn13(raw: &str) -> Option<String> {
     (value.len() == 13 && value.bytes().all(|b| b.is_ascii_digit())).then_some(value)
 }
 
-/// Looks up one batch of due ISBNs (at most [`MAX_METADATA_EDITION_IDS`]).
+/// Looks up one batch of due ISBNs (at most 20).
 ///
 /// # Arguments
 ///
@@ -69,12 +79,7 @@ pub async fn look_up_due_editions(
     if providers.provider_keys().is_empty() {
         return Ok(None);
     }
-    let due = library
-        .edition_lookups_due(
-            now,
-            u64::try_from(MAX_METADATA_EDITION_IDS).unwrap_or(u64::MAX),
-        )
-        .await?;
+    let due = library.edition_lookups_due(now, LOOKUP_BATCH_ISBNS).await?;
     if due.is_empty() {
         return Ok(None);
     }
@@ -101,12 +106,12 @@ pub async fn look_up_due_editions(
         let groups: Vec<&ProvidedEditionGroup> = answer
             .groups
             .iter()
-            .filter(|g| {
-                isbn13(&g.group.identifier.value).as_deref() == Some(lookup.isbn.as_str())
-                    && !g.group.work_identifiers.is_empty()
-            })
+            .filter(|g| isbn13(&g.group.identifier.value).as_deref() == Some(lookup.isbn.as_str()))
             .collect();
-        let outcome = match groups.first() {
+        // A provider without work ids (Hardcover) cannot place the entry,
+        // but the audio editions it lists still count.
+        let placing = groups.iter().find(|g| !g.group.work_identifiers.is_empty());
+        let outcome = match placing {
             Some(first) => place(library, &first.provider, &lookup, &groups).await,
             None if any_failed => EditionLookupOutcome::Failed,
             None => EditionLookupOutcome::Missed,
@@ -127,14 +132,16 @@ pub async fn look_up_due_editions(
 ///
 /// Every provider that knows the ISBN answers a group of its own. Their
 /// work ids all name the one book the ISBN belongs to, so the work gets
-/// them all, and the audio editions of each are asked for.
+/// them all (at most [`MAX_WORK_IDS`]), and the audio editions of each are
+/// asked for.
 ///
 /// # Arguments
 ///
-/// * `provider` - Plugin key of the first group's provider, which derives
-///   the catalog edition's id.
+/// * `provider` - Plugin key of the first provider that names the work,
+///   which derives the catalog edition's id.
 /// * `lookup` - The ISBN and the feed entry's title and authors.
-/// * `groups` - The groups that answer it, in provider order; never empty.
+/// * `groups` - The groups that answer it, in provider order; at least one
+///   names the work.
 ///
 /// # Returns
 ///
@@ -181,24 +188,20 @@ fn print_listing(
             bookclerk_source::records::credit(&name, bookclerk_source::records::CreditRole::Author)
         })
         .collect();
-    let identifiers = std::iter::once(Identifier {
+    let mut identifiers = vec![Identifier {
         scheme: IdentifierScheme::Isbn,
         value: lookup.isbn.clone(),
         marketplace: None,
-    })
-    .chain(
-        groups
-            .iter()
-            .flat_map(|g| &g.group.work_identifiers)
-            .filter(|id| {
-                matches!(
-                    id.scheme,
-                    IdentifierScheme::OpenLibraryWork | IdentifierScheme::CatalogWork
-                )
-            })
-            .cloned(),
-    )
-    .collect();
+    }];
+    for id in groups.iter().flat_map(|g| &g.group.work_identifiers) {
+        let names_work = matches!(
+            id.scheme,
+            IdentifierScheme::OpenLibraryWork | IdentifierScheme::CatalogWork
+        );
+        if names_work && identifiers.len() <= MAX_WORK_IDS && !identifiers.contains(id) {
+            identifiers.push(id.clone());
+        }
+    }
     let hit = bookclerk_source::CatalogHit {
         product_id: lookup.isbn.clone(),
         title: lookup.title.clone(),
@@ -476,5 +479,108 @@ mod tests {
         // it to the work the first one was placed under.
         assert!(works[0].work_id.is_some());
         assert_eq!(works[0].work_id, works[1].work_id);
+    }
+
+    #[tokio::test]
+    async fn a_provider_without_work_ids_adds_its_audio_but_does_not_place() {
+        let store = bookclerk_db_testkit_store::sqlite::open_store_memory()
+            .await
+            .unwrap();
+        let now = Utc::now();
+        let (both, alone) = ("9780593135204", "9780593135211");
+        let without_work = |asked: &str, audio: &str| {
+            let mut found = group(asked, "", audio);
+            found.provider = "hardcover".into();
+            found.group.work_identifiers.clear();
+            found
+        };
+        store
+            .replace_store_feed_works(
+                "feed",
+                &[entry(0, both, "Project Hail Mary"), entry(1, alone, "PHM")],
+                now,
+            )
+            .await
+            .unwrap();
+        let providers = Fixed {
+            groups: vec![
+                without_work(both, "9781603935470"),
+                group(both, "OL21745884W", "9781713630296"),
+                without_work(alone, "9781603935470"),
+            ],
+            fail: false,
+        };
+        let batch = look_up_due_editions(&store, &providers, now)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((batch.placed, batch.missed), (1, 1));
+        let works = store.store_feed_works(&["feed".to_string()]).await.unwrap();
+        assert_eq!(works[0].audio_isbns, ["9781603935470", "9781713630296"]);
+        assert_eq!(works[1].work_id, None);
+    }
+
+    #[tokio::test]
+    async fn many_work_ids_and_repeats_still_place_the_entry() {
+        let store = bookclerk_db_testkit_store::sqlite::open_store_memory()
+            .await
+            .unwrap();
+        let now = Utc::now();
+        let asked = "9780593135204";
+        store
+            .replace_store_feed_works("feed", &[entry(0, asked, "Project Hail Mary")], now)
+            .await
+            .unwrap();
+        let mut many = group(asked, "", "9781713630296");
+        many.group.work_identifiers = (0..40)
+            .map(|n| Identifier {
+                scheme: IdentifierScheme::OpenLibraryWork,
+                value: format!("OL{}W", 100 + n / 2),
+                marketplace: None,
+            })
+            .collect();
+        let groups = [group(asked, "OL100W", "9781713630296"), many];
+        let lookup = store.edition_lookups_due(now, 1).await.unwrap().remove(0);
+        let refs: Vec<&ProvidedEditionGroup> = groups.iter().collect();
+        let listing = print_listing("openlibrary", &lookup, &refs).expect("a valid listing");
+        assert_eq!(
+            listing.identifiers.len(),
+            bookclerk_resolve::listing::MAX_IDENTIFIERS
+        );
+        let providers = Fixed {
+            groups: groups.to_vec(),
+            fail: false,
+        };
+        let batch = look_up_due_editions(&store, &providers, now)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(batch.placed, 1);
+    }
+
+    #[tokio::test]
+    async fn a_batch_stays_small_enough_for_a_paced_provider() {
+        let store = bookclerk_db_testkit_store::sqlite::open_store_memory()
+            .await
+            .unwrap();
+        let now = Utc::now();
+        let entries: Vec<_> = (0..25u32)
+            .map(|n| entry(n, &format!("978{n:010}"), "Title"))
+            .collect();
+        store
+            .replace_store_feed_works("feed", &entries, now)
+            .await
+            .unwrap();
+        let providers = Fixed {
+            groups: Vec::new(),
+            fail: false,
+        };
+        for asked in [20, 5] {
+            let batch = look_up_due_editions(&store, &providers, now)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(batch.asked, asked);
+        }
     }
 }

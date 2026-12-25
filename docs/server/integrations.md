@@ -471,7 +471,8 @@ be recognised by it.
 
 For the books in a store's or a newspaper's bestseller list, Bookclerk asks
 every provider that places print editions (this one and Open Library) which
-audiobooks each book has, and adds their answers together. Those lists are
+audiobooks each book has, and adds their answers together, along with the
+audiobooks Hardcover lists for it. Those lists are
 public, so many books are asked for in one request.
 
 What the catalog can still see is your server's IP address, when it
