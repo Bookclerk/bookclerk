@@ -36947,7 +36947,7 @@
         "tags": [
           "Wishlist"
         ],
-        "summary": "Lists open wishlist rows for the caller (portal identity or operator-owned).",
+        "summary": "Lists open wishlist rows for the caller (portal identity or operator-owned),\neach with how far its book has come once the library holds it.",
         "operationId": "list_wishlist",
         "responses": {
           "200": {
@@ -36957,7 +36957,7 @@
                 "schema": {
                   "type": "array",
                   "items": {
-                    "$ref": "#/components/schemas/TitleRequestRecord"
+                    "$ref": "#/components/schemas/WishJson"
                   }
                 }
               }
@@ -70571,6 +70571,175 @@
         "x-bookclerk-access": "No auth layer. Routes that need a caller say so in `security`; the handler checks it."
       }
     },
+    "/api/portal/sources/{source}/connections/{account_id}/scan": {
+      "post": {
+        "tags": [
+          "Accounts"
+        ],
+        "summary": "Sets whether one of the caller's own store accounts is checked for new\nbooks.",
+        "description": "An account that is not checked keeps its books and can still be scanned\nby name. Turning the checks on starts no scan; the next scheduled one\nincludes the account.",
+        "operationId": "portal_set_connection_scan",
+        "parameters": [
+          {
+            "name": "source",
+            "in": "path",
+            "description": "Source plugin id or PluginKey.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "account_id",
+            "in": "path",
+            "description": "Store account id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectionScanRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The switch was stored; the account's checks as they now stand.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectionScanView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not `{\"enabled\": true|false}`, or the account is not linked to this identity or is signed out.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "examples": {
+                  "invalid": {
+                    "summary": "Not a boolean.",
+                    "value": {
+                      "error": "invalid input: scan body: invalid type: string \"yes\", expected a boolean at line 1 column 16"
+                    }
+                  },
+                  "not_linked": {
+                    "summary": "No link between this identity and the account.",
+                    "value": {
+                      "error": "account not linked to this identity"
+                    }
+                  },
+                  "signed_out": {
+                    "summary": "The account was revoked.",
+                    "value": {
+                      "error": "this account is signed out; connect it again"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The caller is not signed in, or the portal session expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "examples": {
+                  "not_signed_in": {
+                    "summary": "No portal session cookie.",
+                    "value": {
+                      "error": "not signed in"
+                    }
+                  },
+                  "session_expired": {
+                    "summary": "The cookie names a session that is gone.",
+                    "value": {
+                      "error": "session expired"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "forbidden",
+                  "message": "You do not have access to this resource.",
+                  "status": 403
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is longer than 256 bytes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "example": {
+                  "error": "the body is at most 256 bytes"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The request did not declare an `application/json` body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "examples": {
+                  "not_json": {
+                    "summary": "No JSON Content-Type.",
+                    "value": {
+                      "error": "the body must be sent as application/json"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "No auth layer. Routes that need a caller say so in `security`; the handler checks it."
+      }
+    },
     "/api/portal/sign-in/{token}": {
       "get": {
         "tags": [
@@ -75907,6 +76076,7 @@
           "plugin_key",
           "connection_status",
           "source_enabled",
+          "scan",
           "pace"
         ],
         "properties": {
@@ -75943,6 +76113,10 @@
             "description": "Whether `[sources.<id>] enabled` is currently true (new connects blocked when false).",
             "example": true
           },
+          "scan": {
+            "$ref": "#/components/schemas/ConnectionScanView",
+            "description": "How the account is checked for new books."
+          },
           "brand": {
             "oneOf": [
               {
@@ -75968,6 +76142,51 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "ConnectionScanRequestBody": {
+        "type": "object",
+        "description": "Body of the scan route.",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether scheduled scans include the account.",
+            "example": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "ConnectionScanView": {
+        "type": "object",
+        "description": "How one store account is checked for new books.",
+        "required": [
+          "enabled",
+          "title_count"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether scheduled scans include the account.",
+            "example": true
+          },
+          "checked_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When a scan last read the account to its end (RFC 3339); absent before the first\none.",
+            "example": "2026-12-23T15:00:00Z"
+          },
+          "title_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Titles the library holds through the account.",
+            "example": 42,
+            "minimum": 0
           }
         }
       },
@@ -101464,6 +101683,58 @@
             "description": "Where the copy would come from."
           }
         }
+      },
+      "WishArrivalJson": {
+        "type": "object",
+        "description": "How far a wished recording has come since the library got hold of it.",
+        "required": [
+          "acquire_status",
+          "is_started"
+        ],
+        "properties": {
+          "acquire_status": {
+            "$ref": "#/components/schemas/AcquireStatus",
+            "description": "How far its download is: the furthest state of its held editions."
+          },
+          "play_edition_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The edition to play, once its audio is stored.",
+            "example": "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
+          },
+          "is_started": {
+            "type": "boolean",
+            "description": "Whether the caller has begun or finished it.",
+            "example": false
+          }
+        }
+      },
+      "WishJson": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/TitleRequestRecord",
+            "description": "The wish itself."
+          },
+          {
+            "type": "object",
+            "properties": {
+              "arrival": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/WishArrivalJson",
+                    "description": "How far the wished recording has come, once the library holds one of\nthe kind the wish is for. Absent before that, and for a work outside\nthe caller's patron scope."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "description": "One of the caller's open wishes."
       },
       "WishlistPurchaseHint": {
         "type": "object",

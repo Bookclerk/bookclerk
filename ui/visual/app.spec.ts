@@ -148,6 +148,16 @@ const PAGES: AppPage[] = [
   { name: "narrator-page", viewer: "owner", path: "/narrators/ctb-theo-marsh" },
   { name: "wishlist", viewer: "owner", path: "/wishlist" },
   { name: "my-taste", viewer: "owner", path: "/taste" },
+  {
+    name: "my-taste-stores",
+    viewer: "owner",
+    path: "/taste",
+    prepare: async (page) => {
+      const shelf = page.getByRole("region", { name: "Closest to your taste at the stores" });
+      await shelf.evaluate((el) => el.scrollIntoView({ block: "end", behavior: "instant" }));
+      await expect(shelf.getByText("91%")).toBeVisible();
+    },
+  },
   { name: "accounts", viewer: "owner", path: "/accounts" },
   // A clerk's Accounts page: the stores of the library it holds a card for.
   {
@@ -790,7 +800,9 @@ test("attachment-only filters show local matches past the linked page boundary",
   await expect(page.locator("main p").getByText("1 book", { exact: true })).toBeVisible();
   await expect.poll(() => requests.includes("solo,zulu")).toBe(true);
   expect(requests).toContain("");
-  expect(requests).not.toContain(null);
+  // The unfiltered list may still ask for its next page until the filter is
+  // on; from the first filtered request on, every request is filtered.
+  expect(requests.slice(requests.findIndex((ids) => ids !== null))).not.toContain(null);
 });
 
 test("the full player leads to the page of its book, which puts it up next", async ({ page }) => {
@@ -3381,6 +3393,9 @@ test("a wish made on a book's page shows on the narrator's page behind it", asyn
   await expect(page.getByRole("button", { name: "Remove from wishlist" })).toBeVisible();
   await page.goBack();
   await expect(card).toContainText("On your wishlist");
+  // And on a later visit, with nothing changed on the page.
+  await page.reload();
+  await expect(card).toContainText("On your wishlist");
 });
 
 test("a search result beside another held edition opens its own recording", async ({ page }) => {
@@ -3729,6 +3744,250 @@ test("Activity repeats a failed download, answers a delivery and opens what fail
   await page.getByRole("link", { name: /^\d+ did not download$/ }).click();
   await expect(page).toHaveURL(/\/library\?status=error$/);
   await expect(page.locator("[data-work-id]")).toHaveCount(1);
+  expect(problems).toEqual([]);
+});
+
+test("the Wishlist plays an arrived book, opens a book's page and adds a wish", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "the same at every size; runs once");
+  const { problems } = await serveSamples(page, "owner");
+  const wished: unknown[] = [];
+  await page.route("**/api/wishlist", async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    wished.push((route.request().postDataJSON() as { title: string }).title);
+    const sample = answer("owner", "GET", "/api/wishlist", null)!.json as object[];
+    await route.fulfill({ status: 202, json: sample[0] });
+  });
+  await page.goto(APP_ORIGIN + "/wishlist");
+  const ready = page.getByRole("region", { name: "Ready to play" });
+  await expect(ready.getByRole("listitem")).toHaveCount(1);
+  const mine = page.getByRole("region", { name: "Your wishlist" });
+  await expect(mine.getByRole("listitem")).toHaveCount(5);
+  await expect(mine.getByText("Downloading", { exact: true })).toBeVisible();
+
+  await mine.getByRole("button", { name: "Open details for Jane Eyre" }).click();
+  await expect(page).toHaveURL(/\/books\/.+\?from=wishlist$/);
+  await expect(page.getByRole("heading", { name: "Jane Eyre", level: 1 })).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(/\/wishlist$/);
+  await expect(mine.getByRole("button", { name: "Open details for Jane Eyre" })).toBeFocused();
+
+  const everyone = page.getByRole("region", { name: "Wished for by everyone" });
+  await everyone.getByRole("button", { name: "Wishlist: add Great Expectations" }).click();
+  await expect.poll(() => wished).toEqual(["Great Expectations"]);
+
+  // Held, as in startPlaying: the samples have no audio.
+  await page.route(/\/api\/playback\/sessions\/[^/]+\/stream\//, () => {});
+  // With the wished recording gone since, no other is played in its place.
+  const work = /\/api\/library\/works\/[^/]+$/;
+  await page.route(work, (route) => {
+    const { pathname } = new URL(route.request().url());
+    const detail = answer("owner", "GET", pathname, null)!.json as { editions: object[] };
+    const editions = detail.editions.map((edition) => ({ ...edition, id: "another" }));
+    return route.fulfill({ json: { ...detail, editions } });
+  });
+  await ready.getByRole("button", { name: /^Play / }).click();
+  await expect(page.getByRole("alert")).toContainText("is no longer on this server");
+  await page.unroute(work);
+
+  const streaming = page.waitForRequest(/\/stream\//);
+  await ready.getByRole("button", { name: /^Play / }).click();
+  await streaming;
+  await expect(page.getByRole("region", { name: /player/i })).toBeVisible();
+  expect(problems).toEqual([]);
+});
+
+test("the Wishlist asks again for a price whose store had not answered", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "the same at every size; runs once");
+  await page.clock.install({ time: NOW_MS });
+  const { problems } = await serveSamples(page, "owner");
+  // The titles of each lookup the page sends.
+  const asked: string[][] = [];
+  await page.route("**/api/discover/purchase-hints/batch", async (route) => {
+    const body = route.request().postDataJSON() as { queries: { title: string }[] };
+    const sample = answer("owner", "POST", "/api/discover/purchase-hints/batch", body)!;
+    const { results } = sample.json as { results: object[] };
+    asked.push(body.queries.map((query) => query.title));
+    const json = results.map((result, i) =>
+      asked.length === 1 && body.queries[i].title === "Jane Eyre"
+        ? { hints: [], best: null, incomplete: true }
+        : result,
+    );
+    await route.fulfill({ json: { results: json } });
+  });
+  await page.goto(APP_ORIGIN + "/wishlist");
+  const mine = page.getByRole("region", { name: "Your wishlist" });
+  const jane = mine.getByRole("listitem").filter({ hasText: "Jane Eyre" });
+  await expect(mine.getByText(/\$\d/).first()).toBeVisible();
+  await expect(jane.getByText(/\$\d/)).toHaveCount(0);
+  await page.clock.fastForward(15_001);
+  await expect(jane.getByText(/\$\d/)).toBeVisible();
+  await page.clock.fastForward(30_000);
+  // Only the unfinished title is asked for again, and only until answered.
+  expect(asked).toHaveLength(2);
+  expect(new Set(asked[1])).toEqual(new Set(["Jane Eyre"]));
+  expect(problems).toEqual([]);
+});
+
+test("My taste leaves a book out from under its part, and asks before a reset", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "the same at every size; runs once");
+  const { problems } = await serveSamples(page, "owner");
+  const sent: string[] = [];
+  const taste = answer("owner", "GET", "/api/discover/taste", null)!.json as object;
+  for (const url of ["**/api/discover/taste/exclusions/*", "**/api/discover/taste/choices"]) {
+    await page.route(url, async (route) => {
+      sent.push(`${route.request().method()} ${new URL(route.request().url()).pathname}`);
+      await route.fulfill({ json: { ...taste, up_to_date: false } });
+    });
+  }
+  await page.goto(APP_ORIGIN + "/taste");
+  await page.getByText("The books behind it: Fantasy").click();
+  await page.getByRole("button", { name: "Leave out Dracula" }).first().click();
+  await expect(page.getByText("being worked out again with your changes")).toBeVisible();
+
+  await page.getByRole("button", { name: "Reset my choices" }).click();
+  await page.getByRole("button", { name: "Keep them" }).click();
+  await page.getByRole("button", { name: "Reset my choices" }).click();
+  expect(sent).toHaveLength(1);
+  await page.getByRole("button", { name: "Forget my choices" }).click();
+  await expect.poll(() => sent).toHaveLength(2);
+  expect(sent[1]).toMatch(/\/taste\/choices$/);
+  expect(problems).toEqual([]);
+});
+
+test("My taste shows the stores' closest books, and wishes for one from its page", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "the same at every size; runs once");
+  const { problems } = await serveSamples(page, "owner");
+  const wished: string[] = [];
+  await page.route("**/api/wishlist", (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    wished.push((route.request().postDataJSON() as { title: string }).title);
+    return route.fulfill({ json: { uuid: "00000000-0000-4000-8000-000000000999" } });
+  });
+  await page.goto(APP_ORIGIN + "/taste");
+  const shelf = page.getByRole("region", { name: "Closest to your taste at the stores" });
+  await expect(shelf.getByText(/\d+% match with your taste$/)).toHaveText(
+    ["91%", "83%", "77%", "72%", "64%", "58%"].map((match) => `${match} match with your taste`),
+  );
+
+  const unwished = shelf.getByRole("listitem").filter({ hasNotText: "Wished for" });
+  const title = (await unwished.first().getByRole("heading").textContent())!;
+  await shelf.getByRole("button", { name: `Open details for ${title}` }).click();
+  await expect(page).toHaveURL(/\/books\/.+\?from=taste$/);
+  const book = page.getByRole("main", { name: title });
+  await book.getByRole("button", { name: "Wishlist", exact: true }).click();
+  await expect.poll(() => wished).toEqual([title]);
+  await page.goBack();
+  await expect(page).toHaveURL(/\/taste$/);
+  await expect(shelf).toBeVisible();
+  expect(problems).toEqual([]);
+});
+
+test("My taste shows the stores' books once the server has worked them out", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "the same at every size; runs once");
+  await page.clock.install();
+  const { problems } = await serveSamples(page, "owner");
+  let reads = 0;
+  const feed = answer("owner", "GET", "/api/discover/recommendations")!.json as {
+    shelves: object[];
+  };
+  await page.route("**/api/discover/recommendations*", (route) => {
+    reads += 1;
+    if (reads === 1) return route.fulfill({ json: { state: "preparing", shelves: [] } });
+    // The second answer is an older feed whose replacement is on its way.
+    const older = { ...feed, state: "refreshing", shelves: feed.shelves.slice(0, 1) };
+    return route.fulfill({ json: reads === 2 ? older : feed });
+  });
+  await page.goto(APP_ORIGIN + "/taste");
+  const shelf = page.getByRole("region", { name: "Closest to your taste at the stores" });
+  await expect.poll(() => reads).toBe(1);
+  await expect(shelf).toHaveCount(0);
+  await page.clock.runFor(16_000);
+  await expect(shelf.getByRole("listitem").first()).toBeVisible();
+  expect(await shelf.getByRole("listitem").count()).toBeLessThan(6);
+  await page.clock.runFor(16_000);
+  await expect(shelf.getByRole("listitem")).toHaveCount(6);
+  const finished = reads;
+  await page.clock.runFor(16_000);
+  expect(reads, "a finished feed is not asked for again").toBe(finished);
+  expect(problems).toEqual([]);
+});
+
+test("signing in asks for a username before a passkey, and opens a pasted invitation here", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "the same at every size; runs once");
+  const { problems } = await serveSamples(page, "signed-out");
+  // The daemon checks the ticket, then answers this address with the app.
+  await page.route("**/invite?ticket=*", async (route) =>
+    route.fulfill({ response: await route.fetch({ url: APP_ORIGIN + "/" }) }),
+  );
+  await page.goto(APP_ORIGIN + "/");
+  await page.getByRole("button", { name: "Use a passkey" }).click();
+  await expect(page.getByLabel("Username")).toBeFocused();
+  await expect(page.getByText("Enter your username first, then use your passkey.")).toBeVisible();
+
+  await page.getByRole("button", { name: "I have an invitation" }).click();
+  await page.getByLabel("Invitation link").fill("https://elsewhere.example/discover?ticket=a1");
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText("not an invitation link");
+  await page.getByLabel("Invitation link").fill("https://elsewhere.example/invite?ticket=a1");
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Accept your invitation" })).toBeVisible();
+  expect(page.url()).toBe(APP_ORIGIN + "/invite?ticket=a1");
+  expect(problems).toEqual([]);
+});
+
+test("Accounts sets an account's checks and connects a store with a password", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "the same at every size; runs once");
+  const { problems } = await serveSamples(page, "owner");
+  const sent: [string, unknown][] = [];
+  const answers: [string, object][] = [
+    ["**/api/portal/sources/*/connections/*/scan", { enabled: false, title_count: 9 }],
+    ["**/api/portal/sources/*/login", { ok: true }],
+  ];
+  for (const [url, json] of answers) {
+    await page.route(url, async (route) => {
+      sent.push([new URL(route.request().url()).pathname, route.request().postDataJSON()]);
+      await route.fulfill({ json });
+    });
+  }
+  await page.goto(APP_ORIGIN + "/accounts");
+  const connected = page.getByRole("region", { name: "Connected" });
+  const echo = connected.getByRole("listitem").filter({ hasText: "Echo Books" });
+  await expect(echo).toContainText("9 books");
+  const checks = echo.getByRole("checkbox", { name: "Check this account for new books" });
+  await expect(checks).toBeChecked();
+  await checks.click();
+  await expect(checks).not.toBeChecked();
+  // A signed-out account has nothing to check, and can still be revoked.
+  const libro = connected.getByRole("listitem").filter({ hasText: "Libro.fm" });
+  await expect(libro).toContainText("Signed out");
+  await expect(libro.getByRole("checkbox")).toHaveCount(0);
+  await expect(libro.getByRole("button", { name: /^Revoke/ }).first()).toBeEnabled();
+
+  const add = page.getByRole("region", { name: "Add a bookstore" });
+  await add.getByRole("button", { name: "Connect Echo Books" }).click();
+  await add.getByLabel("Echo Books email").fill(" robin@example.com ");
+  await add.getByLabel("Echo Books password").fill("sample");
+  await add.getByRole("button", { name: "Save login" }).click();
+  await expect(page.getByText(/^Echo Books is connected/)).toBeVisible();
+  await expect(add.getByLabel("Echo Books password")).toHaveCount(0);
+  expect(sent).toEqual([
+    ["/api/portal/sources/echo/connections/robin%40echo/scan", { enabled: false }],
+    ["/api/portal/sources/echo/login", { email: "robin@example.com", password: "sample" }],
+  ]);
   expect(problems).toEqual([]);
 });
 
