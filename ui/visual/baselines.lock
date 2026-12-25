@@ -4,41 +4,41 @@
 # writes it. Entries stay sorted and apart, so pull requests that change
 # different screenshots merge without conflicts.
 
-desktop/accounts-librarystores--connected--dark.png 8604f6a57f2681b06d757cb5f9cec22814c338f2
+desktop/accounts-librarystores--connected--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/accounts-librarystores--connected--light.png 8604f6a57f2681b06d757cb5f9cec22814c338f2
+desktop/accounts-librarystores--connected--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/accounts-librarystores--not-allowed--dark.png 8604f6a57f2681b06d757cb5f9cec22814c338f2
+desktop/accounts-librarystores--not-allowed--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/accounts-librarystores--not-allowed--light.png 8604f6a57f2681b06d757cb5f9cec22814c338f2
+desktop/accounts-librarystores--not-allowed--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/accounts-librarystores--signing-in--dark.png 8604f6a57f2681b06d757cb5f9cec22814c338f2
+desktop/accounts-librarystores--signing-in--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/accounts-librarystores--signing-in--light.png 8604f6a57f2681b06d757cb5f9cec22814c338f2
+desktop/accounts-librarystores--signing-in--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/accounts-librarystores--unreachable--dark.png 8604f6a57f2681b06d757cb5f9cec22814c338f2
+desktop/accounts-librarystores--unreachable--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/accounts-librarystores--unreachable--light.png 8604f6a57f2681b06d757cb5f9cec22814c338f2
+desktop/accounts-librarystores--unreachable--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/app--account-menu--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--account-menu--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/app--account-menu--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--account-menu--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
 desktop/app--account-menu-operator--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
 
 desktop/app--account-menu-operator--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
 
-desktop/app--accounts--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--accounts--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/app--accounts--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--accounts--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/app--accounts--sideways--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--accounts--sideways--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/app--accounts--wide--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--accounts--wide--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/app--accounts-clerk--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--accounts-clerk--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/app--accounts-clerk--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--accounts-clerk--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
 desktop/app--activity--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
 
@@ -98,19 +98,19 @@ desktop/app--discover--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
 
 desktop/app--discover--sideways--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
 
-desktop/app--discover--wide--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--discover--wide--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/app--discover-search--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--discover-search--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/app--discover-search--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--discover-search--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/app--discover-search--sideways--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--discover-search--sideways--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/app--discover-search--wide--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--discover-search--wide--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/app--forgot-password--dark.png 69427b13da1a3e0a43c0bcf82c8312755f21f8a0
+desktop/app--forgot-password--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/app--forgot-password--light.png 69427b13da1a3e0a43c0bcf82c8312755f21f8a0
+desktop/app--forgot-password--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
 desktop/app--join-approve--dark.png 8ffd6fdf9c048b2aba4d888cba42a4bbcd8ce2da
 
@@ -160,17 +160,21 @@ desktop/app--link-callback--dark.png 404c3f3b9ae191c4d2a0422f2c9801742b11c982
 
 desktop/app--link-callback--light.png 404c3f3b9ae191c4d2a0422f2c9801742b11c982
 
-desktop/app--my-taste--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--my-taste--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/app--my-taste--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--my-taste--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/app--my-taste--sideways--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--my-taste--sideways--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/app--my-taste--wide--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--my-taste--wide--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/app--narrator-page--dark.png 20f2e77727ef0ecf0962a7e09f0646ce126d06ae
+desktop/app--my-taste-stores--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/app--narrator-page--light.png 20f2e77727ef0ecf0962a7e09f0646ce126d06ae
+desktop/app--my-taste-stores--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
+
+desktop/app--narrator-page--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
+
+desktop/app--narrator-page--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
 desktop/app--now-playing--dark.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
@@ -352,17 +356,17 @@ desktop/app--settings-sign-in-provider--dark.png bfa09bde4ac9f9d0965b1e761b7e323
 
 desktop/app--settings-sign-in-provider--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
 
-desktop/app--sign-in--dark.png 69427b13da1a3e0a43c0bcf82c8312755f21f8a0
+desktop/app--sign-in--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/app--sign-in--light.png 69427b13da1a3e0a43c0bcf82c8312755f21f8a0
+desktop/app--sign-in--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/app--sign-in--sideways--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--sign-in--sideways--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/app--sign-in--wide--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--sign-in--wide--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/app--sign-in-sso--dark.png 37eccdb56d93cfa31183b971bcd2d59053119cc2
+desktop/app--sign-in-sso--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/app--sign-in-sso--light.png 37eccdb56d93cfa31183b971bcd2d59053119cc2
+desktop/app--sign-in-sso--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
 desktop/app--status--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
 
@@ -392,13 +396,13 @@ desktop/app--welcome-join--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
 desktop/app--welcome-join--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
-desktop/app--wishlist--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--wishlist--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/app--wishlist--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--wishlist--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/app--wishlist--sideways--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--wishlist--sideways--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/app--wishlist--wide--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--wishlist--wide--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
 desktop/collector--agent-consent--dark.png 3429c8c8a1adaa73c6f969096b3a20df550da903
 
@@ -528,33 +532,33 @@ desktop/collector--sign-in--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
 desktop/collector--sign-in--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
-desktop/discover-mytaste--from-the-librarys-shelves--dark.png 4979b12439c033db62c5079877121c66f9f1306a
+desktop/discover-mytaste--from-the-librarys-shelves--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/discover-mytaste--from-the-librarys-shelves--light.png 4979b12439c033db62c5079877121c66f9f1306a
+desktop/discover-mytaste--from-the-librarys-shelves--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/discover-mytaste--new-interest--dark.png 353c542f5fa02d81522488dbf3d5dcfdc3aeae34
+desktop/discover-mytaste--new-interest--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/discover-mytaste--new-interest--light.png 353c542f5fa02d81522488dbf3d5dcfdc3aeae34
+desktop/discover-mytaste--new-interest--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/discover-mytaste--renamed-counting-more--dark.png 4979b12439c033db62c5079877121c66f9f1306a
+desktop/discover-mytaste--renamed-counting-more--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/discover-mytaste--renamed-counting-more--light.png 4979b12439c033db62c5079877121c66f9f1306a
+desktop/discover-mytaste--renamed-counting-more--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/discover-mytaste--strongest--dark.png 4979b12439c033db62c5079877121c66f9f1306a
+desktop/discover-mytaste--strongest--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/discover-mytaste--strongest--light.png 4979b12439c033db62c5079877121c66f9f1306a
+desktop/discover-mytaste--strongest--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/discover-mytastechart--bubbles--dark.png 353c542f5fa02d81522488dbf3d5dcfdc3aeae34
+desktop/discover-mytastechart--bubbles--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/discover-mytastechart--bubbles--light.png 353c542f5fa02d81522488dbf3d5dcfdc3aeae34
+desktop/discover-mytastechart--bubbles--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/discover-mytastechart--sunburst--dark.png 353c542f5fa02d81522488dbf3d5dcfdc3aeae34
+desktop/discover-mytastechart--sunburst--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/discover-mytastechart--sunburst--light.png 353c542f5fa02d81522488dbf3d5dcfdc3aeae34
+desktop/discover-mytastechart--sunburst--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/discover-mytastechart--treemap--dark.png 353c542f5fa02d81522488dbf3d5dcfdc3aeae34
+desktop/discover-mytastechart--treemap--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/discover-mytastechart--treemap--light.png 353c542f5fa02d81522488dbf3d5dcfdc3aeae34
+desktop/discover-mytastechart--treemap--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
 desktop/discover-tasteradar--four-axes--dark.png c9ba9d3c24dd4c4baabe5dd70a2bd91b438eedaa
 
@@ -868,25 +872,29 @@ desktop/website--security--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
 desktop/website--security--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
-phone/accounts-librarystores--connected--dark.png 8604f6a57f2681b06d757cb5f9cec22814c338f2
+phone/accounts-librarystores--connected--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-phone/accounts-librarystores--connected--light.png 8604f6a57f2681b06d757cb5f9cec22814c338f2
+phone/accounts-librarystores--connected--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-phone/accounts-librarystores--not-allowed--dark.png 8604f6a57f2681b06d757cb5f9cec22814c338f2
+phone/accounts-librarystores--not-allowed--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-phone/accounts-librarystores--not-allowed--light.png 8604f6a57f2681b06d757cb5f9cec22814c338f2
+phone/accounts-librarystores--not-allowed--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-phone/accounts-librarystores--signing-in--dark.png 8604f6a57f2681b06d757cb5f9cec22814c338f2
+phone/accounts-librarystores--signing-in--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-phone/accounts-librarystores--signing-in--light.png 8604f6a57f2681b06d757cb5f9cec22814c338f2
+phone/accounts-librarystores--signing-in--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-phone/accounts-librarystores--unreachable--dark.png 8604f6a57f2681b06d757cb5f9cec22814c338f2
+phone/accounts-librarystores--unreachable--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-phone/accounts-librarystores--unreachable--light.png 8604f6a57f2681b06d757cb5f9cec22814c338f2
+phone/accounts-librarystores--unreachable--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-phone/app--account-menu--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--account-menu--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-phone/app--account-menu--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--account-menu--full--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
+
+phone/app--account-menu--full--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
+
+phone/app--account-menu--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
 phone/app--account-menu-operator--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
 
@@ -896,17 +904,21 @@ phone/app--account-menu-operator--full--light.png bfa09bde4ac9f9d0965b1e761b7e32
 
 phone/app--account-menu-operator--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
 
-phone/app--accounts--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--accounts--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-phone/app--accounts--full--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--accounts--full--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-phone/app--accounts--full--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--accounts--full--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-phone/app--accounts--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--accounts--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-phone/app--accounts-clerk--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--accounts-clerk--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-phone/app--accounts-clerk--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--accounts-clerk--full--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
+
+phone/app--accounts-clerk--full--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
+
+phone/app--accounts-clerk--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
 phone/app--activity--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
 
@@ -982,23 +994,23 @@ phone/app--clerk-callback--light.png 404c3f3b9ae191c4d2a0422f2c9801742b11c982
 
 phone/app--discover--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
 
-phone/app--discover--full--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--discover--full--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-phone/app--discover--full--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--discover--full--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
 phone/app--discover--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
 
-phone/app--discover-search--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--discover-search--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-phone/app--discover-search--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--discover-search--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-phone/app--forgot-password--dark.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
+phone/app--forgot-password--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-phone/app--forgot-password--full--dark.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
+phone/app--forgot-password--full--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-phone/app--forgot-password--full--light.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
+phone/app--forgot-password--full--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-phone/app--forgot-password--light.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
+phone/app--forgot-password--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
 phone/app--join-approve--dark.png 8ffd6fdf9c048b2aba4d888cba42a4bbcd8ce2da
 
@@ -1064,19 +1076,27 @@ phone/app--link-callback--dark.png 404c3f3b9ae191c4d2a0422f2c9801742b11c982
 
 phone/app--link-callback--light.png 404c3f3b9ae191c4d2a0422f2c9801742b11c982
 
-phone/app--my-taste--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--my-taste--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-phone/app--my-taste--full--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--my-taste--full--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-phone/app--my-taste--full--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--my-taste--full--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-phone/app--my-taste--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--my-taste--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
+
+phone/app--my-taste-stores--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
+
+phone/app--my-taste-stores--full--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
+
+phone/app--my-taste-stores--full--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
+
+phone/app--my-taste-stores--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
 phone/app--narrator-page--dark.png 20f2e77727ef0ecf0962a7e09f0646ce126d06ae
 
-phone/app--narrator-page--full--dark.png 20f2e77727ef0ecf0962a7e09f0646ce126d06ae
+phone/app--narrator-page--full--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-phone/app--narrator-page--full--light.png 20f2e77727ef0ecf0962a7e09f0646ce126d06ae
+phone/app--narrator-page--full--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
 phone/app--narrator-page--light.png 20f2e77727ef0ecf0962a7e09f0646ce126d06ae
 
@@ -1332,21 +1352,21 @@ phone/app--settings-sign-in-provider--full--light.png bfa09bde4ac9f9d0965b1e761b
 
 phone/app--settings-sign-in-provider--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
 
-phone/app--sign-in--dark.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
+phone/app--sign-in--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-phone/app--sign-in--full--dark.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
+phone/app--sign-in--full--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-phone/app--sign-in--full--light.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
+phone/app--sign-in--full--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-phone/app--sign-in--light.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
+phone/app--sign-in--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-phone/app--sign-in-sso--dark.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
+phone/app--sign-in-sso--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-phone/app--sign-in-sso--full--dark.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
+phone/app--sign-in-sso--full--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-phone/app--sign-in-sso--full--light.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
+phone/app--sign-in-sso--full--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-phone/app--sign-in-sso--light.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
+phone/app--sign-in-sso--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
 phone/app--status--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
 
@@ -1380,9 +1400,13 @@ phone/app--welcome-join--dark.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
 
 phone/app--welcome-join--light.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
 
-phone/app--wishlist--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--wishlist--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-phone/app--wishlist--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--wishlist--full--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
+
+phone/app--wishlist--full--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
+
+phone/app--wishlist--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
 phone/collector--agent-consent--dark.png 3429c8c8a1adaa73c6f969096b3a20df550da903
 
@@ -1512,21 +1536,21 @@ phone/collector--sign-in--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
 phone/collector--sign-in--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
-phone/discover-mytaste--from-the-librarys-shelves--dark.png 4979b12439c033db62c5079877121c66f9f1306a
+phone/discover-mytaste--from-the-librarys-shelves--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-phone/discover-mytaste--from-the-librarys-shelves--light.png 4979b12439c033db62c5079877121c66f9f1306a
+phone/discover-mytaste--from-the-librarys-shelves--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-phone/discover-mytaste--new-interest--dark.png 353c542f5fa02d81522488dbf3d5dcfdc3aeae34
+phone/discover-mytaste--new-interest--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-phone/discover-mytaste--new-interest--light.png 353c542f5fa02d81522488dbf3d5dcfdc3aeae34
+phone/discover-mytaste--new-interest--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-phone/discover-mytaste--renamed-counting-more--dark.png 4979b12439c033db62c5079877121c66f9f1306a
+phone/discover-mytaste--renamed-counting-more--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-phone/discover-mytaste--renamed-counting-more--light.png 4979b12439c033db62c5079877121c66f9f1306a
+phone/discover-mytaste--renamed-counting-more--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-phone/discover-mytaste--strongest--dark.png 4979b12439c033db62c5079877121c66f9f1306a
+phone/discover-mytaste--strongest--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-phone/discover-mytaste--strongest--light.png 4979b12439c033db62c5079877121c66f9f1306a
+phone/discover-mytaste--strongest--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
 phone/discover-mytastechart--bubbles--dark.png 353c542f5fa02d81522488dbf3d5dcfdc3aeae34
 
