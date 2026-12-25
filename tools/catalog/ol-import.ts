@@ -36,7 +36,7 @@ import {
   InflateError,
   type Checkpoint,
 } from "./inflate.ts";
-import { indexKey, SCHEMES, INDEX_SHARDS } from "./identifiers.ts";
+import { indexKey, isWorkScheme, SCHEMES, INDEX_SHARDS } from "./identifiers.ts";
 import { openLibraryEditionId, openLibraryPersonId, openLibraryWorkId } from "./ids.ts";
 import {
   buildRun,
@@ -574,7 +574,8 @@ function pushDescription(
 /**
  * Index rows of one dump line.
  *
- * - An edition gets one row per identifier, pointing at itself, and the
+ * - An edition gets one row per identifier, pointing at itself (or at its
+ *   work, for a scheme that numbers works: isWorkScheme), and the
  *   exact and phonetic keys of its title (and of its title with its
  *   subtitle) and of its series, pointing at its work, so the partition
  *   sort folds the editions of a work into one row per name. An edition
@@ -633,16 +634,13 @@ async function lineRows(line: string, skipped: SkipCounts): Promise<LineRows | u
   const out = emptyRows("edition");
   const edition = await openLibraryEditionId(record.olid);
   const cid = edition.bytes;
-  for (const row of await Promise.all(
-    record.identifiers.map(async (id) => ({
-      key: await indexKey(id),
-      scheme: SCHEMES[id.scheme],
-      cid,
-    })),
-  ))
-    out.rows.push(row);
   const work = record.works[0];
   const workId = work === undefined ? undefined : await openLibraryWorkId(work);
+  for (const id of record.identifiers) {
+    const names = isWorkScheme(id.scheme) ? workId?.bytes : cid;
+    if (names !== undefined)
+      out.rows.push({ key: await indexKey(id), scheme: SCHEMES[id.scheme], cid: names });
+  }
   const authors = await Promise.all(record.authors.map(openLibraryPersonId));
   const json = recordJson(editionData(record, workId, authors));
   if (json !== undefined)

@@ -24,7 +24,7 @@ plugin. The design is in the
 | `b2-replies.ts` | Sans-IO checks of the B2 replies the bucket uses: session hosts and bucket id, listings, upload URLs |
 | `claims.ts` | Durable Object that records generation claims once (B2 has no conditional writes) |
 | `ids.ts`                     | Catalog ids: minting, text form, buckets                                                                  |
-| `identifiers.ts`             | Identifier normalization (ISBN, OCLC, LCCN, Open Library, ASIN, LibriVox) and index keys                            |
+| `identifiers.ts`             | Identifier normalization (ISBN, OCLC, LCCN, Open Library, ASIN, LibriVox, Project Gutenberg, Goodreads, LibraryThing) and index keys |
 | `names.ts`                   | Name normalization and the exact and phonetic keys of the name index                                      |
 | `name-request.ts`            | Sans-IO parser for autocomplete request bodies                                                            |
 | `name-runs.ts`               | Sorted name entries the import writes between steps, with sparse indexes                                  |
@@ -41,6 +41,8 @@ plugin. The design is in the
 | `ol-dump.ts`                 | Sans-IO parser for Open Library dump lines                                                                |
 | `wikidata-dump.ts`           | Sans-IO parser and text filters for Wikidata dump lines                                                   |
 | `wikidata-facts.ts`          | Wikidata facts filed under identifier index keys and catalog ids, their files, manifest and answers                       |
+| `librivox-feed.ts` | Sans-IO parser for pages of LibriVox's catalog feed |
+| `librivox-records.ts` | LibriVox recordings as catalog records: their works, narrators and chapters, files and manifest |
 | `inflate.ts`                 | Resumable gzip decoder that stops at DEFLATE block boundaries                                             |
 | `parquet-index.ts`           | The identifier index as Parquet files: writing and lookups by row group                                   |
 | `index-runs.ts`              | Packed, sorted index rows the import writes between steps                                                 |
@@ -50,7 +52,7 @@ plugin. The design is in the
 | `scripts/import-local.ts`     | Runs the Open Library import on a workstation, from downloaded dumps into a folder laid out like the bucket |
 | `scripts/export-texts.ts`    | Writes each work's embedding text from the joined record files                                            |
 | `scripts/pack-vectors.ts`    | Packs an embedding job's vectors into files and prints the manifest entry                                 |
-| `scripts/filter-wikidata.ts` | Filters a Wikidata dump to books and the people, series, genres and awards they link to                   |
+| `scripts/filter-wikidata.ts` | Filters a Wikidata dump to books and the people, series, genres, awards, languages and works they link to, and the people LibriVox numbers |
 | `wikidata-job-protocol.ts` | What the Wikidata import object and job say to each other, and the object's steps |
 | `wikidata-import.ts` | The Durable Object that runs the Wikidata import job in its Container |
 | `Dockerfile` | The Wikidata import job's Container image |
@@ -58,6 +60,9 @@ plugin. The design is in the
 | `wikipedia-plot.ts` | Sans-IO reader for Wikipedia article replies and the plot sections kept in book facts |
 | `scripts/fetch-plots.ts` | Reads the plot section of each kept book's English Wikipedia article |
 | `scripts/pack-wikidata.ts`   | Packs the filtered Wikidata entities into facts files, record files and their manifest                                  |
+| `scripts/pack-support.ts` | What the packing scripts share: lookups in a catalog generation on disk, and sorted runs merged into record files |
+| `scripts/fetch-librivox.ts` | Downloads LibriVox's catalog feed into a folder of pages |
+| `scripts/pack-librivox.ts` | Packs those pages into LibriVox record files and their manifest |
 
 ## Develop
 
@@ -100,6 +105,20 @@ again. Upload `index/`, `names/`, `records/` and `claims/`, then
 missing. The November 2026 dumps need about 140 GB of free disk: 18 GB of
 dumps, 70 GB of scratch files and 50 GB of output (scaled up from a
 sample run).
+
+The LibriVox recordings are built the same way. The download takes about
+half an hour and goes on where it stopped when run again; the pack joins
+the recordings to a catalog generation on disk and to the output of
+`scripts/filter-wikidata.ts`:
+
+```bash
+node scripts/fetch-librivox.ts <pages folder>
+node scripts/pack-librivox.ts <pages folder> <out folder> librivox-2026-12-25 <catalog folder> ol-2026-11-30 <Wikidata filter folder>
+```
+
+Upload `librivox/<generation>/`, then `librivox/manifest.json` last. Pack
+again whenever the catalog generation or the Wikidata filter output
+changes, since either can tie more recordings to their works.
 
 To measure a dump sample, download an editions dump (or its first tens of
 megabytes) from Open Library and run:

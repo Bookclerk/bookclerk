@@ -10,6 +10,12 @@ import { importSecret, verifyToken, type Tier } from "./access.ts";
 import { b2Bucket, bucketConfig, type BucketEnv, type CatalogBucket } from "./bucket.ts";
 import { formatPrefix, MAX_BODY, parseLookupRequest } from "./lookup-request.ts";
 import { MAX_NAME_BODY, parseNameRequest } from "./name-request.ts";
+import {
+  LIBRIVOX_MANIFEST_KEY,
+  parseLibrivoxManifest,
+  type LibrivoxManifest,
+} from "./librivox-records.ts";
+import type { NameFile } from "./name-files.ts";
 import { keyBytes, type RecordAnswer } from "./records.ts";
 import { formatId } from "./ids.ts";
 import { parseVectorManifest, VECTOR_MANIFEST_KEY, type VectorManifest } from "./vector-files.ts";
@@ -167,6 +173,35 @@ const secrets = new Map<string, Promise<CryptoKey>>();
 /** Footers parsed in this isolate. */
 const footers = new FooterCache();
 
+/** The LibriVox manifest last read, and when. */
+let librivoxCache: { manifest: LibrivoxManifest | undefined; at: number } | undefined;
+
+/**
+ * The live LibriVox manifest, read again after MANIFEST_TTL seconds.
+ *
+ * @param bucket - The catalog bucket.
+ * @param now - Current time in seconds.
+ * @returns The manifest, or undefined when there is none or it is malformed.
+ */
+async function liveLibrivoxManifest(
+  bucket: CatalogBucket,
+  now: number,
+): Promise<LibrivoxManifest | undefined> {
+  if (librivoxCache !== undefined && now - librivoxCache.at < MANIFEST_TTL)
+    return librivoxCache.manifest;
+  let manifest: LibrivoxManifest | undefined;
+  const bytes = await bucket.get(LIBRIVOX_MANIFEST_KEY);
+  if (bytes !== undefined) {
+    try {
+      manifest = parseLibrivoxManifest(JSON.parse(new TextDecoder().decode(bytes)));
+    } catch {
+      manifest = undefined;
+    }
+  }
+  librivoxCache = { manifest, at: now };
+  return manifest;
+}
+
 /** The manifest last read, and when. */
 let manifestCache: { manifest: Manifest | undefined; at: number } | undefined;
 
@@ -244,6 +279,20 @@ async function liveFactManifest(
 }
 
 /**
+ * The other sources' record files, read beside Open Library's.
+ *
+ * @param wikidata - The live Wikidata manifest.
+ * @param librivox - The live LibriVox manifest.
+ * @returns Each source's files.
+ */
+function recordLayers(
+  wikidata: FactManifest | undefined,
+  librivox: LibrivoxManifest | undefined,
+): (readonly NameFile[])[] {
+  return [wikidata?.records, librivox?.records].filter((files) => files !== undefined);
+}
+
+/**
  * Bytes as base64.
  *
  * @param bytes - The bytes.
@@ -313,14 +362,19 @@ async function records(request: Request, env: Env, deps: Deps): Promise<Response
   if (!parsed.ok) return json({ error: parsed.reason }, 400);
   const manifest = await liveManifest(deps.bucket, now);
   if (manifest === undefined) return reply("catalog not loaded\n", 503);
-  // Wikidata's own rows of the records, when its import has published any.
+  // The other sources' own rows of the records, when their imports have published any.
   const wikidata = await liveFactManifest(deps.bucket, now);
+  const librivox = await liveLibrivoxManifest(deps.bucket, now);
+  const sources = {
+    ...(wikidata === undefined ? {} : { wikidata: wikidata.generation }),
+    ...(librivox === undefined ? {} : { librivox: librivox.generation }),
+  };
   const results = await lookupRecords(
     parsed.request.prefixes,
     manifest,
     deps.readBlock,
     footers,
-    wikidata === undefined ? [] : [wikidata.records],
+    recordLayers(wikidata, librivox),
   );
   const out: Record<string, RecordAnswer[]> = {};
   const truncated: string[] = [];
@@ -331,7 +385,7 @@ async function records(request: Request, env: Env, deps: Deps): Promise<Response
   return json(
     {
       generation: manifest.generation,
-      ...(wikidata === undefined ? {} : { sources: { wikidata: wikidata.generation } }),
+      ...(Object.keys(sources).length === 0 ? {} : { sources }),
       records: out,
       truncated,
     },
@@ -501,9 +555,10 @@ async function mcp(request: Request, env: Env, deps: Deps): Promise<Response> {
     case "call": {
       const manifest = await liveManifest(deps.bucket, now);
       const wikidata = await liveFactManifest(deps.bucket, now);
+      const librivox = await liveLibrivoxManifest(deps.bucket, now);
       const answer = await answerMcp(parsed.id, parsed.method, parsed.tool, parsed.arguments, {
         manifest,
-        layers: wikidata === undefined ? [] : [wikidata.records],
+        layers: recordLayers(wikidata, librivox),
         readBlock: deps.readBlock,
         footers,
       });

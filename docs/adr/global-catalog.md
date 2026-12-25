@@ -59,7 +59,11 @@ every record the id it had before without reading the old one, even when
 Open Library has moved an edition to another work. Such an edition keeps
 a bucket of its own rather than its work's, and its work's record lists
 it, so reading a work with its imported editions can touch more than one
-bucket's files.
+bucket's files. Other sources derive ids the same way from their own
+keys: a Wikidata series from `wd:Q…`, a LibriVox recording from
+`librivox:47`, and a person only LibriVox names from
+`librivox-author:431` or `librivox-reader:14`, since LibriVox numbers
+authors and readers apart.
 
 ### Storage: published files in B2, fast-changing data in D1
 
@@ -70,7 +74,7 @@ once.
 A Backblaze B2 bucket holds Apache Parquet files with no public access,
 as immutable generations plus hourly delta files:
 
-- the bases imported from Open Library, Wikidata and Podcast Index
+- the bases imported from Open Library, Wikidata, LibriVox and Podcast Index
   (works, expressions, editions, people, series and their relations);
 - the identifier and name indexes, vectors and descriptions;
 - contributed facts once they vest (vesting takes days of corroboration);
@@ -79,7 +83,8 @@ as immutable generations plus hourly delta files:
 
 Each set of files has a top-level prefix and a manifest of its own, so
 one source's rebuild never rewrites another's. Beside the sets described
-below (`index/`, `names/`, `records/`, `vectors/` and `wikidata/`), these
+below (`index/`, `names/`, `records/`, `vectors/`, `wikidata/` and
+`librivox/`), these
 names are reserved for sets that are designed and not built: `fingerprints/`
 (a recording's audio fingerprint, keyed by its digest), `postings/` (the
 index from fingerprint hashes to recordings), `sketches/` and
@@ -189,7 +194,15 @@ Identifiers are normalized to one spelling before anything else touches
 them: ISBN-10s become ISBN-13s and both check digits are verified, OCLC
 numbers lose their `ocm`/`ocn`/`(OCoLC)` prefixes and leading zeros, LCCNs
 follow the Library of Congress normalization, Open Library keys and
-ASINs keep one case, and a LibriVox book id is its digits.
+ASINs keep one case, and a LibriVox, Project Gutenberg, Goodreads or
+LibraryThing number is its digits.
+
+Every scheme names an edition but one: LibraryThing gives all editions of
+a book one number, so its rows hold the id of the edition's work
+(`isWorkScheme` in `identifiers.ts`), and an edition with no work gets no
+such row. A Goodreads number here is the one in a book page's address,
+which names an edition; Goodreads' separate work numbers come only from
+Wikidata's facts.
 
 The index key is the first 16 bytes of SHA-256 over `scheme:value`. Rows
 (key, scheme, catalog id) are sorted by key and split into 4,096 files by
@@ -320,7 +333,9 @@ An entry is one source's statement about one record, and its kind names
 the source (`RECORD_SOURCES` in `records.ts`): the kinds above are Open
 Library's; Wikidata's facts about a work, an edition and a person, a
 series and a series' link to one of its works are Wikidata's; a work's or
-edition's plot and a person's bio are Wikipedia's. Three more codes (22 to 24) are kept for vested
+edition's plot and a person's bio are Wikipedia's; a recording, its
+chapters, a work's links to its recordings and a person only LibriVox
+names (31 to 35) are [LibriVox's](#librivox-import). Three more codes (22 to 24) are kept for vested
 contributed claims, and four (26 to 29) for what audio fingerprints show
 about recordings: two editions holding the same recording, the map of
 positions between them, a segment that recurs across recordings, and a
@@ -351,7 +366,9 @@ catalog id.
   print, ebook or audio, pages, its work's and authors' catalog ids,
   series statements as written and split into series name and place
   (`inSeries`: `Sun eater -- Book one` is `Sun eater`, place `1`),
-  languages, cover ids and identifiers. A work record holds its title,
+  languages, cover ids and identifiers, and for a translation the
+  languages it was translated from (`translatedFrom`, Open Library's
+  `translated_from`). A work record holds its title,
   authors and subjects (from the works dump, which is optional), a
   person record its name and other names.
 - A work's or edition's description is an entry of its own under the
@@ -384,7 +401,9 @@ catalog id.
   may want, not which one. It reads the same prefix from Wikidata's
   record files when that import has published any, joins their entries
   onto the records (`wikidata`, `plot`, a series' `works`) and adds
-  `resolved`; the answer's `sources` names the Wikidata generation read.
+  `resolved`. LibriVox's record files are read the same way. The answer's
+  `sources` names the Wikidata and LibriVox generations read, and a
+  record whose `data` is not Open Library's names its `source`.
   Each prefix reads at most two row groups of each source's files, a
   budget of its own, so its answer does not depend on the other prefixes
   in the batch. The answer's `truncated` lists any prefix whose read
@@ -578,16 +597,17 @@ cache warm:
 
 A second import reads Wikidata's weekly JSON dump (CC0, about 130
 to 150 GB gzip) through the same resumable decoder and keeps only
-book-related items: those with an Open Library ID (P648) or an ISBN (P212,
-P957), and the people and series they link to. It adds what Open Library
+book-related items: those with an Open Library ID (P648), an ISBN (P212,
+P957) or a Project Gutenberg number (P2034), and the people and series
+they link to. It adds what Open Library
 is weak on: series and their order (P179, P1545), Wikipedia articles,
 authority ids for people (VIAF P214, ISNI P213), their pen names
 (P742), awards (P166), genres
 (P136) and original publication dates (P577).
 
-`wikidata-dump.ts` reads the dump's lines. A book is an item with an ISBN
-or an Open Library edition or work id; an author's Open Library id makes
-a person, not a book. Each entity keeps its English (or multilingual)
+`wikidata-dump.ts` reads the dump's lines. A book is an item with an
+ISBN, an Open Library edition or work id or a Project Gutenberg number;
+an author's Open Library id makes a person, not a book. Each entity keeps its English (or multilingual)
 label, English Wikipedia title, instance-of classes, identifiers,
 authors, series with their ordinals, genres, awards, the earliest
 publication date at the precision given, VIAF ids, ISNIs and pen
@@ -597,8 +617,23 @@ format it names agrees) and page count (P1104); deprecated statements
 are dropped. For an ISBN that both imports describe, a reader takes
 Wikidata's format over the Open Library edition's `media`: Open Library
 sometimes lists an ebook's ISBN on a print edition. The first pass keeps books, the second
-the people, series, genres and awards they link to, which `entityIdHint`
-finds without parsing the line.
+the people, series, genres, awards, languages and original works they
+link to, which `entityIdHint` finds without parsing the line, and every
+person LibriVox numbers, whether or not a book links to them.
+
+Two more groups of facts tie the catalog to other sites and to a book's
+other languages:
+
+- **Other sites' ids** (`external`, at most eight of a kind). A book's
+  are its Project Gutenberg (P2034), Goodreads (P2969) and Goodreads
+  work (P8383) and LibraryThing (P1085) numbers; a person's are their
+  Project Gutenberg (P1938), Goodreads (P2963), LibraryThing (P7400)
+  and LibriVox author (P1899) and reader (P14217) ids. Each kind has a
+  name of its own because a site numbers editions, works and people
+  apart.
+- **Translations.** An item's languages (P407; a work's own is its
+  original language), its translators (P655) and the work it is an
+  edition or translation of (P629, only when it names one).
 
 `wikidata-facts.ts` files each entity twice. Imported records derive
 their catalog ids from Open Library keys, so an entity that names an Open
@@ -617,7 +652,8 @@ Wikidata often describes a book on an item that carries an ISBN or an
 edition id, while what it says (genres, series, authors, awards) holds
 for the work. So the pack also files those facts under each such
 edition's work, read from the edition's record, as a kind of their own:
-without the edition's date, format and page count, and naming the
+without what is the edition's own (its date, format, page count,
+languages, translators, Gutenberg and Goodreads numbers), and naming the
 edition. A reader takes them only when the work has no facts stated
 about itself, and of several the one with the smallest Wikidata id. The
 plot of such an item's article is carried to the work the same way,
@@ -715,6 +751,66 @@ pass: some tens of thousands of articles at about two requests a second.
 That is under a dollar of Container memory time per pass (estimated, not
 measured), and Wikipedia's API charges nothing.
 
+### LibriVox import
+
+LibriVox publishes its finished recordings, more than twenty thousand
+public-domain audiobooks read by volunteers, through a
+[public JSON feed](https://librivox.org/api/info). It is the one open
+source of audio editions with narrators and timed chapters, so each
+recording becomes an audio edition of the catalog.
+
+`scripts/fetch-librivox.ts` downloads the feed in pages of 500 books, ten
+seconds apart as LibriVox asks callers to go easy, and goes on where it
+stopped when run again. `scripts/pack-librivox.ts` then parses the pages
+(`librivox-feed.ts`) and writes record files and a manifest of LibriVox's
+own (`librivox-records.ts`) under `librivox/`. Both run on a workstation;
+no Workflow or Container runs them.
+
+A recording's edition record holds the fields every edition's does and:
+
+- `recording`: its length in seconds, its narrators (those who read
+  longest first, each with a catalog id and the name credited), which
+  recording of the text it is when LibriVox has several (`version`),
+  whether a cast reads it (`dramatic`) and the Internet Archive item that
+  holds its files (`archive`);
+- `translators` and `genres` as LibriVox lists them;
+- `textYear`, the year the text was published, kept apart from
+  `published` because it is not the recording's;
+- `readFrom`, the Project Gutenberg text it was read from. It is not one
+  of the edition's `identifiers`, since the number names the ebook.
+
+Its chapters are an entry of their own, `{"chapters": [[start, title],
+…], "seconds"}`, with each start the sum of the lengths before it. When a
+section has no length, or the lengths together differ from the
+recording's by more than 2%, some start would be wrong, so the recording
+gets no chapters.
+
+**Which work a recording is of** follows the rule for all works: an
+identifier decides, never a title alone.
+
+1. The catalog editions listed under the recording's LibriVox number or
+   its text's Gutenberg number, and the Wikidata items with that
+   Gutenberg number, lead to works.
+2. Only those whose title agrees with the recording's (as the name index
+   spells it, without a subtitle) count. A Gutenberg number often names a
+   collection the recording took one piece from, and spam editions in
+   Open Library copy other books' numbers.
+3. When exactly one work is left, the recording's `work` is that work and
+   the work lists the recording among its `editions`.
+4. Otherwise the recording names no work. Up to four works that remain,
+   or that share its author and title, are listed as `maybeWorks`, and
+   each of them lists the recording as `maybeEditions`. A later import, a
+   contributed identifier or an audio fingerprint can settle those.
+
+**Who a person is** follows it too. An author, translator or reader is
+the Open Library author Wikidata ties their LibriVox number to; anyone
+else gets a record of their own holding the name (and an author's years),
+and is not merged with an Open Library author of the same name.
+
+The feed drops the leading article from titles, which the address of the
+book's page keeps, so the parser puts it back; it reads `(version 2)` and
+`(dramatic reading)` at the end of a title as facts rather than words.
+
 ### Podcast Index import
 
 Podcast Index publishes its feeds as a weekly SQLite database (about
@@ -762,6 +858,10 @@ node's identity. No IP addresses are stored.
   Library's description is the fallback where no store description is
   corroborated; it is CC0 at its source but is served as a description
   entry like the others.
+- LibriVox's recordings are in the public domain. The feed states no
+  licence for its text, so the import keeps the facts (titles, credits,
+  lengths, genres) and leaves out the descriptions, which volunteers
+  write or copy from elsewhere.
 - Wikipedia plot summaries and people's bios (their articles'
   introductions) are stored with the Wikidata rows under
   CC BY-SA 4.0, Wikipedia's own licence, with the article title and
@@ -796,8 +896,8 @@ in the plugin contract and all three SDKs together.
   later contribution batches and the plugin's reads) ships with fuzz
   tests in the Worker's own language, checked against an independent
   oracle: `inflate.ts` against `node:zlib`, `ol-dump.ts`,
-  `identifiers.ts` and `names.ts` against independent checks of their
-  output.
+  `librivox-feed.ts`, `identifiers.ts` and `names.ts` against independent
+  checks of their output.
 - A node's lookup is one Worker request per batch of up to 50; the Worker
   takes a cached footer and one or two cached range reads per lookup.
 - The licensing questions (terms of service for the dataset, database

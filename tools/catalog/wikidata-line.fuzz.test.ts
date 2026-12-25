@@ -17,8 +17,10 @@ import { MAX_ITEMS, MAX_TEXT } from "./ol-dump.ts";
 import { choose, mutate, rng, seeds } from "./test-support/fuzz.ts";
 import {
   entityIdHint,
+  EXTERNAL_IDS,
   FORMATS,
   mayBeBook,
+  mayBeLibrivoxPerson,
   parseBookLine,
   parseEntityLine,
   type WikidataEntity,
@@ -41,6 +43,10 @@ const FRAGMENTS = [
   '"P212"',
   '"P957"',
   '"P50"',
+  '"P2034"',
+  '"P1899"',
+  '"P629"',
+  '"tolkienjrr"',
   '"P1545"',
   '"OL1W"',
   '"0306406152"',
@@ -149,14 +155,17 @@ function checkShape(e: WikidataEntity, label: string): void {
 }
 
 /**
- * How many of an entity's identifiers mark a book: ISBNs and Open Library
- * edition or work ids.
+ * How many of an entity's identifiers mark a book: ISBNs, Open Library
+ * edition or work ids and Project Gutenberg numbers.
  *
  * @param e - The entity.
  * @returns The count.
  */
 function bookIds(e: WikidataEntity): number {
-  return e.identifiers.filter((i) => i.scheme === "isbn" || /[MW]$/.test(i.value)).length;
+  return (
+    e.identifiers.filter((i) => i.scheme === "isbn" || /[MW]$/.test(i.value)).length +
+    (e.external ?? []).filter(([scheme]) => scheme === "gutenberg").length
+  );
 }
 
 /**
@@ -200,6 +209,21 @@ function check(line: string, label: string): void {
   add("olid", valuesOf(claims, "P648"));
   add("isbn", [...valuesOf(claims, "P212"), ...valuesOf(claims, "P957")]);
   assert.deepEqual(e.identifiers, ids, `${label}: identifiers`);
+  // Links and other sites' ids are absent, not empty, when there are none.
+  const some = <T>(l: T[]): T[] | undefined => (l.length === 0 ? undefined : l);
+  assert.deepEqual(e.languages, some(firstDistinct(items("P407"))), `${label}: languages`);
+  assert.deepEqual(e.translators, some(firstDistinct(items("P655"))), `${label}: translators`);
+  const parents = firstDistinct(items("P629"));
+  assert.equal(e.editionOf, parents.length === 1 ? parents[0] : undefined, `${label}: edition of`);
+  const external = Object.entries(EXTERNAL_IDS).flatMap(([scheme, p]) => {
+    const valid = scheme === "librarythingAuthor" ? /^[a-z0-9][a-z0-9-]{0,63}$/ : /^[1-9]\d{0,8}$/;
+    const strings = valuesOf(claims, p).filter((x): x is string => typeof x === "string");
+    const kept = firstDistinct(strings.filter((x) => valid.test(x))).slice(0, 8);
+    return kept.map((x) => [scheme, x]);
+  });
+  assert.deepEqual(e.external, some(external), `${label}: other sites' ids`);
+  if (external.some(([scheme]) => scheme?.startsWith("librivox")))
+    assert.ok(mayBeLibrivoxPerson(line), `${label}: missed LibriVox person`);
   // A format only when every known one agrees; pages only when one count.
   const formats = new Set(
     firstDistinct(items("P437")).flatMap((q) => (FORMATS.has(q) ? [FORMATS.get(q)] : [])),

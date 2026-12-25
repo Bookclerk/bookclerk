@@ -45,7 +45,7 @@ export const TOOLS: readonly ToolSpec[] = [
     name: "lookup_identifier",
     title: "Look up an identifier",
     description:
-      "Finds the catalog editions an identifier belongs to (ISBN-10 or -13, OCLC number, LCCN, Open Library id or ASIN) and returns their records. Ids listed under incomplete were cut short by the read budget, so their records may be missing or partial.",
+      "Finds the catalog editions an identifier belongs to (ISBN-10 or -13, OCLC number, LCCN, Open Library id, ASIN, or a LibriVox, Project Gutenberg or Goodreads book number; a LibraryThing number finds the work) and returns their records. Ids listed under incomplete were cut short by the read budget, so their records may be missing or partial.",
     inputSchema: {
       type: "object",
       properties: {

@@ -19,26 +19,13 @@
 // <out folder>/wikidata/manifest.json. Copy wikidata/ to the bucket,
 // generation files first and the manifest last.
 
-import {
-  createReadStream,
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { open } from "node:fs/promises";
+import { createReadStream, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 
-import { parquetReadObjects, type AsyncBuffer } from "hyparquet";
-
-import { indexKey, SCHEMES } from "../identifiers.ts";
-import { openLibraryEditionId, parseId } from "../ids.ts";
-import { RECORD_LAYOUT, streamNameFiles, type NameFile } from "../name-files.ts";
-import { buildNameRun, mergeNameStreams, type NameEntry, type RunPieces } from "../name-runs.ts";
-import { capLinks, RECORD_KINDS, recordKey } from "../records.ts";
+import type { Identifier } from "../identifiers.ts";
+import { openLibraryEditionId } from "../ids.ts";
+import { recordKey } from "../records.ts";
 import type { WikidataEntity } from "../wikidata-dump.ts";
 import {
   FACTS_GENERATION_PATTERN,
@@ -50,15 +37,13 @@ import {
   type CatalogJoins,
 } from "../wikidata-facts.ts";
 import { parseBioFact, parsePlotFact, type PlotFact } from "../wikipedia-plot.ts";
+import { editionSummaries, idsByIdentifier, Packing } from "./pack-support.ts";
 
 /** Entities sorted together before a run is spilled to disk. */
 const RUN_ENTITIES = 200_000;
 
 /** Most catalog editions one ISBN is joined to. */
 const MAX_ISBN_EDITIONS = 8;
-
-/** Bytes read from a spilled run at a time while merging. */
-const PIECE = 1024 * 1024;
 
 const [books, linkedPath, outFolder, generation, plotsPath, catalog, catalogGeneration, biosPath] =
   process.argv.slice(2);
@@ -118,31 +103,6 @@ const plots = await factsOf(plotsPath, parsePlotFact);
 const bios = await factsOf(biosPath, parseBioFact);
 
 /**
- * A local file read whole, as hyparquet reads it.
- *
- * @param path - The file.
- * @returns The file.
- */
-function wholeFile(path: string): AsyncBuffer {
-  const bytes = readFileSync(path);
-  const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-  return { byteLength: buffer.byteLength, slice: (start, end) => buffer.slice(start, end) };
-}
-
-/**
- * The Parquet files of a folder, in name order.
- *
- * @param folder - The folder.
- * @returns Their paths.
- */
-function parquetFiles(folder: string): string[] {
-  return readdirSync(folder)
-    .filter((name) => name.endsWith(".parquet"))
-    .sort()
-    .map((name) => join(folder, name));
-}
-
-/**
  * Reads what the pack joins from a catalog generation on disk: the
  * editions each of the books' ISBNs belongs to, from the identifier
  * index, and the work of each edition the books reach, from its record.
@@ -152,47 +112,24 @@ function parquetFiles(folder: string): string[] {
  * @returns The lookups recordEntries takes.
  */
 async function catalogJoins(folder: string, of: string): Promise<CatalogJoins> {
-  // Index keys of the books' ISBNs, in hex, to the ISBN.
-  const wanted = new Map<string, string>();
+  const isbns: Identifier[] = [];
   const reach = new Set<string>();
   for await (const book of entities(books as string))
     for (const id of book.identifiers) {
-      if (id.scheme === "isbn") wanted.set(recordKey(await indexKey(id)), id.value);
+      if (id.scheme === "isbn") isbns.push(id);
       else if (id.scheme === "olid" && id.value.endsWith("M"))
         reach.add(recordKey((await openLibraryEditionId(id.value)).bytes));
     }
-  const editions = new Map<string, Uint8Array[]>();
-  for (const path of parquetFiles(join(folder, "index", of))) {
-    const file = wholeFile(path);
-    for (const row of await parquetReadObjects({ file, utf8: false })) {
-      const { key, scheme, cid } = row;
-      if (scheme !== SCHEMES.isbn || !(key instanceof Uint8Array) || !(cid instanceof Uint8Array))
-        continue;
-      const isbn = wanted.get(recordKey(key));
-      if (isbn === undefined || cid.length !== 16) continue;
-      const list = editions.get(isbn);
-      // An ISBN on a great many editions says nothing about any one of them.
-      if (list === undefined) editions.set(isbn, [cid]);
-      else if (list.length < MAX_ISBN_EDITIONS) list.push(cid);
-      reach.add(recordKey(cid));
-    }
-  }
-  const works = new Map<string, Uint8Array>();
-  for (const path of parquetFiles(join(folder, "records", of))) {
-    const file = wholeFile(path);
-    for (const row of await parquetReadObjects({ file, utf8: false })) {
-      const { key, name, kind } = row;
-      if (kind !== RECORD_KINDS.edition || typeof key !== "string" || !reach.has(key)) continue;
-      if (typeof name !== "string") continue;
-      const named = (JSON.parse(name) as { work?: unknown }).work;
-      const work = typeof named === "string" ? parseId(named) : undefined;
-      if (work?.kind === "work") works.set(key, work.bytes);
-    }
-  }
+  const editions = await idsByIdentifier(folder, of, isbns, MAX_ISBN_EDITIONS);
+  for (const list of editions.values()) for (const cid of list) reach.add(recordKey(cid));
+  const found = await editionSummaries(folder, of, reach);
   console.log(
-    `${wanted.size} ISBNs, ${editions.size} in the catalog, ${reach.size} editions, ${works.size} with a work`,
+    `${isbns.length} ISBNs, ${editions.size} in the catalog, ${reach.size} editions, ${found.size} read`,
   );
-  return { editionsOf: (isbn) => editions.get(isbn) ?? [], workOf: (key) => works.get(key) };
+  return {
+    editionsOf: (isbn) => editions.get(`isbn:${isbn}`) ?? [],
+    workOf: (key) => found.get(key)?.work,
+  };
 }
 
 if (catalog !== undefined && catalogGeneration === undefined)
@@ -205,34 +142,11 @@ const joins =
 const runFolder = join(outFolder, "runs");
 mkdirSync(runFolder, { recursive: true });
 
-/** One sorted set being packed: its pending entries and spilled runs. */
-interface Packing {
-  /** Name of the set in run file names. */
-  readonly name: string;
-  /** Paths of the runs spilled so far. */
-  readonly runs: string[];
-  /** Entries not yet spilled. */
-  pending: NameEntry[];
-}
-
 /** The facts keyed by identifier. */
-const byIdentifier: Packing = { name: "facts", runs: [], pending: [] };
+const byIdentifier = new Packing(runFolder, "facts");
 /** Wikidata's rows of the catalog's records, keyed by catalog id. */
-const byId: Packing = { name: "records", runs: [], pending: [] };
+const byId = new Packing(runFolder, "records");
 let count = 0;
-
-/**
- * Sorts a set's pending entries and spills them as one run.
- *
- * @param set - The set.
- */
-function spill(set: Packing): void {
-  if (set.pending.length === 0) return;
-  const path = join(runFolder, `${set.name}-${String(set.runs.length).padStart(5, "0")}.run`);
-  writeFileSync(path, buildNameRun(set.pending));
-  set.runs.push(path);
-  set.pending = [];
-}
 
 /**
  * Adds one entity's entries to both sets, spilling a run of each every
@@ -242,70 +156,19 @@ function spill(set: Packing): void {
  * @param role - Whether it is filed as a book or as a person.
  */
 async function add(entity: WikidataEntity, role: "book" | "person"): Promise<void> {
-  for (const e of await factEntries(entity, role, linked, plots)) byIdentifier.pending.push(e);
-  for (const e of await recordEntries(entity, role, linked, plots, joins, bios))
-    byId.pending.push(e);
+  byIdentifier.add(await factEntries(entity, role, linked, plots));
+  byId.add(await recordEntries(entity, role, linked, plots, joins, bios));
   if (++count % RUN_ENTITIES === 0) {
-    spill(byIdentifier);
-    spill(byId);
+    byIdentifier.spill();
+    byId.spill();
   }
 }
 
 for await (const book of entities(books)) await add(book, "book");
 for (const entity of linked.values()) await add(entity, "person");
-spill(byIdentifier);
-spill(byId);
 
-/**
- * A spilled run, read in pieces.
- *
- * @param path - The run's file.
- * @returns Its pieces.
- */
-function pieces(path: string): RunPieces {
-  let handle: Awaited<ReturnType<typeof open>> | undefined;
-  return async () => {
-    handle ??= await open(path);
-    const buffer = new Uint8Array(PIECE);
-    const { bytesRead } = await handle.read(buffer, 0, PIECE);
-    if (bytesRead > 0) return buffer.subarray(0, bytesRead);
-    await handle.close();
-    return undefined;
-  };
-}
-
-/**
- * Merges a set's runs into its files.
- *
- * @param set - The set.
- * @param pathOf - Path of the set's n-th file.
- * @param cap - Whether a key's links are capped (the record files).
- * @returns The files written, in key order.
- */
-async function writeFiles(
-  set: Packing,
-  pathOf: (generation: string, index: number) => string,
-  cap: boolean,
-): Promise<NameFile[]> {
-  const files: NameFile[] = [];
-  const merged = mergeNameStreams(set.runs.map(pieces));
-  for await (const file of streamNameFiles(
-    cap ? capLinks(merged) : merged,
-    undefined,
-    undefined,
-    RECORD_LAYOUT,
-  )) {
-    const path = pathOf(generation as string, files.length);
-    const target = join(outFolder as string, path);
-    mkdirSync(dirname(target), { recursive: true });
-    writeFileSync(target, file.bytes);
-    files.push({ path, first: file.first, size: file.bytes.length });
-  }
-  return files;
-}
-
-const files = await writeFiles(byIdentifier, factFilePath, false);
-const records = await writeFiles(byId, factRecordPath, true);
+const files = await byIdentifier.write(outFolder, (n) => factFilePath(generation, n), false);
+const records = await byId.write(outFolder, (n) => factRecordPath(generation, n), true);
 rmSync(runFolder, { recursive: true });
 mkdirSync(join(outFolder, dirname(FACTS_MANIFEST_KEY)), { recursive: true });
 writeFileSync(

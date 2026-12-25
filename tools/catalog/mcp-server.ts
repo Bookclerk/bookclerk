@@ -3,7 +3,7 @@
 // routes read. The transport checks are in mcp-request.ts, the tools'
 // argument checks in mcp-tools.ts.
 
-import { compareBytes, indexKey, SCHEMES } from "./identifiers.ts";
+import { compareBytes, indexKey, isWorkScheme, SCHEMES } from "./identifiers.ts";
 import { formatId, type CatalogId } from "./ids.ts";
 import { MCP_ERRORS, MCP_VERSION, META_SERVER, type McpError, type McpId } from "./mcp-request.ts";
 import { checkToolCall, TOOLS, type ToolCall } from "./mcp-tools.ts";
@@ -128,16 +128,15 @@ async function runTool(
     case "lookup_identifier": {
       const key = await indexKey(call.identifier);
       const rows = await lookupPrefixes([keyPrefix(key)], manifest, ctx.readBlock, ctx.footers);
-      const editions = [...rows.values()]
+      const kind = isWorkScheme(call.identifier.scheme) ? "work" : "edition";
+      const ids = [...rows.values()]
         .flat()
         .filter(
           (r) => compareBytes(r.key, key) === 0 && r.scheme === SCHEMES[call.identifier.scheme],
         )
-        .map((r): CatalogId => ({ kind: "edition", bytes: r.cid }));
+        .map((r): CatalogId => ({ kind, bytes: r.cid }));
       const read =
-        editions.length === 0
-          ? { records: [], incomplete: [] }
-          : await recordsFor(editions, ctx, manifest);
+        ids.length === 0 ? { records: [], incomplete: [] } : await recordsFor(ids, ctx, manifest);
       return { identifier: call.identifier, ...read };
     }
     case "search_names": {

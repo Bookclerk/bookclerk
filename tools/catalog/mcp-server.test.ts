@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
-import { indexKey, indexShard, INDEX_SHARDS, normalize } from "./identifiers.ts";
+import { compareBytes, indexKey, indexShard, INDEX_SHARDS, normalize } from "./identifiers.ts";
 import { formatId } from "./ids.ts";
 import { MCP_ERRORS, MCP_VERSION, META_SERVER } from "./mcp-request.ts";
 import { answerMcp, SERVER_INFO, type McpContext } from "./mcp-server.ts";
@@ -24,14 +24,23 @@ const key = await indexKey(isbn);
 const edition = Uint8Array.of(0x44, 0x55, 0x60, ...new Array<number>(13).fill(1));
 const work = Uint8Array.of(0x44, 0x55, 0x6f, ...new Array<number>(13).fill(2));
 const person = Uint8Array.of(0x77, 0x88, 0x90, ...new Array<number>(13).fill(3));
+// LibraryThing numbers works: a number whose key falls in the ISBN's shard,
+// so one index file serves both.
 const shard = indexShard(key);
+let thing = { scheme: "librarything" as const, value: "1" };
+let thingKey = await indexKey(thing);
+for (let n = 2; indexShard(thingKey) !== shard; n++) {
+  thing = { ...thing, value: String(n) };
+  thingKey = await indexKey(thing);
+}
 const index = new Uint8Array(
   writeIndexFile(
     [
       { key, scheme: 1, cid: edition },
       // Same key under another scheme: not an ISBN match.
       { key, scheme: 2, cid: work },
-    ],
+      { key: thingKey, scheme: 9, cid: work },
+    ].sort((a, b) => compareBytes(a.key, b.key)),
     500,
   ),
 );
@@ -136,6 +145,18 @@ describe("MCP answers", () => {
     assert.deepEqual(JSON.parse(got.content[0]?.text ?? ""), got.structuredContent);
     const none = await call("lookup_identifier", { scheme: "isbn", value: "9781861972712" });
     assert.deepEqual(none.structuredContent?.["records"], []);
+  });
+
+  it("finds the work of an identifier that numbers works", async () => {
+    const got = await call("lookup_identifier", thing);
+    assert.deepEqual(got.structuredContent?.["records"], [
+      {
+        id: formatId({ kind: "work", bytes: work }),
+        type: "work",
+        data: { title: "Plato" },
+        editions: [formatId({ kind: "edition", bytes: edition })],
+      },
+    ]);
   });
 
   it("searches names and reads records by id", async () => {

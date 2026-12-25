@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
-import { compareBytes, indexKey, indexShard, normalize } from "./identifiers.ts";
+import { compareBytes, indexKey, indexShard, isWorkScheme, normalize } from "./identifiers.ts";
 
 describe("normalize", () => {
   it("turns ISBN-10s into ISBN-13s and checks check digits", () => {
@@ -47,6 +47,14 @@ describe("normalize", () => {
     assert.equal(normalize("librivox", "0471"), undefined);
     assert.equal(normalize("librivox", "1234567890"), undefined);
     assert.equal(normalize("asin", "B00\u00dfABCDE"), undefined);
+  });
+
+  it("reads other book sites' numbers, and knows which site numbers works", () => {
+    for (const scheme of ["gutenberg", "goodreads", "librarything"] as const) {
+      assert.deepEqual(normalize(scheme, " 1184 "), { scheme, value: "1184" });
+      assert.equal(normalize(scheme, "1184.Title"), undefined);
+      assert.equal(isWorkScheme(scheme), scheme === "librarything");
+    }
   });
 });
 

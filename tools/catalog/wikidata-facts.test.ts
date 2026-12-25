@@ -314,6 +314,38 @@ describe("Wikidata facts", () => {
     assert.equal(recordAnswers([direct, ...carriedRows])[0]?.resolved?.genres?.[0]?.value, "Q99");
   });
 
+  it("carries only what holds for the work from a translation to it", async () => {
+    const translation = parseBookLine(seed("wikidata_line", "translation.txt"));
+    assert.ok(translation);
+    const dumas = entity("librivox-author.txt");
+    assert.deepEqual(personFacts(dumas).external, dumas.external);
+    const edition = new Uint8Array(16).fill(7);
+    const work = new Uint8Array(16).fill(9);
+    const entries = await recordEntries(
+      { ...translation, identifiers: [{ scheme: "isbn", value: "9780618640157" }] },
+      "book",
+      new Map([["Q900002", { ...dumas, qid: "Q900002", label: "A Translator" }]]),
+      new Map(),
+      { editionsOf: () => [edition], workOf: () => work },
+    );
+    const read = (kind: number): BookFacts =>
+      JSON.parse(entries.find((e) => e.kind === kind)?.name ?? "{}") as BookFacts;
+    const own = read(RECORD_KINDS.editionFacts);
+    assert.deepEqual(own.languages, [{ qid: "Q1860" }]);
+    assert.deepEqual(own.translators, [{ qid: "Q900002", label: "A Translator" }]);
+    assert.deepEqual(own.editionOf, { qid: "Q191838" });
+    assert.equal(own.external?.length, 4);
+    const carried = read(RECORD_KINDS.workEditionFacts);
+    assert.equal(carried.languages, undefined);
+    assert.equal(carried.translators, undefined);
+    assert.equal(carried.editionOf, undefined);
+    // Numbers for the work go along; those for this edition stay.
+    assert.deepEqual(carried.external, [
+      ["goodreadsWork", "391568"],
+      ["librarything", "2414"],
+    ]);
+  });
+
   it("validates manifests", () => {
     const file = { path: factFilePath("wd-1", 1001), first: "00", size: 10 };
     assert.equal(file.path, "wikidata/wd-1/001-001.parquet");

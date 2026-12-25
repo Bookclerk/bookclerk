@@ -14,10 +14,26 @@ export const SCHEMES = {
   olid: 4,
   asin: 5,
   librivox: 6,
+  gutenberg: 7,
+  goodreads: 8,
+  librarything: 9,
 } as const;
 
 /** One identifier scheme. */
 export type Scheme = keyof typeof SCHEMES;
+
+/**
+ * Whether a scheme numbers works rather than editions. LibraryThing gives
+ * all editions of a book one number, so its index rows hold the id of the
+ * work; every other scheme's hold an edition's. (An Open Library id names
+ * whichever its letter says, and the index holds only editions' own.)
+ *
+ * @param scheme - The scheme.
+ * @returns True for a scheme whose index rows hold work ids.
+ */
+export function isWorkScheme(scheme: Scheme): boolean {
+  return scheme === "librarything";
+}
 
 /** A normalized identifier. */
 export interface Identifier {
@@ -133,13 +149,14 @@ export function normalizeAsin(raw: string): string | undefined {
 }
 
 /**
- * Normalizes a LibriVox book id: the number in a recording's catalog
- * page, up to nine digits without leading zeros.
+ * Normalizes an id that is a plain number, up to nine digits without
+ * leading zeros: a LibriVox recording, a Project Gutenberg ebook, a
+ * Goodreads book (an edition) or a LibraryThing work.
  *
  * @param raw - Untrusted text.
  * @returns The digits, or undefined.
  */
-export function normalizeLibrivox(raw: string): string | undefined {
+export function normalizeNumber(raw: string): string | undefined {
   const s = raw.trim();
   return /^[1-9]\d{0,8}$/.test(s) ? s : undefined;
 }
@@ -170,7 +187,10 @@ export function normalize(scheme: Scheme, raw: string): Identifier | undefined {
       value = normalizeAsin(raw);
       break;
     case "librivox":
-      value = normalizeLibrivox(raw);
+    case "gutenberg":
+    case "goodreads":
+    case "librarything":
+      value = normalizeNumber(raw);
       break;
   }
   return value === undefined ? undefined : { scheme, value };

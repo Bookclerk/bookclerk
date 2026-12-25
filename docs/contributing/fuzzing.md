@@ -2962,11 +2962,33 @@ The tests and corpora live in `tools/catalog/` (see the
   - Test and corpus: `wikidata-line.fuzz.test.ts`, `corpus/wikidata_line/`.
   - Oracle: a separate walk of the same JSON re-derives the id, the
     authors, the normalized identifiers, the format (only when every
-    known one agrees) and the page count (only when there is one); every
-    string and list stays
+    known one agrees), the page count (only when there is one), the
+    languages, translators and original work, and the other sites' ids;
+    every string and list stays
     within its cap and every other value has its one spelling; the text
     checks never name another id than the parser or keep a line that is
     not a book.
+- **LibriVox feed pages** (`parseLibrivoxPage` in `librivox-feed.ts`). It
+  reads each page of LibriVox's catalog feed, which
+  `scripts/pack-librivox.ts` turns into records.
+  - Test and corpus: `librivox-page.fuzz.test.ts`, `corpus/librivox_page/`.
+  - Oracle: a separate reading of the JSON accepts exactly the same pages
+    and finds the same finished books in them; each book's number, length
+    and section lengths are the feed's, its title is the feed's without
+    the marks at its end (and perhaps with the article its page's address
+    shows), every person kept carries a number the feed gives there and
+    appears once, and a Gutenberg number or archive item is part of the
+    address it was read from.
+- **LibriVox manifests** (`parseLibrivoxManifest` in
+  `librivox-records.ts`). It reads `librivox/manifest.json`, which an
+  operator publishes from `scripts/pack-librivox.ts`.
+  - Test and corpus: `librivox-manifest.fuzz.test.ts`,
+    `corpus/librivox_manifest/`.
+  - Oracle: an independent validator (version 1, a generation of
+    lowercase letters, digits and dashes, and files named
+    `ppp-fff.parquet` under the generation's folder with non-falling
+    first keys and positive sizes) accepts exactly the same documents and
+    yields the same files.
 - **Wikipedia article replies** (`parseArticleReply`, `plotSection` and
   `parsePlotFact` in `wikipedia-plot.ts`). They read the action API
   replies `scripts/fetch-plots.ts` gets for each book's English

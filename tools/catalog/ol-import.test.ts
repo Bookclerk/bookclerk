@@ -195,7 +195,9 @@ function dumpText(count: number, seed: number): string {
         rand() < 0.1 ? "" : `"works":[{"key":"/works/OL${1 + Math.floor(rand() * 50)}W"}],`;
       const authors =
         rand() < 0.3 ? `"authors":[{"key":"/authors/OL${1 + Math.floor(rand() * 40)}A"}],` : "";
-      const body = `{"title":"${title}"${subtitle}${series},${works}${authors}"lccn":["${n}"]${isbn}}`;
+      const sites =
+        n % 4 === 0 ? `,"identifiers":{"librarything":["${n}"],"goodreads":["${n}"]}` : "";
+      const body = `{"title":"${title}"${subtitle}${series},${works}${authors}"lccn":["${n}"]${isbn}${sites}}`;
       lines.push(`/type/edition\t/books/OL${n}M\t2\t2020-01-01\t${body}`);
     }
   }
@@ -348,11 +350,15 @@ async function expectedRows(text: string): Promise<Uint8Array> {
     if (!parsed.ok || parsed.record.type !== "edition") continue;
     const record = parsed.record;
     const cid = (await openLibraryEditionId(record.olid)).bytes;
-    for (const id of record.identifiers)
-      rows.push({ key: await indexKey(id), scheme: SCHEMES[id.scheme], cid });
     const work = record.works[0];
-    if (work === undefined) continue;
-    const workCid = (await openLibraryWorkId(work)).bytes;
+    const workCid = work === undefined ? undefined : (await openLibraryWorkId(work)).bytes;
+    for (const id of record.identifiers) {
+      // LibraryThing numbers works, so its rows name the work, if there is one.
+      const names = id.scheme === "librarything" ? workCid : cid;
+      if (names !== undefined)
+        rows.push({ key: await indexKey(id), scheme: SCHEMES[id.scheme], cid: names });
+    }
+    if (workCid === undefined) continue;
     for (const title of new Set([
       record.title,
       ...(record.subtitle === undefined ? [] : [`${record.title} ${record.subtitle}`]),
