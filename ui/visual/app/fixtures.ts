@@ -8,6 +8,8 @@
  * (openapi.ts) before the app sees it.
  */
 
+import { statsAnswers } from "./stats.ts";
+
 /** The fixed "now" every page is rendered at, ISO 8601 UTC. */
 export const NOW = "2026-01-15T12:00:00Z";
 
@@ -215,6 +217,192 @@ const SUGGESTIONS = [
   { title: "The Invisible Man", authors: "H. G. Wells", narrators: "Iris Vale", minutes: 300 },
 ].map((s, i) => ({ ...s, id: `w-s${i}`, key: `s${i}` }));
 
+/**
+ * What the stores answer to every catalog search, whatever its text: more
+ * than one store and price a book, a held book, one held in another
+ * recording, and some with little known about them.
+ */
+const STORE_RESULTS = [
+  {
+    key: "r-treasure",
+    title: "Treasure Island",
+    narrators: "Iris Vale",
+    minutes: 412,
+    genres: "Classics, Adventure",
+    rating: 4.6,
+    prices: { echo: 1299, libro: 1499 },
+    held: { id: "w-treasure", as: "this_edition" },
+  },
+  {
+    key: "s6",
+    title: "Kidnapped",
+    narrators: "Theo Marsh",
+    minutes: 520,
+    genres: "Classics, Adventure",
+    rating: 4.3,
+    series: "David Balfour",
+    position: "1",
+    prices: { echo: 1499 },
+  },
+  {
+    key: "r-jekyll",
+    title: "Strange Case of Dr Jekyll and Mr Hyde",
+    narrators: "Ada Quill",
+    minutes: 178,
+    genres: "Classics, Horror, Science Fiction & Fantasy",
+    rating: 4.4,
+    prices: { echo: 799, libro: 899, chirp: 299 },
+  },
+  {
+    key: "r-treasure-cast",
+    title: "Treasure Island: A Full-Cast Dramatisation",
+    narrators: "Theo Marsh, Iris Vale, Ada Quill and a full cast",
+    minutes: 265,
+    genres: "Adventure, Children's Audiobooks",
+    rating: 4.1,
+    prices: { libro: 1999 },
+    held: { id: "w-treasure", as: "other_edition" },
+  },
+  {
+    key: "r-catriona",
+    title: "Catriona",
+    narrators: "Theo Marsh",
+    minutes: 640,
+    genres: "Classics, Adventure",
+    rating: 3.9,
+    series: "David Balfour",
+    position: "2",
+    prices: { echo: 1499, libro: 1399, chirp: 499 },
+  },
+  {
+    key: "r-arrow",
+    title: "The Black Arrow",
+    narrators: "Iris Vale",
+    minutes: 545,
+    genres: "Historical Fiction, Adventure",
+    rating: 4,
+    prices: { echo: 1299, chirp: 399 },
+  },
+  {
+    key: "r-ballantrae",
+    title: "The Master of Ballantrae: A Winter's Tale",
+    narrators: "Ada Quill",
+    minutes: 560,
+    genres: "Classics",
+    rating: 4.2,
+    prices: { libro: 1699 },
+  },
+  {
+    key: "r-verses",
+    title: "A Child's Garden of Verses",
+    narrators: null,
+    minutes: 61,
+    genres: "Poetry",
+    rating: null,
+    prices: { echo: 499, libro: 599 },
+  },
+  {
+    key: "r-donkey",
+    title: "Travels with a Donkey in the Cévennes",
+    narrators: "Theo Marsh",
+    minutes: 236,
+    genres: "Travel & Tourism",
+    rating: 3.4,
+    prices: { chirp: 199 },
+  },
+  {
+    key: "r-nights",
+    title: "New Arabian Nights",
+    narrators: "Iris Vale",
+    minutes: 470,
+    genres: "Classics, Short Stories",
+    rating: 4.1,
+    prices: { echo: null },
+  },
+] as const;
+
+/**
+ * How well the search results match the owner's taste. The rest came
+ * without a match, which the page asks for.
+ */
+const STORE_MATCHES: Record<string, number> = {
+  s6: 92,
+  "r-jekyll": 86,
+  "r-catriona": 81,
+  "r-arrow": 67,
+  "r-verses": 34,
+};
+
+/** The match a page is told of when it asks for a result that came without one. */
+const LATE_MATCHES: Record<string, number> = {
+  "The Master of Ballantrae: A Winter's Tale": 74,
+};
+
+/**
+ * One store's offer for a search result.
+ *
+ * @param key - The result's key.
+ * @param source - The store.
+ * @param cents - Its price in cents, or null when only the page is known.
+ * @returns The purchase hint.
+ */
+function storeOffer(key: string, source: string, cents: number | null) {
+  return {
+    source,
+    product_id: `p-${key}`,
+    url: `https://${source}.example.com/p-${key}`,
+    price_cents: cents,
+    currency: "USD",
+    price_label: cents === null ? null : `$${(cents / 100).toFixed(2)}`,
+  };
+}
+
+/**
+ * A search result as the server sends it.
+ *
+ * @param r - The sample.
+ * @returns The search hit.
+ */
+function storeHit(r: (typeof STORE_RESULTS)[number]) {
+  const offers = Object.entries(r.prices).map(([s, cents]) => storeOffer(r.key, s, cents));
+  const held = "held" in r ? r.held : null;
+  return {
+    work_key: r.key,
+    title: r.title,
+    authors: "Robert Louis Stevenson",
+    narrators: r.narrators,
+    cover_path: `/api/covers/${r.key}`,
+    store_editions: offers.map(({ source, product_id }) => ({ source, product_id })),
+    sources: offers.map((offer) => offer.source),
+    length_minutes: r.minutes,
+    language: "en",
+    genres: r.genres,
+    rating_overall: r.rating,
+    rating_count: r.rating === null ? null : 410,
+    description: `<p>${r.title} by Robert Louis Stevenson. A public-domain classic of the sea, the heather and the inn at the edge of the cove, in a new unabridged recording made for listening by the fire.</p>`,
+    purchase_hints: offers,
+    ...("series" in r ? { series: r.series, series_index: r.position } : {}),
+    ...(r.key in STORE_MATCHES ? { taste_match: STORE_MATCHES[r.key] } : {}),
+    ...(held ? { in_library: held.as, library_work_id: held.id } : {}),
+  };
+}
+
+/** How well each of {@link SUGGESTIONS} matches the owner's taste on the wishlist, by its key. */
+const SUGGESTION_MATCHES: Record<string, number> = {
+  s0: 72,
+  s1: 91,
+  s2: 58,
+  s4: 83,
+  s5: 77,
+  s6: 64,
+};
+
+/** The match a sample title carries; nothing for one that is not known. */
+function storeMatch(key: string): { taste_match?: number } {
+  const match = SUGGESTION_MATCHES[key];
+  return match === undefined ? {} : { taste_match: match };
+}
+
 /** Cover colors, picked by a stable hash of the cover's key. */
 const PALETTE = [
   ["#1f3a5f", "#f3e5c6"],
@@ -235,7 +423,8 @@ const PALETTE = [
 function cover(key: string): Answer {
   const book = BOOKS.find((b) => b.edition === key);
   const suggestion = SUGGESTIONS.find((s) => s.key === key);
-  const title = book?.title ?? suggestion?.title ?? "";
+  const result = STORE_RESULTS.find((r) => r.key === key);
+  const title = book?.title ?? suggestion?.title ?? result?.title ?? "";
   let hash = 0;
   for (const ch of key) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
   const [bg, fg] = PALETTE[hash % PALETTE.length] ?? PALETTE[0];
@@ -452,6 +641,31 @@ const NODES = [
     include_branches: false,
     owner: { user_id: 3, display_name: "Kit Patron", role: "member" },
   },
+  {
+    node_id: "node-garage",
+    library_id: "lib-1",
+    created_at: ago(90 * DAY),
+    heartbeat_at: ago(3 * DAY),
+    software_version: "0.4.0",
+    schema_state: "current",
+    compatible: true,
+    target: "x86_64-unknown-linux-gnu",
+    labels: [],
+    implicit_labels: ["os:linux", "arch:x86_64"],
+    live: false,
+    runtime: {
+      label: "Garage server",
+      cpu_budget_percent: 50,
+      memory_budget_percent: 50,
+      schedulable: true,
+    },
+    status: { ...nodeStatus("node-garage", 200, 0), heartbeat_at: ago(3 * DAY) },
+    this_node: false,
+    kind: "shared",
+    relationship: "shared_branch",
+    owner_user_id: null,
+    owner: null,
+  },
 ];
 
 /** What every node list says the viewer may do. */
@@ -471,6 +685,8 @@ function suggestion(s: (typeof SUGGESTIONS)[number], i: number) {
     authors: s.authors,
     narrators: s.narrators,
     score: 0.9 - i * 0.05,
+    // The last one has not been measured.
+    ...(i < SUGGESTIONS.length - 1 ? { taste_match: 94 - i * 4 } : {}),
     reasons: [i % 2 ? "Narrated by someone you listen to" : "Popular with patrons"],
     purchase_hints: [
       {
@@ -557,6 +773,13 @@ function queries(body: unknown): string[] {
  */
 function hintsFor(title: string) {
   const t = TITLES.find((x) => x.title === title);
+  const result = STORE_RESULTS.find((r) => r.title === title);
+  if (!t && result) {
+    const hints = storeHit(result).purchase_hints;
+    const priced = hints.filter((h) => h.price_cents !== null);
+    const best = [...priced].sort((x, y) => x.price_cents! - y.price_cents!)[0] ?? hints[0]!;
+    return { hints, best, incomplete: false };
+  }
   if (!t) return { hints: [], best: null, incomplete: false };
   const hint = {
     source: t.store,
@@ -568,7 +791,8 @@ function hintsFor(title: string) {
     member_price_cents: 1199,
     member_price_label: "$11.99",
   };
-  return { hints: [hint], best: hint, incomplete: false };
+  // The member price is the viewer's own: they have an account there.
+  return { hints: [hint], best: hint, member_stores: [t.store], incomplete: false };
 }
 
 /**
@@ -631,7 +855,8 @@ function workDetail(id: string) {
         published_at: "2024-03-01",
         duration_minutes: b.minutes,
         acquire_status: b.status,
-        identifiers: [],
+        // The one book Audible knows, whose reviews its page shows.
+        identifiers: b.id === "w-hound" ? [{ scheme: "asin", value: HOUND_ASIN }] : [],
         languages: [{ language: "en", expression_id: `x-${b.id}` }],
         listings: [
           {
@@ -742,6 +967,64 @@ function manifest(editionId: string) {
 }
 
 /**
+ * How far the other patrons are in {@link manifest}'s five chapters: one
+ * done, one ahead and one behind the listener.
+ *
+ * @param editionId - The edition.
+ * @returns The listener's place and the others'.
+ */
+function editionPatrons(editionId: string) {
+  const duration = (BOOKS.find((x) => x.edition === editionId)?.minutes ?? 60) * 60_000;
+  const place = (share: number) => ({
+    finished: share === 1,
+    comparable: true,
+    chapter: share === 1 ? null : Math.floor(share * 5) + 1,
+    chapters_heard: Math.floor(share * 5),
+    position_ms: Math.round(duration * share),
+  });
+  return {
+    enabled: true,
+    sharing: true,
+    chapters: 5,
+    you: place(0.42),
+    safe_chapters: 1,
+    patrons: [
+      { patron: { user_id: 12, display_name: "Dana" }, place: place(1) },
+      { patron: { user_id: 13, display_name: "Eli" }, place: place(0.71) },
+      { patron: { user_id: 14, display_name: "Noor" }, place: place(0.3) },
+    ],
+  };
+}
+
+/**
+ * Where the listener stopped in earlier sittings with an edition.
+ *
+ * @param editionId - The edition.
+ * @returns Two places, the latest first.
+ */
+function heardPlaces(editionId: string) {
+  const duration = (BOOKS.find((x) => x.edition === editionId)?.minutes ?? 60) * 60_000;
+  return {
+    places: [
+      {
+        session_id: "heard-2",
+        position_ms: Math.round(duration * 0.33),
+        at: ago(DAY),
+        player: "app",
+        player_name: "Robin's phone",
+      },
+      {
+        session_id: "heard-1",
+        position_ms: Math.round(duration * 0.2),
+        at: ago(3 * DAY),
+        player: "web",
+        player_name: "Web (Firefox)",
+      },
+    ],
+  };
+}
+
+/**
  * The plugins Settings lists: an S3 destination the library scheduler
  * places on two storage nodes (expanded on one page to show its settings,
  * a table among them), the local folder, and a storefront not yet deployed
@@ -750,11 +1033,14 @@ function manifest(editionId: string) {
 const PLUGINS = [
   {
     id: "s3",
-    family: "destination",
+    family: "output",
+    name: "S3 output",
+    version: "0.2.0",
+    entrypoints: ["storage"],
     plugin_key: "s3",
-    provenance: "bundled",
     description: "Stores your audiobooks in an Amazon S3 bucket or any S3-compatible storage.",
-    display_name: "S3 storage",
+    provenance: "platform_bundled",
+    display_name: "S3 output",
     plugin_instance_id: "s3-default",
     is_default: true,
     config_revision: 4,
@@ -822,11 +1108,14 @@ const PLUGINS = [
   },
   {
     id: "local",
-    family: "destination",
+    family: "output",
+    name: "Local output",
+    version: "0.1.0",
+    entrypoints: ["storage"],
     plugin_key: "local",
-    provenance: "bundled",
     description: "Stores your audiobooks in a folder on this computer.",
-    display_name: "Local folder",
+    provenance: "platform_bundled",
+    display_name: "Local output",
     plugin_instance_id: "local-default",
     is_default: true,
     config_revision: 1,
@@ -853,8 +1142,11 @@ const PLUGINS = [
   {
     id: "echo",
     family: "source",
+    name: "Echo Books",
+    version: "0.4.0",
+    entrypoints: ["storefront"],
     plugin_key: "echo",
-    provenance: "bundled",
+    provenance: "platform_bundled",
     display_name: "Echo Books",
     plugin_instance_id: "echo-default",
     is_default: true,
@@ -862,6 +1154,87 @@ const PLUGINS = [
     deployment: null,
     present_on: [],
     settings: [],
+  },
+  {
+    id: "libro",
+    family: "source",
+    name: "Libro.fm",
+    version: "0.2.0",
+    entrypoints: ["storefront"],
+    plugin_key: "libro",
+    provenance: "platform_bundled",
+    plugin_instance_id: "libro-default",
+    is_default: true,
+    config_revision: 1,
+    deployment: {
+      deployment_id: "d-libro",
+      node_id: "node-main",
+      desired: "present",
+      revision: 1,
+      status: "healthy",
+      applied_config_revision: 1,
+      observed_at: ago(1),
+    },
+    present_on: ["node-main"],
+    settings: [
+      {
+        key: "audio_files",
+        label: "Audio files",
+        value: "m4b",
+        value_type: "string",
+        choices: [
+          { value: "m4b", label: "M4B when there is one" },
+          { value: "mp3", label: "MP3" },
+        ],
+      },
+      { key: "parallel", label: "Books checked at once", value: "4", value_type: "number" },
+    ],
+  },
+  {
+    id: "email",
+    family: "integration",
+    name: "Email (SMTP)",
+    version: "0.2.0",
+    entrypoints: ["notifier"],
+    plugin_key: "email",
+    provenance: "platform_bundled",
+    display_name: "Email",
+    plugin_instance_id: "email-1",
+    is_default: true,
+    config_revision: 1,
+    deployment: {
+      deployment_id: "d-email",
+      node_id: "node-main",
+      desired: "present",
+      revision: 1,
+      status: "healthy",
+      applied_config_revision: 1,
+      observed_at: ago(1),
+    },
+    present_on: ["node-main"],
+    deliverability_check: true,
+    settings: [
+      { key: "host", label: "Mail server", value: "smtp.example.org", value_type: "string" },
+      { key: "tls", label: "Encrypt the connection", value: "true", value_type: "boolean" },
+    ],
+  },
+  {
+    id: "sqlite",
+    family: "database",
+    name: "SQLite",
+    version: "0.1.0",
+    entrypoints: ["databaseAdapter"],
+    plugin_key: "sqlite",
+    provenance: "platform_bundled",
+    settings: [
+      { key: "database.sqlite.enabled", label: "Enabled", value: "true", value_type: "boolean" },
+      {
+        key: "database.sqlite.path",
+        label: "Library file",
+        value: "library.db",
+        value_type: "string",
+      },
+    ],
   },
 ];
 
@@ -929,14 +1302,18 @@ function reportLookup(id: string) {
 const ECHO_CONSENT = {
   plugin_id: "echo",
   plugin_key: "echo",
-  provenance: "bundled",
+  provenance: "platform_bundled",
   runtime: "workerd",
   request: {
     pluginKey: "echo",
     pluginId: "echo",
     entrypoints: ["catalog", "library", "download"],
-    producers: [],
-    consumers: [],
+    scopes: [
+      "activity.progress:read",
+      "activity.progress.identity:read",
+      "library.downloads:read",
+      "plugins.echo_price_dropped:write",
+    ],
     jobs: ["scan"],
     networkMode: "domains",
     domains: ["api.echo.example", "cdn.echo.example"],
@@ -956,6 +1333,41 @@ const ECHO_CONSENT = {
     compatibilityFlags: [],
     approvedAt: "",
   },
+  scopes: [
+    {
+      scope: "activity.progress:read",
+      sentence: "Know which books are started, finished or shelved, and how far along they are",
+      sensitive: true,
+      required: false,
+      reasons: ["Keeps your place in the Echo app."],
+      events: ["progress_updated"],
+    },
+    {
+      scope: "activity.progress.identity:read",
+      sentence: "See which patron it was",
+      sensitive: true,
+      required: false,
+      extends: "activity.progress:read",
+      reasons: ["Finds your Echo shelf."],
+      events: ["progress_updated"],
+    },
+    {
+      scope: "library.downloads:read",
+      sentence: "Know which books are downloaded or uploaded, and when",
+      sensitive: false,
+      required: true,
+      reasons: ["Tells Echo which books you have."],
+      events: ["book_acquired"],
+    },
+    {
+      scope: "plugins.echo_price_dropped:write",
+      sentence: "Send `echo_price_dropped` events, which other plugins can receive",
+      sensitive: false,
+      required: false,
+      reasons: [],
+      events: ["echo_price_dropped"],
+    },
+  ],
   covered: false,
   summary: ["Reach api.echo.example and cdn.echo.example", "Run a library scan job"],
   existing: null,
@@ -979,6 +1391,53 @@ const ECHO_CONSENT = {
   host_user_agent: "Bookclerk/0.4.0",
   setting_destinations: [],
 };
+
+/** What each plugin already allowed may reach, and its own colours when it has them. */
+const ALLOWED: Record<
+  string,
+  { name: string; domains: string[]; bg?: string; fg?: string; accent?: string }
+> = {
+  s3: { name: "S3 output", domains: ["s3.eu-central-1.amazonaws.com"] },
+  local: { name: "Local output", domains: [] },
+  libro: {
+    name: "Libro.fm",
+    domains: ["libro.fm", "cdn.libro.fm"],
+    bg: "#1F4E3D",
+    fg: "#F4F1EA",
+    accent: "#2F6B53",
+  },
+  email: { name: "Email", domains: [] },
+  sqlite: { name: "SQLite", domains: [] },
+};
+
+/**
+ * What a plugin may do: only the storefront still waits for an answer.
+ *
+ * @param id - The plugin.
+ * @returns Its consent.
+ */
+function pluginConsent(id: string) {
+  const allowed = ALLOWED[id];
+  if (!allowed) return { ...ECHO_CONSENT, plugin_id: id, plugin_key: id };
+  const { name, domains, bg = null, fg = null, accent = null } = allowed;
+  const request = {
+    ...ECHO_CONSENT.request,
+    pluginKey: id,
+    pluginId: id,
+    networkMode: domains.length > 0 ? "domains" : "deny",
+    domains,
+    manifestDomains: domains,
+  };
+  return {
+    ...ECHO_CONSENT,
+    plugin_id: id,
+    plugin_key: id,
+    request,
+    existing: { ...request, approvedAt: "2025-11-03T12:00:00Z" },
+    covered: true,
+    brand: { name, bg, fg, accent, logo: null },
+  };
+}
 
 /**
  * A stand-in for the authenticator QR code: a fixed pattern of squares in
@@ -1038,6 +1497,19 @@ const MATCHES: Record<string, number> = {
   "w-moby": 58,
   "w-alice": 31,
 };
+
+/**
+ * The average match of a series' or person's sample books, as the server
+ * gives it: none below two known ones.
+ *
+ * @param matches - Each book's match, where it is known.
+ * @returns The field to add to the answer.
+ */
+function averageMatch(matches: readonly (number | undefined)[]): { taste_match?: number } {
+  const known = matches.filter((m) => m !== undefined);
+  if (known.length < 2) return {};
+  return { taste_match: Math.round(known.reduce((sum, m) => sum + m, 0) / known.length) };
+}
 
 /** Where the owner is in the books they started; the operator listens to none. */
 const LISTENING: Record<
@@ -1380,9 +1852,7 @@ function observabilityTrace(): Answer {
         ],
         truncated: false,
       },
-      partial: [
-        { node: "6f1c2d3e-4b5a-6978-8a9b-0c1d2e3f4a5b", reason: "did not answer within 8 s" },
-      ],
+      partial: [{ node: "node-kit", reason: "did not answer within 8 s" }],
     },
   };
 }
@@ -1419,6 +1889,8 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         taste_chart: "treemap",
         show_taste_match: true,
         library_layout: "shelves",
+        store_search_layout: "covers",
+        discover_layout: "spotlight",
       },
     }),
     "PATCH /api/preferences": () => ({
@@ -1433,6 +1905,8 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         taste_chart: "treemap",
         show_taste_match: true,
         library_layout: "shelves",
+        store_search_layout: "covers",
+        discover_layout: "spotlight",
       },
     }),
     "GET /api/portal/sources": () => ({ json: { sources: SOURCES } }),
@@ -1444,6 +1918,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
             title: "Picked for you",
             subtitle: "From what you finished lately",
             items: SUGGESTIONS.slice(0, 5).map(suggestion),
+            total: SUGGESTIONS.length,
           },
           {
             id: "more-by",
@@ -1460,8 +1935,31 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         computed_at: ago(30),
       },
     }),
+    "GET /api/discover/shelves/for-you": () => ({
+      json: {
+        shelf: {
+          id: "for-you",
+          title: "Picked for you",
+          subtitle: "From what you finished lately",
+          items: SUGGESTIONS.map(suggestion),
+          total: SUGGESTIONS.length,
+        },
+        state: "ready",
+        computed_at: ago(30),
+      },
+    }),
     "GET /api/wishlist": () => ({
-      json: SUGGESTIONS.slice(1, 3).map((s, i) => ({
+      json: [
+        ...[...SUGGESTIONS.slice(1, 3), ...SUGGESTIONS.slice(5, 7)].map((s) => ({
+          ...s,
+          book: undefined,
+        })),
+        // Two wishes the library has bought since: one to play, one waiting.
+        ...["w-alice", "w-sherlock"].map((id) => {
+          const book = BOOKS.find((b) => b.id === id)!;
+          return { ...book, key: id, book };
+        }),
+      ].map((s, i) => ({
         id: 100 + i,
         uuid: `00000000-0000-4000-8000-00000000010${i}`,
         title: s.title,
@@ -1474,6 +1972,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         length_minutes: s.minutes,
         language: "en",
         sources: [],
+        ...storeMatch(s.key),
         store_editions: [{ source: "echo", product_id: `p-${s.key}` }],
         purchase_hints: [
           {
@@ -1486,6 +1985,15 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         ],
         created_at: ago((i + 2) * DAY),
         updated_at: ago((i + 2) * DAY),
+        ...(s.book
+          ? {
+              arrival: {
+                acquire_status: s.book.status,
+                ...(s.book.status === "acquired" ? { play_edition_id: s.book.edition } : {}),
+                is_started: false,
+              },
+            }
+          : {}),
       })),
     }),
     "GET /api/request-queue": () => ({
@@ -1497,6 +2005,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         authors: s.authors,
         cover_path: `/api/covers/${s.key}`,
         wish_count: 3 - i,
+        ...storeMatch(s.key),
         wishers: USERS.slice(0, 3 - i).map((u) => ({
           user_id: u.id,
           display_name: u.display_name,
@@ -1515,6 +2024,14 @@ function signedIn(viewer: "owner" | "operator"): Routes {
     }),
     "GET /api/library/works/meaning": () => ({
       json: { search: "ready", similar: "ready" },
+    }),
+    "POST /api/discover/taste/matches": (body) => ({
+      json: {
+        matches: ((body as { books?: { title?: string }[] } | null)?.books ?? []).map(
+          (book) => LATE_MATCHES[book.title ?? ""] ?? null,
+        ),
+        pending: false,
+      },
     }),
     "POST /api/discover/taste/radar": () => ({
       json: {
@@ -1641,6 +2158,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
           id: "job-3",
           kind: "acquire",
           status: "running",
+          node_id: "node-main",
           detail: "62%",
           progress: "62%",
           attempt_count: 1,
@@ -1753,8 +2271,9 @@ function signedIn(viewer: "owner" | "operator"): Routes {
             source: "echo",
             plugin_key: "echo",
             label: "Robin",
-            connection_status: "connected",
+            connection_status: "active",
             source_enabled: true,
+            scan: { enabled: true, checked_at: ago(12), title_count: 9 },
             brand: SOURCES[0]?.brand ?? null,
             pace: {
               mode: "store",
@@ -1779,8 +2298,9 @@ function signedIn(viewer: "owner" | "operator"): Routes {
             source: "libro",
             plugin_key: "libro",
             label: null,
-            connection_status: "needs_login",
+            connection_status: "revoked",
             source_enabled: true,
+            scan: { enabled: false, checked_at: ago(9 * DAY), title_count: 4 },
             brand: SOURCES[1]?.brand ?? null,
             pace: {
               mode: "store",
@@ -1796,7 +2316,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
     "GET /api/library-status": () => ({
       json: {
         library: {
-          nodes: 2,
+          nodes: 3,
           live: 2,
           drained: 0,
           branch_nodes: 1,
@@ -1857,6 +2377,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
       },
     }),
     "GET /api/users": () => ({ json: { users: USERS } }),
+    ...statsAnswers(NOW_MS, BOOKS.map(workSummary)),
     "GET /api/notifications/account-mail": () => ({
       json: {
         plugin_instance_id: "email-1",
@@ -1884,6 +2405,13 @@ function signedIn(viewer: "owner" | "operator"): Routes {
       },
     }),
     "GET /api/auth/sessions": () => ({ json: { sessions: SESSIONS } }),
+    "GET /api/sharing": () => ({
+      json: {
+        places: { library: true, me: true },
+        stats: { library: true, me: true },
+        reviews: { library: true, me: true },
+      },
+    }),
     "GET /api/users/default-controls": () => ({
       json: {
         controls: {
@@ -2095,6 +2623,47 @@ function signedIn(viewer: "owner" | "operator"): Routes {
       const titles = queries(body);
       return { json: { results: titles.map(metaFor), incomplete: titles.map(() => false) } };
     },
+    // The Hound is rated in three places, every other title at one store.
+    "POST /api/discover/title-ratings": (body) => {
+      const title = (body as { title?: string } | null)?.title ?? "";
+      const held = title === "The Hound of the Baskervilles";
+      return {
+        json: {
+          sources: [
+            {
+              source: "audible",
+              name: "Audible",
+              overall: 4.6,
+              performance: 4.7,
+              story: 4.5,
+              rating_count: 12840,
+              review_count: 932,
+            },
+            ...(held
+              ? [
+                  { source: "libro", name: "Libro.fm", overall: 4.8, rating_count: 214 },
+                  {
+                    source: "openlibrary",
+                    name: "Open Library",
+                    overall: 4.1,
+                    rating_count: 3051,
+                  },
+                ]
+              : []),
+          ],
+        },
+      };
+    },
+    "POST /api/discover/title-reviews": () => ({
+      json: {
+        asin: HOUND_ASIN,
+        reviews: STORE_REVIEWS,
+        page: 1,
+        page_size: 20,
+        has_more: false,
+        sort_by: "MostHelpful",
+      },
+    }),
     // Every title has a sample: a held book's own, else a store's, so the
     // details show the sample control.
     "POST /api/discover/title-sample": (body) => {
@@ -2106,6 +2675,14 @@ function signedIn(viewer: "owner" | "operator"): Routes {
       };
     },
     "GET /api/diagnostics/reports": () => ({ json: { reports: [] } }),
+    "GET /api/playback/queue": () => ({
+      json: { works: [BOOKS[4], BOOKS[3]].flatMap((b) => (b ? [workSummary(b)] : [])) },
+    }),
+    "PUT /api/playback/queue": (body) => {
+      const { works } = body as { works: string[] };
+      const books = works.flatMap((id) => BOOKS.filter((b) => workSummary(b).id === id));
+      return { json: { works: books.map(workSummary) } };
+    },
     "POST /api/playback/sessions": (body) => {
       const id = (body as { edition_id?: string } | null)?.edition_id ?? "";
       const m = manifest(id);
@@ -2220,6 +2797,15 @@ function signedIn(viewer: "owner" | "operator"): Routes {
       },
     }),
     "GET /api/me/linked-libraries": () => ({ json: { libraries: [] } }),
+    "GET /api/me/connected-services": () => ({ json: { accounts: [], changes: [] } }),
+    "POST /api/me/connected-services/pending": () => ({
+      json: {
+        plugin_key: "platform:bookclerk/discord-bot",
+        plugin_name: "Discord bot",
+        label: "@robin on Discord",
+        display_name: "Robin Reader",
+      },
+    }),
     "POST /api/me/linked-libraries/callback": () => ({
       json: {
         library_id: "lib-ana",
@@ -2231,31 +2817,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
     }),
     "GET /api/discover/search": () => ({
       json: {
-        items: SUGGESTIONS.filter((s) => s.authors === "Robert Louis Stevenson")
-          .concat(SUGGESTIONS.slice(0, 2))
-          .map((s, i) => ({
-            work_key: s.key,
-            title: s.title,
-            authors: s.authors,
-            narrators: s.narrators,
-            cover_path: `/api/covers/${s.key}`,
-            store_editions: [{ source: i % 2 ? "libro" : "echo", product_id: `p-${s.key}` }],
-            sources: [i % 2 ? "libro" : "echo"],
-            length_minutes: s.minutes,
-            language: "en",
-            genres: "Fiction, Classics",
-            rating_overall: 4.3,
-            rating_count: 410,
-            purchase_hints: [
-              {
-                source: i % 2 ? "libro" : "echo",
-                product_id: `p-${s.key}`,
-                price_cents: 1499,
-                currency: "USD",
-                price_label: "$14.99",
-              },
-            ],
-          })),
+        items: STORE_RESULTS.map(storeHit),
         page_size: 24,
         has_more: false,
         next_cursor: null,
@@ -2264,16 +2826,54 @@ function signedIn(viewer: "owner" | "operator"): Routes {
     }),
     "GET /api/settings": () => ({
       json: {
-        settings: { "media.isolation": "required", "plugins.isolation": "required" },
+        settings: {
+          "daemon.auth.enabled": "true",
+          "daemon.listen": "127.0.0.1:8787,[::1]:8787",
+          "library.auto_acquire": "false",
+          "library.upgrade_quality": "true",
+          "library.upgrade_daily_limit": "2",
+          "media.isolation": "required",
+          "plugins.isolation": "required",
+          "plugins.jail.extra_processes": "2",
+          "plugins.jail.memory_mib": "",
+          "output.format": "enriched_m4b",
+          "output.naming_profile": "audiobookshelf",
+          "output.folder_template": "",
+          "output.file_template": "",
+          "output.cover_size": "native",
+          "output.chapter_json": "off",
+          "output.fixup_metadata": "true",
+          "output.download_cover": "true",
+          "output.download_pdf": "true",
+          "output.create_cue": "false",
+          "output.save_metadata_json": "false",
+          "output.multi_destination": "sync_missing",
+          "output.missing_files": "mark_missing",
+          "output.overwrite_existing": "false",
+          "output.widevine": "true",
+          "output.xhe_aac": "false",
+          "output.keep_codec_in_m4b": "false",
+        },
         effective: {
           "media.isolation": "required",
           "plugins.isolation": "required",
-          "daemon.listen": "127.0.0.1:8787",
+          "daemon.listen": "127.0.0.1:8787,[::1]:8787",
+          "node.id": "node-main",
+          "runtime.sources.libro-default.loaded": "true",
+          "runtime.integrations.email-1.loaded": "true",
         },
         plugins: PLUGINS,
         host_cpu_cores_max: 4,
         jail_cpu_cores: null,
         output_revision: 1,
+        output_example: {
+          folders: [
+            "Jules Verne",
+            "Extraordinary Voyages",
+            "6 - Twenty Thousand Leagues Under the Seas",
+          ],
+          file: "Twenty Thousand Leagues Under the Seas [7Q2MZ4] (en).m4b",
+        },
       },
     }),
   };
@@ -2380,6 +2980,78 @@ const SIGN_OF_FOUR = {
 };
 
 /**
+ * What a sample series or person is known for, and the ones most like it.
+ *
+ * @param series - Whether a series is asked about.
+ * @param role - The role a person page asks for (`?role=`).
+ * @returns The answer.
+ */
+function similarAnswer(series: boolean, role: string | null) {
+  const covers = (...editions: string[]) =>
+    editions.map((edition) => ({
+      work_id: `w-${edition}`,
+      title: edition,
+      cover_path: `/api/covers/${edition}`,
+    }));
+  const works = BOOKS.map((b) => b.id);
+  const entity = (prefix: "ser" | "ctb", name: string) => ({ id: entityId(prefix, name), name });
+  return {
+    known_for: {
+      genres: [
+        { id: "mystery", label: "Mystery", work_ids: works.slice(0, 6) },
+        { id: "classics", label: "Classics", work_ids: works },
+      ],
+      themes: [
+        { label: "a city in fog", work_ids: works.slice(5) },
+        { label: "brilliant amateurs", work_ids: ["w-sign", "w-war"] },
+      ],
+    },
+    state: "ready",
+    pending: false,
+    similar: series
+      ? [
+          {
+            ...entity("ser", "Extraordinary Voyages"),
+            authors: [entity("ctb", "Jules Verne")],
+            books: 6,
+            held: 2,
+            covers: covers("voyage", "island", "moon"),
+            shared: ["Classics", "Adventure"],
+            taste_match: 74,
+          },
+          {
+            ...entity("ser", "The Moonstone Papers"),
+            authors: [entity("ctb", "Wilkie Collins")],
+            books: 2,
+            held: 0,
+            covers: covers("moonstone", "white"),
+            shared: ["Mystery"],
+          },
+        ]
+      : [
+          {
+            ...entity("ctb", role === "narrator" ? "Iris Vale" : "Mary Shelley"),
+            authors: [],
+            image_path: "/api/covers/portrait",
+            books: 3,
+            held: 1,
+            covers: covers("e-frankenstein"),
+            shared: ["Classics"],
+            taste_match: 90,
+          },
+          {
+            ...entity("ctb", role === "narrator" ? "Ada Quill" : "Jules Verne"),
+            authors: [],
+            books: 1,
+            held: 0,
+            covers: covers("voyage"),
+            shared: [],
+          },
+        ],
+  };
+}
+
+/**
  * The series and people pages of the sample library.
  *
  * @param pathname - Request path.
@@ -2404,6 +3076,8 @@ function entityAnswer(pathname: string, role: string | null): Answer | undefined
       },
     };
   }
+  const similar = /^\/api\/(series|contributors)\/([^/]+)\/similar$/.exec(pathname);
+  if (similar) return { json: similarAnswer(similar[1] === "series", role) };
   const browse = /^\/api\/library\/(series|authors|narrators)$/.exec(pathname);
   if (browse) {
     const kind = browse[1];
@@ -2423,7 +3097,8 @@ function entityAnswer(pathname: string, role: string | null): Answer | undefined
         id: entityId(kind === "series" ? "ser" : "ctb", name),
         name,
         works: books.length,
-        cover_path: `/api/covers/${books[0]!.edition}`,
+        cover_paths: books.slice(0, 3).map((b) => `/api/covers/${b.edition}`),
+        ...averageMatch(books.map((b) => MATCHES[b.id])),
       }));
     return { json: { items } };
   }
@@ -2439,14 +3114,26 @@ function entityAnswer(pathname: string, role: string | null): Answer | undefined
         held: { ...workSummary(b), cover_path: `/api/covers/${b.edition}` },
         wished: false,
       })),
-      { work_id: SIGN_OF_FOUR.work_id, position: "2", card: SIGN_OF_FOUR, wished: true },
+      {
+        work_id: SIGN_OF_FOUR.work_id,
+        position: "2",
+        card: { ...SIGN_OF_FOUR, taste_match: 81 },
+        wished: true,
+      },
     ].sort((a, b) => Number(a.position) - Number(b.position));
     return {
       json: {
         id,
         name: held[0]!.series,
+        ...averageMatch([...held.map((b) => MATCHES[b.id]), 81]),
         authors: [{ id: entityId("ctb", "Arthur Conan Doyle"), name: "Arthur Conan Doyle" }],
+        narrators: [...new Set(held.flatMap((b) => namesIn(b.narrators)))].map((name) => ({
+          id: entityId("ctb", name),
+          name,
+        })),
         store: {
+          source: "libro",
+          page_url: "https://libro.example/series/sherlock-holmes",
           description:
             "The consulting detective of Baker Street and his friend Dr. Watson, in four novels and fifty-six stories.",
           book_count: 9,
@@ -2487,11 +3174,10 @@ function entityAnswer(pathname: string, role: string | null): Answer | undefined
       .find((n) => entityId("ctb", n) === id);
     if (!name) return { status: 404, json: { error: "person not found" } };
     const seriesNames = [...new Set(held.flatMap((b) => (b.series ? [b.series] : [])))];
-    const narrators = new Map<string, number>();
-    if (!narrator) {
-      for (const b of held)
-        for (const n of namesIn(b.narrators)) narrators.set(n, (narrators.get(n) ?? 0) + 1);
-    }
+    const partners = new Map<string, number>();
+    for (const b of [...held, ...others.map(({ x }) => x)])
+      for (const n of namesIn(narrator ? b.authors : b.narrators))
+        partners.set(n, (partners.get(n) ?? 0) + 1);
     return {
       json: {
         id,
@@ -2530,8 +3216,9 @@ function entityAnswer(pathname: string, role: string | null): Answer | undefined
           books: held.filter((b) => b.series === n).length + 1,
           held: held.filter((b) => b.series === n).length,
         })),
-        others: others.map(({ x, i }) => suggestion(x, i)),
-        collaborators: [...narrators.entries()].map(([n, works]) => ({
+        others: others.map(({ x, i }) => ({ ...suggestion(x, i), taste_match: 86 - i * 3 })),
+        ...averageMatch([...held.map((b) => MATCHES[b.id]), ...others.map(({ i }) => 86 - i * 3)]),
+        collaborators: [...partners.entries()].map(([n, works]) => ({
           id: entityId("ctb", n),
           name: n,
           works,
@@ -2541,6 +3228,122 @@ function entityAnswer(pathname: string, role: string | null): Answer | undefined
     };
   }
   return undefined;
+}
+
+/** The ASIN of the one sample book Audible sells. */
+const HOUND_ASIN = "B0SAMPLE01";
+
+/** What other patrons wrote about The Hound of the Baskervilles. */
+const PATRON_REVIEWS = [
+  {
+    author: { user_id: 3, display_name: "Kit Patron", avatar_source: "monogram" },
+    title: "Best heard after dark",
+    text: "I saved the last three chapters for a foggy evening walk, and regretted it at every hedge. Theo Marsh gives Watson a dry warmth that makes the moor feel twice as cold.",
+    rating_overall: 5,
+    rating_performance: 5,
+    rating_story: 4.5,
+    written_at: ago(9 * DAY),
+  },
+  {
+    author: { user_id: 2, display_name: "Sam Listener", avatar_source: "monogram" },
+    title: null,
+    text: "A slow start, then I could not stop.",
+    rating_overall: 4,
+    rating_performance: null,
+    rating_story: null,
+    written_at: ago(40 * DAY),
+  },
+];
+
+/** What Audible's listeners wrote about it: prose, and one guided review. */
+const STORE_REVIEWS = [
+  {
+    id: "r-1",
+    title: "The definitive reading",
+    author_name: "MoorWalker",
+    body: "I have owned four recordings of this book. This is the one I keep. The pacing is patient where it needs to be, and the voices stay distinct without ever becoming cartoons. The scene on the railway platform alone is worth the price, and the ending lands exactly as it should. If you have only seen the films, start here: the book is stranger, funnier and a good deal sadder than any of them.",
+    overall_rating: 5,
+    performance_rating: 5,
+    story_rating: 5,
+    submitted_at: "2025-11-02T09:00:00Z",
+  },
+  {
+    id: "r-2",
+    title: "Would you listen again?",
+    author_name: "Sherlockian",
+    body: JSON.stringify([
+      {
+        type: "overall",
+        question: "What made the experience of listening the most enjoyable?",
+        answer: "Watson alone on the moor, writing his letters.",
+      },
+      {
+        type: "narration",
+        question: "Which character was your favourite?",
+        answer: "Mrs. Barrymore, who says very little and means all of it.",
+      },
+    ]),
+    overall_rating: 4,
+    performance_rating: 5,
+    story_rating: 4,
+    submitted_at: "2025-08-19T09:00:00Z",
+  },
+  {
+    id: "r-3",
+    title: "Good, a little quiet",
+    author_name: "Commuter",
+    body: "Lovely in headphones, hard to hear on the train.",
+    overall_rating: 3,
+    performance_rating: 3,
+    story_rating: 4,
+    submitted_at: "2025-06-01T09:00:00Z",
+  },
+];
+
+/**
+ * What a book's own page reads: the stores' card of a work or a product,
+ * and what other patrons wrote.
+ *
+ * @param pathname - Request path.
+ * @returns The answer, or undefined for another path.
+ */
+function bookPageAnswer(pathname: string): Answer | undefined {
+  const reviews = /^\/api\/works\/([^/]+)\/reviews$/.exec(pathname);
+  if (reviews) {
+    const written = reviews[1] === "w-hound" ? PATRON_REVIEWS : [];
+    return {
+      json: {
+        enabled: true,
+        sharing: true,
+        reviews: written,
+        total: written.length,
+        rating: {
+          // Three patrons' stars at least make a mean.
+          overall: null,
+          performance: null,
+          story: null,
+          rating_count: 0,
+          performance_count: 0,
+          story_count: 0,
+        },
+        page: 1,
+        has_more: false,
+      },
+    };
+  }
+  const work = /^\/api\/works\/([^/]+)\/card$/.exec(pathname)?.[1];
+  const product = /^\/api\/store-books\/[^/]+\/([^/]+)$/.exec(pathname)?.[1];
+  if (!work && !product) return undefined;
+  const at = SUGGESTIONS.findIndex((s) => s.id === work || `p-${s.key}` === product);
+  const card =
+    at >= 0
+      ? suggestion(SUGGESTIONS[at]!, at)
+      : work === SIGN_OF_FOUR.work_id || product === "p-sign"
+        ? SIGN_OF_FOUR
+        : null;
+  return card
+    ? { json: { held: false, recording_held: false, card } }
+    : { status: 404, json: { error: "book not found" } };
 }
 
 /**
@@ -2576,6 +3379,8 @@ export function answer(
   if (viewer !== "signed-out") {
     const entity = method === "GET" ? entityAnswer(pathname, role) : undefined;
     if (entity) return entity;
+    const bookPage = method === "GET" ? bookPageAnswer(pathname) : undefined;
+    if (bookPage) return bookPage;
     const listed = method === "GET" ? libraryAnswer(pathname, search) : undefined;
     if (listed) return listed;
     const tags = /^\/api\/library\/works\/([^/]+)\/tags$/.exec(pathname);
@@ -2594,8 +3399,7 @@ export function answer(
     const consent = /^\/api\/plugins\/([^/]+)\/consent$/.exec(pathname);
     if (method === "GET" && consent) {
       const id = decodeURIComponent(consent[1] ?? "");
-      // Only the storefront still waits for approval.
-      return { json: { ...ECHO_CONSENT, plugin_id: id, plugin_key: id, covered: id !== "echo" } };
+      return { json: pluginConsent(id) };
     }
     const setup = /^\/api\/config\/plugin-instances\/([^/]+)\/provisioning$/.exec(pathname);
     if (method === "GET" && setup) {
@@ -2614,6 +3418,14 @@ export function answer(
     const playback = /^\/api\/library\/editions\/([^/]+)\/playback$/.exec(pathname);
     if (method === "GET" && playback) {
       return { json: manifest(decodeURIComponent(playback[1] ?? "")) };
+    }
+    const patrons = /^\/api\/library\/editions\/([^/]+)\/patrons$/.exec(pathname);
+    if (method === "GET" && patrons) {
+      return { json: editionPatrons(decodeURIComponent(patrons[1] ?? "")) };
+    }
+    const heard = /^\/api\/library\/editions\/([^/]+)\/history$/.exec(pathname);
+    if (method === "GET" && heard) {
+      return { json: heardPlaces(decodeURIComponent(heard[1] ?? "")) };
     }
     const similar = /^\/api\/library\/works\/([^/]+)\/similar$/.exec(pathname);
     if (method === "GET" && similar) {
@@ -2643,6 +3455,81 @@ export function answer(
  * answers some requests differently and leaves the rest to the defaults.
  */
 export const SCENARIOS = {
+  /** The signed-in patron keeps their listening to themselves. */
+  "stats-hidden": {
+    "GET /api/stats/patrons": () => ({
+      json: {
+        state: "hidden",
+        notice: false,
+        span: { period: "year", from: "2026-01-01", to: "2026-01-15", time_zone: "UTC" },
+        patrons: [],
+        board: [],
+        now: [],
+        latest: [],
+        awards: [],
+        together: [],
+        year: { listened_ms: 0, goal_hours: null, may_set_goal: false, most_played: [] },
+        works: [],
+      },
+    }),
+  },
+  /** This server is a branch of another library, one of whose plugins waits to be allowed. */
+  "branch-of": {
+    "GET /api/config/library-consents": () => ({
+      json: {
+        libraries: [
+          {
+            library_id: "lib-maple",
+            owner_origin: "https://library.maple.example",
+            node_id: "node-robin",
+            pinned: true,
+            state: "active",
+            enrolled_at: ago(20 * DAY),
+            share_books: true,
+            include_branches: false,
+            list_members_books: true,
+            work_for_members: false,
+            keep_member_copies: false,
+            keep_copies: true,
+            max_jobs: null,
+            job_share: 2,
+          },
+        ],
+        consents: [
+          {
+            library_id: "lib-maple",
+            plugin_key: "echo",
+            requested_version: "0.4.0",
+            requested_grant: {
+              pluginId: "echo",
+              networkMode: "outbound",
+              domains: ["api.echo.example", "cdn.echo.example"],
+              bindings: ["library"],
+              scopes: ECHO_CONSENT.request.scopes,
+              memoryMib: 128,
+              diskMib: 64,
+            },
+            requested_scopes: ECHO_CONSENT.scopes,
+            requested_artifact: {
+              url: "blob:echo-0.4.0.tar.gz",
+              archive_sha256: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+              payload_root_sha256:
+                "60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752",
+            },
+            request_digest: "5d41402abc4b2a76b9719d911017c592",
+            approved_version: null,
+            grant: null,
+            approved_at: null,
+            approved_by: null,
+            revoked_at: null,
+            updated_at: ago(60),
+            state: "awaiting_host_consent",
+            pending: [],
+          },
+        ],
+      },
+    }),
+  },
   /** A fresh install: the operator gets the welcome screen. */
   fresh: {
     "GET /api/config/join": () => ({
@@ -2870,6 +3757,40 @@ export const SCENARIOS = {
           { id: "libro", name: "Libro.fm", auth: "password", signing_in: false },
         ],
         accounts: [{ store: "echo", account_id: "robin@echo", label: "Robin", active: true }],
+      },
+    }),
+  },
+  /** A patron with a linked chat account, and what its plugin changed. */
+  "connected-services": {
+    "GET /api/me/connected-services": () => ({
+      json: {
+        accounts: [
+          {
+            plugin_key: "platform:bookclerk/discord-bot",
+            plugin_name: "Discord bot",
+            external_id: "80351110224678912",
+            label: "@robin on Discord",
+            linked_at: ago(12 * DAY),
+          },
+        ],
+        changes: [
+          {
+            plugin_key: "platform:bookclerk/discord-bot",
+            plugin_name: "Discord bot",
+            kind: "add_wish",
+            title: "The Tide Clock",
+            changes: 1,
+            changed_at: ago(DAY),
+          },
+          {
+            plugin_key: "platform:bookclerk/discord-bot",
+            plugin_name: "Discord bot",
+            kind: "set_rating",
+            title: "Salt and Lanterns",
+            changes: 2,
+            changed_at: ago(3 * DAY),
+          },
+        ],
       },
     }),
   },

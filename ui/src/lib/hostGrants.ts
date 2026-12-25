@@ -22,6 +22,9 @@ export const BUCKET_TOKEN_PREFIX = "bucket:";
 /** Grant token prefix for one `[[metrics.datasets]]` binding. */
 export const METRICS_TOKEN_PREFIX = "metrics:";
 
+/** Grant token prefix for one `[[webhooks]]` row the plugin answers itself. */
+export const WEBHOOK_RESPOND_TOKEN_PREFIX = "webhook_respond:";
+
 /** How the consent form shows one binding token. */
 export interface BindingLabel {
   /** Text for the checkbox; the token itself for any other binding. */
@@ -82,6 +85,12 @@ export function bindingLabel(
     return {
       label: "Read and write files in a folder of a storage destination",
       detail: token.slice(BUCKET_TOKEN_PREFIX.length),
+    };
+  }
+  if (token.startsWith(WEBHOOK_RESPOND_TOKEN_PREFIX)) {
+    return {
+      label: "Answer requests that an outside service sends to this webhook",
+      detail: token.slice(WEBHOOK_RESPOND_TOKEN_PREFIX.length),
     };
   }
   return { label: token };

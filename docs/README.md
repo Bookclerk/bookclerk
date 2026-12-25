@@ -17,6 +17,7 @@ others go deeper.
 - [Discover and wishlist](guide/discover.md): suggestions, catalog search and the wishlist
 - [The web app](guide/web-app.md): the screens, roles and ways to sign in
 - [Listen in the web app](guide/listening.md): the player, bookmarks, the sleep timer and media keys
+- [Stats](guide/stats.md): your listening, everyone's, and the library's numbers
 - [Sharing with your household](guide/sharing.md): invites, what is shared, and Audiobookshelf
 - [Join a library as a branch](guide/branches.md): let a second computer help
 - [Coming from Libation](guide/from-libation.md): bring over an existing library
@@ -119,8 +120,13 @@ Build and agent conventions for this repository live in
 - [Library data model](adr/library-data-model.md): FRBR works, expressions and editions, holdings and edition files
 - [Web API contract checks](adr/web-api-contract-checks.md): the document is checked against examples in tests and against real responses in CI
 - [Project licensing](adr/licensing.md): AGPL for the project, MIT OR Apache-2.0 for the plugin SDKs, a CLA and a trademark policy
+- [FDK AAC and the license exception](adr/fdk-aac-exception.md): why the AAC library stays, the added permission, and codecs only in the media worker
+- [Audio codecs in Rust](adr/rust-audio-decoders.md): every codec but the MP3 encoder is Rust, and FFmpeg, FDK AAC and libopus in C are only test references
 - [Event delivery model](adr/event-delivery-model.md): events fan out to every subscriber, jobs have one handler, subscriptions follow deployments
 - [Host event names](adr/host-event-names.md): one event states one fact, names fit every kind of book, and the host consumes its own events
+- [Plugin consent scopes](adr/plugin-consent-scopes.md): an Administrator approves what a plugin learns and sends scope by scope, and who an event is about is a scope of its own
+- [Plugin activity bindings](adr/plugin-activity-bindings.md): a plugin looks up and changes what patrons do with books through `env.ACTIVITY`, and a patron links their outside account to themselves through `env.PATRONS`
+- [Plugin library bindings](adr/plugin-library-bindings.md): a plugin looks up books, downloads and holdings and asks for downloads through `env.LIBRARY`, and searches the stores and reads recommendations through `env.DISCOVER`
 - [Library catalog network](adr/library-catalog-network.md): a branch of several libraries, what each library owns, and how libraries list and lend books
 - [Metadata claims and file sync](adr/metadata-claims-and-file-sync.md): every value is a claim with its source, one resolver, evidence-based works, and two-way sync with tags and sidecar files
 - [Edition chapters](adr/edition-chapters.md): chapters belong to the edition, each source's list is a claim, and Bookclerk's aligned result wins unless an Administrator edits or pins
@@ -143,6 +149,7 @@ Build and agent conventions for this repository live in
 - [One-click unsubscribe](adr/one-click-unsubscribe.md): a signed link in each patron notification turns that type off at that address, with no sign-in
 - [Drop folders](adr/drop-folders.md): a storage instance can be a watched drop folder instead of a destination, settled by the host and added by the ingest job
 - [Model plugins and the AI binding](adr/ai-models.md): models run in jailed plugins behind an `ai` entrypoint, and every caller reaches them through one `AI` binding
+- [The embedder in Rust](adr/rust-embedder.md): the embedder plugin runs one 8-bit model with a Rust runtime and tokenizer, without C or C++
 - [Genre vocabulary](adr/genre-vocabulary.md): one curated vocabulary in four facets; plugins send store labels and ladders unchanged, and the host matches them
 - [Plugin host values](adr/plugin-host-values.md): a plugin reads host variables (only under `BOOKCLERK_PLUGIN_<ID>_`) and files read-only (outside protected system folders), through consent
 - [Copy sources](adr/copy-sources.md): every copy into storage goes through the receiver's acquire, and an offer carries the whole edition in playing order

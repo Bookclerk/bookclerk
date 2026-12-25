@@ -1,0 +1,6 @@
+price_dropped
+platform:bookclerk/source-chirp
+acct
+plugins.price_dropped@platform:bookclerk/source-chirp:read plugins.price_dropped.identity:read
+plugins.price_dropped.identity@platform:bookclerk/source-chirp:read=price_dropped
+{"identity":{"userId":7},"userId":7,"cents":499}

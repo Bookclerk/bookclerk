@@ -21,7 +21,7 @@
 //! it encodes them, capped at [`MAX_SAMPLE_BYTES`] and [`SAMPLE_TIMEOUT`];
 //! [`crate::MediaPool::cut_sample`] reads one to its end.
 //!
-//! With isolation off, playback is refused rather than decoded here: the
+//! Without a worker, playback is refused rather than decoded here: the
 //! player has no reason to put a codec next to the master key.
 
 use std::process::Stdio;
@@ -37,7 +37,7 @@ use crate::error::{MediaError, Result};
 use crate::pcm_wire::{
     encode_request, PcmHeader, PcmReply, PcmRequest, ReplyOrder, ReplyReader, PCM_WORKER_ARG,
 };
-use crate::sample_enc::{source_bitrate, SampleCodec, SampleEncoding, SampleLayout};
+use crate::sample::{source_bitrate, SampleCodec, SampleEncoding, SampleLayout};
 
 /// Largest sample the host takes from a worker (32 MiB): ten minutes of
 /// stereo MP3 at 320 kbit/s, the highest bit rate a sample is encoded at,
@@ -770,7 +770,7 @@ mod tests {
         bookclerk_config::task::thread(move || {
             let input = tokio_util_bridge::Reader(worker_in);
             let output = tokio_util_bridge::Writer(worker_out);
-            let _ = crate::pcm_worker::serve_pcm(input, output);
+            let _ = bookclerk_codecs::serve_pcm(input, output);
         });
         let size = u64::try_from(file.len()).unwrap();
         drive(host_in, host_out, None, size, start_ms, Buffer(file)).await
@@ -859,7 +859,7 @@ mod tests {
         bookclerk_config::task::thread(move || {
             let input = tokio_util_bridge::Reader(worker_in);
             let output = tokio_util_bridge::Writer(worker_out);
-            let _ = crate::pcm_worker::serve_pcm(input, output);
+            let _ = bookclerk_codecs::serve_pcm(input, output);
         });
         let size = u64::try_from(file.len()).unwrap();
         let request = PcmRequest::Sample {
@@ -900,11 +900,15 @@ mod tests {
         let stated = stated_seconds(&sample.bytes, 16_000);
         assert!((5.0..5.3).contains(&stated), "{stated} s stated");
         let mut frames = 0usize;
-        crate::decode_pcm_bytes(sample.bytes, crate::OutChannels::Mono, |format, pcm| {
-            assert_eq!(format.sample_rate, 16_000);
-            frames += pcm.len();
-            Ok(())
-        })
+        bookclerk_codecs::decode_pcm_bytes(
+            sample.bytes,
+            bookclerk_codecs::OutChannels::Mono,
+            |format, pcm| {
+                assert_eq!(format.sample_rate, 16_000);
+                frames += pcm.len();
+                Ok(())
+            },
+        )
         .unwrap();
         // Five seconds, plus the encoder's delay and frame padding.
         let seconds = frames as f64 / 16_000.0;
@@ -920,10 +924,14 @@ mod tests {
         let stated = stated_seconds(&sample.bytes, 8_000);
         assert!((2.0..2.4).contains(&stated), "{stated} s stated");
         let mut frames = 0usize;
-        crate::decode_pcm_bytes(sample.bytes, crate::OutChannels::Mono, |_, pcm| {
-            frames += pcm.len();
-            Ok(())
-        })
+        bookclerk_codecs::decode_pcm_bytes(
+            sample.bytes,
+            bookclerk_codecs::OutChannels::Mono,
+            |_, pcm| {
+                frames += pcm.len();
+                Ok(())
+            },
+        )
         .unwrap();
         // The two seconds left, plus the encoder's delay and padding.
         let seconds = frames as f64 / 8_000.0;
@@ -1096,7 +1104,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_runner_without_a_worker_refuses() {
-        let runner = PcmRunner::Refuse("isolation is off".into());
+        let runner = PcmRunner::Refuse("no worker".into());
         let err = runner.open(1, 0, Buffer(vec![0])).await.unwrap_err();
         assert!(matches!(err, MediaError::NotIsolated { .. }));
         let err = runner

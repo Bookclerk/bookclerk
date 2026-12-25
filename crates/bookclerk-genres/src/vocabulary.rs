@@ -7,14 +7,11 @@ use std::sync::OnceLock;
 
 use serde::Deserialize;
 
+use crate::editeur::{self, ThemaTables};
 use crate::normalize::label_key;
 
 /// The vocabulary file compiled into the crate.
 const VOCABULARY_TOML: &str = include_str!("../vocab/vocabulary.toml");
-/// Thema codes, parents and English headings compiled into the crate.
-const THEMA_TSV: &str = include_str!("../vocab/thema-en.tsv");
-/// EDItEUR's BISAC-to-Thema code pairs compiled into the crate.
-const BISAC_THEMA_TSV: &str = include_str!("../vocab/bisac-thema.tsv");
 
 /// The vocabulary file format this crate reads.
 const SUPPORTED_VERSION: u32 = 1;
@@ -246,14 +243,12 @@ pub enum VocabularyError {
     /// A composite alias names an unknown concept or fewer than two.
     #[error("composite alias {0:?} must name at least two known concepts")]
     BadComposite(String),
-    /// A line of a generated data table is malformed.
-    #[error("{table} line {line} is malformed")]
-    MalformedTable {
-        /// The table's file name.
-        table: &'static str,
-        /// The 1-based line number.
-        line: usize,
-    },
+    /// EDItEUR's Thema file does not have the expected shape.
+    #[error("the Thema file is malformed: {0}")]
+    MalformedThema(String),
+    /// EDItEUR's BISAC-to-Thema workbook does not have the expected shape.
+    #[error("the BISAC-to-Thema mapping is malformed: {0}")]
+    MalformedMapping(String),
 }
 
 /// The vocabulary file as written, before validation.
@@ -338,20 +333,11 @@ impl Vocabulary {
             // The data is compiled in and validated by a unit test, so a
             // failure here is a build defect, not a runtime condition.
             #[allow(clippy::expect_used)]
-            Vocabulary::parse(VOCABULARY_TOML, THEMA_TSV, BISAC_THEMA_TSV)
-                .expect("bundled genre vocabulary is valid")
+            Vocabulary::parse_bundled().expect("bundled genre vocabulary is valid")
         })
     }
 
-    /// Parses and validates vocabulary data.
-    ///
-    /// # Arguments
-    ///
-    /// * `vocabulary_toml` - The vocabulary file.
-    /// * `thema_tsv` - Thema's codes, parents and headings, one
-    ///   `code<TAB>parent<TAB>heading` row per line, `#` comments allowed.
-    /// * `bisac_thema_tsv` - BISAC-to-Thema pairs, one
-    ///   `bisac<TAB>thema,thema` row per line, `#` comments allowed.
+    /// Parses the bundled vocabulary and EDItEUR's two bundled files.
     ///
     /// # Returns
     ///
@@ -359,21 +345,44 @@ impl Vocabulary {
     ///
     /// # Errors
     ///
-    /// [`VocabularyError`] when a file does not parse or the vocabulary
+    /// [`VocabularyError`] when a bundled file is not valid.
+    fn parse_bundled() -> Result<Vocabulary, VocabularyError> {
+        let thema = editeur::parse_thema(editeur::THEMA_JSON)?;
+        let bisac = editeur::parse_bisac(editeur::BISAC_THEMA_XLSX, &thema)?;
+        Vocabulary::parse(VOCABULARY_TOML, thema, bisac)
+    }
+
+    /// Parses and validates vocabulary data.
+    ///
+    /// # Arguments
+    ///
+    /// * `vocabulary_toml` - The vocabulary file.
+    /// * `thema` - Thema's codes, parents and headings.
+    /// * `bisac` - The Thema codes for each BISAC code.
+    ///
+    /// # Returns
+    ///
+    /// The vocabulary with its lookup tables built.
+    ///
+    /// # Errors
+    ///
+    /// [`VocabularyError`] when the file does not parse or the vocabulary
     /// breaks a rule: duplicate or malformed ids, unknown or cross-facet
     /// parents, trees deeper than three levels, unknown or doubly listed
     /// Thema codes, empty aliases, or one label naming two targets.
-    pub fn parse(
+    fn parse(
         vocabulary_toml: &str,
-        thema_tsv: &str,
-        bisac_thema_tsv: &str,
+        thema: ThemaTables,
+        bisac: HashMap<String, Vec<String>>,
     ) -> Result<Vocabulary, VocabularyError> {
         let raw: RawFile = toml::from_str(vocabulary_toml)?;
         if raw.version != SUPPORTED_VERSION {
             return Err(VocabularyError::UnsupportedVersion(raw.version));
         }
-        let (thema_parents, thema_headings) = parse_thema(thema_tsv)?;
-        let bisac = parse_bisac(bisac_thema_tsv)?;
+        let ThemaTables {
+            parents: thema_parents,
+            headings: thema_headings,
+        } = thema;
 
         let mut concepts = Vec::with_capacity(raw.concepts.len());
         let mut by_id = HashMap::with_capacity(raw.concepts.len());
@@ -730,105 +739,6 @@ fn insert_alias(
     }
 }
 
-/// The two Thema tables: each code's parent, and each code's heading.
-type ThemaTables = (HashMap<String, Option<String>>, HashMap<String, String>);
-
-/// Parses the generated Thema table.
-///
-/// # Arguments
-///
-/// * `tsv` - `code<TAB>parent<TAB>heading` rows, `#` comment lines allowed.
-///
-/// # Returns
-///
-/// Each code's parent (`None` when the parent column is empty) and heading.
-///
-/// # Errors
-///
-/// [`VocabularyError::MalformedTable`] for a row without three columns or
-/// with an empty code.
-fn parse_thema(tsv: &str) -> Result<ThemaTables, VocabularyError> {
-    let mut parents = HashMap::new();
-    let mut headings = HashMap::new();
-    for (number, line) in data_lines(tsv) {
-        let mut cols = line.split('\t');
-        let (Some(code), Some(parent), Some(heading), None) =
-            (cols.next(), cols.next(), cols.next(), cols.next())
-        else {
-            return Err(VocabularyError::MalformedTable {
-                table: "thema-en.tsv",
-                line: number,
-            });
-        };
-        if code.is_empty() {
-            return Err(VocabularyError::MalformedTable {
-                table: "thema-en.tsv",
-                line: number,
-            });
-        }
-        let parent = (!parent.is_empty()).then(|| parent.to_owned());
-        parents.insert(code.to_owned(), parent);
-        headings.insert(code.to_owned(), heading.to_owned());
-    }
-    Ok((parents, headings))
-}
-
-/// Parses the generated BISAC-to-Thema table.
-///
-/// # Arguments
-///
-/// * `tsv` - `bisac<TAB>thema,thema` rows, `#` comment lines allowed.
-///
-/// # Returns
-///
-/// The Thema codes for each BISAC code.
-///
-/// # Errors
-///
-/// [`VocabularyError::MalformedTable`] for a row without exactly two
-/// columns or with no Thema code.
-fn parse_bisac(tsv: &str) -> Result<HashMap<String, Vec<String>>, VocabularyError> {
-    let mut out = HashMap::new();
-    for (number, line) in data_lines(tsv) {
-        let Some((bisac, thema)) = line.split_once('\t') else {
-            return Err(VocabularyError::MalformedTable {
-                table: "bisac-thema.tsv",
-                line: number,
-            });
-        };
-        let codes: Vec<String> = thema
-            .split(',')
-            .map(str::trim)
-            .filter(|c| !c.is_empty())
-            .map(str::to_owned)
-            .collect();
-        if bisac.is_empty() || codes.is_empty() || thema.contains('\t') {
-            return Err(VocabularyError::MalformedTable {
-                table: "bisac-thema.tsv",
-                line: number,
-            });
-        }
-        out.insert(bisac.to_owned(), codes);
-    }
-    Ok(out)
-}
-
-/// Iterates a generated table's data rows.
-///
-/// # Arguments
-///
-/// * `tsv` - The table's text.
-///
-/// # Returns
-///
-/// Each non-empty, non-comment line with its 1-based line number.
-fn data_lines(tsv: &str) -> impl Iterator<Item = (usize, &str)> {
-    tsv.lines()
-        .enumerate()
-        .map(|(i, line)| (i + 1, line.trim_end_matches('\r')))
-        .filter(|(_, line)| !line.is_empty() && !line.starts_with('#'))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -840,13 +750,29 @@ mod tests {
         )
     }
 
-    /// A Thema table with the codes the small test files use.
-    const THEMA: &str =
-        "# test\nF\t\tFiction\nFM\tF\tFantasy\nFMB\tFM\tEpic fantasy / high fantasy\n";
+    /// The Thema codes the small test files use.
+    const THEMA: [(&str, &str, &str); 3] = [
+        ("F", "", "Fiction"),
+        ("FM", "F", "Fantasy"),
+        ("FMB", "FM", "Epic fantasy / high fantasy"),
+    ];
+
+    /// Thema tables from `(code, parent, heading)` rows.
+    fn tables(rows: &[(&str, &str, &str)]) -> ThemaTables {
+        let mut tables = ThemaTables::default();
+        for (code, parent, heading) in rows {
+            let parent = (!parent.is_empty()).then(|| (*parent).to_owned());
+            tables.parents.insert((*code).to_owned(), parent);
+            tables
+                .headings
+                .insert((*code).to_owned(), (*heading).to_owned());
+        }
+        tables
+    }
 
     #[test]
     fn bundled_vocabulary_is_valid() {
-        let result = Vocabulary::parse(VOCABULARY_TOML, THEMA_TSV, BISAC_THEMA_TSV);
+        let result = Vocabulary::parse_bundled();
         let vocabulary = match result {
             Ok(v) => v,
             Err(e) => panic!("bundled vocabulary is invalid: {e}"),
@@ -855,6 +781,10 @@ mod tests {
         assert!(vocabulary.concepts().len() > 100);
         assert!(vocabulary.thema_headings.len() > 9000);
         assert!(vocabulary.bisac.len() > 5000);
+        assert_eq!(
+            vocabulary.thema_parents.len(),
+            vocabulary.thema_headings.len()
+        );
         let roots = vocabulary
             .concepts()
             .iter()
@@ -923,7 +853,7 @@ mod tests {
 
     #[test]
     fn rules_are_enforced() {
-        let parse = |toml: &str| Vocabulary::parse(toml, THEMA, "");
+        let parse = |toml: &str| Vocabulary::parse(toml, tables(&THEMA), HashMap::new());
         assert!(parse(&tiny("")).is_ok());
         assert!(matches!(
             parse(&tiny(
@@ -976,24 +906,17 @@ mod tests {
             Err(VocabularyError::EmptyAlias { .. })
         ));
         assert!(matches!(
-            Vocabulary::parse("version = 2\n", THEMA, ""),
+            Vocabulary::parse("version = 2\n", tables(&THEMA), HashMap::new()),
             Err(VocabularyError::UnsupportedVersion(2))
-        ));
-        assert!(matches!(
-            Vocabulary::parse(&tiny(""), "F\tbroken\n", ""),
-            Err(VocabularyError::MalformedTable { line: 1, .. })
-        ));
-        assert!(matches!(
-            Vocabulary::parse(&tiny(""), THEMA, "ABC000000\t\n"),
-            Err(VocabularyError::MalformedTable { line: 1, .. })
         ));
     }
 
     #[test]
     fn shared_thema_headings_are_not_indexed() {
-        let thema =
-            "F\t\tFiction\nFM\tF\tFantasy\nYFH\tF\tFantasy\nFMB\tFM\tEpic fantasy / high fantasy\n";
-        let vocabulary = Vocabulary::parse(&tiny(""), thema, "").expect("valid");
+        let mut thema = THEMA.to_vec();
+        thema.push(("YFH", "F", "Fantasy"));
+        let vocabulary =
+            Vocabulary::parse(&tiny(""), tables(&thema), HashMap::new()).expect("valid");
         assert!(!vocabulary.heading_codes.contains_key("fantasy"));
         assert_eq!(
             vocabulary

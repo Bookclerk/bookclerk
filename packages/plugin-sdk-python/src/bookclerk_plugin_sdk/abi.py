@@ -269,6 +269,24 @@ AiTextRole = Literal["document", "query"]
 differently from the documents it is matched against.
 """
 
+ActivityKind = Literal[
+    "wish",
+    "follow",
+    "progress",
+    "readingStatus",
+    "rating",
+    "review",
+]
+"""What an `ACTIVITY` entry or change is about. Each kind belongs to one
+consent scope.
+"""
+
+ActivityFollowKind = Literal["series", "author", "narrator"]
+"""What a follow follows."""
+
+ActivityOutcome = Literal["saved", "unchanged", "outdated"]
+"""What came of a change."""
+
 ProvisionGrantKind = Literal["none", "apiToken", "oauthAccessToken"]
 """What kind of grant the operator gave a guided setup (`ProvisionGrant`)."""
 
@@ -288,6 +306,18 @@ FinishedState = Literal["unknown", "unfinished", "finished"]
 
 PersonalWriteStatus = Literal["unknown", "applied", "refused", "failed"]
 """What happened to one change of `ContentSource.writePersonalState`."""
+
+DownloadState = Literal["queued", "downloading", "acquired", "failed"]
+"""How far the download of an edition is. A download just asked for shows once
+its account's pace lets it start; until then the edition keeps the state of
+the attempt before, or has none.
+"""
+
+DownloadFilter = Literal["all", "queued", "downloading", "acquired", "failed"]
+"""Which downloads `Library.downloads` answers."""
+
+DownloadAskOutcome = Literal["queued", "unchanged"]
+"""What came of asking for a download."""
 
 DbType = Literal["unspecified", "bool", "int64", "float64", "text", "bytes"]
 """Universal database cell/parameter domain. Engine-native arrays, enums,
@@ -940,6 +970,25 @@ class Bindings(TypedDict):
             metrics data points into one dataset (Workers Analytics Engine's
             `writeDataPoint`). Empty when the manifest declares none or the operator did
             not grant the binding.
+        scopes: Consent scopes the operator approved, each as plugin.toml's rows ask for
+            it (`activity.progress.identity:read`), so a guest can turn a feature off
+            when the scope it needs was refused (`env.EVENTS.granted(scope)`). The host
+            enforces them either way. Sorted; empty when none is approved.
+        activity: `ACTIVITY`: what patrons do with books, to look up and to change on
+            their behalf; null unless `[bindings.activity.*]` is declared and the
+            operator approved at least one of its scopes. `scopes` says which. Null when
+            the guest does not export this capability.
+        patrons: `PATRONS`: the library's patrons, and links between them and accounts
+            elsewhere; null unless `[bindings.patrons]` is declared and the operator
+            approved it. Null when the guest does not export this capability.
+        library: `LIBRARY`: the books the library knows, their downloads and who has
+            them; null unless `[bindings.library.*]` is declared and the operator
+            approved at least one of its scopes. `scopes` says which. Null when the
+            guest does not export this capability.
+        discover: `DISCOVER`: books in the stores, and what the library recommends to a
+            patron; null unless `[bindings.discover.*]` is declared and the operator
+            approved at least one of its scopes. Null when the guest does not export
+            this capability.
     """
 
     config: ExtensibleConfig
@@ -961,6 +1010,11 @@ class Bindings(TypedDict):
     hostFiles: list[HostValue]
     buckets: list[NamedBucket]
     metricsDatasets: list[NamedMetricsDataset]
+    scopes: list[str]
+    activity: NotRequired[Activity | None]
+    patrons: NotRequired[Patrons | None]
+    library: NotRequired[Library | None]
+    discover: NotRequired[Discover | None]
 
 
 class HostValue(TypedDict):
@@ -4106,6 +4160,213 @@ class AiRunner(Protocol):
         ...
 
 
+class Activity(Protocol):
+    """`ACTIVITY` binding: looks up and changes what patrons do with books: wishes,
+    follows, progress, reading status, ratings and reviews. The host makes each
+    change as the patron would, within what that patron may see, and publishes
+    the event for it with this plugin as its origin. Each kind belongs to one
+    consent scope (`activity.wishlist`, `activity.follows`, `activity.progress`,
+    `activity.ratings`, `activity.reviews`); a call whose scope the operator did
+    not approve answers `forbidden`.
+    """
+
+    async def list(self, params: ActivityQuery) -> ActivityListReply:
+        """Look up entries of one kind. Needs the kind's `:read` scope.
+
+        Args:
+            params: Kind, filters and page.
+
+        Returns:
+            ``ActivityListReply``
+        """
+        ...
+
+    async def change(self, params: ActivityEdit) -> ActivityChangeReply:
+        """Make one change for one patron. Needs the kind's `:write` scope. Safe to
+        repeat: a value already there answers `unchanged` and publishes nothing.
+
+        Args:
+            params: The patron and the change.
+
+        Returns:
+            ``ActivityChangeReply``
+        """
+        ...
+
+
+class Patrons(Protocol):
+    """`PATRONS` binding: the library's patrons, and links between them and accounts
+    elsewhere. A link is made only by the patron, who opens a one-time address,
+    signs in and confirms, so nobody can claim to be someone else.
+    """
+
+    async def list(self, params: PatronListParams) -> PatronListReply:
+        """The library's active patrons by name. Needs `patrons:read`.
+
+        Args:
+            params: Page.
+
+        Returns:
+            ``PatronListReply``
+        """
+        ...
+
+    async def link_url(self, params: PatronLinkParams) -> PatronLinkUrlReply:
+        """A one-time address that links an outside account to the patron who opens
+        and confirms it. Needs `patrons:write`.
+
+        Args:
+            params: The outside account.
+
+        Returns:
+            ``PatronLinkUrlReply``
+        """
+        ...
+
+    async def linked(self, external_id: str) -> PatronLinkedReply:
+        """The patron this plugin's outside account is linked to, if any. Needs
+        `patrons:write`, as it answers only for this plugin's own links.
+
+        Args:
+            external_id: `PatronLinkParams.externalId` of the link.
+
+        Returns:
+            ``PatronLinkedReply``
+        """
+        ...
+
+    async def unlink(self, external_id: str) -> EmptyReply:
+        """Remove this plugin's link of an outside account; removing one that does
+        not exist is not an error. Needs `patrons:write`.
+
+        Args:
+            external_id: `PatronLinkParams.externalId` of the link.
+
+        Returns:
+            ``EmptyReply``
+        """
+        ...
+
+
+class Library(Protocol):
+    """`LIBRARY` binding: looks up the books the library knows, how far their
+    downloads are and who has them, and asks for a download. Each part belongs to
+    one consent scope (`library.books`, `library.downloads`,
+    `library.holdings`); a call whose scope the operator did not approve answers
+    `forbidden`.
+    """
+
+    async def search(self, params: BookSearch) -> BookPageReply:
+        """Find books by words, or walk all of them. Needs `library.books:read`.
+
+        Args:
+            params: Words, whose view, and page.
+
+        Returns:
+            ``BookPageReply``
+        """
+        ...
+
+    async def get(self, params: BookLookup) -> LibraryBookReply:
+        """One book with its editions, series and people. Needs `library.books:read`.
+
+        Args:
+            params: The book, and whose view.
+
+        Returns:
+            ``LibraryBookReply``
+        """
+        ...
+
+    async def names(self, params: NameQuery) -> NamePageReply:
+        """The series, authors or narrators of the library's books, by name. Their
+        ids are what `ActivityFollowRef` takes. Needs `library.books:read`.
+
+        Args:
+            params: Kind, whose view, and page.
+
+        Returns:
+            ``NamePageReply``
+        """
+        ...
+
+    async def downloads(self, params: DownloadQuery) -> DownloadPageReply:
+        """How far the downloads of editions are. Needs `library.downloads:read`.
+
+        Args:
+            params: Filters and page.
+
+        Returns:
+            ``DownloadPageReply``
+        """
+        ...
+
+    async def request_download(self, params: DownloadAsk) -> DownloadAskReply:
+        """Download a book an account of the library holds. Needs
+        `library.downloads:write`. Safe to repeat: a book already downloaded or
+        waiting answers `unchanged`.
+
+        Args:
+            params: The book, and for whom.
+
+        Returns:
+            ``DownloadAskReply``
+        """
+        ...
+
+    async def holdings(self, params: HoldingQuery) -> HoldingPageReply:
+        """Who has which editions. Needs `library.holdings:read`.
+
+        Args:
+            params: Filters and page.
+
+        Returns:
+            ``HoldingPageReply``
+        """
+        ...
+
+
+class Discover(Protocol):
+    """`DISCOVER` binding: books in the stores the library is connected to, and
+    what the library recommends to a patron. Prices are never part of an answer,
+    as a patron may not be allowed to see them.
+    """
+
+    async def search(self, params: StoreSearch) -> StoreBookPageReply:
+        """Search the stores. Needs `discover.search:read`.
+
+        Args:
+            params: Words, whose view, and page.
+
+        Returns:
+            ``StoreBookPageReply``
+        """
+        ...
+
+    async def shelves(self, patron_id: str) -> ShelfListReply:
+        """The shelves recommended to a patron, without their books. Needs
+        `discover.shelves:read`.
+
+        Args:
+            patron_id: Whose shelves.
+
+        Returns:
+            ``ShelfListReply``
+        """
+        ...
+
+    async def shelf(self, params: ShelfQuery) -> StoreBookPageReply:
+        """The books on one shelf. Needs `discover.shelves:read`.
+
+        Args:
+            params: The shelf and the page.
+
+        Returns:
+            ``StoreBookPageReply``
+        """
+        ...
+
+
 class EventConsumerSpec(TypedDict):
     """One declared event consumer: a `[[events.consumers]]` row the default
     entrypoint's `event(batch)` handler accepts.
@@ -4178,7 +4439,7 @@ class CatalogCapabilities(TypedDict):
         detailByProductId: True when `catalogDetail` resolves this store's own
             `productId` (an id its search, expand or deals hits gave) to a full
             bibliographic record. Catalog search then asks this store to fill lean
-            result rows it listed itself, and title dialogs ask it for the editions it
+            result rows it listed itself, and a book's page asks it for the editions it
             listed. A store that leaves it false is never woken for a detail lookup by
             product id.
         qualityOffers: True when `qualityOffers` answers which audio quality an account
@@ -8495,6 +8756,878 @@ does not serve is `not_found`; an input for another task is
 """
 
 
+class BookRef(TypedDict):
+    """Names one book. Exactly one of `workId`, `editionId`, `productId`, `asin` and
+    `isbn` is set; a title never names a book, as two books can share one.
+
+    Attributes:
+        workId: The library's work id, as events carry it. Omitted when absent (wire
+            zero value).
+        editionId: The library's edition id, as events carry it. Omitted when absent
+            (wire zero value).
+        productId: A store's product id. Omitted when absent (wire zero value).
+        pluginKey: With `productId`: plugin key of the store it belongs to
+            (`platform:bookclerk/source-chirp`); absent means the calling plugin.
+            Omitted when absent (wire zero value).
+        asin: Audible ASIN of an edition. Omitted when absent (wire zero value).
+        isbn: ISBN-10 or ISBN-13 of an edition. One that sits on several works names
+            none of them. Omitted when absent (wire zero value).
+    """
+
+    workId: NotRequired[str]
+    editionId: NotRequired[str]
+    productId: NotRequired[str]
+    pluginKey: NotRequired[str]
+    asin: NotRequired[str]
+    isbn: NotRequired[str]
+
+
+class WishAdd(TypedDict):
+    """Wishes for a book. The one change that may name a book the library does not
+    know: by `asin`, `isbn` or `productId`, which the host then looks up in the
+    stores.
+
+    Attributes:
+        book: The book.
+        title: Title to show until the stores answer, at most `maxWishTextBytes`;
+            ignored for a book the library knows. Stores are asked by the book's ids
+            only. Omitted when absent (wire zero value).
+        authors: Authors to show until the stores answer, at most `maxWishTextBytes`;
+            ignored for a book the library knows. Omitted when absent (wire zero value).
+    """
+
+    book: BookRef
+    title: NotRequired[str]
+    authors: NotRequired[str]
+
+
+class ActivityFollowRef(TypedDict):
+    """One followed series or person.
+
+    Attributes:
+        kind: What it is followed as.
+        id: The library's series or person id, as events carry it.
+    """
+
+    kind: ActivityFollowKind
+    id: str
+
+
+class PositionSet(TypedDict):
+    """Sets how far a patron is in an edition.
+
+    Attributes:
+        book: The book. An edition is the clearest name; for a work, the host takes the
+            edition the patron last played, or else its first.
+        positionMs: Milliseconds from the start of the library's copy.
+        changedAtUnixMs: When the patron got there; 0 or a time in the future means now.
+            Omitted when absent (wire zero value).
+    """
+
+    book: BookRef
+    positionMs: int
+    changedAtUnixMs: NotRequired[int]
+
+
+class FinishedSet(TypedDict):
+    """Marks a book finished, or not finished again.
+
+    Attributes:
+        book: The book.
+        finished: Whether the patron finished it.
+        changedAtUnixMs: When that changed; 0 or a time in the future means now. Omitted
+            when absent (wire zero value).
+    """
+
+    book: BookRef
+    finished: bool
+    changedAtUnixMs: NotRequired[int]
+
+
+class ReadingStatusSet(TypedDict):
+    """Puts a book on a shelf, or takes it off.
+
+    Attributes:
+        book: The book.
+        status: The shelf; `none` takes the book off every shelf, and `unknown` is
+            refused. `read` also marks the book finished.
+        startedOn: The day the patron started, `YYYY-MM-DD`; absent keeps the one
+            stored. Omitted when absent (wire zero value).
+        finishedOn: The day the patron finished, `YYYY-MM-DD`; absent keeps the one
+            stored. Omitted when absent (wire zero value).
+        changedAtUnixMs: When that changed; 0 or a time in the future means now. Omitted
+            when absent (wire zero value).
+    """
+
+    book: BookRef
+    status: ReadingStatus
+    startedOn: NotRequired[str]
+    finishedOn: NotRequired[str]
+    changedAtUnixMs: NotRequired[int]
+
+
+class RatingSet(TypedDict):
+    """Rates a book in stars: 0.5 to 5 in half steps. A rating left out is kept; at
+    least one is set.
+
+    Attributes:
+        book: The book.
+        overall: The book overall. Omitted when absent (wire zero value).
+        performance: The narration. Omitted when absent (wire zero value).
+        story: The story. Omitted when absent (wire zero value).
+        changedAtUnixMs: When the patron rated it; 0 or a time in the future means now.
+            Omitted when absent (wire zero value).
+    """
+
+    book: BookRef
+    overall: NotRequired[float]
+    performance: NotRequired[float]
+    story: NotRequired[float]
+    changedAtUnixMs: NotRequired[int]
+
+
+class ReviewSet(TypedDict):
+    """Writes a patron's review. It stays in the library: a plugin can never turn
+    on "Also post on" for a store.
+
+    Attributes:
+        book: The book.
+        title: Headline, plain text, at most `maxReviewTitleBytes`. Omitted when absent
+            (wire zero value).
+        text: The review, plain text, at most `maxReviewTextBytes`.
+        changedAtUnixMs: When the patron wrote it; 0 or a time in the future means now.
+            Omitted when absent (wire zero value).
+    """
+
+    book: BookRef
+    title: NotRequired[str]
+    text: str
+    changedAtUnixMs: NotRequired[int]
+
+
+class ActivityRemove(TypedDict):
+    """Removes a patron's ratings or review of a book.
+
+    Attributes:
+        book: The book.
+        changedAtUnixMs: When it was removed; 0 or a time in the future means now.
+            Omitted when absent (wire zero value).
+    """
+
+    book: BookRef
+    changedAtUnixMs: NotRequired[int]
+
+
+class ActivityChangeAddWish(TypedDict):
+    """``ActivityChange`` member ``addWish``.
+
+    Wish for a book (`activity.wishlist:write`).
+
+    Attributes:
+        kind: Always ``"addWish"``.
+        value: Wish for a book (`activity.wishlist:write`).
+    """
+
+    kind: Literal["addWish"]
+    value: WishAdd
+
+
+class ActivityChangeRemoveWish(TypedDict):
+    """``ActivityChange`` member ``removeWish``.
+
+    Stop wishing for a book (`activity.wishlist:write`).
+
+    Attributes:
+        kind: Always ``"removeWish"``.
+        value: Stop wishing for a book (`activity.wishlist:write`).
+    """
+
+    kind: Literal["removeWish"]
+    value: BookRef
+
+
+class ActivityChangeAddFollow(TypedDict):
+    """``ActivityChange`` member ``addFollow``.
+
+    Follow a series, author or narrator (`activity.follows:write`).
+
+    Attributes:
+        kind: Always ``"addFollow"``.
+        value: Follow a series, author or narrator (`activity.follows:write`).
+    """
+
+    kind: Literal["addFollow"]
+    value: ActivityFollowRef
+
+
+class ActivityChangeRemoveFollow(TypedDict):
+    """``ActivityChange`` member ``removeFollow``.
+
+    Stop following one (`activity.follows:write`).
+
+    Attributes:
+        kind: Always ``"removeFollow"``.
+        value: Stop following one (`activity.follows:write`).
+    """
+
+    kind: Literal["removeFollow"]
+    value: ActivityFollowRef
+
+
+class ActivityChangeSetPosition(TypedDict):
+    """``ActivityChange`` member ``setPosition``.
+
+    Set how far the patron is (`activity.progress:write`).
+
+    Attributes:
+        kind: Always ``"setPosition"``.
+        value: Set how far the patron is (`activity.progress:write`).
+    """
+
+    kind: Literal["setPosition"]
+    value: PositionSet
+
+
+class ActivityChangeSetFinished(TypedDict):
+    """``ActivityChange`` member ``setFinished``.
+
+    Mark a book finished or not (`activity.progress:write`).
+
+    Attributes:
+        kind: Always ``"setFinished"``.
+        value: Mark a book finished or not (`activity.progress:write`).
+    """
+
+    kind: Literal["setFinished"]
+    value: FinishedSet
+
+
+class ActivityChangeSetReadingStatus(TypedDict):
+    """``ActivityChange`` member ``setReadingStatus``.
+
+    Put a book on a shelf (`activity.progress:write`).
+
+    Attributes:
+        kind: Always ``"setReadingStatus"``.
+        value: Put a book on a shelf (`activity.progress:write`).
+    """
+
+    kind: Literal["setReadingStatus"]
+    value: ReadingStatusSet
+
+
+class ActivityChangeSetRating(TypedDict):
+    """``ActivityChange`` member ``setRating``.
+
+    Rate a book (`activity.ratings:write`).
+
+    Attributes:
+        kind: Always ``"setRating"``.
+        value: Rate a book (`activity.ratings:write`).
+    """
+
+    kind: Literal["setRating"]
+    value: RatingSet
+
+
+class ActivityChangeRemoveRating(TypedDict):
+    """``ActivityChange`` member ``removeRating``.
+
+    Remove the ratings of a book (`activity.ratings:write`).
+
+    Attributes:
+        kind: Always ``"removeRating"``.
+        value: Remove the ratings of a book (`activity.ratings:write`).
+    """
+
+    kind: Literal["removeRating"]
+    value: ActivityRemove
+
+
+class ActivityChangeSetReview(TypedDict):
+    """``ActivityChange`` member ``setReview``.
+
+    Write a review (`activity.reviews:write`).
+
+    Attributes:
+        kind: Always ``"setReview"``.
+        value: Write a review (`activity.reviews:write`).
+    """
+
+    kind: Literal["setReview"]
+    value: ReviewSet
+
+
+class ActivityChangeRemoveReview(TypedDict):
+    """``ActivityChange`` member ``removeReview``.
+
+    Remove a review (`activity.reviews:write`).
+
+    Attributes:
+        kind: Always ``"removeReview"``.
+        value: Remove a review (`activity.reviews:write`).
+    """
+
+    kind: Literal["removeReview"]
+    value: ActivityRemove
+
+
+ActivityChange = Union[
+    ActivityChangeAddWish,
+    ActivityChangeRemoveWish,
+    ActivityChangeAddFollow,
+    ActivityChangeRemoveFollow,
+    ActivityChangeSetPosition,
+    ActivityChangeSetFinished,
+    ActivityChangeSetReadingStatus,
+    ActivityChangeSetRating,
+    ActivityChangeRemoveRating,
+    ActivityChangeSetReview,
+    ActivityChangeRemoveReview,
+]
+"""One change to what a patron does."""
+
+
+class ActivityEdit(TypedDict):
+    """Params of `Activity.change`.
+
+    Attributes:
+        patronId: The patron to act for, as events and `Patrons` name them. A patron
+            that is disabled or does not exist is refused.
+        change: The change.
+    """
+
+    patronId: str
+    change: ActivityChange
+
+
+class ActivityChanged(TypedDict):
+    """Success payload of `Activity.change`.
+
+    Attributes:
+        outcome: What came of it.
+    """
+
+    outcome: ActivityOutcome
+
+
+class ActivityChangeReplyOk(TypedDict):
+    """``ActivityChangeReply`` member ``ok``.
+
+    What came of the change.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: What came of the change.
+    """
+
+    kind: Literal["ok"]
+    value: ActivityChanged
+
+
+class ActivityChangeReplyErr(TypedDict):
+    """``ActivityChangeReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+ActivityChangeReply = Union[
+    ActivityChangeReplyOk,
+    ActivityChangeReplyErr,
+]
+"""Result union of `Activity.change`. A book, series or person the library does
+not know, or the patron may not see, is `not_found`, as is an unknown
+patron; a disabled patron is `forbidden`.
+"""
+
+
+class ActivityQuery(TypedDict):
+    """Params of `Activity.list`.
+
+    Attributes:
+        kind: The kind of entry.
+        patronId: Only this patron's entries. Needs the kind's `.identity` scope.
+            Omitted when absent (wire zero value).
+        workId: Only entries about this work (`ActivityPage` entries carry the id); not
+            for follows. Omitted when absent (wire zero value).
+        cursor: `ActivityPage.cursor` of the page before; absent starts over. Omitted
+            when absent (wire zero value).
+        limit: Most entries to return, at most `maxActivityPage`; 0 means that many.
+            Omitted when absent (wire zero value).
+    """
+
+    kind: ActivityKind
+    patronId: NotRequired[str]
+    workId: NotRequired[str]
+    cursor: NotRequired[str]
+    limit: NotRequired[int]
+
+
+class WishEntry(TypedDict):
+    """An open wish.
+
+    Attributes:
+        patronId: Who wishes; absent without `activity.wishlist.identity:read`, and for
+            a wish of the library's own. Omitted when absent (wire zero value).
+        workId: The library's work id.
+        editionId: The edition wished for, when the wish names one. Omitted when absent
+            (wire zero value).
+        title: The book's title.
+        authors: Its authors, comma-separated. Omitted when absent (wire zero value).
+        asin: Its Audible ASIN. Omitted when absent (wire zero value).
+        isbn: Its ISBN. Omitted when absent (wire zero value).
+        createdAtUnixMs: When the wish was made.
+    """
+
+    patronId: NotRequired[str]
+    workId: str
+    editionId: NotRequired[str]
+    title: str
+    authors: NotRequired[str]
+    asin: NotRequired[str]
+    isbn: NotRequired[str]
+    createdAtUnixMs: int
+
+
+class FollowEntry(TypedDict):
+    """A follow.
+
+    Attributes:
+        patronId: Who follows; absent without `activity.follows.identity:read`, and for
+            a follow of the library's own. Omitted when absent (wire zero value).
+        follow: What is followed.
+        name: Its name.
+        createdAtUnixMs: When the follow was made.
+    """
+
+    patronId: NotRequired[str]
+    follow: ActivityFollowRef
+    name: str
+    createdAtUnixMs: int
+
+
+class ProgressEntry(TypedDict):
+    """How far a patron is in one edition.
+
+    Attributes:
+        patronId: Who; absent without `activity.progress.identity:read`. Omitted when
+            absent (wire zero value).
+        workId: The edition's work; absent only while the edition moves between works.
+            Omitted when absent (wire zero value).
+        editionId: The edition.
+        positionMs: Milliseconds from the start of the library's copy.
+        durationMs: The copy's length in milliseconds, when known. Omitted when absent
+            (wire zero value).
+        finished: Whether they reached its end.
+        changedAtUnixMs: When it last changed.
+    """
+
+    patronId: NotRequired[str]
+    workId: NotRequired[str]
+    editionId: str
+    positionMs: int
+    durationMs: NotRequired[int]
+    finished: bool
+    changedAtUnixMs: int
+
+
+class ReadingStatusEntry(TypedDict):
+    """The shelf a book is on for a patron.
+
+    Attributes:
+        patronId: Who; absent without `activity.progress.identity:read`. Omitted when
+            absent (wire zero value).
+        workId: The book.
+        status: The shelf; `none` when it is on none.
+        finished: Whether they finished the book.
+        startedOn: The day they started, `YYYY-MM-DD`. Omitted when absent (wire zero
+            value).
+        finishedOn: The day they finished, `YYYY-MM-DD`. Omitted when absent (wire zero
+            value).
+        changedAtUnixMs: When any of these last changed.
+    """
+
+    patronId: NotRequired[str]
+    workId: str
+    status: ReadingStatus
+    finished: bool
+    startedOn: NotRequired[str]
+    finishedOn: NotRequired[str]
+    changedAtUnixMs: int
+
+
+class RatingEntry(TypedDict):
+    """A patron's ratings of a book, in stars.
+
+    Attributes:
+        patronId: Who; absent without `activity.ratings.identity:read`. Omitted when
+            absent (wire zero value).
+        workId: The book.
+        overall: The book overall. Omitted when absent (wire zero value).
+        performance: The narration. Omitted when absent (wire zero value).
+        story: The story. Omitted when absent (wire zero value).
+        changedAtUnixMs: When they last changed.
+    """
+
+    patronId: NotRequired[str]
+    workId: str
+    overall: NotRequired[float]
+    performance: NotRequired[float]
+    story: NotRequired[float]
+    changedAtUnixMs: int
+
+
+class ReviewEntry(TypedDict):
+    """That a patron reviewed a book. The words stay in the library.
+
+    Attributes:
+        patronId: Who; absent without `activity.reviews.identity:read`. Omitted when
+            absent (wire zero value).
+        workId: The book.
+        changedAtUnixMs: When the review last changed.
+    """
+
+    patronId: NotRequired[str]
+    workId: str
+    changedAtUnixMs: int
+
+
+class ActivityEntryWish(TypedDict):
+    """``ActivityEntry`` member ``wish``.
+
+    `ActivityKind.wish`.
+
+    Attributes:
+        kind: Always ``"wish"``.
+        value: `ActivityKind.wish`.
+    """
+
+    kind: Literal["wish"]
+    value: WishEntry
+
+
+class ActivityEntryFollow(TypedDict):
+    """``ActivityEntry`` member ``follow``.
+
+    `ActivityKind.follow`.
+
+    Attributes:
+        kind: Always ``"follow"``.
+        value: `ActivityKind.follow`.
+    """
+
+    kind: Literal["follow"]
+    value: FollowEntry
+
+
+class ActivityEntryProgress(TypedDict):
+    """``ActivityEntry`` member ``progress``.
+
+    `ActivityKind.progress`.
+
+    Attributes:
+        kind: Always ``"progress"``.
+        value: `ActivityKind.progress`.
+    """
+
+    kind: Literal["progress"]
+    value: ProgressEntry
+
+
+class ActivityEntryReadingStatus(TypedDict):
+    """``ActivityEntry`` member ``readingStatus``.
+
+    `ActivityKind.readingStatus`.
+
+    Attributes:
+        kind: Always ``"readingStatus"``.
+        value: `ActivityKind.readingStatus`.
+    """
+
+    kind: Literal["readingStatus"]
+    value: ReadingStatusEntry
+
+
+class ActivityEntryRating(TypedDict):
+    """``ActivityEntry`` member ``rating``.
+
+    `ActivityKind.rating`.
+
+    Attributes:
+        kind: Always ``"rating"``.
+        value: `ActivityKind.rating`.
+    """
+
+    kind: Literal["rating"]
+    value: RatingEntry
+
+
+class ActivityEntryReview(TypedDict):
+    """``ActivityEntry`` member ``review``.
+
+    `ActivityKind.review`.
+
+    Attributes:
+        kind: Always ``"review"``.
+        value: `ActivityKind.review`.
+    """
+
+    kind: Literal["review"]
+    value: ReviewEntry
+
+
+ActivityEntry = Union[
+    ActivityEntryWish,
+    ActivityEntryFollow,
+    ActivityEntryProgress,
+    ActivityEntryReadingStatus,
+    ActivityEntryRating,
+    ActivityEntryReview,
+]
+"""One entry of an `ActivityPage`; its member matches the kind asked for."""
+
+
+class ActivityPage(TypedDict):
+    """Success payload of `Activity.list`.
+
+    Attributes:
+        entries: The entries, in a stable order that says nothing about who they belong
+            to.
+        cursor: Pass it to read the next page; absent on the last one. Omitted when
+            absent (wire zero value).
+    """
+
+    entries: list[ActivityEntry]
+    cursor: NotRequired[str]
+
+
+class ActivityListReplyOk(TypedDict):
+    """``ActivityListReply`` member ``ok``.
+
+    One page.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: One page.
+    """
+
+    kind: Literal["ok"]
+    value: ActivityPage
+
+
+class ActivityListReplyErr(TypedDict):
+    """``ActivityListReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+ActivityListReply = Union[
+    ActivityListReplyOk,
+    ActivityListReplyErr,
+]
+"""Result union of `Activity.list`."""
+
+
+class PatronListParams(TypedDict):
+    """Params of `Patrons.list`.
+
+    Attributes:
+        cursor: `PatronPage.cursor` of the page before; absent starts over. Omitted when
+            absent (wire zero value).
+        limit: Most patrons to return, at most `maxActivityPage`; 0 means that many.
+            Omitted when absent (wire zero value).
+    """
+
+    cursor: NotRequired[str]
+    limit: NotRequired[int]
+
+
+class PatronEntry(TypedDict):
+    """One patron of the library.
+
+    Attributes:
+        patronId: Their id, as events and `Activity` name them.
+        name: The name the library shows for them.
+    """
+
+    patronId: str
+    name: str
+
+
+class PatronPage(TypedDict):
+    """Success payload of `Patrons.list`.
+
+    Attributes:
+        patrons: Active patrons, in id order.
+        cursor: Pass it to read the next page; absent on the last one. Omitted when
+            absent (wire zero value).
+    """
+
+    patrons: list[PatronEntry]
+    cursor: NotRequired[str]
+
+
+class PatronListReplyOk(TypedDict):
+    """``PatronListReply`` member ``ok``.
+
+    One page.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: One page.
+    """
+
+    kind: Literal["ok"]
+    value: PatronPage
+
+
+class PatronListReplyErr(TypedDict):
+    """``PatronListReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+PatronListReply = Union[
+    PatronListReplyOk,
+    PatronListReplyErr,
+]
+"""Result union of `Patrons.list`."""
+
+
+class PatronLinkParams(TypedDict):
+    """Params of `Patrons.linkUrl`.
+
+    Attributes:
+        externalId: The outside account's own id, such as a Discord user id; at most
+            `maxPatronExternalIdBytes`. The patron never sees it.
+        label: How the patron knows that account, such as a user name; at most
+            `maxPatronLinkLabelBytes`. Shown where they confirm.
+    """
+
+    externalId: str
+    label: str
+
+
+class PatronLinkUrl(TypedDict):
+    """Success payload of `Patrons.linkUrl`.
+
+    Attributes:
+        url: The address to hand to the person, privately: whoever opens it first and
+            signs in is linked. It works once.
+        expiresAtUnixMs: When it stops working.
+    """
+
+    url: str
+    expiresAtUnixMs: int
+
+
+class PatronLinkUrlReplyOk(TypedDict):
+    """``PatronLinkUrlReply`` member ``ok``.
+
+    The address.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: The address.
+    """
+
+    kind: Literal["ok"]
+    value: PatronLinkUrl
+
+
+class PatronLinkUrlReplyErr(TypedDict):
+    """``PatronLinkUrlReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+PatronLinkUrlReply = Union[
+    PatronLinkUrlReplyOk,
+    PatronLinkUrlReplyErr,
+]
+"""Result union of `Patrons.linkUrl`; `unavailable` while the library has no
+address patrons can open.
+"""
+
+
+class PatronLinked(TypedDict):
+    """Success payload of `Patrons.linked`.
+
+    Attributes:
+        patronId: The linked patron; absent when the account is linked to nobody, or to
+            a patron who is disabled. Omitted when absent (wire zero value).
+    """
+
+    patronId: NotRequired[str]
+
+
+class PatronLinkedReplyOk(TypedDict):
+    """``PatronLinkedReply`` member ``ok``.
+
+    The link, or none.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: The link, or none.
+    """
+
+    kind: Literal["ok"]
+    value: PatronLinked
+
+
+class PatronLinkedReplyErr(TypedDict):
+    """``PatronLinkedReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+PatronLinkedReply = Union[
+    PatronLinkedReplyOk,
+    PatronLinkedReplyErr,
+]
+"""Result union of `Patrons.linked`."""
+
+
 class SocketFrameText(TypedDict):
     """``SocketFrame`` member ``text``.
 
@@ -10377,6 +11510,718 @@ WritePersonalStateReply = Union[
     WritePersonalStateReplyErr,
 ]
 """Result union of `ContentSource.writePersonalState`."""
+
+
+class BookSearch(TypedDict):
+    """Params of `Library.search`.
+
+    Attributes:
+        query: Words of a title, author, narrator or series, at most
+            `maxSearchTextBytes`; absent walks every book by title. Omitted when absent
+            (wire zero value).
+        forPatron: Only what this patron may see; a patron that is disabled or does not
+            exist is refused. Absent means everything in the library. Omitted when
+            absent (wire zero value).
+        cursor: The page's cursor of the call before; absent starts over. Omitted when
+            absent (wire zero value).
+        limit: Most entries to return, at most `maxActivityPage`; 0 means that many.
+            Omitted when absent (wire zero value).
+    """
+
+    query: NotRequired[str]
+    forPatron: NotRequired[str]
+    cursor: NotRequired[str]
+    limit: NotRequired[int]
+
+
+class BookSummary(TypedDict):
+    """A book in a list.
+
+    Attributes:
+        workId: The library's work id.
+        kind: Book or podcast.
+        title: Its title.
+        authors: Its authors, comma-separated. Omitted when absent (wire zero value).
+        series: The first series it is in. Omitted when absent (wire zero value).
+        seriesPosition: Its place in `series`, as the store writes it. Omitted when
+            absent (wire zero value).
+        lengthMinutes: Length of the longest edition held, in minutes. Omitted when
+            absent (wire zero value).
+        addedAtUnixMs: When the library last got a copy of it.
+    """
+
+    workId: str
+    kind: WorkKind
+    title: str
+    authors: NotRequired[str]
+    series: NotRequired[str]
+    seriesPosition: NotRequired[str]
+    lengthMinutes: NotRequired[int]
+    addedAtUnixMs: int
+
+
+class BookPage(TypedDict):
+    """Success payload of `Library.search`.
+
+    Attributes:
+        books: The books: the best matches first, or by title without a query.
+        cursor: Pass it to read the next page; absent on the last one. Omitted when
+            absent (wire zero value).
+    """
+
+    books: list[BookSummary]
+    cursor: NotRequired[str]
+
+
+class BookPageReplyOk(TypedDict):
+    """``BookPageReply`` member ``ok``.
+
+    One page.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: One page.
+    """
+
+    kind: Literal["ok"]
+    value: BookPage
+
+
+class BookPageReplyErr(TypedDict):
+    """``BookPageReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+BookPageReply = Union[
+    BookPageReplyOk,
+    BookPageReplyErr,
+]
+"""Result union of `Library.search`."""
+
+
+class BookLookup(TypedDict):
+    """Params of `Library.get`.
+
+    Attributes:
+        book: The book.
+        forPatron: Only what this patron may see; a patron that is disabled or does not
+            exist is refused. Absent means everything in the library. Omitted when
+            absent (wire zero value).
+    """
+
+    book: BookRef
+    forPatron: NotRequired[str]
+
+
+class LibraryEdition(TypedDict):
+    """One edition of a book.
+
+    Attributes:
+        editionId: The library's edition id, as events carry it.
+        title: Its title.
+        mediaKind: Audio, ebook or print.
+        language: Language as a BCP 47 tag. Omitted when absent (wire zero value).
+        durationMinutes: Length in minutes. Omitted when absent (wire zero value).
+        publishedAt: When it was published, as the store writes it. Omitted when absent
+            (wire zero value).
+        asin: Its Audible ASIN. Omitted when absent (wire zero value).
+        isbn: Its ISBN. Omitted when absent (wire zero value).
+    """
+
+    editionId: str
+    title: str
+    mediaKind: MediaKind
+    language: NotRequired[str]
+    durationMinutes: NotRequired[int]
+    publishedAt: NotRequired[str]
+    asin: NotRequired[str]
+    isbn: NotRequired[str]
+
+
+class LibraryName(TypedDict):
+    """A series, author or narrator.
+
+    Attributes:
+        kind: What it is.
+        id: The library's id for it, as `ActivityFollowRef` takes it.
+        name: Its name.
+    """
+
+    kind: ActivityFollowKind
+    id: str
+    name: str
+
+
+class LibraryBook(TypedDict):
+    """Success payload of `Library.get`.
+
+    Attributes:
+        workId: The library's work id.
+        kind: Book or podcast.
+        title: Its title.
+        description: What it is about, plain text. Omitted when absent (wire zero
+            value).
+        seriesPosition: Its place in the first series of `names`, as the store writes
+            it. Omitted when absent (wire zero value).
+        genres: Its genres, as the library names them.
+        names: Its series, authors and narrators.
+        editions: Its editions the library knows.
+        held: Whether an account, a branch or a patron here has it. The library also
+            knows books it does not have, such as one a patron wishes for.
+    """
+
+    workId: str
+    kind: WorkKind
+    title: str
+    description: NotRequired[str]
+    seriesPosition: NotRequired[str]
+    genres: list[str]
+    names: list[LibraryName]
+    editions: list[LibraryEdition]
+    held: bool
+
+
+class LibraryBookReplyOk(TypedDict):
+    """``LibraryBookReply`` member ``ok``.
+
+    The book.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: The book.
+    """
+
+    kind: Literal["ok"]
+    value: LibraryBook
+
+
+class LibraryBookReplyErr(TypedDict):
+    """``LibraryBookReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+LibraryBookReply = Union[
+    LibraryBookReplyOk,
+    LibraryBookReplyErr,
+]
+"""Result union of `Library.get`. A book the library does not know, or the
+patron may not see, is `not_found`.
+"""
+
+
+class NameQuery(TypedDict):
+    """Params of `Library.names`.
+
+    Attributes:
+        kind: Series, authors or narrators.
+        forPatron: Only what this patron may see; a patron that is disabled or does not
+            exist is refused. Absent means everything in the library. Omitted when
+            absent (wire zero value).
+        cursor: The page's cursor of the call before; absent starts over. Omitted when
+            absent (wire zero value).
+        limit: Most entries to return, at most `maxActivityPage`; 0 means that many.
+            Omitted when absent (wire zero value).
+    """
+
+    kind: ActivityFollowKind
+    forPatron: NotRequired[str]
+    cursor: NotRequired[str]
+    limit: NotRequired[int]
+
+
+class NamePage(TypedDict):
+    """Success payload of `Library.names`.
+
+    Attributes:
+        names: The entries, by name.
+        cursor: Pass it to read the next page; absent on the last one. Omitted when
+            absent (wire zero value).
+    """
+
+    names: list[LibraryName]
+    cursor: NotRequired[str]
+
+
+class NamePageReplyOk(TypedDict):
+    """``NamePageReply`` member ``ok``.
+
+    One page.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: One page.
+    """
+
+    kind: Literal["ok"]
+    value: NamePage
+
+
+class NamePageReplyErr(TypedDict):
+    """``NamePageReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+NamePageReply = Union[
+    NamePageReplyOk,
+    NamePageReplyErr,
+]
+"""Result union of `Library.names`."""
+
+
+class DownloadQuery(TypedDict):
+    """Params of `Library.downloads`.
+
+    Attributes:
+        state: Which states.
+        workId: Only the editions of this book. Omitted when absent (wire zero value).
+        cursor: The page's cursor of the call before; absent starts over. Omitted when
+            absent (wire zero value).
+        limit: Most entries to return, at most `maxActivityPage`; 0 means that many.
+            Omitted when absent (wire zero value).
+    """
+
+    state: DownloadFilter
+    workId: NotRequired[str]
+    cursor: NotRequired[str]
+    limit: NotRequired[int]
+
+
+class DownloadEntry(TypedDict):
+    """The download of one edition.
+
+    Attributes:
+        workId: The book; absent only while the edition moves between works. Omitted
+            when absent (wire zero value).
+        editionId: The edition.
+        title: The edition's title.
+        state: How far it is.
+        changedAtUnixMs: When that last changed.
+    """
+
+    workId: NotRequired[str]
+    editionId: str
+    title: str
+    state: DownloadState
+    changedAtUnixMs: int
+
+
+class DownloadPage(TypedDict):
+    """Success payload of `Library.downloads`.
+
+    Attributes:
+        downloads: The downloads, by edition id.
+        cursor: Pass it to read the next page; absent on the last one. Omitted when
+            absent (wire zero value).
+    """
+
+    downloads: list[DownloadEntry]
+    cursor: NotRequired[str]
+
+
+class DownloadPageReplyOk(TypedDict):
+    """``DownloadPageReply`` member ``ok``.
+
+    One page.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: One page.
+    """
+
+    kind: Literal["ok"]
+    value: DownloadPage
+
+
+class DownloadPageReplyErr(TypedDict):
+    """``DownloadPageReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+DownloadPageReply = Union[
+    DownloadPageReplyOk,
+    DownloadPageReplyErr,
+]
+"""Result union of `Library.downloads`."""
+
+
+class DownloadAsk(TypedDict):
+    """Params of `Library.requestDownload`.
+
+    Attributes:
+        book: The book. For a work, the host takes an edition an account holds.
+        forPatron: The patron who asks: only a book they may see, and only while their
+            controls let them ask for books. Absent asks for the library itself. Omitted
+            when absent (wire zero value).
+    """
+
+    book: BookRef
+    forPatron: NotRequired[str]
+
+
+class DownloadAsked(TypedDict):
+    """Success payload of `Library.requestDownload`.
+
+    Attributes:
+        outcome: What came of it.
+    """
+
+    outcome: DownloadAskOutcome
+
+
+class DownloadAskReplyOk(TypedDict):
+    """``DownloadAskReply`` member ``ok``.
+
+    What came of it.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: What came of it.
+    """
+
+    kind: Literal["ok"]
+    value: DownloadAsked
+
+
+class DownloadAskReplyErr(TypedDict):
+    """``DownloadAskReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+DownloadAskReply = Union[
+    DownloadAskReplyOk,
+    DownloadAskReplyErr,
+]
+"""Result union of `Library.requestDownload`. A book the library does not know,
+or the patron may not see, is `not_found`; one no account can download with
+is `forbidden`.
+"""
+
+
+class HoldingQuery(TypedDict):
+    """Params of `Library.holdings`.
+
+    Attributes:
+        workId: Only holdings of this book. Omitted when absent (wire zero value).
+        patronId: Only what this patron has. Needs `library.holdings.identity:read`.
+            Omitted when absent (wire zero value).
+        cursor: The page's cursor of the call before; absent starts over. Omitted when
+            absent (wire zero value).
+        limit: Most entries to return, at most `maxActivityPage`; 0 means that many.
+            Omitted when absent (wire zero value).
+    """
+
+    workId: NotRequired[str]
+    patronId: NotRequired[str]
+    cursor: NotRequired[str]
+    limit: NotRequired[int]
+
+
+class HoldingEntry(TypedDict):
+    """That someone has an edition.
+
+    Attributes:
+        patronId: The patron who has it, or whose store account does; absent without
+            `library.holdings.identity:read`, and for a copy of the library's own.
+            Omitted when absent (wire zero value).
+        workId: The book; absent only while the edition moves between works. Omitted
+            when absent (wire zero value).
+        editionId: The edition.
+        pluginKey: Plugin key of the store it comes from.
+        downloadable: Whether the store still lets the account download it; false for a
+            copy without a store account, such as an upload.
+        addedAtUnixMs: When the library learned of it.
+    """
+
+    patronId: NotRequired[str]
+    workId: NotRequired[str]
+    editionId: str
+    pluginKey: str
+    downloadable: bool
+    addedAtUnixMs: int
+
+
+class HoldingPage(TypedDict):
+    """Success payload of `Library.holdings`.
+
+    Attributes:
+        holdings: The holdings, in an order that says nothing about who they belong to.
+        cursor: Pass it to read the next page; absent on the last one. Omitted when
+            absent (wire zero value).
+    """
+
+    holdings: list[HoldingEntry]
+    cursor: NotRequired[str]
+
+
+class HoldingPageReplyOk(TypedDict):
+    """``HoldingPageReply`` member ``ok``.
+
+    One page.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: One page.
+    """
+
+    kind: Literal["ok"]
+    value: HoldingPage
+
+
+class HoldingPageReplyErr(TypedDict):
+    """``HoldingPageReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+HoldingPageReply = Union[
+    HoldingPageReplyOk,
+    HoldingPageReplyErr,
+]
+"""Result union of `Library.holdings`."""
+
+
+class StoreSearch(TypedDict):
+    """Params of `Discover.search`.
+
+    Attributes:
+        query: What to look for, 2 bytes to `maxSearchTextBytes`.
+        forPatron: Only what this patron may see; a patron that is disabled or does not
+            exist is refused. Absent means everything the stores answer. Omitted when
+            absent (wire zero value).
+        cursor: The page's cursor of the call before; absent starts over. Omitted when
+            absent (wire zero value).
+        limit: Most entries to return, at most `maxStoreBookPage`; 0 means that many.
+            Omitted when absent (wire zero value).
+    """
+
+    query: str
+    forPatron: NotRequired[str]
+    cursor: NotRequired[str]
+    limit: NotRequired[int]
+
+
+class StoreListing(TypedDict):
+    """A store's listing of a book, named as `BookRef` names one.
+
+    Attributes:
+        pluginKey: Plugin key of the store.
+        productId: The store's id of the book.
+    """
+
+    pluginKey: str
+    productId: str
+
+
+class StoreBook(TypedDict):
+    """A book in the stores.
+
+    Attributes:
+        workId: The library's work id, when the library knows the book and the plugin
+            has the scope `library.books:read`. Omitted when absent (wire zero value).
+        title: Its title.
+        authors: Its authors, comma-separated. Omitted when absent (wire zero value).
+        narrators: Its narrators, comma-separated. Omitted when absent (wire zero
+            value).
+        series: The first series it is in. Omitted when absent (wire zero value).
+        seriesPosition: Its place in `series`, as the store writes it. Omitted when
+            absent (wire zero value).
+        asin: Its Audible ASIN. Omitted when absent (wire zero value).
+        isbn: Its ISBN. Omitted when absent (wire zero value).
+        lengthMinutes: Length in minutes. Omitted when absent (wire zero value).
+        listings: The stores that list it.
+    """
+
+    workId: NotRequired[str]
+    title: str
+    authors: NotRequired[str]
+    narrators: NotRequired[str]
+    series: NotRequired[str]
+    seriesPosition: NotRequired[str]
+    asin: NotRequired[str]
+    isbn: NotRequired[str]
+    lengthMinutes: NotRequired[int]
+    listings: list[StoreListing]
+
+
+class StoreBookPage(TypedDict):
+    """Success payload of `Discover.search` and `Discover.shelf`.
+
+    Attributes:
+        books: The books, the best first.
+        cursor: Pass it to read the next page; absent on the last one. Omitted when
+            absent (wire zero value).
+    """
+
+    books: list[StoreBook]
+    cursor: NotRequired[str]
+
+
+class StoreBookPageReplyOk(TypedDict):
+    """``StoreBookPageReply`` member ``ok``.
+
+    One page.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: One page.
+    """
+
+    kind: Literal["ok"]
+    value: StoreBookPage
+
+
+class StoreBookPageReplyErr(TypedDict):
+    """``StoreBookPageReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+StoreBookPageReply = Union[
+    StoreBookPageReplyOk,
+    StoreBookPageReplyErr,
+]
+"""Result union of `Discover.search` and `Discover.shelf`. A shelf the patron
+does not have is `not_found`.
+"""
+
+
+class ShelfInfo(TypedDict):
+    """One shelf recommended to a patron.
+
+    Attributes:
+        shelfId: Its id, as `ShelfQuery.shelfId` takes it.
+        title: Its heading.
+        books: How many books are on it.
+    """
+
+    shelfId: str
+    title: str
+    books: int
+
+
+class ShelfList(TypedDict):
+    """Success payload of `Discover.shelves`.
+
+    Attributes:
+        shelves: The shelves, in the order the patron sees them; empty while the library
+            has not worked them out yet.
+    """
+
+    shelves: list[ShelfInfo]
+
+
+class ShelfListReplyOk(TypedDict):
+    """``ShelfListReply`` member ``ok``.
+
+    The shelves.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: The shelves.
+    """
+
+    kind: Literal["ok"]
+    value: ShelfList
+
+
+class ShelfListReplyErr(TypedDict):
+    """``ShelfListReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+ShelfListReply = Union[
+    ShelfListReplyOk,
+    ShelfListReplyErr,
+]
+"""Result union of `Discover.shelves`."""
+
+
+class ShelfQuery(TypedDict):
+    """Params of `Discover.shelf`.
+
+    Attributes:
+        patronId: Whose shelf. A patron that is disabled or does not exist is refused.
+        shelfId: `ShelfInfo.shelfId` of the shelf.
+        cursor: The page's cursor of the call before; absent starts over. Omitted when
+            absent (wire zero value).
+        limit: Most entries to return, at most `maxStoreBookPage`; 0 means that many.
+            Omitted when absent (wire zero value).
+    """
+
+    patronId: str
+    shelfId: str
+    cursor: NotRequired[str]
+    limit: NotRequired[int]
 
 
 class FetchedStream(TypedDict):
@@ -12398,12 +14243,18 @@ __all__ = [
     "NotifyCheckOutcome",
     "AiTask",
     "AiTextRole",
+    "ActivityKind",
+    "ActivityFollowKind",
+    "ActivityOutcome",
     "ProvisionGrantKind",
     "ObservabilitySignal",
     "ObservabilityEncoding",
     "MetricsTemporality",
     "FinishedState",
     "PersonalWriteStatus",
+    "DownloadState",
+    "DownloadFilter",
+    "DownloadAskOutcome",
     "DbType",
     "DbStatementKind",
     "DbResultSelection",
@@ -12588,6 +14439,10 @@ __all__ = [
     "NotificationRaiser",
     "AiModels",
     "AiRunner",
+    "Activity",
+    "Patrons",
+    "Library",
+    "Discover",
     "EventConsumerSpec",
     "PluginCapabilities",
     "CatalogCapabilities",
@@ -12860,6 +14715,65 @@ __all__ = [
     "AiRunReplyOk",
     "AiRunReplyErr",
     "AiRunReply",
+    "BookRef",
+    "WishAdd",
+    "ActivityFollowRef",
+    "PositionSet",
+    "FinishedSet",
+    "ReadingStatusSet",
+    "RatingSet",
+    "ReviewSet",
+    "ActivityRemove",
+    "ActivityChangeAddWish",
+    "ActivityChangeRemoveWish",
+    "ActivityChangeAddFollow",
+    "ActivityChangeRemoveFollow",
+    "ActivityChangeSetPosition",
+    "ActivityChangeSetFinished",
+    "ActivityChangeSetReadingStatus",
+    "ActivityChangeSetRating",
+    "ActivityChangeRemoveRating",
+    "ActivityChangeSetReview",
+    "ActivityChangeRemoveReview",
+    "ActivityChange",
+    "ActivityEdit",
+    "ActivityChanged",
+    "ActivityChangeReplyOk",
+    "ActivityChangeReplyErr",
+    "ActivityChangeReply",
+    "ActivityQuery",
+    "WishEntry",
+    "FollowEntry",
+    "ProgressEntry",
+    "ReadingStatusEntry",
+    "RatingEntry",
+    "ReviewEntry",
+    "ActivityEntryWish",
+    "ActivityEntryFollow",
+    "ActivityEntryProgress",
+    "ActivityEntryReadingStatus",
+    "ActivityEntryRating",
+    "ActivityEntryReview",
+    "ActivityEntry",
+    "ActivityPage",
+    "ActivityListReplyOk",
+    "ActivityListReplyErr",
+    "ActivityListReply",
+    "PatronListParams",
+    "PatronEntry",
+    "PatronPage",
+    "PatronListReplyOk",
+    "PatronListReplyErr",
+    "PatronListReply",
+    "PatronLinkParams",
+    "PatronLinkUrl",
+    "PatronLinkUrlReplyOk",
+    "PatronLinkUrlReplyErr",
+    "PatronLinkUrlReply",
+    "PatronLinked",
+    "PatronLinkedReplyOk",
+    "PatronLinkedReplyErr",
+    "PatronLinkedReply",
     "SocketFrameText",
     "SocketFrameBinary",
     "SocketFrame",
@@ -12985,6 +14899,54 @@ __all__ = [
     "WritePersonalStateReplyOk",
     "WritePersonalStateReplyErr",
     "WritePersonalStateReply",
+    "BookSearch",
+    "BookSummary",
+    "BookPage",
+    "BookPageReplyOk",
+    "BookPageReplyErr",
+    "BookPageReply",
+    "BookLookup",
+    "LibraryEdition",
+    "LibraryName",
+    "LibraryBook",
+    "LibraryBookReplyOk",
+    "LibraryBookReplyErr",
+    "LibraryBookReply",
+    "NameQuery",
+    "NamePage",
+    "NamePageReplyOk",
+    "NamePageReplyErr",
+    "NamePageReply",
+    "DownloadQuery",
+    "DownloadEntry",
+    "DownloadPage",
+    "DownloadPageReplyOk",
+    "DownloadPageReplyErr",
+    "DownloadPageReply",
+    "DownloadAsk",
+    "DownloadAsked",
+    "DownloadAskReplyOk",
+    "DownloadAskReplyErr",
+    "DownloadAskReply",
+    "HoldingQuery",
+    "HoldingEntry",
+    "HoldingPage",
+    "HoldingPageReplyOk",
+    "HoldingPageReplyErr",
+    "HoldingPageReply",
+    "StoreSearch",
+    "StoreListing",
+    "StoreBook",
+    "StoreBookPage",
+    "StoreBookPageReplyOk",
+    "StoreBookPageReplyErr",
+    "StoreBookPageReply",
+    "ShelfInfo",
+    "ShelfList",
+    "ShelfListReplyOk",
+    "ShelfListReplyErr",
+    "ShelfListReply",
+    "ShelfQuery",
     "FetchedStream",
     "PlainFetch",
     "FetchTitleReplyOk",

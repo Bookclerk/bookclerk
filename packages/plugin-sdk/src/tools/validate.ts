@@ -201,8 +201,10 @@ export type Manifest = {
     /** `[[events.consumers]]` rows delivered to `event(batch)`. */
     consumers?: EventConsumerToml[];
     /** `[[events.producers]]` rows the guest may publish through `EVENTS`. */
-    producers?: Array<{ type: string; binding?: string }>;
+    producers?: EventProducerToml[];
   };
+  /** `[bindings]` — what the plugin looks up and changes for patrons. */
+  bindings?: BindingsToml;
   /** `[[databases]]` — plugin-owned database bindings on `env`. */
   databases?: Array<{ binding: string }>;
   /** `[vars]` — declares the `CONFIG` binding (values come from `[[settings]]`). */
@@ -339,6 +341,139 @@ export type EventConsumerToml = {
   max_retries?: number;
   /** Seconds a due delivery may wait before the host expires it (60..=1209600). */
   message_retention_period?: number;
+  /** True when the plugin cannot run without this event; needs a `reason`. */
+  required?: boolean;
+  /**
+   * Asks to learn who the event is about (the patron, the store account or
+   * the holder). Without it the host leaves those fields out.
+   */
+  identity?: IdentityRequestToml;
+  /** Why the plugin wants the event, shown on the consent screen (one line). */
+  reason?: string;
+  /** Plugin keys to accept the event from; only for events plugins publish. */
+  from?: string[];
+};
+
+/** The `identity` table of an `[[events.consumers]]` row. */
+export type IdentityRequestToml = {
+  /** True when the plugin cannot run without knowing who; needs a `reason`. */
+  required?: boolean;
+  /** Why the plugin wants to know who, shown on the consent screen (one line). */
+  reason?: string;
+};
+
+/** What a `[bindings]` row does: look something up, or change it. */
+export type BindingAccessToml = "read" | "write";
+
+/** One `[bindings]` row for a part whose answers name nobody, or always do. */
+export type BindingRowToml = {
+  /** `read` looks the part up, `write` changes it. */
+  access: BindingAccessToml[];
+  /** True when the plugin cannot run without all of `access`; needs a `reason`. */
+  required?: boolean;
+  /** Why the plugin asks, shown on the consent screen (one line). */
+  reason?: string;
+};
+
+/** One `[bindings]` row for a part that can also say who an entry is about. */
+export type IdentityBindingRowToml = BindingRowToml & {
+  /** Asks to learn who each looked-up entry is about; needs `read`. */
+  identity?: IdentityRequestToml;
+};
+
+/** `[bindings]`: the parts of the bindings the plugin calls, one row each. */
+export type BindingsToml = {
+  /** The library's books, through `env.LIBRARY`. */
+  library?: {
+    /** The books and their details; `read` only. */
+    books?: BindingRowToml;
+    /** Downloads: `read` lists them, `write` asks for one. */
+    downloads?: BindingRowToml;
+    /** Which accounts, branches and patrons have a book; `read` only. */
+    holdings?: IdentityBindingRowToml;
+  };
+  /** What patrons do with books, through `env.ACTIVITY`. */
+  activity?: {
+    /** Wishes. */
+    wishlist?: IdentityBindingRowToml;
+    /** Followed series, authors and narrators. */
+    follows?: IdentityBindingRowToml;
+    /** Progress and reading status. */
+    progress?: IdentityBindingRowToml;
+    /** Ratings. */
+    ratings?: IdentityBindingRowToml;
+    /** Reviews. */
+    reviews?: IdentityBindingRowToml;
+  };
+  /** What the stores have and the library recommends, through `env.DISCOVER`. */
+  discover?: {
+    /** Books in the connected stores; `read` only. */
+    search?: BindingRowToml;
+    /** What the library recommends to each patron; `read` only. */
+    shelves?: BindingRowToml;
+  };
+  /**
+   * Who the patrons are, through `env.PATRONS`: `read` lists them by name,
+   * `write` links outside accounts to them.
+   */
+  patrons?: BindingRowToml;
+};
+
+/** What the rows of one part of a binding may ask for. */
+type BindingPart = {
+  /** Consent area, which also names the row: `bindings.<area>`. */
+  area: string;
+  /** Whether the row may list `write`. */
+  writable: boolean;
+  /** Whether the row may have an `identity` table. */
+  identity: boolean;
+};
+
+/** Every row `[bindings]` can have, in the order the consent screen shows them. */
+export const BINDING_PARTS: readonly BindingPart[] = [
+  { area: "library.books", writable: false, identity: false },
+  { area: "library.downloads", writable: true, identity: false },
+  { area: "library.holdings", writable: false, identity: true },
+  { area: "activity.wishlist", writable: true, identity: true },
+  { area: "activity.follows", writable: true, identity: true },
+  { area: "activity.progress", writable: true, identity: true },
+  { area: "activity.ratings", writable: true, identity: true },
+  { area: "activity.reviews", writable: true, identity: true },
+  { area: "discover.search", writable: false, identity: false },
+  { area: "discover.shelves", writable: false, identity: false },
+  { area: "patrons", writable: true, identity: false },
+];
+
+/** The bindings whose rows are split into parts. */
+export const SPLIT_BINDINGS = ["library", "activity", "discover"] as const;
+
+/**
+ * The `[bindings]` rows of a validated manifest.
+ *
+ * @param m - A validated manifest.
+ * @returns Each row there is with its area, in the order of
+ *   {@link BINDING_PARTS}.
+ */
+export function bindingRows(m: Manifest): Array<{ area: string; row: IdentityBindingRowToml }> {
+  const tables: Record<string, unknown> = { ...m.bindings };
+  return BINDING_PARTS.flatMap(({ area }) => {
+    const [binding = "", part] = area.split(".");
+    const table = tables[binding] as Record<string, unknown> | undefined;
+    const row = part === undefined ? table : table?.[part];
+    return row === undefined ? [] : [{ area, row: row as IdentityBindingRowToml }];
+  });
+}
+
+/** One `[[events.producers]]` row. */
+export type EventProducerToml = {
+  /** Event type the plugin publishes (snake_case, not one of the host's). */
+  type: string;
+  /** Publisher binding name on `env` (default `EVENTS`). */
+  binding?: string;
+  /** True when the plugin cannot run without publishing it; needs a `reason`. */
+  required?: boolean;
+  /** Why the plugin publishes the event, shown on the consent screen (one line). */
+  reason?: string;
 };
 
 /** `[queues]` producers and consumers. */
@@ -2089,6 +2224,7 @@ export function validateManifest(m: Manifest): void {
   validateBindings(m);
   validateTriggers(m);
   validateEventTables(m);
+  validateBindingRows(m);
   validateQueues(m);
   validateKvNamespaces(m);
 }
@@ -2909,6 +3045,11 @@ function validateBindings(m: Manifest): void {
   if (m.sockets) named.push(["sockets", m.sockets.binding || "SOCKETS", 0]);
   if ((m.notifications?.types ?? []).length > 0) named.push(["notifications", "NOTIFY", 0]);
   if ((m.ai?.calls ?? []).length > 0) named.push(["ai", "AI", 0]);
+  for (const binding of [...SPLIT_BINDINGS, "patrons"] as const) {
+    if (Object.keys(m.bindings?.[binding] ?? {}).length > 0) {
+      named.push([`bindings.${binding}`, binding.toUpperCase(), 0]);
+    }
+  }
   if ((m.webhooks ?? []).length > 0) named.push(["webhooks", "WEBHOOKS", 0]);
   for (const [index, kv] of (m.kv_namespaces ?? []).entries()) {
     named.push(["kv_namespaces", kv.binding || "KV", index]);
@@ -3005,6 +3146,263 @@ function validateTriggers(m: Manifest): void {
 }
 
 /**
+ * The top-level payload keys of an event that say who it is about.
+ *
+ * @param type - The event's type.
+ * @returns The keys a plugin without the event's identity receives it without.
+ */
+function eventIdentityFields(type: string): readonly string[] {
+  if (!HOST_EVENT_TYPES.has(type)) return ["identity"];
+  if (type === "progress_synced") return ["identityIds"];
+  if (type.startsWith("book_")) return ["accountId"];
+  if (type.startsWith("holding_")) return ["holder", "holdingId"];
+  if (type.startsWith("wishlist_")) return ["identityId", "userId"];
+  if (type.startsWith("follow_")) return ["subjectKey"];
+  if (type.startsWith("edition_") || type === "ingest_batch_finished") return [];
+  return ["userId"];
+}
+
+/** Host events that never name anyone, so asking for `identity` is a mistake. */
+const EVENTS_WITHOUT_IDENTITY: ReadonlySet<string> = new Set(["edition_linked", "edition_updated"]);
+
+/** Most publishers one `[[events.consumers]]` row may name in `from`. */
+export const MAX_EVENT_PUBLISHERS = 16;
+
+/** Longest plugin key a `from` list may name, in bytes. */
+export const MAX_PUBLISHER_KEY_BYTES = 512;
+
+/**
+ * Whether `key` has the shape of a plugin key: a known scheme, and for a
+ * registry package the index and the package name.
+ *
+ * @param key - The `from` entry.
+ * @returns `true` for a key the host accepts.
+ */
+function isPublisherKey(key: string): boolean {
+  if (key.length > MAX_PUBLISHER_KEY_BYTES || !/^[!-~]+$/.test(key)) {
+    return false;
+  }
+  return (
+    /^(?:platform|path):[^#]+$/.test(key) || /^(?:cargo|npm|pypi|registry):[^#]+#.+$/.test(key)
+  );
+}
+
+/**
+ * A string as the host writes it in messages (`str::escape_default`):
+ * quotes and backslashes escaped, everything outside printable ASCII as an
+ * escape.
+ *
+ * @param text - The text.
+ * @returns The escaped text.
+ */
+function escapeDefault(text: string): string {
+  const short: Record<string, string> = { "\t": "\\t", "\r": "\\r", "\n": "\\n" };
+  return [...text]
+    .map((ch) => {
+      if (`'"\\`.includes(ch)) return `\\${ch}`;
+      if (/^[ -~]$/.test(ch)) return ch;
+      return short[ch] ?? `\\u{${(ch.codePointAt(0) ?? 0).toString(16)}}`;
+    })
+    .join("");
+}
+
+/**
+ * Validates the consent `required` and `reason` of an event row.
+ *
+ * @param field - Table path for the error message.
+ * @param row - The row, or its `identity` table.
+ * @throws {Error} When a required row has no reason, or a value is malformed.
+ */
+function validateScopeReason(field: string, row: IdentityRequestToml): void {
+  if (row.required !== undefined && typeof row.required !== "boolean") {
+    throw new Error(`${field}.required must be a boolean`);
+  }
+  if (row.reason !== undefined) {
+    validateConsentReason(field, row.reason);
+  } else if (row.required) {
+    throw new Error(`${field} is required, so it needs a reason`);
+  }
+}
+
+/**
+ * Validates one `[bindings]` row.
+ *
+ * @param part - What the row may ask for.
+ * @param value - The row.
+ * @throws {Error} Naming the first bad field.
+ */
+function validateBindingRow(part: BindingPart, value: unknown): void {
+  const { area, writable, identity } = part;
+  const field = `plugin.toml: bindings.${area}`;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error(`${field} must be a table`);
+  }
+  const row = value as Partial<IdentityBindingRowToml>;
+  const known = ["access", "required", "reason", ...(identity ? ["identity"] : [])];
+  const unknown = Object.keys(row).find((key) => !known.includes(key));
+  if (unknown !== undefined) {
+    throw new Error(`${field} has an unknown field \`${unknown}\``);
+  }
+  const access: unknown = row.access;
+  if (
+    !Array.isArray(access) ||
+    access.length === 0 ||
+    access.some((kind) => kind !== "read" && kind !== "write") ||
+    new Set(access).size !== access.length
+  ) {
+    throw new Error(`${field}.access must list \`read\`, \`write\` or both, each once`);
+  }
+  if (access.includes("write") && !writable) {
+    throw new Error(`${field}.access can only list \`read\``);
+  }
+  validateScopeReason(field, row);
+  if (row.identity === undefined) return;
+  if (typeof row.identity !== "object" || row.identity === null || Array.isArray(row.identity)) {
+    throw new Error(`${field}.identity must be a table`);
+  }
+  const extra = Object.keys(row.identity).find((key) => key !== "required" && key !== "reason");
+  if (extra !== undefined) {
+    throw new Error(`${field}.identity has an unknown field \`${extra}\``);
+  }
+  if (!access.includes("read")) {
+    throw new Error(
+      `${field}.identity is about what \`read\` looks up, and access does not list it`,
+    );
+  }
+  validateScopeReason(`${field}.identity`, row.identity);
+}
+
+/**
+ * Validates the `[bindings]` rows as the host does.
+ *
+ * @param m - Manifest under validation.
+ * @throws {Error} Naming the first bad row.
+ */
+function validateBindingRows(m: Manifest): void {
+  const table = "plugin.toml: bindings";
+  const bindings: unknown = m.bindings;
+  if (bindings === undefined) return;
+  const isTable = (value: unknown): value is Record<string, unknown> =>
+    typeof value === "object" && value !== null && !Array.isArray(value);
+  if (!isTable(bindings)) throw new Error(`${table} must be a table`);
+  const split: readonly string[] = SPLIT_BINDINGS;
+  const other = Object.keys(bindings).find((key) => !split.includes(key) && key !== "patrons");
+  if (other !== undefined) throw new Error(`${table} has an unknown field \`${other}\``);
+  for (const binding of split) {
+    const rows = bindings[binding] ?? {};
+    if (!isTable(rows)) throw new Error(`${table}.${binding} must be a table`);
+    const unknown = Object.keys(rows).find(
+      (key) => !BINDING_PARTS.some(({ area }) => area === `${binding}.${key}`),
+    );
+    if (unknown !== undefined) {
+      throw new Error(`${table}.${binding} has an unknown field \`${unknown}\``);
+    }
+  }
+  const rows = new Map<string, unknown>(bindingRows(m).map(({ area, row }) => [area, row]));
+  for (const part of BINDING_PARTS) {
+    if (rows.has(part.area)) validateBindingRow(part, rows.get(part.area));
+  }
+}
+
+/**
+ * The scopes the `[bindings]` rows ask for, each once with whether its row
+ * is required; asking who entries belong to is not among them.
+ *
+ * @param m - A validated manifest.
+ * @returns Scope names such as `activity.wishlist:write`, in manifest order.
+ */
+export function bindingScopes(m: Manifest): Array<{ scope: string; required: boolean }> {
+  return bindingRows(m).flatMap(({ area, row }) =>
+    (["read", "write"] as const)
+      .filter((access) => row.access.includes(access))
+      .map((access) => ({ scope: `${area}:${access}`, required: row.required === true })),
+  );
+}
+
+/**
+ * Whether the manifest asks for more than one thing in `[events]` and
+ * `[bindings]` and says it cannot run without any of them, which leaves an
+ * Administrator nothing to turn down.
+ *
+ * @param m - A validated manifest.
+ * @returns `true` when `check` should warn.
+ */
+export function requiresEveryScope(m: Manifest): boolean {
+  const rows = [
+    ...(m.events?.consumers ?? []).flatMap((row) => (row.identity ? [row, row.identity] : [row])),
+    ...(m.events?.producers ?? []),
+    ...bindingScopes(m),
+    ...bindingRows(m).flatMap(({ row }) => row.identity ?? []),
+  ];
+  return rows.length > 1 && rows.every((row) => row.required === true);
+}
+
+/**
+ * Validates the consent fields of one `[[events.consumers]]` row.
+ *
+ * @param field - Table path for the error message.
+ * @param type - The row's event type.
+ * @param consumer - The row.
+ * @throws {Error} Naming the first bad field.
+ */
+function validateEventScopeFields(field: string, type: string, consumer: EventConsumerToml): void {
+  validateScopeReason(field, consumer);
+  const identity: unknown = consumer.identity;
+  if (identity !== undefined) {
+    if (typeof identity !== "object" || identity === null || Array.isArray(identity)) {
+      throw new Error(`${field}.identity must be a table`);
+    }
+    const unknown = Object.keys(identity).find((key) => key !== "required" && key !== "reason");
+    if (unknown !== undefined) {
+      throw new Error(`${field}.identity has an unknown field \`${unknown}\``);
+    }
+    validateScopeReason(`${field}.identity`, identity);
+    if (EVENTS_WITHOUT_IDENTITY.has(type)) {
+      throw new Error(`${field}.identity: \`${type}\` never names anyone`);
+    }
+  } else {
+    const filter: unknown = consumer.filter;
+    if (typeof filter === "object" && filter !== null) {
+      const named = eventIdentityFields(type).find((key) => Object.hasOwn(filter, key));
+      if (named !== undefined) {
+        throw new Error(
+          `${field}.filter: \`${named}\` says who the event is about, so the row needs \`identity\``,
+        );
+      }
+    }
+  }
+  const from: unknown = consumer.from ?? [];
+  if (!Array.isArray(from)) {
+    throw new Error(`${field}.from must be a list of plugin keys`);
+  }
+  if (from.length === 0) {
+    return;
+  }
+  if (HOST_EVENT_TYPES.has(type)) {
+    throw new Error(
+      `${field}.from is only for events plugins publish; the host publishes \`${type}\``,
+    );
+  }
+  if (from.length > MAX_EVENT_PUBLISHERS) {
+    throw new Error(`${field}.from must list at most ${MAX_EVENT_PUBLISHERS} plugins`);
+  }
+  const seen = new Set<string>();
+  for (const entry of from as unknown[]) {
+    const key = String(entry);
+    if (typeof entry !== "string" || !isPublisherKey(key)) {
+      throw new Error(
+        `${field}.from: \`${escapeDefault(key)}\` is not a plugin key such as ` +
+          "`platform:bookclerk/source-chirp`",
+      );
+    }
+    if (seen.has(key)) {
+      throw new Error(`${field}.from lists \`${key}\` more than once`);
+    }
+    seen.add(key);
+  }
+}
+
+/**
  * Validates `[[events.consumers]]` and `[[events.producers]]` as the host does.
  *
  * @param m - Manifest under validation.
@@ -3044,6 +3442,7 @@ function validateEventTables(m: Manifest): void {
       );
     }
     validateMessageRetention(`events.consumers[${i}]`, consumer.message_retention_period);
+    validateEventScopeFields(`plugin.toml: events.consumers[${i}]`, type, consumer);
   }
   const produced = new Set<string>();
   for (const [i, producer] of (m.events?.producers ?? []).entries()) {
@@ -3063,6 +3462,7 @@ function validateEventTables(m: Manifest): void {
           "(after a source's acquire handler returns); plugins may consume it but not publish it",
       );
     }
+    validateScopeReason(`plugin.toml: events.producers[${i}]`, producer);
   }
 }
 
@@ -3574,7 +3974,7 @@ function cidrError(raw: string): string | null {
 }
 
 /** Newest compatibility date the pinned workerd binary honors. */
-export const WORKERD_PIN_COMPAT_DATE = "2026-12-16";
+export const WORKERD_PIN_COMPAT_DATE = "2026-12-17";
 
 /** Author flags allowed on this pin. Required together for Python guests. */
 export const PYTHON_COMPATIBILITY_FLAGS = [

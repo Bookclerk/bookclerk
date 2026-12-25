@@ -29,10 +29,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::consent::{
-    consumers_cover, effective_cpu_rate_percent, effective_disk_mib, effective_extra_processes,
-    effective_memory_mib, GrantedEventConsumer, PluginGrant,
+    effective_cpu_rate_percent, effective_disk_mib, effective_extra_processes,
+    effective_memory_mib, PluginGrant,
 };
 use crate::Result;
+use bookclerk_plugin_manifest::Scope;
 
 /// What a host operator takes out of an owner plugin's request.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -44,6 +45,9 @@ pub struct RemoteNarrowing {
     /// Requested own-agent hosts to refuse: requests to them carry
     /// Bookclerk's agent. The hosts stay reachable.
     pub deny_own_user_agent_hosts: BTreeSet<String>,
+    /// Requested consent scopes to refuse. A scope the plugin needs cannot
+    /// be refused; leave the plugin unapproved instead.
+    pub deny_scopes: BTreeSet<Scope>,
     /// Turn outbound network off altogether.
     pub deny_network: bool,
 }
@@ -112,9 +116,11 @@ pub fn remote_request_within(reviewed: &PluginGrant, requested: &PluginGrant) ->
             .compatibility_flags
             .is_subset(&reviewed.compatibility_flags)
         && requested.entrypoints.is_subset(&reviewed.entrypoints)
-        && requested.producers.is_subset(&reviewed.producers)
+        && requested
+            .scopes
+            .iter()
+            .all(|scope| crate::consent::scope_granted(&reviewed.scopes, scope))
         && requested.jobs.is_subset(&reviewed.jobs)
-        && consumers_cover(&reviewed.consumers, &requested.consumers)
         && !budget_wider(reviewed, requested)
 }
 
@@ -144,6 +150,7 @@ pub fn remote_request_changes(reviewed: &PluginGrant, requested: &PluginGrant) -
     baseline.operator_denied_tcp.clear();
     baseline.operator_denied_cidrs.clear();
     baseline.operator_allow_undeclared_public_redirects = None;
+    baseline.refused_scopes.clear();
     let mut pending = crate::consent::pending_structural(&baseline, requested);
     // The gate compares destinations exactly; so does its diff, or a
     // regrouped TCP grant would need reapproval with nothing listed.
@@ -179,7 +186,7 @@ pub fn remote_request_changes(reviewed: &PluginGrant, requested: &PluginGrant) -
 /// current request asks for beyond the request the operator approved.
 ///
 /// Empty when nothing was approved yet (the whole request is new), when
-/// the request stays within the approval, or when either grant does not
+/// the request stays within the approval and runs with what it left, or when either grant does not
 /// parse (the row's state already says `invalid_grant`).
 #[must_use]
 pub fn remote_row_changes(row: &bookclerk_control_plane::RemotePluginConsent) -> Vec<String> {
@@ -190,9 +197,41 @@ pub fn remote_row_changes(row: &bookclerk_control_plane::RemotePluginConsent) ->
         serde_json::from_str::<PluginGrant>(reviewed),
         serde_json::from_str::<PluginGrant>(&row.requested_grant_json),
     ) {
-        (Ok(reviewed), Ok(requested)) => remote_request_changes(&reviewed, &requested),
+        (Ok(reviewed), Ok(requested)) => {
+            let mut lines = remote_request_changes(&reviewed, &requested);
+            let needed = row
+                .grant_json
+                .as_deref()
+                .and_then(|json| serde_json::from_str::<PluginGrant>(json).ok())
+                .map(|consent| refused_but_required(&reviewed, &consent, &requested))
+                .unwrap_or_default();
+            if !needed.is_empty() {
+                if lines.is_empty() {
+                    lines.push(crate::consent::PENDING_HEADER.to_string());
+                }
+                lines.push(format!(
+                    "  now required, denied earlier: {}",
+                    crate::consent::scope_list(&needed)
+                ));
+            }
+            lines
+        }
         _ => Vec::new(),
     }
+}
+
+/// The scopes this host denied that the plugin now cannot run without. The
+/// request asks for nothing new, but the earlier answer no longer lets the
+/// plugin run, so the operator is asked again.
+fn refused_but_required(
+    reviewed: &PluginGrant,
+    consent: &PluginGrant,
+    requested: &PluginGrant,
+) -> BTreeSet<Scope> {
+    crate::consent::missing_required_scopes(&consent.scopes, requested)
+        .into_iter()
+        .filter(|scope| crate::consent::scope_granted(&reviewed.scopes, scope))
+        .collect()
 }
 
 /// The consent an operator gives to `requested` with `narrowing` applied.
@@ -237,7 +276,8 @@ pub fn remote_consent(requested: &PluginGrant, narrowing: &RemoteNarrowing) -> R
             unknown_own.join(", ")
         )));
     }
-    let mut consent = requested.clone();
+    let mut consent =
+        crate::consent::refuse_scopes(requested.clone(), requested, &narrowing.deny_scopes)?;
     // An owner grant from before the permission (`None`) asks for nothing
     // the operator could refuse, so it stays legacy and spawn resolves it
     // against the manifest.
@@ -357,19 +397,14 @@ pub fn narrow_remote_grant(requested: &PluginGrant, consent: &PluginGrant) -> Pl
     let redirects = !deny
         && requested.allow_undeclared_public_redirects
         && consent.allow_undeclared_public_redirects;
-    let consumers: BTreeSet<GrantedEventConsumer> = requested
-        .consumers
-        .iter()
-        .filter(|req| consent.consumers.iter().any(|got| got.covers(req)))
-        .cloned()
-        .collect();
     PluginGrant {
         schema_version: requested.schema_version,
         plugin_key: requested.plugin_key.clone(),
         plugin_id: requested.plugin_id.clone(),
         entrypoints: both(&requested.entrypoints, &consent.entrypoints),
-        producers: both(&requested.producers, &consent.producers),
-        consumers,
+        scopes: crate::consent::intersect_scopes(&consent.scopes, &requested.scopes),
+        refused_scopes: consent.refused_scopes.clone(),
+        scope_requests: requested.scope_requests.clone(),
         jobs: both(&requested.jobs, &consent.jobs),
         network_mode,
         operator_added_domains: both(&requested.operator_added_domains, &domains),
@@ -461,8 +496,8 @@ pub enum RemoteConsentState {
     Consented(Box<PluginGrant>),
     /// Never approved (or revoked): waiting for the host's operator.
     Pending,
-    /// Approved once, but the request now asks for more than was reviewed
-    /// or names another archive.
+    /// Approved once, but the request now asks for more than was reviewed,
+    /// cannot run without a scope this host denied, or names another archive.
     NeedsReapproval,
     /// The request or the stored approval does not parse; nothing runs.
     Invalid,
@@ -523,7 +558,9 @@ pub fn remote_consent_state(
     if !remote_request_within(&reviewed, &consent) {
         return RemoteConsentState::Invalid;
     }
-    if !remote_request_within(&reviewed, &requested) {
+    if !remote_request_within(&reviewed, &requested)
+        || !refused_but_required(&reviewed, &consent, &requested).is_empty()
+    {
         return RemoteConsentState::NeedsReapproval;
     }
     RemoteConsentState::Consented(Box::new(narrow_remote_grant(&requested, &consent)))
@@ -667,6 +704,30 @@ impl From<bookclerk_library::LibraryError> for RemoteApprovalError {
             other => Self::Store(other.to_string()),
         }
     }
+}
+
+/// The scopes `row`'s request asks for that this host turned down in its
+/// last approval of the plugin, for a caller that approves again without
+/// asking about each scope. One the plugin now needs is not among them, so
+/// its approval is asked for anew.
+#[must_use]
+pub fn remembered_scope_denials(
+    row: &bookclerk_control_plane::RemotePluginConsent,
+) -> BTreeSet<Scope> {
+    let parse = |json: &str| {
+        serde_json::from_str::<PluginGrant>(json)
+            .ok()
+            .filter(|grant| grant.plugin_key == row.plugin_key)
+    };
+    let approved = row.grant_json.as_deref().and_then(parse);
+    let Some((approved, requested)) = approved.zip(parse(&row.requested_grant_json)) else {
+        return BTreeSet::new();
+    };
+    requested
+        .scopes
+        .difference(&crate::consent::reasked_scopes(&approved, &requested))
+        .cloned()
+        .collect()
 }
 
 /// Approves the request recorded from `library_id` for `plugin_key`,
@@ -838,6 +899,100 @@ mod tests {
         let mut narrower = reviewed.clone();
         narrower.domains.remove("cdn.store.example");
         assert!(remote_request_changes(&reviewed, &narrower).is_empty());
+    }
+
+    /// A request with two optional scopes, or with the second one `required`.
+    fn scoped(required: bool) -> PluginGrant {
+        let key = bookclerk_plugin_catalog::PluginKey::parse("platform:bookclerk/store").unwrap();
+        let manifest = bookclerk_plugin_manifest::PluginManifest::parse(&format!(
+            r#"
+api_version = 3
+id = "store"
+version = "0.1.0"
+runtime = "native"
+command = "./guest"
+
+[capabilities.network]
+mode = "deny"
+
+[[events.consumers]]
+type = "book_acquired"
+
+[[events.consumers]]
+type = "progress_finished"
+required = {required}
+reason = "Archives finished books."
+"#
+        ))
+        .unwrap();
+        crate::consent_request(&manifest, &key)
+    }
+
+    #[test]
+    fn a_denied_scope_stays_denied_until_the_plugin_cannot_run_without_it() {
+        let request = scoped(false);
+        let key = request.plugin_key.clone();
+        let progress: Scope = "activity.progress:read".parse().unwrap();
+        let deny = RemoteNarrowing {
+            deny_scopes: [progress.clone()].into(),
+            ..RemoteNarrowing::default()
+        };
+        let consent = remote_consent(&request, &deny).unwrap();
+        let state = |now: &PluginGrant| {
+            remote_consent_state(
+                &key,
+                &json(now),
+                Some(&json(&request)),
+                Some(&json(&consent)),
+            )
+        };
+        let approved = state(&request);
+        let grant = approved.grant().expect("consented");
+        assert_eq!(
+            grant.scopes,
+            ["library.downloads:read".parse().unwrap()].into()
+        );
+        assert!(grant.refused_scopes.contains(&progress));
+
+        // An approval that names no scope repeats the denial, except of one
+        // the plugin now needs.
+        let remembered = |now: &PluginGrant, consent: Option<String>| {
+            remembered_scope_denials(&bookclerk_control_plane::RemotePluginConsent {
+                parent_library_id: "lib".into(),
+                plugin_key: key.clone(),
+                requested_version: "0.1.0".into(),
+                requested_grant_json: json(now),
+                requested_artifact_url: String::new(),
+                requested_artifact_sha256: String::new(),
+                requested_artifact_payload_sha256: String::new(),
+                version: None,
+                approved_request_json: None,
+                approved_artifact_url: None,
+                approved_artifact_sha256: None,
+                approved_artifact_payload_sha256: None,
+                grant_json: consent,
+                approved_at: None,
+                approved_by: None,
+                revoked_at: None,
+                updated_at: String::new(),
+            })
+        };
+        assert_eq!(
+            remembered(&request, Some(json(&consent))),
+            [progress.clone()].into()
+        );
+        assert!(remembered(&request, None).is_empty());
+        assert!(remembered(&scoped(true), Some(json(&consent))).is_empty());
+
+        // The owner's next version needs what this host denied.
+        let needs = scoped(true);
+        assert_eq!(state(&needs), RemoteConsentState::NeedsReapproval);
+        assert_eq!(
+            refused_but_required(&request, &consent, &needs),
+            [progress].into()
+        );
+        // And a request that needs it cannot be approved without it.
+        assert!(remote_consent(&needs, &deny).is_err());
     }
 
     #[test]

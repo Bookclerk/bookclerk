@@ -257,6 +257,55 @@ MAX_DATA_POINT_BLOB_BYTES: int = 16384
 MAX_DATA_POINT_INDEX_BYTES: int = 96
 """Largest `DataPoint` index, in bytes."""
 
+ACTIVITY_CALLS_PER_MINUTE: int = 120
+"""Most `Activity` calls (lookups and changes together) one plugin session may
+make in a minute; later calls answer `rate_limited`.
+"""
+
+PATRON_CALLS_PER_MINUTE: int = 60
+"""Most `Patrons` calls one plugin session may make in a minute; later calls
+answer `rate_limited`.
+"""
+
+MAX_ACTIVITY_PAGE: int = 200
+"""Most entries in one `ActivityPage` or `PatronPage`; also what a `limit` of 0
+asks for.
+"""
+
+MAX_ACTIVITY_CURSOR_BYTES: int = 512
+"""Longest cursor of an `ActivityPage` or `PatronPage`, in UTF-8 bytes."""
+
+MAX_ACTIVITY_ID_BYTES: int = 256
+"""Longest book, series or person identifier in an `Activity` call, in UTF-8
+bytes.
+"""
+
+MAX_WISH_TEXT_BYTES: int = 1024
+"""Longest `WishAdd.title` or `WishAdd.authors`, in UTF-8 bytes."""
+
+MAX_PATRON_EXTERNAL_ID_BYTES: int = 256
+"""Longest `PatronLinkParams.externalId`, in UTF-8 bytes."""
+
+MAX_PATRON_LINK_LABEL_BYTES: int = 128
+"""Longest `PatronLinkParams.label`, in UTF-8 bytes."""
+
+LIBRARY_CALLS_PER_MINUTE: int = 120
+"""Most `Library` calls one plugin session may make in a minute; later calls
+answer `rate_limited`.
+"""
+
+DISCOVER_CALLS_PER_MINUTE: int = 20
+"""Most `Discover` calls one plugin session may make in a minute; later calls
+answer `rate_limited`. Lower than the others because a search asks the
+stores.
+"""
+
+MAX_STORE_BOOK_PAGE: int = 48
+"""Most books in one `StoreBookPage`; also what a `limit` of 0 asks for."""
+
+MAX_SEARCH_TEXT_BYTES: int = 256
+"""Longest `BookSearch.query` or `StoreSearch.query`, in UTF-8 bytes."""
+
 MAX_DATA_POINTS_PER_INVOCATION: int = 250
 """Most data points one invocation may write across all its
 `MetricsDataset` bindings; later writes answer `limit_exceeded`.
@@ -899,6 +948,25 @@ differently from the documents it is matched against.
 Ordinal-ordered ``AiTextRole`` wire names (index = Cap'n Proto ordinal).
 """
 
+ACTIVITY_KINDS: tuple[str, ...] = ("wish", "follow", "progress", "readingStatus", "rating", "review")
+"""What an `ACTIVITY` entry or change is about. Each kind belongs to one
+consent scope.
+
+Ordinal-ordered ``ActivityKind`` wire names (index = Cap'n Proto ordinal).
+"""
+
+ACTIVITY_FOLLOW_KINDS: tuple[str, ...] = ("series", "author", "narrator")
+"""What a follow follows.
+
+Ordinal-ordered ``ActivityFollowKind`` wire names (index = Cap'n Proto ordinal).
+"""
+
+ACTIVITY_OUTCOMES: tuple[str, ...] = ("saved", "unchanged", "outdated")
+"""What came of a change.
+
+Ordinal-ordered ``ActivityOutcome`` wire names (index = Cap'n Proto ordinal).
+"""
+
 PROVISION_GRANT_KINDS: tuple[str, ...] = ("none", "apiToken", "oauthAccessToken")
 """What kind of grant the operator gave a guided setup (`ProvisionGrant`).
 
@@ -934,6 +1002,26 @@ PERSONAL_WRITE_STATUSS: tuple[str, ...] = ("unknown", "applied", "refused", "fai
 """What happened to one change of `ContentSource.writePersonalState`.
 
 Ordinal-ordered ``PersonalWriteStatus`` wire names (index = Cap'n Proto ordinal).
+"""
+
+DOWNLOAD_STATES: tuple[str, ...] = ("queued", "downloading", "acquired", "failed")
+"""How far the download of an edition is. A download just asked for shows once
+its account's pace lets it start; until then the edition keeps the state of
+the attempt before, or has none.
+
+Ordinal-ordered ``DownloadState`` wire names (index = Cap'n Proto ordinal).
+"""
+
+DOWNLOAD_FILTERS: tuple[str, ...] = ("all", "queued", "downloading", "acquired", "failed")
+"""Which downloads `Library.downloads` answers.
+
+Ordinal-ordered ``DownloadFilter`` wire names (index = Cap'n Proto ordinal).
+"""
+
+DOWNLOAD_ASK_OUTCOMES: tuple[str, ...] = ("queued", "unchanged")
+"""What came of asking for a download.
+
+Ordinal-ordered ``DownloadAskOutcome`` wire names (index = Cap'n Proto ordinal).
 """
 
 DB_TYPES: tuple[str, ...] = ("unspecified", "bool", "int64", "float64", "text", "bytes")
@@ -1039,6 +1127,18 @@ __all__ = [
     "MAX_DATA_POINT_INDEXES",
     "MAX_DATA_POINT_BLOB_BYTES",
     "MAX_DATA_POINT_INDEX_BYTES",
+    "ACTIVITY_CALLS_PER_MINUTE",
+    "PATRON_CALLS_PER_MINUTE",
+    "MAX_ACTIVITY_PAGE",
+    "MAX_ACTIVITY_CURSOR_BYTES",
+    "MAX_ACTIVITY_ID_BYTES",
+    "MAX_WISH_TEXT_BYTES",
+    "MAX_PATRON_EXTERNAL_ID_BYTES",
+    "MAX_PATRON_LINK_LABEL_BYTES",
+    "LIBRARY_CALLS_PER_MINUTE",
+    "DISCOVER_CALLS_PER_MINUTE",
+    "MAX_STORE_BOOK_PAGE",
+    "MAX_SEARCH_TEXT_BYTES",
     "MAX_DATA_POINTS_PER_INVOCATION",
     "DATA_POINTS_PER_MINUTE",
     "MAX_DATASET_SERIES",
@@ -1178,12 +1278,18 @@ __all__ = [
     "NOTIFY_CHECK_OUTCOMES",
     "AI_TASKS",
     "AI_TEXT_ROLES",
+    "ACTIVITY_KINDS",
+    "ACTIVITY_FOLLOW_KINDS",
+    "ACTIVITY_OUTCOMES",
     "PROVISION_GRANT_KINDS",
     "OBSERVABILITY_SIGNALS",
     "OBSERVABILITY_ENCODINGS",
     "METRICS_TEMPORALITYS",
     "FINISHED_STATES",
     "PERSONAL_WRITE_STATUSS",
+    "DOWNLOAD_STATES",
+    "DOWNLOAD_FILTERS",
+    "DOWNLOAD_ASK_OUTCOMES",
     "DB_TYPES",
     "DB_STATEMENT_KINDS",
     "DB_RESULT_SELECTIONS",

@@ -223,6 +223,7 @@ function wireEvent(overrides = {}) {
     config: jsonPayload({ greeting: "hi" }),
     secrets: jsonPayload({ token: "s3cr3t" }),
     events,
+    scopes: ["activity.progress:read", "plugins.price_dropped:read"],
     databases: [{ name: "DB", database: db }],
   };
   const results = await plugin.bookclerkEvent(context, {
@@ -235,7 +236,11 @@ function wireEvent(overrides = {}) {
   assert.deepEqual(seen.slice(0, 2), ["hi", "s3cr3t"]);
   assert.equal(seen[3], db);
   const EVENTS = seen[2];
-  assert.deepEqual(Object.keys(EVENTS).sort(), ["publish", "read"]);
+  assert.deepEqual(Object.keys(EVENTS).sort(), ["granted", "publish", "read"]);
+  assert.equal(EVENTS.granted("activity.progress:read"), true);
+  assert.equal(EVENTS.granted("activity.progress.identity:read"), false, "a refused scope");
+  assert.equal(EVENTS.granted("plugins.price_dropped@platform:a/b:read"), true, "any publisher");
+  assert.equal(EVENTS.granted("plugins.price_dropped@platform:a/b:write"), false);
   assert.deepEqual(await EVENTS.publish({ eventType: "ok" }), {
     eventId: "evt-1",
     duplicate: false,

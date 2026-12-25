@@ -18,7 +18,7 @@ import { TomlDate } from "smol-toml";
 import { TomlDatetime } from "./toml-exact.js";
 import { MAX_OBSERVABILITY_BATCH_BYTES } from "../abi.js";
 
-import type { Manifest } from "./validate.js";
+import { BINDING_PARTS, SPLIT_BINDINGS, type Manifest } from "./validate.js";
 
 /**
  * A TOML table in emit order (insertion order is the key order). A `Map`
@@ -182,6 +182,23 @@ function bool(src: Source, key: string, fallback = false): boolean {
  */
 function trueOnly(src: Source, key: string): boolean | undefined {
   return src[key] === true ? true : undefined;
+}
+
+/**
+ * The `identity` table of an event consumer, kept even when empty (asking
+ * with no reason is still asking).
+ *
+ * @param identity - Source table.
+ * @returns The canonical table, or `undefined` when the row has none.
+ */
+function identityTable(identity: Source | undefined): Table | undefined {
+  return (
+    identity &&
+    table([
+      ["required", trueOnly(identity, "required")],
+      ["reason", optString(identity, "reason")],
+    ])
+  );
 }
 
 /**
@@ -430,6 +447,10 @@ export function canonicalManifest(manifest: Manifest, options: FormatOptions = {
           ["filter", c.filter === undefined ? undefined : anyValue(c.filter, floats)],
           ["max_retries", optInt(c, "max_retries")],
           ["message_retention_period", optInt(c, "message_retention_period")],
+          ["required", trueOnly(c, "required")],
+          ["identity", identityTable(tableAt(c, "identity"))],
+          ["reason", optString(c, "reason")],
+          ["from", nonEmptyStrings(c, "from")],
         ]),
       ),
     ],
@@ -439,9 +460,33 @@ export function canonicalManifest(manifest: Manifest, options: FormatOptions = {
         table([
           ["type", str(p, "type")],
           ["binding", nonEmptyString(p, "binding")],
+          ["required", trueOnly(p, "required")],
+          ["reason", optString(p, "reason")],
         ]),
       ),
     ],
+  ]);
+  const bindings = tableAt(m, "bindings") ?? {};
+  const bindingRow = (row: Source | undefined): Table | undefined =>
+    row &&
+    table([
+      ["access", strings(row, "access")],
+      ["required", trueOnly(row, "required")],
+      ["reason", optString(row, "reason")],
+      ["identity", identityTable(tableAt(row, "identity"))],
+    ]);
+  const bindingsTable = table([
+    ...SPLIT_BINDINGS.map((binding): [string, Table | undefined] => {
+      const rows = tableAt(bindings, binding) ?? {};
+      const parts = BINDING_PARTS.map(({ area }) => area.split("."))
+        .filter(([name]) => name === binding)
+        .map(([, part = ""]): [string, Table | undefined] => [
+          part,
+          bindingRow(tableAt(rows, part)),
+        ]);
+      return [binding, nonEmpty(table(parts))];
+    }),
+    ["patrons", bindingRow(tableAt(bindings, "patrons"))],
   ]);
   const vars = tableAt(m, "vars");
   // `vars` is skipped only when absent: an empty `[vars]` is kept.
@@ -565,6 +610,7 @@ export function canonicalManifest(manifest: Manifest, options: FormatOptions = {
     ],
     ["triggers", nonEmpty(triggersTable)],
     ["events", nonEmpty(eventsTable)],
+    ["bindings", nonEmpty(bindingsTable)],
     ["databases", nonEmptyTables(m, "databases", (d) => table([["binding", str(d, "binding")]]))],
     ["vars", varsTable],
     ["settings", nonEmptyTables(m, "settings", (row) => settingSpec(row, floats))],

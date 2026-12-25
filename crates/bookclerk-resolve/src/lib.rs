@@ -19,7 +19,6 @@ pub mod fuzzing;
 pub mod identifiers;
 pub mod kinds;
 pub mod labels;
-pub mod language;
 pub mod listing;
 pub mod memory;
 pub mod model;
@@ -27,13 +26,13 @@ pub mod names;
 pub mod normalize;
 mod resolve;
 
+pub use bookclerk_language::normalize_language;
 pub use identifiers::{normalize_identifier, IdentifierKey};
 pub use kinds::{
     Abridgement, CreditRole, Entitlement, ExpressionKind, HoldingAccess, IdentifierScheme, Level,
     MediaKind, Strength, WorkKind,
 };
 pub use labels::{clean_series_name, series_key, strip_edition_marker};
-pub use language::normalize_language;
 pub use listing::{
     stored_marketplace, stored_product_id, work_match_key, Credit, DraftStoreId, Holder,
     HoldingDraft, Listing, ListingDraft, ListingError, ListingKey, SeriesEntry, StoreEntityKind,

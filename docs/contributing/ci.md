@@ -618,8 +618,9 @@ which no cache holds, so the cached dependencies match. The build-only
 The workspace `Cargo.toml` builds every dependency at `opt-level = 1` in the
 dev and test profiles, for local builds and CI alike. Workspace crates stay
 at `opt-level = 0`, so they rebuild quickly, debug fully and carry the
-coverage instrumentation. `fdk-aac-sys` is the one exception: GCC refuses
-libfdk-aac's forced inlines at `-O1`, so it stays at `opt-level = 0`. Measured on the `bookclerk-library` unit tests
+coverage instrumentation. `fdk-aac-sys`, the C library a codec test compares with, is the one
+exception: GCC refuses its forced inlines at `-O1`, so it stays at
+`opt-level = 0`. Measured on the `bookclerk-library` unit tests
 (4 cores), the suite ran in 432 s instead of 573 s, for a cold dependency
 build 67 s longer; `opt-level = 2` gained only 8 s more for another 100 s of
 cold build. The cost is paid once per cache key, since the caches hold the
@@ -1154,14 +1155,9 @@ The release job runs at one of two scopes:
   assertions. It runs when a packaging input changes (`bookclerk-dev`, the
   workerd pins, the platform manifests) or on the full suite.
 
-The `full` scope builds the media worker with its `libav` feature, as
-release archives and the Docker image do, so it also compiles the pinned
-FFmpeg decoders (`bookclerk-libav`; about half a minute on 4 cores). The
-`affected` scope leaves the feature off. Test builds turn it on through
-`bookclerk-media`'s dev-dependencies, so the test jobs cover the FFmpeg
-path on every OS. Windows jobs that compile `bookclerk-media` install
-MSYS2's `make` first (FFmpeg's `configure` runs under the runner's MSYS2
-with MSVC; see [media.md](../server/media.md#ffmpeg-decoders)).
+Test builds on Linux compile the pinned FFmpeg decoders
+(`bookclerk-libav`; about half a minute on 4 cores), which
+`bookclerk-codecs` compares its own decoders with. No release build does.
 
 The release profile ships fat LTO with one codegen unit, which links on a
 single core. On pull requests the job sets
@@ -1245,8 +1241,8 @@ A change under `ui/`, `tools/site/`, `tools/diagnostics-collector/` or
 selects it; any other change to the host that serves `ui/dist`, or to
 `docs/`, doesn't. Baselines live in a separate repository, and
 `ui/visual/baselines.lock` names the approved image of each screenshot;
-the job records a set every run and compares with the locked images when
-there are any. See
+the job records a set every run and compares the recorded images with the
+locked ones when there are any, without opening the pages again. See
 [Visual and accessibility testing](ui/visual-testing.md#baselines).
 
 After a push to main that the job would see, the `Visual recheck` workflow
@@ -1487,8 +1483,7 @@ input reuses `main`'s Rust results instead:
    treats a path as a Rust input when it is a `.rs` file, a `.capnp` or
    `.proto` schema that a build script compiles into Rust, a `.c`, `.cc`
    or `.h` file (C or C++ a build script compiles into a crate: the FFmpeg
-   shim, the SentencePiece tokenizer), a `Cargo.toml`,
-   `Cargo.lock`, `rust-toolchain.toml`, anything under a `.cargo/`
+   shim), a `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, anything under a `.cargo/`
    directory at any depth, the workflow, or the scripts that choose and
    reuse. A name that isn't UTF-8 also counts. A test fails when a
    `build.rs` reads a file the chooser doesn't count, because CodeQL runs

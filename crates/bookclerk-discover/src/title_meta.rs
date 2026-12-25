@@ -579,7 +579,7 @@ fn merge_title_meta(base: Option<TitleMeta>, fill: TitleMeta) -> TitleMeta {
 }
 
 /// True for compact ISBN-10 (digits plus optional trailing X) or ISBN-13 digit strings.
-fn isbn_like(raw: &str) -> bool {
+pub(crate) fn isbn_like(raw: &str) -> bool {
     let compact: String = raw.chars().filter(|c| *c != '-').collect();
     let b = compact.as_bytes();
     match b.len() {
@@ -680,7 +680,7 @@ pub fn check_title_meta_query(
 
 /// The ISBN the store fill looks a title up by: its ISBN, or an ASIN
 /// shaped like one (Audible lists some print-matched titles that way).
-fn fill_isbn(query: &TitleMetaQuery) -> Option<&str> {
+pub(crate) fn fill_isbn(query: &TitleMetaQuery) -> Option<&str> {
     query
         .isbn
         .as_deref()
@@ -812,6 +812,26 @@ pub fn plan_title_meta_fill<S>(
     isbn_stores: impl IntoIterator<Item = S>,
     lookups: impl Fn(&S) -> FillStoreLookups,
 ) -> Vec<(S, FillLookup)> {
+    plan_store_lookups(
+        query,
+        resolve,
+        isbn_stores,
+        lookups,
+        STORE_FILL_MAX_PRODUCT_LOOKUPS,
+        STORE_FILL_MAX_LOOKUPS,
+    )
+}
+
+/// [`plan_title_meta_fill`] with the caps given: at most `max_products`
+/// lookups by product id, and at most `max_lookups` in all.
+fn plan_store_lookups<S>(
+    query: &TitleMetaQuery,
+    resolve: impl Fn(&str) -> Option<S>,
+    isbn_stores: impl IntoIterator<Item = S>,
+    lookups: impl Fn(&S) -> FillStoreLookups,
+    max_products: usize,
+    max_lookups: usize,
+) -> Vec<(S, FillLookup)> {
     let mut plan: Vec<(S, FillLookup)> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for edition in &query.store_editions {
@@ -827,13 +847,13 @@ pub fn plan_title_meta_fill<S>(
             continue;
         }
         plan.push((store, FillLookup::Product(product_id.to_string())));
-        if plan.len() == STORE_FILL_MAX_PRODUCT_LOOKUPS {
+        if plan.len() == max_products {
             break;
         }
     }
     if let Some(isbn) = fill_isbn(query) {
         for store in isbn_stores {
-            if plan.len() >= STORE_FILL_MAX_LOOKUPS {
+            if plan.len() >= max_lookups {
                 break;
             }
             let declared = lookups(&store);
@@ -843,7 +863,7 @@ pub fn plan_title_meta_fill<S>(
             }
         }
     }
-    plan.truncate(STORE_FILL_MAX_LOOKUPS);
+    plan.truncate(max_lookups);
     plan
 }
 
@@ -857,12 +877,36 @@ fn store_fill_plan(
         query,
         |id| sources.get(id),
         sources.routed(),
-        |store| FillStoreLookups {
-            plugin_key: store.plugin_key().to_string(),
-            by_product_id: store.answers_catalog_detail_by_product_id(),
-            by_isbn: store.answers_catalog_detail_by_isbn(),
-        },
+        declared_lookups,
     )
+}
+
+/// Plans one lookup for every listing of `query` and for every store that
+/// answers by its ISBN, in the order [`plan_title_meta_fill`] gives but
+/// without its caps: each store has a rating of its own, so none stands in
+/// for another. The query's edition limit
+/// ([`TITLE_META_MAX_STORE_EDITIONS`]) and the stores deployed bound it.
+pub(crate) fn store_ratings_plan(
+    query: &TitleMetaQuery,
+    sources: &SourceRegistry,
+) -> Vec<(Arc<dyn ContentSource>, FillLookup)> {
+    plan_store_lookups(
+        query,
+        |id| sources.get(id),
+        sources.routed(),
+        declared_lookups,
+        usize::MAX,
+        usize::MAX,
+    )
+}
+
+/// The catalog-detail lookups `store` declared.
+fn declared_lookups(store: &Arc<dyn ContentSource>) -> FillStoreLookups {
+    FillStoreLookups {
+        plugin_key: store.plugin_key().to_string(),
+        by_product_id: store.answers_catalog_detail_by_product_id(),
+        by_isbn: store.answers_catalog_detail_by_isbn(),
+    }
 }
 
 /// Gap-fills a sparse result from the storefronts' catalog details, in the
@@ -1180,7 +1224,7 @@ pub async fn resolve_title_meta_answer(
 }
 
 /// The marketplace a title-meta query asks in (`us` when it names none).
-fn title_meta_region(query: &TitleMetaQuery) -> &str {
+pub(crate) fn title_meta_region(query: &TitleMetaQuery) -> &str {
     let region = query.region.trim();
     if region.is_empty() {
         "us"

@@ -1,0 +1,6 @@
+price_dropped
+platform:bookclerk/source-libro
+
+plugins.price_dropped@platform:bookclerk/source-chirp:read plugins.price_dropped:write
+
+[{"asin":"B01"}]

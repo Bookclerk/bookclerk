@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "report_id": "7c1e4a90-2b6f-4d0e-9a51-3f8e2d61b0d4",
+  "received_at_unix_ms": 1763000100000,
+  "payload": {
+    "trigger": "crash",
+    "version": "0.9.0",
+    "os": "linux",
+    "events": [
+      {
+        "ts_unix_ms": 1763000000000,
+        "level": "ERROR",
+        "target": "bookclerkd::api",
+        "message": "request failed",
+        "fields": []
+      },
+      {
+        "ts_unix_ms": 1763000000005,
+        "level": "ERROR",
+        "target": "bookclerk::panic",
+        "message": "index out of bounds: the len is 3 but the index is 7",
+        "fields": []
+      },
+      {
+        "ts_unix_ms": 1763000000006,
+        "level": "ERROR",
+        "target": "bookclerkd::api",
+        "message": "request failed",
+        "fields": []
+      }
+    ]
+  }
+}

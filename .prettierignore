@@ -15,6 +15,7 @@
 **/package-lock.json
 third_party/
 signatures/
+crates/bookclerk-genres/vocab/editeur/*_en.json
 crates/bookclerk-plugins/optional/integration-audiobookshelf/openapi/
 
 # Generated: regenerate these with their generator, never reformat them.

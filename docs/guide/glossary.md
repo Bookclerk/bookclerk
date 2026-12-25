@@ -17,8 +17,8 @@ The words Bookclerk uses, in plain language.
 - **Naming profile**: The rules for folder and file names, such as
   **audiobookshelf** or **classic**.
 - **Wishlist**: Books you want but do not own yet.
-- **Global queue**: Every book anyone in the library has on their wishlist,
-  most wanted first.
+- **Wished for by everyone**: Every book anyone in the library has on their
+  wishlist, most wanted first. The command line calls it the global queue.
 
 ## People and sign-in
 

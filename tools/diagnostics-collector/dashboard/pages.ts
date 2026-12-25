@@ -29,6 +29,7 @@ import {
 import { fmtDay, fmtInt, fmtTime, html, isoTime, raw, type SafeHtml } from "./html.ts";
 import type { UsageStats } from "../checkin.ts";
 import type { DemoStats } from "../demo-runs.ts";
+import { storedTriggerSummary, type EventGroup } from "./signature.ts";
 import type { SignatureMute } from "./triage-state.ts";
 import type { Proposal } from "./triage-now.ts";
 import type { Env } from "../env.ts";
@@ -711,7 +712,7 @@ function reportRows(cfg: Repo, rows: ReportListRow[], full: boolean): SafeHtml {
       <td class="mono" data-label="Version">${r.version}</td>
       <td data-label="Platform">${`${r.os} ${r.arch}`.trim()}</td>
       <td data-label="Trigger">${r.trigger}</td>
-      <td class="mono wrap-any" data-label="${full ? "Signature" : "Top error or warning"}">${targetBreaks(String(r.signature_label ?? "none"))}</td>
+      <td class="mono wrap-any" data-label="What tripped it">${targetBreaks(reportName(r) || "none")}</td>
       ${
         full
           ? html`<td class="r num" data-label="Errors">${r.errors}</td><td class="r num" data-label="Warnings">${r.warnings}</td><td class="r num" data-label="Slowest">${r.peak_latency_ms == null ? "" : fmtMs(r.peak_latency_ms)}</td>`
@@ -719,6 +720,40 @@ function reportRows(cfg: Repo, rows: ReportListRow[], full: boolean): SafeHtml {
       }
       <td data-label="Issue">${issueChip(cfg, r.issue_number, r.issue_state)}${moreIssues(r)}</td></tr>`,
   )}`;
+}
+
+/**
+ * What a report is called: what tripped it, or its signature's label until
+ * it is summarized by the current rules.
+ *
+ * @param r - The report.
+ * @returns The name, or "" for a report without errors and warnings.
+ */
+function reportName(r: ReportListRow): string {
+  return r.title ?? r.signature_label ?? "";
+}
+
+/**
+ * The report page's panel on what tripped the report: the groups of events
+ * its trigger counted, then the other errors and warnings it logged.
+ *
+ * @param r - The report.
+ * @returns The panel, or "" when nothing is known to have tripped it.
+ */
+function trippedPanel(r: ReportListRow): SafeHtml | string {
+  const t = storedTriggerSummary(r.tripped);
+  if (t === null || t.groups.length === 0) return "";
+  const rows = (groups: readonly EventGroup[]): SafeHtml =>
+    html`${groups.map(
+      (g) =>
+        html`<tr><td class="mono wrap-any" data-label="Event">${targetBreaks(g.label)}</td><td class="r num" data-label="Times">${fmtInt(g.count)}</td><td class="r num" data-label="Slowest">${g.peakLatencyMs === null ? "" : fmtMs(g.peakLatencyMs)}</td></tr>`,
+    )}`;
+  const table = (label: string, groups: readonly EventGroup[]): SafeHtml =>
+    html`<div class="tbl stack" tabindex="0"><table><thead><tr><th>${label}</th><th class="r">Times</th><th class="r">Slowest</th></tr></thead><tbody>${rows(groups)}</tbody></table></div>`;
+  const others = `${plural(t.otherErrors, "other error")}, ${plural(t.otherWarnings, "other warning")}`;
+  return html`<section class="panel s12"><h2>${t.basis === "first" ? "First problem logged" : "What tripped it"} <span class="note">${plural(t.events, "event")}</span></h2>
+    ${table("Event", t.groups)}
+    ${t.context.length ? table(`Also logged: ${others}`, t.context) : ""}</section>`;
 }
 
 /**
@@ -842,7 +877,7 @@ export function overviewPage(d: OverviewData): SafeHtml {
             html`<tr><td class="mono">${String(v.key) || "unknown"}</td><td class="r num">${fmtInt(v.n)}</td><td class="r num">${(Number(v.errors ?? 0) + Number(v.warnings ?? 0)).toFixed(1)}</td><td class="bar-cell">${meter(Number(v.n) / verMax)}</td></tr>`,
         )}</tbody></table></div></section>
 
-        <section class="panel s12"><h2>Needs triage <a href="/reports?range=${d.rangeId}&amp;triage=needs${sourceParam}">Open the queue</a></h2><div class="tbl stack" tabindex="0"><table><thead><tr><th>Received (UTC)</th><th>Report</th><th>Version</th><th>Platform</th><th>Trigger</th><th>Top error or warning</th><th class="r">Events</th><th>Issue</th></tr></thead><tbody>${d.queue.length ? reportRows(d.cfg, d.queue, false) : html`<tr><td colspan="8" class="empty">Nothing needs triage in this range.</td></tr>`}</tbody></table></div></section>
+        <section class="panel s12"><h2>Needs triage <a href="/reports?range=${d.rangeId}&amp;triage=needs${sourceParam}">Open the queue</a></h2><div class="tbl stack" tabindex="0"><table><thead><tr><th>Received (UTC)</th><th>Report</th><th>Version</th><th>Platform</th><th>Trigger</th><th>What tripped it</th><th class="r">Events</th><th>Issue</th></tr></thead><tbody>${d.queue.length ? reportRows(d.cfg, d.queue, false) : html`<tr><td colspan="8" class="empty">Nothing needs triage in this range.</td></tr>`}</tbody></table></div></section>
         ${owner}
       </div></div>`,
   });
@@ -919,7 +954,7 @@ export function reportsPage(d: ReportsData): SafeHtml {
           <button class="button small" type="submit" name="state" value="noise">Mark noise</button>
           <button class="button small" type="submit" name="state" value="clear">Back to the queue</button>
         </form>
-        <div class="tbl stack" tabindex="0" data-live="rows"><table><thead><tr><th class="pick"><span class="sr">Select</span></th><th>Received (UTC)</th><th>Report</th><th>Version</th><th>Platform</th><th>Trigger</th><th>Signature</th><th class="r">Errors</th><th class="r">Warnings</th><th class="r">Slowest</th><th>Issue</th></tr></thead>
+        <div class="tbl stack" tabindex="0" data-live="rows"><table><thead><tr><th class="pick"><span class="sr">Select</span></th><th>Received (UTC)</th><th>Report</th><th>Version</th><th>Platform</th><th>Trigger</th><th>What tripped it</th><th class="r">Errors</th><th class="r">Warnings</th><th class="r">Slowest</th><th>Issue</th></tr></thead>
           <tbody>${d.rows.length ? reportRows(d.cfg, d.rows, true) : html`<tr><td colspan="11" class="empty">No reports match these filters.</td></tr>`}</tbody></table></div>
         <div class="pager" data-live="pager">${d.page > 1 ? pageLink(d.page - 1, "Newer") : ""}${d.page < pages ? pageLink(d.page + 1, "Older") : ""}</div>
       </section></div>`,
@@ -1183,7 +1218,7 @@ export function reportPage(d: ReportData): SafeHtml {
   const r = d.report;
   const p = asObject(d.stored?.payload);
   const log = eventLog(p.events);
-  const title = d.issues[0]?.title ?? r.signature_label ?? "Report";
+  const title = reportName(r) || "Report";
   const fix = d.fix;
   const filters = LEVELS.filter((l) => log.counts[l] > 0).map(
     (l) =>
@@ -1230,6 +1265,7 @@ export function reportPage(d: ReportData): SafeHtml {
         </div></section>
         ${triagePanel(d)}
         ${d.stored ? unitsPanel(p) : ""}
+        ${trippedPanel(r)}
         <section class="panel s12"><h2>Event log <span class="note">secrets were redacted on the client before upload</span></h2>
           ${
             d.stored

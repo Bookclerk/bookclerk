@@ -1,0 +1,30 @@
+api_version = 3
+id = "scopes"
+version = "1.0.0"
+runtime = "native"
+command = "./guest"
+
+[capabilities.network]
+mode = "deny"
+
+[[events.consumers]]
+type = "book_acquired"
+required = true
+reason = "Files the new book."
+
+[[events.consumers]]
+type = "progress_finished"
+reason = "Moves it to your archive."
+identity = { required = true, reason = "Finds whose shelf it is on." }
+
+[[events.consumers]]
+type = "price_dropped"
+from = ["platform:bookclerk/source-chirp", "npm:https://registry.npmjs.org/#@acme/prices"]
+identity = { reason = "Tells the right patron." }
+
+[[events.consumers]]
+type = "shelf_moved"
+
+[[events.producers]]
+type = "price_dropped"
+reason = "Passes prices on."

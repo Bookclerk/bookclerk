@@ -18,9 +18,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use bookclerk_codecs::package_m4b_from_pcm;
 use bookclerk_media::{
-    package_m4b_from_pcm, Confinement, MediaJob, MediaPool, MediaPoolConfig, PackageM4bRequest,
-    JAIL_BIN_ENV, JAIL_BIN_NAME,
+    Confinement, MediaJob, MediaPool, MediaPoolConfig, PackageM4bRequest, JAIL_BIN_ENV,
+    JAIL_BIN_NAME,
 };
 
 const WORKER: &str = env!("CARGO_BIN_EXE_bookclerk-media-worker");
@@ -141,7 +142,7 @@ async fn pool_runs_a_real_encode_in_a_confined_worker() {
 
     let pool = confined_pool(2, Confinement::Required);
     assert!(
-        pool.is_isolated(),
+        pool.has_worker(),
         "pool should have found the worker binary"
     );
 
@@ -442,7 +443,7 @@ const PNG: &[u8] = &[
 async fn pool_processes_covers_concurrently_on_one_worker() {
     let _serial = begin_windows_confined_pool_test().await;
     let pool = Arc::new(confined_pool(2, supported_confinement()));
-    assert!(pool.is_isolated(), "{}", pool.summary());
+    assert!(pool.has_worker(), "{}", pool.summary());
 
     // The worker's own JPEG output is a valid JPEG input too.
     let jpeg = pool.process_cover(PNG.to_vec()).await.expect("png").full;
@@ -502,7 +503,7 @@ async fn pool_reads_back_the_tags_fixup_wrote() {
     make_audiobook(&input, 3);
 
     let pool = confined_pool(2, supported_confinement());
-    assert!(pool.is_isolated(), "pool should have found the worker");
+    assert!(pool.has_worker(), "pool should have found the worker");
 
     let mut outputs = Vec::new();
     let m4b = out.path().join("tagged.m4b");
@@ -624,7 +625,7 @@ async fn pool_streams_pcm_for_a_player_from_a_confined_worker() {
     make_audiobook(&input, 3);
     let size = std::fs::metadata(&input).expect("size").len();
     let pool = confined_pool(1, supported_confinement());
-    assert!(pool.is_isolated(), "pool should have found the worker");
+    assert!(pool.has_worker(), "pool should have found the worker");
 
     let frames = |start_ms: u64| {
         let pool = &pool;
@@ -672,4 +673,42 @@ async fn pool_streams_pcm_for_a_player_from_a_confined_worker() {
         matches!(err, bookclerk_media::MediaError::Native(_)),
         "{err:?}"
     );
+}
+
+/// With isolation off every kind of media work still goes to the worker, just
+/// without a jail: the host has no codecs to fall back on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn turning_isolation_off_still_uses_the_worker() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let input = dir.path().join("book.m4b");
+    make_audiobook(&input, 2);
+    let size = std::fs::metadata(&input).expect("size").len();
+    let pool = confined_pool(1, Confinement::Off);
+    assert!(pool.has_worker(), "{}", pool.summary());
+    assert!(!pool.summary().contains("jail="), "{}", pool.summary());
+
+    let mp3 = dir.path().join("book.mp3");
+    pool.run(MediaJob::EncodeMp3 {
+        input: input.clone(),
+        output: mp3.clone(),
+        lame: Box::default(),
+        max_sample_rate: None,
+        max_output_bytes: None,
+    })
+    .await
+    .expect("encode");
+    assert!(std::fs::metadata(&mp3).expect("mp3").len() > 1_000);
+    let record = pool
+        .read_tags(size, &LocalFile(input.clone()))
+        .await
+        .expect("tags");
+    assert_eq!(record.container, bookclerk_tags::Container::Mp4);
+    let cover = pool.process_cover(PNG.to_vec()).await.expect("cover");
+    assert_eq!((cover.width, cover.height), (1, 1));
+    let mut pcm = pool
+        .open_pcm(size, 0, LocalFile(input))
+        .await
+        .expect("open pcm");
+    let first = pcm.next_chunk().await.expect("a chunk").expect("decoded");
+    assert!(!first.is_empty());
 }

@@ -487,24 +487,10 @@ fn hash_grant(kind: &[u8], grant: &PluginGrant) -> String {
         hasher.update(e.as_bytes());
         hasher.update(b",");
     }
-    hasher.update(b"\nproducers\n");
-    for p in &grant.producers {
-        hasher.update(p.as_bytes());
+    hasher.update(b"\nscopes\n");
+    for scope in &grant.scopes {
+        hasher.update(scope.to_string().as_bytes());
         hasher.update(b",");
-    }
-    hasher.update(b"\nconsumers\n");
-    for c in &grant.consumers {
-        hasher.update(c.event_type.as_bytes());
-        hasher.update(b"|");
-        for v in &c.schema_versions {
-            hasher.update(v.to_string().as_bytes());
-            hasher.update(b",");
-        }
-        hasher.update(if c.supports_suspend { b"s1|" } else { b"s0|" });
-        if let Some(filter) = &c.filter {
-            hasher.update(filter.as_bytes());
-        }
-        hasher.update(b";");
     }
     hasher.update(b"\njobs\n");
     for j in &grant.jobs {
@@ -697,8 +683,6 @@ mod tests {
             plugin_key: "path:file:///tmp/demo".into(),
             plugin_id: "demo".into(),
             entrypoints: ["storefront".to_string()].into_iter().collect(),
-            producers: BTreeSet::new(),
-            consumers: Default::default(),
             jobs: Default::default(),
             network_mode: "outbound".into(),
             domains: domains.iter().map(|s| (*s).to_string()).collect(),
@@ -755,12 +739,8 @@ mod tests {
     fn consumer_and_job_changes_alter_authority_revision() {
         let a = grant(&["a.example"]);
         let mut b = a.clone();
-        b.consumers.insert(crate::GrantedEventConsumer {
-            event_type: "book_acquired".into(),
-            schema_versions: vec![1],
-            supports_suspend: false,
-            filter: None,
-        });
+        b.scopes
+            .insert("library.downloads:read".parse().expect("scope"));
         assert_ne!(authority_revision(&a), authority_revision(&b));
         let mut c = a.clone();
         c.jobs.insert("stream_copy".into());

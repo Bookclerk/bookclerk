@@ -525,6 +525,13 @@ pub async fn search_catalog_storefront(
     catalog_products_from_response(req).await
 }
 
+/// The `page` value Audible's product and review listings take for our
+/// 1-based `page`: they count from 0, unlike `/1.0/catalog/search`, whose
+/// first page is 1. Page 0 reads as the first page.
+fn zero_based_page(page: u32) -> u32 {
+    page.saturating_sub(1)
+}
+
 /// Paged public catalog search with explicit `products_sort_by` and optional rating.
 ///
 /// # Arguments
@@ -537,7 +544,7 @@ pub async fn search_catalog_storefront(
 /// * `narrator` - String `narrator` for this call.
 /// * `series_asin` - String `series_asin` for this call.
 /// * `category_id` - String `category_id` for this call.
-/// * `page` - Numeric `page` value for this call.
+/// * `page` - 1-based page of `num_results` titles.
 /// * `products_sort_by` - String `products_sort_by` for this call.
 /// * `rich` - Boolean flag `rich`.
 /// * `num_results` - Numeric `num_results` value for this call.
@@ -566,6 +573,56 @@ pub async fn search_catalog_products_paged(
     num_results: usize,
     with_rating: bool,
 ) -> Result<Vec<CatalogProduct>> {
+    search_catalog_products_paged_at(
+        http,
+        &catalog_origin(region),
+        title,
+        author,
+        keywords,
+        narrator,
+        series_asin,
+        category_id,
+        page,
+        products_sort_by,
+        rich,
+        num_results,
+        with_rating,
+    )
+    .await
+}
+
+/// [`search_catalog_products_paged`] against the catalog at `origin`.
+///
+/// # Arguments
+///
+/// * `origin` - Catalog origin without a trailing slash
+///   ([`catalog_origin`]).
+///
+/// The rest are those of [`search_catalog_products_paged`].
+///
+/// # Returns
+///
+/// The page's titles in the store's order; none past the last page.
+///
+/// # Errors
+///
+/// Returns an error when the request fails or the answer is not JSON.
+#[allow(clippy::too_many_arguments)]
+pub async fn search_catalog_products_paged_at(
+    http: &Client,
+    origin: &str,
+    title: &str,
+    author: Option<&str>,
+    keywords: Option<&str>,
+    narrator: Option<&str>,
+    series_asin: Option<&str>,
+    category_id: Option<&str>,
+    page: u32,
+    products_sort_by: &str,
+    rich: bool,
+    num_results: usize,
+    with_rating: bool,
+) -> Result<Vec<CatalogProduct>> {
     let title = title.trim();
     let author = author.map(str::trim).filter(|s| !s.is_empty());
     let keywords = keywords.map(str::trim).filter(|s| !s.is_empty());
@@ -581,11 +638,7 @@ pub async fn search_catalog_products_paged(
     {
         return Ok(Vec::new());
     }
-    let region = normalize_region(region);
-    let url = format!(
-        "https://api.audible{}/1.0/catalog/products",
-        region_tld(&region)
-    );
+    let url = format!("{origin}/1.0/catalog/products");
     let groups = if with_rating {
         CATALOG_RESPONSE_GROUPS_RICH_RATING
     } else if rich {
@@ -594,7 +647,7 @@ pub async fn search_catalog_products_paged(
         CATALOG_RESPONSE_GROUPS
     };
     let num = num_results.clamp(1, 50).to_string();
-    let page = page.max(1).to_string();
+    let page = zero_based_page(page).to_string();
     let sort = {
         let s = products_sort_by.trim();
         if s.is_empty() {
@@ -685,7 +738,7 @@ pub async fn search_catalog_by_series_name(
 
 /// Resolve an Audible Genres browse-node id for a category display name, then list products.
 ///
-/// `page` is 1-based (Audible catalog convention), matching
+/// `page` is 1-based, matching
 /// [`search_catalog_products_paged`].
 ///
 /// # Arguments
@@ -2143,6 +2196,45 @@ pub async fn fetch_audible_catalog_reviews_page(
     page_size: usize,
     sort_by: CatalogReviewsSort,
 ) -> Result<CatalogReviewsPage> {
+    fetch_audible_catalog_reviews_page_at(
+        http,
+        &catalog_origin(region),
+        asin,
+        page,
+        page_size,
+        sort_by,
+    )
+    .await
+}
+
+/// [`fetch_audible_catalog_reviews_page`] against the catalog at `origin`.
+///
+/// # Arguments
+///
+/// * `http` - Client from [`public_http_client`].
+/// * `origin` - Catalog origin without a trailing slash
+///   ([`catalog_origin`]).
+/// * `asin` - The title's ASIN.
+/// * `page` - 1-based page.
+/// * `page_size` - Reviews per page (1 to 50).
+/// * `sort_by` - Order of the reviews.
+///
+/// # Returns
+///
+/// The page's reviews. Audible names no total, so a full page says more
+/// follow; the page after the last one is then empty.
+///
+/// # Errors
+///
+/// Returns an error when the request fails or the answer is not JSON.
+pub async fn fetch_audible_catalog_reviews_page_at(
+    http: &Client,
+    origin: &str,
+    asin: &str,
+    page: u32,
+    page_size: usize,
+    sort_by: CatalogReviewsSort,
+) -> Result<CatalogReviewsPage> {
     let asin = asin.trim().to_ascii_uppercase();
     let page = page.max(1);
     let page_size = page_size.clamp(1, 50);
@@ -2155,17 +2247,12 @@ pub async fn fetch_audible_catalog_reviews_page(
             sort_by,
         });
     }
-    let region = normalize_region(region);
-    let url = format!(
-        "https://api.audible{}/1.0/catalog/products/{}/reviews",
-        region_tld(&region),
-        asin
-    );
-    // Ask for one extra row when room remains under Audible's max so we can
-    // detect another page without relying on an undocumented total count.
-    let fetch_size = (page_size.saturating_add(1)).min(50);
-    let num = fetch_size.to_string();
-    let page_s = page.to_string();
+    let url = format!("{origin}/1.0/catalog/products/{asin}/reviews");
+    // Exactly one page: Audible skips `page * num_results` reviews, so
+    // asking for one more to see whether another page follows would drop
+    // that one review between every two pages.
+    let num = page_size.to_string();
+    let page_s = zero_based_page(page).to_string();
     let sort = sort_by.as_str();
     let response = http
         .get(&url)
@@ -2204,16 +2291,12 @@ pub async fn fetch_audible_catalog_reviews_page(
         .json()
         .await
         .map_err(|err| CatalogError::Http(err.to_string()))?;
-    let mut reviews = parse_catalog_reviews(&body, fetch_size);
-    let has_more = if fetch_size > page_size {
-        reviews.len() > page_size
-    } else {
-        // Could not peek past page_size (already at Audible max).
-        reviews.len() >= page_size
-    };
-    if reviews.len() > page_size {
-        reviews.truncate(page_size);
-    }
+    let returned = body
+        .get("customer_reviews")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    let reviews = parse_catalog_reviews(&body, page_size);
+    let has_more = returned >= page_size;
     Ok(CatalogReviewsPage {
         reviews,
         page,

@@ -83,6 +83,13 @@ import type {
 } from "./env.js";
 import { PluginError, parseLimitExceeded } from "./errors.js";
 import {
+  ACTIVITY_METHODS,
+  activityBinding,
+  activityTransport,
+  patronsBinding,
+} from "./activity.js";
+import { discoverBinding, LIBRARY_METHODS, libraryBinding, libraryTransport } from "./library.js";
+import {
   METRICS_DATASET_METHODS,
   drainDataPointSends,
   metricsDatasetBinding,
@@ -1230,10 +1237,14 @@ export interface GrantedContext {
   storage?: Destination;
   /** `EVENTS` publisher, when `[[events.producers]]` is granted. */
   events?: SettledTransport;
+  /** Approved consent scopes, behind `env.EVENTS.granted(scope)`. */
+  scopes?: string[];
   /** `NOTIFY` binding, when `[[notifications.types]]` is declared. */
   notify?: SettledTransport;
   /** `AI` binding, when `[ai].calls` is declared and granted. */
   ai?: SettledTransport;
+  /** `ACTIVITY`, `PATRONS`, `LIBRARY` and `DISCOVER`, when a scope of any is approved. */
+  bindings?: SettledTransport;
   /** Named `[[databases]]` bindings. */
   databases?: NamedDatabase[];
   /** `[[queues.producers]]` bindings, when granted. */
@@ -1289,6 +1300,19 @@ export interface SettledTransport {
    * @returns `{ ok }` with the method's value, or `{ err }`.
    */
   settle(method: string, args: unknown[]): Promise<GrantedReply>;
+}
+
+/**
+ * Whether `granted` approves a consent scope: by name, or for a scope
+ * limited to one publisher (`plugins.price_dropped@<plugin key>:read`)
+ * through the one for every publisher.
+ *
+ * @param granted - Approved scope names.
+ * @param scope - The scope to look for.
+ * @returns `true` when it is approved.
+ */
+function scopeGranted(granted: readonly string[], scope: string): boolean {
+  return granted.includes(scope) || granted.includes(scope.replace(/@.*(?=:)/, ""));
 }
 
 /** Methods of `EVENTS` that cross the RPC hop. */
@@ -1491,6 +1515,11 @@ export interface BridgeContext extends Omit<
   notifyToken?: string;
   /** Granted-channel bearer for `env.AI.run`; stripped before dispatch. */
   aiToken?: string;
+  /**
+   * Granted-channel bearer for `env.ACTIVITY`, `env.PATRONS`, `env.LIBRARY`
+   * and `env.DISCOVER`; stripped before dispatch.
+   */
+  bindingsToken?: string;
   /** Named `[[databases]]` binding → database-only bearer for `/db/execute`. */
   databases?: Record<string, string>;
   /** `[[queues.producers]]` binding → queue-only bearer for `/queues/send`. */
@@ -1593,10 +1622,28 @@ function invocationEnv(
     if (context.secrets !== undefined) merged.SECRETS = decodeExtensibleConfig(context.secrets);
     if (context.storage) merged.WORK_FS = context.storage;
     if (context.events) {
-      merged.EVENTS = settledBinding<EventPublisherBinding>(context.events, EVENTS_METHODS);
+      const scopes = Array.isArray(context.scopes) ? context.scopes : [];
+      merged.EVENTS = {
+        ...settledBinding<Omit<EventPublisherBinding, "granted">>(context.events, EVENTS_METHODS),
+        granted: (scope: string) => scopeGranted(scopes, scope),
+      } satisfies EventPublisherBinding;
     }
     if (context.notify) {
       merged.NOTIFY = settledBinding<NotifyBinding>(context.notify, NOTIFY_METHODS);
+    }
+    if (context.bindings) {
+      const { bindings } = context;
+      const call = async (method: string, argument: unknown): Promise<unknown> =>
+        unwrapGrantedReply(await bindings.settle(method, [argument]));
+      const scopes = Array.isArray(context.scopes) ? context.scopes : [];
+      const doings = activityBinding(call, scopes);
+      if (doings) merged.ACTIVITY = doings;
+      const patrons = patronsBinding(call, scopes);
+      if (patrons) merged.PATRONS = patrons;
+      const library = libraryBinding(call, scopes);
+      if (library) merged.LIBRARY = library;
+      const discover = discoverBinding(call, scopes);
+      if (discover) merged.DISCOVER = discover;
     }
     if (context.ai) merged.AI = settledBinding<AiBinding>(context.ai, AI_METHODS);
     if (Array.isArray(context.databases)) {
@@ -5138,7 +5185,7 @@ class GrantedNotify implements NotifyBinding {
  * events grant token on the granted channel, so the author isolate never
  * holds the bearer itself.
  */
-class GrantedEvents implements EventPublisherBinding {
+class GrantedEvents implements Omit<EventPublisherBinding, "granted"> {
   #granted: GrantedFetcher;
   #auth: Record<string, string>;
 
@@ -6391,6 +6438,7 @@ class InvocationAdapter extends WorkerEntrypoint<AdapterEnv> {
       eventsToken,
       notifyToken,
       aiToken,
+      bindingsToken,
       databases,
       queues,
       kv,
@@ -6419,6 +6467,30 @@ class InvocationAdapter extends WorkerEntrypoint<AdapterEnv> {
       bound.ai = new SettledTarget(
         new GrantedAi(granted, { Authorization: `Bearer ${aiToken}` }),
         AI_METHODS,
+      );
+    }
+    if (typeof bindingsToken === "string" && bindingsToken && granted) {
+      const headers = {
+        Authorization: `Bearer ${bindingsToken}`,
+        "content-type": "application/json",
+      };
+      const post = async (path: string, body: unknown): Promise<unknown> => {
+        const resp = await granted.fetch(`http://granted${path}`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(body ?? {}),
+        });
+        const value = (await resp.json().catch(() => undefined)) as
+          { error?: GrantedErrorBody } | undefined;
+        if (value?.error) throw grantedError(value.error);
+        if (!resp.ok || value === undefined) {
+          throw PluginError.fromWire("internal", `${path} HTTP ${resp.status}`);
+        }
+        return value;
+      };
+      bound.bindings = new SettledTarget(
+        { ...activityTransport(post), ...libraryTransport(post) },
+        [...ACTIVITY_METHODS, ...LIBRARY_METHODS],
       );
     }
     if (databases && typeof databases === "object" && !Array.isArray(databases) && granted) {

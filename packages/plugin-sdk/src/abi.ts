@@ -280,6 +280,61 @@ export const MAX_DATA_POINT_BLOB_BYTES = 16384 as const;
 export const MAX_DATA_POINT_INDEX_BYTES = 96 as const;
 
 /**
+ * Most `Activity` calls (lookups and changes together) one plugin session may
+ * make in a minute; later calls answer `rate_limited`.
+ */
+export const ACTIVITY_CALLS_PER_MINUTE = 120 as const;
+
+/**
+ * Most `Patrons` calls one plugin session may make in a minute; later calls
+ * answer `rate_limited`.
+ */
+export const PATRON_CALLS_PER_MINUTE = 60 as const;
+
+/**
+ * Most entries in one `ActivityPage` or `PatronPage`; also what a `limit` of 0
+ * asks for.
+ */
+export const MAX_ACTIVITY_PAGE = 200 as const;
+
+/** Longest cursor of an `ActivityPage` or `PatronPage`, in UTF-8 bytes. */
+export const MAX_ACTIVITY_CURSOR_BYTES = 512 as const;
+
+/**
+ * Longest book, series or person identifier in an `Activity` call, in UTF-8
+ * bytes.
+ */
+export const MAX_ACTIVITY_ID_BYTES = 256 as const;
+
+/** Longest `WishAdd.title` or `WishAdd.authors`, in UTF-8 bytes. */
+export const MAX_WISH_TEXT_BYTES = 1024 as const;
+
+/** Longest `PatronLinkParams.externalId`, in UTF-8 bytes. */
+export const MAX_PATRON_EXTERNAL_ID_BYTES = 256 as const;
+
+/** Longest `PatronLinkParams.label`, in UTF-8 bytes. */
+export const MAX_PATRON_LINK_LABEL_BYTES = 128 as const;
+
+/**
+ * Most `Library` calls one plugin session may make in a minute; later calls
+ * answer `rate_limited`.
+ */
+export const LIBRARY_CALLS_PER_MINUTE = 120 as const;
+
+/**
+ * Most `Discover` calls one plugin session may make in a minute; later calls
+ * answer `rate_limited`. Lower than the others because a search asks the
+ * stores.
+ */
+export const DISCOVER_CALLS_PER_MINUTE = 20 as const;
+
+/** Most books in one `StoreBookPage`; also what a `limit` of 0 asks for. */
+export const MAX_STORE_BOOK_PAGE = 48 as const;
+
+/** Longest `BookSearch.query` or `StoreSearch.query`, in UTF-8 bytes. */
+export const MAX_SEARCH_TEXT_BYTES = 256 as const;
+
+/**
  * Most data points one invocation may write across all its
  * `MetricsDataset` bindings; later writes answer `limit_exceeded`.
  */
@@ -1114,6 +1169,37 @@ export const AI_TEXT_ROLES = ["document", "query"] as const;
 export type AiTextRole = (typeof AI_TEXT_ROLES)[number];
 
 /**
+ * What an `ACTIVITY` entry or change is about. Each kind belongs to one
+ * consent scope.
+ *
+ * Ordinal-ordered `ActivityKind` wire names (index = Cap'n Proto ordinal).
+ */
+export const ACTIVITY_KINDS = ["wish", "follow", "progress", "readingStatus", "rating", "review"] as const;
+
+/** Union of `ACTIVITY_KINDS` wire names. */
+export type ActivityKind = (typeof ACTIVITY_KINDS)[number];
+
+/**
+ * What a follow follows.
+ *
+ * Ordinal-ordered `ActivityFollowKind` wire names (index = Cap'n Proto ordinal).
+ */
+export const ACTIVITY_FOLLOW_KINDS = ["series", "author", "narrator"] as const;
+
+/** Union of `ACTIVITY_FOLLOW_KINDS` wire names. */
+export type ActivityFollowKind = (typeof ACTIVITY_FOLLOW_KINDS)[number];
+
+/**
+ * What came of a change.
+ *
+ * Ordinal-ordered `ActivityOutcome` wire names (index = Cap'n Proto ordinal).
+ */
+export const ACTIVITY_OUTCOMES = ["saved", "unchanged", "outdated"] as const;
+
+/** Union of `ACTIVITY_OUTCOMES` wire names. */
+export type ActivityOutcome = (typeof ACTIVITY_OUTCOMES)[number];
+
+/**
  * What kind of grant the operator gave a guided setup (`ProvisionGrant`).
  *
  * Ordinal-ordered `ProvisionGrantKind` wire names (index = Cap'n Proto ordinal).
@@ -1173,6 +1259,38 @@ export const PERSONAL_WRITE_STATUSS = ["unknown", "applied", "refused", "failed"
 
 /** Union of `PERSONAL_WRITE_STATUSS` wire names. */
 export type PersonalWriteStatus = (typeof PERSONAL_WRITE_STATUSS)[number];
+
+/**
+ * How far the download of an edition is. A download just asked for shows once
+ * its account's pace lets it start; until then the edition keeps the state of
+ * the attempt before, or has none.
+ *
+ * Ordinal-ordered `DownloadState` wire names (index = Cap'n Proto ordinal).
+ */
+export const DOWNLOAD_STATES = ["queued", "downloading", "acquired", "failed"] as const;
+
+/** Union of `DOWNLOAD_STATES` wire names. */
+export type DownloadState = (typeof DOWNLOAD_STATES)[number];
+
+/**
+ * Which downloads `Library.downloads` answers.
+ *
+ * Ordinal-ordered `DownloadFilter` wire names (index = Cap'n Proto ordinal).
+ */
+export const DOWNLOAD_FILTERS = ["all", "queued", "downloading", "acquired", "failed"] as const;
+
+/** Union of `DOWNLOAD_FILTERS` wire names. */
+export type DownloadFilter = (typeof DOWNLOAD_FILTERS)[number];
+
+/**
+ * What came of asking for a download.
+ *
+ * Ordinal-ordered `DownloadAskOutcome` wire names (index = Cap'n Proto ordinal).
+ */
+export const DOWNLOAD_ASK_OUTCOMES = ["queued", "unchanged"] as const;
+
+/** Union of `DOWNLOAD_ASK_OUTCOMES` wire names. */
+export type DownloadAskOutcome = (typeof DOWNLOAD_ASK_OUTCOMES)[number];
 
 /**
  * Universal database cell/parameter domain. Engine-native arrays, enums,

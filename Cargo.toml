@@ -5,6 +5,7 @@ members = [
     "crates/bookclerk-archive",
     "crates/bookclerk-audible-catalog",
     "crates/bookclerk-cli",
+    "crates/bookclerk-codecs",
     "crates/bookclerk-config",
     "crates/bookclerk-control-plane",
     "crates/bookclerk-cover",
@@ -23,6 +24,7 @@ members = [
     "crates/bookclerk-jail",
     "crates/bookclerk-keystore",
     "crates/bookclerk-libav",
+    "crates/bookclerk-language",
     "crates/bookclerk-library",
     "crates/bookclerk-library-schema",
     "crates/bookclerk-media",
@@ -55,7 +57,6 @@ members = [
     "crates/bookclerk-tags",
     "crates/bookclerk-sentencepiece",
     "crates/bookclerk-model-pack",
-    "crates/bookclerk-onnxruntime",
     "crates/bookclerk-tls",
     "crates/bookclerk-tray",
     "crates/bookclerk-window-policy",
@@ -150,9 +151,10 @@ bookclerk-cover = { path = "crates/bookclerk-cover" }
 bookclerk-tags = { path = "crates/bookclerk-tags" }
 bookclerk-sentencepiece = { path = "crates/bookclerk-sentencepiece" }
 bookclerk-model-pack = { path = "crates/bookclerk-model-pack" }
-bookclerk-onnxruntime = { path = "crates/bookclerk-onnxruntime" }
 bookclerk-archive = { path = "crates/bookclerk-archive" }
 bookclerk-libav = { path = "crates/bookclerk-libav" }
+bookclerk-codecs = { path = "crates/bookclerk-codecs" }
+bookclerk-language = { path = "crates/bookclerk-language" }
 bookclerk-media = { path = "crates/bookclerk-media" }
 bookclerk-storage = { path = "crates/bookclerk-storage" }
 bookclerk-library = { path = "crates/bookclerk-library" }
@@ -340,7 +342,7 @@ svg-hush = "0.9.7"
 [profile.dev.package."*"]
 opt-level = 1
 
-# libfdk-aac's C sources force-inline FFT helpers called through function
+# libfdk-aac (a test reference in bookclerk-codecs) force-inlines FFT helpers called through function
 # pointers, which GCC refuses at -O1 ("inlining failed in call to
 # always_inline"). Keep it at the old setting; release builds use -O3, which
 # compiles.

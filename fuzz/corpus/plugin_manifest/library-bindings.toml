@@ -1,0 +1,31 @@
+api_version = 3
+id = "librarian"
+version = "1.0.0"
+runtime = "native"
+command = "./guest"
+
+[capabilities.network]
+mode = "deny"
+
+[bindings.library.books]
+access = ["read"]
+required = true
+reason = "Answers /book."
+
+[bindings.library.downloads]
+access = ["read", "write"]
+reason = "Answers /download."
+
+[bindings.library.holdings]
+access = ["read"]
+identity = { required = true, reason = "Says who has it." }
+
+[bindings.discover.search]
+access = ["read"]
+
+[bindings.discover.shelves]
+access = ["read"]
+reason = "Posts what is new for you."
+
+[[events.consumers]]
+type = "book_acquired"

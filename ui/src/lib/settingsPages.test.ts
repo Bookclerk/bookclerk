@@ -49,6 +49,9 @@ describe("Settings addresses", () => {
     expect(settingsFromPath(pathForSettings({ page: null }))).toEqual({ page: null });
     const patron = { page: "patrons" as const, patronId: 42 };
     expect(settingsFromPath(pathForSettings(patron))).toEqual(patron);
+    const plugin = { page: "plugins" as const, plugin: "s3" };
+    expect(pathForSettings(plugin)).toBe("/settings/plugins/s3");
+    expect(settingsFromPath(pathForSettings(plugin))).toEqual(plugin);
   });
 
   it("ignores a trailing slash", () => {

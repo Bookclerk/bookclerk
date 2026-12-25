@@ -1,0 +1,6 @@
+book_acquire_failed
+
+me@example.com
+library.downloads:read library.downloads.identity:read
+library.downloads:read=book_acquired,book_acquire_failed library.downloads.identity:read=book_acquired
+{"accountId":"me@example.com","reason":"me@example.com may not","detail":7,"score":0.1}

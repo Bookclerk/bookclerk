@@ -1410,6 +1410,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "bookclerk-codecs",
  "bookclerk-config",
  "bookclerk-control-plane",
  "bookclerk-cover",
@@ -1524,6 +1525,31 @@ dependencies = [
  "walkdir 3.1.1",
  "windows-sys 0.101.0",
  "zeroize",
+]
+
+[[package]]
+name = "bookclerk-codecs"
+version = "0.1.0"
+dependencies = [
+ "bookclerk-archive",
+ "bookclerk-config",
+ "bookclerk-libav",
+ "bookclerk-media",
+ "bookclerk-mp4",
+ "bookclerk-tags",
+ "fdk-aac",
+ "fdk-aac-rs",
+ "id3",
+ "karbon-audio",
+ "kodecs-opus",
+ "lofty",
+ "mp3lame-encoder",
+ "mp4ameta",
+ "opusic-c",
+ "symphonia",
+ "tempfile",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -1688,9 +1714,11 @@ name = "bookclerk-demo-seed"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "bookclerk-config",
  "bookclerk-control-plane",
  "bookclerk-cover",
+ "bookclerk-discover",
  "bookclerk-library",
  "bookclerk-node-proto",
  "bookclerk-plugin-database-sqlite",
@@ -1745,7 +1773,6 @@ name = "bookclerk-dev"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "bookclerk-onnxruntime",
  "bookclerk-plugin-catalog",
  "bookclerk-plugin-manifest",
  "bookclerk-sandbox",
@@ -1782,6 +1809,7 @@ dependencies = [
  "bookclerk-search",
  "bookclerk-source",
  "chrono",
+ "futures",
  "hex",
  "reqwest",
  "sea-orm",
@@ -1823,9 +1851,12 @@ version = "0.1.0"
 dependencies = [
  "bookclerk-plugin-abi",
  "html-escape",
+ "quick-xml",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "toml",
+ "zip",
 ]
 
 [[package]]
@@ -1854,6 +1885,7 @@ dependencies = [
  "bookclerk-plugin-manifest",
  "bookclerk-source",
  "chrono",
+ "futures",
  "hex",
  "http-body-util",
  "rand 0.10.5",
@@ -1896,6 +1928,10 @@ dependencies = [
  "zbus 6.6.0",
  "zeroize",
 ]
+
+[[package]]
+name = "bookclerk-language"
+version = "0.1.0"
 
 [[package]]
 name = "bookclerk-libav"
@@ -1993,23 +2029,14 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bookclerk-archive",
+ "bookclerk-codecs",
  "bookclerk-config",
  "bookclerk-cover",
- "bookclerk-libav",
- "bookclerk-media",
  "bookclerk-mp4",
  "bookclerk-sandbox",
  "bookclerk-tags",
- "fdk-aac",
- "fdk-aac-sys",
- "id3",
- "lofty",
- "mp3lame-encoder",
- "mp4ameta",
- "opusic-c",
  "serde",
  "serde_json",
- "symphonia",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -2020,6 +2047,7 @@ dependencies = [
 name = "bookclerk-media-worker"
 version = "0.1.0"
 dependencies = [
+ "bookclerk-codecs",
  "bookclerk-cover",
  "bookclerk-media",
  "bookclerk-sandbox",
@@ -2155,20 +2183,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bookclerk-onnxruntime"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "bookclerk-tls",
- "hex",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "tempfile",
- "zip",
-]
-
-[[package]]
 name = "bookclerk-player-api"
 version = "0.1.0"
 dependencies = [
@@ -2247,10 +2261,10 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "bookclerk-model-pack",
- "bookclerk-onnxruntime",
  "bookclerk-plugin-sdk",
  "bookclerk-sentencepiece",
- "ort",
+ "rten",
+ "rten-tensor",
  "serde",
  "serde_json",
  "tempfile",
@@ -2581,6 +2595,7 @@ dependencies = [
 name = "bookclerk-resolve"
 version = "0.1.0"
 dependencies = [
+ "bookclerk-language",
  "unicode-normalization",
 ]
 
@@ -2655,7 +2670,6 @@ dependencies = [
 name = "bookclerk-sentencepiece"
 version = "0.1.0"
 dependencies = [
- "cc",
  "serde_json",
  "thiserror 2.0.21",
 ]
@@ -2729,7 +2743,7 @@ dependencies = [
 name = "bookclerk-tags"
 version = "0.1.0"
 dependencies = [
- "bookclerk-resolve",
+ "bookclerk-language",
  "bookclerk-tags",
  "hex",
  "id3",
@@ -2827,6 +2841,7 @@ dependencies = [
  "base64 0.23.1",
  "bookclerk-acquire",
  "bookclerk-archive",
+ "bookclerk-codecs",
  "bookclerk-config",
  "bookclerk-control-plane",
  "bookclerk-cover",
@@ -3058,6 +3073,7 @@ dependencies = [
  "base64 0.23.1",
  "bookclerk-acquire",
  "bookclerk-archive",
+ "bookclerk-codecs",
  "bookclerk-config",
  "bookclerk-control-plane",
  "bookclerk-cover",
@@ -5755,6 +5771,133 @@ dependencies = [
 ]
 
 [[package]]
+name = "fdk-aac-rs"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fedb187a0f5633585e517b78b0e08149f8b2b6db3389b1ad4b55558edee9750a"
+dependencies = [
+ "fdk-aac-rs-aacdec",
+ "fdk-aac-rs-aacenc",
+ "fdk-aac-rs-fdk",
+]
+
+[[package]]
+name = "fdk-aac-rs-aacdec"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ffaa0b60ab4add280800c5e84540b1d943889cdce1a7c668ce1b7106096b291f"
+dependencies = [
+ "fdk-aac-rs-arith",
+ "fdk-aac-rs-drc",
+ "fdk-aac-rs-fdk",
+ "fdk-aac-rs-pcmutils",
+ "fdk-aac-rs-sacdec",
+ "fdk-aac-rs-sbrdec",
+ "fdk-aac-rs-tpdec",
+]
+
+[[package]]
+name = "fdk-aac-rs-aacenc"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "478e8eed735a4397506cfd27150a09fdb14c3da827a15d26c47c990a1311e79b"
+dependencies = [
+ "fdk-aac-rs-fdk",
+ "fdk-aac-rs-pcmutils",
+ "fdk-aac-rs-sacenc",
+ "fdk-aac-rs-sbrenc",
+ "fdk-aac-rs-tpenc",
+]
+
+[[package]]
+name = "fdk-aac-rs-arith"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f579916b73b303487458ce18c5a38d200cfc61f0e00310688b8b372e13bcf220"
+dependencies = [
+ "fdk-aac-rs-fdk",
+]
+
+[[package]]
+name = "fdk-aac-rs-drc"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b864324016b276c72a2a1229dfb644246c30410f8566439c31d909332d32ec3"
+dependencies = [
+ "fdk-aac-rs-fdk",
+]
+
+[[package]]
+name = "fdk-aac-rs-fdk"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "231195c947a0acc3c68f2f4d63876a4acf4bb980d29aeea19f178f3ce734ebe4"
+
+[[package]]
+name = "fdk-aac-rs-pcmutils"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b70cfacfdb9be46702e0284d361bf60618469f05f40ddc42f70b93300f3b9feb"
+dependencies = [
+ "fdk-aac-rs-fdk",
+]
+
+[[package]]
+name = "fdk-aac-rs-sacdec"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "efc25df1c335db4d87c2bf27034e6840834cb20374cf2527aed11ff5bc6d819b"
+dependencies = [
+ "fdk-aac-rs-fdk",
+]
+
+[[package]]
+name = "fdk-aac-rs-sacenc"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "83c2cbd86b5c60606e91dba87abf11cee245969d262f2066f902fd8071f2beca"
+dependencies = [
+ "fdk-aac-rs-fdk",
+]
+
+[[package]]
+name = "fdk-aac-rs-sbrdec"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d78fa6ee36eec7f5d53e607f988bfd9703ea32ed05cb0bc3aa5813916fcda323"
+dependencies = [
+ "fdk-aac-rs-fdk",
+]
+
+[[package]]
+name = "fdk-aac-rs-sbrenc"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "51f0d310fbba07875819f9c9c4c25e7cdc93e849e4217af89a12ed30cc356e65"
+dependencies = [
+ "fdk-aac-rs-fdk",
+]
+
+[[package]]
+name = "fdk-aac-rs-tpdec"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c44dbc20488dc53942e6a9faf4aae754620b23b12cac8c6bdd1e21076640c6e0"
+dependencies = [
+ "fdk-aac-rs-fdk",
+]
+
+[[package]]
+name = "fdk-aac-rs-tpenc"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6b41f5c2351d2285ce5138f15fa564a52358196035c4c7968459563de9e6a8b"
+dependencies = [
+ "fdk-aac-rs-fdk",
+ "fdk-aac-rs-tpdec",
+]
+
+[[package]]
 name = "fdk-aac-sys"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7295,6 +7438,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "karbon-audio"
+version = "0.3.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f1c05b82741031bc46cf4461d3e9a109fe682df49b9b2b0a76441c67521e714e"
+dependencies = [
+ "karbon-audio-lgpl",
+]
+
+[[package]]
+name = "karbon-audio-lgpl"
+version = "0.3.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "886a5530f641c981c301c6dcdd90696a1a37189c2bce13ae705493626de13380"
+
+[[package]]
 name = "kbkdf"
 version = "0.1.0-rc.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7320,6 +7478,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "281c851dbae0de36d405299dd463126df4826dc32665c1314e931696b8cdee77"
 dependencies = [
  "log",
+]
+
+[[package]]
+name = "kodecs-opus"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "435a750bb39092a508ef452063edfec49ffb2e5ec62440b1a08d6e8a94917b56"
+dependencies = [
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -7703,16 +7870,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8863b587001c1b9a8a4e36008cebc6b3612cb1226fe2de94858e06092687b608"
 
 [[package]]
-name = "matrixmultiply"
-version = "0.3.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f607c237553f086e7043417a51df26b2eb899d3caff94e6a67592ff992fedc7"
-dependencies = [
- "autocfg",
- "rawpointer",
-]
-
-[[package]]
 name = "md-5"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7924,21 +8081,6 @@ name = "murmurhash32"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a8afc6df942f4c022d70c5725e18df1a705773870e5b7f96fde94ca0334ce77a"
-
-[[package]]
-name = "ndarray"
-version = "0.17.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "520080814a7a6b4a6e9070823bb24b4531daac8c4627e08ba5de8c5ef2f2752d"
-dependencies = [
- "matrixmultiply",
- "num-complex",
- "num-integer",
- "num-traits",
- "portable-atomic",
- "portable-atomic-util",
- "rawpointer",
-]
 
 [[package]]
 name = "ndk"
@@ -8957,25 +9099,6 @@ dependencies = [
  "futures-core",
  "pin-project-lite",
 ]
-
-[[package]]
-name = "ort"
-version = "2.0.0-rc.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "37c87aa7a90b7ff3e0fe36cccd475df8d67f15f07f4d6c370c4b38464232813c"
-dependencies = [
- "libloading 0.9.1",
- "ndarray",
- "ort-sys",
- "smallvec",
- "tracing",
-]
-
-[[package]]
-name = "ort-sys"
-version = "2.0.0-rc.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8d22b0417f1838db5a3ac0b3f98dfe39f6fb73624aa0a27c6bbb5040b9c7db2b"
 
 [[package]]
 name = "os_info"
@@ -10094,12 +10217,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20675572f6f24e9e76ef639bc5552774ed45f1c30e2951e1e99c59888861c539"
 
 [[package]]
-name = "rawpointer"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "60a357793950651c4ed0f3f52338f53b2f809f32d83a07f72909fa13e4c6c1e3"
-
-[[package]]
 name = "rayon"
 version = "1.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10408,6 +10525,102 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "353b74f9810d5b085b6c42c9d86a5f0fdb795553235cdd48753b32e3809d18a7"
 dependencies = [
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "rten"
+version = "0.28.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "68a8eceaf794b6a9cc37c59ea921031a51f527edce05293f72e795641556ca2c"
+dependencies = [
+ "num_cpus",
+ "rayon",
+ "rten-base",
+ "rten-gemm",
+ "rten-onnx",
+ "rten-parallel",
+ "rten-shape-inference",
+ "rten-simd",
+ "rten-tensor",
+ "rten-vecmath",
+ "rustc-hash",
+ "smallvec",
+ "typeid",
+ "wasm-bindgen",
+]
+
+[[package]]
+name = "rten-base"
+version = "0.28.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "718b3ecab8cc677a15a978e7a232a35c48a108f09c1c02214c6980a5f2b3e851"
+
+[[package]]
+name = "rten-gemm"
+version = "0.28.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9a5644634733c7e2568e3796085e69da9774fc461c0d6c06535bc5c10341dfb0"
+dependencies = [
+ "rayon",
+ "rten-base",
+ "rten-parallel",
+ "rten-simd",
+ "rten-tensor",
+]
+
+[[package]]
+name = "rten-onnx"
+version = "0.28.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2603fd142215bc58c099f02950cb836d463282a3b51ef9b83ce3d8ba86e0b801"
+
+[[package]]
+name = "rten-parallel"
+version = "0.28.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fa535561ed1dc9e878aed0ff50280d588a4f91996873978c9f64532450386e08"
+dependencies = [
+ "rayon",
+ "rten-base",
+]
+
+[[package]]
+name = "rten-shape-inference"
+version = "0.28.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47c5835450abda8a2d5a5c056ea323d8a49ee8cb069a500247ebf6ac467db84a"
+dependencies = [
+ "rten-tensor",
+ "smallvec",
+]
+
+[[package]]
+name = "rten-simd"
+version = "0.28.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f844a9756ca67c6a2a808642caafd781d4ad2c4eb5d4b78e5c300b3cbb29167f"
+
+[[package]]
+name = "rten-tensor"
+version = "0.28.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2fcfdd96084216840a4be918add09f09b6a5c9532dbb8ce4ce70d99c783ab10d"
+dependencies = [
+ "rayon",
+ "rten-base",
+ "rten-parallel",
+ "smallvec",
+ "typeid",
+]
+
+[[package]]
+name = "rten-vecmath"
+version = "0.28.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "37594106d3db45458fabb6f62c2b23b8591b2d3dc733cf7b3aded16c1626d802"
+dependencies = [
+ "rten-base",
+ "rten-simd",
 ]
 
 [[package]]

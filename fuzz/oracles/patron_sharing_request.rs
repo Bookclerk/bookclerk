@@ -9,8 +9,8 @@
 //! The invariant, checked against this file's own reading of the bytes as
 //! a list of the object's entries in the order written rather than the
 //! typed body: the body is one JSON object that holds at most the keys
-//! `places` and `stats`, each once, with a boolean (the new value) or
-//! `null` (no change).
+//! `places`, `reviews` and `stats`, each once, with a boolean (the new
+//! value) or `null` (no change).
 //! An accepted body yields exactly that; a refused one is `Invalid`, never
 //! another error.
 
@@ -39,7 +39,7 @@ pub fn check(data: &[u8]) -> bool {
     if data.len() > MAX_INPUT_BYTES {
         return false;
     }
-    let got = parse_patron_sharing_patch(data).map(|body| [body.places, body.stats]);
+    let got = parse_patron_sharing_patch(data).map(|body| [body.places, body.reviews, body.stats]);
     match expected(data) {
         None => {
             assert!(
@@ -59,12 +59,12 @@ pub fn check(data: &[u8]) -> bool {
     }
 }
 
-/// The changes a body asks for, to `places` and to `stats`, or `None` when
-/// it is refused.
-fn expected(data: &[u8]) -> Option<[Option<bool>; 2]> {
-    let keys = ["places", "stats"];
-    let mut seen = [false; 2];
-    let mut want = [None; 2];
+/// The changes a body asks for, to `places`, `reviews` and `stats`, or `None`
+/// when it is refused.
+fn expected(data: &[u8]) -> Option<[Option<bool>; 3]> {
+    let keys = ["places", "reviews", "stats"];
+    let mut seen = [false; 3];
+    let mut want = [None; 3];
     for (key, value) in entries(data)? {
         let at = keys.iter().position(|known| *known == key)?;
         if std::mem::replace(&mut seen[at], true) {

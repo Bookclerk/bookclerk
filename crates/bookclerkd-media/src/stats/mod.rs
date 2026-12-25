@@ -3,6 +3,8 @@
 //! - `GET /api/stats/me`: the caller's own listening ([`me`]);
 //! - `GET /api/stats/patrons`: the patrons' listening, as they show it to
 //!   each other ([`everyone`]);
+//! - `GET /api/stats/taste`: the patrons whose taste is closest to the
+//!   caller's, and books others finished that fit it ([`taste`]);
 //! - `GET /api/stats/library`: what the library holds ([`shelves`]);
 //! - `PATCH /api/stats/settings` and `PUT /api/stats/goal`: the caller's
 //!   goal and zone, and the library's shared goal ([`settings`]).
@@ -35,6 +37,7 @@ pub mod me;
 pub mod readers;
 pub mod settings;
 pub mod shelves;
+pub mod taste;
 
 /// How many names a list of authors, narrators or genres holds.
 const TOP_NAMES: usize = 5;

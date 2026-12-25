@@ -1,0 +1,65 @@
+# Compare the EDItEUR files the genre vocabulary bundles (the Thema scheme and
+# the BISAC-to-Thema mapping) with the ones EDItEUR publishes now, and file
+# one issue when they differ. Its licence asks for reasonable efforts to keep
+# copies current; see docs/contributing/licensing.md#editeurs-thema-files.
+name: EDItEUR files
+
+on:
+  schedule:
+    # The third of each month, 14:20 UTC.
+    - cron: "20 14 3 * *"
+  workflow_dispatch: {}
+
+# The issue is written with the automation App token, not GITHUB_TOKEN.
+permissions:
+  contents: read
+
+# One run at a time, on any branch: two at once could each file the issue.
+concurrency:
+  group: editeur-files
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: compare bundled files
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Exit code 2 means EDItEUR published another file. Anything else but 0
+      # means the check could not run, and fails the job.
+      - name: Compare with EDItEUR's page
+        id: check
+        run: |
+          code=0
+          python3 scripts/editeur_files.py --report "$RUNNER_TEMP/editeur.md" || code=$?
+          cat "$RUNNER_TEMP/editeur.md" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$code" != 0 && "$code" != 2 ]]; then
+            exit "$code"
+          fi
+          echo "changed=$([[ "$code" == 2 ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - name: Mint automation App token
+        id: app
+        if: steps.check.outputs.changed == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.AUTOMATION_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
+          permission-issues: write
+
+      - name: File the issue
+        if: steps.check.outputs.changed == 'true'
+        uses: ./.github/actions/api-drift-report
+        with:
+          token: ${{ steps.app.outputs.token }}
+          source: editeur
+          source-name: EDItEUR
+          title: EDItEUR has published newer Thema files
+          summary: >-
+            EDItEUR publishes a newer version of a file `bookclerk-genres`
+            bundles. `docs/contributing/licensing.md` says how to take it.
+          report-path: ${{ runner.temp }}/editeur.md

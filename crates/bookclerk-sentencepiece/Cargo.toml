@@ -1,22 +1,17 @@
 [package]
 name = "bookclerk-sentencepiece"
-description = "Safe wrapper over the SentencePiece Lite tokenizer runtime, built from the pinned sources under third_party/sentencepiece-lite"
+description = "SentencePiece BPE tokenizer for models in the SentencePiece Lite format, in safe Rust"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+# A port of upstream's C++ runtime; see `src/lib.rs`.
+license = "Apache-2.0"
 repository.workspace = true
 authors.workspace = true
 publish = false
-# One copy of the C++ runtime per binary.
-links = "bookclerk_sentencepiece_lite"
 
 [dependencies]
 thiserror.workspace = true
-
-[build-dependencies]
-# Compiles the vendored C++20 runtime and the C shim; no CMake, no network.
-cc = { version = "1.2", features = ["parallel"] }
 
 [dev-dependencies]
 serde_json.workspace = true

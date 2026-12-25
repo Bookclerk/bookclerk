@@ -144,6 +144,12 @@ async fn pages_show_held_books_then_store_cards_and_respect_a_scope() {
     assert_eq!(status, StatusCode::OK, "{page}");
     assert_eq!(page["name"], "Dune");
     assert_eq!(page["held"], 2);
+    // As with the authors: no store id joins the two scanned works' people.
+    assert_eq!(
+        names(&page["narrators"]),
+        ["Scott Brick", "Scott Brick"],
+        "{page}"
+    );
     let entries = page["entries"].as_array().expect("entries");
     let positions: Vec<_> = entries.iter().map(|e| e["position"].clone()).collect();
     assert_eq!(positions, ["1", "2", "3"], "{page}");
@@ -186,6 +192,7 @@ async fn pages_show_held_books_then_store_cards_and_respect_a_scope() {
     .await;
     assert_eq!(status, StatusCode::OK, "{person}");
     assert_eq!(person["held"].as_array().map(Vec::len), Some(1));
+    assert_eq!(names(&person["collaborators"]), ["Frank Herbert"]);
     let (status, _) = get_json(
         &app,
         None,
@@ -520,4 +527,87 @@ async fn a_person_page_credits_its_biography_and_an_administrator_may_write_one(
     assert_eq!(status, StatusCode::NO_CONTENT);
     let (_, page) = get_json(&app, Some(&member), &page_uri).await;
     assert_eq!(page["about"]["biography"]["text"], "From Wikipedia.");
+}
+
+/// A store's plugin key may be a folder on the server, so its credit and its
+/// link name the store.
+#[tokio::test]
+async fn a_person_page_calls_a_store_by_its_name() {
+    use bookclerk_library::{StoreEntityKey, StoreEntityKindKey, StoreEntityProfile};
+    use bookclerk_source::ContentSource;
+
+    let (state, app, library) = crate::auth::tests::phase2_harness("op-token-pages").await;
+    let store = super::super::store_connect::tests::PasswordStore;
+    let store_key = store.plugin_key().to_string();
+    state
+        .sources
+        .write()
+        .await
+        .register(std::sync::Arc::new(store));
+    let draft = resolve::ListingDraft {
+        plugin_key: store_key.clone(),
+        marketplace: Some("us".into()),
+        product_id: "P1".into(),
+        work_kind: Some(resolve::WorkKind::Book),
+        expression_kind: Some(resolve::ExpressionKind::Narration),
+        media_kind: Some(resolve::MediaKind::Audio),
+        language: Some("en".into()),
+        title: "Artemis".into(),
+        credits: vec![("Andy Weir".into(), resolve::CreditRole::Author, None)],
+        store_ids: vec![resolve::DraftStoreId {
+            kind: Some(resolve::StoreEntityKind::Contributor),
+            name: "Andy Weir".into(),
+            value: "WEIR".into(),
+        }],
+        ..resolve::ListingDraft::default()
+    };
+    let recorded = library
+        .record_catalog_listings(&[CatalogListing {
+            draft,
+            detail: ListingDetail::default(),
+            offers: Vec::new(),
+        }])
+        .await
+        .expect("pool listing");
+    let listing = recorded.ids[0].clone().expect("a valid listing");
+    let work = library
+        .works_of_listings(&[listing])
+        .await
+        .expect("works")
+        .remove(0);
+    let now = chrono::Utc::now();
+    library
+        .want_store_entities_for_works(std::slice::from_ref(&work), now)
+        .await
+        .expect("wanted");
+    let key = StoreEntityKey {
+        kind: StoreEntityKindKey::Contributor,
+        scheme: store_key.clone(),
+        marketplace: "us".into(),
+        value: "WEIR".into(),
+    };
+    let profile = StoreEntityProfile {
+        found: true,
+        description: Some("Writes about Mars.".into()),
+        image_url: Some("https://img.example/weir.jpg".into()),
+        page_url: Some("https://store.example/weir".into()),
+        ..StoreEntityProfile::default()
+    };
+    library
+        .record_store_entity_fill(&key, &profile, now)
+        .await
+        .expect("filled");
+
+    let (_, names_of) = get_json(&app, None, &format!("/api/works/{work}/entities")).await;
+    let id = names_of["authors"][0]["id"].as_str().expect("id");
+    let uri = format!("/api/contributors/{id}?role=author");
+    let (_, page) = get_json(&app, None, &uri).await;
+    let credit = serde_json::json!({
+        "provider": store_key,
+        "name": "Password store",
+        "url": "https://store.example/weir"
+    });
+    assert_eq!(page["about"]["biography"]["source"], credit, "{page}");
+    assert_eq!(page["about"]["picture"]["source"], credit, "{page}");
+    assert_eq!(page["store"]["source"], "pwstore", "{page}");
 }

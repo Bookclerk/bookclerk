@@ -26,13 +26,15 @@ use bookclerk_library::{
 };
 use bookclerk_plugin_host::{
     consent_request, consent_summary, cores_to_percent, effective_cpu_cores, format_cpu_cores,
-    grant_covers, host_cpu_cores_max, pending_structural, percent_to_cores, require_grant,
-    validate_approved_grant, DatabaseRegistry, GrantedEventConsumer, PluginGrant, PluginGrantStore,
-    PluginRuntimeKind, WorkerdLimits, KNOWN_HOST_BINDINGS, PLUGIN_JAIL_CPU_CORES_DEFAULT,
-    PLUGIN_JAIL_CPU_RATE_DEFAULT, PLUGIN_JAIL_EXTRA_PROCESSES_DEFAULT,
-    PLUGIN_JAIL_EXTRA_PROCESSES_MAX, PLUGIN_JAIL_MEMORY_MIB_DEFAULT, PLUGIN_JAIL_MEMORY_MIB_MAX,
-    PLUGIN_STATE_BUDGET_MIB_DEFAULT, PLUGIN_STATE_BUDGET_MIB_MAX,
+    grant_covers, host_cpu_cores_max, missing_required_scopes, pending_structural,
+    percent_to_cores, reasked_scopes, require_grant, validate_approved_grant, DatabaseRegistry,
+    PluginGrant, PluginGrantStore, PluginRuntimeKind, Scope, WorkerdLimits, KNOWN_HOST_BINDINGS,
+    PLUGIN_JAIL_CPU_CORES_DEFAULT, PLUGIN_JAIL_CPU_RATE_DEFAULT,
+    PLUGIN_JAIL_EXTRA_PROCESSES_DEFAULT, PLUGIN_JAIL_EXTRA_PROCESSES_MAX,
+    PLUGIN_JAIL_MEMORY_MIB_DEFAULT, PLUGIN_JAIL_MEMORY_MIB_MAX, PLUGIN_STATE_BUDGET_MIB_DEFAULT,
+    PLUGIN_STATE_BUDGET_MIB_MAX,
 };
+use bookclerkd_core::consent_scopes::{consent_scopes, ConsentScopeView};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
@@ -50,6 +52,7 @@ use crate::jobs::{
     enqueue_acquire, enqueue_integration_scan, enqueue_listen_sync, enqueue_scan, AdmitJob,
 };
 use crate::openapi::{Access, DocumentedGroup, RouteGroup};
+use crate::output_example::{output_example, OutputExample};
 
 pub use bookclerkd_core::api::*;
 
@@ -246,6 +249,10 @@ pub struct JobInfo {
     /// The library's book the job is about, when it names exactly one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub book: Option<JobBookInfo>,
+    /// The node running the job; absent for a job that is not running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = "node-7f3a9c")]
+    pub node_id: Option<String>,
     /// Plugin the job runs or fills from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = "audiobookshelf")]
@@ -641,6 +648,21 @@ pub struct PluginSettingsGroup {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "Buys and downloads audiobooks from your Libro.fm account.")]
     description: Option<String>,
+    /// The plugin's own name, as its installed manifest says; absent when
+    /// the manifest names none or the plugin is not on this node.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "Libro.fm")]
+    name: Option<String>,
+    /// The installed version; absent when the plugin is not on this node.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "0.2.0")]
+    version: Option<String>,
+    /// What the plugin provides, as the wire names of its entrypoints
+    /// (`storefront`, `metadata`, `notifier`, and similar). Left out when the
+    /// plugin is not on this node.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schema(example = json!(["storefront"]))]
+    entrypoints: Vec<String>,
     /// Editable options for this plugin, including `.enabled`.
     pub settings: Vec<PluginSettingOption>,
     /// Plugin instance this group edits; absent for a bootstrap database adapter.
@@ -713,6 +735,10 @@ pub struct SettingsResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = 7)]
     pub output_revision: Option<i64>,
+    /// Where a sample book would be saved under the `output.*` values in
+    /// `settings`; absent when `core.output` could not be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output_example: Option<OutputExample>,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -797,12 +823,14 @@ pub struct PluginGrantView {
     /// Exported entrypoints the operator approved (`storefront`, `cli`, …).
     #[schema(example = json!(["storefront"]))]
     entrypoints: Vec<String>,
-    /// Event types the operator approved the plugin to publish.
-    #[schema(example = json!(["book_acquired"]))]
-    producers: Vec<String>,
-    /// Approved event-consumer subscriptions.
-    #[schema(value_type = Vec<Object>, example = json!([{"eventType": "book_acquired", "schemaVersions": [1], "supportsSuspend": false}]))]
-    consumers: Vec<GrantedEventConsumer>,
+    /// Consent scopes: which events the plugin may receive and publish, and
+    /// whether it learns who they are about.
+    #[schema(example = json!(["activity.progress:read", "library.downloads:read"]))]
+    scopes: Vec<String>,
+    /// Scopes an Administrator reviewed and refused; they are not pending.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schema(example = json!(["activity.progress.identity:read"]))]
+    refused_scopes: Vec<String>,
     /// Approved job trigger types.
     #[schema(example = json!(["stream_copy"]))]
     jobs: Vec<String>,
@@ -949,8 +977,12 @@ impl PluginGrantView {
             plugin_key: grant.plugin_key.clone(),
             plugin_id: grant.plugin_id.clone(),
             entrypoints: grant.entrypoints.iter().cloned().collect(),
-            producers: grant.producers.iter().cloned().collect(),
-            consumers: grant.consumers.iter().cloned().collect(),
+            scopes: grant.scopes.iter().map(ToString::to_string).collect(),
+            refused_scopes: grant
+                .refused_scopes
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
             jobs: grant.jobs.iter().cloned().collect(),
             network_mode: grant.network_mode.clone(),
             domains: grant.domains.iter().cloned().collect(),
@@ -1018,6 +1050,8 @@ pub struct PluginConsentResponse {
     runtime: String,
     /// Manifest-derived grant the plugin is asking for.
     request: PluginGrantView,
+    /// What the request's consent scopes mean, one row per scope.
+    scopes: Vec<ConsentScopeView>,
     /// True when an existing on-disk grant already satisfies the request.
     #[schema(example = false)]
     covered: bool,
@@ -1194,6 +1228,12 @@ pub struct PluginConsentApproveRequest {
     /// a setting still names it; one left out stays pending, and one no
     /// setting names any more is withdrawn.
     pub setting_destinations: Vec<PluginSettingDestinationApproval>,
+    #[serde(default)]
+    /// Accept an approval that leaves out a scope the plugin cannot run
+    /// without: the plugin is turned off on every node. Without it such an
+    /// approval is refused with `required_scope`.
+    #[schema(example = false)]
+    pub turn_off: bool,
 }
 
 #[derive(Debug, Default, Deserialize, utoipa::ToSchema)]
@@ -1220,12 +1260,18 @@ pub struct PluginGrantOverride {
     /// host's agent there instead.
     #[schema(example = json!(["*.libro.fm"]))]
     pub own_user_agent_hosts: Option<Vec<String>>,
+    /// The consent scopes to approve, each one the request lists; one left
+    /// out is refused and not asked again. When absent, every requested
+    /// scope is approved except those refused before.
+    #[schema(example = json!(["activity.progress:read", "library.downloads:read"]))]
+    #[schema(value_type = Option<Vec<String>>)]
+    pub scopes: Option<BTreeSet<Scope>>,
     /// Override approved bindings when set.
     ///
     /// Entries are host binding names (`config`, `secrets`, `plugin_kv`,
     /// `work_fs`, `oauth`) and the manifest tokens the consent request lists
     /// (`database:<NAME>`, `queue:<BINDING>`, `queue_consumer:<queue>`,
-    /// `cron:<schedule>`). A manifest token must match one in the request
+    /// `cron:<schedule>`, `webhook_respond:<name>`). A manifest token must match one in the request
     /// exactly; leaving one out narrows the grant.
     #[schema(example = json!(["config", "secrets", "queue:NOTIFY", "queue_consumer:jobs"]))]
     pub bindings: Option<Vec<String>>,
@@ -1666,6 +1712,7 @@ fn shared_routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(discover_title_meta))
         .routes(routes!(discover_title_meta_batch))
         .routes(routes!(discover_title_reviews))
+        .routes(routes!(crate::patron_reviews::list_patron_reviews))
         .routes(routes!(list_wishlist, create_wishlist))
         .routes(routes!(delete_wishlist))
         .routes(routes!(list_request_queue))
@@ -1948,9 +1995,15 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
                 "/series/{id}",
                 "/authors/{id}",
                 "/narrators/{id}",
+                // A book's page: a library work by its id, a title only the
+                // stores have by the store and its product id.
+                "/books/{id}",
+                "/books/{store}/{product}",
                 "/wishlist",
                 // A patron's own view of their taste.
                 "/taste",
+                // What the patrons listen to and what the library holds.
+                "/stats",
                 "/accounts",
                 // The Status page. `/status` stays the legacy JSON route.
                 "/library-status",
@@ -1974,6 +2027,9 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
                 "/linked-libraries/callback",
                 // A player app's browser sign-in: the consent page.
                 "/apps/approve",
+                // A plugin's link address: the page where a patron confirms
+                // an outside account.
+                bookclerk_plugin_host::PATRON_LINK_PATH,
                 // Mailed links: one that verifies an email address, one
                 // that resets a forgotten password, and one that cancels a
                 // recovery.
@@ -3507,6 +3563,9 @@ pub fn build_database_settings_group(
         provenance: None,
         logo: None,
         description: None,
+        name: None,
+        version: None,
+        entrypoints: Vec::new(),
         settings: options,
         plugin_instance_id: None,
         display_name: None,
@@ -3519,6 +3578,16 @@ pub fn build_database_settings_group(
         deliverability_check: false,
         present_on: Vec::new(),
     }
+}
+
+/// The wire names of the entrypoints a plugin's manifest declares.
+fn entrypoint_names(plugin: &bookclerk_plugin_host::DiscoveredPlugin) -> Vec<String> {
+    plugin
+        .manifest
+        .entrypoints
+        .iter()
+        .map(|entrypoint| entrypoint.wire_name().to_string())
+        .collect()
 }
 
 /// Settings groups: one per plugin instance from the control plane, plus the
@@ -3546,6 +3615,9 @@ async fn plugin_settings_snapshot(
         let mut group = build_database_settings_group(config, &plugin.manifest.id, table);
         group.logo = settings_logo_from_manifest(plugin);
         group.description = plugin.manifest.description.clone();
+        group.name.clone_from(&plugin.manifest.name);
+        group.version.clone_from(&plugin.manifest.version);
+        group.entrypoints = entrypoint_names(plugin);
         let spec = config.database.plugin.trim();
         let enabled =
             !spec.is_empty() && bookclerk_plugin_host::plugin_matches_occupancy(plugin, spec);
@@ -3779,6 +3851,9 @@ pub fn instance_settings_group(
         provenance: plugin.map(|plugin| plugin.identity.provenance.to_string()),
         logo: plugin.and_then(settings_logo_from_manifest),
         description: plugin.and_then(|plugin| plugin.manifest.description.clone()),
+        name: plugin.and_then(|plugin| plugin.manifest.name.clone()),
+        version: plugin.and_then(|plugin| plugin.manifest.version.clone()),
+        entrypoints: plugin.map(entrypoint_names).unwrap_or_default(),
         settings: options,
         plugin_instance_id: Some(view.plugin_instance_id.clone()),
         display_name: (!view.display_name.is_empty()).then(|| view.display_name.clone()),
@@ -4260,6 +4335,9 @@ pub fn build_approved_grant(
     if let Some(hosts) = grant_override.own_user_agent_hosts {
         approved.own_user_agent_hosts = Some(vec_to_set(hosts));
     }
+    if let Some(scopes) = grant_override.scopes {
+        approved.scopes = scopes;
+    }
     if let Some(bindings) = grant_override.bindings {
         approved.bindings = vec_to_set(bindings);
     }
@@ -4346,7 +4424,120 @@ fn resolve_consent_plugin<'a>(
     })
 }
 
-/// Loads the consent dialog for one plugin, including coverage against the stored grant.
+/// What a plugin's consent dialog reads and writes.
+struct ConsentSubject {
+    /// The plugin, with the manifest of the version its guests run.
+    plugin: bookclerk_plugin_host::DiscoveredPlugin,
+    /// The active library version, whose recorded grant every node's guest
+    /// runs under; `None` for a plugin of this host alone, whose grant is in
+    /// the host's grant file.
+    version: Option<bookclerk_control_plane::PluginVersion>,
+    /// The approval in force or, for a version nobody approved yet, the
+    /// plugin's newest earlier one.
+    stored: Option<PluginGrant>,
+    /// Whether `stored` is the approval the plugin runs under.
+    in_force: bool,
+}
+
+/// Finds what the consent dialog of `plugin` speaks for.
+///
+/// A library install takes its approval from the version's row, so the dialog
+/// shows and changes that one, as `bookclerk plugins approve` does. The
+/// approved setting destinations always come from this host's `store`.
+///
+/// # Errors
+///
+/// A 500 when the library cannot be read or the version's manifest does not
+/// parse.
+async fn consent_subject(
+    state: &AppState,
+    plugin: &bookclerk_plugin_host::DiscoveredPlugin,
+    store: &PluginGrantStore,
+) -> Result<ConsentSubject, StatusCode> {
+    let key = plugin.plugin_key().canonical();
+    let local = store.get_by_plugin_key(key).cloned();
+    let failed = |err: &dyn std::fmt::Display| {
+        tracing::error!(error = %err, plugin_key = %key, "failed to read a plugin's installed version");
+        StatusCode::INTERNAL_SERVER_ERROR
+    };
+    let library = state.library_snapshot().await;
+    let version = bookclerk_control_plane::load_active_version(&library, key)
+        .await
+        .map_err(|err| failed(&err))?;
+    let mut plugin = plugin.clone();
+    let Some(version) = version else {
+        return Ok(ConsentSubject {
+            plugin,
+            version: None,
+            in_force: local.is_some(),
+            stored: local,
+        });
+    };
+    plugin.manifest = bookclerk_plugin_host::PluginManifest::parse(&version.manifest_toml)
+        .map_err(|err| failed(&err))?;
+    let in_force = bookclerk_plugin_host::version_grant(&version).is_ok();
+    let mut stored = bookclerk_plugin_host::earlier_version_grant(&library, &version)
+        .await
+        .map_err(|err| failed(&err))?;
+    if let (Some(stored), Some(local)) = (&mut stored, &local) {
+        stored
+            .setting_destinations
+            .clone_from(&local.setting_destinations);
+    }
+    Ok(ConsentSubject {
+        plugin,
+        version: Some(version),
+        stored,
+        in_force,
+    })
+}
+
+/// Records `approved` where the plugin's guests take their grant from: on
+/// the active library version when there is one, and in this host's `store`,
+/// which also keeps the approved setting destinations.
+///
+/// # Errors
+///
+/// A 500 when either cannot be written.
+async fn record_consent(
+    state: &AppState,
+    files_dir: &Path,
+    store: &mut PluginGrantStore,
+    version: Option<&bookclerk_control_plane::PluginVersion>,
+    approved: &PluginGrant,
+) -> Result<(), StatusCode> {
+    if let Some(version) = version {
+        let failed = |err: &dyn std::fmt::Display| {
+            tracing::error!(error = %err, plugin_key = %version.plugin_key, "failed to record a version's grant");
+            StatusCode::INTERNAL_SERVER_ERROR
+        };
+        // Destinations follow this host's instance values, so they are not
+        // part of what every node takes from the version.
+        let library_wide = PluginGrant {
+            setting_destinations: BTreeMap::new(),
+            ..approved.clone()
+        };
+        let grant_json = serde_json::to_string(&library_wide).map_err(|err| failed(&err))?;
+        let library = state.library_snapshot().await;
+        bookclerk_control_plane::approve_version_grant(
+            &library,
+            &crate::config_authority::operator_actor(),
+            &version.plugin_key,
+            &version.version,
+            &grant_json,
+        )
+        .await
+        .map_err(|err| failed(&err))?;
+    }
+    store.upsert(approved.clone());
+    store.save(files_dir).map_err(|err| {
+        tracing::error!(error = %err, "failed to save plugin grants");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })
+}
+
+/// Loads the consent dialog for one plugin, including coverage against the
+/// grant its guests run under.
 #[utoipa::path(
     get,
     path = "/api/plugins/{id}/consent",
@@ -4365,23 +4556,29 @@ pub async fn get_plugin_consent(
     let cfg = state.config.read().await.clone();
     let discovered = discover_plugins_for_settings(&cfg).await;
     let plugin = resolve_consent_plugin(&discovered, &id, query.plugin_key.as_deref())?;
-    let request = consent_request(&plugin.manifest, plugin.plugin_key());
-    let summary = consent_summary(&request);
     let store = PluginGrantStore::load(&cfg.paths().files_dir).map_err(|err| {
         tracing::error!(error = %err, "failed to load plugin grants");
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
-    let existing = store
-        .get_by_plugin_key(plugin.plugin_key().canonical())
-        .cloned();
+    let ConsentSubject {
+        plugin,
+        stored: existing,
+        in_force,
+        ..
+    } = consent_subject(&state, plugin, &store).await?;
+    let plugin = &plugin;
+    let request = consent_request(&plugin.manifest, plugin.plugin_key());
+    let summary = consent_summary(&request);
     let pending = existing
         .as_ref()
         .map(|grant| pending_structural(grant, &request));
     let (setting_destinations, _) =
         plugin_setting_destinations(&state, plugin, existing.as_ref()).await?;
-    let covered = existing.as_ref().is_some_and(|grant| {
-        grant_covers(grant, &request) && pending.as_ref().is_some_and(|p| p.is_empty())
-    }) && !any_setting_pending(&setting_destinations);
+    let covered = in_force
+        && existing.as_ref().is_some_and(|grant| {
+            grant_covers(grant, &request) && pending.as_ref().is_some_and(|p| p.is_empty())
+        })
+        && !any_setting_pending(&setting_destinations);
     let brand = plugin_consent_brand(&state, plugin).await;
     let limits = plugin_consent_limits(plugin, cfg.plugins.jail.cpu_rate_percent);
     let runtime = match plugin.manifest.runtime {
@@ -4395,6 +4592,7 @@ pub async fn get_plugin_consent(
         provenance: plugin.identity.provenance.to_string(),
         runtime,
         request: PluginGrantView::from_grant(&request),
+        scopes: consent_scopes(&request),
         covered,
         summary,
         existing: existing.as_ref().map(PluginGrantView::from_grant),
@@ -4587,6 +4785,11 @@ pub enum ConsentRefusal {
         /// last one leads back to the first.
         names: Vec<String>,
     },
+    /// The approval leaves out scopes the plugin cannot run without.
+    RequiredScopes {
+        /// Those scopes.
+        scopes: BTreeSet<Scope>,
+    },
 }
 
 impl From<StatusCode> for ConsentRefusal {
@@ -4612,6 +4815,23 @@ impl IntoResponse for ConsentRefusal {
                     Json(crate::http_error::ErrorJson::new(
                         status,
                         "bucket_cycle",
+                        message,
+                    )),
+                )
+                    .into_response()
+            }
+            Self::RequiredScopes { scopes } => {
+                let status = StatusCode::BAD_REQUEST;
+                let needed: Vec<String> = scopes.iter().map(Scope::sentence).collect();
+                let message = format!(
+                    "The plugin cannot run without this: {}. Allow it, or turn the plugin off.",
+                    needed.join("; "),
+                );
+                (
+                    status,
+                    Json(crate::http_error::ErrorJson::new(
+                        status,
+                        "required_scope",
                         message,
                     )),
                 )
@@ -4688,7 +4908,36 @@ async fn refuse_bucket_cycle(
     Err(ConsentRefusal::BucketCycle { names })
 }
 
+/// Stops every instance of the plugin `key` on every node.
+///
+/// # Errors
+///
+/// A 500 when the instances cannot be read or a deployment not changed. The
+/// stored grant already keeps the plugin from starting then.
+async fn turn_plugin_off(state: &AppState, key: &str) -> Result<(), StatusCode> {
+    let failed = |err: bookclerk_library::LibraryError| {
+        tracing::error!(error = %err, plugin_key = %key, "failed to turn a plugin off");
+        StatusCode::INTERNAL_SERVER_ERROR
+    };
+    let library = state.library_snapshot().await;
+    let instances = bookclerk_control_plane::list_plugin_instances_for_key(&library, key)
+        .await
+        .map_err(failed)?;
+    for instance in instances {
+        bookclerk_control_plane::undeploy_instance(
+            &library,
+            &crate::config_authority::operator_actor(),
+            &instance.id,
+        )
+        .await
+        .map_err(failed)?;
+    }
+    Ok(())
+}
+
 /// Persists an approved plugin grant after validating operator overrides.
+/// For a library-installed plugin, that is the active version's grant, which
+/// applies on every node.
 #[utoipa::path(
     post,
     path = "/api/plugins/{id}/consent",
@@ -4696,7 +4945,7 @@ async fn refuse_bucket_cycle(
     request_body = PluginConsentApproveRequest,
     responses(
         (status = 200, description = "The grant was stored.", body = PluginConsentResponse),
-        (status = 400, description = "An override is not allowed.", body = crate::http_error::ErrorJson),
+        (status = 400, description = "An override is not allowed, or the approval leaves out a scope the plugin cannot run without (`required_scope`).", body = crate::http_error::ErrorJson, example = json!({"error": "required_scope", "message": "The plugin cannot run without this: Know which books are downloaded or uploaded, and when. Allow it, or turn the plugin off.", "status": 400})),
         (status = 404, description = "No such plugin.", body = crate::http_error::ErrorJson),
         (status = 409, description = "The plugin id is ambiguous (`conflict`), or the bucket mappings form a loop of storage plugins (`bucket_cycle`).", body = crate::http_error::ErrorJson, examples(("conflict" = (summary = "Two installed plugins share the id", value = json!({"error": "conflict", "message": "Conflict", "status": 409}))), ("bucket_cycle" = (summary = "The bucket mappings would make storage plugins wait for each other", value = json!({"error": "bucket_cycle", "message": "These bucket mappings form a loop: Archive → Mirror → Archive. Each storage plugin in it would wait for the next one. Choose another destination for one of them.", "status": 409}))))),
         (status = 500, description = "The grant could not be stored.", body = crate::http_error::ErrorJson),
@@ -4714,6 +4963,17 @@ pub async fn post_plugin_consent(
     let cfg = state.config.read().await.clone();
     let discovered = discover_plugins_for_settings(&cfg).await;
     let plugin = resolve_consent_plugin(&discovered, &id, query.plugin_key.as_deref())?;
+    let mut store = PluginGrantStore::load(&cfg.paths().files_dir).map_err(|err| {
+        tracing::error!(error = %err, "failed to load plugin grants");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    let ConsentSubject {
+        plugin,
+        version,
+        stored,
+        ..
+    } = consent_subject(&state, plugin, &store).await?;
+    let (plugin, existing) = (&plugin, stored.as_ref());
     let request = consent_request(&plugin.manifest, plugin.plugin_key());
     let summary = consent_summary(&request);
     let targets_given = body
@@ -4724,12 +4984,16 @@ pub async fn post_plugin_consent(
         .grant
         .as_ref()
         .is_some_and(|grant| grant.bucket_targets.is_some());
-    let mut approved = build_approved_grant(&request, body.grant)?;
-    let mut store = PluginGrantStore::load(&cfg.paths().files_dir).map_err(|err| {
-        tracing::error!(error = %err, "failed to load plugin grants");
-        StatusCode::INTERNAL_SERVER_ERROR
-    })?;
-    let existing = store.get_by_plugin_key(plugin.plugin_key().canonical());
+    let mut grant_override = body.grant.unwrap_or_default();
+    if grant_override.scopes.is_none() {
+        // A body that says nothing about scopes keeps the refusals.
+        grant_override.scopes = existing.map(|grant| reasked_scopes(grant, &request));
+    }
+    let mut approved = build_approved_grant(&request, Some(grant_override))?;
+    let missing = missing_required_scopes(&approved.scopes, &request);
+    if !missing.is_empty() && !body.turn_off {
+        return Err(ConsentRefusal::RequiredScopes { scopes: missing });
+    }
     if !targets_given {
         // A body without targets (the CLI, an older page) keeps the
         // stored ones for the paths it still approves. Each target is
@@ -4787,11 +5051,11 @@ pub async fn post_plugin_consent(
         &in_use,
         &approve,
     );
-    store.upsert(approved.clone());
-    store.save(&cfg.paths().files_dir).map_err(|err| {
-        tracing::error!(error = %err, "failed to save plugin grants");
-        StatusCode::INTERNAL_SERVER_ERROR
-    })?;
+    let files_dir = &cfg.paths().files_dir;
+    record_consent(&state, files_dir, &mut store, version.as_ref(), &approved).await?;
+    if !missing.is_empty() {
+        turn_plugin_off(&state, plugin.plugin_key().canonical()).await?;
+    }
     crate::event_worker::upsert_event_subscriber_catalog(&state).await;
     let brand = plugin_consent_brand(&state, plugin).await;
     let limits = plugin_consent_limits(plugin, cfg.plugins.jail.cpu_rate_percent);
@@ -4811,6 +5075,7 @@ pub async fn post_plugin_consent(
         provenance: plugin.identity.provenance.to_string(),
         runtime,
         request: PluginGrantView::from_grant(&request),
+        scopes: consent_scopes(&request),
         covered: pending.is_empty() && !any_setting_pending(&setting_destinations),
         summary,
         existing: Some(PluginGrantView::from_grant(&approved)),
@@ -4935,16 +5200,19 @@ pub async fn get_settings(
     let mut settings = current_settings_snapshot(&cfg);
     // `output.*` comes from the `core.output` document itself, so a relative
     // `widevine_cdm` reads back as stored rather than resolved for this host.
-    let output_revision = match bookclerk_control_plane::load_output(&library).await {
-        Ok(doc) => {
-            insert_output_settings(&mut settings, &doc.body);
-            Some(doc.revision)
-        }
-        Err(err) => {
-            tracing::warn!(error = %err, "core.output unavailable for settings");
-            None
-        }
-    };
+    let (output_revision, output_example) =
+        match bookclerk_control_plane::load_output(&library).await {
+            Ok(doc) => {
+                insert_output_settings(&mut settings, &doc.body);
+                let mut output = cfg.output.clone();
+                doc.body.apply_to(&mut output, None);
+                (Some(doc.revision), Some(output_example(&output)))
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "core.output unavailable for settings");
+                (None, None)
+            }
+        };
     // `cache.*` comes from the `core.cache` document, or its defaults when
     // nobody has written one.
     match bookclerk_control_plane::load_cache_settings(&library).await {
@@ -5023,6 +5291,7 @@ pub async fn get_settings(
             .cpu_rate_percent
             .map(|n| effective_cpu_cores(Some(percent_to_cores(n)))),
         output_revision,
+        output_example,
     }))
 }
 
@@ -6025,6 +6294,12 @@ fn job_info(row: ActivityJob) -> JobInfo {
         superseded,
         ..
     } = row;
+    let node_id = job
+        .lease_owner
+        .as_deref()
+        .filter(|_| job.state == bookclerk_library::JobState::Running)
+        .and_then(bookclerk_control_plane::lease_owner_node)
+        .map(str::to_owned);
     JobInfo {
         id: job.id,
         kind: job.kind,
@@ -6043,6 +6318,7 @@ fn job_info(row: ActivityJob) -> JobInfo {
             work_id: book.work_id,
             title: book.title,
         }),
+        node_id,
         plugin: job.payload.integration_id.or(job.payload.plugin_id),
         convert: job.payload.convert.map(|copy| copy.to_string()),
         pdf_only: job.payload.pdf_only,
@@ -7182,6 +7458,139 @@ fn feed_visibility(scope_revision: Option<i64>, prices: bool) -> String {
     format!("{scope}:{prices}")
 }
 
+/// Whether the library holds no book and nobody wishes for one, so there is
+/// nothing to recommend from.
+///
+/// # Errors
+///
+/// The library read error.
+async fn nothing_to_recommend_from(library: &LibraryStore) -> anyhow::Result<bool> {
+    Ok(!library.has_held_titles().await?
+        && !library.has_title_requests(RequestStatus::Open).await?)
+}
+
+/// A feed without shelves.
+fn empty_feed(state: bookclerk_discover::FeedState) -> bookclerk_discover::DiscoverFeed {
+    bookclerk_discover::DiscoverFeed {
+        shelves: Vec::new(),
+        shelf_kinds: bookclerk_discover::shelf_kind_catalog(),
+        state: Some(state),
+        computed_at: None,
+        visibility: None,
+    }
+}
+
+/// Reads a subject's stored Discover feed for `window`, and queues a fetch
+/// or ranking when the stored data is missing or stale.
+///
+/// # Arguments
+///
+/// * `library` - The library.
+/// * `subject` - Whose feed.
+/// * `disabled_shelves` - The shelves they hide.
+/// * `window` - Which part.
+/// * `scope` - What the reader may see; everything outside it is dropped.
+///
+/// # Returns
+///
+/// The feed as stored, with prices and links, and for a shelf window the
+/// shelf's order revision.
+///
+/// # Errors
+///
+/// The library read error.
+async fn read_subject_feed(
+    state: &Arc<AppState>,
+    library: &LibraryStore,
+    subject: &bookclerk_library::DiscoverSubject,
+    disabled_shelves: &[String],
+    window: &bookclerk_discover::FeedWindow,
+    scope: Option<&bookclerk_library::WorkScope>,
+) -> anyhow::Result<(bookclerk_discover::DiscoverFeed, Option<String>)> {
+    let read =
+        bookclerk_discover::stored_subject_feed(library, subject, disabled_shelves, window, scope)
+            .await?;
+    // A feed that does not decode reads as `None` above and counts as
+    // missing, so a ranking replaces it.
+    let newest = library.newest_discover_candidate_fetch(subject).await?;
+    // A feed ranked by an earlier taste, earlier choices or earlier
+    // evidence is ranked again, whether or not the event for the change
+    // arrived; one ranked before a visibility change is not shown at all.
+    let (refresh, shown) = crate::discover_jobs::feed_read_plan(
+        library,
+        subject,
+        read.as_ref(),
+        newest,
+        chrono::Utc::now(),
+    )
+    .await?;
+    let read = read.filter(|_| shown);
+    crate::discover_jobs::queue_refresh(state, subject, refresh).await;
+    // A fetch or ranking queued by a taste event or the Refresh button is
+    // also a rebuild the page should show.
+    let updating = refresh != crate::discover_jobs::FeedRefresh::None
+        || crate::discover_jobs::subject_refresh_active(library, subject).await?;
+    let mut shelf_order = None;
+    let mut feed = match read {
+        Some(stored) => {
+            shelf_order = stored.shelf_order;
+            let mut feed = stored.feed;
+            feed.state = Some(if updating {
+                bookclerk_discover::FeedState::Refreshing
+            } else {
+                bookclerk_discover::FeedState::Ready
+            });
+            feed.computed_at = Some(stored.computed_at.to_rfc3339());
+            feed
+        }
+        None => empty_feed(bookclerk_discover::FeedState::Preparing),
+    };
+    if feed.shelf_kinds.is_empty() {
+        feed.shelf_kinds = bookclerk_discover::shelf_kind_catalog();
+    }
+    Ok((feed, shelf_order))
+}
+
+/// One patron's stored Discover feed for `window`, for a plugin
+/// ([`crate::plugin_library`]): without the shelves they hide and anything
+/// outside `scope`.
+///
+/// # Returns
+///
+/// The feed, and for a shelf window the shelf's order revision
+/// ([`bookclerk_discover::StoredSubjectFeed::shelf_order`]).
+///
+/// # Errors
+///
+/// The library read error.
+pub(crate) async fn read_patron_feed(
+    state: &Arc<AppState>,
+    library: &LibraryStore,
+    patron: i64,
+    window: &bookclerk_discover::FeedWindow,
+    scope: Option<&bookclerk_library::WorkScope>,
+) -> anyhow::Result<(bookclerk_discover::DiscoverFeed, Option<String>)> {
+    if nothing_to_recommend_from(library).await? {
+        return Ok((empty_feed(bookclerk_discover::FeedState::Ready), None));
+    }
+    let identity = library
+        .first_portal_identity_for_user(patron)
+        .await?
+        .map(|identity| identity.id);
+    let preferences = library
+        .get_user_preferences_or_default(
+            &bookclerk_library::models::user_prefs_key(patron),
+            identity,
+        )
+        .await?;
+    let hidden = bookclerk_discover::hidden_shelves(
+        preferences.disabled_shelves,
+        &preferences.discover_excluded_sources,
+    );
+    let subject = bookclerk_library::DiscoverSubject::User(patron);
+    read_subject_feed(state, library, &subject, &hidden, window, scope).await
+}
+
 /// Reads the caller's stored Discover feed for `window`, as the
 /// recommendations and shelf routes answer it.
 ///
@@ -7208,20 +7617,11 @@ async fn read_caller_feed(
     let library = state.library_snapshot().await;
 
     // Nothing to recommend from: answer at once, queue nothing.
-    let has_books = library.has_held_titles().await.map_err(internal_err)?;
-    let has_open_requests = library
-        .has_title_requests(RequestStatus::Open)
+    if nothing_to_recommend_from(&library)
         .await
-        .map_err(internal_err)?;
-    if !has_books && !has_open_requests {
-        let empty = bookclerk_discover::DiscoverFeed {
-            shelves: Vec::new(),
-            shelf_kinds: bookclerk_discover::shelf_kind_catalog(),
-            state: Some(bookclerk_discover::FeedState::Ready),
-            computed_at: None,
-            visibility: None,
-        };
-        return Ok((empty, None));
+        .map_err(internal_err)?
+    {
+        return Ok((empty_feed(bookclerk_discover::FeedState::Ready), None));
     }
 
     let (subject_key, identity_id) = auth::prefs_subject_for_caller(state, headers)
@@ -7251,7 +7651,8 @@ async fn read_caller_feed(
         .await
         .map_err(|(status, Json(body))| ErrorResponse::from((status, body.error)))?;
 
-    let read = bookclerk_discover::stored_subject_feed(
+    let (mut feed, shelf_order) = read_subject_feed(
+        state,
         &library,
         &subject,
         &disabled_shelves,
@@ -7260,56 +7661,6 @@ async fn read_caller_feed(
     )
     .await
     .map_err(internal_err)?;
-    // A feed that does not decode reads as `None` above and counts as
-    // missing, so a ranking replaces it.
-    let newest = library
-        .newest_discover_candidate_fetch(&subject)
-        .await
-        .map_err(internal_err)?;
-    // A feed ranked by an earlier taste, earlier choices or earlier
-    // evidence is ranked again, whether or not the event for the change
-    // arrived; one ranked before a visibility change is not shown at all.
-    let (refresh, shown) = crate::discover_jobs::feed_read_plan(
-        &library,
-        &subject,
-        read.as_ref(),
-        newest,
-        chrono::Utc::now(),
-    )
-    .await
-    .map_err(internal_err)?;
-    let read = read.filter(|_| shown);
-    crate::discover_jobs::queue_refresh(state, &subject, refresh).await;
-    // A fetch or ranking queued by a taste event or the Refresh button is
-    // also a rebuild the page should show.
-    let updating = refresh != crate::discover_jobs::FeedRefresh::None
-        || crate::discover_jobs::subject_refresh_active(&library, &subject)
-            .await
-            .map_err(internal_err)?;
-    let mut shelf_order = None;
-    let mut feed = match read {
-        Some(stored) => {
-            shelf_order = stored.shelf_order;
-            let mut feed = stored.feed;
-            feed.state = Some(if updating {
-                bookclerk_discover::FeedState::Refreshing
-            } else {
-                bookclerk_discover::FeedState::Ready
-            });
-            feed.computed_at = Some(stored.computed_at.to_rfc3339());
-            feed
-        }
-        None => bookclerk_discover::DiscoverFeed {
-            shelves: Vec::new(),
-            shelf_kinds: bookclerk_discover::shelf_kind_catalog(),
-            state: Some(bookclerk_discover::FeedState::Preparing),
-            computed_at: None,
-            visibility: None,
-        },
-    };
-    if feed.shelf_kinds.is_empty() {
-        feed.shelf_kinds = bookclerk_discover::shelf_kind_catalog();
-    }
     let files = crate::profile::files_dir(state).await;
     for shelf in &mut feed.shelves {
         for item in &mut shelf.items {
@@ -7890,14 +8241,20 @@ async fn discover_catalog_search(
         })
         .collect();
     drop(sources);
-    bookclerk_discover::join_search_branch_availability(&library, &mut page.items, |id| {
-        plugin_keys.get(id).cloned()
-    })
+    bookclerk_discover::join_search_branch_availability(
+        &library,
+        scope.as_ref(),
+        &mut page.items,
+        |id| plugin_keys.get(id).cloned(),
+    )
     .await
     .map_err(internal_err)?;
-    bookclerk_discover::join_search_library_copies(&library, &mut page.items, |id| {
-        plugin_keys.get(id).cloned()
-    })
+    bookclerk_discover::join_search_library_copies(
+        &library,
+        scope.as_ref(),
+        &mut page.items,
+        |id| plugin_keys.get(id).cloned(),
+    )
     .await
     .map_err(internal_err)?;
     let taste = crate::taste_radar::taste_in_scope(
@@ -7970,12 +8327,26 @@ fn split_csv_query(raw: Option<&str>) -> Vec<String> {
         .collect()
 }
 
-/// Lists open wishlist rows for the caller (portal identity or operator-owned).
+/// One of the caller's open wishes.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+struct WishJson {
+    /// The wish itself.
+    #[serde(flatten)]
+    wish: TitleRequestRecord,
+    /// How far the wished recording has come, once the library holds one of
+    /// the kind the wish is for. Absent before that, and for a work outside
+    /// the caller's patron scope.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    arrival: Option<crate::wished_works::WishArrivalJson>,
+}
+
+/// Lists open wishlist rows for the caller (portal identity or operator-owned),
+/// each with how far its book has come once the library holds it.
 #[utoipa::path(
     get,
     path = "/api/wishlist",
     responses(
-        (status = 200, description = "The caller's open requests.", body = Vec<bookclerk_library::TitleRequestRecord>),
+        (status = 200, description = "The caller's open requests.", body = Vec<WishJson>),
         (status = 401, description = "No signed-in caller."),
         (status = 500, description = "The request could not be read or written.", body = String, content_type = "text/plain", example = json!("ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection")),
     ),
@@ -7983,7 +8354,7 @@ fn split_csv_query(raw: Option<&str>) -> Vec<String> {
 async fn list_wishlist(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-) -> Result<Json<Vec<TitleRequestRecord>>, auth::TextRefusal> {
+) -> Result<Json<Vec<WishJson>>, auth::TextRefusal> {
     let identity_id = auth::caller_portal_identity(&state, &headers)
         .await?
         .map(|identity| identity.id);
@@ -8010,7 +8381,18 @@ async fn list_wishlist(
             row.hide_prices_and_links();
         }
     }
-    Ok(Json(rows))
+    let mut arrivals =
+        crate::wished_works::wish_arrivals(&state, &library, &headers, &rows, "GET /api/wishlist")
+            .await
+            .map_err(|(status, Json(body))| (status, body.error))?;
+    Ok(Json(
+        rows.into_iter()
+            .map(|wish| WishJson {
+                arrival: arrivals.remove(&wish.uuid),
+                wish,
+            })
+            .collect(),
+    ))
 }
 
 /// Creates a wishlist / title-request row for the authenticated caller.
@@ -8134,7 +8516,7 @@ async fn delete_wishlist(
 
 /// Marks whether each wisher has an uploaded avatar under `$BOOKCLERK_FILES_DIR`,
 /// and signs the same-origin copy of each identity picture.
-fn hydrate_queue_wishers(
+pub(crate) fn hydrate_queue_wishers(
     wishers: &mut [QueueWisher],
     files: Option<&Path>,
     covers: &crate::covers::CoverService,
@@ -8287,6 +8669,10 @@ struct PreferencesResponse {
     taste_chart: bookclerk_library::TasteChart,
     /// How the Library shows its titles.
     library_layout: bookclerk_library::LibraryLayout,
+    /// How store search shows its results.
+    store_search_layout: bookclerk_library::StoreSearchLayout,
+    /// How Discover shows its shelves.
+    discover_layout: bookclerk_library::DiscoverLayout,
     /// Whether the web app shows how well books match the caller's taste.
     /// `taste_match` is sent either way.
     #[schema(example = true)]
@@ -8378,6 +8764,8 @@ async fn patch_preferences(
         theme: body.theme,
         taste_chart: body.taste_chart,
         library_layout: body.library_layout,
+        store_search_layout: body.store_search_layout,
+        discover_layout: body.discover_layout,
         show_taste_match: body.show_taste_match,
     };
     let saved = timeout(
@@ -8408,6 +8796,8 @@ fn preferences_response(prefs: &bookclerk_library::UserPreferences) -> Preferenc
         theme: bookclerk_library::normalize_theme(&prefs.theme),
         taste_chart: prefs.taste_chart,
         library_layout: prefs.library_layout,
+        store_search_layout: prefs.store_search_layout,
+        discover_layout: prefs.discover_layout,
         show_taste_match: prefs.show_taste_match,
     }
 }

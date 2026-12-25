@@ -20,6 +20,7 @@ async fn the_switch_starts_on_and_an_administrator_turns_it_off() {
         let actor = verify_patron_administrator(store, admin.id).await.unwrap();
         let change = |places| PatchPatronSharing {
             places,
+            reviews: None,
             stats: None,
         };
         // Nothing to change changes nothing.
@@ -43,17 +44,33 @@ async fn the_switch_starts_on_and_an_administrator_turns_it_off() {
             crate::changed_topics(&before, &after).contains(&LiveTopic::Playback),
             "{name}: open players read again"
         );
-        assert!(!patron_sharing(store).await.unwrap().places, "{name}");
-        // The other switch is its own.
-        assert!(patron_sharing(store).await.unwrap().stats, "{name}");
-        let stats_off = PatchPatronSharing {
+        let stored = patron_sharing(store).await.unwrap();
+        assert!(
+            !stored.places && stored.reviews && stored.stats,
+            "{name}: only the one asked"
+        );
+        let reviews_off = PatchPatronSharing {
             places: None,
-            stats: Some(false),
+            reviews: Some(false),
+            stats: None,
         };
-        let both = change_patron_sharing(store, &actor, stats_off)
+        let stored = change_patron_sharing(store, &actor, reviews_off)
             .await
             .unwrap();
-        assert_eq!((both.places, both.stats), (false, false), "{name}");
+        assert!(!stored.places && !stored.reviews && stored.stats, "{name}");
+        let stats_off = PatchPatronSharing {
+            places: None,
+            reviews: None,
+            stats: Some(false),
+        };
+        let all = change_patron_sharing(store, &actor, stats_off)
+            .await
+            .unwrap();
+        assert_eq!(
+            (all.places, all.reviews, all.stats),
+            (false, false, false),
+            "{name}"
+        );
         // A Member may not write it.
         let member = store
             .create_user(UserRole::Member, Some("Sam"), None)
@@ -86,6 +103,8 @@ fn a_body_is_one_object_of_known_switches() {
     assert_eq!(read(r#"{"places":false}"#).unwrap(), Some(false));
     assert_eq!(read(r#"{"places":null}"#).unwrap(), None);
     assert_eq!(read("{}").unwrap(), None);
+    let both = parse_patron_sharing_patch(br#"{"reviews":false,"places":true}"#).unwrap();
+    assert_eq!((both.places, both.reviews), (Some(true), Some(false)));
     for refused in [
         "[true]",
         "true",

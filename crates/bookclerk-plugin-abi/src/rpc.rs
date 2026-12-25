@@ -2256,6 +2256,12 @@ fn read_bindings(b: bindings::Reader<'_>, window: u32) -> capnp::Result<Bindings
     } else {
         crate::HostValues::new()
     };
+    let mut scopes = Vec::new();
+    if b.has_scopes() {
+        for scope in b.get_scopes()?.iter() {
+            scopes.push(scope?.to_str()?.to_string());
+        }
+    }
     let notify: Option<Box<dyn NotificationRaiser>> = if b.has_notify() {
         Some(Box::new(NotificationRaiserClient::new(b.get_notify()?)))
     } else {
@@ -2274,6 +2280,26 @@ fn read_bindings(b: bindings::Reader<'_>, window: u32) -> capnp::Result<Bindings
     } else {
         None
     };
+    let activity: Option<Box<dyn crate::Activity>> = if b.has_activity() {
+        Some(Box::new(ActivityClient::new(b.get_activity()?)))
+    } else {
+        None
+    };
+    let patrons: Option<Box<dyn crate::Patrons>> = if b.has_patrons() {
+        Some(Box::new(PatronsClient::new(b.get_patrons()?)))
+    } else {
+        None
+    };
+    let library: Option<Box<dyn crate::Library>> = if b.has_library() {
+        Some(Box::new(LibraryClient::new(b.get_library()?)))
+    } else {
+        None
+    };
+    let discover: Option<Box<dyn crate::Discover>> = if b.has_discover() {
+        Some(Box::new(DiscoverClient::new(b.get_discover()?)))
+    } else {
+        None
+    };
     Ok(Bindings {
         config,
         secrets,
@@ -2281,6 +2307,7 @@ fn read_bindings(b: bindings::Reader<'_>, window: u32) -> capnp::Result<Bindings
         network,
         host_env,
         host_files,
+        scopes,
         events,
         databases,
         cancel,
@@ -2294,6 +2321,10 @@ fn read_bindings(b: bindings::Reader<'_>, window: u32) -> capnp::Result<Bindings
         notify,
         origin,
         ai,
+        activity,
+        patrons,
+        library,
+        discover,
     })
 }
 
@@ -4765,6 +4796,18 @@ pub struct HostBindings {
     /// `AI` model runner; `None` unless the manifest declares `[ai] calls`
     /// and the operator approved it.
     pub ai: Option<Arc<dyn AiRunner>>,
+    /// `ACTIVITY`; `None` unless a scope of `[bindings.activity.*]` was
+    /// approved.
+    pub activity: Option<Arc<dyn crate::Activity>>,
+    /// `PATRONS`; `None` unless a scope of `[bindings.patrons]` was
+    /// approved.
+    pub patrons: Option<Arc<dyn crate::Patrons>>,
+    /// `LIBRARY`; `None` unless a scope of `[bindings.library.*]` was
+    /// approved.
+    pub library: Option<Arc<dyn crate::Library>>,
+    /// `DISCOVER`; `None` unless a scope of `[bindings.discover.*]` was
+    /// approved.
+    pub discover: Option<Arc<dyn crate::Discover>>,
 }
 
 impl HostBindings {
@@ -4786,6 +4829,10 @@ impl HostBindings {
             notify: None,
             origin: None,
             ai: None,
+            activity: None,
+            patrons: None,
+            library: None,
+            discover: None,
         }
     }
 }
@@ -4936,6 +4983,14 @@ impl PluginClient {
                 let len = u32::try_from(host_files.len()).unwrap_or(0);
                 write_host_values(b.reborrow().init_host_files(len), &host_files);
             }
+            if !bindings.values.scopes.is_empty() {
+                let count = u32::try_from(bindings.values.scopes.len())
+                    .map_err(|_| PluginError::invalid_params("too many consent scopes"))?;
+                let mut list = b.reborrow().init_scopes(count);
+                for (index, scope) in (0..count).zip(&bindings.values.scopes) {
+                    list.set(index, scope.as_str());
+                }
+            }
             if let Some(events) = bindings.events {
                 b.set_events(capnp_rpc::new_client(EventPublisherServer {
                     inner: events,
@@ -5038,6 +5093,30 @@ impl PluginClient {
             if let Some(ai) = bindings.ai {
                 b.reborrow()
                     .set_ai(capnp_rpc::new_client(AiRunnerServer { inner: ai }));
+            }
+            if let Some(activity) = bindings.activity {
+                b.reborrow()
+                    .set_activity(capnp_rpc::new_client(activity_glue::ActivityServer {
+                        inner: activity,
+                    }));
+            }
+            if let Some(patrons) = bindings.patrons {
+                b.reborrow()
+                    .set_patrons(capnp_rpc::new_client(activity_glue::PatronsServer {
+                        inner: patrons,
+                    }));
+            }
+            if let Some(library) = bindings.library {
+                b.reborrow()
+                    .set_library(capnp_rpc::new_client(library_glue::LibraryServer {
+                        inner: library,
+                    }));
+            }
+            if let Some(discover) = bindings.discover {
+                b.reborrow()
+                    .set_discover(capnp_rpc::new_client(library_glue::DiscoverServer {
+                        inner: discover,
+                    }));
             }
         }
         let reply = req.send().promise.await.map_err(from_capnp)?;
@@ -7935,6 +8014,16 @@ mod sockets_glue;
 pub use sockets_glue::{
     connect_socket_broker, roundtrip_socket_message, serve_socket_broker, SocketCodec,
     SocketHandlerClient, SocketWireMessage, SocketsClient,
+};
+
+#[path = "rpc_library.rs"]
+mod library_glue;
+pub use library_glue::{DiscoverClient, LibraryClient};
+
+#[path = "rpc_activity.rs"]
+mod activity_glue;
+pub use activity_glue::{
+    roundtrip_activity_message, ActivityClient, ActivityCodec, ActivityWireMessage, PatronsClient,
 };
 
 #[path = "rpc_webhooks.rs"]
@@ -12750,6 +12839,10 @@ mod tests {
                     )]
                     .into_iter()
                     .collect(),
+                    scopes: vec![
+                        "activity.progress:read".into(),
+                        "plugins.demo_pinged:write".into(),
+                    ],
                     purpose: crate::InvocationPurpose::Serve,
                 };
                 let err = match client
@@ -13128,6 +13221,10 @@ mod tests {
                             notify: None,
                             origin: None,
                             ai: None,
+                            activity: None,
+                            patrons: None,
+                            library: None,
+                            discover: None,
                         },
                     )
                     .await

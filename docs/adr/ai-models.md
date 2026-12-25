@@ -1,6 +1,6 @@
 # ADR: Models run in plugins and are called through one `AI` binding
 
-- **Status:** Accepted; the entrypoint, the binding, the router, the first-party model plugin and the workflow that builds and publishes its models are built; the host does not download models yet
+- **Status:** Accepted; the runtime and tokenizer of the first-party model plugin, and which models it offers, are superseded by [The embedder in Rust](rust-embedder.md)
 - **Date:** 2026-11-21
 - **Related:** [Plugin Workers RPC on workerd](plugin-workers-rpc-workerd.md),
   [Plugin capabilities](plugin-capabilities-v3.md),

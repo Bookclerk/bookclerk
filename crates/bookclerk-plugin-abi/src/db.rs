@@ -242,6 +242,7 @@ pub fn binding_values_from_adapter_config(
         network: crate::NetworkGrant::default(),
         host_env: crate::HostValues::new(),
         host_files: crate::HostValues::new(),
+        scopes: Vec::new(),
         purpose: crate::InvocationPurpose::Serve,
     }
 }
@@ -285,6 +286,7 @@ pub fn binding_values_from_params(params: &DbConnectParams) -> crate::Result<cra
         network: crate::NetworkGrant::default(),
         host_env: crate::HostValues::new(),
         host_files: crate::HostValues::new(),
+        scopes: Vec::new(),
         purpose: crate::InvocationPurpose::Serve,
     })
 }

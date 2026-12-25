@@ -81,23 +81,32 @@ export function formatRemaining(remainingMs: number, speed: number): string {
   return hours > 0 ? `${hours} h ${minutes % 60} min` : `${minutes} min`;
 }
 
-/** The speeds the player offers, slowest first. */
-export const SPEEDS: readonly number[] = [0.75, 1, 1.1, 1.2, 1.3, 1.5, 1.75, 2, 2.5, 3];
+/** The speeds the player offers at one press, slowest first. */
+export const SPEEDS: readonly number[] = [0.75, 1, 1.2, 1.5, 2, 3];
+
+/** The slowest speed the player can be set to. */
+export const SLOWEST = 0.5;
+
+/** The fastest speed the player can be set to. */
+export const FASTEST = 3;
+
+/** How much one press of slower or faster changes the speed. */
+export const SPEED_STEP = 0.05;
 
 /**
- * The offered speed nearest a stored value.
+ * The speed nearest a stored value that the player can be set to.
  *
  * @param value - A speed, from storage or anywhere.
- * @returns One of {@link SPEEDS}; 1 for anything unusable.
+ * @returns A multiple of {@link SPEED_STEP} from {@link SLOWEST} to
+ *   {@link FASTEST}; 1 for anything unusable.
  */
 export function nearestSpeed(value: unknown): number {
   // Only a number or its text converts; `Number` throws on a symbol.
   const wanted =
     typeof value === "number" ? value : typeof value === "string" ? Number(value) : NaN;
   if (!Number.isFinite(wanted) || wanted <= 0) return 1;
-  return SPEEDS.reduce((best, speed) =>
-    Math.abs(speed - wanted) < Math.abs(best - wanted) ? speed : best,
-  );
+  const steps = Math.round(Math.min(FASTEST, Math.max(SLOWEST, wanted)) / SPEED_STEP);
+  return Number((steps * SPEED_STEP).toFixed(2));
 }
 
 /**
@@ -175,4 +184,132 @@ export function nextChapterStart(
 ): number | null {
   const next = chapters.find((chapter) => chapter.start_ms > positionMs);
   return next ? next.start_ms : null;
+}
+
+/** A chapter with its end, as {@link timelineStretch} reads it. */
+export interface ChapterRange extends ChapterMark {
+  /** Where it ends on the book's timeline, in milliseconds. */
+  end_ms: number;
+}
+
+/** What a player's timeline covers: the chapter being heard, or the whole book. */
+export type TimelineView = "chapter" | "book";
+
+/** The stretch of a book a timeline shows. */
+export interface TimelineStretch {
+  /** Where it starts on the book's timeline, in milliseconds. */
+  startMs: number;
+  /** Where it ends; equal to the start while the length is unknown. */
+  endMs: number;
+  /** The index of the chapter it is; `null` for the whole book. */
+  chapter: number | null;
+}
+
+/**
+ * The stretch of the book a timeline shows at a position. A book without
+ * chapters, and a position before the first one, show the whole book.
+ *
+ * @param view - What the listener wants the timeline to cover.
+ * @param chapters - The chapters, starts non-decreasing.
+ * @param positionMs - Where the listener is.
+ * @param durationMs - The book's length; `null` until known.
+ * @returns The stretch.
+ */
+export function timelineStretch(
+  view: TimelineView,
+  chapters: readonly ChapterRange[],
+  positionMs: number,
+  durationMs: number | null,
+): TimelineStretch {
+  if (view === "chapter") {
+    const chapter = chapterAt(chapters, positionMs);
+    if (chapter >= 0) {
+      const { start_ms: startMs } = chapters[chapter];
+      const endMs = chapterEnd(chapters, chapter, durationMs);
+      if (endMs > startMs) return { startMs, endMs, chapter };
+    }
+  }
+  return { startMs: 0, endMs: Math.max(0, durationMs ?? 0), chapter: null };
+}
+
+/**
+ * Where a chapter ends. The last one ends with the book, whose length the
+ * player may know better than the server that listed the chapters.
+ *
+ * @param chapters - The chapters.
+ * @param index - The chapter's index.
+ * @param durationMs - The book's length; `null` until known.
+ * @returns The end, in milliseconds on the book's timeline.
+ */
+export function chapterEnd(
+  chapters: readonly ChapterRange[],
+  index: number,
+  durationMs: number | null,
+): number {
+  const last = index === chapters.length - 1;
+  return last && durationMs !== null ? durationMs : (chapters[index]?.end_ms ?? 0);
+}
+
+/**
+ * The chapters there are to hear from a position on. A part's heading that
+ * starts where its first chapter does has no length and is not one of them.
+ *
+ * @param chapters - The chapters, starts non-decreasing.
+ * @param positionMs - Where the listener is.
+ * @param durationMs - The book's length; `null` until known.
+ * @returns Their indexes, the one playing first; empty without chapters.
+ */
+export function chaptersAhead(
+  chapters: readonly ChapterRange[],
+  positionMs: number,
+  durationMs: number | null,
+): number[] {
+  if (chapters.length === 0) return [];
+  const current = Math.max(0, chapterAt(chapters, positionMs));
+  const ahead = [...chapters.keys()].filter(
+    (index) =>
+      index >= current && chapterEnd(chapters, index, durationMs) > chapters[index].start_ms,
+  );
+  return ahead.length > 0 ? ahead : [current];
+}
+
+/**
+ * Where a position falls on a stretch.
+ *
+ * @param stretch - The stretch.
+ * @param positionMs - A position on the book's timeline.
+ * @returns From 0 to 1; 0 while the stretch has no length.
+ */
+export function shareOf(stretch: TimelineStretch, positionMs: number): number {
+  const length = stretch.endMs - stretch.startMs;
+  return length > 0 ? Math.min(1, Math.max(0, (positionMs - stretch.startMs) / length)) : 0;
+}
+
+/**
+ * Moves markers apart so none covers another, keeping their order and
+ * staying on the line. When they cannot all fit they share the line evenly.
+ *
+ * @param shares - Where each marker belongs, from 0 to 1, in order.
+ * @param gap - The room a marker needs, as a share of the line.
+ * @param kept - What to keep free before the first and after the last, as
+ *   shares of the line.
+ * @returns Where to draw each.
+ */
+export function spreadMarkers(
+  shares: readonly number[],
+  gap: number,
+  kept: { before: number; after: number } = { before: 0, after: 0 },
+): number[] {
+  if (shares.length === 0) return [];
+  const { before, after } = kept;
+  const room = Math.min(gap, Math.max(0, 1 - before - after) / shares.length);
+  const placed: number[] = [];
+  for (const [index, share] of shares.entries()) {
+    placed.push(Math.max(share, index === 0 ? before + room / 2 : placed[index - 1] + room));
+  }
+  for (let index = placed.length - 1; index >= 0; index -= 1) {
+    const limit = index === placed.length - 1 ? 1 - after - room / 2 : placed[index + 1] - room;
+    placed[index] = Math.min(placed[index], limit);
+  }
+  return placed;
 }

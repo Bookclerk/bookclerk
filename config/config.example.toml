@@ -96,7 +96,7 @@ plugin = "sqlite"   # sqlite | postgres
 workers = 0
 # required    — refuse media work when the jail does not engage (default)
 # best-effort — confine what the platform supports, log the rest
-# off         — run codecs in-process with no jail (development only)
+# off         — run the worker with no confinement (development only)
 # On Windows the pool launches workers through bookclerk-jail (AppContainer).
 # Keep the jail binary beside the worker (or set BOOKCLERK_PLUGIN_JAIL).
 isolation = "required"
@@ -114,6 +114,12 @@ isolation = "required"
 isolation = "required"
 # Normally unset: the launcher is found beside the running executable.
 # jail_bin = "/usr/local/bin/bookclerk-jail"
+
+# Linux: each plugin session gets a cgroup that enforces its memory, CPU and
+# thread limits. Where the system allows none, Bookclerk warns once and goes
+# on without. "off" stops trying (see docs/server/plugins.md).
+# [plugins.jail]
+# session_cgroups = "auto"
 
 # The embedding model (141 MB for the default) is downloaded by each node the
 # first time the embedder plugin starts, and verified against pinned digests.

@@ -390,7 +390,9 @@ class ScenarioTests(unittest.TestCase):
             self.assertTrue(cmds[-1].argv[1].endswith("record-complete"))
         with mock.patch.dict(os.environ, {"CI_VISUAL_BASELINES": "/b"}):
             cmds = [c for key, c in planned_commands(artifact(p), "ui_visual", CTX) if not key]
-            self.assertEqual([cmds[-3].argv, cmds[-1].argv], [record, ["npm", "run", "test:visual"]])
+            self.assertEqual([cmds[-3].argv, cmds[-1].argv], [record, ["npm", "run", "compare:visual"]])
+            # What is compared is what the recording run wrote.
+            self.assertEqual(cmds[-1].env["VISUAL_RECORDED_DIR"], cmds[-3].env["VISUAL_BASELINES_DIR"])
             self.assertEqual(cmds[-1].env["VISUAL_BASELINES_DIR"], "/b")
             self.assertNotEqual(cmds[-3].env["VISUAL_OUTPUT_DIR"], cmds[-1].env["VISUAL_OUTPUT_DIR"])
 
@@ -574,7 +576,7 @@ class ScenarioTests(unittest.TestCase):
             "ui/package-lock.json",
             "packaging/notices/components.toml",
             "ui/public/fonts/OFL-literata.txt",
-            "crates/bookclerk-onnxruntime/onnxruntime-pin.json",
+            "crates/bookclerk-sentencepiece/LICENSE",
         ):
             with self.subTest(path=path):
                 self.assertTrue(plan(path).selected("license_notices"))

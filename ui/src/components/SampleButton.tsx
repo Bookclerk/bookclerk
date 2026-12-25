@@ -3,6 +3,7 @@ import { Headphones, Loader2, Pause, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { TitleMetaQuery } from "@/lib/api";
 import { findSample, sampleSourceKey, storeSampleFallback, type FoundSample } from "@/lib/sample";
+import type { SampleOffer } from "@/lib/samplePlayer";
 import { useSampleState, webSamplePlayer } from "@/lib/webPlayer";
 
 /**
@@ -28,18 +29,22 @@ import { useSampleState, webSamplePlayer } from "@/lib/webPlayer";
  *
  * @param props - `sampleKey` names the title (the dialog's identity);
  *   `editionId` is the held edition, when there is one; `query` is the
- *   title as title-meta sees it; `coverPath` is its cover for the bar.
+ *   title as title-meta sees it; `coverPath` is its cover for the player;
+ *   `offer` is what the full player says a title the library lacks can be
+ *   had for.
  */
 export function SampleButton({
   sampleKey,
   editionId,
   query,
   coverPath,
+  offer,
 }: {
   sampleKey: string;
   editionId?: string | null;
   query: TitleMetaQuery;
   coverPath?: string | null;
+  offer?: SampleOffer;
 }) {
   const sourceKey = sampleSourceKey(editionId, query);
   // The sample found for `sourceKey`; `null` while looking or when there
@@ -92,6 +97,7 @@ export function SampleButton({
       title: query.title,
       authors: query.authors?.trim() || null,
       coverPath: coverPath ?? null,
+      ...(offer ? { offer } : {}),
       sample,
       fallback: () => storeSampleFallback(queryRef.current),
     });
@@ -110,13 +116,14 @@ export function SampleButton({
   return (
     <Button
       variant="secondary"
+      className="min-h-11"
       onClick={onClick}
       disabled={status === "loading"}
       aria-pressed={status === "playing"}
       title={
         status === "error"
           ? "The sample could not be loaded; press to try again"
-          : "A short preview in the player bar; it does not count as listening"
+          : "A short preview in the player; it does not count as listening"
       }
     >
       {status === "playing" ? (

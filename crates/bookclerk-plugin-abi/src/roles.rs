@@ -6,27 +6,30 @@ use std::pin::Pin;
 use tokio::io::AsyncRead;
 
 use crate::generated::{
-    AiModelList, AiRunOk, AiRunParams, AuthenticateUserParams, CatalogDetailParams, CatalogHit,
+    ActivityChanged, ActivityEdit, ActivityPage, ActivityQuery, AiModelList, AiRunOk, AiRunParams,
+    AuthenticateUserParams, BookLookup, BookPage, BookSearch, CatalogDetailParams, CatalogHit,
     CliInvokeParams, CliInvokeResult, CliSchema, DatabaseAdapterConfig, DeprovisionRequest,
-    DownloadResult, EntityListing, EventAckParams, EventPollParams, ExpandCandidatesParams,
-    ExternalUser, FeedList, FeedPage, FetchTitleParams, IngressHealth, Invocation,
+    DownloadAsk, DownloadAsked, DownloadPage, DownloadQuery, DownloadResult, EntityListing,
+    EventAckParams, EventPollParams, ExpandCandidatesParams, ExternalUser, FeedList, FeedPage,
+    FetchTitleParams, HoldingPage, HoldingQuery, IngressHealth, Invocation, LibraryBook,
     ListContributorParams, ListDealsParams, ListSeriesParams, ListWantedTitlesParams,
     ListeningProgress, ListeningSessionsParams, ListeningSessionsResult, LoginCompleteParams,
     LoginParams, LoginResult, LoginStartResult, MediaDownloadParams, MetadataChapters,
     MetadataChaptersParams, MetadataEditions, MetadataEditionsParams, MetadataFileParseParams,
     MetadataFileParsed, MetadataFileRenderParams, MetadataFileRendered, MetadataLookupParams,
     MetadataPassages, MetadataPassagesParams, MetadataPerson, MetadataPersonParams, MetadataRecord,
-    MetadataSearchParams, NotifyRaiseParams, NotifyRaised, NotifySendParams, NotifySent,
-    NotifyValidateParams, NotifyValidated, ObservabilityBatch, ObservabilityHotReply,
+    MetadataSearchParams, NamePage, NameQuery, NotifyRaiseParams, NotifyRaised, NotifySendParams,
+    NotifySent, NotifyValidateParams, NotifyValidated, ObservabilityBatch, ObservabilityHotReply,
     ObservabilityHotRequest, ObservabilityOutcome, ObservabilityQuery, ObservabilityRows,
-    OriginHeader, PluginEvent, ProvisionRequest, Provisioned, PublishOk, PurchaseHint,
-    PurchaseHintParams, PurchaseHintResult, PurchaseHintsParams, QualityOffersParams,
-    QualityOffersResult, ReadFeedParams, ReadPersonalStateParams, ReadPersonalStateResult,
-    RefreshCredentialsParams, RefreshCredentialsResult, RevokeAccountParams, ScanLibraryParams,
-    ScanPage, ScanParams, SearchCatalogParams, SignInRequest, SignInResponse, SocketClosed,
+    OriginHeader, PatronLinkParams, PatronLinkUrl, PatronListParams, PatronPage, PluginEvent,
+    ProvisionRequest, Provisioned, PublishOk, PurchaseHint, PurchaseHintParams, PurchaseHintResult,
+    PurchaseHintsParams, QualityOffersParams, QualityOffersResult, ReadFeedParams,
+    ReadPersonalStateParams, ReadPersonalStateResult, RefreshCredentialsParams,
+    RefreshCredentialsResult, RevokeAccountParams, ScanLibraryParams, ScanPage, ScanParams,
+    SearchCatalogParams, ShelfList, ShelfQuery, SignInRequest, SignInResponse, SocketClosed,
     SocketConnectRequest, SocketFrame, SocketHeartbeat, SocketInfo, SocketMessage, SocketMessageOk,
-    SourceAccount, WantedTitles, WebhookAckRequest, WebhookDelivered, WebhookPullPage,
-    WebhookPullRequest, WebhookRequest, WebhookResponse, WritePersonalStateParams,
+    SourceAccount, StoreBookPage, StoreSearch, WantedTitles, WebhookAckRequest, WebhookDelivered,
+    WebhookPullPage, WebhookPullRequest, WebhookRequest, WebhookResponse, WritePersonalStateParams,
     WritePersonalStateResult,
 };
 use crate::rpc_types::{
@@ -816,6 +819,79 @@ pub trait WebhookHandler {
     async fn respond(&self, _request: WebhookRequest) -> Result<WebhookResponse> {
         Err(PluginError::unsupported("respond"))
     }
+}
+
+/// What patrons do with books, granted on [`Bindings::activity`].
+///
+/// The host answers a call only when the operator approved its scope
+/// ([`crate::activity::ActivityArea`] names them), and makes a change as the
+/// patron it names would: within what that patron may see, and with the
+/// event for it published with the plugin as its origin.
+#[async_trait::async_trait(?Send)]
+pub trait Activity {
+    /// Looks up entries of one kind. Without the kind's `.identity` scope the
+    /// entries name nobody, and a query for one patron is `forbidden`.
+    async fn list(&self, query: ActivityQuery) -> Result<ActivityPage>;
+    /// Makes one change for one patron. Repeating a change is safe: it
+    /// answers `unchanged` and publishes nothing.
+    async fn change(&self, edit: ActivityEdit) -> Result<ActivityChanged>;
+}
+
+/// The books the library knows, granted on [`Bindings::library`].
+///
+/// Each call needs the scope of its own part of the library
+/// ([`crate::library::LibraryArea`] names them). A lookup for one patron
+/// answers what that patron may see.
+#[async_trait::async_trait(?Send)]
+pub trait Library {
+    /// Finds books by words, or walks all of them. Needs
+    /// `library.books:read`.
+    async fn search(&self, params: BookSearch) -> Result<BookPage>;
+    /// One book with its editions, series and people. Needs
+    /// `library.books:read`.
+    async fn get(&self, params: BookLookup) -> Result<LibraryBook>;
+    /// The series, authors or narrators of the library's books. Needs
+    /// `library.books:read`.
+    async fn names(&self, params: NameQuery) -> Result<NamePage>;
+    /// How far downloads are. Needs `library.downloads:read`.
+    async fn downloads(&self, params: DownloadQuery) -> Result<DownloadPage>;
+    /// Asks for a download of a book an account holds. Needs
+    /// `library.downloads:write`.
+    async fn request_download(&self, params: DownloadAsk) -> Result<DownloadAsked>;
+    /// Who has which editions. Without `library.holdings.identity:read` the
+    /// entries name nobody. Needs `library.holdings:read`.
+    async fn holdings(&self, params: HoldingQuery) -> Result<HoldingPage>;
+}
+
+/// Books in the stores and a patron's recommendations, granted on
+/// [`Bindings::discover`]. No answer carries a price.
+#[async_trait::async_trait(?Send)]
+pub trait Discover {
+    /// Searches the stores. Needs `discover.search:read`.
+    async fn search(&self, params: StoreSearch) -> Result<StoreBookPage>;
+    /// The shelves recommended to a patron. Needs `discover.shelves:read`.
+    async fn shelves(&self, patron_id: String) -> Result<ShelfList>;
+    /// The books on one of them. Needs `discover.shelves:read`.
+    async fn shelf(&self, params: ShelfQuery) -> Result<StoreBookPage>;
+}
+
+/// The library's patrons, granted on [`Bindings::patrons`].
+///
+/// A link is made only by the patron: they open a one-time address, sign in
+/// and confirm, so an outside account can never claim to be someone else.
+#[async_trait::async_trait(?Send)]
+pub trait Patrons {
+    /// Active patrons by name. Needs `patrons:read`.
+    async fn list(&self, params: PatronListParams) -> Result<PatronPage>;
+    /// A one-time address that links an outside account to the patron who
+    /// opens and confirms it. Needs `patrons:write`.
+    async fn link_url(&self, params: PatronLinkParams) -> Result<PatronLinkUrl>;
+    /// The patron one of the plugin's outside accounts is linked to. Needs
+    /// `patrons:write`.
+    async fn linked(&self, external_id: String) -> Result<Option<String>>;
+    /// Removes a link; removing one that does not exist succeeds. Needs
+    /// `patrons:write`.
+    async fn unlink(&self, external_id: String) -> Result<()>;
 }
 
 /// One granted `[[queues.producers]]` binding on [`Bindings::queues`].
@@ -1821,6 +1897,20 @@ pub trait GuestDatabase {
     }
 }
 
+/// Whether `granted` approves the consent scope `scope`: by name, or for a
+/// scope limited to one publisher (`plugins.price_dropped@<plugin key>:read`)
+/// through the one for every publisher.
+#[must_use]
+pub fn scope_granted(granted: &[String], scope: &str) -> bool {
+    let any_publisher = scope.split_once('@').and_then(|(area, rest)| {
+        rest.rsplit_once(':')
+            .map(|(_, access)| format!("{area}:{access}"))
+    });
+    granted
+        .iter()
+        .any(|name| name == scope || any_publisher.as_ref() == Some(name))
+}
+
 /// Plain-data portion of [`Bindings`]: every granted value that is not a
 /// capability. Hosts build this off the vat thread and attach capabilities
 /// when they call `open`.
@@ -1853,6 +1943,9 @@ pub struct BindingValues {
     /// manifest path (see [`crate::host_values`]).
     #[serde(default)]
     pub host_files: crate::HostValues,
+    /// Consent scopes the operator approved, sorted (see [`scope_granted`]).
+    #[serde(default)]
+    pub scopes: Vec<String>,
     /// Not a binding: why the host opens the entrypoints, carried to the
     /// guest as `Invocation.purpose`. A provision open may lack required
     /// settings and exports only `provisioning`.
@@ -1914,6 +2007,8 @@ pub struct Bindings {
     pub host_env: crate::HostValues,
     /// `HOST_FILES`: approved host files (see [`BindingValues::host_files`]).
     pub host_files: crate::HostValues,
+    /// Consent scopes the operator approved (see [`Self::granted`]).
+    pub scopes: Vec<String>,
     /// `NOTIFY`: raises declared notification types; `None` unless the
     /// manifest declares `[[notifications.types]]`.
     pub notify: Option<Box<dyn NotificationRaiser>>,
@@ -1923,6 +2018,18 @@ pub struct Bindings {
     /// `AI`: runs models served by model plugins; `None` unless the
     /// manifest declares `[ai] calls` and the operator approved it.
     pub ai: Option<Box<dyn AiRunner>>,
+    /// `ACTIVITY`: what patrons do with books; `None` unless a scope of
+    /// `[bindings.activity.*]` was approved.
+    pub activity: Option<Box<dyn Activity>>,
+    /// `PATRONS`: the library's patrons and their links; `None` unless a
+    /// scope of `[bindings.patrons]` was approved.
+    pub patrons: Option<Box<dyn Patrons>>,
+    /// `LIBRARY`: the books the library knows; `None` unless a scope of
+    /// `[bindings.library.*]` was approved.
+    pub library: Option<Box<dyn Library>>,
+    /// `DISCOVER`: the stores and a patron's shelves; `None` unless a scope
+    /// of `[bindings.discover.*]` was approved.
+    pub discover: Option<Box<dyn Discover>>,
 }
 
 impl Bindings {
@@ -1937,6 +2044,7 @@ impl Bindings {
             network: values.network,
             host_env: values.host_env,
             host_files: values.host_files,
+            scopes: values.scopes,
             events: None,
             databases: Vec::new(),
             cancel: Box::new(NeverCancel),
@@ -1950,7 +2058,19 @@ impl Bindings {
             notify: None,
             origin: None,
             ai: None,
+            activity: None,
+            patrons: None,
+            library: None,
+            discover: None,
         }
+    }
+
+    /// Whether the operator approved the consent scope `scope`, such as
+    /// `activity.progress.identity:read`. The host enforces the scopes
+    /// either way; this lets a guest turn off what it cannot do.
+    #[must_use]
+    pub fn granted(&self, scope: &str) -> bool {
+        scope_granted(&self.scopes, scope)
     }
 
     /// Takes the named queue producer binding `name`, if granted.
@@ -1991,6 +2111,7 @@ impl Bindings {
             network: self.network.clone(),
             host_env: self.host_env.clone(),
             host_files: self.host_files.clone(),
+            scopes: self.scopes.clone(),
             // The guest learns the purpose from `Invocation.purpose`.
             purpose: crate::InvocationPurpose::Serve,
         }

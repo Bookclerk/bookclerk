@@ -16803,6 +16803,151 @@ function bodyOf(source) {
 // dist/plugin.js
 import { WorkerEntrypoint, RpcTarget } from "cloudflare:workers";
 
+// dist/activity.js
+var ACTIVITY_METHODS = [
+  "list",
+  "change",
+  "patrons",
+  "linkUrl",
+  "linked",
+  "unlink"
+];
+function activityTransport(post) {
+  return {
+    list: (query) => post("/activity/list", query),
+    change: (edit) => post("/activity/change", edit),
+    patrons: (params) => post("/patrons/list", params),
+    linkUrl: (params) => post("/patrons/link", params),
+    linked: (externalId) => post("/patrons/linked", { externalId }),
+    unlink: (externalId) => post("/patrons/unlink", { externalId })
+  };
+}
+function activityBinding(call3, scopes) {
+  const lister = (kind) => async (options = {}) => {
+    const page = await call3("list", { ...options, kind });
+    const entries = page.entries.filter((entry) => entry.kind === kind).map((entry) => entry.value);
+    return page.cursor ? { entries, cursor: page.cursor } : { entries };
+  };
+  const change = async (patronId, change2) => {
+    const edit = { patronId, change: change2 };
+    return (await call3("change", edit)).outcome;
+  };
+  const changer = (kind) => ({ patronId, ...value }) => change(patronId, { kind, value });
+  const approved = (area) => scopes.includes(`activity.${area}:read`) || scopes.includes(`activity.${area}:write`);
+  const binding = {};
+  if (approved("wishlist")) {
+    binding.wishlist = Object.freeze({
+      list: lister("wish"),
+      add: changer("addWish"),
+      remove: ({ patronId, book }) => change(patronId, { kind: "removeWish", value: book })
+    });
+  }
+  if (approved("follows")) {
+    binding.follows = Object.freeze({
+      list: lister("follow"),
+      add: changer("addFollow"),
+      remove: changer("removeFollow")
+    });
+  }
+  if (approved("progress")) {
+    binding.progress = Object.freeze({
+      list: lister("progress"),
+      listStatuses: lister("readingStatus"),
+      setPosition: changer("setPosition"),
+      setFinished: changer("setFinished"),
+      setStatus: changer("setReadingStatus")
+    });
+  }
+  if (approved("ratings")) {
+    binding.ratings = Object.freeze({
+      list: lister("rating"),
+      save: changer("setRating"),
+      remove: changer("removeRating")
+    });
+  }
+  if (approved("reviews")) {
+    binding.reviews = Object.freeze({
+      list: lister("review"),
+      save: changer("setReview"),
+      remove: changer("removeReview")
+    });
+  }
+  return Object.keys(binding).length > 0 ? Object.freeze(binding) : void 0;
+}
+function patronsBinding(call3, scopes) {
+  if (!scopes.includes("patrons:read") && !scopes.includes("patrons:write"))
+    return void 0;
+  return Object.freeze({
+    list: async (params = {}) => await call3("patrons", params),
+    linkUrl: async (params) => await call3("linkUrl", params),
+    linked: async (externalId) => (await call3("linked", externalId)).patronId || void 0,
+    unlink: async (externalId) => {
+      await call3("unlink", externalId);
+    }
+  });
+}
+
+// dist/library.js
+var LIBRARY_METHODS = [
+  "books",
+  "book",
+  "names",
+  "downloads",
+  "requestDownload",
+  "holdings",
+  "stores",
+  "shelves",
+  "shelf"
+];
+function libraryTransport(post) {
+  return {
+    books: (search) => post("/library/search", search),
+    book: (lookup) => post("/library/get", lookup),
+    names: (query) => post("/library/names", query),
+    downloads: (query) => post("/library/downloads", query),
+    requestDownload: (ask) => post("/library/request", ask),
+    holdings: (query) => post("/library/holdings", query),
+    stores: (search) => post("/discover/search", search),
+    shelves: (patronId) => post("/discover/shelves", { patronId }),
+    shelf: (query) => post("/discover/shelf", query)
+  };
+}
+function libraryBinding(call3, scopes) {
+  const binding = {};
+  if (scopes.includes("library.books:read")) {
+    binding.books = Object.freeze({
+      search: async (search = {}) => await call3("books", search),
+      get: async (lookup) => await call3("book", lookup),
+      names: async (query) => await call3("names", query)
+    });
+  }
+  if (scopes.includes("library.downloads:read") || scopes.includes("library.downloads:write")) {
+    binding.downloads = Object.freeze({
+      list: async (query = {}) => await call3("downloads", { ...query, state: query.state ?? "all" }),
+      request: async (ask) => (await call3("requestDownload", ask)).outcome
+    });
+  }
+  if (scopes.includes("library.holdings:read")) {
+    binding.holdings = Object.freeze({
+      list: async (query = {}) => await call3("holdings", query)
+    });
+  }
+  return Object.keys(binding).length > 0 ? Object.freeze(binding) : void 0;
+}
+function discoverBinding(call3, scopes) {
+  const binding = {};
+  if (scopes.includes("discover.search:read")) {
+    binding.search = async (search) => await call3("stores", search);
+  }
+  if (scopes.includes("discover.shelves:read")) {
+    binding.shelves = Object.freeze({
+      list: async (patronId) => (await call3("shelves", patronId)).shelves,
+      get: async (query) => await call3("shelf", query)
+    });
+  }
+  return Object.keys(binding).length > 0 ? Object.freeze(binding) : void 0;
+}
+
 // dist/metrics-datasets.js
 var METRICS_WRITE_CHUNK_BYTES = 1024 * 1024;
 var METRICS_DATASET_METHODS = ["writeDataPoints"];
@@ -19167,6 +19312,9 @@ var AdapterDatabaseSession = class extends RpcTarget {
     return Promise.resolve();
   }
 };
+function scopeGranted(granted, scope) {
+  return granted.includes(scope) || granted.includes(scope.replace(/@.*(?=:)/, ""));
+}
 var EVENTS_METHODS = ["publish", "read"];
 var NOTIFY_METHODS = ["raise"];
 var AI_METHODS = ["run"];
@@ -19248,10 +19396,31 @@ function invocationEnv(rawEnv, context, waitUntil) {
     if (context.storage)
       merged.WORK_FS = context.storage;
     if (context.events) {
-      merged.EVENTS = settledBinding(context.events, EVENTS_METHODS);
+      const scopes = Array.isArray(context.scopes) ? context.scopes : [];
+      merged.EVENTS = {
+        ...settledBinding(context.events, EVENTS_METHODS),
+        granted: (scope) => scopeGranted(scopes, scope)
+      };
     }
     if (context.notify) {
       merged.NOTIFY = settledBinding(context.notify, NOTIFY_METHODS);
+    }
+    if (context.bindings) {
+      const { bindings } = context;
+      const call3 = async (method, argument) => unwrapGrantedReply(await bindings.settle(method, [argument]));
+      const scopes = Array.isArray(context.scopes) ? context.scopes : [];
+      const doings = activityBinding(call3, scopes);
+      if (doings)
+        merged.ACTIVITY = doings;
+      const patrons = patronsBinding(call3, scopes);
+      if (patrons)
+        merged.PATRONS = patrons;
+      const library = libraryBinding(call3, scopes);
+      if (library)
+        merged.LIBRARY = library;
+      const discover = discoverBinding(call3, scopes);
+      if (discover)
+        merged.DISCOVER = discover;
     }
     if (context.ai)
       merged.AI = settledBinding(context.ai, AI_METHODS);
@@ -22648,7 +22817,7 @@ var InvocationAdapter = class extends WorkerEntrypoint {
    */
   #bindContext(ctx) {
     const source = ctx && typeof ctx === "object" ? ctx : {};
-    const { eventsToken, notifyToken, aiToken, databases, queues, kv, buckets, metricsDatasets, sockets, originToken, webhooksToken, ...rest } = source;
+    const { eventsToken, notifyToken, aiToken, bindingsToken, databases, queues, kv, buckets, metricsDatasets, sockets, originToken, webhooksToken, ...rest } = source;
     const bound = rest;
     const granted = this.env.GRANTED;
     if (typeof eventsToken === "string" && eventsToken && granted) {
@@ -22659,6 +22828,27 @@ var InvocationAdapter = class extends WorkerEntrypoint {
     }
     if (typeof aiToken === "string" && aiToken && granted) {
       bound.ai = new SettledTarget(new GrantedAi(granted, { Authorization: `Bearer ${aiToken}` }), AI_METHODS);
+    }
+    if (typeof bindingsToken === "string" && bindingsToken && granted) {
+      const headers = {
+        Authorization: `Bearer ${bindingsToken}`,
+        "content-type": "application/json"
+      };
+      const post = async (path, body) => {
+        const resp = await granted.fetch(`http://granted${path}`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(body ?? {})
+        });
+        const value = await resp.json().catch(() => void 0);
+        if (value?.error)
+          throw grantedError(value.error);
+        if (!resp.ok || value === void 0) {
+          throw PluginError.fromWire("internal", `${path} HTTP ${resp.status}`);
+        }
+        return value;
+      };
+      bound.bindings = new SettledTarget({ ...activityTransport(post), ...libraryTransport(post) }, [...ACTIVITY_METHODS, ...LIBRARY_METHODS]);
     }
     if (databases && typeof databases === "object" && !Array.isArray(databases) && granted) {
       const named2 = [];

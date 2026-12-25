@@ -5,7 +5,16 @@ track of books you want but do not own yet, across every store at once.
 
 ## Discover
 
-Discover shows rows of suggestions, each with its reason, for example:
+Discover puts one suggestion in front, with its description, its best price
+and a sample to play, and rows of more suggestions under it. The switch above
+the rows chooses how it looks, and Bookclerk remembers it for you on every
+device:
+
+- **Spotlight**: one book in front, then the rows.
+- **Shelves**: only the rows, so more books fit on the screen.
+
+Point at a cover to play a sample or add the book to your wishlist; on a touch
+screen, open the book for them. Each row has its reason, for example:
 
 - **On the wishlist**: what people in your household want, first.
 - **Finish these series**: the next book in a series you started.
@@ -37,8 +46,12 @@ Discover shows rows of suggestions, each with its reason, for example:
   store's own order (number 1 first) rather than ordered for you.
 
 Each row shows up to 20 books. When a row has more, **See all** at its
-end (and beside its heading) opens every book on it, up to 200, in pages
-you can sort by best match, newest, lowest price, shortest or longest.
+end (and beside its heading) opens every book on it, up to 200, with their
+customer ratings, series and lengths. They start in the order that suits you
+best (**For you**), or in the store's order for a store list, and you can
+sort them by newest, lowest price, shortest or longest instead. The page's
+address keeps the row and its order.
+
 No book is among the first six of two rows, so the top of the page
 never repeats itself; further along a row, a book may also appear on
 another. Store lists are the exception: they show the list as the store
@@ -83,29 +96,46 @@ wishlist, and refreshed every day. The first time you open Discover they may
 take a minute; the page shows placeholders and fills in on its own. After
 that, the rows on screen stay where they are while you browse: wishing for
 a book marks its card without moving it, and rows rebuilt in the background
-wait until you press **Refresh** or reload the page (the page says **New
-shelves are ready** when there are some). The exceptions are a change of your
+wait until you ask for them. When there are some, the page says **New
+shelves are ready**: select **Show them**, press the refresh button, or
+reload the page. The exceptions are a change of your
 preferred language, and a change to what your library lets you see: then the
 rows are replaced without asking. Rows keep their headings from one
 rebuild to the next unless another author, genre or wish clearly takes over.
-**Refresh** shows new rows that are ready, or asks for a rebuild right away
-and shows its rows when it lands.
+The refresh button beside **My taste** shows new rows that are ready, or asks
+for a rebuild right away and shows its rows when it lands.
 
 To hide rows you do not want, open **Preferences** in the account menu.
 
 ## Series, author and narrator pages
 
-Every author, narrator and series name in a book's details opens its page
+Every author, narrator and series name on a book's page opens its own page
 once Bookclerk knows who or what it names. A name it doesn't know yet keeps
-its search link, or shows as plain text. A series page lists the books in reading order: the ones in your library,
+its search link, or shows as plain text.
+
+A series page lists the books in reading order: the ones in your library,
 the ones on your wishlist, and the ones the stores sell, with their prices.
-It says how many of the series you have, and what the books you don't
-have cost together from the cheapest store for each, in the currency most
-of them are sold in (a book with no price in that currency is counted
-apart). An author's page
-shows their books in your library, their series, their other books and
-the narrators they work with; a narrator's page groups their other books
-by genre.
+It says who writes and reads them, how many of the series you have, and what
+the books you don't have cost together from the cheapest store for each, in
+the currency most of them are sold in (a book with no price in that currency
+is counted apart).
+
+An author's page shows their series, the narrators who read them, and their
+books: yours first, then the ones the stores sell, newest first. A
+narrator's page does the same with the authors they read. On a wide enough
+card you can play a book of yours, or hear a sample of a store's book and
+add it to your wishlist, without opening it. Books on your wishlist say so.
+
+Under **Genres** and **Themes** are the kinds of books these are. Select one
+to see only the books on the page that have it, and select it again, or
+**Show all**, for the rest. A genre also links to all its books in your
+Library.
+
+At the bottom, **Similar series**, **Similar authors** or **Similar
+narrators** lists the ones whose books are most like these, closest first,
+from your library and your stores, and names what they share. It compares
+the books, not a narrator's voice. It needs a model for searching by
+meaning, and is left out without one.
 
 Author and narrator pages show a picture and a biography when a source has
 one, with a line that says where each came from. They come from the store
@@ -116,8 +146,8 @@ remove it with **Remove ours**. Without a picture, the page shows the
 person's initials.
 
 When a series is sold as more than one kind of recording, such as a
-narration and a full-cast dramatisation, its page shows one tab for each,
-with how many of that kind you have. It opens on the kind you have most
+narration and a full-cast dramatisation, its page shows one tab for each over
+the books, with how many of that kind you have. It opens on the kind you have most
 of.
 
 ### Following a series or person
@@ -126,21 +156,23 @@ Select **Follow** on a series, author or narrator page to hear about new
 books. When Bookclerk first learns of a book you don't have after you
 follow, for example because a store lists it, Bookclerk tells you in the
 bell and wherever you get notifications, and the books show in the
-**From what you follow** row. The bell button beside **Following** turns
-the notifications off or on; select **Following** to stop following.
+**From what you follow** row. The bell button beside **Following** says
+whether you are told about new books, and turns that off or on; select **Following** to stop following.
 
 > [!NOTE]
 > Notifications go to a patron's own inbox. Signed in with the operator
 > token, or through a sign-in that has no patron account behind it, a
 > follow still fills the row and keeps wishing, but sends no notification.
 
-On a series page, **Wish for the series** adds every book you don't have,
-in the kind of recording the tab shows, to your wishlist, and follows the
-series so that new books in that kind are wished for when they come out.
-Taking a book off your wishlist keeps it off when later books arrive. A
-long series gets its first 100 books at once; while some books on the tab
-have no wish, the button reads **Wish for the rest** and wishes for those
-too.
+On a series page, **Wishlist the series** (**Wishlist the rest** when you
+have some of it) adds every book you don't have, in the kind of recording the
+tab shows, to your wishlist, and follows the series so that new books in that
+kind are wished for when they come out. Clear **Also wish for new books in
+the series** to stop that and keep what is on your wishlist. Taking a book off
+your wishlist keeps it off when later books arrive. A long series gets its
+first 100 books at once; while some books on the tab have no wish, the button
+stays and wishes for those too. Once they all have one, it reads **All on
+your wishlist**.
 
 Pages show what Bookclerk already knows. When it has not looked up a
 series or person at the stores in the last week, opening the page asks
@@ -150,7 +182,7 @@ series or person it hides.
 
 ## How a book fits your taste
 
-Open a book on Discover, the wishlist or the library and its details show
+Open a book on Discover, the wishlist or the library and its page shows
 **How it fits your taste**: a chart with one spoke for each part of your
 taste. Bookclerk groups the books you finish, rate and own with the books
 you wish for by what they are about, and names each group by what its
@@ -165,7 +197,7 @@ score.
 
 Point at a spoke, or tap it, to see how close the book is and which of
 your books and wishes it is nearest to, each with its cover. Select one
-of your books there to open its details; close them to go back. With a
+of your books there to open its page; press **Back** to return. With a
 keyboard, move between spokes with <kbd>Tab</kbd>.
 
 The chart appears when your library has an
@@ -182,20 +214,27 @@ and a book close to several ranks higher still.
 
 ### How well a book matches
 
-In the Library, a small radar with a percentage says the same in one
-number: how well that book goes with your taste, from 0 to 100 %. It comes
-from the group the book is closest to, so a book does not have to suit all
-of your taste to score high. About 80 % and up is a strong match, and 60 % a
-good one.
+In the Library, on Discover and beside the results of a store search, a
+small radar with a percentage says the same in one number: how well that
+book goes with your taste, from 0 to 100 %. It comes from the group the book
+is closest to, so a book does not have to suit all of your taste to score
+high. About 80 % and up is a strong match, and 60 % a good one.
 
-Books you started or finished show no percentage. Neither does a book
-Bookclerk has not read closely enough yet, and nobody sees one before they
-have a taste. The number changes as you finish, rate and wish for books.
+Books you started or finished show no percentage, and on Discover and in a
+store search neither do books the library has. A book Bookclerk has not read
+closely enough yet has none either, though a store result can gain one a few
+seconds after it appears, and nobody sees one before they have a taste. The
+number changes as you finish, rate and wish for books.
 
-Sort the Library by **For you** to see the best matches first, or open
-**Filters** and pick **Match with your taste** to see only good ones. To hide
-the percentages, open the account menu, then **Preferences**, and turn off
-**Show how well books match my taste**.
+Series, authors and narrators have one too: the average of their books, once
+Bookclerk knows it for two or more. It is on their pages, in the Library's
+lists of them, and under **Similar series**, **Similar authors** and
+**Similar narrators**.
+
+Sort the Library or a store search by **For you** to see the best matches
+first, or open **Filters** and pick **Match with your taste** to see only
+good ones. To hide the percentages, open the account menu, then
+**Preferences**, and turn off **Show how well books match my taste**.
 
 ## My taste
 
@@ -208,29 +247,87 @@ it is a settled interest or still taking shape. There you can:
    page and on every book's chart.
 2. Say how much a group should count: **Less**, **Usual** or **More**.
    Your rows follow at their next ranking.
-3. **Leave out** a book you don't want to shape your taste. Bookclerk
+3. Open **The books behind it** under a group and **Leave out** a book you
+   don't want to shape your taste. Bookclerk
    works your taste out again without it within a minute or so, and lists
    it under **Left out**, where **Take back** puts it back.
 4. Turn off **Let the library's books fill in while I have few of my
    own**. While you have only a few books, the library's books stand in
    for yours and count for less with each book of your own; with this off, only your own books and
    wishes make your taste.
-5. **Reset my choices** to forget every name, weight and left-out book.
+5. **Reset my choices**, beside the page's name, to forget every name, weight
+   and left-out book. It asks first.
 
 A group keeps your name and weight while it is made of mostly the same
 books. A group that goes away keeps them in case it comes back.
 
+**Closest to your taste at the stores**, at the bottom, shows the books in
+your Discover rows that match your taste best, whichever row they are in.
+Open one to see where to buy it or to wish for it. The row is missing while
+Discover knows no such book.
+
 ## Search every store
 
-The search box at the top searches every store's catalog at once. Each
-recording shows up once, with where to buy it and the best current price,
-even when several stores, or one store under two publishers, sell it.
+The search box at the top of Discover searches every store's catalog at
+once. While you type, the first few books show under the box, each with its
+price and a wishlist button: select one to open its page, or press
+<kbd>Enter</kbd> (or select **See all results**) for the results page. On
+that page the results follow what you type.
+
+Each recording shows up once, with where to buy it and the best current
+price, even when several stores, or one store under two publishers, sell it.
+
+### Choose how results look
+
+Pick a layout beside the search box. Bookclerk remembers it for you on every
+device.
+
+- **Covers**: large covers with the best price, the customer rating and how
+  well the book matches your taste.
+- **List**: one line per book with its narrator, description, genres,
+  length, rating, match with your taste and best price.
+- **Prices**: what each store asks for each book, side by side, with the
+  best price marked, including stores where the search itself did not find
+  the book. A store's member price shows only when you have connected
+  an account there. The layout is missing when your account does not show
+  prices.
+
+Books in your library offer **Play** in the list and the price table, and
+other books a sample and the wishlist. Select the wishlist button again to
+take a book off your wishlist. In **Covers**, the same buttons appear when
+you point at a cover; on a touch screen, open the book for them.
+
+### Narrow the results
+
+1. Select **Filters**. On a wide screen the filters are open beside the
+   results already.
+2. Tick what you want: stores, match with your taste, customer reviews,
+   runtime, genre, author, narrator or series. Two ticks in one group show
+   books that match either; ticks in different groups must all match. Books
+   the stores give no rating stay whatever rating you pick.
+3. Under **Show**, tick **Hide books I have** to leave out books in your
+   library. **Hide Virtual Voice**, which leaves out books read by a
+   computer voice, is ticked to begin with.
+
+The number beside a choice counts the results loaded so far, and grows as
+you scroll. A store you tick is searched even if your preferences leave it
+out.
+
+The page's address keeps your search, filters and order, so you can reload
+it, bookmark it or send it to someone. Going back from a book finds the
+results where you left them. The names after the
+number of results open the pages of the authors and series that the books in
+your library belong to.
+
+### Books you already have
 
 Search also shows books your library already has. Those say **In your
 library**, or **Another edition in your library** when you have the book in
 another recording or from another store. The line names the languages you
 have the book in, such as **Another edition in your library (German)**,
 counting a second language that came inside the same audiobook file.
+
+### Prices and order
 
 Prices take the stores you have connected into account, so a member price
 counts where you are a member.
@@ -239,21 +336,22 @@ When your library has an embedding model, results sorted by relevance are
 ordered by what you asked for as well as by the stores' own ranking, so a
 description such as "a slow mystery in a small town" brings the closest
 titles of each page forward. Between results that match equally well, the
-one closer to your taste comes first. The suggestions under the search box
+one closer to your taste comes first. Sort by **For you** to order each page
+by [how well a book matches](#how-well-a-book-matches) instead. The quick results under the search box
 keep the stores' order.
 
 ## Available through a branch
 
 When your library has [branches](branches.md), a book one of them can supply
 says so: **Available through Riley's branch**, on its Discover card, in
-search results and in its details. Bookclerk matches the book by its store
+search results and on its page. Bookclerk matches the book by its store
 listing, never by title, so search shows it for books your library already
 knows about, such as ones you own, wish for or see on Discover.
 
-To get the book, open its details and choose **Request from Riley's
+To get the book, open its page and choose **Request from Riley's
 branch**. The branch sends it automatically if it still has it, downloading
 it first if needed, and it appears in your library after the branch's next
-sync. If the branch no longer lists the book, the details say so.
+sync. If the branch no longer lists the book, the page says so.
 
 A branch drops off a book within two days of no longer listing it.
 
@@ -262,19 +360,30 @@ A branch drops off a book within two days of no longer listing it.
 Add a book to your wishlist from any card or search result. Your wishlist is
 yours, whichever store the book comes from.
 
+**Wishlist** shows it as covers. Open a cover for
+[the book's page](web-app.md#open-a-book), or press the bin beside its title
+to take it off your list.
+
+- **Ready to play**, at the top, has the books you wished for that are in the
+  library now and that you haven't started. Press **Play** to listen. A wished
+  book stays on your list until you remove it.
+- A cover says when the library has bought its book but not downloaded it
+  yet. Otherwise it shows the best price a store asks, if you may see prices.
+
 A wish is for the kind of recording you picked. If you wish for a
 dramatised edition, owning the narrated one doesn't count: the wish stays
 until the library has a dramatised copy. The wishlist names the kind when
 it isn't an unabridged narration.
 
-## Global queue
+## What everyone wishes for
 
-Beside your list, the **Global queue** shows every book that anyone has on
-their wishlist, with the faces of the people who want it.
+Under your list, **Wished for by everyone** shows every book that anyone has
+on their wishlist, with the faces of the people who want it and the best
+price a store asks. Press **Wishlist** on a row to wish for the book too.
 
 - Books more people want rise to the top.
-- When a book on the queue joins the library in the kind of recording
-  people wished for, it leaves the queue. Wishes for different kinds of
+- When a book on the list joins the library in the kind of recording
+  people wished for, it leaves the list. Wishes for different kinds of
   the same book are separate entries.
 - There is no approval step. Whoever buys books for the household can
   simply work down the list.

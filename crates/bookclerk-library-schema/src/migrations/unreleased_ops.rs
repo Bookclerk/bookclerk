@@ -207,6 +207,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         r"CREATE TABLE IF NOT EXISTS patron_sharing (
         user_id INTEGER PRIMARY KEY,
         places INTEGER NOT NULL DEFAULT 1 CHECK (places IN (0, 1)),
+        reviews INTEGER NOT NULL DEFAULT 1 CHECK (reviews IN (0, 1)),
         stats INTEGER NOT NULL DEFAULT 1 CHECK (stats IN (0, 1)),
         updated_at TEXT NOT NULL,
         FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -787,6 +788,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         preferred_source TEXT,
         resolved_edition_id TEXT,
         cover_url TEXT,
+        named_as TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         FOREIGN KEY(identity_id) REFERENCES portal_identities(id) ON DELETE SET NULL
@@ -959,6 +961,8 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         theme TEXT NOT NULL DEFAULT 'system',
         taste_chart TEXT NOT NULL DEFAULT 'treemap',
         library_layout TEXT NOT NULL DEFAULT 'shelves',
+        store_search_layout TEXT NOT NULL DEFAULT 'covers',
+        discover_layout TEXT NOT NULL DEFAULT 'spotlight',
         show_taste_match INTEGER NOT NULL DEFAULT 1,
         updated_at TEXT NOT NULL,
         FOREIGN KEY(identity_id) REFERENCES portal_identities(id) ON DELETE CASCADE
@@ -3035,6 +3039,16 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_playback_sessions_user ON playback_sessions(user_id, started_at)",
     ),
+    // The books a person put up next in the player, a book once each,
+    // `place` 0 first. The whole list is written at a time.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS playback_queue (
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        work_id TEXT NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+        place INTEGER NOT NULL,
+        PRIMARY KEY (user_id, work_id)
+    )",
+    ),
     // When each person listened, by quarter hour: `slot` is the Unix time in
     // seconds over 900, so the days of any time zone can be added up from
     // whole rows. `session_id` is the play session that heard it, or
@@ -3743,6 +3757,10 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         PRIMARY KEY (user_id, work_id)
     )",
     ),
+    // A book page lists every patron's review of its work.
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_user_reviews_work ON user_reviews(work_id)",
+    ),
     // Store personal-state sync of one store account: whether it runs,
     // the patron it last synced for (a new patron starts over), the store's
     // opaque sync token, and when the last pull and push ran.
@@ -3791,5 +3809,70 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         PRIMARY KEY (plugin_key, account_id, store_ref),
         FOREIGN KEY (plugin_key, account_id) REFERENCES accounts(plugin_key, account_id) ON DELETE CASCADE
     )",
+    ),
+    // A plugin's outside accounts (a Discord user, say) and the patron each
+    // was linked to, by that patron, over a one-time address
+    // (docs/adr/plugin-activity-bindings.md). `label` is how the plugin
+    // named the account when it asked.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS plugin_patron_links (
+        plugin_key TEXT NOT NULL,
+        external_id TEXT NOT NULL,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        label TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (plugin_key, external_id)
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_plugin_patron_links_user ON plugin_patron_links(user_id)",
+    ),
+    // The one-time address a plugin was last given for an outside account:
+    // the SHA-256 of its token, never the token. Asking again replaces it,
+    // confirming it removes it, and expired rows go when the next one is
+    // made. `expires_at_ms` is in Unix milliseconds.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS plugin_patron_link_requests (
+        plugin_key TEXT NOT NULL,
+        external_id TEXT NOT NULL,
+        token_hash TEXT NOT NULL,
+        label TEXT NOT NULL,
+        expires_at_ms INTEGER NOT NULL,
+        PRIMARY KEY (plugin_key, external_id)
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE UNIQUE INDEX IF NOT EXISTS idx_plugin_patron_link_requests_token
+        ON plugin_patron_link_requests(token_hash)",
+    ),
+    // When a patron last took a review back, for as long as they have not
+    // written another: a plugin's older change must not bring it back.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS removed_reviews (
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        work_id TEXT NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+        removed_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, work_id)
+    )",
+    ),
+    // What plugins changed for each patron through the `ACTIVITY` binding,
+    // for the patron to see: one row per plugin, kind of change and subject
+    // (a work, series or person id), with how often and when it last
+    // changed. `title` is the subject's name at that time.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS plugin_patron_changes (
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        plugin_key TEXT NOT NULL,
+        action TEXT NOT NULL,
+        subject_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        changes INTEGER NOT NULL DEFAULT 1,
+        changed_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, plugin_key, action, subject_id)
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_plugin_patron_changes_recent
+        ON plugin_patron_changes(user_id, changed_at)",
     ),
 ];

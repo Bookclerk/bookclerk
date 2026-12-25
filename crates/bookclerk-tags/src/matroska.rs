@@ -447,7 +447,7 @@ fn languages_named(kids: &[(u32, &[u8])], legacy: u32, bcp47: u32) -> Vec<String
 /// and the ISO 639-2 `spa`): the host's normalization, else the primary
 /// subtag in lower case.
 fn language_key(tag: &str) -> String {
-    bookclerk_resolve::language::normalize_language(tag).unwrap_or_else(|| {
+    bookclerk_language::normalize_language(tag).unwrap_or_else(|| {
         tag.split('-')
             .next()
             .unwrap_or_default()

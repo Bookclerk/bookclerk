@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { Actions, CopyBox, Group, PageMessages, Row } from "@/components/settings/rows";
 import { Button } from "@/components/ui/button";
 import {
   deleteDiagnosticsReport,
@@ -147,7 +148,7 @@ export function DiagnosticsReportPanel({ lookup }: DiagnosticsReportPanelProps) 
           .
         </p>
       ) : null}
-      {lookup.deleted_at_unix_ms !== null ? (
+      {lookup.deleted_at_unix_ms ? (
         <p>
           You deleted the stored copy on {formatReportTime(lookup.deleted_at_unix_ms)}. Its summary
           and issue links stay.
@@ -181,6 +182,17 @@ export function DiagnosticsReportPanel({ lookup }: DiagnosticsReportPanelProps) 
   );
 }
 
+/** What made a report leave, by the name the collector stores. */
+const TRIGGERS: Readonly<Record<string, string>> = {
+  crash: "After a crash",
+  panic: "After a crash",
+  error_burst: "Many errors at once",
+  slow_burst: "Many slow answers at once",
+  job_failed: "A job failed",
+  cli_error: "A command failed",
+  cli_manual: "Sent by hand",
+};
+
 /** What one report row shows below itself. */
 type RowState =
   | { kind: "loading" }
@@ -197,7 +209,6 @@ type RowState =
 export function DiagnosticsReportsList() {
   const [reports, setReports] = useState<DiagnosticsReport[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState<string | null>(null);
   const [rows, setRows] = useState<Record<string, RowState>>({});
 
   const setRow = useCallback((id: string, state: RowState | null) => {
@@ -234,15 +245,6 @@ export function DiagnosticsReportsList() {
     };
   }, []);
 
-  async function copy(text: string) {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(text);
-    } catch {
-      setCopied(null);
-    }
-  }
-
   async function view(id: string) {
     if (rows[id]?.kind === "shown") {
       setRow(id, null);
@@ -276,142 +278,107 @@ export function DiagnosticsReportsList() {
     }
   }
 
+  let body: ReactNode;
   if (error) {
-    return (
-      <div className="flex items-center justify-between gap-3 py-3 text-sm text-ink/70">
-        <span>{error}</span>
-        <Button type="button" variant="secondary" className="text-sm" onClick={() => void load()}>
+    body = (
+      <div className="flex min-h-14 flex-wrap items-center justify-between gap-3 py-2.5">
+        <p role="alert">{error}</p>
+        <Button type="button" variant="secondary" onClick={() => void load()}>
           Try again
         </Button>
       </div>
     );
-  }
-  if (reports === null) {
-    return <p className="py-3 text-sm text-ink/70">Loading the report history…</p>;
-  }
-  if (reports.length === 0) {
-    return <p className="py-3 text-sm text-ink/70">This install has not sent a report yet.</p>;
+  } else if (reports === null) {
+    body = <p className="py-4 text-ink/70">Loading…</p>;
+  } else if (reports.length === 0) {
+    body = <p className="py-4 text-ink/70">None yet.</p>;
+  } else {
+    body = reports.map((r) => {
+      const row = rows[r.report_id];
+      const code = r.access_code;
+      const deleted = Boolean(r.deleted_at_unix_ms);
+      const waiting = row?.kind === "loading" || row?.kind === "deleting";
+      return (
+        <Row
+          key={r.report_id}
+          label={formatReportTime(r.sent_at_unix_ms)}
+          sub={`${TRIGGERS[r.trigger] ?? r.trigger.replaceAll("_", " ")}, version ${r.version}`}
+          value={deleted ? "Deleted" : undefined}
+        >
+          <CopyBox label="Report ID" value={r.report_id} />
+          {code ? <CopyBox label="Access code" value={code} /> : null}
+          {row?.kind === "shown" ? <DiagnosticsReportPanel lookup={row.lookup} /> : null}
+          {row?.kind === "error" ? <PageMessages error={row.message} /> : null}
+          {row?.kind === "confirm" || row?.kind === "deleting" ? (
+            <div className="flex flex-col gap-2.5 rounded-lg bg-brick/10 px-3.5 py-3">
+              <p>Delete what was sent? Its summary and issue links stay, so it still counts.</p>
+              <Actions>
+                <Button
+                  type="button"
+                  variant="danger"
+                  disabled={row.kind === "deleting"}
+                  onClick={() => void remove(r.report_id)}
+                >
+                  {row.kind === "deleting" ? "Deleting…" : "Delete report"}
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  disabled={row.kind === "deleting"}
+                  onClick={() => setRow(r.report_id, null)}
+                >
+                  Cancel
+                </Button>
+              </Actions>
+            </div>
+          ) : null}
+          <Actions>
+            {code ? (
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={waiting}
+                onClick={() => void view(r.report_id)}
+              >
+                {row?.kind === "shown" ? "Hide" : row?.kind === "loading" ? "Loading…" : "View"}
+              </Button>
+            ) : null}
+            <a
+              className="inline-flex min-h-10 items-center rounded-sm px-2 font-semibold text-teal-text underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-teal"
+              href={diagnosticsIssueSearchUrl(r.report_id)}
+              target="_blank"
+              rel="noreferrer noopener"
+            >
+              Find the issue
+            </a>
+            {code && !deleted && row?.kind !== "confirm" && row?.kind !== "deleting" ? (
+              <Button
+                type="button"
+                variant="ghost"
+                className="text-brick-text"
+                disabled={waiting}
+                onClick={() => setRow(r.report_id, { kind: "confirm" })}
+              >
+                Delete what was sent
+              </Button>
+            ) : null}
+          </Actions>
+        </Row>
+      );
+    });
   }
   return (
-    <div className="py-3">
-      <p className="mb-2 text-xs text-ink/70">
-        View reads a report back from the collector with the issues tracking it. Delete removes the
-        collector's copy and keeps its summary and issue links. If this app cannot start, the ID and
-        access code (also in <code>diagnostics/reports.json</code>) open the collector's lookup
-        page.
-      </p>
-      <ul className="divide-y divide-ink/10">
-        {reports.map((r) => {
-          const row = rows[r.report_id];
-          const code = r.access_code;
-          const deleted = r.deleted_at_unix_ms !== null;
-          return (
-            <li key={r.report_id} className="py-2">
-              <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
-                <div className="min-w-0 space-y-0.5">
-                  <code className="block break-all font-mono text-xs text-ink">{r.report_id}</code>
-                  <span className="block text-xs text-ink/70">
-                    {formatReportTime(r.sent_at_unix_ms)} · {r.trigger} · {r.version}
-                    {code ? (
-                      <>
-                        {" · code "}
-                        <code className="font-mono text-ink/70">{code}</code>
-                      </>
-                    ) : null}
-                    {deleted ? " · deleted" : null}
-                  </span>
-                </div>
-                <div className="flex shrink-0 flex-wrap items-center gap-2">
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    className="text-xs"
-                    onClick={() => void copy(r.report_id)}
-                  >
-                    {copied === r.report_id ? "Copied" : "Copy ID"}
-                  </Button>
-                  {code ? (
-                    <>
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        className="text-xs"
-                        onClick={() => void copy(code)}
-                      >
-                        {copied === code ? "Copied" : "Copy code"}
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        className="text-xs"
-                        disabled={row?.kind === "loading" || row?.kind === "deleting"}
-                        onClick={() => void view(r.report_id)}
-                      >
-                        {row?.kind === "shown"
-                          ? "Hide"
-                          : row?.kind === "loading"
-                            ? "Loading…"
-                            : "View"}
-                      </Button>
-                      {deleted ? null : (
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          className="text-xs"
-                          disabled={row?.kind === "deleting"}
-                          onClick={() => setRow(r.report_id, { kind: "confirm" })}
-                        >
-                          Delete
-                        </Button>
-                      )}
-                    </>
-                  ) : null}
-                  <a
-                    className="text-xs text-teal-text underline-offset-2 hover:underline"
-                    href={diagnosticsIssueSearchUrl(r.report_id)}
-                    target="_blank"
-                    rel="noreferrer noopener"
-                  >
-                    Find the issue
-                  </a>
-                </div>
-              </div>
-              {row?.kind === "shown" ? <DiagnosticsReportPanel lookup={row.lookup} /> : null}
-              {row?.kind === "confirm" || row?.kind === "deleting" ? (
-                <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-ink/70">
-                  <span>
-                    Delete the collector's copy of this report? Its summary and issue links stay, so
-                    it still counts.
-                  </span>
-                  <Button
-                    type="button"
-                    className="text-xs"
-                    disabled={row.kind === "deleting"}
-                    onClick={() => void remove(r.report_id)}
-                  >
-                    {row.kind === "deleting" ? "Deleting…" : "Delete report"}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    className="text-xs"
-                    disabled={row.kind === "deleting"}
-                    onClick={() => setRow(r.report_id, null)}
-                  >
-                    Cancel
-                  </Button>
-                </div>
-              ) : null}
-              {row?.kind === "error" ? (
-                <p className="mt-2 text-xs font-medium text-brick-text" role="alert">
-                  {row.message}
-                </p>
-              ) : null}
-            </li>
-          );
-        })}
-      </ul>
-    </div>
+    <Group
+      title="Reports sent"
+      sub={
+        <>
+          Open one to read it back with the issues that track it. If Bookclerk cannot start, the
+          same IDs and access codes are in <code>diagnostics/reports.json</code>.
+        </>
+      }
+    >
+      {body}
+    </Group>
   );
 }
 

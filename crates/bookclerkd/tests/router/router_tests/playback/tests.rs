@@ -548,6 +548,28 @@ async fn the_window_listens_as_its_own_patron() {
     assert_eq!(close.status, StatusCode::OK, "{}", close.json());
     let sam = get(&world, "/api/playback/progress", Some(&world.sam)).await;
     assert_eq!(sam.json()["items"].as_array().unwrap().len(), 0);
+
+    // Riley's places are Riley's, but a review is written as Sam, so the
+    // choice about reviews is Sam's.
+    let answer = as_window(send(
+        &world,
+        Method::PATCH,
+        "/api/sharing/me",
+        Some(&elevated),
+        Some(json!({"places": false, "reviews": false})),
+        None,
+    ))
+    .await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+    assert_eq!(answer.json()["reviews"]["me"], false);
+    for (user, places, reviews) in [(world.riley_id, false, true), (sam_id, true, false)] {
+        for (share, shares) in [
+            (bookclerk_library::PatronShare::Places, places),
+            (bookclerk_library::PatronShare::Reviews, reviews),
+        ] {
+            assert_eq!(world.store.shares(user, share).await.unwrap(), shares);
+        }
+    }
 }
 
 /// One second of a 16-bit mono WAV at 8 kHz.
@@ -594,7 +616,7 @@ async fn the_window_player_decodes_a_track_through_the_stream_route() {
     .await
     .unwrap_err();
     assert_eq!(not_a_track, crate::embedded::TrackError::NotATrack);
-    if !bookclerk_media::pool().is_isolated() {
+    if !bookclerk_media::pool().has_worker() {
         assert!(
             std::env::var_os("BOOKCLERK_REQUIRE_TEST_GUESTS").is_none(),
             "the media worker is not built"
@@ -1189,12 +1211,7 @@ async fn each_language_of_a_file_plays_on_its_own() {
     use bookclerk_tags::StreamRole;
     use sea_orm::ConnectionTrait as _;
     let _dek = crate::auth::tests::process_dek_lock().await;
-    bookclerk_media::replace_pool(bookclerk_media::MediaPool::new(
-        bookclerk_media::MediaPoolConfig {
-            confinement: bookclerk_media::Confinement::Off,
-            ..bookclerk_media::MediaPoolConfig::default()
-        },
-    ));
+    bookclerk_media::replace_pool(bookclerk_codecs::in_process_pool());
     let world = world().await;
     let scratch = tempfile::tempdir().unwrap();
     let fixture = scratch.path().join("two.m4b");
@@ -1774,7 +1791,7 @@ async fn patrons_see_each_others_place_until_one_of_them_hides() {
     assert_eq!(bad.status, StatusCode::BAD_REQUEST);
     assert_eq!(
         get(&world, "/api/sharing", None).await.json(),
-        json!({"places": {"library": true, "me": null}, "stats": {"library": true, "me": null}})
+        json!({"places": {"library": true, "me": null}, "reviews": {"library": true, "me": null}, "stats": {"library": true, "me": null}})
     );
 
     // Sam hides: neither sees the other.
@@ -1801,7 +1818,7 @@ async fn patrons_see_each_others_place_until_one_of_them_hides() {
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
     assert_eq!(
         answer.json(),
-        json!({"places": {"library": true, "me": false}, "stats": {"library": true, "me": true}})
+        json!({"places": {"library": true, "me": false}, "reviews": {"library": true, "me": true}, "stats": {"library": true, "me": true}})
     );
     let body = get(&world, &uri, Some(riley)).await.json();
     assert_eq!(body["patrons"], json!([]));
@@ -1827,14 +1844,17 @@ async fn patrons_see_each_others_place_until_one_of_them_hides() {
     assert_eq!(answer.status, StatusCode::FORBIDDEN);
     let answer = patch("/api/sharing/library", None, off).await;
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
-    assert_eq!(answer.json(), json!({"places": false, "stats": true}));
+    assert_eq!(
+        answer.json(),
+        json!({"places": false, "reviews": true, "stats": true})
+    );
     let body = get(&world, &uri, Some(riley)).await.json();
     assert_eq!(body["enabled"], false);
     assert_eq!(body["you"], Value::Null);
     assert_eq!(body["patrons"], json!([]));
     assert_eq!(
         get(&world, "/api/sharing", Some(riley)).await.json(),
-        json!({"places": {"library": false, "me": true}, "stats": {"library": true, "me": true}})
+        json!({"places": {"library": false, "me": true}, "reviews": {"library": true, "me": true}, "stats": {"library": true, "me": true}})
     );
     patch("/api/sharing/library", None, json!({"places": true})).await;
 
@@ -1855,4 +1875,118 @@ async fn patrons_see_each_others_place_until_one_of_them_hides() {
     .unwrap();
     let answer = get(&world, &uri, Some(riley)).await;
     assert_eq!(answer.status, StatusCode::NOT_FOUND);
+}
+
+/// The body of a request that changes what is up next.
+fn up_next(works: &[&str]) -> Option<Value> {
+    Some(json!({"works": works}))
+}
+
+/// What a member put up next follows them to every page, holds only books
+/// they may see, and is theirs alone.
+#[tokio::test]
+async fn a_member_keeps_books_up_next() {
+    use bookclerk_control_plane::{
+        set_patron_scope, PatronScope, RuleEffect, ScopeField, ScopeRule,
+    };
+    const URI: &str = "/api/playback/queue";
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let world = world().await;
+    let (riley, sam) = (world.riley.as_str(), world.sam.as_str());
+    let mut works = Vec::new();
+    for (asin, title, author) in [
+        ("B0UPNEXT01", "First", "Ann Author"),
+        ("B0UPNEXT02", "Second", "Bo Writer"),
+    ] {
+        let id = edition(&world, asin, title, author, None).await;
+        let edition = world.store.playback_edition(&id).await.unwrap().unwrap();
+        works.push(edition.work_id.unwrap());
+    }
+    let (first, second) = (works[0].as_str(), works[1].as_str());
+    let put = |cookie: Option<String>, body: Option<Value>| {
+        let world = &world;
+        async move { send(world, Method::PUT, URI, cookie.as_deref(), body, None).await }
+    };
+    let titles = |answer: Answer| {
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+        answer.json()["works"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|work| work["title"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+
+    assert!(titles(get(&world, URI, Some(riley)).await).is_empty());
+    let answer = put(Some(riley.into()), up_next(&[second, "gone", first])).await;
+    assert_eq!(titles(answer), ["Second", "First"]);
+    assert_eq!(
+        titles(get(&world, URI, Some(riley)).await),
+        ["Second", "First"]
+    );
+    assert!(titles(get(&world, URI, Some(sam)).await).is_empty());
+
+    // Refused: a book twice, a body with something else, and the operator.
+    let answer = put(Some(riley.into()), up_next(&[first, first])).await;
+    assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+    let answer = put(Some(riley.into()), Some(json!({"books": []}))).await;
+    assert!(answer.status.is_client_error());
+    assert_eq!(get(&world, URI, None).await.status, StatusCode::FORBIDDEN);
+    let answer = put(None, up_next(&[first])).await;
+    assert_eq!(answer.status, StatusCode::FORBIDDEN);
+
+    // A book that left the member's scope is not listed, nor taken in.
+    set_patron_scope(
+        &world.store,
+        world.riley_id,
+        Some(PatronScope {
+            rules: vec![ScopeRule {
+                effect: RuleEffect::Exclude,
+                field: ScopeField::Author,
+                value: "Ann Author".into(),
+            }],
+            ..PatronScope::default()
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(titles(get(&world, URI, Some(riley)).await), ["Second"]);
+    let answer = put(Some(riley.into()), up_next(&[first, second])).await;
+    assert_eq!(titles(answer), ["Second"]);
+}
+
+/// The history lists where each sitting stopped on the timeline that plays
+/// now, for the member who listened only.
+#[tokio::test]
+async fn a_member_finds_where_they_stopped() {
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let world = world().await;
+    let (riley, sam) = (world.riley.as_str(), world.sam.as_str());
+    let book = edition(&world, "B0HEARD001", "First", "Ann Author", None).await;
+    let uri = format!("/api/library/editions/{book}/history");
+    let answer = get(&world, &uri, Some(riley)).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+    assert_eq!(answer.json(), json!({"places": []}));
+
+    listened(&world, world.riley_id, &book, 200_000).await;
+    listened(&world, world.riley_id, &book, 500_000).await;
+    let body = get(&world, &uri, Some(riley)).await.json();
+    let places = body["places"].as_array().unwrap();
+    assert_eq!(places.len(), 2, "{body}");
+    assert_eq!(places[0]["position_ms"], 500_000);
+    assert_eq!(places[0]["player"], "app");
+    assert_eq!(places[0]["player_name"], "App");
+    assert_eq!(places[1]["position_ms"], 200_000);
+    assert!(places[0]["at"].as_str() >= places[1]["at"].as_str());
+
+    let body = get(&world, &uri, Some(sam)).await.json();
+    assert_eq!(body, json!({"places": []}), "each their own");
+    assert_eq!(get(&world, &uri, None).await.status, StatusCode::FORBIDDEN);
+    let bad = get(&world, &format!("{uri}?language=Spanish"), Some(riley)).await;
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST);
+    let gone = "/api/library/editions/00000000-0000-4000-8000-000000000000/history";
+    assert_eq!(
+        get(&world, gone, Some(riley)).await.status,
+        StatusCode::NOT_FOUND
+    );
 }

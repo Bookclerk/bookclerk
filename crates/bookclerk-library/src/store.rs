@@ -32,10 +32,11 @@ use crate::entities::{
 };
 use crate::error::{LibraryError, Result};
 use crate::models::{
-    user_prefs_key, AccountRecord, AcquireStatus, AcquireStatusCounts, GlobalQueueEntry,
-    LibraryLayout, ListeningProgressRecord, OidcClientRecord, PortalIdentity, QueueWisher,
-    RequestStatus, StoredPasskey, TasteChart, TitleRequestRecord, TitleRequestSourceRecord,
-    UserPreferences, UserPreferencesEdit, UserRecord, UserRole, UserStatus,
+    user_prefs_key, AccountRecord, AcquireStatus, AcquireStatusCounts, DiscoverLayout,
+    GlobalQueueEntry, LibraryLayout, ListeningProgressRecord, OidcClientRecord, PortalIdentity,
+    QueueWisher, RequestStatus, StoreSearchLayout, StoredPasskey, TasteChart, TitleRequestRecord,
+    TitleRequestSourceRecord, UserPreferences, UserPreferencesEdit, UserRecord, UserRole,
+    UserStatus,
 };
 use crate::store_support::{batch, Bump, LiveTopic};
 use crate::wishlist_merge::apply_merged_sources;
@@ -801,6 +802,57 @@ impl LibraryStore {
         Ok(())
     }
 
+    /// Sets whether scheduled scans include an account that is still
+    /// connected, as the person it belongs to asked.
+    ///
+    /// One batch checks the link, writes the switch and tells open Accounts
+    /// pages, so an account unlinked meanwhile is left alone.
+    ///
+    /// # Arguments
+    ///
+    /// * `identity_id` - The portal identity the account must be linked to.
+    ///
+    /// # Returns
+    ///
+    /// False, with nothing changed, when the account is revoked, gone or not
+    /// linked to the identity: its scanning stays off until it is connected
+    /// again.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the write fails.
+    pub async fn set_connected_scan_enabled(
+        &self,
+        identity_id: i64,
+        plugin_key: &str,
+        account_id: &str,
+        scan_enabled: bool,
+    ) -> Result<bool> {
+        let linked = sea_orm::sea_query::Query::select()
+            .column(account_links::Column::AccountId)
+            .from(account_links::Entity)
+            .and_where(account_links::Column::IdentityId.eq(identity_id))
+            .and_where(account_links::Column::PluginKey.eq(plugin_key))
+            .to_owned();
+        let update = accounts::Entity::update_many()
+            .col_expr(
+                accounts::Column::ScanEnabled,
+                sea_orm::sea_query::Expr::value(i64::from(scan_enabled)),
+            )
+            .col_expr(
+                accounts::Column::UpdatedAt,
+                sea_orm::sea_query::Expr::value(now_str()),
+            )
+            .filter(accounts::Column::PluginKey.eq(plugin_key))
+            .filter(accounts::Column::AccountId.eq(account_id))
+            .filter(accounts::Column::AccountId.in_subquery(linked))
+            .filter(accounts::Column::ConnectionStatus.ne("revoked"));
+        let changed = self
+            .exec_bumped(update, LiveTopic::Accounts, Bump::Always)
+            .await?;
+        Ok(changed > 0)
+    }
+
     /// Mark bookstore credentials active again (after reconnect).
     ///
     /// # Errors
@@ -1455,6 +1507,11 @@ impl LibraryStore {
             .map_err(LibraryError::Orm)?;
         crate::entities::user_work_tags::Entity::delete_many()
             .filter(crate::entities::user_work_tags::Column::UserId.eq(id))
+            .exec(txn)
+            .await
+            .map_err(LibraryError::Orm)?;
+        crate::entities::playback_queue::Entity::delete_many()
+            .filter(crate::entities::playback_queue::Column::UserId.eq(id))
             .exec(txn)
             .await
             .map_err(LibraryError::Orm)?;
@@ -5620,6 +5677,27 @@ impl LibraryStore {
         work: Option<&WishWork>,
         origin: personal_events::ChangeOrigin<'_>,
     ) -> Result<TitleRequestRecord> {
+        let book = work.map_or(WishBook::Described, WishBook::Known);
+        self.create_wish(req, book, origin).await
+    }
+
+    /// Creates a wishlist row for `book`, as
+    /// [`Self::create_title_request_for`] says.
+    ///
+    /// A wish for a [`WishBook::Unplaced`] book is always a row of its own:
+    /// its title may match a wish for another recording of the work, and
+    /// which one was meant is not known until a store placed it. The drain
+    /// that places it folds it into that wish when they are the same.
+    ///
+    /// # Errors
+    ///
+    /// Returns a crate error when the database operation fails or inputs are invalid.
+    async fn create_wish(
+        &self,
+        req: &NewTitleRequest,
+        book: WishBook<'_>,
+        origin: personal_events::ChangeOrigin<'_>,
+    ) -> Result<TitleRequestRecord> {
         let decoded;
         let req = if req.needs_html_entity_decode() {
             decoded = {
@@ -5638,9 +5716,9 @@ impl LibraryStore {
             .unwrap_or_else(|| Uuid::new_v4().to_string());
         // The wish names its work; wishing twice for one work in one kind
         // of recording is one wish.
-        let (work_id, edition_id) = match work {
-            Some(work) => (work.work_id.clone(), work.edition_id.clone()),
-            None => {
+        let (work_id, edition_id) = match &book {
+            WishBook::Known(work) => (work.work_id.clone(), work.edition_id.clone()),
+            WishBook::Described | WishBook::Unplaced(_) => {
                 self.work_for_wish(&crate::TitleQuery {
                     title: &req.title,
                     authors: req.authors.as_deref(),
@@ -5671,7 +5749,12 @@ impl LibraryStore {
                     .await?
                     .contains_key(edition),
             };
+        // An identifier that did reach an edition places the book after all.
+        let unplaced = matches!(book, WishBook::Unplaced(_)) && edition_id.is_none();
         for _ in 0..3 {
+            if unplaced {
+                break;
+            }
             let found = if provisional {
                 self.find_open_trackless_wish(req.identity_id, &work_id)
                     .await?
@@ -5709,6 +5792,14 @@ impl LibraryStore {
                 .await;
         }
 
+        // Written with the row, so no other wish takes it for a wish for any
+        // recording in between.
+        let named_as = match book {
+            WishBook::Unplaced(name) => Some(
+                serde_json::to_string(&[name]).map_err(|err| LibraryError::Other(err.into()))?,
+            ),
+            WishBook::Known(_) | WishBook::Described => None,
+        };
         let am = title_requests::ActiveModel {
             id: NotSet,
             uuid: Set(uuid),
@@ -5720,6 +5811,7 @@ impl LibraryStore {
             preferred_source: NotSet,
             resolved_edition_id: Set(req.resolved_edition_id.clone()),
             cover_url: Set(req.cover_url.clone()),
+            named_as: Set(named_as),
             created_at: Set(now.clone()),
             updated_at: Set(now),
         };
@@ -6209,6 +6301,9 @@ impl LibraryStore {
     /// whatever track it names, and a new wish for one track returns their
     /// wish for any recording when they have no wish for that track.
     ///
+    /// A wish a plugin made by a name no store has placed yet is passed
+    /// over: which recording it is for is not known.
+    ///
     /// # Arguments
     ///
     /// * `identity_id` - The wisher's portal identity; `None` for the operator.
@@ -6294,6 +6389,7 @@ impl LibraryStore {
             query = query.filter(title_requests::Column::Uuid.ne(uuid));
         }
         let mut rows = query.all(&self.db).await.map_err(LibraryError::Orm)?;
+        rows.retain(|row| row.edition_id.is_some() || row.named_as.is_none());
         if rows.is_empty() {
             return Ok(None);
         }
@@ -6807,6 +6903,8 @@ impl LibraryStore {
                  discover_excluded_sources_json = COALESCE(?, discover_excluded_sources_json), \
                  theme = COALESCE(?, theme), taste_chart = COALESCE(?, taste_chart), \
                  library_layout = COALESCE(?, library_layout), \
+                 store_search_layout = COALESCE(?, store_search_layout), \
+                 discover_layout = COALESCE(?, discover_layout), \
                  show_taste_match = COALESCE(?, show_taste_match), updated_at = ? \
                  WHERE subject_key = ?",
                 vec![
@@ -6818,6 +6916,8 @@ impl LibraryStore {
                     batch::text_opt(appearance.as_deref()),
                     batch::text_opt(edit.taste_chart.map(TasteChart::as_str)),
                     batch::text_opt(edit.library_layout.map(LibraryLayout::as_str)),
+                    batch::text_opt(edit.store_search_layout.map(StoreSearchLayout::as_str)),
+                    batch::text_opt(edit.discover_layout.map(DiscoverLayout::as_str)),
                     batch::int_opt(edit.show_taste_match.map(i64::from)),
                     batch::text(&now),
                     batch::text(subject_key),
@@ -7201,6 +7301,17 @@ pub struct WishWork {
     pub work_id: String,
     /// `editions.id` the listing is an edition of.
     pub edition_id: Option<String>,
+}
+
+/// How a new wish names its book.
+enum WishBook<'a> {
+    /// A work the library has, as the caller looked it up.
+    Known(&'a WishWork),
+    /// By the wish's title, authors and identifiers alone.
+    Described,
+    /// By a name a plugin gave that no store has placed yet. The name is
+    /// kept with the wish, so the same name finds it again.
+    Unplaced(crate::models::WishName),
 }
 
 /// Input for upserting a per-storefront wishlist snapshot.
@@ -7671,6 +7782,8 @@ fn map_user_preferences(m: user_preferences::Model) -> UserPreferences {
         theme: crate::normalize_theme(&m.theme),
         taste_chart: TasteChart::from_stored(&m.taste_chart),
         library_layout: LibraryLayout::from_stored(&m.library_layout),
+        store_search_layout: StoreSearchLayout::from_stored(&m.store_search_layout),
+        discover_layout: DiscoverLayout::from_stored(&m.discover_layout),
         show_taste_match: m.show_taste_match != 0,
         updated_at: parse_dt(&m.updated_at),
     }
@@ -7761,6 +7874,12 @@ fn map_request(m: title_requests::Model) -> TitleRequestRecord {
         language: None,
         store_editions: Vec::new(),
         purchase_hints: Vec::new(),
+        // An unreadable list only makes the wish harder to name again.
+        named_as: m
+            .named_as
+            .as_deref()
+            .and_then(|names| serde_json::from_str(names).ok())
+            .unwrap_or_default(),
         created_at: parse_dt(&m.created_at),
         updated_at: parse_dt(&m.updated_at),
     }
@@ -8047,12 +8166,18 @@ test_visible_mod! {
     mod notifications;
     mod overrides;
     mod pacing;
+    mod patron_activity;
+    mod patron_activity_lists;
+    mod plugin_library;
+    mod patron_links;
     mod patron_places;
+    mod patron_reviews;
     mod person_records;
     mod personal_events;
     mod personal_merge;
     mod personal_request;
     mod playback;
+    mod playback_queue;
     mod playback_request;
     mod player_cards;
     mod player_catalog;
@@ -8160,8 +8285,8 @@ pub use person_records::{
 };
 pub use preferences_request::{parse_preferences_patch, PatchPreferencesBody};
 pub use recording_tracks::{
-    default_track, group_by_track, wish_satisfied, HeldTracks, RecordingKind, RecordingTrack,
-    TrackGroup, TrackWork, WorkRecording,
+    default_track, furthest_acquire, group_by_track, wish_satisfied, HeldEdition, HeldTracks,
+    RecordingKind, RecordingTrack, TrackGroup, TrackWork, WorkRecording,
 };
 pub use recovery_codes::RecoveryCodeIssue;
 pub use recovery_requests::{

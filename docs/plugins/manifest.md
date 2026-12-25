@@ -96,6 +96,7 @@ binding = "DB"
 type = "book_acquired"
 schema_versions = [1]
 supports_suspend = false
+reason = "Counts new books."    # shown to the operator, who may turn it down
 
 # Optional: CLI help without spawning (describe / cliDescribe win at invoke)
 [cli]
@@ -385,8 +386,8 @@ required = true
 - `formats`: the bodies the service shows, from `text`, `markdown` and
   `html`. Must include `text`. Defaults to `["text"]`.
 - `deliverability_check`: whether the plugin answers
-  `checkDeliverability`, which puts a **Check deliverability** button on
-  the instance's settings page. Defaults to false.
+  `checkDeliverability`, which puts **Does the mail arrive** on the
+  instance's page in Settings. Defaults to false.
 - `[[notifier.address_fields]]`: the fields of a personal address, at most
   16, required exactly when `destinations` names `personal`. `key` is
   `[a-z][a-z0-9_]{0,63}` and unique; `label` is shown to the patron;
@@ -643,6 +644,103 @@ The isolate runs at that applied date.
 - `[[webhooks]]` asks the host to take requests from outside services
   for each instance and keep them until the plugin pulls them
   (`env.WEBHOOKS`; see [Inbound webhooks](abi.md#inbound-webhooks-webhooks)).
+- `[bindings.activity.*]` and `[bindings.patrons]` ask to look up and change
+  what patrons do (`env.ACTIVITY` and `env.PATRONS`), and
+  `[bindings.library.*]` and `[bindings.discover.*]` to look up books and
+  ask for downloads (`env.LIBRARY` and `env.DISCOVER`; see
+  [below](#bindings-calls-into-the-library)).
+
+### `[bindings]` (calls into the library)
+
+A row here gives the plugin one part of
+[`env.ACTIVITY`](abi.md#what-patrons-do-envactivity),
+[`env.PATRONS`](abi.md#patrons-and-their-outside-accounts-envpatrons),
+[`env.LIBRARY`](abi.md#what-the-library-has-envlibrary) or
+[`env.DISCOVER`](abi.md#stores-and-recommendations-envdiscover). Each
+row asks the operator for the
+[scope](capabilities.md#scopes-what-a-plugin-learns-and-sends) of the same
+name, once per access:
+
+```toml
+[bindings.activity.wishlist]
+access = ["read", "write"]
+required = true
+reason = "Answers /wish and /wishlist in your chat."
+identity = { reason = "Shows each person only their own wishes." }
+
+[bindings.patrons]
+access = ["write"]
+reason = "Links chat accounts to patrons who confirm it."
+
+[bindings.library.books]
+access = ["read"]
+reason = "Answers /book in your chat."
+```
+
+| Key | On | Meaning |
+| --- | --- | --- |
+| `access` | Every row | `read` to look things up, `write` to change them, or both. |
+| `reason` | Every row | One line for the consent screen, at most 300 characters. |
+| `required` | Every row | `true` when the plugin can't run without the row. Needs a `reason`. |
+| `identity` | `activity.*`, `library.holdings` | Also ask whose entry each one is: `{ required, reason }`. Only with `read`. |
+
+- The parts of `activity` are `wishlist`, `follows`, `progress`, `ratings`
+  and `reviews`. `patrons` has no parts, and no `identity`: it always names
+  someone.
+- The parts of `library` are `books`, `downloads` and `holdings`, and those
+  of `discover` are `search` and `shelves`. All of them only take `read`,
+  except `library.downloads`, whose `write` asks for downloads.
+- A row and an [event](#events-events-a-plugin-receives-and-sends) of the
+  same area share one scope, so the operator sees one line for both.
+- `bookclerk-plugin check` looks for the calls in your sources. It warns
+  about a call no row covers and about a row nothing uses. It can miss a call
+  made in an unusual way, so the rows are what counts.
+- While a row is there, no other binding can have its name: `ACTIVITY`,
+  `PATRONS`, `LIBRARY` or `DISCOVER`.
+
+### `[events]` (events a plugin receives and sends)
+
+`[[events.consumers]]` rows are the events the plugin's `event(batch)`
+handler receives, and `[[events.producers]]` rows are the ones it sends with
+`env.EVENTS.publish`. Each row asks the operator for a
+[scope](capabilities.md#scopes-what-a-plugin-learns-and-sends); you declare
+the event, and the host works out the scope.
+
+```toml
+[[events.consumers]]
+type = "book_acquired"
+required = true
+reason = "Tells your player to look for the new book."
+
+[[events.consumers]]
+type = "progress_finished"
+reason = "Moves finished books to your archive shelf."
+identity = { reason = "Picks the shelf of the patron who finished it." }
+
+[[events.consumers]]
+type = "price_dropped"                       # another plugin's event
+from = ["platform:bookclerk/source-chirp"]   # only from this plugin
+
+[[events.producers]]
+type = "shelf_moved"
+reason = "Lets other plugins follow your shelves."
+```
+
+| Key | On | Meaning |
+| --- | --- | --- |
+| `type` | Both | The event. A consumer may name a [host event](abi.md#host-events) or a plugin's; a producer only its own. |
+| `reason` | Both | One line for the consent screen, at most 300 characters. Say what the operator gets from it. |
+| `required` | Both | `true` when the plugin can't run without it. Needs a `reason`. Default `false`: the operator may turn it down. |
+| `identity` | Consumers | Also ask who each event is about: `{ required, reason }`. Leave it out unless you use it. See [Who an event is about](abi.md#who-an-event-is-about). |
+| `from` | Consumers | Plugin keys whose events you want, at most 16. Only for a plugin's event. Without it, events come from any plugin that sends this type. |
+
+- `identity` isn't accepted for an event that names nobody, such as
+  `edition_updated`.
+- `bookclerk-plugin check` warns when everything the plugin asks for is
+  required, since that leaves the operator no choice.
+- The delivery keys (`schema_versions`, `filter`, `max_retries`,
+  `message_retention_period` and more) are described in
+  [Event consumers](abi.md#event-consumers).
 
 ### `[[webhooks]]` (inbound webhooks)
 
@@ -696,7 +794,7 @@ timestamp_tolerance_secs = 300        # default 300, 1 to 3600
   (`authorization`, `cookie`, `host`, `transfer-encoding` and the like)
   can't be kept.
 - Declaring any row adds the `webhooks` binding token to the consent
-  request.
+  request. A row with `respond = true` also adds `webhook_respond:<name>`.
 
 ### `[triggers]`
 

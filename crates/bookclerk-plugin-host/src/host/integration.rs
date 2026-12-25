@@ -252,24 +252,20 @@ impl ExternalIntegration {
             .or_else(|| plugin.manifest.name.clone())
             .unwrap_or_else(|| plugin.manifest.id.clone());
         let brand = brand_from_abi(describe.brand.as_ref());
-        let event_subscriptions = plugin
-            .manifest
-            .events
-            .consumers
-            .iter()
-            .map(|s| EventSubscription {
-                event_type: s.event_type.clone(),
-                schema_versions: s.schema_versions.clone(),
-                supports_suspend: s.supports_suspend,
-                resource_class: if s.resource_class.trim().is_empty() {
-                    "network".into()
-                } else {
-                    s.resource_class.clone()
-                },
-                filter: s.filter.clone().filter(|v| !v.is_null()),
-                message_retention_secs: s.message_retention_period,
-            })
-            .collect();
+        let event_subscriptions =
+            crate::granted_event_subscriptions(&plugin.manifest, session.grant())
+                .into_iter()
+                .map(|row| EventSubscription {
+                    event_type: row.event_type,
+                    schema_versions: row.schema_versions,
+                    supports_suspend: row.supports_suspend,
+                    resource_class: row.resource_class,
+                    filter: row.filter,
+                    message_retention_secs: row.message_retention_secs,
+                    identity: row.identity,
+                    from: row.from,
+                })
+                .collect();
         let queue_subscriptions = plugin
             .manifest
             .queues

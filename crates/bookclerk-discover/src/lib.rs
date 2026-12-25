@@ -46,12 +46,14 @@ mod shelf_request;
 mod shelves;
 mod stored_feed;
 mod stored_taste;
+mod taste_alike;
 mod taste_axes;
 #[cfg(test)]
 mod taste_eval;
 mod taste_interests;
 mod taste_profile;
 mod title_meta;
+mod title_ratings;
 mod ttl_cache;
 mod wish_pool;
 
@@ -71,8 +73,9 @@ pub use catalog_fill::{
     RELATED_MAX_AGE,
 };
 pub use catalog_search::{
-    catalog_search, catalog_search_page, catalog_search_with_field, CatalogSearchFilters,
-    CatalogSearchHit, CatalogSearchPage, CatalogSearchPageOpts,
+    catalog_search, catalog_search_page, catalog_search_page_from, catalog_search_start,
+    catalog_search_with_field, CatalogSearchFilters, CatalogSearchHit, CatalogSearchPage,
+    CatalogSearchPageOpts,
 };
 pub use edition_lookups::{isbn13, look_up_due_editions, LookupBatch};
 pub use embed::{
@@ -83,7 +86,9 @@ pub use embed::{
     EMBED_PAGE_WORKS, EMBED_TEXT_FORMAT, LOCAL_HASH_DIMENSIONS, MODEL_LOCAL_HASH_V1,
     NARRATIVE_WEIGHT, OLD_SPACE_MAX_AGE, TEXT_VECTOR_MAX_AGE,
 };
-pub use entity_pages::{listing_cards, missing_price, work_cards, MissingPrice};
+pub use entity_pages::{
+    listing_cards, missing_price, recording_card, store_product_card, work_cards, MissingPrice,
+};
 pub use error::DiscoverError;
 pub use genre_concepts::{genre_concepts_json, genre_concepts_of_text, GenreConcept, GenreFacet};
 pub use identity::{
@@ -101,6 +106,7 @@ pub use metadata_enrich::{
 };
 pub use passages::{look_up_due_passages, passage_languages, PassageBatch, PASSAGE_BATCH_WORKS};
 pub use people::{look_up_due_people, PersonBatch, PERSON_BATCH};
+pub use pool::catalog_listing;
 pub use precompute::{
     drop_hidden_seed_shelves, feed_standing, fetch_allocated_subject_candidates,
     fetch_subject_candidates, household_blend_weight, load_subject_taste, rank_subject_feed,
@@ -132,7 +138,8 @@ pub use shelves::{
     FeedState, ShelfKindInfo, ShelfLayout, ShelfSort, ShelfTaste, FIRST_SCREEN, MIN_ROW_ITEMS,
     ROW_LEN, SERIES_CAP, SHELF_DEPTH,
 };
-pub use stored_feed::ScoringContext;
+pub use stored_feed::{ScoringContext, STORED_FEED_FORMAT};
+pub use taste_alike::taste_alike;
 pub use taste_axes::{
     axis_centroid, cluster, genre_paths, genre_rungs, name_axes, narrowest_genres, taste_fit,
     AxisBook, AxisScale, AxisSeed, GenreRung, AXIS_MIN_WORKS, MAX_AXIS_SEEDS, MAX_TASTE_AXES,
@@ -153,6 +160,7 @@ pub use title_meta::{
     TitleReviewsPage, TitleReviewsQuery, TITLE_META_BATCH_DEADLINE, TITLE_META_MAX_STORE_EDITIONS,
     TITLE_META_RETRY_TTL,
 };
+pub use title_ratings::{plan_title_ratings, resolve_title_ratings, SourceRating, TitleRatings};
 pub use wish_pool::{
     pool_wish_editions, record_wish_member_offers, PooledEdition, MAX_WISH_EDITIONS,
 };
