@@ -428,12 +428,14 @@ job makes it:
 3. It stores the fingerprint with the file's row, unless the file was
    written again meanwhile.
 4. After two minutes of work the job ends, and the next heartbeat queues
-   another while files remain.
+   another while files remain. That job continues after the last file
+   this one handled.
 
 Only the first audio stream of a file is fingerprinted. A file the
 worker cannot decode is marked unreadable and is read again only after
 it is rewritten. A file that could not be fetched is tried again on a
-later walk; when a whole walk gets nothing done, the node waits a day.
+later pass, and does not hold back the files after it; when a whole pass
+over the files gets nothing done, the node waits a day.
 
 A fingerprint takes about 0.9 MB of the database for each ten hours of
 audio, and never leaves the library.

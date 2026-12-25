@@ -1897,8 +1897,9 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   2,048 hashes. An accepted segment is canonical: the Chromaprint
   library's compressor, which this project did not write, turns its
   hashes back into the same bytes. Read as raw hashes, the input
-  compresses to at most 25,348 bytes and decodes to the same hashes. The
-  oracle is `fuzz/oracles/fingerprint_segment.rs`, replayed from
+  compresses to at most 25,348 bytes and decodes to the same hashes; an
+  input too short for one hash compresses to an empty segment, which the
+  decoder refuses. The oracle is `fuzz/oracles/fingerprint_segment.rs`, replayed from
   `bookclerk-fingerprint`.
 - **`biography_request`**: reads the body as an untyped JSON value. It is
   accepted exactly when it is one object with the key `text` written once

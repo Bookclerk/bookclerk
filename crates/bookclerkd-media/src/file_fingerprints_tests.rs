@@ -161,13 +161,29 @@ async fn the_walk_fingerprints_probed_audio() {
         summary.starts_with("0 file(s) fingerprinted") && summary.ends_with("more remain"),
         "{summary}"
     );
-    set_idle_until(None);
+    assert!(!idle(), "a slice that ran out of time is continued");
+
+    // A slice continues after the last file the one before handled, and a
+    // pass that reaches the end starts the next from the first file.
+    keep_pass(Pass {
+        after: Some(("local".to_owned(), "Heard/Heard.wav".to_owned())),
+        ..Pass::default()
+    });
+    let summary = walk_file_fingerprints(&state, None, &pool, Duration::ZERO, SLICE)
+        .await
+        .expect("walk");
+    assert!(
+        summary.starts_with("0 file(s) fingerprinted, 1 could not be decoded")
+            && summary.ends_with("done"),
+        "{summary}"
+    );
+    assert_eq!(take_pass(), Pass::default());
 
     let summary = walk_file_fingerprints(&state, None, &pool, Duration::ZERO, SLICE)
         .await
         .expect("walk");
     assert!(
-        summary.starts_with("1 file(s) fingerprinted, 1 could not be decoded, 0 left"),
+        summary.starts_with("1 file(s) fingerprinted, 0 could not be decoded, 0 left"),
         "{summary}"
     );
     assert!(summary.ends_with("done"), "{summary}");

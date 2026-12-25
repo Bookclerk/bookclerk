@@ -12,7 +12,9 @@
 //! - an accepted segment is canonical: compressing its hashes gives the
 //!   input back byte for byte, so one run of hashes has one stored form;
 //! - read as raw hashes, the input compresses to at most
-//!   [`segment::MAX_BYTES`] and decodes back to the same hashes.
+//!   [`segment::MAX_BYTES`] and decodes back to the same hashes;
+//! - an input too short to hold one hash compresses to a segment of no
+//!   hashes, which the decoder refuses: no stored segment is empty.
 
 use bookclerk_fingerprint::segment;
 
@@ -31,9 +33,17 @@ pub fn check(data: &[u8]) {
         .collect();
     let encoded = segment::encode(&hashes);
     assert!(encoded.len() <= segment::MAX_BYTES);
-    assert_eq!(
-        segment::decode(&encoded).as_deref(),
-        Ok(hashes.as_slice()),
-        "round trip"
-    );
+    if hashes.is_empty() {
+        assert_eq!(
+            segment::decode(&encoded),
+            Err(segment::SegmentError::TooManyHashes),
+            "an empty segment was accepted"
+        );
+    } else {
+        assert_eq!(
+            segment::decode(&encoded).as_deref(),
+            Ok(hashes.as_slice()),
+            "round trip"
+        );
+    }
 }

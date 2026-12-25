@@ -22,8 +22,11 @@
 //! it was decoded keeps no print of the old bytes. Audio the worker cannot
 //! decode is recorded as unreadable and not read again until the file is
 //! rewritten; a file that could not be fetched is left for a later walk.
-//! When a walk gets nothing done (no worker, a destination offline), the
-//! node waits a day before the next.
+//! A slice that ends with files left remembers where it stopped, and the
+//! next continues from there, so files that keep failing at the front of
+//! the order cannot hold the rest back. When a whole pass over the files
+//! gets nothing done (no worker, a destination offline), the node waits a
+//! day before the next.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -69,6 +72,43 @@ const PRIORITY: i64 = -10;
 /// When this process may queue its next walk after one that got nothing
 /// done; `None` when the last walk made progress or none ran.
 static IDLE_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Where this process's pass over the unprinted files stands between
+/// slices.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct Pass {
+    /// The `(destination, storage_key)` of the last file a slice handled;
+    /// `None` when the next slice starts a pass from the first file.
+    after: Option<(String, String)>,
+    /// Whether a slice of this pass stored a print or recorded a file as
+    /// unreadable.
+    changed: bool,
+    /// Whether a slice of this pass left a file for later.
+    skipped: bool,
+}
+
+/// The pass the next slice continues.
+static PASS: Mutex<Pass> = Mutex::new(Pass {
+    after: None,
+    changed: false,
+    skipped: false,
+});
+
+/// Takes the pass to continue, leaving a fresh one behind.
+fn take_pass() -> Pass {
+    std::mem::take(
+        &mut *PASS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    )
+}
+
+/// Keeps `pass` for the next slice.
+fn keep_pass(pass: Pass) {
+    *PASS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = pass;
+}
 
 /// Sets or clears the wait after an idle walk.
 fn set_idle_until(until: Option<Instant>) {
@@ -425,7 +465,7 @@ async fn walk_file_fingerprints(
     let library = state.library_snapshot().await;
     let destinations = owner_destinations(state).await?;
     let ids = destination_ids(&destinations);
-    let mut after: Option<(String, String)> = None;
+    let mut pass = take_pass();
     let mut totals = Totals::default();
     let ending = 'walk: loop {
         if job_cancelled(ctx, &library).await {
@@ -436,14 +476,13 @@ async fn walk_file_fingerprints(
                 &ids,
                 ALGORITHM,
                 &written_before,
-                after.as_ref().map(|(d, k)| (d.as_str(), k.as_str())),
+                pass.after.as_ref().map(|(d, k)| (d.as_str(), k.as_str())),
                 PAGE,
             )
             .await?;
-        let Some(last) = page.last() else {
+        if page.is_empty() {
             break "done";
-        };
-        after = Some((last.destination.clone(), last.storage_key.clone()));
+        }
         for file in &page {
             if started.elapsed() >= slice {
                 break 'walk "more remain";
@@ -451,16 +490,27 @@ async fn walk_file_fingerprints(
             if ctx.is_some_and(JobExecCtx::is_cancelled) {
                 anyhow::bail!("cancelled");
             }
+            let here = Some((file.destination.clone(), file.storage_key.clone()));
             let Some(destination) = destinations.iter().find(|d| d.id == file.destination) else {
+                pass.after = here;
                 continue;
             };
-            match print_one(pool, &library, destination, file).await? {
+            let printed = match print_one(pool, &library, destination, file).await {
+                Ok(printed) => printed,
+                Err(error) => {
+                    // The next slice starts again at this file.
+                    keep_pass(pass);
+                    return Err(error.into());
+                }
+            };
+            match printed {
                 Printed::Stored => totals.stored += 1,
                 Printed::Unreadable => totals.unreadable += 1,
                 Printed::Skipped => totals.skipped += 1,
                 Printed::Moved => totals.moved += 1,
                 Printed::NoWorker => break 'walk "no confined media worker",
             }
+            pass.after = here;
         }
         if let Some(ctx) = ctx {
             let _ = library
@@ -468,11 +518,23 @@ async fn walk_file_fingerprints(
                 .await;
         }
     };
-    // A walk that changed nothing would repeat as it is on the next beat.
-    set_idle_until(
-        (totals.stored + totals.unreadable == 0 && (totals.skipped > 0 || ending != "done"))
-            .then(|| Instant::now() + IDLE_INTERVAL),
-    );
+    pass.changed |= totals.stored + totals.unreadable > 0;
+    pass.skipped |= totals.skipped > 0;
+    // A slice that ran out of time continues where it stopped on the next
+    // beat. A pass that reached the end having changed nothing while files
+    // remain, or one with no worker to decode with, would repeat as it is.
+    let wait = match ending {
+        "more remain" => {
+            keep_pass(pass);
+            false
+        }
+        "done" => !pass.changed && pass.skipped,
+        _ => {
+            keep_pass(pass);
+            true
+        }
+    };
+    set_idle_until(wait.then(|| Instant::now() + IDLE_INTERVAL));
     Ok(totals.summary(ending))
 }
 

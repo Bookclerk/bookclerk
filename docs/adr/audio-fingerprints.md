@@ -80,12 +80,14 @@ closing marks). All of them need a print of every stored file first.
    destinations with no current print and queues one `file_fingerprint`
    job pinned to itself, at a priority below every other job's. The job
    works for at most two minutes and ends; the next beat queues the next
-   slice after whatever else was waiting. It does not hold the node's
+   slice after whatever else was waiting, and that slice continues after
+   the last file this one handled, so files that keep failing at the
+   front of the order cannot hold the rest back. It does not hold the node's
    acquire lock: the `written_at` stamp covers a file replaced under it.
    Audio the worker cannot decode is recorded as `unreadable` and not
    read again until the file is rewritten. A file that could not be
-   fetched is left for a later walk, and after a walk that got nothing
-   done the node waits a day.
+   fetched is left for a later pass, and after a whole pass over the
+   files that got nothing done the node waits a day.
 
 7. **On by default, and local.** `media.fingerprints` turns the walk
    off. Prints stay in the library database in this step; a later step

@@ -330,9 +330,11 @@ A `file_fingerprint` job is pinned to one node as well. With
 `media.fingerprints` on, the heartbeat queues one every other beat while
 a destination deployed on the node holds a probed audio file with no
 current print. One job works for at most two minutes and ends, so a long
-first walk runs as many short jobs with other work in between. After a
-walk that fingerprinted nothing (no media worker, or a destination that
-did not answer) the node waits a day before it queues another.
+first walk runs as many short jobs with other work in between; each
+continues after the last file the one before handled. After a whole pass
+that fingerprinted nothing (a destination that did not answer), or a job
+that found no media worker, the node waits a day before it queues
+another.
 
 Reserved classes (no worker in this release): `media`, `transcription`,
 `indexing`.

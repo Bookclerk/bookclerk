@@ -69,6 +69,9 @@ fn fuzz_corpus_fingerprint_segment_replays() {
     let full = segment::encode(&drifting(segment::MAX_HASHES));
     let short = segment::encode(&drifting(64));
     seed("empty", &segment::encode(&[]));
+    // Too short to hold a header, or one raw hash.
+    seed("nothing", &[]);
+    seed("three-bytes", &[1, 0, 0]);
     seed("short", &short);
     seed("full", &full);
     // Every set bit far from the last: the escape code on each.
