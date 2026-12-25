@@ -9,6 +9,8 @@
 //!   password wrapping, recovery copies and the key-store moves. The OS
 //!   keychain and `systemd-creds` backends it calls are in
 //!   `bookclerk-keystore`.
+//! - [`key_purpose`]: the key each use derives from the DEK, so sealing,
+//!   claim sessions and unsubscribe links never share one.
 //! - [`master_key_recovery`]: the recorded answer about a recovery copy.
 //! - [`secrets`]: the `sealed-v1` format, sealing and unsealing, legacy
 //!   `json-encrypted` reads and the process-wide unseal cache. The
@@ -35,6 +37,7 @@
 
 pub mod database_credential;
 pub mod error;
+pub mod key_purpose;
 pub mod master_key;
 pub mod master_key_recovery;
 pub mod password;
@@ -43,4 +46,5 @@ pub mod secrets;
 pub mod token_hash;
 
 pub use error::{KeyError, Result};
+pub use key_purpose::KeyPurpose;
 pub use master_key::{export_master_key, require_master_key, MasterKey};
