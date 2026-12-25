@@ -223,7 +223,17 @@ function world(
     manifest?: Promise<void>;
     wait?: Promise<void>;
     switchWait?: Promise<void>;
+    add?: Promise<void>;
+    edit?: Promise<void>;
   } = {};
+  // Holds the answers of `call` back until the returned function runs.
+  const hold = (call: "add" | "edit"): (() => void) => {
+    let release = () => {};
+    holds[call] = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return release;
+  };
   const bookmarks: Bookmark[] = [
     {
       id: "b1",
@@ -299,6 +309,7 @@ function world(
         created_at: "2026-11-19T10:00:00Z",
       };
       bookmarks.push(bookmark);
+      await holds.add;
       return bookmark;
     },
     deleteBookmark: async () => undefined,
@@ -323,6 +334,7 @@ function world(
     saveVolume: (volume) => void volumes.push(volume),
     editBookmark: async (id, title, language) => {
       asked.edit.push(language);
+      await holds.edit;
       const at = bookmarks.findIndex((bookmark) => bookmark.id === id);
       bookmarks[at] = { ...bookmarks[at], title };
       return bookmarks[at];
@@ -347,6 +359,7 @@ function world(
     failures,
     flags,
     holds,
+    hold,
   };
 }
 
@@ -989,6 +1002,41 @@ describe("Player", () => {
     await w.player.editBookmark("b60000", "La puerta azul");
     expect(w.bookmarks.map((mark) => mark.language)).toEqual([undefined, "en", null]);
     expect(w.asked.edit).toEqual(["en"]);
+  });
+
+  it("shows a bookmark at its place in the language that plays by then", async () => {
+    const w = world({ languages: ["en", "es"] });
+    await w.player.play(TARGET);
+    w.audio.ready(600);
+    await settle();
+    // Both answers arrive after the change of language; the list the
+    // server then gives has the place in Spanish.
+    const adding = w.hold("add");
+    const added = w.player.addBookmark("The door", 60_000);
+    await w.player.setLanguage("es");
+    w.audio.ready(600);
+    await settle();
+    expect(w.player.state.language).toBe("es");
+    const reads = w.asked.manifest.length;
+    adding();
+    await added;
+    expect(w.asked.manifest.slice(reads)).toEqual(["es"]);
+    expect(w.bookmarks[1].language).toBe("en");
+
+    const editing = w.hold("edit");
+    const edited = w.player.editBookmark("b60000", "The blue door");
+    await w.player.setLanguage("en");
+    w.audio.ready(600);
+    await settle();
+    const before = w.asked.manifest.length;
+    editing();
+    await edited;
+    expect(w.asked.edit).toEqual(["es"]);
+    expect(w.asked.manifest.slice(before)).toEqual(["en"]);
+
+    // A note begun in the other language names it when it is saved.
+    await w.player.addBookmark("La puerta", 9000, "ed1", "es");
+    expect(w.bookmarks[2].language).toBe("es");
   });
 
   it("changes speed, remembers it and applies it to the element", async () => {
