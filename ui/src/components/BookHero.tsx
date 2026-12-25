@@ -5,6 +5,7 @@ import { NameList, type MetaSearch } from "@/components/BookFacts";
 import { BookShelfPanel } from "@/components/BookShelfPanel";
 import { BranchRequestButtons } from "@/components/BranchRequestButtons";
 import { CoverBackdrop } from "@/components/CoverBackdrop";
+import { PlayNextButton } from "@/components/PlayNextButton";
 import { SampleButton } from "@/components/SampleButton";
 import { StarRating } from "@/components/StarRating";
 import { WisherAvatars } from "@/components/WisherAvatars";
@@ -20,6 +21,7 @@ import { SHELVES } from "@/lib/ownShelf";
 import { inAppClick } from "@/lib/links";
 import type { PlaybackManifest } from "@/lib/playback";
 import { formatRemaining } from "@/lib/playerTimeline";
+import type { SampleOffer } from "@/lib/samplePlayer";
 import type { TitleDetail } from "@/lib/titleDetail";
 import { playWork, usePlayerState, webPlayer } from "@/lib/webPlayer";
 
@@ -116,6 +118,8 @@ export interface BookHeroProps {
   manifest: PlaybackManifest | null;
   /** Whether Play is offered. */
   playable: boolean;
+  /** What the full player says the book can be had for, when it is not held. */
+  sampleOffer?: SampleOffer;
   /** Queues what is left to acquire, when the viewer may. */
   onAcquire?: () => void;
   /** Wishes for the book, when it can be wished for. */
@@ -238,7 +242,10 @@ export function BookHero(props: BookHeroProps) {
             {manifest ? <Progress manifest={manifest} /> : null}
             <div className="flex flex-wrap items-center gap-2.5 pt-1">
               {props.playable && work ? (
-                <PlayButton work={work} manifest={manifest} onProblem={onProblem} />
+                <>
+                  <PlayButton work={work} manifest={manifest} onProblem={onProblem} />
+                  <PlayNextButton workId={work.id} title={detail.title} />
+                </>
               ) : null}
               {props.onAcquire && canAcquireMore(detail) ? (
                 <Button
@@ -278,6 +285,7 @@ export function BookHero(props: BookHeroProps) {
                   store_editions: detail.store_editions ?? [],
                 }}
                 coverPath={detail.cover_path}
+                offer={props.sampleOffer}
               />
               {own ? (
                 <>

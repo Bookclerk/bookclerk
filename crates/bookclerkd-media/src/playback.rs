@@ -14,6 +14,9 @@
 //! | `GET`, `POST /api/library/editions/{id}/bookmarks` | The caller's bookmarks in an edition |
 //! | `PUT`, `DELETE /api/playback/bookmarks/{id}` | Changes or removes one |
 //!
+//! What is up next and where the listener has been are
+//! [`crate::up_next`]'s routes.
+//!
 //! Everything here belongs to the signed-in library user: the operator
 //! token has no user and is answered 403. An edition outside the caller's
 //! patron scope reads as unknown (404), exactly as on the library's pages.
@@ -1437,7 +1440,10 @@ pub(crate) async fn list_progress(
 
 /// A body the library's playback parsers checked, or the 400 (for what
 /// the body says) or 500 it is refused with.
-fn checked<T>(checked: Result<T, LibraryError>, route: &str) -> Result<T, PlaybackError> {
+pub(crate) fn checked<T>(
+    checked: Result<T, LibraryError>,
+    route: &str,
+) -> Result<T, PlaybackError> {
     match checked {
         Ok(value) => Ok(value),
         Err(LibraryError::Invalid(message)) => Err(refuse(StatusCode::BAD_REQUEST, message)),

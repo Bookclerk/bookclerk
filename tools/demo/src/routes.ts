@@ -350,6 +350,9 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   // no edition has audio to stream.
   ["GET", "/api/library/editions/{id}/playback", "allow"],
   ["GET", "/api/library/editions/{id}/patrons", "allow"],
+  ["GET", "/api/library/editions/{id}/history", "allow"],
+  ["GET", "/api/playback/queue", "allow"],
+  ["PUT", "/api/playback/queue", "allow"],
   // A few minutes cut from a held edition; records no listening.
   ["GET", "/api/library/editions/{id}/sample", "allow"],
   ["GET", "/api/library/editions/{id}/bookmarks", "allow"],
