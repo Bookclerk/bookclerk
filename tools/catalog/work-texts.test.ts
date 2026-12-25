@@ -209,4 +209,24 @@ describe("vector packing", () => {
       [key(3)],
     );
   });
+
+  it("uses Wikidata's label when Open Library's title is empty", () => {
+    const text = recordText(
+      {
+        id: "w",
+        type: "work",
+        data: { title: "  ", authors: [], subjects: [] },
+        wikidata: {
+          qid: "Q1",
+          label: "Dune",
+          authors: [],
+          series: [],
+          genres: [],
+          awards: [],
+        },
+      },
+      new Map(),
+    );
+    assert.ok(text?.startsWith("Dune"));
+  });
 });

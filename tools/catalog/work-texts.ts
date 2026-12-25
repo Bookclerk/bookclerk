@@ -232,7 +232,8 @@ export function recordText(
 ): string | undefined {
   if (record.type !== "work") return undefined;
   const work = record.data !== undefined && "subjects" in record.data ? record.data : undefined;
-  const title = (work?.title ?? record.wikidata?.label ?? "").trim();
+  const own = work?.title.trim() ?? "";
+  const title = own === "" ? (record.wikidata?.label ?? "").trim() : own;
   if (title === "") return undefined;
   const authors = (work?.authors ?? [])
     .map((id) => names.get(id)?.trim() ?? "")

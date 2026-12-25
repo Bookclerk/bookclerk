@@ -398,6 +398,13 @@ export async function recordEntries(
     plotText !== undefined && new TextEncoder().encode(plotText).length <= RECORD_BYTES
       ? plotText
       : undefined;
+  // The same plot carried to a work from one of its editions is marked, so
+  // a reader prefers the plot of the work's own article.
+  const viaText = plot === undefined ? undefined : JSON.stringify({ ...plot, via: "edition" });
+  const viaJson =
+    viaText !== undefined && new TextEncoder().encode(viaText).length <= RECORD_BYTES
+      ? viaText
+      : undefined;
   for (const [key, cid] of works) {
     out.push({ key, name: json, kind: RECORD_KINDS.workFacts, cid });
     if (plotJson !== undefined) out.push({ key, name: plotJson, kind: RECORD_KINDS.workPlot, cid });
@@ -422,7 +429,7 @@ export async function recordEntries(
       kind: RECORD_KINDS.workEditionFacts,
       cid,
     });
-    if (plotJson !== undefined) out.push({ key, name: plotJson, kind: RECORD_KINDS.workPlot, cid });
+    if (viaJson !== undefined) out.push({ key, name: viaJson, kind: RECORD_KINDS.workPlot, cid });
   }
   for (const s of series) {
     for (const cid of [...works.values(), ...[...reached.values()].map((w) => w.cid)])

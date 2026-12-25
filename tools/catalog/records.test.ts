@@ -205,6 +205,35 @@ describe("records", () => {
     );
   });
 
+  it("prefers a work's own plot to one carried from an edition, in any order", () => {
+    const work = new Uint8Array(16).fill(4);
+    const key = recordKey(work);
+    const text = "A long enough plot summary to be kept by the parser. ".repeat(5).trim();
+    const own = { text, article: "Work", revision: "9", licence: "CC-BY-SA-4.0" };
+    const other = { ...own, article: "Another work article" };
+    const carried = { ...own, article: "An edition", via: "edition" };
+    const entry = (plot: object) => ({
+      key,
+      name: JSON.stringify(plot),
+      kind: RECORD_KINDS.workPlot,
+      cid: work,
+    });
+    for (const order of [
+      [carried, own],
+      [own, carried],
+    ])
+      assert.deepEqual(recordAnswers(order.map(entry))[0]?.plot, own);
+    // With no plot of its own, the carried one stands in, without its mark.
+    const { via: _via, ...plain } = carried;
+    assert.deepEqual(recordAnswers([entry(carried)])[0]?.plot, plain);
+    // Two plots of the same standing: the first by article title, either way round.
+    for (const order of [
+      [own, other],
+      [other, own],
+    ])
+      assert.deepEqual(recordAnswers(order.map(entry))[0]?.plot, other);
+  });
+
   it("resolves an edition from Open Library where Wikidata says nothing", () => {
     const data = {
       title: "E",

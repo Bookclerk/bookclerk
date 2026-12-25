@@ -601,6 +601,19 @@ export function resolveRecord(statements: RecordStatements): Resolved | undefine
 }
 
 /**
+ * Orders two plots by article title, then revision, so the one a record
+ * shows does not depend on the order its entries were read in.
+ *
+ * @param a - One plot.
+ * @param b - Another.
+ * @returns Negative when a comes first, positive when b does, else 0.
+ */
+function plotOrder(a: PlotFact, b: PlotFact): number {
+  if (a.article !== b.article) return a.article < b.article ? -1 : 1;
+  return a.revision === b.revision ? 0 : a.revision < b.revision ? -1 : 1;
+}
+
+/**
  * Turns record entries read from the files into answers: each record
  * entry becomes one answer, and the other entries under a key join the
  * answer for that key, or one made for it when no source filed a record
@@ -637,6 +650,8 @@ export function recordAnswers(
     /** Facts stated about one of the work's editions: the first in entry order. */
     viaEdition?: BookFacts;
     plot?: PlotFact;
+    /** The plot of an article about one of the work's editions. */
+    viaPlot?: PlotFact;
     bio?: PlotFact;
   }
   const drafts = new Map<string, Draft>();
@@ -735,7 +750,18 @@ export function recordAnswers(
       case RECORD_KINDS.workPlot:
       case RECORD_KINDS.editionPlot: {
         const plot = parsePlotFact(data);
-        if (plot !== undefined) draft(e.key, type).plot = plot;
+        if (plot === undefined) continue;
+        const d = draft(e.key, type);
+        // A plot carried from an edition's article stands in only when the
+        // record's own article has none; among several, the first by
+        // article title and revision, whatever order the entries came in.
+        const carried =
+          typeof data === "object" &&
+          data !== null &&
+          (data as { via?: unknown }).via === "edition";
+        const slot = carried ? "viaPlot" : "plot";
+        const held = d[slot];
+        if (held === undefined || plotOrder(plot, held) < 0) d[slot] = plot;
         continue;
       }
       case RECORD_KINDS.edition:
@@ -762,7 +788,11 @@ export function recordAnswers(
       ...(d.description === undefined ? {} : { description: d.description }),
       ...(d.maybeSame.length === 0 ? {} : { maybeSame: d.maybeSame }),
       ...(d.wikidata === undefined ? {} : { wikidata: d.wikidata }),
-      ...(d.plot === undefined ? {} : { plot: d.plot }),
+      ...(d.plot === undefined
+        ? d.viaPlot === undefined
+          ? {}
+          : { plot: d.viaPlot }
+        : { plot: d.plot }),
       ...(d.bio === undefined ? {} : { bio: d.bio }),
       ...(resolved === undefined ? {} : { resolved }),
     });
