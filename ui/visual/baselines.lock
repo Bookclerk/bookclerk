@@ -92,21 +92,45 @@ desktop/app--clerk-callback--dark.png 404c3f3b9ae191c4d2a0422f2c9801742b11c982
 
 desktop/app--clerk-callback--light.png 404c3f3b9ae191c4d2a0422f2c9801742b11c982
 
-desktop/app--discover--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--discover--dark.png e2810457563304775e5c606fb9b0c200b9b84f1b
 
-desktop/app--discover--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--discover--light.png e2810457563304775e5c606fb9b0c200b9b84f1b
 
-desktop/app--discover--sideways--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--discover--sideways--light.png e2810457563304775e5c606fb9b0c200b9b84f1b
 
-desktop/app--discover--wide--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--discover--wide--light.png e2810457563304775e5c606fb9b0c200b9b84f1b
 
-desktop/app--discover-search--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--discover-quick-results--dark.png e2810457563304775e5c606fb9b0c200b9b84f1b
 
-desktop/app--discover-search--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--discover-quick-results--light.png e2810457563304775e5c606fb9b0c200b9b84f1b
 
-desktop/app--discover-search--sideways--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--discover-search--dark.png e2810457563304775e5c606fb9b0c200b9b84f1b
 
-desktop/app--discover-search--wide--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--discover-search--light.png e2810457563304775e5c606fb9b0c200b9b84f1b
+
+desktop/app--discover-search--sideways--light.png e2810457563304775e5c606fb9b0c200b9b84f1b
+
+desktop/app--discover-search--wide--light.png e2810457563304775e5c606fb9b0c200b9b84f1b
+
+desktop/app--discover-search-filters--dark.png e2810457563304775e5c606fb9b0c200b9b84f1b
+
+desktop/app--discover-search-filters--light.png e2810457563304775e5c606fb9b0c200b9b84f1b
+
+desktop/app--discover-search-list--dark.png e2810457563304775e5c606fb9b0c200b9b84f1b
+
+desktop/app--discover-search-list--light.png e2810457563304775e5c606fb9b0c200b9b84f1b
+
+desktop/app--discover-search-prices--dark.png e2810457563304775e5c606fb9b0c200b9b84f1b
+
+desktop/app--discover-search-prices--light.png e2810457563304775e5c606fb9b0c200b9b84f1b
+
+desktop/app--discover-see-all--dark.png e2810457563304775e5c606fb9b0c200b9b84f1b
+
+desktop/app--discover-see-all--light.png e2810457563304775e5c606fb9b0c200b9b84f1b
+
+desktop/app--discover-shelves--dark.png e2810457563304775e5c606fb9b0c200b9b84f1b
+
+desktop/app--discover-shelves--light.png e2810457563304775e5c606fb9b0c200b9b84f1b
 
 desktop/app--forgot-password--dark.png 69427b13da1a3e0a43c0bcf82c8312755f21f8a0
 
@@ -1024,17 +1048,69 @@ phone/app--clerk-callback--dark.png 404c3f3b9ae191c4d2a0422f2c9801742b11c982
 
 phone/app--clerk-callback--light.png 404c3f3b9ae191c4d2a0422f2c9801742b11c982
 
-phone/app--discover--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--discover--dark.png e2810457563304775e5c606fb9b0c200b9b84f1b
 
-phone/app--discover--full--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--discover--full--dark.png e2810457563304775e5c606fb9b0c200b9b84f1b
 
-phone/app--discover--full--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--discover--full--light.png e2810457563304775e5c606fb9b0c200b9b84f1b
 
-phone/app--discover--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--discover--light.png e2810457563304775e5c606fb9b0c200b9b84f1b
 
-phone/app--discover-search--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--discover-quick-results--dark.png e2810457563304775e5c606fb9b0c200b9b84f1b
 
-phone/app--discover-search--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--discover-quick-results--full--dark.png e2810457563304775e5c606fb9b0c200b9b84f1b
+
+phone/app--discover-quick-results--full--light.png e2810457563304775e5c606fb9b0c200b9b84f1b
+
+phone/app--discover-quick-results--light.png e2810457563304775e5c606fb9b0c200b9b84f1b
+
+phone/app--discover-search--dark.png e2810457563304775e5c606fb9b0c200b9b84f1b
+
+phone/app--discover-search--full--dark.png e2810457563304775e5c606fb9b0c200b9b84f1b
+
+phone/app--discover-search--full--light.png e2810457563304775e5c606fb9b0c200b9b84f1b
+
+phone/app--discover-search--light.png e2810457563304775e5c606fb9b0c200b9b84f1b
+
+phone/app--discover-search-filters--dark.png e2810457563304775e5c606fb9b0c200b9b84f1b
+
+phone/app--discover-search-filters--full--dark.png e2810457563304775e5c606fb9b0c200b9b84f1b
+
+phone/app--discover-search-filters--full--light.png e2810457563304775e5c606fb9b0c200b9b84f1b
+
+phone/app--discover-search-filters--light.png e2810457563304775e5c606fb9b0c200b9b84f1b
+
+phone/app--discover-search-list--dark.png e2810457563304775e5c606fb9b0c200b9b84f1b
+
+phone/app--discover-search-list--full--dark.png e2810457563304775e5c606fb9b0c200b9b84f1b
+
+phone/app--discover-search-list--full--light.png e2810457563304775e5c606fb9b0c200b9b84f1b
+
+phone/app--discover-search-list--light.png e2810457563304775e5c606fb9b0c200b9b84f1b
+
+phone/app--discover-search-prices--dark.png e2810457563304775e5c606fb9b0c200b9b84f1b
+
+phone/app--discover-search-prices--full--dark.png e2810457563304775e5c606fb9b0c200b9b84f1b
+
+phone/app--discover-search-prices--full--light.png e2810457563304775e5c606fb9b0c200b9b84f1b
+
+phone/app--discover-search-prices--light.png e2810457563304775e5c606fb9b0c200b9b84f1b
+
+phone/app--discover-see-all--dark.png e2810457563304775e5c606fb9b0c200b9b84f1b
+
+phone/app--discover-see-all--full--dark.png e2810457563304775e5c606fb9b0c200b9b84f1b
+
+phone/app--discover-see-all--full--light.png e2810457563304775e5c606fb9b0c200b9b84f1b
+
+phone/app--discover-see-all--light.png e2810457563304775e5c606fb9b0c200b9b84f1b
+
+phone/app--discover-shelves--dark.png e2810457563304775e5c606fb9b0c200b9b84f1b
+
+phone/app--discover-shelves--full--dark.png e2810457563304775e5c606fb9b0c200b9b84f1b
+
+phone/app--discover-shelves--full--light.png e2810457563304775e5c606fb9b0c200b9b84f1b
+
+phone/app--discover-shelves--light.png e2810457563304775e5c606fb9b0c200b9b84f1b
 
 phone/app--forgot-password--dark.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
 
