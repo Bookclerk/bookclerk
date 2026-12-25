@@ -68,7 +68,7 @@ async fn each_patron_has_one_account_no_scan_reads() {
                 .contains(&LiveTopic::Accounts),
             "{name}"
         );
-        assert!(first.starts_with("librivox-"), "{name}: {first}");
+        assert!(first.starts_with("librivox-"), "{name}");
         let account = store.get_account(STORE, &first).await.unwrap().unwrap();
         assert!(!account.scan_enabled, "{name}");
         assert_eq!(account.connection_status, "active", "{name}");

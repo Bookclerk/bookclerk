@@ -175,7 +175,7 @@ async fn a_member_adds_a_free_book_and_its_download_is_queued_once() {
     assert!(!job.payload.paced, "a person asked for it");
 
     let accounts = library.list_accounts_for_plugin("free").await.unwrap();
-    assert_eq!(accounts.len(), 1, "{accounts:?}");
+    assert_eq!(accounts.len(), 1);
     assert!(!accounts[0].scan_enabled, "there is nothing to scan");
 
     // Asking again finds the same book, account and download.
@@ -183,14 +183,14 @@ async fn a_member_adds_a_free_book_and_its_download_is_queued_once() {
     assert_eq!(status, StatusCode::OK, "{again}");
     assert_eq!(again, taken);
     let accounts = library.list_accounts_for_plugin("free").await.unwrap();
-    assert_eq!(accounts.len(), 1, "{accounts:?}");
+    assert_eq!(accounts.len(), 1);
 
     // The operator holds the same work through an account of its own.
     let (status, theirs) = take(&app, None, book("47")).await;
     assert_eq!(status, StatusCode::OK, "{theirs}");
     assert_eq!(theirs["work_id"], taken["work_id"]);
     let accounts = library.list_accounts_for_plugin("free").await.unwrap();
-    assert_eq!(accounts.len(), 2, "{accounts:?}");
+    assert_eq!(accounts.len(), 2);
 }
 
 #[tokio::test]
@@ -245,5 +245,5 @@ async fn a_book_that_cannot_be_taken_is_refused_and_leaves_nothing() {
     assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
 
     let accounts = library.list_accounts_for_plugin("free").await.unwrap();
-    assert!(accounts.is_empty(), "{accounts:?}");
+    assert!(accounts.is_empty());
 }
