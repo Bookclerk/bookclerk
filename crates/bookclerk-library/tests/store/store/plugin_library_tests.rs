@@ -121,7 +121,7 @@ impl Shelf {
             account_id: Set(None),
             node_id: Set(None),
             user_id: Set(Some(users[1])),
-            access: Set("ended".into()),
+            access: Set("available".into()),
             holder: Set(format!("patron:{}", users[1])),
             entitlement: Set("purchase".into()),
             created_at: Set("2026-12-01T00:00:00Z".into()),
@@ -429,6 +429,19 @@ async fn holdings_say_who_only_with_identity_under_every_profile() {
         assert!(first.iter().all(|held| held.edition_id == shelf.edition
             && held.plugin_key == "audible"
             && held.work_id.as_ref() == Some(&shelf.works[0])));
+
+        holdings::Entity::update_many()
+            .col_expr(holdings::Column::Access, Expr::value("ended"))
+            .exec(shelf.store.db())
+            .await
+            .unwrap();
+        let ended = shelf
+            .store
+            .plugin_holdings(&query(None, None), false)
+            .await
+            .unwrap()
+            .holdings;
+        assert!(ended.iter().all(|held| !held.downloadable), "{name}");
 
         for (patron, count) in [(shelf.riley, 3), (shelf.sam, 1), (9_999, 0)] {
             let theirs = shelf

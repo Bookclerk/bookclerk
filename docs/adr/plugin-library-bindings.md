@@ -30,7 +30,9 @@ there before.
    queues a book that a store account here already holds, as the library's
    own paced download. It cannot buy, cancel, delete or repeat one. For a
    patron it also needs that patron's own right to ask for books. Every
-   request is in the audit log under the plugin's name.
+   request that can start a download is in the audit log under the plugin's
+   name, before it is queued; one for a book already here changes nothing
+   and is not recorded.
 4. **Who holds a book is a scope of its own,** as it is for the events. The
    order of a page does not depend on whose a holding is.
 5. **Recommendations are always for a patron, and sensitive.** A shelf shows

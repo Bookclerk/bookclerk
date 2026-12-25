@@ -11972,7 +11972,8 @@ class HoldingEntry(TypedDict):
             when absent (wire zero value).
         editionId: The edition.
         pluginKey: Plugin key of the store it comes from.
-        downloadable: Whether the store still lets the account download it.
+        downloadable: Whether the store still lets the account download it; false for a
+            copy without a store account, such as an upload.
         addedAtUnixMs: When the library learned of it.
     """
 

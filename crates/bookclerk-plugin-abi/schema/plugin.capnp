@@ -7559,7 +7559,8 @@ struct HoldingEntry {
   editionId @2 :Text;
   # Plugin key of the store it comes from.
   pluginKey @3 :Text;
-  # Whether the store still lets the account download it.
+  # Whether the store still lets the account download it; false for a copy
+  # without a store account, such as an upload.
   downloadable @4 :Bool;
   # When the library learned of it.
   addedAtUnixMs @5 :UInt64;

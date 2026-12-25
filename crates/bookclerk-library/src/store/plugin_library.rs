@@ -700,6 +700,9 @@ impl LibraryStore {
             .into_iter()
             .filter_map(|row| {
                 let listing = listings.get(&row.listing_id)?;
+                // An upload or a branch's copy has no store account behind it.
+                let downloadable =
+                    row.account_id.is_some() && row.access != HoldingAccess::Ended.as_str();
                 let owner = match (row.user_id, row.plugin_key, row.account_id) {
                     (Some(user), _, _) => Some(user),
                     (None, Some(plugin), Some(account)) => owners.get(&(plugin, account)).copied(),
@@ -710,7 +713,7 @@ impl LibraryStore {
                     work_id: works.get(&listing.edition_id).cloned(),
                     edition_id: listing.edition_id.clone(),
                     plugin_key: listing.plugin_key.clone(),
-                    downloadable: row.access != HoldingAccess::Ended.as_str(),
+                    downloadable,
                     added_at_unix_ms: unix_ms(&row.created_at),
                 })
             })

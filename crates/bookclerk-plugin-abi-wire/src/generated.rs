@@ -8510,7 +8510,8 @@ pub struct HoldingEntry {
     /// Plugin key of the store it comes from.
     #[serde(default)]
     pub plugin_key: String,
-    /// Whether the store still lets the account download it.
+    /// Whether the store still lets the account download it; false for a copy
+    /// without a store account, such as an upload.
     #[serde(default)]
     pub downloadable: bool,
     /// When the library learned of it.

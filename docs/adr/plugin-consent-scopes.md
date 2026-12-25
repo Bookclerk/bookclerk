@@ -1,7 +1,8 @@
 # ADR: Consent scopes for what a plugin learns and sends
 
 - **Status:** Accepted (2026-12-22); extended to bindings by
-  [Plugin activity bindings](plugin-activity-bindings.md)
+  [Plugin activity bindings](plugin-activity-bindings.md) and
+  [Plugin library bindings](plugin-library-bindings.md)
 - **Date:** 2026-12-22
 - **Related:** [Host event names](host-event-names.md),
   [Event delivery model](event-delivery-model.md),

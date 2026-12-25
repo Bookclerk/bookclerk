@@ -8036,7 +8036,10 @@ export interface HoldingEntry {
   editionId: string;
   /** Plugin key of the store it comes from. */
   pluginKey: string;
-  /** Whether the store still lets the account download it. */
+  /**
+   * Whether the store still lets the account download it; false for a copy
+   * without a store account, such as an upload.
+   */
   downloadable: boolean;
   /** When the library learned of it. */
   addedAtUnixMs: number;
