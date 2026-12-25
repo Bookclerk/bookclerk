@@ -138,7 +138,7 @@ export interface BoardRow {
 }
 
 /** What somebody did with a book. */
-export type ListenKind = "started" | "halfway" | "finished";
+export type ListenKind = "started" | "halfway" | "finished" | "reviewed";
 
 /** One of the latest listens. */
 export interface ListenEvent {

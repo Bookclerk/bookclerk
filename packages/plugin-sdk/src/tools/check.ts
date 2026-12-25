@@ -16,6 +16,7 @@ import {
 import {
   declaresPython,
   moduleLoadKey,
+  requiresEveryScope,
   applyAuthorCompatibilityDate,
   validateAuthorCompatibilityFlags,
   validateLogo,
@@ -154,6 +155,13 @@ export function checkPlugin(pluginDir: string): string {
   const text = fs.readFileSync(tomlPath, "utf8");
   const m = readManifestText(text).view;
   validateManifest(m);
+  if (requiresEveryScope(m)) {
+    console.warn(
+      "warning: plugin.toml says the plugin cannot run without any of its [events] rows, " +
+        "so an Administrator can only accept them all or leave the plugin off. Mark only " +
+        "the ones it cannot do without as `required`.",
+    );
+  }
   if (m.logo != null) {
     const logo = validateLogo(String(m.logo));
     if (logo.kind === "embedded") {

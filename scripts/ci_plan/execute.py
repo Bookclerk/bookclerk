@@ -89,6 +89,7 @@ PUBLISH_CRATES_ARGS = (
 CONFINEMENT_PACKAGES = (
     "bookclerk-sandbox",
     "bookclerk-media",
+    "bookclerk-codecs",
     "bookclerk-media-worker",
     "bookclerk-jail",
 )

@@ -5,6 +5,7 @@ members = [
     "crates/bookclerk-archive",
     "crates/bookclerk-audible-catalog",
     "crates/bookclerk-cli",
+    "crates/bookclerk-codecs",
     "crates/bookclerk-config",
     "crates/bookclerk-control-plane",
     "crates/bookclerk-cover",
@@ -23,6 +24,7 @@ members = [
     "crates/bookclerk-jail",
     "crates/bookclerk-keystore",
     "crates/bookclerk-libav",
+    "crates/bookclerk-language",
     "crates/bookclerk-library",
     "crates/bookclerk-library-schema",
     "crates/bookclerk-media",
@@ -153,6 +155,8 @@ bookclerk-model-pack = { path = "crates/bookclerk-model-pack" }
 bookclerk-onnxruntime = { path = "crates/bookclerk-onnxruntime" }
 bookclerk-archive = { path = "crates/bookclerk-archive" }
 bookclerk-libav = { path = "crates/bookclerk-libav" }
+bookclerk-codecs = { path = "crates/bookclerk-codecs" }
+bookclerk-language = { path = "crates/bookclerk-language" }
 bookclerk-media = { path = "crates/bookclerk-media" }
 bookclerk-storage = { path = "crates/bookclerk-storage" }
 bookclerk-library = { path = "crates/bookclerk-library" }

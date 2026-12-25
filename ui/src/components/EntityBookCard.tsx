@@ -1,0 +1,187 @@
+import { useState, type ReactNode } from "react";
+import { Bookmark, Headphones, Loader2, Pause, Play } from "lucide-react";
+import { CoverThumb } from "@/components/CoverThumb";
+import { TasteMatch } from "@/components/TasteMatch";
+import type { TitleMetaQuery, WorkListening } from "@/lib/api";
+import { findSample, sampleSourceKey, storeSampleFallback } from "@/lib/sample";
+import { useSampleState, webSamplePlayer } from "@/lib/webPlayer";
+import { cn } from "@/lib/utils";
+
+/** The round buttons at a card's end. */
+const iconButtonClass =
+  "flex h-11 w-11 items-center justify-center rounded-full text-ink hover:bg-ink/5 focus-visible:outline-2 focus-visible:outline-teal disabled:cursor-default disabled:opacity-60";
+
+/**
+ * One book on a series, author or narrator page: its cover, place and what
+ * it costs or that the library has it, with how well it matches the
+ * viewer's taste until they start it. Pressing it opens the details; the
+ * buttons beside it show where the card has room, and the details offer the
+ * same.
+ *
+ * @param props - What the card says, `onOpen`, and its buttons as `children`.
+ */
+export function EntityBookCard({
+  title,
+  coverPath,
+  eyebrow,
+  note,
+  match,
+  listening,
+  onOpen,
+  children,
+}: {
+  title: string;
+  coverPath?: string | null;
+  eyebrow?: string | null;
+  note: string;
+  match?: number | null;
+  listening?: WorkListening;
+  onOpen: () => void;
+  children?: ReactNode;
+}) {
+  return (
+    <li className="@container flex min-w-0 overflow-hidden rounded-xl bg-card shadow-sm">
+      <button
+        type="button"
+        onClick={onOpen}
+        className="group flex min-w-0 flex-1 items-center gap-4 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-teal"
+      >
+        <CoverThumb
+          path={coverPath}
+          size={360}
+          className="min-h-24 w-24 self-stretch rounded-none bg-fold shadow-none @[26rem]:min-h-29 @[26rem]:w-29"
+        />
+        <span className="flex min-w-0 flex-1 flex-col gap-1 py-3 pr-4">
+          {eyebrow ? (
+            <span className="truncate text-sm font-semibold text-teal-text">{eyebrow}</span>
+          ) : null}
+          <span className="line-clamp-2 font-display text-lg leading-snug font-semibold text-ink group-hover:underline">
+            {title}
+          </span>
+          <span className="flex flex-wrap gap-x-2.5 text-sm text-ink/70">
+            {note}
+            <TasteMatch match={match} progress={listening} />
+          </span>
+        </span>
+      </button>
+      {children ? (
+        <span className="hidden shrink-0 items-center gap-1 pr-3 @[26rem]:flex">{children}</span>
+      ) : null}
+    </li>
+  );
+}
+
+/** Plays a held book in the player bar. */
+export function PlayIconButton({ title, onPlay }: { title: string; onPlay: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onPlay}
+      title="Play"
+      aria-label={`Play ${title}`}
+      className={iconButtonClass}
+    >
+      <Play className="h-5 w-5 fill-current" aria-hidden />
+    </button>
+  );
+}
+
+/** Adds a store's book to the patron's wishlist, or says it is there. */
+export function WishIconButton({
+  title,
+  wished,
+  busy,
+  onWish,
+}: {
+  title: string;
+  wished: boolean;
+  busy: boolean;
+  onWish: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onWish}
+      disabled={busy || wished}
+      title={wished ? "On your wishlist" : "Add to wishlist"}
+      aria-label={wished ? `${title} is on your wishlist` : `Add ${title} to your wishlist`}
+      className={iconButtonClass}
+    >
+      <Bookmark className={cn("h-5 w-5", wished && "fill-current")} aria-hidden />
+    </button>
+  );
+}
+
+/**
+ * Plays a store's sample of a book in the player bar. A store is asked for
+ * it only when this is pressed, as a page lists many books.
+ *
+ * @param props - The book as title-meta sees it, its cover, and `onNote`,
+ *   told why nothing plays.
+ */
+export function SampleIconButton({
+  query,
+  coverPath,
+  onNote,
+}: {
+  query: TitleMetaQuery;
+  coverPath?: string | null;
+  onNote: (note: string) => void;
+}) {
+  const [looking, setLooking] = useState(false);
+  // Names the recording, not the work: a series lists a work's recordings
+  // under different tabs, each with a sample of its own.
+  const sampleKey = `entity-page|${query.title}|${sampleSourceKey(null, query)}`;
+  const state = useSampleState();
+  const mine = state.target?.key === sampleKey;
+  const playing = mine && state.status === "playing";
+  const waiting = looking || (mine && state.status === "loading");
+
+  /** Pauses or resumes this book's sample, or finds and starts it. */
+  async function press() {
+    const player = webSamplePlayer();
+    if (mine) {
+      player.toggle();
+      return;
+    }
+    setLooking(true);
+    try {
+      const sample = await findSample(null, query);
+      if (!sample) {
+        onNote(`No store has a sample of ${query.title}.`);
+        return;
+      }
+      player.play({
+        key: sampleKey,
+        title: query.title,
+        authors: query.authors?.trim() || null,
+        coverPath: coverPath ?? null,
+        sample,
+        fallback: () => storeSampleFallback(query),
+      });
+    } catch {
+      onNote(`Couldn't look for a sample of ${query.title}.`);
+    } finally {
+      setLooking(false);
+    }
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={() => void press()}
+      disabled={waiting}
+      title="Sample"
+      aria-label={`${playing ? "Pause" : "Play"} the sample of ${query.title}`}
+      className={iconButtonClass}
+    >
+      {waiting ? (
+        <Loader2 className="h-5 w-5 animate-spin" aria-hidden />
+      ) : playing ? (
+        <Pause className="h-5 w-5" aria-hidden />
+      ) : (
+        <Headphones className="h-5 w-5" aria-hidden />
+      )}
+    </button>
+  );
+}

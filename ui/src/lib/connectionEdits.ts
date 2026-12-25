@@ -1,7 +1,7 @@
 import type { PortalConnection } from "@/lib/api";
 
 /** A setting the Accounts page changes on one connection. */
-export type ConnectionPatch = Partial<Pick<PortalConnection, "pace" | "personal_sync">>;
+export type ConnectionPatch = Partial<Pick<PortalConnection, "pace" | "personal_sync" | "scan">>;
 
 /** One numbered setting change, kept so a read that started before it keeps it. */
 export interface ConnectionEdit {

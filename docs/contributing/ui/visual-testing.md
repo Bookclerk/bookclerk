@@ -186,7 +186,7 @@ export const Fractional: Story = { args: { value: 3.6 } };
 - Render the component as the app lays it out, not a layout made up for
   the story. A component that reads shared app state (the page's player,
   say) exports a view that takes that state as props, such as
-  `PlayerBarView`, and the story renders the view.
+  `MiniPlayer`, and the story renders the view.
 - A whole page uses `parameters: { layout: "fullscreen" }`, which gives it
   the viewport's height as the app's `#root` does.
 - Give a form control a label in the story, as the app does. axe-core

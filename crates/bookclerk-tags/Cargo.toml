@@ -16,7 +16,7 @@ id3 = "1.17"
 memchr = "2"
 # Language codes in their two- and three-letter forms, matched the way the
 # rest of the host matches them.
-bookclerk-resolve.workspace = true
+bookclerk-language.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

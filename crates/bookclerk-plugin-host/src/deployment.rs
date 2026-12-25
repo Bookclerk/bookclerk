@@ -113,6 +113,18 @@ pub struct DeploymentSpawn {
     /// Installed version the tree was materialized from; `None` for a
     /// host-local tree.
     pub installed: Option<Arc<PluginVersion>>,
+    /// [`crate::grant_revision`] of the approval the guest starts under. The
+    /// reconciler replaces a guest whose approval has changed since.
+    pub grant_revision: String,
+}
+
+impl DeploymentSpawn {
+    /// The installed version to run, or `None` for a host-local tree.
+    fn installed_version(&self) -> Option<String> {
+        self.installed
+            .as_ref()
+            .map(|version| version.version.clone())
+    }
 }
 
 /// Result of spawn plus the health RPC.
@@ -153,6 +165,15 @@ pub trait DeploymentRuntime: Send + Sync {
     ///
     /// `None` (the default) means unknown and never forces a respawn.
     async fn guest_root(&self, plugin_instance_id: &str) -> Option<PathBuf> {
+        let _ = plugin_instance_id;
+        None
+    }
+
+    /// [`crate::grant_revision`] of the approval the running guest for
+    /// `plugin_instance_id` was started under.
+    ///
+    /// `None` (the default) means unknown and never forces a respawn.
+    async fn guest_grant_revision(&self, plugin_instance_id: &str) -> Option<String> {
         let _ = plugin_instance_id;
         None
     }
@@ -682,6 +703,12 @@ async fn reconcile_one(
                 .guest_root(deployment.plugin_instance_id.as_str())
                 .await
                 .is_none_or(|running| running == root)
+            // So does a changed approval: a running guest keeps the one it
+            // started under, and an installed version's has no watcher.
+            && runtime
+                .guest_grant_revision(deployment.plugin_instance_id.as_str())
+                .await
+                .is_none_or(|running| running == crate::consent::grant_revision(&grant))
         {
             return Ok(());
         }
@@ -696,6 +723,15 @@ async fn reconcile_one(
             return Ok(());
         }
     };
+    // A version that needs a scope nobody approved is not started, and the
+    // guest that runs meanwhile is left alone.
+    if let Ok(manifest) = installed_manifest(&root) {
+        let requested = crate::consent::consent_request(&manifest, &plugin_key);
+        if let Err(err) = crate::consent::require_scopes(&manifest.id, &grant.scopes, &requested) {
+            note(DeploymentStatus::Error, err.to_string(), None).await;
+            return Ok(());
+        }
+    }
     let mut request = match resolve_spawn(store, &instance, &grant, &schema).await {
         Ok(request) => request,
         Err(err) => {
@@ -779,6 +815,7 @@ async fn resolve_spawn(
         secrets: bindings.secrets,
         config_revision: bindings.config_revision,
         installed: None,
+        grant_revision: crate::consent::grant_revision(grant),
     })
 }
 
@@ -871,6 +908,10 @@ struct TrackedGuest {
     process: GuestProcess,
     /// Tree the guest was spawned from.
     root: Option<PathBuf>,
+    /// Approval the guest was started under ([`crate::grant_revision`]).
+    grant_revision: String,
+    /// Installed version the guest runs; `None` for a host-local tree.
+    version: Option<String>,
     /// `CONFIG` passed to `open`.
     config: ExtensibleConfig,
     /// `SECRETS` passed to `open`; the public webhook route reads a row's
@@ -1226,6 +1267,26 @@ impl LiveDeploymentRuntime {
             .expect("deployment guests")
             .get(plugin_instance_id)
             .and_then(|guest| guest.secrets.json_value().ok())
+    }
+
+    /// Installed version the guest for `plugin_instance_id` runs, which stays
+    /// an older one while the active version waits for approval.
+    ///
+    /// # Returns
+    ///
+    /// `None` when this process runs no guest for the instance, or runs it
+    /// from a host-local tree.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the deployment guest lock is poisoned.
+    #[must_use]
+    pub fn running_version(&self, plugin_instance_id: &str) -> Option<String> {
+        self.guests
+            .lock()
+            .expect("deployment guests")
+            .get(plugin_instance_id)
+            .and_then(|guest| guest.version.clone())
     }
 
     /// Native guest pid for `plugin_instance_id`, when this process spawned it.
@@ -1639,6 +1700,14 @@ impl DeploymentRuntime for LiveDeploymentRuntime {
             .and_then(|guest| guest.root.clone())
     }
 
+    async fn guest_grant_revision(&self, plugin_instance_id: &str) -> Option<String> {
+        self.guests
+            .lock()
+            .expect("deployment guests")
+            .get(plugin_instance_id)
+            .map(|guest| guest.grant_revision.clone())
+    }
+
     async fn tracked_instance_ids(&self) -> Vec<String> {
         self.guests
             .lock()
@@ -1948,6 +2017,8 @@ async fn spawn_storefront(
                     TrackedGuest {
                         process,
                         root,
+                        grant_revision: request.grant_revision.clone(),
+                        version: request.installed_version(),
                         config: opened_config,
                         secrets: opened_secrets,
                         webhooks: Arc::new(plugin.manifest.webhooks.clone()),
@@ -2121,6 +2192,8 @@ async fn spawn_integration(
                     TrackedGuest {
                         process,
                         root,
+                        grant_revision: request.grant_revision.clone(),
+                        version: request.installed_version(),
                         config: opened_config,
                         secrets: opened_secrets,
                         webhooks: Arc::new(plugin.manifest.webhooks.clone()),
@@ -2226,6 +2299,8 @@ async fn spawn_ingress(
             TrackedGuest {
                 process: GuestProcess::Resident(session),
                 root: request.plugin_root.clone(),
+                grant_revision: request.grant_revision.clone(),
+                version: request.installed_version(),
                 config: opened_config,
                 secrets: opened_secrets,
                 // An ingress guest that is also an integration keeps its
@@ -2527,6 +2602,8 @@ async fn spawn_storage(
                 TrackedGuest {
                     process: GuestProcess::OnDemand(proxy),
                     root: request.plugin_root.clone(),
+                    grant_revision: request.grant_revision.clone(),
+                    version: request.installed_version(),
                     config: tracked_config,
                     secrets: tracked_secrets,
                     webhooks: Arc::new(plugin.manifest.webhooks.clone()),
@@ -2568,6 +2645,8 @@ async fn spawn_storage(
             TrackedGuest {
                 process: GuestProcess::Resident(session),
                 root: request.plugin_root.clone(),
+                grant_revision: request.grant_revision.clone(),
+                version: request.installed_version(),
                 config: tracked_config,
                 secrets: tracked_secrets,
                 webhooks: Arc::new(plugin.manifest.webhooks.clone()),
@@ -2746,6 +2825,8 @@ mod webhook_answer_tests {
         let guest = TrackedGuest {
             process: GuestProcess::OnDemand(Arc::new(Echo)),
             root: None,
+            grant_revision: String::new(),
+            version: None,
             config: document(r#"{"sender_key":"public"}"#),
             secrets: document(r#"{"sender_key":"shared"}"#),
             webhooks: Arc::new(serde_json::from_value(rows).expect("rows")),

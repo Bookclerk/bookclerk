@@ -14,3 +14,6 @@
 **/*_corpus/** -text
 crates/bookclerk-plugins/optional/notifier-email/test/fixtures/*.eml -text
 **/fonts/OFL-*.txt -text
+# EDItEUR's files are bundled byte for byte as published.
+crates/bookclerk-genres/vocab/editeur/*_en.json -text
+crates/bookclerk-genres/vocab/editeur/*.xlsx binary

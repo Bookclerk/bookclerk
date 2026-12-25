@@ -145,6 +145,7 @@ export function statsAnswers(
         ],
         latest: [
           { user_id: 3, kind: "started", work_id: "w-treasure", at: at(1.5), day: null },
+          { user_id: 2, kind: "reviewed", work_id: "w-pride", at: at(5), day: null },
           { user_id: 1, kind: "finished", work_id: "w-hound", at: at(20), day: null },
           { user_id: 2, kind: "halfway", work_id: "w-dracula", at: at(47), day: null },
           { user_id: 2, kind: "finished", work_id: "w-pride", at: at(120), day: null },

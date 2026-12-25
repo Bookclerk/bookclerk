@@ -110,7 +110,10 @@ Granted bindings arrive on `self.env` per invocation: `CONFIG`,
 binding. `EVENTS` follows the generated `EventPublisher` protocol:
 `await env.EVENTS.publish(event)` and `await env.EVENTS.read(request)` take
 the ABI request dicts and return the reply unions, `{"ok": ...}` or
-`{"err": {"code", "message", "details"}}`, instead of raising. A binding's `await limits()` returns the `DbCapabilities` its
+`{"err": {"code", "message", "details"}}`, instead of raising.
+`env.EVENTS.granted(scope)` returns whether the operator approved a
+[scope](../../abi.md#asking-what-was-approved-enveventsgranted), without a
+call to the host. A binding's `await limits()` returns the `DbCapabilities` its
 session negotiated; a request or result over one of them raises a
 `PluginError` whose `code` is `limit_exceeded` and whose `limit` names
 the cap. On a host that predates `limits()` the call raises

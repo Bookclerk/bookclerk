@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CoverThumb } from "@/components/CoverThumb";
+import { CoverStack } from "@/components/CoverFan";
+import { EntityLinkButton } from "@/components/EntityLinkButton";
+import { PersonPortrait } from "@/components/PersonAbout";
+import { TasteMatch } from "@/components/TasteMatch";
 import { WaveformThrobber } from "@/components/WaveformThrobber";
 import { Button } from "@/components/ui/button";
 import { fetchLibraryEntities, type EntityKind, type EntityTile } from "@/lib/api";
-import { useOpenEntity } from "@/lib/entityNav";
-import { pathForEntity } from "@/lib/routes";
 import { watchNearScreen } from "@/lib/nearScreen";
 import { useKeyChanged, useLoadOn } from "@/lib/hooks";
 
@@ -24,7 +25,6 @@ const EMPTY: Record<EntityKind, string> = {
  *   change reads the first page again (the Library's Refresh).
  */
 export function EntityBrowseGrid({ kind, reload = 0 }: { kind: EntityKind; reload?: number }) {
-  const open = useOpenEntity();
   const [items, setItems] = useState<EntityTile[]>([]);
   const [next, setNext] = useState<string | null>(null);
   const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
@@ -125,38 +125,36 @@ export function EntityBrowseGrid({ kind, reload = 0 }: { kind: EntityKind; reloa
     return <p className="px-4 py-16 text-center text-sm text-ink/70">{EMPTY[kind]}</p>;
   }
   return (
-    <div className="px-3 py-4 sm:px-4">
-      <ul className="grid grid-cols-2 gap-4 sm:grid-cols-4 lg:grid-cols-6">
-        {items.map((tile) => {
-          const route = { kind, id: tile.id };
-          return (
-            <li key={tile.id} className="min-w-0">
-              <a
-                href={`${pathForEntity(route)}?from=library`}
-                onClick={(e) => {
-                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
-                  e.preventDefault();
-                  open(route);
-                }}
-                className="group flex flex-col gap-1.5 rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-teal/50"
-              >
-                <span className="block aspect-square w-full overflow-hidden rounded-md bg-fold shadow-sm">
-                  <CoverThumb
-                    path={tile.picture_path ?? tile.cover_path}
-                    size={360}
-                    className="h-full w-full"
-                  />
-                </span>
-                <span className="line-clamp-2 text-sm font-medium text-ink group-hover:underline">
+    <div className="py-4">
+      <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,20rem),1fr))] gap-3 sm:gap-4">
+        {items.map((tile) => (
+          <li key={tile.id} className="min-w-0">
+            <EntityLinkButton
+              route={{ kind, id: tile.id }}
+              fromLibrary
+              className="group flex h-full items-center gap-4 rounded-xl bg-card p-3 shadow-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal"
+            >
+              {tile.picture_path || tile.cover_paths.length === 0 ? (
+                <PersonPortrait
+                  name={tile.name}
+                  path={tile.picture_path}
+                  className="h-20 w-20 rounded-full"
+                />
+              ) : (
+                <CoverStack paths={tile.cover_paths} books={tile.works} className="h-20 w-26" />
+              )}
+              <span className="flex min-w-0 flex-col">
+                <span className="line-clamp-2 font-display text-lg leading-snug font-semibold text-ink group-hover:underline">
                   {tile.name}
                 </span>
-                <span className="text-xs text-ink/70">
-                  {tile.works} {tile.works === 1 ? "book" : "books"}
+                <span className="flex flex-wrap gap-x-2.5 text-ink/70">
+                  {tile.works === 1 ? "1 book" : `${tile.works} books`}
+                  <TasteMatch match={tile.taste_match} of="books" />
                 </span>
-              </a>
-            </li>
-          );
-        })}
+              </span>
+            </EntityLinkButton>
+          </li>
+        ))}
       </ul>
       <div ref={sentinel} className="h-8" aria-hidden />
       {loadingMore ? <p className="text-center text-xs text-ink/70">Loading more…</p> : null}

@@ -2,9 +2,10 @@
 //!
 //! Every codec operation used to run on tokio's blocking thread pool, inside
 //! whichever process owned the acquire. That process also holds the master data
-//! encryption key and an open handle to `library.db`, and the codecs it links —
-//! LAME (`mp3lame-sys`) and FDK-AAC (`fdk-aac-sys`) — are C libraries parsing
-//! attacker-influenced audio.
+//! encryption key and an open handle to `library.db`, and the codecs —
+//! LAME (`mp3lame-sys`) and FDK-AAC (`fdk-aac-sys`) among them — are C
+//! libraries parsing attacker-influenced audio. No host links them any more:
+//! they are in `bookclerk-codecs`, which only the worker depends on.
 //!
 //! Jobs now run in short-lived child processes confined to the paths their job
 //! declared before touching any media. That buys three things at once: the
@@ -59,8 +60,8 @@ pub enum Confinement {
     Required,
     /// Confine where the platform allows and log what did not engage.
     BestEffort,
-    /// Run jobs on a blocking thread in this process. Intended for development
-    /// and for the crate's own algorithm tests.
+    /// Run jobs in worker processes without confining them. Intended for
+    /// development.
     Off,
 }
 
@@ -138,6 +139,12 @@ pub(crate) struct WorkerLaunch {
     pub(crate) jail: Option<PathBuf>,
 }
 
+/// Runs one job on the calling thread: `bookclerk_codecs::run`.
+///
+/// A host never links the codecs, so only tests have one to pass to
+/// [`MediaPool::in_process`].
+pub type JobRunner = fn(MediaJob) -> Result<MediaJobOutput>;
+
 /// Where a pool sends its jobs.
 #[derive(Debug)]
 enum Runner {
@@ -145,12 +152,12 @@ enum Runner {
     /// Boxed behind an `Arc` so `MediaPool` stays small on Windows, where
     /// paths are larger.
     Worker(Arc<WorkerLaunch>),
-    /// Run on a blocking thread in this process, unconfined. Only reached when
-    /// the operator turned isolation off.
-    InProcess,
-    /// Refuse every job, carrying the reason. Reached when isolation was asked
-    /// for but the worker could not be resolved; running the job anyway would
-    /// mean decoding untrusted media next to the master key.
+    /// Run on a blocking thread in this process, for tests
+    /// ([`MediaPool::in_process`]). No configuration reaches it.
+    InProcess(JobRunner),
+    /// Refuse every job, carrying the reason. Reached when the worker could not
+    /// be resolved, or cannot be confined as asked. The host has no codecs of
+    /// its own to run the job with.
     Refuse(String),
 }
 
@@ -166,7 +173,7 @@ pub struct MediaPool {
     /// Normalized settings this pool was built from, kept so a later config can
     /// be compared against what is actually running.
     config: MediaPoolConfig,
-    /// Where jobs run: confined worker, in-process, or refuse-every-job.
+    /// Where jobs run: worker process, in-process (tests), or refuse-every-job.
     runner: Runner,
     /// The long-lived worker that processes cover images, sharing the job
     /// runner's isolation and sized to the same worker count.
@@ -175,7 +182,7 @@ pub struct MediaPool {
     /// runner's isolation.
     tags: Box<TagWorker>,
     /// Where a player's PCM is decoded: a confined worker per stream, or a
-    /// refusal (isolation off counts as one, see [`crate::pcm_stream`]).
+    /// refusal when there is no worker (see [`crate::pcm_stream`]).
     pcm: Box<PcmRunner>,
 }
 
@@ -198,30 +205,31 @@ impl MediaPool {
     pub fn new(config: MediaPoolConfig) -> Self {
         let config = config.normalized();
 
-        let runner = match config.confinement {
-            Confinement::Off => Runner::InProcess,
-            // BestEffort covers layers the *platform* cannot enforce, so a
-            // missing primitive is fine there; a missing worker binary is not,
-            // since that is a packaging error and would put codecs back in the
-            // host process either way.
-            mode => match resolve_runner(mode, config.worker_bin.as_deref()) {
-                Ok(launch) => Runner::Worker(Arc::new(launch)),
-                Err(detail) => {
-                    tracing::error!(
-                        confinement = mode.as_env_value(),
-                        "{detail}; media jobs will be refused"
-                    );
-                    Runner::Refuse(detail)
-                }
-            },
+        // A missing worker binary refuses in every mode: BestEffort covers
+        // layers the *platform* cannot enforce and Off asks for none, but
+        // both still need the process that holds the codecs.
+        let mode = config.confinement;
+        let runner = match resolve_runner(mode, config.worker_bin.as_deref()) {
+            Ok(launch) => Runner::Worker(Arc::new(launch)),
+            Err(detail) => {
+                tracing::error!(
+                    confinement = mode.as_env_value(),
+                    "{detail}; media jobs will be refused"
+                );
+                Runner::Refuse(detail)
+            }
         };
+        Self::with_runner(config, runner)
+    }
 
+    /// A pool with settings `config` that sends its jobs to `runner`.
+    fn with_runner(config: MediaPoolConfig, runner: Runner) -> Self {
         let cover_runner = match &runner {
             Runner::Worker(launch) => CoverRunner::Worker {
                 launch: WorkerLaunch::clone(launch),
                 confinement: config.confinement,
             },
-            Runner::InProcess => CoverRunner::InProcess,
+            Runner::InProcess(_) => CoverRunner::InProcess,
             Runner::Refuse(detail) => CoverRunner::Refuse(detail.clone()),
         };
         let tag_runner = match &runner {
@@ -229,7 +237,7 @@ impl MediaPool {
                 launch: WorkerLaunch::clone(launch),
                 confinement: config.confinement,
             },
-            Runner::InProcess => TagRunner::InProcess,
+            Runner::InProcess(_) => TagRunner::InProcess,
             Runner::Refuse(detail) => TagRunner::Refuse(detail.clone()),
         };
         let pcm = match &runner {
@@ -237,9 +245,9 @@ impl MediaPool {
                 launch: WorkerLaunch::clone(launch),
                 confinement: config.confinement,
             },
-            Runner::InProcess => PcmRunner::Refuse(
-                "media.isolation is off, and playback decodes only in the media worker".into(),
-            ),
+            Runner::InProcess(_) => {
+                PcmRunner::Refuse("playback decodes only in the media worker".into())
+            }
             Runner::Refuse(detail) => PcmRunner::Refuse(detail.clone()),
         };
         Self {
@@ -253,13 +261,16 @@ impl MediaPool {
         }
     }
 
-    /// A pool that runs every job on a blocking thread in this process.
+    /// A pool that runs every job through `run` on a blocking thread in this
+    /// process, for tests that have no worker binary
+    /// (`bookclerk_codecs::in_process_pool`).
     #[must_use]
-    pub fn in_process() -> Self {
-        Self::new(MediaPoolConfig {
+    pub fn in_process(run: JobRunner) -> Self {
+        let config = MediaPoolConfig {
             confinement: Confinement::Off,
             ..MediaPoolConfig::default()
-        })
+        };
+        Self::with_runner(config.normalized(), Runner::InProcess(run))
     }
 
     /// Maximum jobs this pool will run at once.
@@ -268,14 +279,15 @@ impl MediaPool {
         self.config.workers
     }
 
-    /// Whether jobs run in a separate, confined process.
+    /// Whether jobs run in a separate process, which confines itself as
+    /// [`MediaPoolConfig::confinement`] says.
     #[must_use]
-    pub fn is_isolated(&self) -> bool {
+    pub fn has_worker(&self) -> bool {
         matches!(self.runner, Runner::Worker(_))
     }
 
-    /// Whether this pool will refuse every job because isolation is required
-    /// but unavailable.
+    /// Whether this pool will refuse every job because the worker is missing
+    /// or cannot be confined as required.
     #[must_use]
     pub fn is_refusing(&self) -> bool {
         matches!(self.runner, Runner::Refuse(_))
@@ -286,7 +298,7 @@ impl MediaPool {
     pub fn worker_bin(&self) -> Option<&PathBuf> {
         match &self.runner {
             Runner::Worker(launch) => Some(&launch.bin),
-            Runner::InProcess | Runner::Refuse(_) => None,
+            Runner::InProcess(_) | Runner::Refuse(_) => None,
         }
     }
 
@@ -309,14 +321,15 @@ impl MediaPool {
                     launch.bin.display()
                 ),
             },
-            Runner::InProcess => format!(
+            Runner::InProcess(_) => format!(
                 "media pool: {} workers, in-process (no confinement)",
                 self.config.workers
             ),
             Runner::Refuse(detail) => format!(
-                "media pool: unusable, jobs will be refused ({detail}); set \
-                 media.isolation = \"best-effort\" or \"off\" to accept \
-                 unconfined codecs"
+                "media pool: unusable, jobs will be refused ({detail}). Media work \
+                 needs {WORKER_BIN_NAME} beside the host; where this platform \
+                 cannot confine it, media.isolation = \"best-effort\" or \
+                 \"off\" accepts that"
             ),
         }
     }
@@ -337,8 +350,8 @@ impl MediaPool {
     /// # Errors
     ///
     /// [`MediaError::Cover`] when the image is refused or takes longer than
-    /// 30 s, [`MediaError::NotIsolated`] when isolation is required but no
-    /// worker was found, and [`MediaError::Worker`] when the worker cannot be
+    /// 30 s, [`MediaError::NotIsolated`] when no worker was
+    /// found or it cannot be confined as required, and [`MediaError::Worker`] when the worker cannot be
     /// started or dies.
     pub async fn process_cover(&self, cover: Vec<u8>) -> Result<bookclerk_cover::CoverSet> {
         let span = tracing::info_span!("media.job", job = "cover", bytes = cover.len());
@@ -365,8 +378,8 @@ impl MediaPool {
     ///
     /// [`MediaError::Tags`] when the file is not an MP4, MP3 or FLAC file or
     /// is malformed, [`MediaError::Io`] when `source` fails,
-    /// [`MediaError::NotIsolated`] when isolation is required but no worker
-    /// was found, and [`MediaError::Worker`] when the worker cannot be
+    /// [`MediaError::NotIsolated`] when no worker was found
+    /// or it cannot be confined as required, and [`MediaError::Worker`] when the worker cannot be
     /// started, dies, stalls for 30 s, or answers outside the reader's
     /// limits (the worker is then restarted).
     pub async fn read_tags<S: RangeSource>(
@@ -386,8 +399,8 @@ impl MediaPool {
     /// them from `source`. It does not take a job slot. The stream holds
     /// at most a few chunks ahead of the player, so a paused player keeps
     /// the worker waiting rather than decoding the whole book. Seeking is a
-    /// new call; dropping the stream stops its worker. With isolation off,
-    /// playback is refused, never decoded in this process.
+    /// new call; dropping the stream stops its worker. Without a
+    /// worker, playback is refused, never decoded in this process.
     ///
     /// # Arguments
     ///
@@ -397,8 +410,8 @@ impl MediaPool {
     ///
     /// # Errors
     ///
-    /// [`MediaError::NotIsolated`] when isolation is off or no worker was
-    /// found, [`MediaError::Native`] when the file cannot be decoded,
+    /// [`MediaError::NotIsolated`] when there is no worker or it
+    /// cannot be confined as required, [`MediaError::Native`] when the file cannot be decoded,
     /// [`MediaError::Io`] when `source` fails, and [`MediaError::Worker`]
     /// when the worker cannot be started, stalls for 30 s before its
     /// format, or breaks the protocol.
@@ -423,7 +436,7 @@ impl MediaPool {
     /// once as there are job slots, and a call waits for one. The stream
     /// holds its slot until it is dropped. The worker decodes only the
     /// sample's span, and the bytes returned are its encoding, never the
-    /// file's own. With isolation off, samples are refused, never cut in
+    /// file's own. Without a worker, samples are refused, never cut in
     /// this process.
     ///
     /// # Arguments
@@ -439,8 +452,8 @@ impl MediaPool {
     ///
     /// # Errors
     ///
-    /// [`MediaError::NotIsolated`] when isolation is off or no worker was
-    /// found, [`MediaError::Native`] when the file cannot be opened,
+    /// [`MediaError::NotIsolated`] when there is no worker or it
+    /// cannot be confined as required, [`MediaError::Native`] when the file cannot be opened,
     /// [`MediaError::Io`] when `source` fails, and [`MediaError::Worker`]
     /// when the worker cannot be started, breaks the protocol or states no
     /// format in time. Later failures (a decode error, more than
@@ -552,7 +565,7 @@ impl MediaPool {
 
         match &self.runner {
             Runner::Worker(launch) => self.run_in_worker(WorkerLaunch::clone(launch), job).await,
-            Runner::InProcess => run_in_process(job).await,
+            Runner::InProcess(run) => run_in_process(*run, job).await,
             Runner::Refuse(detail) => Err(MediaError::NotIsolated {
                 job: label,
                 detail: detail.clone(),
@@ -763,10 +776,10 @@ impl Default for MediaPool {
     }
 }
 
-/// Runs a job on a blocking thread in this process (isolation off only).
-async fn run_in_process(job: MediaJob) -> Result<MediaJobOutput> {
+/// Runs a job through `run` on a blocking thread in this process (tests only).
+async fn run_in_process(run: JobRunner, job: MediaJob) -> Result<MediaJobOutput> {
     let label = job.label();
-    bookclerk_config::task::spawn_blocking(move || job.run())
+    bookclerk_config::task::spawn_blocking(move || run(job))
         .await
         .map_err(|err| MediaError::Worker {
             job: label,
@@ -823,7 +836,7 @@ fn resolve_runner(
         ));
     }
     let bin = resolve_worker_bin(configured)?;
-    let jail = if needs_spawn_jail(&caps) {
+    let jail = if confinement != Confinement::Off && needs_spawn_jail(&caps) {
         match resolve_jail_bin(Some(&bin)) {
             Ok(jail) => Some(jail),
             Err(err) if confinement == Confinement::Required => {
@@ -1166,9 +1179,9 @@ mod tests {
     }
 
     #[test]
-    fn in_process_pool_reports_no_isolation() {
-        let pool = MediaPool::in_process();
-        assert!(!pool.is_isolated());
+    fn in_process_pool_reports_no_worker() {
+        let pool = MediaPool::in_process(|job| Err(MediaError::Native(job.label().to_string())));
+        assert!(!pool.has_worker());
         assert!(pool.worker_bin().is_none());
         assert!(pool.summary().contains("in-process"));
     }
@@ -1183,21 +1196,23 @@ mod tests {
         assert_eq!(pool.capacity(), 3);
     }
 
-    /// A missing worker binary used to log a warning and fall through to
-    /// in-process execution, which quietly gave `required` the same behaviour
-    /// as `off`. The whole point of the pool is that codecs never run beside
-    /// the master key, so an unresolvable worker has to fail the job.
+    /// The codecs run only in the worker, so a missing binary fails the job
+    /// whatever the isolation setting says.
     #[tokio::test]
-    async fn a_missing_worker_binary_refuses_jobs_instead_of_running_them_unconfined() {
+    async fn a_missing_worker_binary_refuses_jobs_in_every_mode() {
         let dir = tempfile::tempdir().expect("tempdir");
-        for confinement in [Confinement::Required, Confinement::BestEffort] {
+        for confinement in [
+            Confinement::Required,
+            Confinement::BestEffort,
+            Confinement::Off,
+        ] {
             let pool = MediaPool::new(MediaPoolConfig {
                 workers: 1,
                 confinement,
                 worker_bin: Some(dir.path().join("no-such-worker")),
             });
             assert!(pool.is_refusing(), "{confinement:?} should refuse");
-            assert!(!pool.is_isolated());
+            assert!(!pool.has_worker());
 
             let output = dir.path().join("nested/out.mp3");
             let err = pool
@@ -1221,15 +1236,19 @@ mod tests {
         }
     }
 
+    /// Isolation off drops the confinement, not the process.
     #[test]
-    fn turning_isolation_off_still_runs_in_process() {
+    fn turning_isolation_off_still_runs_the_worker_without_a_jail() {
+        let worker = std::env::current_exe().expect("test binary");
         let pool = MediaPool::new(MediaPoolConfig {
             workers: 1,
             confinement: Confinement::Off,
-            worker_bin: None,
+            worker_bin: Some(worker),
         });
-        assert!(!pool.is_refusing());
-        assert!(pool.summary().contains("in-process"));
+        assert!(pool.has_worker(), "{}", pool.summary());
+        let summary = pool.summary();
+        assert!(summary.contains("confinement=off"), "{summary}");
+        assert!(!summary.contains("jail="), "{summary}");
     }
 
     #[test]
@@ -1332,7 +1351,7 @@ mod tests {
             confinement: Confinement::BestEffort,
             worker_bin: Some(fake),
         });
-        assert!(pool.is_isolated(), "pool should spawn the fake worker");
+        assert!(pool.has_worker(), "pool should spawn the fake worker");
 
         let err = pool
             .run(MediaJob::EncodeMp3 {

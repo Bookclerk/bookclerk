@@ -4,8 +4,9 @@ import { AppTopBar } from "@/components/AppTopBar";
 import { StatsEveryone } from "@/components/StatsEveryone";
 import { StatsLibrary } from "@/components/StatsLibrary";
 import { StatsYou } from "@/components/StatsYou";
-import { TitleDetailModal } from "@/components/TitleDetailModal";
 import { signOut, type AuthRole, type WorkSummary } from "@/lib/api";
+import { titleFromWork, useOpenBook } from "@/lib/bookNav";
+import { bookFromPath } from "@/lib/bookRoute";
 import {
   STATS_PERIODS,
   STATS_TABS,
@@ -21,29 +22,27 @@ import { cn, pageHeaderClass, pageWidthClass } from "@/lib/utils";
  * The Stats page: what the patrons listen to together, what the viewer
  * listened to, and what the library holds. The part, the days and the
  * leaderboard's order are in the address, so a reload, a link and Back show
- * the same.
+ * the same. A book opens its own page over this one.
  *
- * @param props - Nav props, the session's role, whether somebody else is
- *   being impersonated (whose time zone then stays theirs), and what the
- *   viewer may do with a book they open.
+ * @param props - Nav props, the session's role, and whether somebody else is
+ *   being impersonated (whose time zone then stays theirs).
  */
 export function StatsPage({
   onLogout,
   nav,
   role,
   impersonating,
-  library,
 }: {
   onLogout: () => void;
   nav: AppNavProps;
   role?: AuthRole;
   impersonating: boolean;
-  library: { canAcquire: boolean; canListen: boolean };
 }) {
   const [address, setAddress] = useState<StatsAddress>(() =>
     readStatsAddress(window.location.search),
   );
-  const [opened, setOpened] = useState<WorkSummary | null>(null);
+  const openBook = useOpenBook();
+  const open = (work: WorkSummary) => openBook({ work: work.id }, { title: titleFromWork(work) });
   const viewer = nav.user?.id;
   // The operator token has no listening, so only the library is left to show.
   const isPatron = viewer !== undefined && role !== "operator";
@@ -52,7 +51,11 @@ export function StatsPage({
   const panelId = useId();
 
   useEffect(() => {
-    const onPopState = () => setAddress(readStatsAddress(window.location.search));
+    const onPopState = () => {
+      // A book opened over this page says nothing of the stats behind it.
+      if (bookFromPath(window.location.pathname)) return;
+      setAddress(readStatsAddress(window.location.search));
+    };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
@@ -178,38 +181,22 @@ export function StatsPage({
                 order={address.order}
                 viewer={viewer}
                 onOrder={(order) => change({ order })}
-                onOpen={setOpened}
+                onOpen={open}
                 onLogout={onLogout}
               />
             ) : tab === "you" ? (
               <StatsYou
                 period={address.period}
-                onOpen={setOpened}
+                onOpen={open}
                 onTaste={() => nav.onNavigate("taste")}
                 onLogout={onLogout}
               />
             ) : (
-              <StatsLibrary onOpen={setOpened} onLogout={onLogout} />
+              <StatsLibrary onOpen={open} onLogout={onLogout} />
             )}
           </div>
         </main>
       </div>
-      {opened ? (
-        <TitleDetailModal
-          key={opened.id}
-          detail={{
-            title: opened.title,
-            authors: opened.authors,
-            series: opened.series,
-            series_index: opened.series_position,
-            cover_path: opened.cover_path,
-            held_work_id: opened.id,
-            showCommerce: false,
-          }}
-          library={library}
-          onClose={() => setOpened(null)}
-        />
-      ) : null}
     </div>
   );
 }

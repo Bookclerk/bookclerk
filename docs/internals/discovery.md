@@ -1848,7 +1848,7 @@ nothing.
 
 ### The taste radar
 
-A book's dialog shows how well the book fits each part of the viewer's
+A book's page shows how well the book fits each part of the viewer's
 taste, as a radar: `POST /api/discover/taste/radar`
 (`crates/bookclerkd-works/src/taste_radar.rs`).
 
@@ -2039,8 +2039,7 @@ Daggers: Book Eight of The Wheel of Time" is listed as "Path of
 Daggers". An example the library holds where the caller may see it is
 `held` and carries its `cover_path`; a wish for a book the library does
 not have is neither. The tile lists each with a small cover to the left
-of its title, and a held one opens that book's details in the dialog's
-place (closing them goes back to the book they were opened from). Every
+of its title, and a held one opens that book's page. Every
 axis's tile is laid out in one cell with only the shown one visible, so
 the tile is as tall as the longest of them and nothing under the chart
 moves as the shown axis changes.
@@ -2618,7 +2617,7 @@ title is **not** in the household library.
   ratings/counts only. Every answer names its language as a code (`en`,
   not `english`) and resolves its genre text to the library's genre
   vocabulary in `genre_concepts`, as a library work's details list them,
-  so a store record shows the same genres in every dialog. **Covers follow
+  so a store record shows the same genres everywhere. **Covers follow
   one rule:** when the query's store editions name listings the library
   stores, a cover the library already has for them (the edition's own, its
   listings', then its work's) is the answer's cover; otherwise a cover the
@@ -2651,9 +2650,9 @@ title is **not** in the household library.
   genres/runtime without N+1 product fetches inside each store’s
   `search_catalog`. See
   [Catalog search capabilities](../plugins/abi.md#catalog-search-capabilities).
-- **Samples.** The dialog's **Sample** control plays a short preview that
+- **Samples.** A book page's **Sample** control plays a short preview that
   never counts as listening, and is shown only when there is one to play.
-  When the dialog opens it sends `POST /api/discover/title-sample` the
+  When the page opens it sends `POST /api/discover/title-sample` the
   title-meta body plus the held `edition_id`, if any. When the caller may
   hear that edition and this node reaches its audio, the answer is its
   `edition_sample_path` (`GET /api/library/editions/{id}/sample`, cut from
@@ -2661,11 +2660,11 @@ title is **not** in the household library.
   stores in the same order for a catalog record with a `sampleUrl` (10 s
   at most) and answers a same-origin `/api/samples/{token}` path as
   `sample_path`. With no confined media worker, or no source, it answers
-  neither and the dialog shows no control. If an edition sample fails to
+  neither and the page shows no control. If an edition sample fails to
   play, the control asks again without the edition for a store's. The
   first store's sample, or every store answering that it has none, is
   cached six hours; after a timeout, a store error or a URL the daemon
-  cannot sign nothing is cached, so the next dialog asks again. See
+  cannot sign nothing is cached, so the next visit asks again. See
   [Book samples](../adr/book-samples.md).
 
 Multi-region storefronts are deferred (US default for now).
@@ -2793,6 +2792,41 @@ holds or wishes for, through each store that can list them (see
 derived: a database migration does not copy them, and the fill lists the
 stores again.
 
+### Book pages
+
+Every book has a page in the web app: `/books/{work_id}` for a work the
+library knows, and `/books/{store}/{product_id}` for a recording a store
+lists. The second kind keeps its address and the recording's own details
+when the library holds another edition of the book, and adds the library's
+record: Play, the patron's state and tags. Like a series page, `?from=library` keeps the
+Library current in the navigation.
+
+- **What the page reads.** A held work is `GET /api/library/works/{id}`. For
+  the rest, `GET /api/works/{work_id}/card` and
+  `GET /api/store-books/{store}/{product_id}` answer whether the library
+  holds the book, with its store card. The second also says whether the
+  library holds that kind of recording (`recording_held`, by the rule that
+  meets a wish), so a dramatised edition can be wished for while only the
+  narration is held. A stored listing
+  answers first; only a listing nothing has stored asks its store. A book
+  outside the caller's scope is not found, like an unknown one.
+- **Combined ratings.** `POST /api/discover/title-ratings` takes the
+  title-meta body and answers one rating for each source: Audible by ASIN,
+  every listing store, and the metadata providers by ASIN and ISBN, asked
+  together for at most 6 s each, so a slow one is missing without holding up
+  the others. A source counts only when it says how many
+  people rated, because the page weighs each by that number. An answer is
+  cached six hours, or one minute when a source failed.
+- **Patrons' reviews.** `GET /api/works/{work_id}/reviews` lists what other
+  patrons wrote, the newest first, with the stars they gave, and the mean
+  of a score at least three of them gave. The library's `reviews` switch
+  and each patron's own choice are checked first: the answer is empty when
+  the library shows none (`enabled`) or the caller hides theirs
+  (`sharing`), and leaves out who hides theirs (see [Sharing
+  reviews](../server/playback.md#sharing-reviews)). A rating without a written review, and shelves, dates and
+  tags, are never shared. A work outside the caller's scope reads as one
+  nobody reviewed.
+
 ### Series, author and narrator pages
 
 Every series and person has a page in the web app, at `/series/{id}`,
@@ -2807,7 +2841,7 @@ stored.
   (`role=author`, the default, or `role=narrator`). An id a merge retired
   reads the page of the series or person it merged into
   (`entity_merges`). `GET /api/works/{work_id}/entities` gives a work's
-  series, authors and narrators with their ids, so a title's dialog links
+  series, authors and narrators with their ids, so a book's page links
   each name to its page; a name without one keeps its catalog search.
 - **Books.** A series page lists its entries in reading order
   (`series_entries.sort_position`, then the rest); a person page lists the
@@ -2838,11 +2872,13 @@ stored.
   all, is counted apart). Cards link and price under the storefront id
   the listing's plugin is registered as, as on Discover; a listing priced
   in minor units with no store text keeps its price. An author page
-  shows **In your library**, the series of their books (each with how many
-  are held), **Other books** newest first and the narrators they work
-  with; a narrator page shows the top three genres of their other books
-  (each with more than one book) instead of the narrators, then
-  **More books** with the other books no genre row holds.
+  lists the held books by title, then the others newest first, with the
+  series of their books (each with how many are held) and the narrators
+  they work with; a narrator page names the authors they read instead.
+  Under the page, the [similar series and people](#similar-series-and-people)
+  answer adds the genres and themes the books share, as buttons that keep
+  only the books with one; until it comes, a narrator page offers the top
+  three genres of the books not held.
 - **Store text.** The description, image, store page and book count come
   from the fullest `store_entities` profile of the page's store ids. When
   none is listed, or the newest is more than seven days old, opening the
@@ -2867,8 +2903,8 @@ stored.
 - **Library browse.** `GET /api/library/series`, `/authors` and
   `/narrators` list the series and people of the held works inside the
   caller's scope (a person credited on the work, a recording or an
-  edition), by name, with how many of those works each names and one
-  of their covers, a page at a time (an opaque cursor; the
+  edition), by name, with how many of those works each names and up
+  to three of their covers, a page at a time (an opaque cursor; the
   `entity_browse_cursor` fuzz target checks its decoding). A cursor
   leaves out a name key too long for a token, and the next page reads it
   again from the row; a page can come back empty while more follow, and
@@ -3079,8 +3115,8 @@ per person and series or person, keyed by the Discover subject key
   keeping the follow's notification choice. An entry is wished for
   through its first store listing of the track; an entry that already
   has an open wish for that track is skipped and does not count toward
-  the 100, so asking again wishes for the next ones (the page's **Wish
-  for the rest**). A `PUT` that starts a follow with a `wish_track`, or
+  the 100, so asking again wishes for the next ones (the page's
+  **Wishlist the rest**). A `PUT` that starts a follow with a `wish_track`, or
   changes its track, does the same; one that keeps the track does not,
   so a wish the person dropped stays dropped. When those first wishes
   stop part way, the `PUT` answers 500 but the follow is saved and still
@@ -3270,7 +3306,8 @@ them to "Another edition in your library", and to "In your library" when
 there are two or more.
 
 A held hit also carries `library_work_id`, the library work it is a copy
-of. Its dialog loads that work and shows the library's own record of the
+of. A hit on another edition opens its own recording's page (see [Book
+pages](#book-pages)). The page of a held one (`/books/{work_id}`) loads that work and shows the library's own record of the
 book (normalized genres, language, the stored cover, the patron's state),
 with the Library's Play and Acquire when the viewer may use them, so a
 book looks and acts the same from Search as from the Library.

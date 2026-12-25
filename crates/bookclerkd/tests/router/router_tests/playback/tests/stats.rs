@@ -2,7 +2,7 @@
 //! the patrons' together, the library's, and what may be set for them.
 
 use bookclerk_library::models::{ReadingShelf, UserRole};
-use bookclerk_library::{FieldEdit, OutsideSession, PlaybackMs, UserStateEdit};
+use bookclerk_library::{FieldEdit, OutsideSession, PlaybackMs, Review, UserStateEdit};
 use chrono::{DateTime, Datelike, Days, TimeDelta, Utc};
 
 use super::*;
@@ -381,7 +381,10 @@ async fn patrons_share_their_stats_until_one_of_them_hides() {
         json!({"stats": false}),
     )
     .await;
-    assert_eq!(answer.json(), json!({"places": true, "stats": false}));
+    assert_eq!(
+        answer.json(),
+        json!({"places": true, "reviews": true, "stats": false})
+    );
     let body = read(&world, uri, Some(riley)).await;
     assert_eq!(body["state"], "off");
     assert_eq!(body["board"], json!([]));
@@ -697,4 +700,64 @@ async fn goals_are_set_by_who_they_belong_to() {
         put(riley, json!({"hours": 5})).await.status,
         StatusCode::FORBIDDEN
     );
+}
+
+/// A written review shows among the latest listens while both sharing
+/// switches of its writer and the library allow it, never what it says.
+#[tokio::test]
+async fn a_review_shows_only_while_reviews_are_shared() {
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let world = world().await;
+    let (riley, sam) = (world.riley.as_str(), world.sam.as_str());
+    let sam_id = sam_id(&world).await;
+    let first = edition(&world, "B0STATS041", "First", "Ann Author", None).await;
+    let written = work(&world, &first).await;
+    let review = Review {
+        title: None,
+        text: "Kept me awake.".into(),
+    };
+    world
+        .store
+        .write_user_review(sam_id, &written, Some(&review), None)
+        .await
+        .unwrap();
+    let uri = "/api/stats/patrons";
+    let reviewed = |body: &Value| body["latest"].as_array().unwrap().len();
+
+    let body = read(&world, uri, Some(riley)).await;
+    let latest = body["latest"].as_array().unwrap();
+    assert_eq!(latest.len(), 1, "{body}");
+    assert_eq!(latest[0]["kind"], "reviewed");
+    assert_eq!(latest[0]["user_id"], sam_id);
+    assert_eq!(latest[0]["work_id"], written);
+    assert_eq!(titles(&body), ["First"]);
+    assert!(
+        !body.to_string().contains("awake"),
+        "only that there is one"
+    );
+
+    // Sam hides their reviews, then the library stops sharing any.
+    for (who, target) in [
+        (Some(sam), "/api/sharing/me"),
+        (None, "/api/sharing/library"),
+    ] {
+        for shown in [false, true] {
+            let answer = set(
+                &world,
+                Method::PATCH,
+                target,
+                who,
+                json!({"reviews": shown}),
+            )
+            .await;
+            assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+            let body = read(&world, uri, Some(riley)).await;
+            assert_eq!(reviewed(&body), usize::from(shown), "{target}: {body}");
+            assert_eq!(body["patrons"].as_array().unwrap().len(), 2);
+        }
+    }
+
+    hide_from_riley(&world, Some("Ann Author")).await;
+    let body = read(&world, uri, Some(riley)).await;
+    assert_eq!(reviewed(&body), 0, "outside their scope: {body}");
 }

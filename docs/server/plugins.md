@@ -26,9 +26,16 @@ bookclerk plugins versions [example]         # every installed version; * marks 
 bookclerk plugins update example [--to 1.3]  # install a newer registry version and activate it
 bookclerk plugins rollback example 1.2.0     # activate an earlier installed version
 bookclerk plugins approve example --yes      # record consent on the active version
+bookclerk plugins approve example --yes --refuse-scope activity.progress:read   # without one thing it asks for
 bookclerk plugins deploy example             # run the default instance on this node
 bookclerk plugins uninstall example          # clear the active version; undeploy everywhere
 ```
+
+`--approve-capabilities` approves what the version asks for, except the
+optional [scopes](../plugins/capabilities.md#scopes-what-a-plugin-learns-and-sends)
+you refused in the plugin's earlier approval. `plugins approve --reset`
+forgets those refusals. While an updated version waits for approval, the
+version before it keeps running, with what it was approved for.
 
 ### What installing checks
 
@@ -102,7 +109,9 @@ an `error` observation until it is approved.
 
 A new version carries the previous active version's grant forward when
 that grant still covers everything the new version requests. A version
-that asks for more needs a fresh `approve`.
+that asks for more needs a fresh `approve`. An optional
+[scope](../plugins/capabilities.md#scopes-what-a-plugin-learns-and-sends) you
+turned down stays turned down and isn't asked for again.
 
 ### Materialization
 
@@ -172,7 +181,7 @@ The daemon offers the same operations to an operator session:
 | `GET` | `/api/config/plugins/{key}` | One plugin with its versions and pinned settings `schema`; 404 when not installed |
 | `DELETE` | `/api/config/plugins/{key}` | Uninstall: clear the active version, drop placements, undeploy everywhere |
 | `PUT` | `/api/config/plugins/{key}/active` | `{version}`: update or roll back |
-| `POST` | `/api/config/plugins/{key}/versions/{version}/approve` | Record the requested consent |
+| `POST` | `/api/config/plugins/{key}/versions/{version}/approve` | Record the requested consent. An optional body `{refuse_scopes?, reset?}` refuses [scopes](../plugins/capabilities.md#scopes-what-a-plugin-learns-and-sends) or forgets earlier refusals |
 
 `{key}` is the percent-encoded PluginKey. A conflict with an installed
 version or alias is `409`, and an unknown plugin or version is `404`.
@@ -262,10 +271,17 @@ The daemon offers the same operations to an operator session:
 - A line under the name says what the plugin is for, from the
   [`description`](../plugins/manifest.md#description) of the package
   installed on this node.
-- The Deployed switch writes this node's deployment (after consent, when
-  needed).
+- The switch beside a plugin writes this node's deployment (after consent,
+  when needed).
+- The shield beside it opens its consent again, to read or change.
+- For a plugin with an active installed version, the consent dialog shows
+  and changes that version's grant, as `plugins approve` does. It applies on
+  every node, and a running guest restarts under it.
+- Its page, `/settings/plugins/<id>`, has its settings, where it runs, its
+  permission and its version. An instance that is not the default has its
+  instance id in the address.
 - Secret fields are write-only.
-- Save writes the document with compare-and-swap.
+- Each setting is saved on its own, with compare-and-swap.
 
 `PATCH /api/settings` no longer edits plugin keys (see
 [Configuration](configuration.md) for the keys it takes).
@@ -494,7 +510,8 @@ A node is **live** while its last heartbeat is younger than three
 intervals (90 s). A node where only the CLI ran has no heartbeat and is
 never live.
 
-**Draining** a node (`nodes set --drain`, or the Drain button) stops the
+**Draining** a node (`nodes set --drain`, or **Take no new work** in
+**Settings → Branches**) stops the
 scheduler placing anything there and moves its scheduled replicas
 elsewhere. Deployments made by hand keep running.
 
@@ -600,7 +617,7 @@ over, a paused scheduler cannot replay its old plan.
 
 - `plugins deploy|undeploy` and the deployment API refuse a placed
   instance (409).
-- The Settings Deployed switch is read-only for it.
+- Its switch in Settings is read-only.
 - Enrollment records a new node `unplaced` for it, rather than `present`.
 
 `plugins deploy --manual` (or deleting the placement) hands the
@@ -624,11 +641,13 @@ In the web app:
 - `GET /api/config/plugin-instances` and the Settings plugin groups carry
   each instance's `placement` (requested and placed replicas,
   constraints, detail).
-- **Settings → Plugins** shows "Placed n/m" on the row. Expanded, it has
-  replica and label fields, and **Manage by hand**.
-- **Settings → Branches** shows each node's heartbeat, reservations and
-  measured use against its budget, and availability. It has fields for
-  the budgets and labels, and a Drain switch.
+- **Settings → Plugins** says "On 1 of 2 branches" on the row. Under **Where
+  it runs**, the plugin's page has **Chosen by** (you, on each branch, or
+  Bookclerk), and the number of branches and their label.
+- **Settings → Branches** shows each node's reservations and measured use
+  against its budget, with its heartbeat and availability under **About
+  this branch**. It has fields for the budgets and labels, and **Take no
+  new work** to drain it.
 
 ### Node-local instances
 
@@ -654,7 +673,7 @@ any host (see
 To approve, use **Settings → Branches** on the host, or:
 
 ```sh
-bookclerk libraries approve <plugin_key> --request <DIGEST> [--deny-domain …] [--deny-binding …] [--deny-network]
+bookclerk libraries approve <plugin_key> --request <DIGEST> [--deny-domain …] [--deny-binding …] [--deny-scope …] [--deny-network]
 ```
 
 `<DIGEST>` is the digest of the request being approved, from
@@ -835,10 +854,12 @@ The consent grant is missing, or the plugin widened `capabilities` since
 the last grant. Approve again, then run `bookclerk plugins deploy <id>`.
 Spawning also fails closed until the grant covers the current manifest.
 
-An upgrade that only asks for more (another binding, fetch host, TCP port
-or CIDR) doesn't stop the plugin: it keeps running under the earlier
+An upgrade that only asks for more (another binding, scope, fetch host, TCP
+port or CIDR) doesn't stop the plugin: it keeps running under the earlier
 grant, and `bookclerk plugins info <id>` lists what is waiting for
-consent (see [Upgrades](../plugins/capabilities.md#upgrades)).
+consent (see [Upgrades](../plugins/capabilities.md#upgrades)). An upgrade
+that can't run without a new scope isn't started, and the version already
+running stays.
 
 ## Next steps
 

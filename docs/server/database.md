@@ -1228,7 +1228,7 @@ Base statements use `CREATE TABLE/INDEX IF NOT EXISTS`. The tables are
 `discover_store_call_hits`, `discover_feeds`, `discover_feed_parts`, `discover_tastes`, `discover_taste_generations`, `discover_taste_parts`, `discover_input_revisions`,
 `discover_taste_axis_choices`, `discover_taste_exclusions`, `discover_taste_settings`, `discover_fetches`,
 `discover_request_queue`, `patron_follows`,
-`edition_progress`, `playback_furthest`, `playback_sessions`, `bookmarks`, `patron_sharing`,
+`edition_progress`, `playback_furthest`, `playback_sessions`, `playback_queue`, `bookmarks`, `patron_sharing`,
 `listening_slots`, `listening_settings`, `listening_history_reads`,
 `player_passwords`, `player_cards`, `player_card_tokens`,
 `user_preferences`, `encrypted_secrets`, `jobs`,
@@ -1545,7 +1545,9 @@ library holds as works, expressions and editions:
 - `user_reviews`: one user's review of a work (headline and text),
   keyed `(user_id, work_id)`, with whether the user asked to post it on
   their store (`post_to_store`, null while they never chose, which posts
-  nothing). Written with
+  nothing). Other patrons who can see the work read it
+  through `GET /api/works/{work_id}/reviews`, unless its writer, the reader
+  or the library hides reviews (`patron_sharing`). Written with
   `PUT /api/library/works/{id}/state` and by store sync. Removed with its
   user or work.
 - `store_personal_sync`: per store account (`plugin_key`, `account_id`),
@@ -1601,11 +1603,14 @@ language it was measured in, reported runtime and finished flag),
 edition and language, which only rises),
 `playback_sessions` (one row per stretch of listening, with the language
 it plays and where its unbroken listening began, kept as history after
-it closes), `bookmarks` (places a user marked) and `patron_sharing`
-(whether a user shows the others their place in a book, and their
-listening; a user with no row does both). The library-wide switches for
-those are the `core.patron_sharing` configuration document (see
-[Other patrons' places](playback.md#other-patrons-places)). The
+it closes), `playback_queue` (the books a user put up next, one row per
+place in the list), `bookmarks` (places a user marked) and `patron_sharing`
+(whether a user shows the others their place in a book, `places`, the
+reviews they wrote, `reviews`, and their listening, `stats`; a user with no
+row does all three). The library-wide switches for those are the
+`core.patron_sharing` configuration document (see
+[Other patrons' places](playback.md#other-patrons-places) and
+[Sharing reviews](playback.md#sharing-reviews)). The
 [stats](stats.md) add up `listening_slots` (time heard, one row per
 session, user and quarter hour); `listening_settings` holds a user's time
 zone and goal, `listening_history_reads` how far each integration's

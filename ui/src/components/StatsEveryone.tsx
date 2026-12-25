@@ -57,6 +57,7 @@ const DID: Record<ListenKind, string> = {
   started: "started",
   halfway: "got halfway through",
   finished: "finished",
+  reviewed: "reviewed",
 };
 
 /** Each award's name and icon. */

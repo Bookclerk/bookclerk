@@ -14,8 +14,8 @@
 //! the reader's own limits, gives each round a deadline, and checks every
 //! record with [`TagRecord::validate`].
 //!
-//! With isolation off the reader runs in this process instead, exactly like
-//! a media job.
+//! In tests without a worker binary the reader runs in this process instead,
+//! exactly like a media job.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -79,7 +79,7 @@ pub(crate) enum TagRunner {
         /// Required or best-effort.
         confinement: Confinement,
     },
-    /// This process (isolation off).
+    /// This process (tests only).
     InProcess,
     /// Refuse every file, with the reason.
     Refuse(String),
@@ -147,7 +147,7 @@ impl TagWorker {
     ///
     /// [`MediaError::Tags`] when the file is not a supported container or is
     /// malformed, [`MediaError::Io`] when `source` fails,
-    /// [`MediaError::NotIsolated`] when isolation is required but
+    /// [`MediaError::NotIsolated`] when the worker is
     /// unavailable, and [`MediaError::Worker`] when the worker cannot be
     /// started, dies, stalls or answers out of bounds.
     pub(crate) async fn read<S: RangeSource>(&self, size: u64, source: &S) -> Result<TagRecord> {
@@ -223,7 +223,7 @@ async fn fetch<'b, S: RangeSource>(
     Ok((bytes, held))
 }
 
-/// Runs the reader in this process (isolation off).
+/// Runs the reader in this process (tests only).
 async fn read_in_process<S: RangeSource>(
     size: u64,
     source: &S,

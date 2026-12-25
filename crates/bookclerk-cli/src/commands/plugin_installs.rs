@@ -9,6 +9,7 @@
 //! version by digest. The CLI only writes records; a running daemon applies
 //! them when its host queue wakes it.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use bookclerk_config::Config;
@@ -22,8 +23,9 @@ use bookclerk_plugin_catalog::{
     BookclerkPackageManifest, Installer, PackageCoordinate, TrustPolicy,
 };
 use bookclerk_plugin_host::{
-    add_package_version, consent_summary, grant_covers_version, host_artifact, install_version,
-    version_consent_request, Activate, InstallRequest, InstalledVersion, VersionRequest,
+    add_package_version, approve_version_request, consent_summary, earlier_version_grant,
+    grant_covers_version, host_artifact, install_version, Activate, InstallRequest,
+    InstalledVersion, VersionRequest,
 };
 use serde_json::json;
 
@@ -299,7 +301,14 @@ pub async fn run_update(
             .filter(|grant| grant_covers_version(grant, &version));
         let grant = match carried {
             Some(grant) => Some(grant),
-            None if approve_capabilities => Some(version_consent_request(&version)?),
+            None if approve_capabilities => {
+                let earlier = earlier_version_grant(store, &version).await?;
+                Some(approve_version_request(
+                    &version,
+                    earlier.as_ref(),
+                    &BTreeSet::new(),
+                )?)
+            }
             None => None,
         };
         if let Some(grant) = grant {
@@ -430,13 +439,16 @@ pub async fn run_uninstall(
 /// `plugins approve` for an installed plugin. Returns false when `id` names
 /// no installed plugin.
 ///
+/// The version's grant becomes its package's request, minus the scopes the
+/// operator refuses now or refused before (`approval.reset` forgets those).
+///
 /// # Errors
 ///
 /// Returns an error when approval is declined or a write fails.
 pub async fn run_approve(
     config: &Config,
     id: &str,
-    yes: bool,
+    approval: &super::plugins::Approval,
     format: OutputFormat,
 ) -> anyhow::Result<bool> {
     use std::io::{self, IsTerminal, Write};
@@ -446,12 +458,17 @@ pub async fn run_approve(
     let Some(version) = active_version_for(store, id).await? else {
         return Ok(false);
     };
-    let grant = version_consent_request(&version)?;
+    let earlier = if approval.reset {
+        None
+    } else {
+        earlier_version_grant(store, &version).await?
+    };
+    let grant = approve_version_request(&version, earlier.as_ref(), &approval.refuse_scopes)?;
     let summary = consent_summary(&grant);
     for line in &summary {
         println!("{line}");
     }
-    if !yes {
+    if !approval.yes {
         if !io::stdin().is_terminal() {
             anyhow::bail!(
                 "stdin is not a TTY; pass --yes to approve plugin `{}` non-interactively",

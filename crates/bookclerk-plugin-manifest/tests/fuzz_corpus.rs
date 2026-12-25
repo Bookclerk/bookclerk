@@ -150,6 +150,23 @@ fn fuzz_corpus_plugin_manifest_round_trips() {
     assert!(parsed > 0, "no plugin_manifest seed parsed");
 }
 
+/// The consent-scope oracle, shared with the fuzz target.
+#[path = "../../../fuzz/oracles/plugin_scopes.rs"]
+mod plugin_scopes_oracle;
+
+#[test]
+fn fuzz_corpus_plugin_manifest_asks_for_every_scope() {
+    let mut scopes = 0;
+    for path in corpus_files("plugin_manifest") {
+        let text = std::fs::read_to_string(&path).expect("read");
+        if let Ok(manifest) = parse(&text) {
+            plugin_scopes_oracle::check(&manifest);
+            scopes += manifest.scope_requests().len();
+        }
+    }
+    assert!(scopes > 0, "no plugin_manifest seed asks for a scope");
+}
+
 /// The `data_points` and `tail` seeds: only a store may take
 /// `data_points`, and a store may not take `tail`.
 // Test code: a missing seed is the test failing.

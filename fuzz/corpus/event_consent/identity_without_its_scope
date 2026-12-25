@@ -1,0 +1,6 @@
+wishlist_added
+
+
+activity.wishlist.identity:read
+activity.wishlist.identity:read=wishlist_added
+not json

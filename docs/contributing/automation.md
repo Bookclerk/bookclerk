@@ -223,6 +223,7 @@ GitHub App as [Dependabot auto-merge](#dependabot-auto-merge), not
 | `librofm-apk-probe.yml` | An `api-drift` issue; the `api-drift/librofm` branch and pull request |
 | `graphicaudio-api-probe.yml` | An `api-drift` issue; the `api-drift/graphicaudio` branch and pull request |
 | `chirp-api-probe.yml` | An `api-drift` issue; the `api-drift/chirp` branch and pull request |
+| `editeur-files.yml` | An `api-drift` issue when EDItEUR replaces a file the genre vocabulary bundles ([Thema files](licensing.md#editeurs-thema-files)) |
 | `dependabot-notifier-bundle.yml` | The rebuilt `modules/index.js` on the email notifier's Dependabot branch ([bundle](#email-notifier-bundle)) |
 | `osv-remediate.yml` | Reads OSV code-scanning alerts; the `deps/osv-remediation` branch, pull request and auto-merge |
 | `cflite-batch.yml` | Draft security advisories for crashes, oracle failures included ([triage](fuzzing.md#fuzz-crash-triage)) |
@@ -235,7 +236,7 @@ GitHub App as [Dependabot auto-merge](#dependabot-auto-merge), not
 | `project-status.yml` | A pull request's Status on the organization project, archived items when a milestone closes, an issue's Priority from its labels, and its Start and Target dates ([tracking work](tracking-work.md#how-pull-requests-get-their-status), [priority](tracking-work.md#priority), [dates](tracking-work.md#dates)) |
 | `visual-baselines.yml` | Pending sets and `approved/*` tags on the `bookclerk-visual-baselines` repository; the review comment and the approved lock on a pull request's branch, for CI runs and for visual rechecks of main; reads `visual-reviewers` membership ([visual baselines](ui/visual-testing.md#baselines)) |
 
-The probes share `.github/actions/api-drift-report`:
+The probes and `editeur-files.yml` share `.github/actions/api-drift-report`:
 
 - One open issue per source, found by a hidden
   `<!-- api-drift:<source> -->` marker and updated in place, with a comment

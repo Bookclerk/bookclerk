@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import { ExternalLink, Link2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { ExternalLink } from "lucide-react";
+import { AddStoreCard, STORE_CARD_GRID } from "@/components/StoreCards";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import type { ClerkCardView } from "@/lib/clerk";
 import {
   asSignInRead,
@@ -71,6 +71,25 @@ interface OpenedSignIn extends StoreSignIn {
 }
 
 /**
+ * The accounts connected at one of the library's stores.
+ *
+ * @param props - The store's accounts.
+ */
+function StoreAccounts({ accounts }: { accounts: ClerkStores["accounts"] }) {
+  if (accounts.length === 0) return <p className="text-sm text-ink/70">Not connected</p>;
+  return (
+    <ul className="space-y-1 text-sm text-ink/70">
+      {accounts.map((account) => (
+        <li key={account.account_id} className="break-words">
+          {account.label || account.account_id}
+          {account.active ? "" : " · signed out, connect it again"}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/**
  * One library's stores as a clerk shows them: connect an account, see the
  * accounts connected there, and a way to the library's own page for the rest.
  *
@@ -88,24 +107,10 @@ export function LibraryStoresView({
   onReopen,
   onManage,
 }: LibraryStoresViewProps) {
-  const [open, setOpen] = useState<string | null>(null);
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-
-  async function submit(event: FormEvent, store: ClerkStore) {
-    event.preventDefault();
-    const connected = await onPassword(store, { email: email.trim(), password });
-    setPassword("");
-    if (connected) {
-      setEmail("");
-      setOpen(null);
-    }
-  }
-
   return (
     <section className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-lg font-semibold text-ink">Stores on {library}</h2>
+        <h2 className="font-display text-xl font-semibold text-ink">Stores on {library}</h2>
         <Button variant="ghost" onClick={onManage}>
           <ExternalLink className="h-4 w-4" />
           Manage on {library}
@@ -139,90 +144,42 @@ export function LibraryStoresView({
               The library&apos;s administrator hasn&apos;t allowed you to connect store accounts.
             </p>
           )}
-          <ul className="divide-y divide-ink/10 bg-card">
-            {stores.stores.map((store) => {
-              const accounts = stores.accounts.filter((account) => account.store === store.id);
-              return (
-                <li key={store.id} className="px-3 py-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <p className="font-medium text-ink">{store.name}</p>
-                      {accounts.length === 0 ? (
-                        <p className="text-xs text-ink/70">Not connected</p>
-                      ) : (
-                        accounts.map((account) => (
-                          <p key={account.account_id} className="text-xs text-ink/70">
-                            {account.label || account.account_id}
-                            {account.active ? "" : " · signed out, connect it again"}
-                          </p>
-                        ))
-                      )}
-                    </div>
-                    <Button
-                      variant="secondary"
-                      disabled={busy || !stores.may_connect}
-                      aria-label={`Connect ${store.name}`}
-                      onClick={() => {
-                        if (store.auth === "browser") onConnect(store);
-                        else setOpen(open === store.id ? null : store.id);
-                      }}
-                    >
-                      <Link2 className="h-4 w-4" />
-                      Connect
-                    </Button>
-                  </div>
-                  {open === store.id && store.auth === "password" ? (
-                    <form
-                      className="mt-3 grid gap-2 sm:grid-cols-[1fr_1fr_auto]"
-                      onSubmit={(event) => void submit(event, store)}
-                    >
-                      <Input
-                        type="email"
-                        placeholder="Email"
-                        aria-label={`${store.name} email`}
-                        value={email}
-                        onChange={(event) => setEmail(event.target.value)}
-                        autoComplete="off"
-                        required
-                      />
-                      <Input
-                        type="password"
-                        placeholder="Password"
-                        aria-label={`${store.name} password`}
-                        value={password}
-                        onChange={(event) => setPassword(event.target.value)}
-                        autoComplete="off"
-                        required
-                      />
-                      <Button type="submit" disabled={busy}>
-                        Save login
-                      </Button>
-                    </form>
-                  ) : null}
-                  {signingIn === store.id ? (
-                    <p className="mt-2 text-sm text-ink/70" role="status">
-                      Finish signing in to {store.name} in your browser and this page updates by
-                      itself.{" "}
-                      {onReopen ? (
-                        <>
-                          If no page opened,{" "}
-                          <button
-                            type="button"
-                            className="font-medium text-ink underline underline-offset-2"
-                            onClick={onReopen}
-                          >
-                            open it now
-                          </button>
-                          .
-                        </>
-                      ) : (
-                        "To start again, choose Connect."
-                      )}
-                    </p>
-                  ) : null}
-                </li>
-              );
-            })}
+          <ul className={STORE_CARD_GRID}>
+            {stores.stores.map((store) => (
+              <AddStoreCard
+                key={store.id}
+                name={store.name}
+                auth={store.auth}
+                disabled={busy || !stores.may_connect}
+                onBrowserSignIn={() => onConnect(store)}
+                onPassword={(credentials) => onPassword(store, credentials)}
+              >
+                <StoreAccounts
+                  accounts={stores.accounts.filter((account) => account.store === store.id)}
+                />
+                {signingIn === store.id ? (
+                  <p className="text-sm text-ink/70" role="status">
+                    Finish signing in to {store.name} in your browser and this page updates by
+                    itself.{" "}
+                    {onReopen ? (
+                      <>
+                        If no page opened,{" "}
+                        <button
+                          type="button"
+                          className="font-medium text-ink underline underline-offset-2"
+                          onClick={onReopen}
+                        >
+                          open it now
+                        </button>
+                        .
+                      </>
+                    ) : (
+                      "To start again, choose Connect."
+                    )}
+                  </p>
+                ) : null}
+              </AddStoreCard>
+            ))}
           </ul>
         </>
       )}

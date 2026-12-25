@@ -96,6 +96,7 @@ binding = "DB"
 type = "book_acquired"
 schema_versions = [1]
 supports_suspend = false
+reason = "Counts new books."    # shown to the operator, who may turn it down
 
 # Optional: CLI help without spawning (describe / cliDescribe win at invoke)
 [cli]
@@ -385,8 +386,8 @@ required = true
 - `formats`: the bodies the service shows, from `text`, `markdown` and
   `html`. Must include `text`. Defaults to `["text"]`.
 - `deliverability_check`: whether the plugin answers
-  `checkDeliverability`, which puts a **Check deliverability** button on
-  the instance's settings page. Defaults to false.
+  `checkDeliverability`, which puts **Does the mail arrive** on the
+  instance's page in Settings. Defaults to false.
 - `[[notifier.address_fields]]`: the fields of a personal address, at most
   16, required exactly when `destinations` names `personal`. `key` is
   `[a-z][a-z0-9_]{0,63}` and unique; `label` is shown to the patron;
@@ -644,6 +645,50 @@ The isolate runs at that applied date.
   for each instance and keep them until the plugin pulls them
   (`env.WEBHOOKS`; see [Inbound webhooks](abi.md#inbound-webhooks-webhooks)).
 
+### `[events]` (events a plugin receives and sends)
+
+`[[events.consumers]]` rows are the events the plugin's `event(batch)`
+handler receives, and `[[events.producers]]` rows are the ones it sends with
+`env.EVENTS.publish`. Each row asks the operator for a
+[scope](capabilities.md#scopes-what-a-plugin-learns-and-sends); you declare
+the event, and the host works out the scope.
+
+```toml
+[[events.consumers]]
+type = "book_acquired"
+required = true
+reason = "Tells your player to look for the new book."
+
+[[events.consumers]]
+type = "progress_finished"
+reason = "Moves finished books to your archive shelf."
+identity = { reason = "Picks the shelf of the patron who finished it." }
+
+[[events.consumers]]
+type = "price_dropped"                       # another plugin's event
+from = ["platform:bookclerk/source-chirp"]   # only from this plugin
+
+[[events.producers]]
+type = "shelf_moved"
+reason = "Lets other plugins follow your shelves."
+```
+
+| Key | On | Meaning |
+| --- | --- | --- |
+| `type` | Both | The event. A consumer may name a [host event](abi.md#host-events) or a plugin's; a producer only its own. |
+| `reason` | Both | One line for the consent screen, at most 300 characters. Say what the operator gets from it. |
+| `required` | Both | `true` when the plugin can't run without it. Needs a `reason`. Default `false`: the operator may turn it down. |
+| `identity` | Consumers | Also ask who each event is about: `{ required, reason }`. Leave it out unless you use it. See [Who an event is about](abi.md#who-an-event-is-about). |
+| `from` | Consumers | Plugin keys whose events you want, at most 16. Only for a plugin's event. Without it, events come from any plugin that sends this type. |
+
+- `identity` isn't accepted for an event that names nobody, such as
+  `edition_updated`.
+- `bookclerk-plugin check` warns when everything the plugin asks for is
+  required, since that leaves the operator no choice.
+- The delivery keys (`schema_versions`, `filter`, `max_retries`,
+  `message_retention_period` and more) are described in
+  [Event consumers](abi.md#event-consumers).
+
 ### `[[webhooks]]` (inbound webhooks)
 
 Each row is one webhook URL per plugin instance. A service such as a
@@ -696,7 +741,7 @@ timestamp_tolerance_secs = 300        # default 300, 1 to 3600
   (`authorization`, `cookie`, `host`, `transfer-encoding` and the like)
   can't be kept.
 - Declaring any row adds the `webhooks` binding token to the consent
-  request.
+  request. A row with `respond = true` also adds `webhook_respond:<name>`.
 
 ### `[triggers]`
 

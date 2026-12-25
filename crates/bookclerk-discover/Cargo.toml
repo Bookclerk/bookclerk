@@ -22,6 +22,7 @@ bookclerk-plugin-sdk.workspace = true
 bookclerk-resolve.workspace = true
 bookclerk-source.workspace = true
 chrono.workspace = true
+futures.workspace = true
 hex = "0.4"
 reqwest = { version = "0.13", default-features = true, features = ["json", "query"] }
 serde.workspace = true

@@ -292,6 +292,7 @@ jobs:
           "$PY" scripts/tests/test_visual_baselines.py
           "$PY" scripts/tests/test_portable_paths.py
           "$PY" scripts/tests/test_env_reads.py
+          "$PY" scripts/tests/test_editeur_files.py
           echo "::$RESUME::"
 
       # Both print workflow commands from the scripts they test; see the
@@ -878,14 +879,6 @@ jobs:
         if: runner.os == 'macOS' && env.CI_SAVED_CACHE_CURRENT != 'true'
         run: brew install capnp
 
-      # FFmpeg's `configure` for the media worker's decoders runs under the
-      # runner's MSYS2, which has no `make` until it is added
-      # (docs/server/media.md#ffmpeg-decoders).
-      - name: Install MSYS2 make (Windows)
-        if: runner.os == 'Windows' && env.CI_SAVED_CACHE_CURRENT != 'true'
-        shell: pwsh
-        run: C:\msys64\usr\bin\pacman.exe -S --needed --noconfirm make
-
       - name: Install capnproto (Windows)
         if: runner.os == 'Windows' && env.CI_SAVED_CACHE_CURRENT != 'true'
         shell: pwsh
@@ -1414,11 +1407,6 @@ jobs:
           name: debug
           env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_BUILD_PLAN_DEBUG
 
-      - name: Install MSYS2 make (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: C:\msys64\usr\bin\pacman.exe -S --needed --noconfirm make
-
       - name: Confinement clippy + enforcement tests
         run: python scripts/ci-exec.py run confinement
 
@@ -1503,14 +1491,6 @@ jobs:
       - name: Install capnproto (Linux)
         if: runner.os == 'Linux' && env.CI_SAVED_CACHE_CURRENT != 'true'
         uses: ./.github/actions/install-capnproto
-
-      # FFmpeg's `configure` for the media worker's decoders runs under the
-      # runner's MSYS2, which has no `make` until it is added
-      # (docs/server/media.md#ffmpeg-decoders).
-      - name: Install MSYS2 make (Windows)
-        if: runner.os == 'Windows' && env.CI_SAVED_CACHE_CURRENT != 'true'
-        shell: pwsh
-        run: C:\msys64\usr\bin\pacman.exe -S --needed --noconfirm make
 
       - name: Install capnproto (Windows)
         if: runner.os == 'Windows' && env.CI_SAVED_CACHE_CURRENT != 'true'
@@ -1913,14 +1893,6 @@ jobs:
         with:
           name: debug
           env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_BUILD_PLAN_DEBUG
-
-      # FFmpeg's `configure` for the media worker's decoders runs under the
-      # runner's MSYS2, which has no `make` until it is added
-      # (docs/server/media.md#ffmpeg-decoders).
-      - name: Install MSYS2 make (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: C:\msys64\usr\bin\pacman.exe -S --needed --noconfirm make
 
       - name: Install capnproto (Windows)
         shell: pwsh

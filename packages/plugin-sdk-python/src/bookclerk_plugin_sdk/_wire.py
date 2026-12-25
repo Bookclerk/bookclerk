@@ -730,6 +730,7 @@ def _write_bindings(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     items = s.init_struct_list(18, len(v["metricsDatasets"]), 0, 2)
     for item, elem in zip(items, v["metricsDatasets"], strict=True):
         _named_metrics_dataset_codec.write(item, elem, caps)
+    s.set_text_list(19, v["scopes"])
 
 
 def _read_bindings(s: _StructReader, caps: _CapTable) -> Any:
@@ -745,6 +746,7 @@ def _read_bindings(s: _StructReader, caps: _CapTable) -> Any:
         "hostFiles": [_host_value_codec.read(item, caps) for item in s.get_struct_list(16, 0, 2)],
         "buckets": [_named_bucket_codec.read(item, caps) for item in s.get_struct_list(17, 0, 2)],
         "metricsDatasets": [_named_metrics_dataset_codec.read(item, caps) for item in s.get_struct_list(18, 0, 2)],
+        "scopes": s.get_text_list(19),
     }
     events = caps.import_cap(s.get_cap_index(3))
     if not (events is None):
@@ -773,8 +775,8 @@ def _read_bindings(s: _StructReader, caps: _CapTable) -> Any:
     return out
 
 
-_bindings_codec = _Codec(0, 19, _write_bindings, _read_bindings)
-"""Wire codec for ``Bindings`` (0 data words, 19 pointers)."""
+_bindings_codec = _Codec(0, 20, _write_bindings, _read_bindings)
+"""Wire codec for ``Bindings`` (0 data words, 20 pointers)."""
 
 
 def _write_host_value(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -14581,13 +14583,13 @@ def _write_plugin_worker_open_params(s: _CapnpStruct, v: Any, caps: _CapTable) -
     if v.get("invocation") is not None:
         _invocation_codec.write(s.init_struct(0, 2, 4), v["invocation"], caps)
     if v.get("bindings") is not None:
-        _bindings_codec.write(s.init_struct(1, 0, 19), v["bindings"], caps)
+        _bindings_codec.write(s.init_struct(1, 0, 20), v["bindings"], caps)
 
 
 def _read_plugin_worker_open_params(s: _StructReader, caps: _CapTable) -> Any:
     return {
         "invocation": _invocation_codec.read(s.get_struct(0, 2, 4), caps),
-        "bindings": _bindings_codec.read(s.get_struct(1, 0, 19), caps),
+        "bindings": _bindings_codec.read(s.get_struct(1, 0, 20), caps),
     }
 
 

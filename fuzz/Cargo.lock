@@ -923,11 +923,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "bookclerk-codecs"
+version = "0.1.0"
+dependencies = [
+ "bookclerk-archive",
+ "bookclerk-config",
+ "bookclerk-media",
+ "bookclerk-mp4",
+ "bookclerk-tags",
+ "fdk-aac",
+ "fdk-aac-sys",
+ "id3",
+ "karbon-audio",
+ "lofty",
+ "mp3lame-encoder",
+ "mp4ameta",
+ "opusic-c",
+ "symphonia",
+ "tempfile",
+ "tracing",
+]
+
+[[package]]
 name = "bookclerk-config"
 version = "0.1.0"
 dependencies = [
  "bookclerk-tls",
  "directories",
+ "gethostname",
  "getrandom 0.4.3",
  "log",
  "opentelemetry",
@@ -1049,6 +1072,7 @@ dependencies = [
  "bookclerk-resolve",
  "bookclerk-source",
  "chrono",
+ "futures",
  "hex",
  "reqwest",
  "serde",
@@ -1087,6 +1111,7 @@ dependencies = [
  "base64 0.23.1",
  "bookclerk-archive",
  "bookclerk-audible-catalog",
+ "bookclerk-codecs",
  "bookclerk-config",
  "bookclerk-control-plane",
  "bookclerk-cover",
@@ -1144,9 +1169,12 @@ dependencies = [
 name = "bookclerk-genres"
 version = "0.1.0"
 dependencies = [
+ "quick-xml",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "toml",
+ "zip",
 ]
 
 [[package]]
@@ -1174,13 +1202,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "bookclerk-libav"
+name = "bookclerk-language"
 version = "0.1.0"
-dependencies = [
- "cc",
- "sha2 0.11.0",
- "thiserror 2.0.21",
-]
 
 [[package]]
 name = "bookclerk-library"
@@ -1201,8 +1224,10 @@ dependencies = [
  "bookclerk-storefront",
  "bookclerk-tags",
  "chrono",
+ "chrono-tz",
  "email_address",
  "flate2",
+ "futures",
  "hex",
  "hmac 0.13.0",
  "rand 0.10.2",
@@ -1258,21 +1283,11 @@ dependencies = [
  "bookclerk-archive",
  "bookclerk-config",
  "bookclerk-cover",
- "bookclerk-libav",
  "bookclerk-mp4",
  "bookclerk-sandbox",
  "bookclerk-tags",
- "fdk-aac",
- "fdk-aac-sys",
- "id3",
- "lofty",
- "mp3lame-encoder",
- "mp4ameta",
- "opusic-c",
  "serde",
  "serde_json",
- "symphonia",
- "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -1554,6 +1569,7 @@ dependencies = [
 name = "bookclerk-resolve"
 version = "0.1.0"
 dependencies = [
+ "bookclerk-language",
  "unicode-normalization",
 ]
 
@@ -1648,7 +1664,7 @@ dependencies = [
 name = "bookclerk-tags"
 version = "0.1.0"
 dependencies = [
- "bookclerk-resolve",
+ "bookclerk-language",
  "hex",
  "id3",
  "memchr",
@@ -3269,6 +3285,53 @@ dependencies = [
 ]
 
 [[package]]
+name = "diesel"
+version = "2.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1ac315e5813dd853251e69c1606af087992f6018c73a9e9d19d3b75ff676d35e"
+dependencies = [
+ "diesel_derives",
+ "downcast-rs",
+ "jiff",
+ "serde_json",
+ "sqlstate",
+]
+
+[[package]]
+name = "diesel_attribute_parser"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "de6c008369e0bc4e26f385874b8d1da517112b4ebe2f8e6b1e3331c781039d71"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "diesel_derives"
+version = "2.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bc832d4506caa226aca5e05ac947428b5896643aa9105fa11ee1c716f2def476"
+dependencies = [
+ "diesel_attribute_parser",
+ "diesel_table_macro_syntax",
+ "dsl_auto_type",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "diesel_table_macro_syntax"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d05c7977b58892eda3f17d46fd57fb23e865d1e54f59b224a6cc09935013747c"
+dependencies = [
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3377,6 +3440,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
+name = "dsl_auto_type"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cc51ea5a4c1cfac05a51e51cdbb6a5471bbb88091fcb045a27ff13b38e9a3204"
+dependencies = [
+ "darling 0.24.1",
+ "either",
+ "heck 0.5.0",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "dtoa"
 version = "1.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3436,10 +3513,11 @@ dependencies = [
 
 [[package]]
 name = "email_address"
-version = "0.2.9"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e079f19b08ca6239f47f8ba8509c11cf3ea30095831f7fed61441475edd8c449"
+checksum = "5ac312ad587ffc81c0295a636520aff8b16a5f925c2a9f6a6b2f40453c25b1bc"
 dependencies = [
+ "diesel",
  "serde",
 ]
 
@@ -3598,7 +3676,7 @@ checksum = "0ce92ff622d6dadf7349484f42c93271a0d49b7cc4d466a936405bacbe10aa78"
 dependencies = [
  "cfg-if",
  "rustix 1.1.6",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4501,6 +4579,41 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
+name = "jiff"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
+dependencies = [
+ "jiff-core",
+ "jiff-static",
+ "log",
+ "portable-atomic",
+ "portable-atomic-util",
+ "serde_core",
+]
+
+[[package]]
+name = "jiff-core"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b1f918f02a7e79250969f68b51dd20caaf737427f9d48d66067690338cbce62c"
+dependencies = [
+ "log",
+]
+
+[[package]]
+name = "jiff-static"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b59343d353d716f83000dd6cb7aad197cdb44001e4ada78d71f93d4e57bb851b"
+dependencies = [
+ "jiff-core",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "jni"
 version = "0.22.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4584,6 +4697,21 @@ dependencies = [
  "futures-util",
  "wasm-bindgen",
 ]
+
+[[package]]
+name = "karbon-audio"
+version = "0.3.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f1c05b82741031bc46cf4461d3e9a109fe682df49b9b2b0a76441c67521e714e"
+dependencies = [
+ "karbon-audio-lgpl",
+]
+
+[[package]]
+name = "karbon-audio-lgpl"
+version = "0.3.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "886a5530f641c981c301c6dcdd90696a1a37189c2bce13ae705493626de13380"
 
 [[package]]
 name = "keyboard-types"
@@ -6096,6 +6224,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85"
 
 [[package]]
+name = "portable-atomic-util"
+version = "0.2.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "10ab3eb7f3becc3a1cbc4f2c6f20267996cfc1a6467a873763411b136a122715"
+dependencies = [
+ "portable-atomic",
+]
+
+[[package]]
 name = "potential_utf"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6299,6 +6436,15 @@ name = "quick-error"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a993555f31e5a609f617c12db6250dedcac1b0a85076912c436e6fc9b2c8e6a3"
+
+[[package]]
+name = "quick-xml"
+version = "0.42.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
+dependencies = [
+ "memchr",
+]
 
 [[package]]
 name = "quinn"
@@ -6774,7 +6920,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.4.15",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -7443,6 +7589,12 @@ dependencies = [
  "quote",
  "syn 3.0.10",
 ]
+
+[[package]]
+name = "sqlstate"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "858cea190fe7555971c35a5eb336858f1bf962a2bd7ceb8704fb1759b36af2cd"
 
 [[package]]
 name = "sqlx"

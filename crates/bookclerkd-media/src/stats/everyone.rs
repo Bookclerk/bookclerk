@@ -18,8 +18,8 @@ use bookclerk_control_plane::{patron_sharing, shared_listening_goal, PatronShari
 use bookclerk_library::{
     current_run, longest_run, longest_sitting, parse_stats_query, slot_start, EditionListening,
     FinishedWork, FurthestPlace, LibraryError, LibraryStore, LibraryWorkRow, ListeningSettings,
-    PatronFace, PatronShare, PlayingNow, QueueWisher, SlotListening, StatsPeriod, StatsZone,
-    WorkFacet, LISTENED_DAY_MS,
+    PatronFace, PatronShare, PlayingNow, QueueWisher, ReviewedWork, SlotListening, StatsPeriod,
+    StatsZone, WorkFacet, LISTENED_DAY_MS,
 };
 use bookclerkd_auth::profile;
 use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
@@ -129,6 +129,8 @@ pub enum ListenKind {
     Halfway,
     /// They finished it.
     Finished,
+    /// They wrote a review of it, or changed what it says.
+    Reviewed,
 }
 
 /// One of the latest listens.
@@ -343,6 +345,9 @@ struct Readings {
     places: Vec<FurthestPlace>,
     /// Who is playing.
     playing: Vec<PlayingNow>,
+    /// What those of them who show their reviews reviewed in the last 30
+    /// days.
+    reviews: Vec<ReviewedWork>,
     /// The work of each edition any of these name.
     work_of: BTreeMap<String, String>,
     /// The works among them the caller may see.
@@ -357,6 +362,7 @@ impl Readings {
     /// * `library` - The library.
     /// * `reader` - Who asks.
     /// * `ids` - The patrons to read.
+    /// * `reviewers` - Those of them whose reviews the caller may see.
     /// * `settings` - What each of them set.
     /// * `period` - The quarter hours of the period asked for.
     /// * `year` - The quarter hours of the calendar year.
@@ -368,6 +374,7 @@ impl Readings {
         library: &LibraryStore,
         reader: &Reader,
         ids: &[i64],
+        reviewers: &[i64],
         settings: &BTreeMap<i64, ListeningSettings>,
         period: Range<i64>,
         year: Range<i64>,
@@ -416,13 +423,14 @@ impl Readings {
                 patron.lately.push(heard);
             }
         }
-        let (finished, period, lately, year, places, playing) = tokio::try_join!(
+        let (finished, period, lately, year, places, playing, reviews) = tokio::try_join!(
             library.finished_works(ids),
             library.listening_by_edition(ids, period),
             library.listening_by_edition(ids, lately),
             library.listening_by_edition(ids, year),
             library.places_since(ids, since),
             library.playing_now(ids, now - OPEN_FOR, now - PLAYING_FOR),
+            library.reviews_since(reviewers, since),
         )?;
         let work_of = library
             .works_of_editions(
@@ -439,7 +447,8 @@ impl Readings {
             work_of
                 .values()
                 .cloned()
-                .chain(finished.iter().map(|book| book.work_id.clone())),
+                .chain(finished.iter().map(|book| book.work_id.clone()))
+                .chain(reviews.iter().map(|review| review.work_id.clone())),
             reader.scope.as_ref(),
         )
         .await?;
@@ -452,6 +461,7 @@ impl Readings {
             year,
             places,
             playing,
+            reviews,
             work_of,
             works,
         })
@@ -615,6 +625,17 @@ impl Readings {
                     kind: ListenKind::Halfway,
                     work_id: work.work_id.clone(),
                     at: place.heard_at,
+                    day: None,
+                });
+            }
+        }
+        for review in &self.reviews {
+            if self.works.contains_key(&review.work_id) {
+                events.push(ListenEvent {
+                    user_id: review.user_id,
+                    kind: ListenKind::Reviewed,
+                    work_id: review.work_id.clone(),
+                    at: slot_start(bookclerk_library::slot_of(review.written_at)),
                     day: None,
                 });
             }
@@ -857,9 +878,34 @@ pub(crate) async fn patron_stats(
     let period = span.slots(zone);
     let year = Span::of(StatsPeriod::Year, today).slots(zone);
     let goal_hours = shared_listening_goal(&library).await.map_err(failed)?;
-    let readings = Readings::read(&library, &reader, &ids, &settings, period.clone(), year)
-        .await
-        .map_err(failed)?;
+    let showing = |share: PatronShare, allowed: bool| {
+        let (library, ids) = (&library, &ids);
+        async move {
+            if !allowed {
+                return Ok(BTreeSet::new());
+            }
+            let faces = library.patrons_shown_to(me, share, ids).await?;
+            Ok::<BTreeSet<i64>, LibraryError>(faces.into_iter().map(|face| face.user_id).collect())
+        }
+    };
+    // Who of them may be shown where in a book, and with their reviews.
+    let (placed, reviewers) = tokio::try_join!(
+        showing(PatronShare::Places, sharing.places),
+        showing(PatronShare::Reviews, sharing.reviews),
+    )
+    .map_err(failed)?;
+    let reviewers: Vec<i64> = reviewers.into_iter().collect();
+    let readings = Readings::read(
+        &library,
+        &reader,
+        &ids,
+        &reviewers,
+        &settings,
+        period.clone(),
+        year,
+    )
+    .await
+    .map_err(failed)?;
     if answer.span.from.is_none() {
         answer.span.from = readings
             .patrons
@@ -867,18 +913,6 @@ pub(crate) async fn patron_stats(
             .filter_map(|patron| patron.days.keys().next().copied())
             .min();
     }
-    // Who of them may be shown where in a book.
-    let placed: BTreeSet<i64> = if sharing.places {
-        library
-            .patrons_shown_to(me, PatronShare::Places, &ids)
-            .await
-            .map_err(failed)?
-            .into_iter()
-            .map(|face| face.user_id)
-            .collect()
-    } else {
-        BTreeSet::new()
-    };
 
     let authors = by_work(&library, readings.works.values(), WorkFacet::Author)
         .await

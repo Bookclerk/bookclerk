@@ -1,7 +1,7 @@
 import { useCallback, useState } from "react";
 import type { AppNavProps } from "@/components/AppNav";
 import { AppTopBar } from "@/components/AppTopBar";
-import { NodeMeters } from "@/components/NodesPanel";
+import { NodeMeters } from "@/components/NodeMeters";
 import { Badge } from "@/components/ui/badge";
 import {
   fetchLibraryStatus,
@@ -75,9 +75,7 @@ function NodeCard({ node }: { node: ConfigNodeView }) {
             Heartbeat {age(status.heartbeat_at)} · {status.running_guests} guest(s) running ·{" "}
             {(status.availability_ppm / 10_000).toFixed(1)}% available recently
           </p>
-          <div className={cn(!node.live && "opacity-50")}>
-            <NodeMeters status={status} />
-          </div>
+          <NodeMeters status={status} stale={!node.live} />
         </>
       ) : (
         <p className="text-xs text-ink/70">No heartbeat yet.</p>

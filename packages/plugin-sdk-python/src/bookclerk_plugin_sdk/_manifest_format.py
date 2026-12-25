@@ -500,12 +500,27 @@ def _events(src: Table) -> Any:
                 ("filter", _any_value(c["filter"]) if "filter" in c else _SKIP),
                 ("max_retries", _opt_int(c, "max_retries")),
                 ("message_retention_period", _opt_int(c, "message_retention_period")),
+                ("required", _true_only(c, "required")),
+                ("identity", identity(c["identity"]) if "identity" in c else _SKIP),
+                ("reason", _opt_str(c, "reason")),
+                ("from", _non_empty_strings(c, "from")),
             ]
         )
 
+    def identity(i: Table) -> Table:
+        """Project a consumer's ``identity`` table, kept even when empty."""
+        return _table([("required", _true_only(i, "required")), ("reason", _opt_str(i, "reason"))])
+
     def producer(p: Table) -> Table:
         """Project one ``[[events.producers]]`` row; an empty ``binding`` is left out."""
-        return _table([("type", _str(p, "type")), ("binding", _non_empty_str(p, "binding"))])
+        return _table(
+            [
+                ("type", _str(p, "type")),
+                ("binding", _non_empty_str(p, "binding")),
+                ("required", _true_only(p, "required")),
+                ("reason", _opt_str(p, "reason")),
+            ]
+        )
 
     return _non_empty_table(
         _table(

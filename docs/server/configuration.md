@@ -479,8 +479,8 @@ isolation = "required"  # required | best-effort | off
 
 Decoding, encoding and packaging run in `bookclerk-media-worker` child
 processes, each confined to the paths its job declared. `required`
-refuses media work when the jail doesn't engage, including when the
-worker isn't installed. A reload applies changes to new jobs and lets the
+refuses media work when the jail doesn't engage, `off` runs the worker
+unconfined, and every mode needs the worker installed. A reload applies changes to new jobs and lets the
 old pool drain, so no restart is needed. See [Media worker](media.md).
 
 ## Upload limits

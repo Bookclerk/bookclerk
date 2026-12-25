@@ -3,7 +3,8 @@
 This page says which license covers each part of Bookclerk, what you agree
 to when you contribute, how the CLA check works, and how the Bookclerk name
 may be used. The reasons behind these choices are in
-[ADR: Project licensing](../adr/licensing.md).
+[ADR: Project licensing](../adr/licensing.md) and
+[ADR: FDK AAC and the license exception](../adr/fdk-aac-exception.md).
 
 > [!NOTE]
 > This page describes the project's licensing. It is not legal advice.
@@ -20,8 +21,10 @@ may be used. The reasons behind these choices are in
 | `match_score` in `bookclerk-enrich`, ported from audiobookshelf | GPL-3.0-only |
 | `normalize` in `bookclerk-resolve`, ported from audiobookshelf (title and author cleaning moved out of `match_score`) | GPL-3.0-only |
 | Vendored code under `third_party/` and fonts under `ui/public/fonts/` | Their own licenses, next to them |
-| The Thema subject codes and headings, and the BISAC to Thema pairs, in `crates/bookclerk-genres/vocab/` | [EDItEUR's licence](https://doi.org/10.4400/nwgj) |
-| FFmpeg, which `bookclerk-libav` downloads, builds and links statically into the media worker of release builds | LGPL-2.1-or-later |
+| The Thema scheme and the BISAC to Thema mapping, in `crates/bookclerk-genres/vocab/editeur/` | [EDItEUR's licence](https://doi.org/10.4400/nwgj) |
+| The WMA decoders in the media worker, the `karbon-audio-lgpl` crate (ported from FFmpeg) | LGPL-2.1-or-later |
+| FFmpeg, which `bookclerk-libav` downloads and builds for tests on Linux only; no package holds it | LGPL-2.1-or-later |
+| Fraunhofer's FDK AAC library, which `fdk-aac-sys` compiles into the media worker (the Rust wrapper around it is MIT) | [Software License for The Fraunhofer FDK AAC Codec Library for Android](https://android.googlesource.com/platform/external/aac/+/refs/heads/main/NOTICE) |
 | The ONNX Runtime shared library that packages carry beside the `embedder` plugin (downloaded at build time, not in the repository) | MIT |
 | The embedding models published as model packs (built from upstream files by `scripts/model_packs.py`, not in the repository): bekko-a8m and Harrier 270m | MIT |
 
@@ -39,18 +42,29 @@ each), so Bookclerk ships as one program. Mark a new port the same way:
 set the crate's `license` field, and say in the module docs where it came
 from and which license it keeps.
 
-FFmpeg is built without its GPL and nonfree parts, so the libraries the
-media worker links stay LGPL-2.1-or-later, which the AGPL can combine
-with. The build script fetches the unmodified release tarball from
-`ffmpeg.org` (or, when it is down, a mirror that serves the same bytes)
-and checks its SHA-256; the version is `FFMPEG_VERSION` in
-`crates/bookclerk-libav/build.rs`, next to the source URLs and digest.
-Bookclerk's source is offered under the AGPL with every release, and that
-build script names exactly which FFmpeg source a release links and how it
-was configured; the tarball itself stays downloadable from `ffmpeg.org`.
-To link the worker against a changed FFmpeg, point the build script at
-the changed tarball and its digest and rebuild with
-`--features bookclerk-media-worker/libav`.
+The AGPL can be combined with the LGPL, which asks that people can use a
+changed version of the library. `Cargo.lock` names the exact
+`karbon-audio-lgpl` source a release links, and Bookclerk's own source is
+offered with every release. To build the media worker with a changed copy,
+point Cargo at it with a `[patch.crates-io]` entry in the workspace's
+`Cargo.toml` and build as usual.
+
+FDK AAC's license is free, but the GPL and AGPL can't be combined with it.
+Bookclerk's own code therefore carries an additional permission under
+section 7 of the AGPL that allows it. The text is in the
+[README](../../README.md#license) and in
+`packaging/notices/texts/fdk-aac-exception.txt`, and a test keeps the two
+the same. The permission can't cover code ported from other projects under
+the GPL alone, so the two never meet in one program:
+
+- Only `bookclerk-media-worker` links `bookclerk-codecs`, the crate with FDK
+  AAC. Other crates may use it as a dev-dependency, because tests aren't
+  published.
+- The media worker links no crate with ported GPL code. What it shares with
+  the hosts goes in a crate of its own, as `bookclerk-language` does.
+
+`cargo package-notices --check` reads both from Cargo and fails when a
+program links FDK AAC and a crate whose `license` holds a GPL part.
 
 Every crate states its license in `Cargo.toml`. A new crate inherits
 AGPL-3.0-or-later from `[workspace.package]` unless it is plugin-facing.
@@ -70,7 +84,7 @@ Bookclerk, so it has none.
 | --- | --- |
 | `LICENSE` | The project's license |
 | `TRADEMARK.md` | The trademark policy |
-| `THIRD-PARTY-NOTICES.txt` | Each third-party component in the package, its license and copyright, and the license texts |
+| `THIRD-PARTY-NOTICES.txt` | The FDK AAC exception, then each third-party component in the package, its license and copyright, and the license texts |
 
 `crates/bookclerk-dev/src/notices.rs` writes the notices while a package is
 built, from what that package contains:
@@ -81,7 +95,7 @@ built, from what that package contains:
   gets the standard text of its license and a line with its authors.
 - **npm packages** in the web app, from the list Vite writes to
   `ui/dist/third-party-licenses.json`.
-- **Everything no lockfile names**, such as `workerd`, ONNX Runtime, FFmpeg
+- **Everything no lockfile names**, such as `workerd`, ONNX Runtime
   and the fonts, from
   [`packaging/notices/components.toml`](../../packaging/notices/components.toml).
   Each entry names the workspace crates that bring the component into a
@@ -103,6 +117,9 @@ The second command needs the built web app (`npm run build` in `ui/`).
 - **A crate has no license text.** Add the standard text to
   `packaging/notices/texts/` and to `STANDARD_TEXTS` in `notices.rs`. First
   check that the license can be combined with the AGPL.
+- **A program links `fdk-aac-sys` and a crate that does not allow it.** Move
+  what the media worker needs into a crate without the ported code, or drop
+  the dependency that brought `bookclerk-codecs` into a host.
 - **You add a downloaded library, a font or ported code.** Add an entry to
   `components.toml`.
 - **ONNX Runtime moves to another version.** Replace
@@ -112,6 +129,31 @@ The second command needs the built web app (`npm run build` in `ui/`).
 - **`workerd` moves to another version.** Its version follows the pin by
   itself. Its texts, in `workerd.txt`, change only when `workerd` takes on
   another library, so compare its dependencies from time to time.
+
+## EDItEUR's Thema files
+
+`bookclerk-genres` compiles in two files that EDItEUR publishes, the English
+Thema scheme and the BISAC-to-Thema mapping.
+[Its licence](https://doi.org/10.4400/nwgj) lets anyone use them and pass on
+copies free of charge, on conditions that shape how the repository keeps
+them:
+
+- **Unmodified.** Shortening or changing them needs EDItEUR's written
+  permission. The files are byte for byte the published ones, and a test
+  checks their SHA-256. The matcher reads what it needs from them when it
+  first runs.
+- **Attributed.** The licence and the copyright line are in every package's
+  notices.
+- **Kept current.** `editeur-files.yml` compares them each month with the ones
+  on [EDItEUR's Thema page](https://www.editeur.org/151/Thema/) and files an
+  issue when one is replaced.
+
+To take a new version:
+
+1. Run `python3 scripts/editeur_files.py --update`.
+2. Change the file names in `crates/bookclerk-genres/src/editeur.rs`.
+3. Run `cargo test -p bookclerk-genres`. It fails when the vocabulary lists a
+   Thema code the new version no longer has.
 
 ## What the AGPL asks of people who run Bookclerk
 

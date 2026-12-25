@@ -22,19 +22,12 @@ import { StoreLogo } from "@/components/StoreLogo";
 import { WaveformThrobber } from "@/components/WaveformThrobber";
 import { WisherAvatars } from "@/components/WisherAvatars";
 import { useRegisterShelvesChangeListener } from "@/components/usePreferences";
-import {
-  CatalogTitleDetailModal,
-  type LibraryActions,
-  type TitleMetaSearchKind,
-} from "@/components/TitleDetailModal";
-import { type TitleDetail } from "@/lib/titleDetail";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { loadEnabledSources } from "@/lib/enabledSources";
 import { cn, pageHeaderClass, pageWidthClass } from "@/lib/utils";
 import {
   applyTitleMeta,
-  attachWishersFromQueue,
   buildCatalogSearchFilters,
   CATALOG_LANGUAGE_ALL,
   CATALOG_SORT_OPTIONS,
@@ -45,7 +38,6 @@ import {
   catalogTitleFromHit,
   catalogTitleFromRec,
   defaultSortDirFor,
-  discoverSearchFromMeta,
   formatShelfBestPrice,
   formatSeriesLabel,
   preferCatalogLanguageOrder,
@@ -71,6 +63,8 @@ import {
   type FeedRead,
   type ShownFeed,
 } from "@/lib/discoverShelves";
+import { useBookChanges, useOpenBook } from "@/lib/bookNav";
+import { bookFromPath, bookRouteFor } from "@/lib/bookRoute";
 import { myWishFor } from "@/lib/myWish";
 import { LatestRead } from "@/lib/latestRead";
 import { useLiveRefresh } from "@/lib/live";
@@ -81,11 +75,9 @@ import {
   fetchDiscoverShelf,
   fetchPreferences,
   fetchPurchaseHints,
-  fetchRequestQueue,
   fetchTitleMeta,
   fetchTitleMetaBatch,
   fetchWishlist,
-  removeWishlistItem,
   requestDiscoverRefresh,
   searchCatalog,
   signOut,
@@ -254,16 +246,7 @@ function parseSortKey(raw: string | undefined): CatalogSortKey {
  *
  * @param props - Logout handler and nav props.
  */
-export function DiscoverPage({
-  onLogout,
-  nav,
-  library,
-}: {
-  onLogout: () => void;
-  nav: AppNavProps;
-  /** What the viewer may do with a title the library holds, in its dialog. */
-  library?: LibraryActions;
-}) {
+export function DiscoverPage({ onLogout, nav }: { onLogout: () => void; nav: AppNavProps }) {
   const [shown, setShown] = useState<ShownFeed>(EMPTY_SHOWN_FEED);
   const feed: DiscoverFeed = shown.feed;
   // The shelf open in See all (`?shelf=` in the URL), or null for the rows.
@@ -316,7 +299,12 @@ export function DiscoverPage({
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [prefsReady, setPrefsReady] = useState(false);
   const discoverPrefsRef = useRef<UserPreferences | null>(null);
-  const [selected, setSelected] = useState<CatalogTitle | null>(null);
+  const openBookPage = useOpenBook();
+  /** Opens a listed title's page, with the stores' prices even for a held one. */
+  function openTitle(title: CatalogTitle) {
+    const book = bookRouteFor(title);
+    if (book) openBookPage(book, { title, commerce: true });
+  }
   const resultsSentinelRef = useRef<HTMLDivElement | null>(null);
   const resultsSeenKeys = useRef<Set<string>>(new Set());
   const resultsSeq = useRef(0);
@@ -778,20 +766,18 @@ export function DiscoverPage({
     });
   }
 
-  async function onWishlistTitle(title: CatalogTitle | TitleDetail) {
+  async function onWishlistTitle(title: CatalogTitle) {
     if (title.wishlist_uuid) return;
     setBusy(true);
     setError(null);
     try {
-      const workKey = "work_key" in title && title.work_key ? title.work_key : undefined;
-      const editions = "store_editions" in title ? (title.store_editions ?? undefined) : undefined;
-      const created = await createWishlistItem({
+      await createWishlistItem({
         title: title.title,
         authors: title.authors ?? undefined,
         asin: title.asin ?? undefined,
         isbn: title.isbn ?? undefined,
-        store_editions: editions,
-        purchase_hints: "purchase_hints" in title ? (title.purchase_hints ?? undefined) : undefined,
+        store_editions: title.store_editions,
+        purchase_hints: title.purchase_hints ?? undefined,
         cover_url: title.cover_url ?? undefined,
         description: title.description ?? undefined,
         subtitle: title.subtitle ?? undefined,
@@ -801,21 +787,11 @@ export function DiscoverPage({
         publisher: title.publisher ?? undefined,
         length_minutes: title.length_minutes ?? undefined,
         published_at: title.published_at ?? undefined,
-        genres:
-          ("genres" in title ? title.genres : null) ??
-          ("categories" in title ? title.categories : null) ??
-          undefined,
+        genres: title.genres ?? undefined,
         language: title.language ?? undefined,
         notes: "Wishlisted from Discover",
       });
-      const queue = await rereadWishes();
-      setSelected((prev) => {
-        if (!prev || !(prev.work_key === workKey || prev.title === title.title)) {
-          return prev;
-        }
-        const next = { ...prev, wishlist_uuid: created.uuid };
-        return queue ? attachWishersFromQueue(next, queue, created) : next;
-      });
+      await rereadWishes();
     } catch (err) {
       setError(userFacingApiError(err, "Couldn't add that title to your wishlist."));
     } finally {
@@ -824,36 +800,20 @@ export function DiscoverPage({
   }
 
   /**
-   * Re-reads the wishlist and the request queue after a wish changed. The
-   * shelves stay as they are; cards show the wish from the list. The list
-   * is applied even when the queue read fails, since the wish did change.
-   *
-   * @returns The queue, or `null` when it could not be read.
+   * Re-reads the wishlist after a wish changed. The shelves stay as they
+   * are; cards show the wish from the list.
    */
   async function rereadWishes() {
-    const [wishes, queue] = await Promise.allSettled([fetchWishlist(), fetchRequestQueue()]);
-    if (wishes.status === "fulfilled") setWishlist(wishes.value);
-    return queue.status === "fulfilled" ? queue.value : null;
-  }
-
-  async function onRemoveWishlist(title: CatalogTitle | TitleDetail) {
-    if (!title.wishlist_uuid) return;
-    setBusy(true);
-    setError(null);
     try {
-      await removeWishlistItem(title.wishlist_uuid);
-      const queue = await rereadWishes();
-      setSelected((prev) => {
-        if (!prev || prev.wishlist_uuid !== title.wishlist_uuid) return prev;
-        const next = { ...prev, wishlist_uuid: null, wish_work_id: null };
-        return queue ? attachWishersFromQueue(next, queue) : next;
-      });
-    } catch (err) {
-      setError(userFacingApiError(err, "Couldn't remove that title from your wishlist."));
-    } finally {
-      setBusy(false);
+      setWishlist(await fetchWishlist());
+    } catch {
+      // The wish did change; the cards show it on the next read.
     }
   }
+
+  useBookChanges((change) => {
+    if (change === "wish") void rereadWishes();
+  });
 
   // See all keeps its shelf in the URL, so Back returns to the rows and a
   // reload reopens it.
@@ -864,7 +824,11 @@ export function DiscoverPage({
     document.querySelector("[data-page-scroll]")?.scrollTo({ top: 0 });
   }
   useEffect(() => {
-    const onPop = () => setSeeAll(seeAllShelfFromSearch(window.location.search));
+    const onPop = () => {
+      // A book opened over this page says nothing of the shelf behind it.
+      if (bookFromPath(window.location.pathname)) return;
+      setSeeAll(seeAllShelfFromSearch(window.location.search));
+    };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, []);
@@ -1014,7 +978,7 @@ export function DiscoverPage({
                         className="flex min-w-0 flex-1 items-center gap-3 text-left"
                         onClick={() => {
                           setSearchOpen(false);
-                          setSelected(catalogTitleFromHit(hit, wishlistUuidForHit(wishlist, hit)));
+                          openTitle(catalogTitleFromHit(hit, wishlistUuidForHit(wishlist, hit)));
                         }}
                       >
                         <CoverThumb path={hit.cover_path} />
@@ -1293,7 +1257,7 @@ export function DiscoverPage({
                           key={title.work_key}
                           title={title}
                           busy={busy}
-                          onOpen={() => setSelected(title)}
+                          onOpen={() => openTitle(title)}
                           onWishlist={() => void onWishlistTitle(title)}
                         />
                       ))}
@@ -1383,7 +1347,7 @@ export function DiscoverPage({
                   wishlist={wishlist}
                   busy={busy}
                   onBack={() => openSeeAll(null)}
-                  onOpen={(title) => setSelected(title)}
+                  onOpen={(title) => openTitle(title)}
                   onWishlist={(title) => void onWishlistTitle(title)}
                 />
               ) : feed.shelves.length === 0 &&
@@ -1415,7 +1379,7 @@ export function DiscoverPage({
                       shelf={shelf}
                       wishlist={wishlist}
                       busy={busy}
-                      onOpen={(title) => setSelected(title)}
+                      onOpen={(title) => openTitle(title)}
                       onWishlist={(title) => void onWishlistTitle(title)}
                       onSeeAll={() => openSeeAll(shelf.id)}
                     />
@@ -1429,25 +1393,6 @@ export function DiscoverPage({
           )}
         </main>
       </div>
-
-      {selected ? (
-        <CatalogTitleDetailModal
-          title={selected}
-          // Only the wish already matched to this title: a title match could
-          // otherwise attach a wish for another recording of the work.
-          wishlist={wishlist.filter((r) => r.uuid === selected.wishlist_uuid)}
-          busy={busy}
-          onClose={() => setSelected(null)}
-          onWishlist={(t) => void onWishlistTitle(t)}
-          onRemoveWishlist={(t) => void onRemoveWishlist(t)}
-          library={library}
-          onMetaSearch={(kind: TitleMetaSearchKind, value: string) => {
-            setSelected(null);
-            const composed = discoverSearchFromMeta(kind, value);
-            void runResultsSearch(composed.q, composed);
-          }}
-        />
-      ) : null}
     </div>
   );
 }

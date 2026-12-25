@@ -1123,7 +1123,8 @@ Arguments:
 Options:
 
 - `-y, --yes`: Approve without interactive confirmation (required when stdin is not a TTY)
-- `--reset`: Approve the package's request as is, dropping the network destinations you added or denied earlier and your redirect answer. Without it a re-approval keeps them. (An installed version always records its package's request.)
+- `--reset`: Approve the package's request as is, dropping the network destinations you added or denied earlier, your redirect answer and the scopes you refused. Without it a re-approval keeps them. (An installed version keeps only refused scopes.)
+- `--refuse-scope <SCOPE>`: Refuse a scope the plugin asks for, such as `activity.progress.identity:read`. Repeatable. A scope the plugin cannot run without cannot be refused; undeploy it instead
 
 ### `bookclerk plugins registry`
 
@@ -1940,7 +1941,9 @@ Options:
 - `--deny-domain <DOMAIN>`: Take a domain out of the request. Repeatable
 - `--deny-binding <BINDING>`: Take a binding out of the request (`secrets`, `kv`, ...). Repeatable
 - `--deny-own-user-agent <HOST>`: Refuse the plugin's own User-Agent on a host it asks for; its requests there carry Bookclerk's agent. Repeatable
+- `--deny-scope <SCOPE>`: Refuse a scope the plugin asks for, such as `activity.progress.identity:read`. Repeatable
 - `--deny-network`: Deny all network access
+- `--reset`: Forget the scopes refused in the last approval of this plugin instead of refusing them again
 
 ### `bookclerk libraries scan`
 

@@ -297,8 +297,6 @@ pub struct EntityBrowseRow {
     pub works: u64,
     /// The ids of those works, in id order.
     pub work_ids: Vec<String>,
-    /// One of those works, whose cover the tile shows.
-    pub cover_work_id: Option<String>,
 }
 
 /// One page of a Library browse list.
@@ -1072,84 +1070,6 @@ impl LibraryStore {
             .collect())
     }
 
-    /// The picture a store gave each of `person_ids`, as its page shows
-    /// it: the one beside a biography first.
-    ///
-    /// # Returns
-    ///
-    /// Image URLs by contributor id; a person no store pictured is left
-    /// out.
-    ///
-    /// # Errors
-    ///
-    /// Returns the database error.
-    pub async fn people_images(&self, person_ids: &[String]) -> Result<BTreeMap<String, String>> {
-        let mut person_of: BTreeMap<(String, String, String), String> = BTreeMap::new();
-        for identifier in find_chunked_paged(
-            self,
-            person_ids,
-            &[
-                contributor_identifiers::Column::Scheme,
-                contributor_identifiers::Column::Marketplace,
-                contributor_identifiers::Column::Value,
-            ],
-            |chunk| {
-                contributor_identifiers::Entity::find().filter(
-                    contributor_identifiers::Column::ContributorId.is_in(chunk.iter().cloned()),
-                )
-            },
-        )
-        .await?
-        {
-            person_of.insert(
-                (identifier.scheme, identifier.marketplace, identifier.value),
-                identifier.contributor_id,
-            );
-        }
-        let values: Vec<String> = person_of
-            .keys()
-            .map(|(_, _, value)| value.clone())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        let rows = find_chunked_paged(
-            self,
-            &values,
-            &[
-                store_entities::Column::Kind,
-                store_entities::Column::Scheme,
-                store_entities::Column::Marketplace,
-                store_entities::Column::Value,
-            ],
-            |chunk| {
-                store_entities::Entity::find()
-                    .filter(
-                        store_entities::Column::Kind.eq(StoreEntityKindKey::Contributor.as_str()),
-                    )
-                    .filter(store_entities::Column::Value.is_in(chunk.iter().cloned()))
-            },
-        )
-        .await?;
-        let mut images: BTreeMap<String, (bool, String)> = BTreeMap::new();
-        for row in rows.into_iter().filter(|row| row.found != 0) {
-            let key = (row.scheme, row.marketplace, row.value);
-            let (Some(person), Some(image)) = (person_of.get(&key), row.image_url) else {
-                continue;
-            };
-            let told = row.description.is_some();
-            let better = images
-                .get(person)
-                .is_none_or(|(kept_told, _)| told && !kept_told);
-            if better {
-                images.insert(person.clone(), (told, image));
-            }
-        }
-        Ok(images
-            .into_iter()
-            .map(|(person, (_, image))| (person, image))
-            .collect())
-    }
-
     /// Which of `work_ids` an open wish of one wisher names, in one kind of
     /// recording.
     ///
@@ -1325,7 +1245,6 @@ impl LibraryStore {
                 EntityBrowseRow {
                     works: works.map_or(0, |w| u64::try_from(w.len()).unwrap_or(u64::MAX)),
                     work_ids: works.map_or_else(Vec::new, |w| w.iter().cloned().collect()),
-                    cover_work_id: works.and_then(|w| w.iter().next().cloned()),
                     entity: EntityRef { id, name },
                 }
             })

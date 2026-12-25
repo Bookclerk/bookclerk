@@ -211,8 +211,8 @@ export type OpenWork = (example: TasteRadarExample) => void;
  * Pointing at a wedge, focusing it or tapping it shows that axis's tile:
  * how close the book is and which of the person's own books are nearest.
  * A tap keeps the tile until another wedge is tapped, so it also works
- * without a pointer. The tile sits beside the chart, or under it on a
- * phone.
+ * without a pointer. The tile sits beside the chart, or under it where the
+ * `@container` around both is narrow.
  */
 export function TasteRadarChart({ axes, onOpenWork }: TasteRadarChartProps) {
   const [hovered, setHovered] = useState<number | null>(null);
@@ -239,7 +239,7 @@ export function TasteRadarChart({ axes, onOpenWork }: TasteRadarChartProps) {
   const shape = axes.map((axis, i) => point(i * step, reach(axis.book_share, top)));
   const weights = axes.map((axis, i) => point(i * step, reach(axis.share, top)));
   return (
-    <div className="flex flex-col items-center gap-3 sm:flex-row sm:items-start">
+    <div className="flex flex-col items-center gap-3 @lg:flex-row @lg:items-start">
       <svg
         viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
         className="h-auto w-full max-w-[22.5rem] shrink-0"
@@ -399,7 +399,7 @@ export function TasteRadarChart({ axes, onOpenWork }: TasteRadarChartProps) {
           })}
         </g>
       </svg>
-      <div className="w-full min-w-0 space-y-2 sm:mt-6 sm:flex-1">
+      <div className="w-full min-w-0 space-y-2 @lg:mt-6 @lg:flex-1">
         {/* Every axis's summary shares one grid cell, so the tile is as
             tall as the longest of them and the page under it stays put
             as the shown axis changes; only the shown one is visible. */}
@@ -578,7 +578,7 @@ export function TasteAxisRows({ axes, onOpenWork }: TasteAxisRowsProps) {
   const width = (value: number) => `${Math.round(clamp(value / top) * 100)}%`;
   return (
     <div className="space-y-2">
-      <ul className="grid gap-2 sm:grid-cols-2">
+      <ul className="grid gap-2 @lg:grid-cols-2">
         {axes.map((axis) => (
           <li
             key={axis.id}
@@ -631,8 +631,8 @@ export interface TasteRadarProps {
 }
 
 /**
- * "How it fits your taste": the radar of the book a dialog shows. Asks for
- * it once the book's details have held still for a moment, since a dialog
+ * "How it fits your taste": the radar of the book a page shows. Asks for
+ * it once the book's details have held still for a moment, since a page
  * fills them in as stores answer. A taste of one or two groups is shown as
  * a row for each ({@link TasteAxisRows}). Renders nothing while it loads,
  * when the library has no embedding model, when the viewer has fewer than
@@ -678,7 +678,7 @@ export function TasteRadar({
         .catch(() => {
           // The model or the server was too busy to answer in time (the
           // first ask about a store title embeds its text). An extra of
-          // the dialog: without it the dialog is complete.
+          // the page: without it the page is complete.
           if (current) retry(attempt);
         });
     };
@@ -702,8 +702,10 @@ export function TasteRadar({
   const axes = read?.book === book ? read.axes : [];
   if (axes.length === 0) return null;
   return (
-    <section className="space-y-2 border-t border-ink/10 pt-3" aria-label="How it fits your taste">
-      <h3 className="font-display text-sm font-semibold text-ink">How it fits your taste</h3>
+    <section id="taste-fit" className="@container space-y-3" aria-labelledby="taste-fit-heading">
+      <h2 id="taste-fit-heading" className="font-display text-xl font-semibold text-ink">
+        How it fits your taste
+      </h2>
       {axes.length < 3 ? (
         <TasteAxisRows axes={axes} onOpenWork={onOpenWork} />
       ) : (

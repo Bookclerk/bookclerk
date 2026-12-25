@@ -62,7 +62,7 @@ const meta = {
   },
   decorators: [
     (Story) => (
-      <div className="max-w-xl">
+      <div className="@container max-w-xl">
         <Story />
       </div>
     ),

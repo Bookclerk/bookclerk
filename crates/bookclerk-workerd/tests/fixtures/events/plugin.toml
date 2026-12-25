@@ -55,6 +55,10 @@ schema_versions = [1]
 type = "test_publish_forbidden"
 schema_versions = [1]
 
+[[events.consumers]]
+type = "test_granted"
+schema_versions = [1]
+
 [[events.producers]]
 type = "fixture_pinged"
 

@@ -1051,6 +1051,13 @@ pub fn read_failed(route: &str, err: &bookclerk_library::LibraryError) -> WorksE
 }
 
 impl WorkSummaryJson {
+    /// The work's id.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
     /// Same-origin path of the work's cover, when it has one.
     pub(crate) fn cover_path(&self) -> Option<&str> {
         self.cover_path.as_deref()

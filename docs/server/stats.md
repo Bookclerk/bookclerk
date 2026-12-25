@@ -123,6 +123,8 @@ A few parts have a rule of their own:
 
 - **Places in a book** (the chapter somebody is in, being halfway, and
   books read together) show only when places are shared as well.
+- **Reviews** show as `reviewed` among the latest listens only when reviews
+  are shared as well. It tells that there is a review, not what it says.
 - **Books outside the reader's
   [patron scope](../guide/sharing.md#limit-what-a-patron-sees)** are never
   named, nor are their authors, narrators or genres. The time spent in

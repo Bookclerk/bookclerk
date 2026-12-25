@@ -1,4 +1,5 @@
-//! Clear-media packaging: remux, metadata fix-up, and MP3 encode.
+//! Media work a host asks for: packaging, remuxing, metadata fix-up, encoding
+//! and decoding, run in confined worker processes.
 //!
 //! # Audience
 //!
@@ -18,10 +19,8 @@
 //! that gets a default pool, which still isolates as long as the worker binary
 //! is installed alongside the host.
 //!
-//! The synchronous functions ([`remux_trimmed`], [`align_chapter_starts`],
-//! [`package_m4b_from_pcm`], and the MP4 parsing helpers) run in-process by
-//! design. They are cheap, take already-parsed input, or are the implementation
-//! the worker itself calls.
+//! The codecs themselves are in `bookclerk-codecs`, which only the worker
+//! links, so no host binary carries them.
 
 // Pre-existing sites, grandfathered until fixed: https://github.com/Bookclerk/bookclerk/issues/284
 #![allow(
@@ -32,42 +31,24 @@
     clippy::unwrap_used
 )]
 
-mod aac_enc;
-mod aac_fdk;
 mod archive;
 pub mod capabilities;
 mod chapter_align;
-mod chapters_mp4;
 mod cover_worker;
-mod decode;
-pub use decode::{decode_pcm_bytes, OutChannels, PcmFormat, MAX_SAMPLE_RATE_HZ};
 /// Media-worker error types (`MediaError`) for remux, encode, and pool failures.
 mod error;
 mod job;
-#[cfg(feature = "libav")]
-mod libav;
 mod metadata;
-mod moov;
-mod mp3;
-pub use mp3::write_output_within_budget;
-mod mux_aac;
-mod mux_keep;
-mod native;
-mod opus_dec;
-mod opus_enc;
+mod opus;
 mod package_m4b;
 /// Decoded samples for a player, from a confined worker.
 mod pcm_stream;
 pub mod pcm_wire;
-mod pcm_worker;
 mod pool;
 mod probe;
-mod resample;
-mod sample_enc;
+pub mod sample;
 mod stream_view;
-pub use sample_enc::{source_bitrate, SampleCodec, SampleEncoding, SampleLayout};
 mod tag_worker;
-mod vorbis_tags;
 mod worker_pipe;
 
 pub use archive::{check_report as check_archive_report, extract_archive};
@@ -82,26 +63,23 @@ pub use bookclerk_mp4::{
     extract_mp4a_config, parse_mp4, track_duration_ms, Mp4aConfig, SampleEntryKind, TrimRange,
 };
 pub use bookclerk_tags::{ByteSpan, TagRecord};
-pub use chapter_align::{align_chapter_starts, scale_chapters_to_duration, ChapterAlignOptions};
-#[doc(hidden)] // For the fuzz target and its replay test.
-pub use chapters_mp4::{main_stream_has_chapters, write_audiobook_chapters};
+pub use chapter_align::{scale_chapters_to_duration, ChapterAlignOptions};
 pub use cover_worker::{COVER_THREADS_ENV, COVER_WORKER_ARG};
 pub use error::{MediaError, Result};
 pub use job::{MediaJob, MediaJobOutput, MediaJobReply};
 pub use metadata::{bookclerk_tool_tag, fixup_audiobook, FixupRequest, BOOKCLERK_TOOL_NAME};
-pub use mux_keep::package_keeping_codec;
-pub use native::remux_trimmed;
-pub use opus_enc::{encode_to_opus_native, OpusEncodeOptions, MAX_OPUS_KBPS, MIN_OPUS_KBPS};
-pub use package_m4b::{package_m4b_from_mp3, package_m4b_from_pcm, PackageM4bRequest, PackagedM4b};
+pub use opus::{OpusEncodeOptions, MAX_OPUS_KBPS, MIN_OPUS_KBPS};
+pub use package_m4b::{package_m4b_from_mp3, PackageM4bRequest, PackagedM4b};
 pub use pcm_stream::{EncodedSample, PcmStream, SampleStream, MAX_SAMPLE_BYTES, SAMPLE_TIMEOUT};
-pub use pcm_wire::{PcmHeader, PCM_WORKER_ARG};
-pub use pcm_worker::serve_pcm;
+pub use pcm_wire::{PcmHeader, MAX_SAMPLE_RATE_HZ, PCM_WORKER_ARG};
 pub use pool::{
-    init_pool, init_pool_from_config, pool, replace_pool, Confinement, MediaPool, MediaPoolConfig,
-    JAIL_BIN_ENV, JAIL_BIN_NAME, WORKER_BIN_ENV, WORKER_BIN_NAME, WORKER_ENFORCEMENT_ENV,
+    init_pool, init_pool_from_config, pool, replace_pool, Confinement, JobRunner, MediaPool,
+    MediaPoolConfig, JAIL_BIN_ENV, JAIL_BIN_NAME, WORKER_BIN_ENV, WORKER_BIN_NAME,
+    WORKER_ENFORCEMENT_ENV,
 };
 pub use probe::{AudioProbe, FileRange};
-pub use stream_view::{header_boxes, ViewRange};
+pub use sample::{source_bitrate, SampleCodec, SampleEncoding, SampleLayout};
+pub use stream_view::{header_boxes, ViewRange, MAX_STREAM_VIEW_INPUT_BYTES};
 pub use tag_worker::{RangeSource, TAG_WORKER_ARG};
 
 use std::path::{Path, PathBuf};
@@ -213,9 +191,7 @@ pub async fn remux_trimmed_async(
 
 /// Snap chapter starts to spoken-title onsets by local waveform analysis.
 ///
-/// The synchronous [`align_chapter_starts`] decodes audio on the calling
-/// thread, which on an async runtime blocks a worker for the length of the
-/// analysis. Prefer this from async code.
+/// Runs in a confined media worker; see the module documentation.
 ///
 /// Analysis never fails the acquire: a decode problem leaves the original
 /// chapter starts in place, matching the synchronous behaviour.

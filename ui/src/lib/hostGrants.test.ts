@@ -33,6 +33,13 @@ describe("host value grants", () => {
     });
   });
 
+  it("names the webhook a plugin answers", () => {
+    expect(bindingLabel("webhook_respond:interactions", "discord")).toEqual({
+      label: "Answer requests that an outside service sends to this webhook",
+      detail: "interactions",
+    });
+  });
+
   it("lists a reason only for the kinds requested", () => {
     expect(hostValueReasons(["secrets"], "a", "b")).toEqual([]);
     expect(hostValueReasons(["host_env:A", "host_file:~/x"], " AWS chain. ", null)).toEqual([

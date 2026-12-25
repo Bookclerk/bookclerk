@@ -24,8 +24,8 @@ use bookclerk_plugin_host::{
     consent_request, consent_summary, host_target_triple,
     install_from_manifest_with_configured_aliases, is_bootstrap_only, plugin_matches_occupancy,
     require_grant, search_crates_io, CliInvokeParams, CliInvokeResult, CliSchema, DiscoveredPlugin,
-    Entrypoint, PluginFamily, PluginGrant, PluginGrantStore, PluginSession, CRATE_NAME_PREFIX,
-    HOST_SHARED_ACCOUNT, OPERATOR_ACCOUNT,
+    Entrypoint, PluginFamily, PluginGrant, PluginGrantStore, PluginSession, Scope,
+    CRATE_NAME_PREFIX, HOST_SHARED_ACCOUNT, OPERATOR_ACCOUNT,
 };
 use clap::{Subcommand, ValueEnum};
 use serde::Serialize;
@@ -205,11 +205,16 @@ pub enum PluginsCommand {
         #[arg(long, short = 'y')]
         yes: bool,
         /// Approve the package's request as is, dropping the network
-        /// destinations you added or denied earlier and your redirect
-        /// answer. Without it a re-approval keeps them. (An installed
-        /// version always records its package's request.)
+        /// destinations you added or denied earlier, your redirect answer
+        /// and the scopes you refused. Without it a re-approval keeps them.
+        /// (An installed version keeps only refused scopes.)
         #[arg(long)]
         reset: bool,
+        /// Refuse a scope the plugin asks for, such as
+        /// `activity.progress.identity:read`. Repeatable. A scope the plugin
+        /// cannot run without cannot be refused; undeploy it instead.
+        #[arg(long = "refuse-scope", value_name = "SCOPE")]
+        refuse_scopes: Vec<Scope>,
     },
     /// Manage configured plugin registries.
     Registry {
@@ -863,13 +868,24 @@ pub async fn run(
         }
         PluginsCommand::Instances { command } => run_instances(config, command, format).await,
         PluginsCommand::Config { command } => run_plugin_config(config, command, format).await,
-        PluginsCommand::Approve { id, yes, reset } => {
+        PluginsCommand::Approve {
+            id,
+            yes,
+            reset,
+            refuse_scopes,
+        } => {
+            let approval = Approval {
+                yes,
+                reset,
+                refuse_scopes: refuse_scopes.into_iter().collect(),
+            };
             if find_plugin(config, &id).is_err()
-                && crate::commands::plugin_installs::run_approve(config, &id, yes, format).await?
+                && crate::commands::plugin_installs::run_approve(config, &id, &approval, format)
+                    .await?
             {
                 return Ok(());
             }
-            run_approve(config, &id, Approval { yes, reset }, format).await
+            run_approve(config, &id, &approval, format).await
         }
         PluginsCommand::Registry { command } => run_registry(config, command, format),
         PluginsCommand::Db { command } => run_plugin_db(config, command, format).await,
@@ -1822,13 +1838,15 @@ async fn diagnose_plugin(
 }
 
 /// How `plugins approve` asks and what it keeps.
-#[derive(Debug, Clone, Copy)]
-struct Approval {
+#[derive(Debug, Clone)]
+pub struct Approval {
     /// Approve without the interactive prompt.
-    yes: bool,
+    pub yes: bool,
     /// Store the package's request as is instead of keeping the operator's
-    /// earlier network answers.
-    reset: bool,
+    /// earlier answers.
+    pub reset: bool,
+    /// Scopes to refuse, on top of the ones refused before.
+    pub refuse_scopes: BTreeSet<Scope>,
 }
 
 /// The grant `plugins approve` stores for `request`.
@@ -1845,12 +1863,17 @@ struct Approval {
 fn approval_grant(
     stored: Option<&PluginGrant>,
     request: &PluginGrant,
-    reset: bool,
+    approval: &Approval,
 ) -> anyhow::Result<PluginGrant> {
-    match stored {
-        Some(stored) if !reset => Ok(bookclerk_plugin_host::reapprove_grant(stored, request)?),
-        _ => Ok(request.clone()),
-    }
+    let grant = match stored {
+        Some(stored) if !approval.reset => bookclerk_plugin_host::reapprove_grant(stored, request)?,
+        _ => request.clone(),
+    };
+    Ok(bookclerk_plugin_host::refuse_scopes(
+        grant,
+        request,
+        &approval.refuse_scopes,
+    )?)
 }
 
 /// Lines naming the operator's earlier network changes a re-approval
@@ -1884,6 +1907,10 @@ fn kept_operator_lines(grant: &PluginGrant) -> Vec<String> {
             denied.join(", ")
         ));
     }
+    if !grant.refused_scopes.is_empty() {
+        let refused: Vec<String> = grant.refused_scopes.iter().map(Scope::to_string).collect();
+        lines.push(format!("Refusing scopes: {}", refused.join(", ")));
+    }
     if !lines.is_empty() {
         lines.push("Pass --reset to approve the package's request as is.".into());
     }
@@ -1906,7 +1933,7 @@ fn kept_operator_lines(grant: &PluginGrant) -> Vec<String> {
 async fn run_approve(
     config: &Config,
     id: &str,
-    approval: Approval,
+    approval: &Approval,
     format: OutputFormat,
 ) -> anyhow::Result<()> {
     use std::io::{self, IsTerminal, Write};
@@ -1921,7 +1948,7 @@ async fn run_approve(
     let pending = stored
         .map(|stored| bookclerk_plugin_host::pending_structural(stored, &request).summary_lines())
         .unwrap_or_default();
-    let preview = approval_grant(stored, &request, approval.reset)?;
+    let preview = approval_grant(stored, &request, approval)?;
     let summary = consent_summary(&preview);
     let kept = kept_operator_lines(&preview);
     let setting_rows = if bookclerk_plugin_host::network_settings(&plugin.manifest)
@@ -1982,7 +2009,7 @@ async fn run_approve(
     let mut grant = approval_grant(
         store.get_by_plugin_key(plugin.plugin_key().canonical()),
         &request,
-        approval.reset,
+        approval,
     )?;
     let in_use = bookclerk_plugin_host::destinations_in_use(&setting_rows);
     let approved = store

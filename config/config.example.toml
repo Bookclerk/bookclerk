@@ -96,7 +96,7 @@ plugin = "sqlite"   # sqlite | postgres
 workers = 0
 # required    — refuse media work when the jail does not engage (default)
 # best-effort — confine what the platform supports, log the rest
-# off         — run codecs in-process with no jail (development only)
+# off         — run the worker with no confinement (development only)
 # On Windows the pool launches workers through bookclerk-jail (AppContainer).
 # Keep the jail binary beside the worker (or set BOOKCLERK_PLUGIN_JAIL).
 isolation = "required"

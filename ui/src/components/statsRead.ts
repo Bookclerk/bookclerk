@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { isApiError } from "@/lib/api";
+import { useBookChanges } from "@/lib/bookNav";
 import { useLatest, useLoadOn, useNewestRead } from "@/lib/hooks";
 
 /** A read of the Stats page: its latest answer, and why the last try failed. */
@@ -20,7 +21,8 @@ export interface StatsRead<T> {
 
 /**
  * Reads a part of the Stats page as it shows, and again whenever `read`
- * changes identity. An ended session signs the viewer out instead of leaving
+ * changes identity, or a book page opened from here changed the library. An
+ * ended session signs the viewer out instead of leaving
  * the last answer on the screen.
  *
  * @param read - Fetches the answer (a `useCallback` over the period).
@@ -52,6 +54,9 @@ export function useStatsRead<T>(read: () => Promise<T>, onLogout: () => void): S
     }
   }, [latest, logout, startRead]);
   useLoadOn(read, reload);
+  useBookChanges((change) => {
+    if (change === "library") void reload();
+  });
   return { answer, readAt, error, reload };
 }
 

@@ -17,9 +17,12 @@ use bookclerk_tags::ByteSpan;
 
 use crate::error::{MediaError, Result};
 use crate::job::{MediaJob, MediaJobOutput};
-use crate::native::MAX_STREAM_VIEW_INPUT_BYTES;
 use crate::pool::MediaPool;
 use crate::tag_worker::RangeSource;
+
+/// Largest `ftyp` and `moov` a stream view reads: a `moov` holds every
+/// track's sample tables, a few MiB for a long book.
+pub const MAX_STREAM_VIEW_INPUT_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Where a view's media lies in the stored file: the bytes a player reads
 /// after the view's header.
@@ -260,42 +263,5 @@ mod tests {
             .await
             .expect_err("no moov");
         assert!(err.to_string().contains("moov"), "{err}");
-    }
-
-    #[tokio::test]
-    async fn the_pool_builds_a_checked_view() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (stored, bytes) = two_tracks(dir.path());
-        let size = u64::try_from(bytes.len()).expect("len");
-        let pool = MediaPool::new(crate::MediaPoolConfig {
-            confinement: crate::Confinement::Off,
-            ..crate::MediaPoolConfig::default()
-        });
-        let output = dir.path().join("view.head");
-        let range = pool
-            .stream_view(
-                size,
-                &FileRange::new(&stored),
-                2,
-                &dir.path().join("boxes.bin"),
-                &output,
-            )
-            .await
-            .expect("view");
-        assert!(
-            !dir.path().join("boxes.bin").exists(),
-            "the scratch is removed"
-        );
-        let header = std::fs::read(&output).expect("header");
-        let start = usize::try_from(range.source_start).expect("start");
-        let len = usize::try_from(range.source_len).expect("len");
-        let view = dir.path().join("view.m4b");
-        std::fs::write(
-            &view,
-            [header.as_slice(), &bytes[start..start + len]].concat(),
-        )
-        .expect("view");
-        let kept = bookclerk_mp4::parse_mp4(&view).expect("parse");
-        assert_eq!(kept.audio.track_id, Some(2));
     }
 }

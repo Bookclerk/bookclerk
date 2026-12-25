@@ -26,6 +26,7 @@ rand = "0.10"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+futures.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true

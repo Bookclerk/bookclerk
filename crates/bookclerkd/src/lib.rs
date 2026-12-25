@@ -68,6 +68,8 @@ pub mod openapi;
 mod openapi;
 #[cfg(any(test, feature = "test-support"))]
 mod openapi_contract;
+mod output_example;
+mod patron_reviews;
 mod placement;
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
@@ -104,9 +106,9 @@ pub(crate) use bookclerkd_media::{
 // Modules that moved to `bookclerkd-works`, under the paths the daemon's
 // files name them by.
 pub(crate) use bookclerkd_works::{
-    catalog_fill, discover_events, discover_jobs, edition_lookup, embedding, follows,
+    catalog_fill, discover_events, discover_jobs, edition_lookup, embedding, entity_pages, follows,
     library_index, library_works, passage_lookup, person_lookup, search_index, search_rerank,
-    taste_match, taste_radar, wish_intake,
+    taste_match, taste_radar, wish_intake, wished_works,
 };
 
 // Modules that moved to `bookclerkd-node` and `bookclerkd-link`, under the

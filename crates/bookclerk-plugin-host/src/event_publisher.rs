@@ -11,7 +11,8 @@ use std::collections::BTreeSet;
 
 use async_trait::async_trait;
 use bookclerk_library::{
-    DomainEventRecord, EventCatalogSubscription, EventStreamRead, EventStreamStart, LibraryStore,
+    host_events::payload_without_identity, subscription_matches_event, DomainEventRecord,
+    EventCatalogSubscription, EventStreamRead, EventStreamStart, LibraryStore,
     PublishDomainEventOutcome, PublishDomainEventSpec,
 };
 use bookclerk_plugin_abi::{
@@ -20,7 +21,8 @@ use bookclerk_plugin_abi::{
     MAX_EVENT_PAYLOAD_BYTES,
 };
 
-use crate::consent::{canonical_event_filter, GrantedEventConsumer};
+use crate::consent::{EventAccess, PluginGrant};
+use crate::rpc_session::{HOST_SHARED_ACCOUNT, OPERATOR_ACCOUNT};
 use crate::PluginManifest;
 
 /// Plugin ABI result (the wire error the guest receives).
@@ -29,7 +31,7 @@ type Result<T> = std::result::Result<T, PluginError>;
 /// Catalog rows for a manifest's `[[events.consumers]]` declarations, before
 /// consent narrows them.
 #[must_use]
-pub fn manifest_event_subscriptions(manifest: &PluginManifest) -> Vec<EventCatalogSubscription> {
+fn manifest_event_subscriptions(manifest: &PluginManifest) -> Vec<EventCatalogSubscription> {
     manifest
         .events
         .consumers
@@ -49,46 +51,73 @@ pub fn manifest_event_subscriptions(manifest: &PluginManifest) -> Vec<EventCatal
             dead_letter_queue: None,
             retry_delay_secs: 0,
             message_retention_secs: s.message_retention_period,
+            identity: false,
+            from: s.from.clone(),
         })
         .collect()
 }
 
-/// Keeps the catalog rows an operator grant admits.
+/// The catalog rows of a manifest's `[[events.consumers]]` that the approved
+/// scopes let through, each saying whether it may learn who its events are
+/// about.
 ///
-/// A row is admitted when a granted consumer has its type, covers all its
-/// schema versions, and carries the same canonical filter; suspend support
-/// is kept only when both sides allow it.
+/// A row that names its publishers keeps the approved ones, and becomes two
+/// rows when only some of them may name people.
 #[must_use]
 pub fn granted_event_subscriptions(
-    catalog: &[EventCatalogSubscription],
-    admitted: &BTreeSet<GrantedEventConsumer>,
+    manifest: &PluginManifest,
+    grant: &PluginGrant,
 ) -> Vec<EventCatalogSubscription> {
-    catalog
-        .iter()
-        .filter_map(|s| {
-            let catalog_filter = canonical_event_filter(&s.filter);
-            admitted.iter().find_map(|c| {
-                if c.event_type != s.event_type
-                    || !s
-                        .schema_versions
-                        .iter()
-                        .all(|v| c.schema_versions.contains(v))
-                    || c.filter != catalog_filter
-                {
-                    return None;
-                }
-                let mut row = s.clone();
-                row.supports_suspend = s.supports_suspend && c.supports_suspend;
-                Some(row)
-            })
-        })
-        .collect()
+    let mut rows = Vec::new();
+    for row in manifest_event_subscriptions(manifest) {
+        if row.from.is_empty() {
+            if let Some(access) = grant.event_access(&row.event_type, "") {
+                rows.push(EventCatalogSubscription {
+                    identity: access == EventAccess::WithIdentity,
+                    ..row
+                });
+            }
+            continue;
+        }
+        for access in [EventAccess::WithIdentity, EventAccess::WithoutIdentity] {
+            let from: Vec<String> = row
+                .from
+                .iter()
+                .filter(|key| grant.event_access(&row.event_type, key) == Some(access))
+                .cloned()
+                .collect();
+            if !from.is_empty() {
+                rows.push(EventCatalogSubscription {
+                    identity: access == EventAccess::WithIdentity,
+                    from,
+                    ..row.clone()
+                });
+            }
+        }
+    }
+    rows
+}
+
+/// Removes who `event` is about: the payload keys that name someone, the
+/// account, and the correlation and causation ids, which can repeat them.
+#[must_use]
+pub fn without_identity(event: DomainEvent) -> DomainEvent {
+    let payload = std::str::from_utf8(&event.payload).unwrap_or_default();
+    let payload = payload_without_identity(&event.event_type, &event.account_id, payload);
+    DomainEvent {
+        account_id: String::new(),
+        correlation_id: String::new(),
+        causation_id: String::new(),
+        payload: payload.into_bytes(),
+        ..event
+    }
 }
 
 /// What an `EVENTS` binding may read back from the outbox.
 #[derive(Clone, Debug, Default)]
 pub struct EventReaders {
-    /// Consented `[[events.consumers]]` subscriptions (manifest ∩ grant).
+    /// Subscriptions the approved scopes let through
+    /// ([`granted_event_subscriptions`]).
     pub subscriptions: Vec<EventCatalogSubscription>,
     /// `[events].retention_days`: reads never go further back.
     pub retention_days: u64,
@@ -113,23 +142,20 @@ pub struct EventOutbox {
 }
 
 impl EventOutbox {
-    /// Builds the outbox hook for `plugin_id`, or `None` when the plugin
-    /// neither publishes a consented producer nor consumes a consented
+    /// Builds the outbox hook for `plugin_id`, or `None` when `grant` lets
+    /// the plugin neither publish one of its `declared` producers nor read a
     /// subscription (the guest then sees no `EVENTS` binding).
     #[must_use]
     pub fn new(
         store: LibraryStore,
         plugin_id: &str,
         declared: impl IntoIterator<Item = String>,
-        granted: &BTreeSet<String>,
+        grant: &PluginGrant,
         readers: EventReaders,
     ) -> Option<Self> {
-        // Host-emitted types (`book_acquired`) never reach a plugin's
-        // publisher, even from a grant recorded before the reservation.
         let producers: BTreeSet<String> = declared
             .into_iter()
-            .filter(|event_type| granted.contains(event_type))
-            .filter(|event_type| !bookclerk_plugin_manifest::is_host_event_type(event_type))
+            .filter(|event_type| grant.allows_publish(event_type))
             .collect();
         let readers = EventReaders {
             subscriptions: readers
@@ -186,6 +212,16 @@ pub struct OutboxEventPublisher {
 }
 
 impl OutboxEventPublisher {
+    /// The store account whose events a read is limited to; `None` for a
+    /// session the host opened for itself ([`HOST_SHARED_ACCOUNT`],
+    /// [`OPERATOR_ACCOUNT`]) or for nobody, which reads every account's.
+    fn account_scope(&self) -> Option<&str> {
+        match self.account_id.as_str() {
+            "" | HOST_SHARED_ACCOUNT | OPERATOR_ACCOUNT => None,
+            account => Some(account),
+        }
+    }
+
     /// Validates `event` and builds the outbox row the host will insert.
     ///
     /// # Errors
@@ -272,12 +308,23 @@ impl EventPublisher for OutboxEventPublisher {
     }
 
     async fn read(&self, request: EventReadRequest) -> Result<EventReadPage> {
+        // Answering for one account says whose events they are, so a session
+        // opened for an account reads only what may name it.
+        let account = self.account_scope();
+        let readable = |sub: &&EventCatalogSubscription| account.is_none() || sub.identity;
         let consented: BTreeSet<String> = self
             .readers
             .subscriptions
             .iter()
+            .filter(readable)
             .map(|sub| sub.event_type.clone())
             .collect();
+        if consented.is_empty() && !self.readers.subscriptions.is_empty() {
+            return Err(PluginError::forbidden(
+                "reading one account's events needs an approved `identity` on the \
+                 [[events.consumers]] row",
+            ));
+        }
         let query = validate_event_read_request(&request, &consented)?;
         let read = EventStreamRead {
             start: match &query.start {
@@ -292,10 +339,11 @@ impl EventPublisher for OutboxEventPublisher {
                 .readers
                 .subscriptions
                 .iter()
+                .filter(readable)
                 .filter(|sub| query.types.contains(&sub.event_type))
                 .cloned()
                 .collect(),
-            account_id: (!self.account_id.is_empty()).then(|| self.account_id.clone()),
+            account_id: account.map(str::to_owned),
             plugin_key: self.plugin_id.clone(),
             retention_days: self.readers.retention_days,
             settle_secs: self.readers.settle_secs,
@@ -314,7 +362,23 @@ impl EventPublisher for OutboxEventPublisher {
             None => request.after,
         };
         Ok(EventReadPage {
-            events: page.events.iter().map(read_event).collect(),
+            events: page
+                .events
+                .iter()
+                .map(|event| {
+                    // A row that may name people wins over one that may not.
+                    let named = read
+                        .subscriptions
+                        .iter()
+                        .any(|sub| sub.identity && subscription_matches_event(sub, event));
+                    let answer = read_event(event);
+                    if named {
+                        answer
+                    } else {
+                        without_identity(answer)
+                    }
+                })
+                .collect(),
             cursor,
             more: page.more,
             expired_event_ids: page.expired_event_ids,
@@ -347,6 +411,7 @@ fn read_event(event: &DomainEventRecord) -> DomainEvent {
 mod tests {
     use super::*;
     use bookclerk_plugin_abi::PluginErrorCode;
+    use bookclerk_plugin_manifest::Scope;
 
     async fn memory_store() -> LibraryStore {
         LibraryStore::from_connection(
@@ -356,8 +421,119 @@ mod tests {
         )
     }
 
-    fn granted(types: &[&str]) -> BTreeSet<String> {
-        types.iter().map(|t| (*t).to_string()).collect()
+    /// A grant to publish `types`.
+    fn granted(types: &[&str]) -> PluginGrant {
+        PluginGrant {
+            scopes: types.iter().map(|event| Scope::publish(event)).collect(),
+            ..PluginGrant::empty()
+        }
+    }
+
+    /// Three consumers: progress with identity, downloads, and a plugin
+    /// event from two publishers whose identity is also wanted.
+    fn consumer_manifest() -> PluginManifest {
+        PluginManifest::parse(
+            r#"
+api_version = 3
+id = "reader"
+version = "0.1.0"
+runtime = "native"
+command = "./guest"
+
+[capabilities.network]
+mode = "deny"
+
+[[events.consumers]]
+type = "book_acquired"
+supports_suspend = true
+message_retention_period = 3600
+
+[[events.consumers]]
+type = "progress_updated"
+identity = { reason = "Finds your shelf." }
+
+[[events.consumers]]
+type = "price_dropped"
+identity = { reason = "Tells the right person." }
+from = ["platform:bookclerk/source-chirp", "platform:bookclerk/source-libro"]
+"#,
+        )
+        .expect("manifest")
+    }
+
+    /// The rows `scopes` let through, as (type, identity, publishers).
+    fn rows(scopes: &[&str]) -> Vec<(String, bool, Vec<String>)> {
+        let grant = PluginGrant {
+            scopes: scopes.iter().map(|s| s.parse().expect("scope")).collect(),
+            ..crate::consent::consent_request_alias(&consumer_manifest())
+        };
+        granted_event_subscriptions(&consumer_manifest(), &grant)
+            .into_iter()
+            .map(|row| (row.event_type, row.identity, row.from))
+            .collect()
+    }
+
+    #[test]
+    fn only_approved_scopes_become_subscriptions() {
+        assert_eq!(rows(&[]), []);
+        assert_eq!(
+            rows(&["library.downloads:read"]),
+            [("book_acquired".to_string(), false, vec![])]
+        );
+        assert_eq!(
+            rows(&["activity.progress:read"]),
+            [("progress_updated".to_string(), false, vec![])]
+        );
+        assert_eq!(
+            rows(&["activity.progress:read", "activity.progress.identity:read"]),
+            [("progress_updated".to_string(), true, vec![])]
+        );
+        let grant = PluginGrant {
+            scopes: ["library.downloads:read".parse().expect("scope")].into(),
+            ..PluginGrant::empty()
+        };
+        let row = &granted_event_subscriptions(&consumer_manifest(), &grant)[0];
+        assert!(row.supports_suspend);
+        assert_eq!(row.message_retention_secs, Some(3600));
+    }
+
+    #[test]
+    fn a_row_splits_when_only_some_publishers_may_name_people() {
+        assert_eq!(
+            rows(&[
+                "plugins.price_dropped@platform:bookclerk/source-chirp:read",
+                "plugins.price_dropped.identity@platform:bookclerk/source-chirp:read",
+                "plugins.price_dropped@platform:bookclerk/source-libro:read",
+            ]),
+            [
+                (
+                    "price_dropped".to_string(),
+                    true,
+                    vec!["platform:bookclerk/source-chirp".to_string()]
+                ),
+                (
+                    "price_dropped".to_string(),
+                    false,
+                    vec!["platform:bookclerk/source-libro".to_string()]
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_event_without_identity_names_nobody() {
+        let event = without_identity(DomainEvent {
+            event_type: "progress_updated".into(),
+            account_id: "acct".into(),
+            correlation_id: "acct-1".into(),
+            causation_id: "acct-2".into(),
+            payload: br#"{"userId":"u1","editionId":"e1"}"#.to_vec(),
+            ..DomainEvent::default()
+        });
+        assert_eq!(event.account_id, "");
+        assert_eq!(event.correlation_id, "");
+        assert_eq!(event.causation_id, "");
+        assert_eq!(event.payload, br#"{"editionId":"e1"}"#);
     }
 
     fn invocation(account: &str) -> Invocation {
@@ -560,10 +736,13 @@ mod tests {
             store.clone(),
             "reader",
             Vec::<String>::new(),
-            &BTreeSet::new(),
+            &PluginGrant::empty(),
             EventReaders {
                 subscriptions: vec![
-                    EventCatalogSubscription::new("demo_pinged", vec![1]),
+                    EventCatalogSubscription {
+                        identity: true,
+                        ..EventCatalogSubscription::new("demo_pinged", vec![1])
+                    },
                     EventCatalogSubscription::queue("jobs"),
                 ],
                 retention_days: 7,
@@ -596,6 +775,44 @@ mod tests {
                 .await
                 .expect("publish");
         }
+    }
+
+    #[tokio::test]
+    async fn reads_name_people_only_with_an_approved_identity() {
+        let store = memory_store().await;
+        seed(&store, "demo_pinged", "acct", 1).await;
+        let outbox = |identity| {
+            EventOutbox::new(
+                store.clone(),
+                "reader",
+                Vec::<String>::new(),
+                &PluginGrant::empty(),
+                EventReaders {
+                    subscriptions: vec![EventCatalogSubscription {
+                        identity,
+                        ..EventCatalogSubscription::new("demo_pinged", vec![1])
+                    }],
+                    retention_days: 7,
+                    settle_secs: 0,
+                },
+            )
+            .expect("reader")
+        };
+        let account = |identity: bool, account: &str| {
+            let reader = outbox(identity).publisher(&invocation(account));
+            async move { reader.read(EventReadRequest::default()).await }
+        };
+        let plain = account(false, "").await.expect("read");
+        assert_eq!(plain.events[0].account_id, "");
+        assert_eq!(plain.events[0].correlation_id, "");
+        let shared = account(false, HOST_SHARED_ACCOUNT).await.expect("read");
+        assert_eq!(shared.events, plain.events);
+        let named = account(true, "").await.expect("read");
+        assert_eq!(named.events[0].account_id, "acct");
+        // Reading one account's events says whose they are.
+        assert_eq!(account(true, "acct").await.expect("read").events.len(), 1);
+        let err = account(false, "acct").await.expect_err("refused");
+        assert_eq!(err.code, PluginErrorCode::Forbidden);
     }
 
     #[tokio::test]
@@ -675,7 +892,9 @@ mod tests {
         assert_eq!(a.len(), 2);
         assert!(a.iter().all(|e| e.account_id == "acct-a"));
         assert_eq!(read("acct-b").await.len(), 3);
-        assert_eq!(read("").await.len(), 5, "an unscoped invocation sees all");
+        for whole in ["", HOST_SHARED_ACCOUNT, OPERATOR_ACCOUNT] {
+            assert_eq!(read(whole).await.len(), 5, "`{whole}` sees all");
+        }
     }
 
     #[tokio::test]

@@ -15,8 +15,8 @@ What the patrons who share their listening are up to:
 - **Listening now**: who is playing a book this minute.
 - **Leaderboard**: rank patrons by time listened, books finished, days in
   a row, or authors new to them.
-- **Latest listens**: who started, got halfway through, or finished a book
-  in the last 30 days.
+- **Latest listens**: who started, got halfway through, finished or
+  reviewed a book in the last 30 days.
 - **Awards** for the last 30 days: the night owl, the longest sitting, the
   explorer of the most genres, and the longest run of days.
 - **In the same book**: who is in a book you are in, and how many chapters
@@ -46,8 +46,10 @@ Hiding works both ways: nobody sees your listening, and you don't see
 theirs. Your hours leave the group's totals too. **You** and **Library** keep
 working. Press **Join in** to come back.
 
-Your ratings are never shown as yours. A book's average appears only when
-at least three patrons rated it.
+Your stars are never shown here as yours.
+A book's average appears only when at least three patrons rated it.
+
+Press a book to open [its page](web-app.md#open-a-book).
 
 > [!NOTE]
 > The people who run the library can turn **Everyone** off for all

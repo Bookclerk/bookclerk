@@ -667,6 +667,8 @@ export interface PortalConnection {
   label: string | null;
   connection_status: string;
   source_enabled: boolean;
+  /** How the account is checked for new books. */
+  scan: PortalScan;
   brand?: PortalBrand;
   /** How fast Bookclerk downloads from this account when it starts the downloads itself. */
   pace: PortalPace;
@@ -683,6 +685,16 @@ export interface PortalConnections {
    * list when its sign-in ends, and its account is in `connections` by then.
    */
   signing_in: string[];
+}
+
+/** How a store account is checked for new books. */
+export interface PortalScan {
+  /** Whether scheduled scans include the account. */
+  enabled: boolean;
+  /** When a scan last read the account (RFC 3339); absent before the first one. */
+  checked_at?: string | null;
+  /** Titles the library holds through the account. */
+  title_count: number;
 }
 
 /** A personal-state field a store syncs. */
@@ -868,7 +880,14 @@ function normalizeRole(raw: string | undefined): AuthRole | undefined {
   return undefined;
 }
 
-async function parseJson<T>(res: Response): Promise<T> {
+/**
+ * Reads a JSON answer, or throws what the daemon said.
+ *
+ * @param res - The response.
+ * @returns The decoded body.
+ * @throws ApiError with the status and the daemon's message.
+ */
+export async function parseJson<T>(res: Response): Promise<T> {
   if (!res.ok) {
     const text = await res.text().catch(() => "");
     let message = text || `${res.status} ${res.statusText}`;
@@ -2678,6 +2697,12 @@ export interface PluginSettingsGroup {
   logo?: string;
   /** What the plugin is for, from its installed manifest. */
   description?: string;
+  /** The plugin's own name from its manifest; absent when it is not on this node. */
+  name?: string;
+  /** The installed version; absent when the plugin is not on this node. */
+  version?: string;
+  /** What it provides, as entrypoint wire names (`storefront`, `notifier`, …). */
+  entrypoints?: string[];
   settings: PluginSettingOption[];
   /** Instance this group edits; absent for a `config.toml`-backed database adapter. */
   plugin_instance_id?: string;
@@ -2812,6 +2837,16 @@ export interface SettingsResponse {
    * must not be edited.
    */
   output_revision?: number;
+  /** Where a sample book would be saved under those `output.*` values; absent with them. */
+  output_example?: OutputExample;
+}
+
+/** Where a sample book would be saved, inside a storage destination. */
+export interface OutputExample {
+  /** Its folders, outermost first. */
+  folders: string[];
+  /** The audio file; the first chapter's when each chapter is a file. */
+  file: string;
 }
 
 /**
@@ -2822,15 +2857,13 @@ export interface PluginGrant {
   pluginId: string;
   /** Exported entrypoints the operator approved (`storefront`, `cli`, …). */
   entrypoints: string[];
-  /** Event types the operator approved the plugin to publish. */
-  producers: string[];
-  /** Approved event-consumer subscriptions (type + schemas + suspend + filter). */
-  consumers?: Array<{
-    eventType: string;
-    schemaVersions: number[];
-    supportsSuspend: boolean;
-    filter?: string | null;
-  }>;
+  /**
+   * Consent scopes: which events it may receive and send, and whether it
+   * learns who they are about.
+   */
+  scopes: string[];
+  /** Scopes an Administrator reviewed and turned down. */
+  refusedScopes?: string[];
   /** Approved `[triggers].jobs` types. */
   jobs?: string[];
   networkMode: string;
@@ -2883,6 +2916,24 @@ export interface PluginGrant {
   extraProcesses?: number;
 }
 
+/** One consent scope a plugin asks for. */
+export interface ConsentScope {
+  /** The scope's name, sent back to approve it (`activity.progress:read`). */
+  scope: string;
+  /** What it allows, starting with a verb. */
+  sentence: string;
+  /** True when it covers what patrons do, or names someone. */
+  sensitive: boolean;
+  /** True when the plugin cannot run without it. */
+  required: boolean;
+  /** The scope this one adds who the event is about to. */
+  extends?: string;
+  /** The plugin author's reasons, from `plugin.toml`. */
+  reasons: string[];
+  /** Event types the scope lets through. */
+  events: string[];
+}
+
 /**
  * Branded display metadata for a plugin consent dialog.
  */
@@ -2931,6 +2982,8 @@ export interface PluginConsentResponse {
   /** Guest runtime: `native` or `workerd`. */
   runtime: string;
   request: PluginGrant;
+  /** What the request's consent scopes mean, one row per scope. */
+  scopes?: ConsentScope[];
   covered: boolean;
   summary: string[];
   existing?: PluginGrant;
@@ -3062,6 +3115,8 @@ export async function fetchPluginConsent(
  * @param settingDestinations - Setting destinations to approve; one left out
  *   stays pending, and omitting the list keeps earlier approvals that a setting
  *   still names.
+ * @param turnOff - Accept that `scopes` leaves out one the plugin needs, which
+ *   turns the plugin off; without it the server refuses such an approval.
  * @returns Updated consent response after approval.
  */
 export async function approvePluginConsent(
@@ -3085,9 +3140,12 @@ export async function approvePluginConsent(
     memoryMib?: number;
     cpuCores?: number;
     extraProcesses?: number;
+    /** Scopes to approve; a requested one left out is refused. */
+    scopes?: string[];
   },
   pluginKey?: string,
   settingDestinations?: PluginSettingDestinationApproval[],
+  turnOff?: boolean,
 ): Promise<PluginConsentResponse> {
   const res = await fetch(
     `/api/plugins/${encodeURIComponent(id)}/consent${consentQuery(pluginKey)}`,
@@ -3099,6 +3157,7 @@ export async function approvePluginConsent(
         approve: true,
         ...(grant ? { grant } : {}),
         ...(settingDestinations ? { setting_destinations: settingDestinations } : {}),
+        ...(turnOff ? { turn_off: true } : {}),
       }),
     },
   );
@@ -3859,10 +3918,8 @@ export interface RemoteGrantView {
   jobs?: string[];
   /** Named entrypoints it exports (`storefront`, `storage`, `cli`, …). */
   entrypoints?: string[];
-  /** Event types it may publish and queue bindings it may send to. */
-  producers?: string[];
-  /** Events and queues it consumes (shape owned by the host). */
-  consumers?: unknown[];
+  /** Consent scopes: which events it receives and sends, and whether by name. */
+  scopes?: string[];
   /** Follow a redirect to a public host it did not declare. */
   allowUndeclaredPublicRedirects?: boolean;
   /** workerd compatibility flags the isolate runs with. */
@@ -3895,6 +3952,8 @@ export interface RemoteConsentView {
   requested_version: string;
   /** What that version asks for; `null` when the stored request does not parse. */
   requested_grant: RemoteGrantView | null;
+  /** What the request's consent scopes mean, one row per scope. */
+  requested_scopes?: ConsentScope[];
   /** The archive this host would fetch for that version (hex SHA-256 digests). */
   requested_artifact?: {
     /** `blob:` (served by the owner) or `https:` archive URL. */
@@ -3952,6 +4011,11 @@ export interface RemoteApprovalBody {
   deny_bindings?: string[];
   /** Requested hosts refused the plugin's own User-Agent; they get Bookclerk's agent. */
   deny_own_user_agent_hosts?: string[];
+  /**
+   * Consent scopes to refuse; never one the plugin needs. Left out, the ones
+   * refused in the last approval stay refused.
+   */
+  deny_scopes?: string[];
   /** True turns outbound network off altogether (no domains, TCP or CIDRs). */
   deny_network?: boolean;
 }
@@ -4380,6 +4444,31 @@ export async function portalSetConnectionPace(
     },
   );
   return parseJson<PortalPace>(res);
+}
+
+/**
+ * Sets whether one of the caller's store accounts is checked for new books.
+ *
+ * @param source - Source id or PluginKey from {@link portalConnections}.
+ * @param accountId - Store account id from {@link portalConnections}.
+ * @param enabled - Whether scheduled scans include the account.
+ * @returns The account's checks as they now stand.
+ */
+export async function portalSetConnectionScan(
+  source: string,
+  accountId: string,
+  enabled: boolean,
+): Promise<PortalScan> {
+  const res = await fetch(
+    `/api/portal/sources/${encodeURIComponent(source)}/connections/${encodeURIComponent(accountId)}/scan`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled }),
+    },
+  );
+  return parseJson<PortalScan>(res);
 }
 
 /**
@@ -5886,6 +5975,25 @@ export interface TitleRequest {
   taste_match?: number;
 }
 
+/** How far a wished recording has come since the library got hold of it. */
+export interface WishArrival {
+  /** How far its download is. */
+  acquire_status: WorkSummary["acquire_status"];
+  /** The edition to play, once its audio is stored. */
+  play_edition_id?: string | null;
+  /** Whether the reader has begun or finished it. */
+  is_started: boolean;
+}
+
+/** One of the reader's own open wishes. */
+export interface Wish extends TitleRequest {
+  /**
+   * How far the wished recording has come, once the library holds one of the
+   * kind the wish is for and the reader may see it.
+   */
+  arrival?: WishArrival | null;
+}
+
 /**
  * Person who has a title on an open wishlist (global queue avatars).
  */
@@ -6741,7 +6849,7 @@ export async function searchCatalog(
  *
  * @returns Title-request rows.
  */
-export async function fetchWishlist(): Promise<TitleRequest[]> {
+export async function fetchWishlist(): Promise<Wish[]> {
   const res = await fetchWithTimeout(
     "/api/wishlist",
     { credentials: "include" },
@@ -7255,6 +7363,8 @@ export interface EntityStoreText {
   image_path?: string;
   /** The store's own page; absent for a patron who may not see store links. */
   page_url?: string;
+  /** Id of the store the text and the page are from; absent when none has any. */
+  source?: string;
   /** Books the store lists in the series (or by the person). */
   book_count?: number;
   /** True while a catalog fill queued for this page runs: read it again when jobs change. */
@@ -7312,6 +7422,8 @@ export interface SeriesPage {
   name: string;
   /** The series' authors, most books first. */
   authors: EntityLink[];
+  /** Who reads its books, most books first. */
+  narrators: EntityLink[];
   /** What a store says about it. */
   store: EntityStoreText;
   /** The kinds of recording the series exists in, one per tab. */
@@ -7401,7 +7513,7 @@ export interface PersonPage {
   series: PersonSeries[];
   /** Their other books the pool knows, newest first. */
   others: Recommendation[];
-  /** On an author page, the narrators of their books. */
+  /** On an author page the narrators of their books, on a narrator page the authors they read. */
   collaborators: Collaborator[];
   /** On a narrator page, the top genres of `others`. */
   genres: { name: string; work_ids: string[] }[];
@@ -7448,8 +7560,8 @@ export interface SeriesWishResult {
 export interface EntityTile extends EntityLink {
   /** Held works it names that the caller may see. */
   works: number;
-  /** Same-origin path of one of those works' covers. */
-  cover_path?: string;
+  /** Same-origin paths of the covers of up to three of those works. */
+  cover_paths: string[];
   /** Same-origin path of the person's picture; absent for a series. */
   picture_path?: string;
   /**
@@ -7610,6 +7722,76 @@ export async function wishForSeries(id: string, track?: string): Promise<SeriesW
     body: JSON.stringify(track ? { track } : {}),
   });
   return parseJson(res);
+}
+
+/** A genre or theme the books of a page share. */
+export interface SharedLabel {
+  /** Genre id, as the Library's genre filter takes it; absent for a theme. */
+  id?: string;
+  /** The words to show. */
+  label: string;
+  /** The page's books that carry it. */
+  work_ids: string[];
+}
+
+/** One book of a similar series or person, for its cover. */
+export interface SimilarCover {
+  /** The book's work. */
+  work_id: string;
+  /** Its title. */
+  title: string;
+  /** Same-origin path of its cover; absent without one. */
+  cover_path?: string;
+}
+
+/** A series or person like the one a page is about. */
+export interface SimilarEntity extends EntityLink {
+  /** A series' authors; empty for a person. */
+  authors: EntityLink[];
+  /** Same-origin path of a person's picture; absent for a series. */
+  image_path?: string;
+  /** Its books the caller may see, in the library and at the stores. */
+  books: number;
+  /** How many of those the library holds. */
+  held: number;
+  /** Up to five of its books for their covers. */
+  covers: SimilarCover[];
+  /** Genres and themes both share, at most three. */
+  shared: string[];
+  /**
+   * The average match of its books with the viewer's taste, 0 to 100;
+   * absent when fewer than two are known.
+   */
+  taste_match?: number;
+}
+
+/** What a series or person is known for, and the ones most like it. */
+export interface SimilarEntities {
+  /** The genres and themes its books share, best first. */
+  known_for: { genres: SharedLabel[]; themes: SharedLabel[] };
+  /** `ready` when `similar` was looked up; otherwise why it is empty. */
+  state: "ready" | "no_model" | "embedding";
+  /** Whether asking again in a few seconds may list more. */
+  pending: boolean;
+  /** The most alike, closest first. */
+  similar: SimilarEntity[];
+}
+
+/**
+ * Reads what a series, author or narrator is known for and who or what is
+ * most like it. Slower than the page itself, so ask once that is shown.
+ *
+ * @param kind - The kind of page.
+ * @param id - The series' or person's id.
+ * @returns The answer.
+ */
+export async function fetchSimilarEntities(kind: EntityKind, id: string): Promise<SimilarEntities> {
+  const key = encodeURIComponent(id);
+  const path =
+    kind === "series"
+      ? `/api/series/${key}/similar`
+      : `/api/contributors/${key}/similar?role=${kind === "authors" ? "author" : "narrator"}`;
+  return parseJson(await fetchRetryingBusy(path, { credentials: "include" }));
 }
 
 /**

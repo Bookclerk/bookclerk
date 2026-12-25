@@ -42,6 +42,11 @@ a later change supersedes one, its **Status** says so.
   checked against examples in tests and against real responses in CI.
 - [Project licensing](licensing.md): AGPL for the project, MIT OR
   Apache-2.0 for the plugin SDKs, a CLA and a trademark policy.
+- [FDK AAC and the license exception](fdk-aac-exception.md): the AAC
+  library stays under an added permission, and only the media worker links
+  codecs.
+- [Audio decoders in Rust](rust-audio-decoders.md): WMA, AC-3, E-AC-3 and
+  AMR decode in Rust, and FFmpeg is only a test reference.
 - [Event delivery model](event-delivery-model.md): events fan out to
   every subscriber, jobs have one handler, and subscriptions follow
   deployments.
@@ -113,6 +118,9 @@ a later change supersedes one, its **Status** says so.
 - [Genre vocabulary](genre-vocabulary.md): one curated vocabulary in four
   facets; plugins send store labels and ladders unchanged, and the host
   matches them.
+- [Plugin consent scopes](plugin-consent-scopes.md): an Administrator
+  approves what a plugin learns and sends scope by scope, and who an event is
+  about is a scope of its own
 - [Plugin host values](plugin-host-values.md): a plugin reads host
   variables (only under `BOOKCLERK_PLUGIN_<ID>_`) and files read-only,
   never inside a protected folder, through consent, and the host reads

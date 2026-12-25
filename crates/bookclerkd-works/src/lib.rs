@@ -22,6 +22,7 @@
     clippy::expect_used
 )]
 
+pub mod book_pages;
 pub mod catalog_fill;
 pub mod collections;
 pub mod discover_events;
@@ -45,6 +46,7 @@ pub mod similar_entities;
 pub mod taste_match;
 pub mod taste_radar;
 pub mod wish_intake;
+pub mod wished_works;
 pub mod work_tags;
 
 #[cfg(any(test, feature = "test-support"))]

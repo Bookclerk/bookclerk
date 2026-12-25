@@ -201,6 +201,7 @@ impl WorkerdRoot {
             // Host values, like secrets, go only to the native guest.
             host_env: BTreeMap::new(),
             host_files: BTreeMap::new(),
+            scopes: bindings.scopes.clone(),
         };
         let requested = self.manifest_families();
         let reply: OpenReply = call(
@@ -542,6 +543,7 @@ impl WorkerdRoot {
             ai_token,
             host_env: bindings.host_env,
             host_files: bindings.host_files,
+            scopes: bindings.scopes,
         };
         let ctx_json = context_header(&ctx)?;
         let grants = Rc::new(OpenGrants {
@@ -816,6 +818,10 @@ struct BridgeContext {
     /// adapter hands the author as `env.HOST_FILES`; omitted when empty.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     host_files: bookclerk_plugin_abi::HostValues,
+    /// Approved consent scopes, which the adapter answers
+    /// `env.EVENTS.granted(scope)` from; omitted when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    scopes: Vec<String>,
 }
 
 /// `JobRunner.job` context: the durable job id on top of the open context.
@@ -1448,6 +1454,7 @@ mod tests {
                 ai_token: None,
                 host_env: BTreeMap::new(),
                 host_files: BTreeMap::new(),
+                scopes: vec!["activity.progress:read".into()],
             },
             grants: Rc::new(OpenGrants {
                 _events: None,
@@ -1582,6 +1589,7 @@ mod tests {
             ai_token: None,
             host_env: BTreeMap::from([("AWS_PROFILE".to_string(), "prod".to_string())]),
             host_files: BTreeMap::new(),
+            scopes: vec!["activity.progress:read".into()],
         };
         let json = context_header(&JobBridgeContext {
             job_id: &base.invocation.id,
@@ -1597,6 +1605,7 @@ mod tests {
         assert_eq!(v["kv"]["KV"], "ktok");
         assert_eq!(v["buckets"]["FILES"], "btok");
         assert_eq!(v["metricsDatasets"]["DOWNLOADS"], "mtok");
+        assert_eq!(v["scopes"][0], "activity.progress:read");
         assert_eq!(v["sockets"]["SOCKETS"], "stok");
         assert_eq!(v["originToken"], "otok");
         assert_eq!(v["webhooksToken"], "wtok");

@@ -23,6 +23,8 @@ export interface SettingsRoute {
   page: SettingsPageId | null;
   /** The patron whose page it is, under `patrons` only. */
   patronId?: number;
+  /** The plugin whose page it is, under `plugins` only: its id, or its instance's. */
+  plugin?: string;
 }
 
 /** One page as the navigation, the phone's list and the search show it. */
@@ -98,21 +100,28 @@ export function settingsPageInfo(id: SettingsPageId): SettingsPageInfo {
   return { id, label: id, summary: "" };
 }
 
+/** A patron's id in an address. */
+const PATRON_ID = /^[1-9][0-9]{0,14}$/;
+
 /**
  * Which Settings page a document path is.
  *
  * @param pathname - Document pathname; a trailing slash is ignored.
  * @returns The page, or `null` when the path is not a Settings address (an
- *   unknown page, or a patron id that is not a positive whole number).
+ *   unknown page, a patron id that is not a positive whole number, or a
+ *   plugin id with characters no plugin has).
  */
 export function settingsFromPath(pathname: string): SettingsRoute | null {
-  const match = /^\/settings(?:\/([a-z]+)(?:\/([1-9][0-9]{0,14}))?)?\/?$/.exec(pathname);
+  const match = /^\/settings(?:\/([a-z]+)(?:\/([A-Za-z0-9][A-Za-z0-9_.-]{0,127}))?)?\/?$/.exec(
+    pathname,
+  );
   if (!match) return null;
   const [, page, id] = match;
   if (page === undefined) return { page: null };
   if (!PAGE_IDS.has(page)) return null;
   if (id === undefined) return { page: page as SettingsPageId };
-  return page === "patrons" ? { page, patronId: Number(id) } : null;
+  if (page === "plugins") return { page, plugin: id };
+  return page === "patrons" && PATRON_ID.test(id) ? { page, patronId: Number(id) } : null;
 }
 
 /**
@@ -124,9 +133,11 @@ export function settingsFromPath(pathname: string): SettingsRoute | null {
 export function pathForSettings(route: SettingsRoute): string {
   if (route.page === null) return "/settings";
   const base = `/settings/${route.page}`;
-  return route.page === "patrons" && route.patronId !== undefined
-    ? `${base}/${route.patronId}`
-    : base;
+  if (route.page === "patrons" && route.patronId !== undefined) return `${base}/${route.patronId}`;
+  if (route.page === "plugins" && route.plugin !== undefined) {
+    return `${base}/${encodeURIComponent(route.plugin)}`;
+  }
+  return base;
 }
 
 /** What decides which pages, and which parts of them, a session sees. */
@@ -231,6 +242,12 @@ export const FINDABLE_SETTINGS: readonly FindableSetting[] = [
   { label: "Name", page: "account", row: "name", words: "display profile", needs: "ownAccount" },
   { label: "Email", page: "account", row: "email", words: "address verify", needs: "ownAccount" },
   {
+    label: "What other patrons see",
+    page: "account",
+    words: "share hide my place progress privacy",
+    needs: "ownAccount",
+  },
+  {
     label: "Password",
     page: "account",
     row: "password",
@@ -312,6 +329,7 @@ export const FINDABLE_SETTINGS: readonly FindableSetting[] = [
     words: "manage switches default",
     needs: "ownsLibrary",
   },
+  { label: "Between patrons", page: "rules", words: "share show place in a book privacy" },
   { label: "What members see", page: "rules", words: "scope explicit hide only show rules" },
   { label: "Collections", page: "rules", words: "folders groups kids" },
   {
@@ -352,8 +370,17 @@ export const FINDABLE_SETTINGS: readonly FindableSetting[] = [
     words: "email notifier invitations smtp",
   },
   { label: "Acquire new books", page: "getting", words: "auto acquire download automatic" },
-  { label: "Upgrade quality", page: "getting", words: "better file replace daily limit" },
-  { label: "File format and names", page: "files", words: "output m4b mp3 template folder cover" },
+  { label: "Replace a book with a better file", page: "getting", words: "upgrade quality limit" },
+  { label: "File format", page: "files", words: "output m4b mp3 opus" },
+  { label: "Names of folders and files", page: "files", words: "output profile audiobookshelf" },
+  {
+    label: "Name files myself",
+    page: "files",
+    row: "name-it-myself",
+    words: "output template folder",
+  },
+  { label: "Saved with each book", page: "files", words: "cover pdf cue chapters json metadata" },
+  { label: "Audio quality", page: "files", words: "widevine xhe aac opus flac codec" },
   {
     label: "Joined libraries",
     page: "branches",
@@ -363,8 +390,34 @@ export const FINDABLE_SETTINGS: readonly FindableSetting[] = [
   { label: "Let new branches join", page: "branches", words: "enrollment", needs: "ownsLibrary" },
   { label: "Branch limits and labels", page: "branches", words: "node budget cpu memory drain" },
   { label: "Plugins", page: "plugins", words: "store storage permission consent placement" },
-  { label: "Where the server listens", page: "server", words: "address port daemon bind network" },
-  { label: "Plugin isolation", page: "server", words: "jail confinement memory cpu processes" },
+  { label: "Who can open Bookclerk", page: "server", words: "listen daemon network localhost" },
+  { label: "Port", page: "server", row: "port", words: "listen daemon address" },
+  {
+    label: "Exact addresses",
+    page: "server",
+    row: "listen-addresses",
+    words: "listen daemon bind interface",
+  },
+  { label: "Operator sign-in", page: "server", words: "auth token require" },
+  { label: "Keep plugins isolated", page: "server", words: "jail confinement sandbox media audio" },
+  {
+    label: "Memory for each plugin",
+    page: "server",
+    row: "plugin-memory",
+    words: "limit jail ram",
+  },
+  {
+    label: "Processor for each plugin",
+    page: "server",
+    row: "plugin-processor",
+    words: "limit jail cpu cores",
+  },
+  {
+    label: "Processes for each plugin",
+    page: "server",
+    row: "plugin-processes",
+    words: "limit jail threads",
+  },
   { label: "Problem reports", page: "reports", words: "diagnostics usage share crash" },
 ];
 

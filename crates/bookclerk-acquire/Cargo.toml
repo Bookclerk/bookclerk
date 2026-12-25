@@ -42,6 +42,9 @@ tempfile.workspace = true
 workspace = true
 
 [dev-dependencies]
+# Runs media jobs in the test process. Tests only: a host never links the
+# codecs (docs/contributing/licensing.md).
+bookclerk-codecs.workspace = true
 bookclerk-db-testkit-store.workspace = true
 rusqlite.workspace = true
 sea-orm.workspace = true

@@ -32,11 +32,11 @@ export function PersonPortrait({
     <span
       aria-hidden
       className={cn(
-        "flex shrink-0 items-center justify-center rounded-md bg-fold font-display text-3xl font-semibold text-ink/70",
+        "@container flex shrink-0 items-center justify-center rounded-md bg-teal/15 text-teal-text",
         className,
       )}
     >
-      {initials(name)}
+      <span className="font-display text-[30cqw] leading-none font-semibold">{initials(name)}</span>
     </span>
   );
 }
@@ -60,8 +60,13 @@ function Credit({ credit }: { credit: CreditPart }) {
   );
 }
 
-/** The biography's paragraphs, cut short until the reader asks for the rest. */
-function BiographyText({ text }: { text: string }) {
+/**
+ * Paragraphs of a store's or source's text, cut short until the reader asks
+ * for the rest: sooner on a phone, soonest on one held sideways.
+ *
+ * @param props - The text; a blank line separates paragraphs.
+ */
+export function LongText({ text }: { text: string }) {
   const [open, setOpen] = useState(false);
   const [cut, setCut] = useState(false);
   const ref = useRef<HTMLParagraphElement>(null);
@@ -80,8 +85,8 @@ function BiographyText({ text }: { text: string }) {
         ref={ref}
         id={id}
         className={cn(
-          "max-w-[74ch] whitespace-pre-line text-sm text-ink/80",
-          open ? null : "line-clamp-6",
+          "max-w-[74ch] leading-relaxed whitespace-pre-line text-ink/85",
+          open ? null : "line-clamp-5 md:line-clamp-[8] short:line-clamp-3",
         )}
       >
         {text}
@@ -92,7 +97,7 @@ function BiographyText({ text }: { text: string }) {
           aria-expanded={open}
           aria-controls={id}
           onClick={() => setOpen(!open)}
-          className={cn("self-start text-sm", LINK)}
+          className={cn("self-start py-1 text-sm", LINK)}
         >
           {open ? "Show less" : "Read more"}
         </button>
@@ -197,13 +202,13 @@ function BiographyEditor({
 }
 
 /**
- * An author's or narrator's picture and biography, with where each came
+ * An author's or narrator's biography, with where it and their picture came
  * from, and a box to write the biography for those who may.
  *
  * @param props - The person, what is known about them, and `onChanged`,
  *   which reads the page again after a biography is saved or removed.
  */
-export function PersonAboutSection({
+export function PersonBiography({
   personId,
   name,
   about,
@@ -215,48 +220,42 @@ export function PersonAboutSection({
   onChanged: () => Promise<void>;
 }) {
   const [editing, setEditing] = useState(false);
-  const { biography, picture } = about;
+  const { biography } = about;
   const credits = creditParts(about);
   const written = biography !== undefined && biography.source === undefined;
   return (
-    <section
-      aria-label={`About ${name}`}
-      className="flex flex-col gap-4 sm:flex-row sm:items-start"
-    >
-      <PersonPortrait name={name} path={picture?.image_path} className="h-32 w-32" />
-      <div className="flex min-w-0 flex-1 flex-col gap-2">
-        {editing ? (
-          <BiographyEditor
-            personId={personId}
-            about={about}
-            onClose={() => setEditing(false)}
-            onSaved={onChanged}
-          />
-        ) : (
-          <>
-            {biography ? (
-              <BiographyText key={biography.text} text={biography.text} />
-            ) : (
-              <p className="text-sm text-ink/70" role={about.filling ? "status" : undefined}>
-                {about.filling
-                  ? "Looking for a biography and picture…"
-                  : `No biography of ${name} yet.`}
-              </p>
-            )}
-            <p className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-ink/70 empty:hidden">
-              {written ? <span>Written by a librarian here.</span> : null}
-              {credits.map((credit) => (
-                <Credit key={credit.what} credit={credit} />
-              ))}
-              {about.editable ? (
-                <button type="button" onClick={() => setEditing(true)} className={LINK}>
-                  {written ? "Edit" : biography ? "Write our own" : "Write one"}
-                </button>
-              ) : null}
+    <section aria-label={`About ${name}`} className="flex min-w-0 flex-col gap-1.5">
+      {editing ? (
+        <BiographyEditor
+          personId={personId}
+          about={about}
+          onClose={() => setEditing(false)}
+          onSaved={onChanged}
+        />
+      ) : (
+        <>
+          {biography ? (
+            <LongText key={biography.text} text={biography.text} />
+          ) : (
+            <p className="text-ink/75" role={about.filling ? "status" : undefined}>
+              {about.filling
+                ? "Looking for a biography and picture…"
+                : `No biography of ${name} yet.`}
             </p>
-          </>
-        )}
-      </div>
+          )}
+          <p className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-ink/70 empty:hidden">
+            {written ? <span>Written by a librarian here.</span> : null}
+            {credits.map((credit) => (
+              <Credit key={credit.what} credit={credit} />
+            ))}
+            {about.editable ? (
+              <button type="button" onClick={() => setEditing(true)} className={LINK}>
+                {written ? "Edit" : biography ? "Write our own" : "Write one"}
+              </button>
+            ) : null}
+          </p>
+        </>
+      )}
     </section>
   );
 }

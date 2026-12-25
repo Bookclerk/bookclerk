@@ -227,6 +227,7 @@ fn spawn(settings: &serde_json::Value) -> crate::DeploymentSpawn {
         secrets: bookclerk_plugin_abi::ExtensibleConfig::json(&serde_json::json!({})),
         config_revision: 1,
         installed: None,
+        grant_revision: String::new(),
     }
 }
 

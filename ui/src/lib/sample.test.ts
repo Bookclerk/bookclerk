@@ -3,6 +3,7 @@ import {
   chooseSampleFormat,
   findSample,
   isStoreSamplePath,
+  findPressedSample,
   pauseBookFor,
   readSample,
   sampleSourceKey,
@@ -158,10 +159,61 @@ describe("isStoreSamplePath", () => {
   });
 });
 
+describe("findPressedSample", () => {
+  // A player that counts choices as the real one does.
+  function choices() {
+    let claims = 0;
+    const drop = vi.fn();
+    const claim = () => {
+      const mine = (claims += 1);
+      return () => mine === claims;
+    };
+    return { claim, drop };
+  }
+  const sample = { kind: "store" } as Awaited<ReturnType<typeof findSample>>;
+
+  it("gives the sample, or that there is none, while it is the latest choice", async () => {
+    const player = choices();
+    expect(await findPressedSample(player, async () => sample)).toBe(sample);
+    expect(await findPressedSample(player, async () => null)).toBeNull();
+    expect(player.drop).toHaveBeenCalledTimes(2);
+  });
+
+  it("gives way to a book started while it was looked up", async () => {
+    const player = choices();
+    const found = findPressedSample(player, async () => {
+      player.claim();
+      return sample;
+    });
+    expect(await found).toBe("overtaken");
+  });
+
+  it("shows a failed lookup only while it is still wanted", async () => {
+    const player = choices();
+    const failed = () => Promise.reject(new Error("offline"));
+    await expect(findPressedSample(player, failed)).rejects.toThrow("offline");
+    const late = findPressedSample(player, () => {
+      player.claim();
+      return failed();
+    });
+    expect(await late).toBe("overtaken");
+  });
+});
+
 describe("pauseBookFor", () => {
   const player = (status: PlayerState["status"]) => ({
     state: { status } as PlayerState,
     pause: vi.fn(),
+    claim: vi.fn(() => () => true),
+    drop: vi.fn(),
+  });
+
+  it("overtakes a book still being looked up", () => {
+    const p = player("paused");
+    pauseBookFor(p);
+    expect(p.claim).toHaveBeenCalledOnce();
+    // The sample itself is no request that is still reading.
+    expect(p.drop).toHaveBeenCalledOnce();
   });
 
   it("pauses a book that is playing or about to", () => {

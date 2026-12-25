@@ -516,6 +516,7 @@ paths = [
     "fuzz/corpus/cron_schedule/**",
     "fuzz/oracles/cron_schedule.rs",
     "fuzz/corpus/setting_destination/**",
+    "fuzz/oracles/plugin_scopes.rs",
     "fuzz/oracles/setting_destination.rs",
     "fuzz/corpus/host_file_target/**",
     "fuzz/oracles/host_file_target.rs",
@@ -651,7 +652,7 @@ paths = [
 ]
 
 [[test_input]]
-package = "bookclerk-media"
+package = "bookclerk-codecs"
 # The media_decode oracle is shared with the replay test through `#[path]`.
 paths = [
     "fuzz/corpus/media_decode/**",
@@ -659,7 +660,7 @@ paths = [
 ]
 
 [[test_input]]
-package = "bookclerk-media"
+package = "bookclerk-codecs"
 # The chapter_write oracle is shared with the replay test through `#[path]`.
 paths = [
     "fuzz/corpus/chapter_write/**",
@@ -667,7 +668,7 @@ paths = [
 ]
 
 [[test_input]]
-package = "bookclerk-media"
+package = "bookclerk-codecs"
 # The media_keep_codec oracle is shared with the replay test through `#[path]`.
 paths = [
     "fuzz/corpus/media_keep_codec/**",
@@ -855,6 +856,14 @@ paths = [
 
 [[test_input]]
 package = "bookclerk-plugin-host"
+# The event_consent oracle is shared with the replay test through `#[path]`.
+paths = [
+    "fuzz/corpus/event_consent/**",
+    "fuzz/oracles/event_consent.rs",
+]
+
+[[test_input]]
+package = "bookclerk-plugin-host"
 # plugin_inventory walks every plugin.toml. (rpc_proxy_like's sqlite/postgres
 # guest directories are covered by [test_guests.bookclerk-plugin-host].)
 paths = [
@@ -1038,6 +1047,7 @@ confinement = [
     "bookclerk-sandbox",
     "bookclerk-jail",
     "bookclerk-media",
+    "bookclerk-codecs",
     "bookclerk-media-worker",
 ]
 tray = ["bookclerk-tray"]
