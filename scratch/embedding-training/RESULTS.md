@@ -148,3 +148,15 @@ genres: 10,613; with a series: 4,189; with a plot: 6,444.
 
 Not counted: series stated only on Open Library editions, and editions'
 own descriptions (2,096,770).
+
+## Data sources allowed for training
+
+Decided 2026-12-25:
+
+- Publisher descriptions, and transcripts of owned audiobooks: yes.
+- Data contributed to the global catalog: yes, under terms of use that say
+  so. None exists yet, so no run here uses any.
+- Pirated sources: never.
+
+The runs here train on Open Library titles and descriptions only. No plots,
+transcripts or contributed data are in them.
