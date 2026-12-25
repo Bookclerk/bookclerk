@@ -24,6 +24,8 @@ import {
   toChart,
   valueAxis,
   withoutEmptyColumns,
+  type BuilderState,
+  type Filter,
 } from "./observability";
 
 describe("Query Builder SQL", () => {
@@ -157,6 +159,39 @@ describe("Query Builder SQL", () => {
       expect(sql).not.toMatch(/\{(bucket|start)\}/);
       expect(sql).toContain("INTERVAL '5 minutes'");
     }
+  });
+});
+
+describe("a filter on a plugin", () => {
+  const key = "path:file:///opt/plugins/graphicaudio";
+  const names = new Map([
+    [key, "GraphicAudio"],
+    ["6e1d2c3b", "GraphicAudio"],
+  ]);
+  const sql = (op: Filter["op"], value: string) =>
+    filterSql("logs", { field: "plugin", op, value }, names);
+
+  it("finds by its name what is stored by its key", () => {
+    expect(sql("is", "GraphicAudio")).toBe(`plugin IN ('GraphicAudio', '${key}', '6e1d2c3b')`);
+    expect(sql("is not", "graphicaudio")).toBe(
+      `(plugin IS NULL OR plugin NOT IN ('graphicaudio', '${key}', '6e1d2c3b'))`,
+    );
+    expect(sql("contains", "Graphic")).toBe(
+      `(strpos(plugin, 'Graphic') > 0 OR plugin IN ('Graphic', '${key}', '6e1d2c3b'))`,
+    );
+    expect(sql("is", "libro")).toBe("plugin = 'libro'");
+  });
+
+  it("reaches the chart and the list, and only the plugin column", () => {
+    const state: BuilderState = {
+      ...newBuilder("logs"),
+      filters: [{ field: "plugin", op: "is", value: "GraphicAudio" }],
+    };
+    expect(listSql(state, names)).toContain(`'${key}'`);
+    expect(chartSql(state, timeRange("24h"), names)).toContain(`'${key}'`);
+    expect(filterSql("logs", { field: "body", op: "is", value: "GraphicAudio" }, names)).toBe(
+      "body = 'GraphicAudio'",
+    );
   });
 });
 
@@ -412,7 +447,7 @@ describe("traces", () => {
     ]);
     expect(layout.totalMs).toBeCloseTo(130);
     expect(layout.spans[1]?.offsetMs).toBeCloseTo(10);
-    expect(layout.spans[0]?.where).toBe("bookclerk");
+    expect(layout.spans[0]?.service).toBe("bookclerk");
   });
 
   it("shows spans that name each other as parents", () => {

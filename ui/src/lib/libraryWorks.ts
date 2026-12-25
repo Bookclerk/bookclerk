@@ -346,7 +346,7 @@ export function genreMenu(values: FacetValue[]): FacetOption[] {
     }
   }
   for (const v of values) {
-    if (!v.id) out.push({ value: v.value, label: v.value, works: v.works });
+    if (!v.id) out.push({ value: v.value, label: v.store ?? v.value, works: v.works });
   }
   return out;
 }

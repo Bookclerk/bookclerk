@@ -238,6 +238,7 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["DELETE", "/api/config/plugins/{key}", "deny"],
   ["PUT", "/api/config/plugins/{key}/active", "deny"],
   ["POST", "/api/config/plugins/{key}/versions/{version}/approve", "deny"],
+  ["GET", "/api/plugins/names", "allow"],
   ["GET", "/api/plugins/{id}/consent", "allow"],
   ["POST", "/api/plugins/{id}/consent", "deny"],
   ["GET", "/api/plugins/{kind}/{id}/logo", "allow"],

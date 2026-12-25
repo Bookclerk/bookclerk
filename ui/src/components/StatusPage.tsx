@@ -10,6 +10,11 @@ import {
   MetersNote,
 } from "@/components/BranchHealth";
 import { PageHeading } from "@/components/PageHeading";
+import {
+  PluginNamesContext,
+  usePluginNames,
+  useReadPluginNames,
+} from "@/components/usePluginNames";
 import { jobNote, jobProgress, jobTitle } from "@/lib/activity";
 import {
   fetchJobs,
@@ -84,6 +89,7 @@ interface RunningJobs {
  * @param props - The branch's running jobs; see {@link RunningJobs}.
  */
 function BranchJobs({ jobs, at, onOpenActivity }: RunningJobs) {
+  const names = usePluginNames();
   const more = jobs.length - JOBS_SHOWN;
   return (
     <div className="border-t border-ink/10 pt-3.5">
@@ -96,14 +102,14 @@ function BranchJobs({ jobs, at, onOpenActivity }: RunningJobs) {
             const share = jobProgress(job);
             return (
               <li key={job.id} className="min-w-0 [overflow-wrap:anywhere]">
-                <p className="font-semibold text-ink">{jobTitle(job)}</p>
+                <p className="font-semibold text-ink">{jobTitle(job, names)}</p>
                 {/* The line below says the same as the bar. */}
                 {share === null ? null : (
                   <div className="my-1.5 h-1.5 overflow-hidden rounded-full bg-ink/10" aria-hidden>
                     <div className="h-full bg-teal" style={{ width: `${share * 100}%` }} />
                   </div>
                 )}
-                <p className="text-[0.9375rem]/5 text-ink/70">{jobNote(job, at)}</p>
+                <p className="text-[0.9375rem]/5 text-ink/70">{jobNote(job, at, names)}</p>
               </li>
             );
           })}
@@ -205,6 +211,7 @@ export function StatusPage({
 
   // Who looks after a branch may see it here without seeing the library's jobs.
   const seesJobs = showActivityNav(nav.role);
+  const names = useReadPluginNames(seesJobs);
   const openActivity = useLatest(() => nav.onNavigate("activity"));
 
   const refresh = useCallback(async () => {
@@ -287,7 +294,7 @@ export function StatusPage({
               </p>
             )
           ) : (
-            <>
+            <PluginNamesContext value={names}>
               <ul className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,9.5rem),1fr))] gap-x-6 gap-y-5">
                 {libraryFigures(status.library).map((figure) => (
                   <Figure key={figure.label} {...figure} />
@@ -308,7 +315,7 @@ export function StatusPage({
                 </ul>
               )}
               {status.nodes.some((node) => node.status) ? <MetersNote /> : null}
-            </>
+            </PluginNamesContext>
           )}
         </main>
       </div>

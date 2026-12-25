@@ -13,6 +13,7 @@ import type {
   TitleRequest,
 } from "@/lib/api";
 import { myWishFor } from "@/lib/myWish";
+import { pluginKeyShortName } from "@/lib/pluginNames";
 import { queueEntryKey } from "@/lib/recording";
 
 /**
@@ -318,13 +319,15 @@ export function buildCatalogSearchFilters(opts: {
 /**
  * Human-readable label for a storefront plugin id in Discover filters.
  *
- * Falls back to the raw id when the store is unknown so future plugins still render.
+ * Falls back to the id when the store is unknown so future plugins still render.
  *
  * @param source - Store id (`audible`, `libro`, …).
  * @returns Display name for UI chrome.
  */
 export function storeLabel(source: string): string {
-  switch (source.toLowerCase()) {
+  // A store may be named by its plugin's key, which is never shown.
+  const store = pluginKeyShortName(source);
+  switch (store.toLowerCase()) {
     case "audible":
       return "Audible";
     case "libro":
@@ -334,7 +337,7 @@ export function storeLabel(source: string): string {
     case "graphicaudio":
       return "GraphicAudio";
     default:
-      return source;
+      return store;
   }
 }
 

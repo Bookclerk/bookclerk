@@ -293,6 +293,7 @@ POST /api/playback/sessions OperatorOrPortal admit_clerk_token > require_operato
 POST /api/playback/sessions/{id}/close OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 POST /api/playback/sessions/{id}/sync OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/playback/sessions/{id}/tracks/{index} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/plugins/names OperatorOrAdministrator require_operator_or_administrator_auth
 GET /api/plugins/{id}/consent Operator require_operator_auth
 POST /api/plugins/{id}/consent Operator require_operator_auth
 GET /api/plugins/{kind}/{id}/logo Operator require_operator_auth

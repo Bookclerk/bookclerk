@@ -21,6 +21,7 @@ import {
 } from "@/lib/hostGrants";
 import { hostPathPicker, pickHostPath, type HostPathKind } from "@/lib/hostPathPicker";
 import { domainLabel, fetchHostsSummary } from "@/lib/networkGrant";
+import { pluginOrigin } from "@/lib/pluginNames";
 import { cn } from "@/lib/utils";
 
 export type PluginConsentGrantDraft = {
@@ -538,6 +539,7 @@ export function PluginConsentDialog({
   const brand = consent.brand;
   const limits = consent.limits;
   const isWorkerd = consent.runtime === "workerd";
+  const origin = pluginOrigin(consent.plugin_key ?? "");
   const brandName = brand?.name?.trim() || request.pluginId || consent.plugin_id;
   // Opened again on a plugin already allowed: it says what holds now.
   const accepted =
@@ -865,13 +867,8 @@ export function PluginConsentDialog({
                   .filter(Boolean)
                   .join(" · ")}
               </p>
-              {consent.plugin_key ? (
-                <p
-                  className="mt-1 truncate font-mono text-[10px] text-ink/70"
-                  title={consent.plugin_key}
-                >
-                  {consent.plugin_key}
-                </p>
+              {origin ? (
+                <p className="mt-1 text-xs text-ink/70 [overflow-wrap:anywhere]">{origin}</p>
               ) : null}
             </div>
           </div>

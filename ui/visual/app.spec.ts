@@ -23,7 +23,14 @@ import {
   type Route,
   type WebSocketRoute,
 } from "@playwright/test";
-import { NOW_MS, SAMPLE_TRACE, answer, type Scenario, type Viewer } from "./app/fixtures.ts";
+import {
+  NOW_MS,
+  SAMPLE_TRACE,
+  answer,
+  folderKey,
+  type Scenario,
+  type Viewer,
+} from "./app/fixtures.ts";
 import { saveRecording, startRecording } from "./coverage.ts";
 import { documented, mismatches } from "./app/openapi.ts";
 import { APP_ORIGIN } from "./servers.ts";
@@ -2322,6 +2329,7 @@ async function openSettled(
     });
   };
   await steady();
+  await expectNoPluginKeys(page);
   expect(problems, "API requests the samples answer as the OpenAPI document says").toEqual([]);
   return { problems, steady };
 }
@@ -2355,6 +2363,26 @@ for (const p of PAGES) {
       await saveRecording(page, testInfo);
     });
   }
+}
+
+/**
+ * Checks that the page shows no plugin key: the samples load plugins from a
+ * folder, whose key is the path to it.
+ *
+ * @param page - The open page.
+ */
+async function expectNoPluginKeys(page: Page): Promise<void> {
+  const shown = await page.evaluate(() => {
+    const said = [...document.querySelectorAll("[title], [aria-label], [placeholder], [alt]")]
+      .flatMap((el) =>
+        ["title", "aria-label", "placeholder", "alt"].map((name) => el.getAttribute(name)),
+      )
+      .filter((text) => text !== null);
+    return [...document.body.innerText.split("\n"), ...said].filter((text) =>
+      /\b(?:path|platform|cargo|npm|pypi|registry):(?:file|https?|bookclerk)[:/]/.test(text),
+    );
+  });
+  expect(shown, "plugins go by their names, never by their keys").toEqual([]);
 }
 
 /**
@@ -4435,7 +4463,10 @@ test("Activity repeats a failed download, answers a delivery and opens what fail
   await expect(page.getByText("Dismiss: delivery to discord")).toBeAttached();
   expect(sent).toEqual([
     ["/api/library/acquire", { titles: ["B0SAMPLE04"], force: false, pdf_only: false }],
-    ["/api/events/deliveries/evt-discord%3Adiscord/acknowledge", {}],
+    [
+      `/api/events/deliveries/${encodeURIComponent(`evt-discord:${folderKey("discord")}`)}/acknowledge`,
+      {},
+    ],
   ]);
 
   await expect(page.getByText("Cleared out old pictures", { exact: true })).toHaveCount(0);
@@ -4689,7 +4720,10 @@ test("Accounts sets an account's checks and connects a store with a password", a
   await expect(page.getByText(/^Echo Books is connected/)).toBeVisible();
   await expect(add.getByLabel("Echo Books password")).toHaveCount(0);
   expect(sent).toEqual([
-    ["/api/portal/sources/echo/connections/robin%40echo/scan", { enabled: false }],
+    [
+      `/api/portal/sources/${encodeURIComponent(folderKey("echo"))}/connections/robin%40echo/scan`,
+      { enabled: false },
+    ],
     ["/api/portal/sources/echo/login", { email: "robin@example.com", password: "sample" }],
   ]);
   expect(problems).toEqual([]);

@@ -366,6 +366,45 @@ pub(crate) fn discover_occupancy_plugins(config: &Config) -> Result<Vec<Discover
     Ok(out)
 }
 
+/// What an installed plugin calls itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginNaming {
+    /// Its canonical plugin key.
+    pub plugin_key: String,
+    /// Its manifest `id`.
+    pub id: String,
+    /// Its manifest `name`, or the `id` when it gives none.
+    pub name: String,
+}
+
+/// What the installed plugins call themselves.
+///
+/// Reads their manifests only: unlike [`discover_plugins`] it hashes no
+/// package, so a page may ask for names whenever it opens.
+///
+/// # Arguments
+///
+/// * `config` - Names the plugin folders.
+///
+/// # Errors
+///
+/// Returns [`PluginError`] on duplicate keys, duplicate aliases, or I/O
+/// failures while reading manifests.
+pub fn installed_plugin_names(config: &Config) -> Result<Vec<PluginNaming>> {
+    Ok(discover_occupancy_plugins(config)?
+        .into_iter()
+        .map(|plugin| PluginNaming {
+            plugin_key: plugin.plugin_key().canonical().to_owned(),
+            name: plugin
+                .manifest
+                .name
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| plugin.manifest.id.clone()),
+            id: plugin.manifest.id,
+        })
+        .collect())
+}
+
 /// Config occupancy selector (`plugin = "…"`), or `alias` when the field is empty.
 ///
 /// Occupancy is how host config names the guest that may use a singleton

@@ -6,6 +6,7 @@ import { ExploreTab } from "@/components/observability/ExploreTab";
 import { SqlTab } from "@/components/observability/SqlTab";
 import { TraceTab } from "@/components/observability/TraceTab";
 import { PageHeading } from "@/components/PageHeading";
+import { PluginNamesContext, useReadPluginNames } from "@/components/usePluginNames";
 import { signOut } from "@/lib/api";
 import { listSql, RANGES, timeRange, type RangeKey } from "@/lib/observability";
 import {
@@ -15,6 +16,7 @@ import {
   type ObservabilityTab,
   type ObservabilityView,
 } from "@/lib/observabilityAddress";
+import { NO_PLUGIN_NAMES } from "@/lib/pluginNames";
 import { cn, pageHeaderClass, pageWidthClass } from "@/lib/utils";
 
 /**
@@ -151,6 +153,7 @@ function Tabs({
 export function ObservabilityPage({ onLogout, nav }: { onLogout: () => void; nav: AppNavProps }) {
   const [view, open] = useAddress();
   const range = timeRange(view.range);
+  const names = useReadPluginNames();
   const openTrace = (trace: string) => open({ tab: "trace", trace }, "push");
   const shared = (tab: ObservabilityTab) => ({
     active: view.tab === tab,
@@ -173,7 +176,7 @@ export function ObservabilityPage({ onLogout, nav }: { onLogout: () => void; nav
       <SqlTab
         {...shared("sql")}
         sql={view.sql}
-        suggestion={listSql(view.builder)}
+        suggestion={listSql(view.builder, names ?? NO_PLUGIN_NAMES)}
         onRun={(sql) => open({ sql }, "push")}
         onOpenTrace={openTrace}
       />
@@ -210,18 +213,20 @@ export function ObservabilityPage({ onLogout, nav }: { onLogout: () => void; nav
             </p>
           </PageHeading>
           <Tabs value={view.tab} onPick={(tab) => open({ tab }, "push")} />
-          {TABS.map(({ id }) => (
-            <section
-              key={id}
-              id={`observability-${id}`}
-              role="tabpanel"
-              aria-labelledby={`observability-tab-${id}`}
-              hidden={view.tab !== id}
-              className="space-y-5"
-            >
-              {panels[id]}
-            </section>
-          ))}
+          <PluginNamesContext value={names}>
+            {TABS.map(({ id }) => (
+              <section
+                key={id}
+                id={`observability-${id}`}
+                role="tabpanel"
+                aria-labelledby={`observability-tab-${id}`}
+                hidden={view.tab !== id}
+                className="space-y-5"
+              >
+                {panels[id]}
+              </section>
+            ))}
+          </PluginNamesContext>
         </main>
       </div>
     </div>
