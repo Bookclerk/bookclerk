@@ -1457,8 +1457,17 @@ class DependabotNotifierBundleTest(unittest.TestCase):
         paths = self.workflow[True]["pull_request"]["paths"]
         self.assertEqual(paths, [f"{self.GUEST}/package.json", f"{self.GUEST}/package-lock.json"])
         self.assertEqual(self.workflow["env"]["GUEST"], self.GUEST)
-        for path in [*paths, f"{self.GUEST}/modules/index.js"]:
+        committed = [f"{self.GUEST}/{name}" for name in ("modules/index.js", "third-party-licenses.json")]
+        for path in [*paths, *committed]:
             self.assertTrue((REPO / path).is_file(), path)
+
+    def test_the_bundle_and_its_license_list_are_committed(self) -> None:
+        commit = self.jobs["push"]["steps"][-1]["run"]
+        upload = next(s for s in self.jobs["build"]["steps"] if s.get("uses", "").startswith("actions/upload-artifact@"))
+        for name in ("modules/index.js", "third-party-licenses.json"):
+            self.assertIn(f"${{{{ env.GUEST }}}}/{name}", upload["with"]["path"].split("\n"))
+            self.assertIn(f'"$BUNDLE/{name}"', commit)
+            self.assertIn(f'"/{name}"', commit)
 
     def test_actions_are_pinned(self) -> None:
         for name, job in self.jobs.items():

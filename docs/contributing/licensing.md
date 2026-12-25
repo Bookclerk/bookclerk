@@ -94,18 +94,25 @@ built, from what that package contains:
   the C libraries a crate carries. A crate whose files hold no license terms
   gets the standard text of its license and a line with its authors.
 - **npm packages** in the web app, from the list Vite writes to
-  `ui/dist/third-party-licenses.json`.
+  `ui/dist/third-party-licenses.json`, and in a plugin, from the
+  `third-party-licenses.json` in the plugin's folder.
 - **Everything no lockfile names**, such as `workerd` and the fonts, from
   [`packaging/notices/components.toml`](../../packaging/notices/components.toml).
-  Each entry names the workspace crates that bring the component into a
-  package.
+  Each entry names the workspace crates, or the npm package of a `workerd`
+  plugin, that bring the component into a package.
+
+Each archive of `cargo package-plugins` has the same three files, and its
+notices list only what that plugin contains. A plugin that bundles npm
+packages commits `third-party-licenses.json`, which its build writes beside
+the bundle (`scripts/licenses.ts` of `notifier-email`). CI rebuilds it with
+the bundle and compares.
 
 Packaging fails when a component has no license text or a bundle lacks one of
 the files. The checks of the finished packages and images look for the files
 again. CI also runs this, which builds no package:
 
 ```sh
-cargo package-notices --check      # every target and package
+cargo package-notices --check      # every target, package and plugin archive
 cargo package-notices --out <folder>   # write the files to read them
 ```
 
@@ -119,6 +126,9 @@ The second command needs the built web app (`npm run build` in `ui/`).
 - **A program links FDK AAC and a crate that does not allow it.** Move
   what the media worker needs into a crate without the ported code, or drop
   the dependency that brought `bookclerk-codecs` into a host.
+- **A plugin's `third-party-licenses.json` is missing or out of date.** Run
+  `npm run build` in the plugin's folder. A plugin that starts to bundle npm
+  packages needs a build that writes the file, as `notifier-email` has.
 - **You add a downloaded library, a font or ported code.** Add an entry to
   `components.toml`.
 - **`workerd` moves to another version.** Its version follows the pin by

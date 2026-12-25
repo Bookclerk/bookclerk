@@ -1,0 +1,1 @@
+0SELECT sqlite_seq.*

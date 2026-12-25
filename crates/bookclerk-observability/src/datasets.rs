@@ -16,6 +16,11 @@
 //! A sampled point stands for `sample_interval` written ones, so sums,
 //! counts and histogram buckets are weighted by it.
 //!
+//! A histogram keeps explicit buckets. While a destination asks for
+//! exponential ones in a temporality
+//! ([`DatasetMetrics::keep_exponential`]), that temporality's histograms
+//! keep those as well.
+//!
 //! Cardinality is bounded: each dataset keeps at most
 //! [`MAX_DATASET_SERIES`] attribute sets per temporality, the process at
 //! most [`MAX_TOTAL_SERIES`] and [`MAX_SERIES_KEY_BYTES`] of attribute
@@ -26,14 +31,16 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use bookclerk_config::telemetry_tap::{TapAggregation, TapDataPoint, TapDataset};
-use bookclerk_plugin_manifest::TemporalityKind;
+use bookclerk_plugin_manifest::{HistogramKind, TemporalityKind};
 use opentelemetry_proto::tonic::collector::metrics::v1::ExportMetricsServiceRequest;
 use opentelemetry_proto::tonic::common::v1::{any_value, AnyValue, InstrumentationScope, KeyValue};
 use opentelemetry_proto::tonic::metrics::v1::{
-    metric, number_data_point, AggregationTemporality, Gauge, Histogram, HistogramDataPoint,
-    Metric, NumberDataPoint, ResourceMetrics, ScopeMetrics, Sum,
+    metric, number_data_point, AggregationTemporality, ExponentialHistogram as OtlpExponential,
+    Gauge, Histogram, HistogramDataPoint, Metric, NumberDataPoint, ResourceMetrics, ScopeMetrics,
+    Sum,
 };
 
+use crate::exponential::{ExponentialHistogram, MAX_BUCKETS};
 use crate::record::PLUGIN_ATTRIBUTE;
 use crate::settings::Redaction;
 
@@ -65,6 +72,40 @@ const HISTOGRAM_BOUNDS: [f64; 15] = [
 /// Buckets of a histogram: one per bound plus the overflow bucket.
 const HISTOGRAM_BUCKETS: usize = HISTOGRAM_BOUNDS.len() + 1;
 
+/// Exponential histograms per temporality that may keep [`MAX_BUCKETS`]
+/// buckets per sign; the ones after them keep [`COARSE_BUCKETS`]. Series
+/// times doubles would otherwise allow some 300,000 of the full size.
+const FULL_EXPONENTIAL_HISTOGRAMS: usize = 8_000;
+
+/// Buckets per sign of the exponential histograms past
+/// [`FULL_EXPONENTIAL_HISTOGRAMS`]: about what the explicit ones have.
+const COARSE_BUCKETS: u16 = 20;
+
+/// Whether a temporality's histograms keep exponential buckets, and how
+/// many do.
+#[derive(Debug, Clone, Copy, Default)]
+struct ExponentialKeeper {
+    /// Whether a destination asks for them.
+    wanted: bool,
+    /// Exponential histograms kept now.
+    kept: usize,
+}
+
+impl ExponentialKeeper {
+    /// A histogram starting at `start`, or `None` when nobody asks for one.
+    fn open(&mut self, start: u64) -> Option<Box<ExponentialHistogram>> {
+        self.wanted.then(|| {
+            self.kept = self.kept.saturating_add(1);
+            let buckets = if self.kept <= FULL_EXPONENTIAL_HISTOGRAMS {
+                MAX_BUCKETS
+            } else {
+                COARSE_BUCKETS
+            };
+            Box::new(ExponentialHistogram::new(start, buckets))
+        })
+    }
+}
+
 /// A dataset: one plugin key and dataset name.
 type DatasetKey = (String, String);
 
@@ -88,6 +129,9 @@ enum DoubleState {
         max: f64,
         /// Weighted count per bucket.
         buckets: Box<[u64; HISTOGRAM_BUCKETS]>,
+        /// The same values in exponential buckets, since a destination
+        /// first asked for them.
+        exponential: Option<Box<ExponentialHistogram>>,
     },
     /// The latest value and when it was written.
     Last {
@@ -111,6 +155,7 @@ impl DoubleState {
                 min: f64::INFINITY,
                 max: f64::NEG_INFINITY,
                 buckets: Box::new([0; HISTOGRAM_BUCKETS]),
+                exponential: None,
             },
             TapAggregation::LastValue => Self::Last {
                 value: 0.0,
@@ -121,7 +166,7 @@ impl DoubleState {
     }
 
     /// Adds one value that stands for `weight` written ones.
-    fn record(&mut self, value: f64, weight: u32, time: u64) {
+    fn record(&mut self, value: f64, weight: u32, time: u64, keeper: &mut ExponentialKeeper) {
         let weighted = finite(value * f64::from(weight));
         match self {
             Self::Sum(sum) => *sum = finite(*sum + weighted),
@@ -131,7 +176,14 @@ impl DoubleState {
                 min,
                 max,
                 buckets,
+                exponential,
             } => {
+                if exponential.is_none() {
+                    *exponential = keeper.open(time);
+                }
+                if let Some(exponential) = exponential {
+                    exponential.record(value, weight);
+                }
                 *count = count.saturating_add(u64::from(weight));
                 *sum = finite(*sum + weighted);
                 *min = min.min(value);
@@ -178,6 +230,7 @@ impl DoubleState {
                     min,
                     max,
                     buckets,
+                    exponential,
                 },
                 Self::Histogram {
                     count: more_count,
@@ -185,8 +238,14 @@ impl DoubleState {
                     min: more_min,
                     max: more_max,
                     buckets: more_buckets,
+                    exponential: more_exponential,
                 },
             ) => {
+                match (exponential.as_mut(), more_exponential) {
+                    (Some(mine), Some(more)) => mine.merge(more),
+                    (None, more) => exponential.clone_from(more),
+                    (Some(_), None) => {}
+                }
                 *count = count.saturating_add(*more_count);
                 *sum = finite(*sum + more_sum);
                 *min = min.min(*more_min);
@@ -230,7 +289,7 @@ impl DoubleState {
 }
 
 /// `value`, saturated to the largest finite value of its sign.
-fn finite(value: f64) -> f64 {
+pub(crate) fn finite(value: f64) -> f64 {
     if value.is_finite() {
         value
     } else if value.is_sign_negative() {
@@ -263,7 +322,12 @@ impl Series {
     }
 
     /// Adds one point of `dataset`.
-    fn record(&mut self, dataset: &TapDataset, point: &TapDataPoint) {
+    fn record(
+        &mut self,
+        dataset: &TapDataset,
+        point: &TapDataPoint,
+        keeper: &mut ExponentialKeeper,
+    ) {
         self.points = self.points.saturating_add(u64::from(point.sample_interval));
         if self.doubles.len() < point.doubles.len() {
             self.doubles.resize(point.doubles.len(), None);
@@ -282,7 +346,7 @@ impl Series {
                 *slot = None;
             }
             slot.get_or_insert_with(|| DoubleState::new(aggregation))
-                .record(*value, point.sample_interval, point.time_unix_nano);
+                .record(*value, point.sample_interval, point.time_unix_nano, keeper);
         }
     }
 
@@ -298,6 +362,15 @@ impl Series {
                 (Some(mine), Some(theirs)) => mine.merge(theirs),
                 (None, Some(theirs)) => *mine = Some(theirs.clone()),
                 (_, None) => {}
+            }
+        }
+    }
+
+    /// Forgets the exponential buckets, which nobody asks for any more.
+    fn drop_exponential(&mut self) {
+        for state in self.doubles.iter_mut().flatten() {
+            if let DoubleState::Histogram { exponential, .. } = state {
+                *exponential = None;
             }
         }
     }
@@ -349,6 +422,8 @@ struct Aggregates {
     series: usize,
     /// Attribute text kept across datasets, in bytes.
     key_bytes: usize,
+    /// Whether histograms keep exponential buckets.
+    exponential: ExponentialKeeper,
 }
 
 impl Aggregates {
@@ -368,7 +443,7 @@ impl Aggregates {
         let mut first_overflow = false;
         for point in points {
             if let Some(series) = state.series.get_mut(&point.blobs) {
-                series.record(dataset, point);
+                series.record(dataset, point, &mut self.exponential);
                 continue;
             }
             let bytes = key_bytes(&point.blobs);
@@ -379,17 +454,46 @@ impl Aggregates {
                 self.series += 1;
                 self.key_bytes += bytes;
                 let mut series = Series::new(point.time_unix_nano);
-                series.record(dataset, point);
+                series.record(dataset, point, &mut self.exponential);
                 state.series.insert(point.blobs.clone(), series);
             } else {
                 first_overflow |= state.overflow.is_none();
                 state
                     .overflow
                     .get_or_insert_with(|| Series::new(point.time_unix_nano))
-                    .record(dataset, point);
+                    .record(dataset, point, &mut self.exponential);
             }
         }
         first_overflow
+    }
+
+    /// Every series of every dataset, the overflow ones included.
+    fn all_series(&mut self) -> impl Iterator<Item = &mut Series> {
+        self.datasets
+            .values_mut()
+            .flat_map(|dataset| dataset.series.values_mut().chain(dataset.overflow.as_mut()))
+    }
+
+    /// Starts or stops keeping exponential buckets. Stopping forgets the
+    /// ones kept, so a later start has no gap in its counts.
+    fn keep_exponential(&mut self, wanted: bool) {
+        if self.exponential.wanted && !wanted {
+            self.all_series().for_each(Series::drop_exponential);
+            self.exponential.kept = 0;
+        }
+        self.exponential.wanted = wanted;
+    }
+
+    /// Takes everything recorded so far, leaving no series.
+    fn take(&mut self) -> Self {
+        let next = Self {
+            exponential: ExponentialKeeper {
+                wanted: self.exponential.wanted,
+                kept: 0,
+            },
+            ..Self::default()
+        };
+        std::mem::replace(self, next)
     }
 }
 
@@ -445,6 +549,18 @@ impl DatasetMetrics {
         cumulative || delta
     }
 
+    /// Chooses the temporalities whose histograms keep exponential buckets
+    /// beside the explicit ones, for [`DatasetSnapshot::request`] to send.
+    /// A series that began before its temporality was chosen counts from
+    /// its next point.
+    pub fn keep_exponential(&self, wanted: impl Fn(TemporalityKind) -> bool) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state
+            .cumulative
+            .keep_exponential(wanted(TemporalityKind::Cumulative));
+        state.delta.keep_exponential(wanted(TemporalityKind::Delta));
+    }
+
     /// Takes one interval in `temporality` at `now` (nanoseconds since the
     /// Unix epoch): a delta snapshot empties the delta series, and either
     /// one starts a new interval for the largest-value doubles.
@@ -454,16 +570,14 @@ impl DatasetMetrics {
         let (datasets, start) = match temporality {
             TemporalityKind::Cumulative => {
                 let datasets = snapshot_of(&state.cumulative);
-                for dataset in state.cumulative.datasets.values_mut() {
-                    dataset.series.values_mut().for_each(Series::reset_interval);
-                    if let Some(overflow) = &mut dataset.overflow {
-                        overflow.reset_interval();
-                    }
-                }
+                state
+                    .cumulative
+                    .all_series()
+                    .for_each(Series::reset_interval);
                 (datasets, None)
             }
             TemporalityKind::Delta => {
-                let taken = std::mem::take(&mut state.delta);
+                let taken = state.delta.take();
                 let start = std::mem::replace(&mut state.delta_start, now);
                 (snapshot_of(&taken), Some(start))
             }
@@ -565,16 +679,21 @@ impl DatasetSnapshot {
 
     /// The snapshot as an export request at `redaction`: the reports level
     /// hides titles, paths and account ids in blob values, as diagnostics
-    /// reports do, and series it makes alike merge.
+    /// reports do, and series it makes alike merge. Histograms are sent
+    /// with the buckets `histograms` names.
     ///
     /// # Returns
     ///
     /// The request, or `None` when there is nothing to send.
     #[must_use]
-    pub fn request(&self, redaction: Redaction) -> Option<ExportMetricsServiceRequest> {
+    pub fn request(
+        &self,
+        redaction: Redaction,
+        histograms: HistogramKind,
+    ) -> Option<ExportMetricsServiceRequest> {
         let mut scopes: Vec<ScopeMetrics> = Vec::new();
         for dataset in &self.datasets {
-            let metrics = self.metrics_of(dataset, redaction);
+            let metrics = self.metrics_of(dataset, redaction, histograms);
             if metrics.is_empty() {
                 continue;
             }
@@ -602,8 +721,14 @@ impl DatasetSnapshot {
         })
     }
 
-    /// One dataset's metrics at `redaction`.
-    fn metrics_of(&self, dataset: &DatasetSeries, redaction: Redaction) -> Vec<Metric> {
+    /// One dataset's metrics at `redaction`, its histograms with the
+    /// buckets `histograms` names.
+    fn metrics_of(
+        &self,
+        dataset: &DatasetSeries,
+        redaction: Redaction,
+        histograms: HistogramKind,
+    ) -> Vec<Metric> {
         let schema = &dataset.schema;
         // Attribute sets after redaction, merged where redaction made them
         // alike, in a stable order.
@@ -720,6 +845,24 @@ impl DatasetSnapshot {
                         is_monotonic: false,
                     }))
                 }
+                TapAggregation::Histogram if histograms == HistogramKind::Exponential => {
+                    let data_points: Vec<_> = states
+                        .filter_map(|(attributes, _, state)| match state {
+                            DoubleState::Histogram { exponential, .. } => exponential
+                                .as_ref()?
+                                .data_point(attributes, self.delta_start, self.now),
+                            DoubleState::Sum(_)
+                            | DoubleState::Last { .. }
+                            | DoubleState::Max(_) => None,
+                        })
+                        .collect();
+                    (!data_points.is_empty()).then_some(metric::Data::ExponentialHistogram(
+                        OtlpExponential {
+                            data_points,
+                            aggregation_temporality: temporality as i32,
+                        },
+                    ))
+                }
                 TapAggregation::Histogram => {
                     let data_points: Vec<HistogramDataPoint> = states
                         .filter_map(|(attributes, start, state)| match state {
@@ -729,6 +872,7 @@ impl DatasetSnapshot {
                                 min,
                                 max,
                                 buckets,
+                                exponential: _,
                             } => Some(HistogramDataPoint {
                                 attributes,
                                 start_time_unix_nano: start,

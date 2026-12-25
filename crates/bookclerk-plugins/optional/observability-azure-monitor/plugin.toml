@@ -27,11 +27,13 @@ path = "index.js"
 type = "js"
 
 # Azure Monitor's OTLP ingestion takes protobuf through a data collection
-# rule. Application Insights reads delta metrics, so the host sends delta.
+# rule. Application Insights reads delta metrics and exponential
+# histograms, so the host sends those.
 [observability]
 signals = ["logs", "traces", "metrics"]
 encoding = "otlp-protobuf"
 temporality = "delta"
+histograms = "exponential"
 max_batch_bytes = 491520
 max_batch_records = 1000
 max_record_bytes = 262144
