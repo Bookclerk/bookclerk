@@ -1146,7 +1146,7 @@ artifacts = ["bookclerk"]
 
 [targets.plan_authz]
 crate = "bookclerk-control-plane"
-boundary = "Scan and acquire requests a Member sends (over HTTP or through their Host), authorized against the store accounts linked to them"
+boundary = "Scan, acquire and fill requests a Member sends (over HTTP or through their Host), authorized against the store accounts linked to them, and an operator's fill request"
 input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]

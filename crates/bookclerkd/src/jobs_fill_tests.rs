@@ -62,7 +62,12 @@ async fn fill(
     let deployed = || -> BoxFuture<'_, anyhow::Result<AcquireDestinations>> {
         Box::pin(async { Ok(folders(root, ids)) })
     };
-    fill_destinations(state, &deployed, title, account, ctx).await
+    let scope = FillScope {
+        title,
+        account,
+        plugin_instance_id: None,
+    };
+    fill_destinations(state, &deployed, &scope, ctx).await
 }
 
 /// `title`'s acquire state and storage key as recorded now.
@@ -265,7 +270,7 @@ async fn a_fill_can_name_an_account_or_a_title() {
     assert!(err.downcast_ref::<JobFailedForGood>().is_some(), "{err}");
     assert!(err.to_string().contains("names no stored book"), "{err}");
     // No destination is deployed in this daemon state.
-    assert!(run_fill(&state, None, None, None).await.is_err());
+    assert!(run_fill(&state, &FillScope::default(), None).await.is_err());
 }
 
 /// A book whose recorded file is gone fails without a download, and leaves
@@ -482,7 +487,7 @@ async fn a_destination_deployed_meanwhile_is_filled_too() {
         };
         Box::pin(async move { Ok(folders(root, ids)) })
     };
-    let done = fill_destinations(&state, &deployed, None, None, None)
+    let done = fill_destinations(&state, &deployed, &FillScope::default(), None)
         .await
         .unwrap();
     assert_eq!(done, "filled=2 failed=0");
@@ -628,6 +633,51 @@ fn each_set_of_destinations_keeps_its_place() {
         walk.go_on_with(set(&n.to_string()));
     }
     assert_eq!(walk.others.len(), MAX_OTHER_PLACES);
+}
+
+/// A job pinned to an instance fills only its plugin's books, whether they
+/// are named or not, although an account on another plugin has the same id.
+#[tokio::test]
+async fn a_pinned_fill_stays_on_its_plugin() {
+    let files = tempfile::tempdir().unwrap();
+    let (state, store) = crate::test_support::test_state(&files).await;
+    let root = files.path();
+    let own = stored(&store, root, "B00OWN", true).await;
+    let actor = bookclerk_control_plane::ConfigActor::Operator {
+        id: "operator:test".into(),
+    };
+    let mut pins = Vec::new();
+    for plugin in ["path:file:///tmp/other#other", "audible"] {
+        let instance = bookclerk_control_plane::create_plugin_instance(&store, &actor, plugin, "")
+            .await
+            .unwrap();
+        pins.push(instance.id.to_string());
+    }
+    let deployed = || -> BoxFuture<'_, anyhow::Result<AcquireDestinations>> {
+        Box::pin(async { Ok(folders(root, BOTH)) })
+    };
+    let scope = |title, pin| FillScope {
+        title,
+        account: Some("user-1"),
+        plugin_instance_id: Some(pin),
+    };
+    let done = fill_destinations(&state, &deployed, &scope(None, &pins[0]), None)
+        .await
+        .unwrap();
+    assert_eq!(done, "filled=0 failed=0");
+    fill_destinations(&state, &deployed, &scope(Some("B00OWN"), &pins[0]), None)
+        .await
+        .unwrap_err();
+    assert_eq!(copy_on(&store, &own, "second").await, None);
+    let gone = "00000000-0000-4000-8000-000000000000";
+    fill_destinations(&state, &deployed, &scope(None, gone), None)
+        .await
+        .unwrap_err();
+
+    let done = fill_destinations(&state, &deployed, &scope(None, &pins[1]), None)
+        .await
+        .unwrap();
+    assert_eq!(done, "filled=1 failed=0");
 }
 
 /// A cancelled fill stops before its next title.

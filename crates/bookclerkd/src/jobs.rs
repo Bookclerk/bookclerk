@@ -21,7 +21,7 @@ pub use bookclerkd_core::jobs::*;
 
 #[path = "jobs_fill.rs"]
 mod fill;
-pub use fill::run_fill;
+pub use fill::{run_fill, FillScope};
 
 /// Opens the consented named database bindings for one plugin invocation.
 ///

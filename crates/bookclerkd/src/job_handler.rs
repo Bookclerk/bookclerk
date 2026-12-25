@@ -70,8 +70,11 @@ impl JobTransport for InProcessJobTransport {
             JobKind::Acquire if cmd.payload.copies_only => {
                 crate::jobs::run_fill(
                     &self.state,
-                    cmd.payload.title.as_deref(),
-                    cmd.payload.account.as_deref(),
+                    &crate::jobs::FillScope {
+                        title: cmd.payload.title.as_deref(),
+                        account: cmd.payload.account.as_deref(),
+                        plugin_instance_id: cmd.payload.plugin_instance_id.as_deref(),
+                    },
                     Some(&ctx),
                 )
                 .await

@@ -65,6 +65,45 @@ type Deployed<'a> = dyn Fn() -> BoxFuture<'a, anyhow::Result<bookclerk_acquire::
     + Sync
     + 'a;
 
+/// Whether a fill is for a title ([`FillScope::plugin_instance_id`]).
+type InScope<'a> = dyn Fn(&AcquireTitle) -> bool + Sync + 'a;
+
+/// The stored titles a fill is for.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FillScope<'a> {
+    /// Only the titles this id names; every title when `None`.
+    pub title: Option<&'a str>,
+    /// Only the titles of the accounts this id or label names, which leaves
+    /// out the ones only a branch shares.
+    pub account: Option<&'a str>,
+    /// Only the titles of this instance's plugin. The planner pins the job of
+    /// a user limited to their own accounts when another person's account on
+    /// another plugin has the same id.
+    pub plugin_instance_id: Option<&'a str>,
+}
+
+impl FillScope<'_> {
+    /// The plugin the scope is limited to; `None` for every plugin.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the pinned instance does not exist or cannot be
+    /// read.
+    async fn plugin_key(
+        &self,
+        library: &bookclerk_library::LibraryStore,
+    ) -> anyhow::Result<Option<String>> {
+        let Some(raw) = self.plugin_instance_id else {
+            return Ok(None);
+        };
+        let id = bookclerk_control_plane::PluginInstanceId::parse(raw)?;
+        match bookclerk_control_plane::load_plugin_instance(library, &id).await? {
+            Some(instance) => Ok(Some(instance.plugin_key)),
+            None => Err(JobFailedForGood(format!("plugin instance {raw} is gone")).into()),
+        }
+    }
+}
+
 /// How far a fill of the whole library got: its checkpoint.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct FillWalk {
@@ -220,19 +259,18 @@ impl FillWalk {
 ///
 /// # Arguments
 ///
-/// * `title` - Only the titles this id names; every title when `None`.
-/// * `account` - Only the titles of the accounts this id or label names,
-///   which leaves out the ones only a branch shares.
+/// * `scope` - The titles it is for.
+/// * `ctx` - The job it runs as.
 ///
 /// # Errors
 ///
-/// Returns an error when `title` names nothing stored, no destination
+/// Returns an error when the scope's title names nothing stored or its
+/// pinned instance is gone, no destination
 /// answers, a read fails, the job is cancelled, or a destination still
 /// lacks a title at the end.
 pub async fn run_fill(
     state: &AppState,
-    title: Option<&str>,
-    account: Option<&str>,
+    scope: &FillScope<'_>,
     ctx: Option<&JobExecCtx>,
 ) -> anyhow::Result<String> {
     state.config.read().await.paths().ensure_dirs()?;
@@ -246,7 +284,7 @@ pub async fn run_fill(
             )?)
         })
     };
-    fill_destinations(state, &deployed, title, account, ctx).await
+    fill_destinations(state, &deployed, scope, ctx).await
 }
 
 /// The ids of `destinations`, in their order.
@@ -266,18 +304,23 @@ fn ids_of(destinations: &bookclerk_acquire::AcquireDestinations) -> Vec<String> 
 async fn fill_destinations(
     state: &AppState,
     deployed: &Deployed<'_>,
-    title: Option<&str>,
-    account: Option<&str>,
+    scope: &FillScope<'_>,
     ctx: Option<&JobExecCtx>,
 ) -> anyhow::Result<String> {
     let library = state.library.read().await.clone();
+    let plugin = scope.plugin_key(&library).await?;
+    let in_scope = |title: &AcquireTitle| {
+        plugin
+            .as_deref()
+            .is_none_or(|plugin| plugin == title.plugin_key)
+    };
     let mut walk = FillWalk::resume(ctx);
-    if let Some(title) = title {
+    if let Some(title) = scope.title {
         let titles: Vec<AcquireTitle> = library
-            .stored_titles_named(account, title)
+            .stored_titles_named(scope.account, title)
             .await?
             .into_iter()
-            .filter(|t| t.status == AcquireStatus::Acquired)
+            .filter(|t| t.status == AcquireStatus::Acquired && in_scope(t))
             .collect();
         if titles.is_empty() {
             return Err(JobFailedForGood(format!(
@@ -305,7 +348,16 @@ async fn fill_destinations(
         let now = deployed().await?;
         walk.go_on_with(ids_of(&now));
         let mut destinations = answering(&now, &mut walk).await?;
-        if !fill_turn(state, &library, &mut destinations, account, ctx, &mut walk).await? {
+        let more = fill_turn(
+            state,
+            &library,
+            &mut destinations,
+            (scope.account, &in_scope),
+            ctx,
+            &mut walk,
+        )
+        .await?;
+        if !more {
             // One deployed during the last turn starts the walk over.
             if ids_of(&deployed().await?) == walk.place.destinations {
                 return walk.finish();
@@ -353,6 +405,11 @@ async fn answering(
 /// Visits the next [`FILL_TURN_TITLES`] titles a destination lacks, from
 /// where `walk` stands.
 ///
+/// # Arguments
+///
+/// * `(account, in_scope)` - The account the titles are read for, and which
+///   of them the fill is for.
+///
 /// # Returns
 ///
 /// Whether more holdings may follow.
@@ -364,16 +421,17 @@ async fn fill_turn(
     state: &AppState,
     library: &bookclerk_library::LibraryStore,
     destinations: &mut bookclerk_acquire::AcquireDestinations,
-    account: Option<&str>,
+    (account, in_scope): (Option<&str>, &InScope<'_>),
     ctx: Option<&JobExecCtx>,
     walk: &mut FillWalk,
 ) -> anyhow::Result<bool> {
     let mut visited = 0;
     loop {
         stop_when_cancelled(library, ctx).await?;
-        let page = library
+        let mut page = library
             .stored_titles_page(account, walk.place.after.as_deref(), FILL_PAGE)
             .await?;
+        page.titles.retain(|title| in_scope(title));
         read_filters(library, destinations).await?;
         let lacking = lacking_copies(state, destinations, Filling::Failed).await;
         let titles = select_candidates(library, page.titles, &|_| false, Some(&lacking)).await?;
