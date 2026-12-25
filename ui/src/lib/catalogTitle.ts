@@ -6,6 +6,7 @@ import type {
   GlobalQueueEntry,
   LibraryCopy,
   PurchaseHint,
+  QueueEntryRef,
   QueueWisher,
   Recommendation,
   StoreEdition,
@@ -13,7 +14,7 @@ import type {
   TitleRequest,
 } from "@/lib/api";
 import { myWishFor } from "@/lib/myWish";
-import { queueEntryKey } from "@/lib/recording";
+import { queueEntryKey, queueEntryRef } from "@/lib/recording";
 
 /**
  * Unified title shape for Discover / Wishlist detail dialogs and result rows.
@@ -75,6 +76,11 @@ export type CatalogTitle = {
   catalog_work_id?: string | null;
   /** How well it matches the viewer's taste, 0 to 100; absent when not known. */
   taste_match?: number | null;
+  /**
+   * The request-queue entry the title was read from: a wish for the title
+   * joins it, and so names its kind of recording.
+   */
+  queue_entry?: QueueEntryRef | null;
 };
 
 /**
@@ -705,6 +711,7 @@ export function catalogTitleFromRec(
     available_through: rec.available_through,
     catalog_work_id: rec.work_id ?? null,
     taste_match: rec.taste_match ?? null,
+    queue_entry: rec.from_request ? queueEntryRef(rec) : null,
   });
 }
 
@@ -1132,6 +1139,7 @@ export function catalogTitleFromQueueEntry(
     wishers: entry.wishers,
     wish_count: entry.wish_count,
     catalog_work_id: entry.work_id || null,
+    queue_entry: queueEntryRef(entry),
   });
 }
 

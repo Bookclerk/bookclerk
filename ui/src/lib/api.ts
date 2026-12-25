@@ -1579,12 +1579,14 @@ export async function deletePasskey(id: number, currentPassword?: string): Promi
 }
 
 /**
- * Begin identifier-first passkey login.
+ * Begins a passkey sign-in.
  *
- * @param login
- * @returns
+ * @param login - The username or email to sign in as. Without one the
+ *   browser offers the passkeys it holds for this site, and the one chosen
+ *   names the account; a passkey the browser can't list needs the username.
+ * @returns The challenge to answer.
  */
-export async function passkeyLoginBegin(login: string): Promise<{
+export async function passkeyLoginBegin(login?: string): Promise<{
   challenge_id: string;
   publicKey: Record<string, unknown>;
 }> {
@@ -1592,7 +1594,7 @@ export async function passkeyLoginBegin(login: string): Promise<{
     method: "POST",
     credentials: "include",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ login }),
+    body: JSON.stringify(login ? { login } : {}),
   });
   return parseJson(res);
 }
@@ -6937,9 +6939,16 @@ export async function fetchRequestQueue(): Promise<GlobalQueueEntry[]> {
 }
 
 /**
+ * One entry of the shared request queue, as a wish names it to join it: the
+ * server then wishes for that entry's work and edition.
+ */
+export type QueueEntryRef = Pick<GlobalQueueEntry, "work_id" | "recording">;
+
+/**
  * Adds a title to the current user's wishlist.
  *
- * @param body - Title fields and optional catalog enrichment.
+ * @param body - Title fields, optional catalog enrichment, and the request
+ *   queue's entry when the wish joins one.
  * @returns Created title-request row.
  */
 export async function createWishlistItem(body: {
@@ -6961,6 +6970,7 @@ export async function createWishlistItem(body: {
   published_at?: string | null;
   genres?: string | null;
   language?: string | null;
+  queue_entry?: QueueEntryRef;
 }): Promise<TitleRequest> {
   const res = await fetch("/api/wishlist", {
     method: "POST",

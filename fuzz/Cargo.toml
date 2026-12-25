@@ -869,6 +869,20 @@ doc = false
 bench = false
 
 [[bin]]
+name = "passkey_claim"
+path = "fuzz_targets/passkey_claim.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "queue_entry_request"
+path = "fuzz_targets/queue_entry_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "pace_request"
 path = "fuzz_targets/pace_request.rs"
 test = false

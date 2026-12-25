@@ -995,6 +995,20 @@ input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.passkey_claim]
+crate = "bookclerk-library"
+boundary = "The user handle and credential id of a passkey sign-in with no username, from POST /api/auth/passkeys/login/finish"
+input_from = "anyone who can reach the library"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.queue_entry_request]
+crate = "bookclerk-library"
+boundary = "The request-queue entry a wish joins, the queue_entry field of POST /api/wishlist"
+input_from = "signed-in user"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.pace_request]
 crate = "bookclerk-library"
 boundary = "A person's pace for one of their store accounts, from POST /api/portal/sources/{source}/connections/{account_id}/pace"

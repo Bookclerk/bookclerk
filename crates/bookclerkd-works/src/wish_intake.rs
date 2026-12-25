@@ -9,16 +9,17 @@
 //! later, so a burst of wishes folds into one job. The job looks up each
 //! wish's store editions and prices, pools what the stores answered,
 //! points the wish at the work the pool placed it on, writes its store
-//! rows and announces it. See `docs/internals/discovery.md`, *Batched
-//! intake*.
+//! rows and announces it. A wish that joins an entry of the request queue
+//! names it, and takes that entry's work and edition instead. See
+//! `docs/internals/discovery.md`, *Batched intake*.
 
 use std::time::Duration;
 
 use axum::http::{HeaderMap, StatusCode};
 use bookclerk_library::{
     EnqueueJobSpec, IntakeItem, IntakeKind, JobKind, JobPayload, JobTrigger, LibraryStore,
-    ListedProduct, NewTitleRequest, NewTitleRequestSource, RequestStatus, TitleRequestRecord,
-    WishWork,
+    ListedProduct, NewTitleRequest, NewTitleRequestSource, QueueEntryRef, RequestStatus,
+    TitleRequestRecord, WishWork,
 };
 use chrono::Utc;
 use futures::stream::{self, StreamExt as _};
@@ -59,16 +60,69 @@ struct WishIntake {
     /// wish made on the web names its editions in the body.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     products: Vec<bookclerk_library::WishProduct>,
+    /// The request-queue entry the wish joined, when it named one the
+    /// queue showed; absent for a wish placed from its own card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    joined: Option<JoinedEntry>,
 }
 
-impl WishIntake {
-    /// The intake of a wish made on the web.
-    fn of_card(body: CreateRequestBody) -> Self {
-        Self {
-            body,
-            products: Vec::new(),
-        }
-    }
+/// What a wish that joined a request-queue entry took from it, so the
+/// drain does not work the book out again from the card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum JoinedEntry {
+    /// The entry's work and the edition of the recording it names: the
+    /// wish stays on them whatever the stores answer.
+    Recording,
+    /// The entry's work alone, as its wishes name no kind of recording:
+    /// the wish stays on that work, and takes an edition only from a store
+    /// that places one the card names on it.
+    AnyRecording,
+}
+
+/// Finds the request-queue entry a wish names, when the queue shows it.
+///
+/// # Arguments
+///
+/// * `library` - Open library store.
+/// * `named` - The entry the card names, if any.
+///
+/// # Returns
+///
+/// The entry's work and the edition of its newest wish that names one, with
+/// what the wish takes from it; `None` when the card names no entry or the
+/// queue no longer shows it.
+///
+/// # Errors
+///
+/// 500 when the queue cannot be read.
+async fn joined_entry(
+    library: &LibraryStore,
+    named: Option<&QueueEntryRef>,
+) -> Result<Option<(WishWork, JoinedEntry)>, (StatusCode, String)> {
+    let Some(named) = named else { return Ok(None) };
+    let entry = bookclerk_discover::read_queue_entry(library, named)
+        .await
+        .map_err(crate::api::internal_err)?;
+    Ok(entry.map(|entry| {
+        // A wish for any recording stays one, also when the entry it was
+        // for has since joined the work's one recording.
+        let (edition_id, joined) = if named.recording().is_some() {
+            (entry.edition_id, JoinedEntry::Recording)
+        } else if entry.recording.is_none() {
+            (entry.edition_id, JoinedEntry::AnyRecording)
+        } else {
+            (None, JoinedEntry::AnyRecording)
+        };
+        let work_id = entry.work_id;
+        (
+            WishWork {
+                work_id,
+                edition_id,
+            },
+            joined,
+        )
+    }))
 }
 
 /// Encodes a wish's intake item within `room` bytes.
@@ -84,8 +138,21 @@ impl WishIntake {
 /// # Errors
 ///
 /// Returns the encoding error.
-fn intake_payload(mut body: CreateRequestBody, room: usize) -> serde_json::Result<String> {
-    let whole = serde_json::to_string(&WishIntake::of_card(body.clone()))?;
+fn intake_payload(
+    mut body: CreateRequestBody,
+    joined: Option<JoinedEntry>,
+    room: usize,
+) -> serde_json::Result<String> {
+    // The entry was looked up when the wish was saved.
+    body.queue_entry = None;
+    let encode = |body: &CreateRequestBody| {
+        serde_json::to_string(&WishIntake {
+            body: body.clone(),
+            products: Vec::new(),
+            joined,
+        })
+    };
+    let whole = encode(&body)?;
     if whole.len() <= room {
         return Ok(whole);
     }
@@ -106,18 +173,20 @@ fn intake_payload(mut body: CreateRequestBody, room: usize) -> serde_json::Resul
             body.store_editions.push(edition);
         }
     }
-    let compact = serde_json::to_string(&WishIntake::of_card(body.clone()))?;
+    let compact = encode(&body)?;
     if compact.len() <= room {
         return Ok(compact);
     }
     body.genres = None;
     body.publisher = None;
-    serde_json::to_string(&WishIntake::of_card(body))
+    encode(&body)
 }
 
 /// Saves a wish for the caller and queues its store lookups.
 ///
-/// The wish is for the work of the first edition it names that the shared
+/// A wish that names an entry of the request queue is for that entry's work
+/// and edition. Any other, and one whose entry the queue no longer shows,
+/// is for the work of the first edition it names that the shared
 /// pool already lists, and otherwise for the work its own text resolves to
 /// (a database dry run, no store call). Its store rows carry the card's
 /// text and prices, and the pool's listing where the pool has one.
@@ -140,6 +209,7 @@ pub async fn accept_wish(
     let identity = auth::caller_portal_identity(state, headers).await?;
     let identity_id = identity.as_ref().map(|identity| identity.id);
     let library = state.library_snapshot().await;
+    let joined = joined_entry(&library, body.queue_entry.as_ref()).await?;
     let mut sources = wishlist_sources_from_body(&body);
     // Each product keeps the index of the source it came from: a source
     // whose store is not loaded has no product.
@@ -166,7 +236,11 @@ pub async fn accept_wish(
             Default::default()
         }
     };
-    let work = place_pooled(&mut sources, &products, &pooled);
+    let placed = place_pooled(&mut sources, &products, &pooled);
+    let (work, joined) = match joined {
+        Some((work, joined)) => (Some(work), Some(joined)),
+        None => (placed, None),
+    };
     let mut row = library
         .create_title_request_for(
             &NewTitleRequest {
@@ -197,7 +271,7 @@ pub async fn accept_wish(
             .map_err(crate::api::internal_err)?;
     }
     // The wish is saved; its store lookups are best effort from here.
-    let payload = intake_payload(body, library.intake_payload_room()).map_err(|err| {
+    let payload = intake_payload(body, joined, library.intake_payload_room()).map_err(|err| {
         crate::api::internal_err(anyhow::anyhow!("wish intake not encoded: {err}"))
     })?;
     match library
@@ -566,10 +640,22 @@ async fn drain_wish(
         work_id: row.work_id.clone(),
         edition_id: row.edition_id.clone(),
     };
-    let placed = pooled
-        .iter()
-        .find_map(|p| p.work.clone())
-        .unwrap_or_else(|| read.clone());
+    let placed = match intake.joined {
+        None => pooled.iter().find_map(|p| p.work.clone()),
+        // The wish names the queue entry it joined, not what its card's
+        // text and prices would find.
+        Some(JoinedEntry::Recording) => None,
+        Some(JoinedEntry::AnyRecording) => pooled
+            .iter()
+            .filter(|p| {
+                named
+                    .iter()
+                    .any(|(source, product)| *source == p.source && *product == p.product_id)
+            })
+            .filter_map(|p| p.work.clone())
+            .find(|work| work.work_id == read.work_id),
+    }
+    .unwrap_or_else(|| read.clone());
     let repointed = {
         let mut folds = reconcile.lock().await;
         let mut repointed = library
@@ -630,7 +716,7 @@ mod tests {
     use bookclerk_library::{ListedProduct, NewTitleRequestSource};
     use bookclerk_resolve as resolve;
 
-    use super::{intake_payload, one_per_subject, place_pooled};
+    use super::{intake_payload, one_per_subject, place_pooled, JoinedEntry};
 
     /// A card too wide for a database cell queues a compact intake copy
     /// without its prose, and one that cannot shrink enough stays whole
@@ -646,9 +732,9 @@ mod tests {
             "store_editions": [{"source": "audible", "product_id": "B000000001"}],
         }))
         .unwrap();
-        let whole = intake_payload(body.clone(), usize::MAX).unwrap();
+        let whole = intake_payload(body.clone(), None, usize::MAX).unwrap();
         assert!(whole.contains("for the book club"));
-        let compact = intake_payload(body.clone(), 1_024).unwrap();
+        let compact = intake_payload(body.clone(), None, 1_024).unwrap();
         assert!(compact.len() <= 1_024, "{} bytes", compact.len());
         let decoded: super::WishIntake = serde_json::from_str(&compact).unwrap();
         assert_eq!(decoded.body.title, "Leviathan Wakes");
@@ -656,7 +742,7 @@ mod tests {
         assert_eq!(decoded.body.store_editions.len(), 1);
         assert_eq!(decoded.body.description, None);
         assert_eq!(decoded.body.notes, None);
-        assert!(intake_payload(body, 16).unwrap().len() > 16);
+        assert!(intake_payload(body, None, 16).unwrap().len() > 16);
 
         // An edition named only through a price is kept as an edition.
         let hinted: crate::api::CreateRequestBody = serde_json::from_value(serde_json::json!({
@@ -665,7 +751,7 @@ mod tests {
             "purchase_hints": [{"source": " Libro ", "product_id": " 9780316129084 "}],
         }))
         .unwrap();
-        let compact = intake_payload(hinted, 1_024).unwrap();
+        let compact = intake_payload(hinted, None, 1_024).unwrap();
         let decoded: super::WishIntake = serde_json::from_str(&compact).unwrap();
         assert!(decoded.body.purchase_hints.is_empty());
         assert_eq!(
@@ -675,6 +761,25 @@ mod tests {
                 product_id: "9780316129084".into(),
             }]
         );
+    }
+
+    /// The queue entry a wish named is spent when the wish is saved: the
+    /// intake keeps only what the wish took from it.
+    #[test]
+    fn the_intake_drops_the_entry_a_wish_named() {
+        let body: crate::api::CreateRequestBody = serde_json::from_value(serde_json::json!({
+            "title": "Leviathan Wakes",
+            "queue_entry": { "work_id": "w-1" },
+        }))
+        .unwrap();
+        let payload = intake_payload(body, Some(JoinedEntry::Recording), usize::MAX).unwrap();
+        let decoded: super::WishIntake = serde_json::from_str(&payload).unwrap();
+        assert_eq!(decoded.body.queue_entry, None);
+        assert_eq!(decoded.joined, Some(JoinedEntry::Recording));
+        // An item queued by an earlier version carries neither.
+        let old: super::WishIntake =
+            serde_json::from_value(serde_json::json!({ "body": { "title": "Old" } })).unwrap();
+        assert_eq!(old.joined, None);
     }
 
     /// A wish sent twice before a drain is drained once, with its newest
