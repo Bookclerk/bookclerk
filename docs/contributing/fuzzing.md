@@ -1753,7 +1753,8 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   returned with control characters dropped, trimmed and cut to 64 bytes
   on a character boundary. A progress body's two lengths and its
   `is_finished` flag are each absent, `null` or in range. A bookmark
-  body's title, trimmed, is at most 200 bytes with no control character.
+  body's title, trimmed, is at most 200 bytes with no control character,
+  and its `language` is absent, `null` or 2 or 3 lowercase letters.
   For `u` the rest is the body that replaces what is up next: one
   object with the one key `works`, at most 50 different ids of 1 to 128
   bytes, returned in order.
