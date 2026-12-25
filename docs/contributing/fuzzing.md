@@ -585,7 +585,7 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   HE-AAC, HE-AAC v2, Ogg Opus (mono and stereo), Ogg Vorbis, Matroska
   and WebM (two Opus tracks, FLAC, Vorbis), WMA 1 and 2, raw AC-3 and
   E-AC-3, E-AC-3 in MP4, AC-3 in Matroska, raw AMR-NB and AMR-WB, and
-  AMR-WB in 3GP. A file that decodes is then decoded again from its middle,
+  AMR-WB in 3GP, alone and after a video track. A file that decodes is then decoded again from its middle,
   as a player resumes, which also searches the packets of a WMA file; the
   layout stays the same. The shared oracle is
   `fuzz/oracles/media_decode.rs`, replayed from `bookclerk-codecs`.

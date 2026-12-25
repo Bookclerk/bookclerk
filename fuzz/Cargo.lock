@@ -1072,6 +1072,7 @@ dependencies = [
  "bookclerk-resolve",
  "bookclerk-source",
  "chrono",
+ "futures",
  "hex",
  "reqwest",
  "serde",

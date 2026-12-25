@@ -518,11 +518,15 @@ every build ([ADR](../adr/rust-audio-decoders.md)):
 
 - A file that starts like ASF, raw AMR or a raw AC-3 stream goes straight to
   it. Symphonia reads every other file and picks the track. An AC-3 or
-  E-AC-3 track it picks is decoded from its packets, and a file whose only
-  audio it can't name, such as AMR in a 3GP file, is opened again through
-  `karbon-audio`.
+  E-AC-3 track it picks is decoded from its packets. An MP4 it can't read or
+  can't name the audio of, such as AMR in a 3GP file, with or without video,
+  is opened again through `karbon-audio`.
 - Seeking in a WMA file searches the packets' own times, so resuming a long
   book on remote storage reads a few packets instead of the whole file.
+  A raw AMR file is read and decoded a minute at a time for the same reason.
+- An AC-3 or E-AC-3 stream that changes its sample rate or channels partway
+  fails with an error that says so, because its later audio would come out
+  damaged. A single damaged frame doesn't fail it.
 - Dolby's dynamic range compression isn't applied: the audio keeps the
   range it was mixed with.
 - The version is pinned exactly, because the crate is young and reads
