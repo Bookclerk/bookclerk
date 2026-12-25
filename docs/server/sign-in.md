@@ -76,7 +76,8 @@ re-check by a signed-in user shares: elevation, changing your password, and
 the `current_password` that changes to your own sign-in ask for once a
 session is more than fifteen minutes old (authenticator and passkey
 changes). Misses on any of them add up, and while the account
-is locked each answers `429`. A correct password clears the count.
+is locked each answers `429`. A correct password clears the count. It is
+apart from the counts [sign-in itself uses](#too-many-failed-sign-ins).
 
 ## Sign-in methods
 
@@ -87,6 +88,9 @@ is locked each answers `429`. A correct password clears the count.
 - When TOTP is on, a password sign-in returns
   `{ mfa: { method: "totp", challenge_id } }` instead of a session cookie.
 - Passkey sign-in never asks for a TOTP code.
+- Asking for a passkey sign-in answers `401` `passkey_unavailable` for a
+  name nobody has, a disabled account and an account without a passkey
+  alike.
 - Enrolling shows a QR code, a setup key to copy, and an `otpauth://`
   **Open in authenticator app** link.
 
@@ -103,6 +107,45 @@ is locked each answers `429`. A correct password clears the count.
 
 A failed password sign-in returns
 `{ error: "invalid_credentials", message: "Invalid login or password." }`.
+The answer, and the work done before it, are the same for a wrong password,
+a name nobody has and an account without a password, so a guess does not
+show who has an account. A disabled account is told so only after its right
+password.
+
+Each authenticator code works once. A code already used to sign in or to
+reset a password is refused; wait for the app to show the next one.
+
+### Too many failed sign-ins
+
+Failed sign-ins are counted twice, and either count can lock sign-in for a
+while. A locked route answers `429` with a `Retry-After` header and checks
+nothing.
+
+| Count | Covers | Lockout |
+| --- | --- | --- |
+| Per client | Every attempt from one address: passwords, authenticator codes, password-reset links, integration sign-ins. Claim tickets and player passwords each have a count of their own | `login_lockout_secs` (60 seconds) after `login_max_failures` (5) misses |
+| Per account | Every attempt at one account, from any address, apart for its password, its authenticator code and the code on a reset link | The same at first. It doubles each time another `login_max_failures` misses are reached, up to an hour |
+
+- **A client** is an IPv4 address, or the `/64` network of an IPv6 address.
+  Behind a proxy, list it in `daemon.trusted_proxies` (see
+  [Security → Network](security.md#network)).
+- **What clears a count.** An account's count clears when that step
+  succeeds, or after 24 hours without a miss. A client's own sign-in does
+  not clear the misses it made against other accounts; those end with the
+  lockout time. Setting a new password for the account, by an administrator
+  or from a reset link, also ends its lockouts.
+- **Your own devices keep working.** A client that completed a sign-in to
+  the account in the last 30 days has a count of its own, so strangers who
+  guess at your account do not lock you out there.
+- **Other ways in.** Passkeys, single sign-on and a password-reset link
+  still work while an account's password is locked.
+- **Names nobody has** are counted and locked like real ones, so a lockout
+  does not show who has an account.
+- Each account lockout is written to the security audit log as
+  `sign_in_locked`, with the account, the step and how long it lasts.
+- Counts are kept in memory by each host. A restart clears them.
+
+Set both numbers in `[daemon.auth]`.
 
 ### Recovery codes
 

@@ -1,0 +1,70 @@
+//! Counting sign-in attempts at the portal's public routes.
+//!
+//! The daemon keeps one sign-in throttle for all of its routes. The portal
+//! routes live below it, so they reach the throttle through [`SignInGate`].
+
+use std::time::Duration;
+
+use async_trait::async_trait;
+use axum::http::request::Parts;
+
+/// What an attempt at a public portal route tries to prove.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortalAttempt<'a> {
+    /// Redeeming a claim ticket. Tickets are random, so only the client is
+    /// counted, apart from its other sign-ins.
+    Claim,
+    /// A username and password an integration checks with its own system;
+    /// counted for the client and for the account.
+    Integration {
+        /// The integration's id.
+        provider: &'a str,
+        /// The username as typed.
+        username: &'a str,
+    },
+}
+
+/// How a counted attempt ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttemptOutcome {
+    /// What it presented was right.
+    Succeeded,
+    /// What it presented was refused.
+    Refused,
+    /// A fault kept it from being checked, so it does not count.
+    NotChecked,
+}
+
+/// Holds back repeated attempts to sign in; the daemon's sign-in throttle.
+#[async_trait]
+pub trait SignInGate: Send + Sync {
+    /// Counts an attempt as refused before it is checked, so attempts made
+    /// at once cannot all pass.
+    ///
+    /// # Arguments
+    ///
+    /// * `request` - The request's head, which tells the client's address.
+    /// * `attempt` - What the attempt tries to prove.
+    ///
+    /// # Returns
+    ///
+    /// The counted attempt, to settle once it was checked.
+    ///
+    /// # Errors
+    ///
+    /// Returns how long to wait when there were too many refusals; the
+    /// attempt must not be checked then.
+    async fn begin(
+        &self,
+        request: &Parts,
+        attempt: PortalAttempt<'_>,
+    ) -> Result<Box<dyn CountedAttempt>, Duration>;
+}
+
+/// An attempt [`SignInGate::begin`] let through. Dropped unsettled, it stays
+/// counted as refused.
+#[async_trait]
+pub trait CountedAttempt: Send + Sync {
+    /// Settles the attempt's count.
+    async fn settle(self: Box<Self>, outcome: AttemptOutcome);
+}

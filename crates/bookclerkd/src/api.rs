@@ -1904,6 +1904,9 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
                 Box::pin(async move { sign_in_browser(&state).await })
             })
         },
+        sign_in_gate: Arc::new(bookclerkd_auth::portal_gate::PortalSignInGate {
+            state: Arc::clone(&state),
+        }),
     };
 
     // The document is built from the same route groups the router serves.

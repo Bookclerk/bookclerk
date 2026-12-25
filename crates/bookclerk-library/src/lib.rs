@@ -68,6 +68,7 @@ mod named_atomic;
 pub mod notifications;
 pub mod operator_token;
 pub mod pacing;
+mod password_work;
 pub use bookclerk_library_schema::proxy_txn;
 pub use bookclerk_secrets::password;
 mod playing_order;
@@ -216,6 +217,7 @@ pub use operator_token::{
     ResolveOperatorToken,
 };
 pub use password::{hash_password, verify_password};
+pub use password_work::{check_password, check_recovery_code, hash_new_password};
 pub use proxy_txn::{
     consume_begin_injection, consume_commit_injection, current_exec_budget,
     inject_atomic_interrupt, inject_atomic_interrupt_after, inject_begin_failures,

@@ -468,7 +468,9 @@ a link.
 
 Links that do not work and wrong codes count toward a per-client limit,
 the same one failed sign-ins use, so repeated tries are answered `429`
-with `Retry-After`. Asking for links has a limit of its own, so asking
+with `Retry-After`. Wrong codes also count toward the account, from any
+address; see [Too many failed sign-ins](sign-in.md#too-many-failed-sign-ins).
+Asking for links has a limit of its own, so asking
 several times cannot lock a patron out of the link that arrives. When
 the notification queue is full, a request is answered `503` with
 `Retry-After` and nothing is queued; the answer is the same for every

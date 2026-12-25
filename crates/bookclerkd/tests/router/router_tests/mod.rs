@@ -38,6 +38,7 @@ pub(crate) mod recovery;
 pub(crate) mod recovery_codes;
 mod request_queue;
 mod samples;
+mod sign_in_throttle;
 mod store_connect;
 pub(crate) mod totp;
 pub(crate) mod unsubscribe;

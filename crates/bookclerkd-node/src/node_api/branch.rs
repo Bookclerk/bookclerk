@@ -1672,6 +1672,7 @@ async fn check_shared_branch_consent(
                 .map_err(|_| {
                     consent_error(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "try again")
                 })?
+                .is_some()
         }
         Some(StepUp::Passkey {
             challenge_id,

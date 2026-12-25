@@ -9,7 +9,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use axum::Json;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -681,7 +681,8 @@ pub struct LoginBegin {
     pub login: String,
 }
 
-/// Rate-limits and starts passkey login; records a failure on any error.
+/// Rate-limits and starts passkey login; a refusal counts as a failure and
+/// does not say why.
 #[utoipa::path(
     post,
     path = "/api/auth/passkeys/login/begin",
@@ -689,10 +690,8 @@ pub struct LoginBegin {
     responses(
         (status = 200, description = "WebAuthn request options.", body = PasskeyRequestOptions),
         (status = 400, description = "The daemon's origin is not a valid WebAuthn relying party (set `integrations.public_origin`)."),
-        (status = 401, description = "No user has this login name or email."),
-        (status = 403, description = "The user is disabled."),
-        (status = 404, description = "The user has no usable passkeys."),
-        (status = 429, description = "Too many failed attempts from this client; try later."),
+        (status = 401, description = "No passkey sign-in for this name (`passkey_unavailable`): nobody has it, or the account is disabled or has no usable passkey.", body = crate::http_error::ErrorJson, example = json!({"error": "passkey_unavailable", "message": "No passkey sign-in for that name. Check the name, or sign in another way.", "status": 401})),
+        (status = 429, description = "Too many failed attempts from this client; retry after `Retry-After` seconds.", body = crate::auth::LoginThrottled, headers(("Retry-After" = u64, description = "Seconds to wait before retrying.")), example = json!({"error": "too_many_requests", "message": "Too many failed login attempts. Try again in 45 seconds.", "status": 429, "retry_after_secs": 45})),
         (status = 500, description = "The library could not be read, or the challenge could not be stored."),
     ),
 )]
@@ -703,24 +702,34 @@ pub async fn login_begin(
     ClientIp(client_key): ClientIp,
     headers: HeaderMap,
     Json(body): Json<LoginBegin>,
-) -> Result<Json<PasskeyRequestOptions>, StatusCode> {
+) -> Result<Response, StatusCode> {
     let auth = state.auth_snapshot().await;
-    if auth.login_throttle_check(&client_key).await.is_some() {
-        return Err(StatusCode::TOO_MANY_REQUESTS);
+    if let Err(retry_after) = auth.begin_login_attempt(&client_key).await {
+        return Ok(crate::auth::too_many_requests(retry_after));
     }
     match login_begin_inner(&state, &headers, body).await {
         Ok(json) => {
-            auth.clear_login_failures(&client_key).await;
-            Ok(json)
+            // A challenge proves nothing, so the client's other failures stay.
+            auth.withdraw_login_attempt(&client_key).await;
+            Ok(json.into_response())
         }
-        Err(err) => {
-            let _ = auth.record_login_failure(&client_key).await;
-            Err(err)
-        }
+        Err(StatusCode::UNAUTHORIZED) => Ok(no_passkey_sign_in()),
+        Err(err) => Err(err),
     }
 }
 
-/// Issues a login challenge for an enabled user that already has passkeys (404 if none).
+/// The one answer to a passkey sign-in that cannot start, whether the name
+/// is nobody's, the account is disabled or it has no passkey: anyone can ask,
+/// so the reason would tell which names exist.
+fn no_passkey_sign_in() -> Response {
+    crate::auth::json_auth_error(
+        StatusCode::UNAUTHORIZED,
+        "passkey_unavailable",
+        "No passkey sign-in for that name. Check the name, or sign in another way.",
+    )
+}
+
+/// Issues a login challenge for an enabled user that already has passkeys.
 ///
 /// # Arguments
 ///
@@ -730,8 +739,8 @@ pub async fn login_begin(
 ///
 /// # Errors
 ///
-/// Returns 401/403/404 when the user cannot start a ceremony, or 400/500 from
-/// WebAuthn origin construction.
+/// Returns 401 when the user cannot start a ceremony, whatever the reason, or
+/// 400/500 from WebAuthn origin construction.
 #[doc(hidden)]
 pub async fn login_begin_inner(
     state: &AppState,
@@ -752,21 +761,21 @@ pub async fn login_begin_inner(
             .ok_or(StatusCode::UNAUTHORIZED)?,
     };
     if matches!(user.status, UserStatus::Disabled) {
-        return Err(StatusCode::FORBIDDEN);
+        return Err(StatusCode::UNAUTHORIZED);
     }
     let rows = library
         .list_webauthn_credentials(user.id)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     if rows.is_empty() {
-        return Err(StatusCode::NOT_FOUND);
+        return Err(StatusCode::UNAUTHORIZED);
     }
     let passkeys: Vec<Passkey> = rows
         .iter()
         .filter_map(|row| serde_json::from_str(&row.passkey_json).ok())
         .collect();
     if passkeys.is_empty() {
-        return Err(StatusCode::NOT_FOUND);
+        return Err(StatusCode::UNAUTHORIZED);
     }
     let webauthn = origin_webauthn(state, headers).await?;
     let (rcr, auth_state) = webauthn

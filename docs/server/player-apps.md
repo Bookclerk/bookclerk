@@ -63,5 +63,8 @@ app also stops working after 30 days unused.
   [security checklist](security.md)).
 - Apps reach the live socket at `/player/socket.io/` over a websocket. A
   reverse proxy must pass websocket upgrades on that path.
+- After too many wrong player passwords from one address, the app's sign-in
+  is answered `429` until the
+  [lockout](sign-in.md#too-many-failed-sign-ins) ends.
 - Cards are `portal_sessions` rows of kind `player`; player passwords are
   in `player_passwords` (digests only). See [Database](database.md).

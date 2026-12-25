@@ -1209,10 +1209,8 @@ pub async fn login_start(
         return Ok(too_many_requests(retry_after));
     }
     match start_authorize(&state, Some(&headers), q.provider.as_deref(), "login", None).await {
-        Ok(res) => {
-            auth.clear_login_failures(&client_key).await;
-            Ok(res)
-        }
+        // Starting a sign-in proves nothing, so the client's failures stay.
+        Ok(res) => Ok(res),
         Err(StatusCode::INTERNAL_SERVER_ERROR) => {
             if let Some(retry_after) = auth.record_login_failure(&client_key).await {
                 return Ok(too_many_requests(retry_after));

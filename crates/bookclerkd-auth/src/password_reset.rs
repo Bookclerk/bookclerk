@@ -26,15 +26,19 @@ use bookclerk_library::notifications::{
     PasswordResetAsk, PasswordResetFinish, PasswordResetLink, PasswordResetRecovery,
     PasswordResetToken, ResetSecondFactor,
 };
-use bookclerk_library::{hash_password, LibraryStore, UserRecord, UserStatus};
+use bookclerk_library::{
+    check_recovery_code, hash_new_password, LibraryStore, UserRecord, UserStatus,
+};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::account_mail::ResetRequest;
 use crate::api::AppState;
-use crate::auth::{json_auth_error, password_throttle_key, too_many_requests, ClientIp};
+use crate::auth::{json_auth_error, too_many_requests, ClientIp};
 use crate::openapi::{Access, RouteGroup};
+use crate::totp::{check_code_counted, CodeCheck};
+use bookclerkd_core::account_throttle::SignInStep;
 
 /// The WebAuthn challenge kind of a reset's passkey step.
 #[doc(hidden)]
@@ -566,7 +570,8 @@ pub async fn post_password_reset_passkey(
 /// a password-changed notice to the verified address.
 ///
 /// Access: anyone holding the link; a wrong second factor or a link that
-/// does not work counts toward the client's sign-in throttle.
+/// does not work counts toward the client's sign-in throttle, and a wrong
+/// authenticator code toward the account's own as well.
 #[utoipa::path(
     post,
     path = "/api/auth/password-reset/finish",
@@ -576,7 +581,7 @@ pub async fn post_password_reset_passkey(
         (status = 400, description = "`bad_request` when the body is malformed, the password is blank or longer than 1024 bytes, or a second factor is sent for an account without one; `invalid_link` when the link is unknown, used, expired, for an address the account no longer has verified, or for a disabled account.", body = crate::http_error::ErrorJson, example = json!({"error": "invalid_link", "message": "This reset link is invalid or has expired. Ask for a new one.", "status": 400})),
         (status = 401, description = "The account's second factor is missing (`second_factor_required`) or wrong (`invalid_code`).", body = crate::http_error::ErrorJson, example = json!({"error": "second_factor_required", "message": "Enter the code from your authenticator app.", "status": 401})),
         (status = 415, description = "The body is not sent as `application/json`.", body = crate::http_error::ErrorJson),
-        (status = 429, description = "Too many failed attempts from this client; retry after `Retry-After` seconds.", body = crate::auth::LoginThrottled, headers(("Retry-After" = u64, description = "Seconds to wait before retrying.")), example = json!({"error": "too_many_requests", "message": "Too many failed login attempts. Try again in 45 seconds.", "status": 429, "retry_after_secs": 45})),
+        (status = 429, description = "Too many failed attempts from this client, or too many wrong codes for this account; retry after `Retry-After` seconds.", body = crate::auth::LoginThrottled, headers(("Retry-After" = u64, description = "Seconds to wait before retrying.")), example = json!({"error": "too_many_requests", "message": "Too many failed login attempts. Try again in 45 seconds.", "status": 429, "retry_after_secs": 45})),
         (status = 500, description = "The password could not be hashed, or the library could not be read or written.", body = crate::http_error::ErrorJson),
     ),
 )]
@@ -631,7 +636,7 @@ pub async fn post_password_reset_finish(
                 Err(_) => return unavailable(),
             };
             let matches = match hash {
-                Some(hash) => match code.verify(&hash) {
+                Some(hash) => match check_recovery_code(code, hash).await {
                     Ok(matches) => matches,
                     Err(_) => return unavailable(),
                 },
@@ -646,12 +651,16 @@ pub async fn post_password_reset_finish(
             };
         }
         (ResetFactor::Totp, ResetSecondFactor::Totp(code)) => {
-            match crate::totp::verify_user_totp(&library, &user, code).await {
-                Ok(true) => {}
-                Ok(false) => {
+            // Counted for the account too, so changing address does not buy
+            // more guesses.
+            let step = SignInStep::ResetSecondFactor;
+            match check_code_counted(&auth, &library, &user, code, step, &client).await {
+                Ok(CodeCheck::Right) => {}
+                Ok(CodeCheck::Wrong) => {
                     let _ = auth.record_login_failure(&key).await;
                     return wrong_factor();
                 }
+                Ok(CodeCheck::Locked(retry_after)) => return too_many_requests(retry_after),
                 Err(_) => return unavailable(),
             }
         }
@@ -709,7 +718,7 @@ pub async fn post_password_reset_finish(
             )
         }
     }
-    let Ok(hash) = hash_password(&finish.password) else {
+    let Ok(hash) = hash_new_password(&finish.password).await else {
         return unavailable();
     };
     // One atomic write sets the password, signs every session out and
@@ -727,8 +736,7 @@ pub async fn post_password_reset_finish(
         }
         Err(_) => return unavailable(),
     };
-    auth.clear_login_failures(&password_throttle_key(user.id))
-        .await;
+    auth.clear_account_lockouts(user.id).await;
     if let Some(address) = user.email.as_deref() {
         crate::account_mail::queue_password_changed(&state, user.id, address).await;
     }
@@ -813,7 +821,7 @@ pub async fn post_password_reset_recovery(
         Ok(policy) => policy,
         Err(_) => return unavailable(),
     };
-    let Ok(hash) = hash_password(&recovery.password) else {
+    let Ok(hash) = hash_new_password(&recovery.password).await else {
         return unavailable();
     };
     let now = Utc::now();

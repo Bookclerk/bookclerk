@@ -16,7 +16,7 @@ use bookclerk_config::{register_secret, session_cookie_flags};
 use bookclerk_control_plane::AdminControl;
 use bookclerk_integrations::{session_for_identity, session_for_identity_until};
 use bookclerk_library::{
-    classify_session_client, hash_password, hash_token, user_prefs_key, verify_password,
+    check_password, classify_session_client, hash_new_password, hash_token, user_prefs_key,
     LibraryError, SessionClientInfo, UserRole, UserStatus, OPERATOR_PREFS_KEY,
 };
 use chrono::{Duration as ChronoDuration, Utc};
@@ -26,15 +26,29 @@ use uuid::Uuid;
 
 use crate::api::{AppState, TrayHandoffTicket};
 
+use bookclerkd_core::account_throttle::{AccountAttempt, SignInAccount, SignInStep};
 pub use bookclerkd_core::auth::*;
 use bookclerkd_core::embedded::WindowRequest;
 
 /// Elevated Administrator→Operator session lifetime.
 pub const ELEVATION_TTL: Duration = Duration::from_secs(15 * 60);
 
-/// Peer IP for login throttling (`ConnectInfo` when available, else `"unknown"`).
+/// The client a request counts for in the sign-in throttle: its IPv4
+/// address, its IPv6 `/64` network, or `"unknown"` without `ConnectInfo`.
 #[doc(hidden)]
 pub struct ClientIp(pub String);
+
+impl ClientIp {
+    /// The client behind `parts`, honoring `daemon.trusted_proxies`.
+    pub async fn of(parts: &Parts, state: &AppState) -> Self {
+        let peer = parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|c| c.0.ip());
+        let trusted = state.config.read().await.daemon.trusted_proxies.clone();
+        Self(resolve_client_ip_key(peer, &parts.headers, &trusted))
+    }
+}
 
 impl FromRequestParts<Arc<AppState>> for ClientIp {
     type Rejection = std::convert::Infallible;
@@ -43,12 +57,7 @@ impl FromRequestParts<Arc<AppState>> for ClientIp {
         parts: &mut Parts,
         state: &Arc<AppState>,
     ) -> Result<Self, Self::Rejection> {
-        let peer = parts
-            .extensions
-            .get::<ConnectInfo<SocketAddr>>()
-            .map(|c| c.0.ip());
-        let trusted = state.config.read().await.daemon.trusted_proxies.clone();
-        Ok(Self(resolve_client_ip_key(peer, &parts.headers, &trusted)))
+        Ok(Self::of(parts, state).await)
     }
 }
 
@@ -61,13 +70,30 @@ fn resolve_client_ip_key(
     let Some(peer) = peer else {
         return String::from("unknown");
     };
-    if !peer_is_trusted(peer, trusted_proxies) {
-        return peer.to_string();
+    if peer_is_trusted(peer, trusted_proxies) {
+        let forwarded = forwarded_client_ip(headers, trusted_proxies)
+            .and_then(|client| client.parse::<IpAddr>().ok());
+        if let Some(client) = forwarded {
+            return client_network(client);
+        }
     }
-    if let Some(client) = forwarded_client_ip(headers, trusted_proxies) {
-        return client;
+    client_network(peer)
+}
+
+/// The throttle key of a client address.
+///
+/// A provider gives one customer at least an IPv6 `/64`, whose hosts can use
+/// any of its 2^64 addresses, so the whole network is one client. An IPv4
+/// client of a dual-stack socket (`::ffff:a.b.c.d`) is keyed as IPv4, and
+/// loopback as itself.
+fn client_network(ip: IpAddr) -> String {
+    match ip.to_canonical() {
+        IpAddr::V6(v6) if !v6.is_loopback() => {
+            let network = u128::from(v6) & !u128::from(u64::MAX);
+            format!("{}/64", std::net::Ipv6Addr::from(network))
+        }
+        ip @ (IpAddr::V4(_) | IpAddr::V6(_)) => ip.to_string(),
     }
-    peer.to_string()
 }
 
 /// True when this request is a direct loopback client (not a same-host reverse proxy).
@@ -1574,25 +1600,6 @@ impl PasswordRecheck {
     }
 }
 
-/// Throttle bucket for password re-checks against one account.
-///
-/// Kept apart from the per-client buckets (which are keyed by IP address) so
-/// wrong passwords for the same account count together whichever address and
-/// whichever route (elevation, step-up re-auth, password change) they come
-/// through.
-///
-/// # Arguments
-///
-/// * `user_id` - The account's `users.id`.
-///
-/// # Returns
-///
-/// The key passed to the login throttle, `password:<user_id>`.
-#[doc(hidden)]
-pub fn password_throttle_key(user_id: i64) -> String {
-    format!("password:{user_id}")
-}
-
 /// Verifies a signed-in user's password against `hash` under the account throttle.
 ///
 /// A locked account is refused before the (slow) hash comparison. Each
@@ -1624,11 +1631,14 @@ pub async fn recheck_account_password(
     hash: &str,
 ) -> Result<PasswordRecheck, StatusCode> {
     let key = password_throttle_key(user_id);
-    if let Some(retry_after) = auth.login_throttle_check(&key).await {
-        return Ok(PasswordRecheck::Locked(retry_after));
-    }
-    let locked = auth.record_login_failure(&key).await;
-    if verify_password(password, hash).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)? {
+    let locked = match auth.begin_login_attempt(&key).await {
+        Ok(locked) => locked,
+        Err(retry_after) => return Ok(PasswordRecheck::Locked(retry_after)),
+    };
+    if check_password(password, Some(hash))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    {
         auth.clear_login_failures(&key).await;
         Ok(PasswordRecheck::Matched)
     } else {
@@ -2639,7 +2649,11 @@ pub async fn bootstrap(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        Some(pw) => Some(hash_password(pw).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?),
+        Some(pw) => Some(
+            hash_new_password(pw)
+                .await
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+        ),
         None => None,
     };
     let login = body
@@ -2770,7 +2784,11 @@ pub async fn create_user(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        Some(pw) => Some(hash_password(pw).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?),
+        Some(pw) => Some(
+            hash_new_password(pw)
+                .await
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+        ),
         None => None,
     };
     let login = body
@@ -2858,7 +2876,7 @@ pub struct PasswordLoginRequest {
     responses(
         (status = 200, description = "Signed in (portal session cookie), or a TOTP challenge.", body = PasswordLoginOutcome),
         (status = 401, description = "The login or password is wrong, or the user has no password (`invalid_credentials`).", body = crate::http_error::ErrorJson, example = json!({"error": "invalid_credentials", "message": "Invalid login or password.", "status": 401})),
-        (status = 429, description = "Too many attempts from this client; retry after `Retry-After` seconds.", body = LoginThrottled, headers(("Retry-After" = u64, description = "Seconds to wait before retrying.")), example = json!({"error": "too_many_requests", "message": "Too many failed login attempts. Try again in 45 seconds.", "status": 429, "retry_after_secs": 45})),
+        (status = 429, description = "Too many failed attempts from this client or for this account; retry after `Retry-After` seconds.", body = LoginThrottled, headers(("Retry-After" = u64, description = "Seconds to wait before retrying.")), example = json!({"error": "too_many_requests", "message": "Too many failed login attempts. Try again in 45 seconds.", "status": 429, "retry_after_secs": 45})),
         (status = 403, description = "The account is disabled (`account_disabled`), or the server requires a second factor and the user has a passkey but no authenticator app (`passkey_required`).", body = crate::http_error::ErrorJson, examples(
             ("account_disabled" = (summary = "The account is disabled.", value = json!({"error": "account_disabled", "message": "This account is disabled.", "status": 403}))),
             ("passkey_required" = (summary = "The server requires a passkey.", value = json!({"error": "passkey_required", "message": "This server requires a passkey or authenticator app. Sign in with a passkey.", "status": 403}))),
@@ -2874,57 +2892,145 @@ pub async fn password_login(
     Json(body): Json<PasswordLoginRequest>,
 ) -> Result<Response, StatusCode> {
     let auth = state.auth_snapshot().await;
-    if let Some(retry_after) = auth.login_throttle_check(&client_key).await {
+    // Counted before anything is checked, so a burst is held to the cap.
+    if let Err(retry_after) = auth.begin_login_attempt(&client_key).await {
         return Ok(too_many_requests(retry_after));
     }
     let library = state.library_snapshot().await;
-    let user = match library
+    match password_login_counted(&state, &auth, &library, &client_key, &headers, &body).await {
+        Ok(PasswordLoginResult::Refused(res)) => Ok(res),
+        // Only this attempt is taken back: a right password says nothing
+        // about the client's misses against other accounts.
+        Ok(PasswordLoginResult::PasswordRight(res)) => {
+            auth.withdraw_login_attempt(&client_key).await;
+            Ok(res)
+        }
+        // A fault is not a wrong password.
+        Err(status) => {
+            auth.withdraw_login_attempt(&client_key).await;
+            Err(status)
+        }
+    }
+}
+
+/// How a password sign-in ended, for the client's failure count.
+enum PasswordLoginResult {
+    /// The login or password was wrong, or the account is locked.
+    Refused(Response),
+    /// The password was right: a session, a challenge, or word that the
+    /// account cannot sign in this way.
+    PasswordRight(Response),
+}
+
+/// [`password_login`] once the attempt is counted for the client.
+///
+/// Every refusal before the password is known to be right looks the same
+/// and does the same hash work, whether the account exists, is disabled or
+/// has no password.
+///
+/// # Errors
+///
+/// Returns 500 when the library or the stored hash cannot be read or the
+/// session cannot be stored; the attempt does not count for the account.
+async fn password_login_counted(
+    state: &AppState,
+    auth: &OperatorAuthState,
+    library: &bookclerk_library::LibraryStore,
+    client_key: &str,
+    headers: &HeaderMap,
+    body: &PasswordLoginRequest,
+) -> Result<PasswordLoginResult, StatusCode> {
+    let failed = |_| StatusCode::INTERNAL_SERVER_ERROR;
+    let mut user = library
         .get_user_by_login_name(&body.login)
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-    {
-        Some(u) => u,
-        None => match library
+        .map_err(failed)?;
+    if user.is_none() {
+        user = library
             .get_user_by_email(&body.login)
             .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        {
-            Some(u) => u,
-            None => {
-                let _ = auth.record_login_failure(&client_key).await;
-                return Ok(invalid_login_or_password());
-            }
-        },
+            .map_err(failed)?;
+    }
+    let account = match &user {
+        Some(user) => SignInAccount::User(user.id),
+        None => SignInAccount::Unknown(&body.login),
     };
+    let attempt = match auth
+        .begin_account_attempt(account, SignInStep::Password, client_key)
+        .await
+    {
+        Ok(attempt) => attempt,
+        Err(retry_after) => {
+            return Ok(PasswordLoginResult::Refused(too_many_requests(retry_after)))
+        }
+    };
+    let checked = async {
+        let hash = match &user {
+            Some(user) => library.get_user_password_hash(user.id).await?,
+            None => None,
+        };
+        check_password(&body.password, hash.as_deref()).await
+    };
+    let right = match checked.await {
+        Ok(right) => right,
+        Err(_) => {
+            auth.withdraw_account_attempt(&attempt).await;
+            return Err(StatusCode::INTERNAL_SERVER_ERROR);
+        }
+    };
+    let Some(user) = user.filter(|_| right) else {
+        audit_account_lockout(library, account, SignInStep::Password, &attempt).await;
+        return Ok(PasswordLoginResult::Refused(invalid_login_or_password()));
+    };
+    auth.account_attempt_succeeded(&attempt).await;
     if matches!(user.status, UserStatus::Disabled) {
-        return Ok(json_auth_error(
+        return Ok(PasswordLoginResult::PasswordRight(json_auth_error(
             StatusCode::FORBIDDEN,
             "account_disabled",
             "This account is disabled.",
-        ));
+        )));
     }
-    let Some(hash) = library
-        .get_user_password_hash(user.id)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-    else {
-        let _ = auth.record_login_failure(&client_key).await;
-        return Ok(invalid_login_or_password());
-    };
-    let ok =
-        verify_password(&body.password, &hash).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    if !ok {
-        let _ = auth.record_login_failure(&client_key).await;
-        return Ok(invalid_login_or_password());
-    }
-    auth.clear_login_failures(&client_key).await;
-    let require_second_factor = crate::totp::require_second_factor(&state).await;
+    let require_second_factor = crate::totp::require_second_factor(state).await;
     if let Some(early) =
-        crate::totp::after_password_verified(&library, &user, require_second_factor).await?
+        crate::totp::after_password_verified(library, &user, require_second_factor).await?
     {
-        return Ok(early);
+        return Ok(PasswordLoginResult::PasswordRight(early));
     }
-    issue_portal_session(&state, &library, &user, &headers, "password_login").await
+    let res = issue_portal_session(state, library, &user, headers, "password_login").await?;
+    auth.remember_sign_in_client(account, client_key).await;
+    Ok(PasswordLoginResult::PasswordRight(res))
+}
+
+/// Records in the security audit log that a miss locked an account's
+/// sign-in; does nothing for a miss below the cap or a name nobody has.
+///
+/// # Arguments
+///
+/// * `library` - The library whose log is written.
+/// * `account` - The account the miss was against.
+/// * `step` - The step of signing in it was for.
+/// * `attempt` - The counted miss.
+pub(crate) async fn audit_account_lockout(
+    library: &bookclerk_library::LibraryStore,
+    account: SignInAccount<'_>,
+    step: SignInStep,
+    attempt: &AccountAttempt,
+) {
+    let (SignInAccount::User(user_id), Some(lockout)) = (account, attempt.lockout()) else {
+        return;
+    };
+    let detail = serde_json::json!({
+        "user_id": user_id,
+        "step": step.as_str(),
+        "locked_secs": lockout.as_secs(),
+    });
+    let _ = library
+        .insert_security_audit_event(
+            &format!("user:{user_id}"),
+            "sign_in_locked",
+            Some(&detail.to_string()),
+        )
+        .await;
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -3022,7 +3128,9 @@ pub async fn set_password(
                 .into_gate_result()?;
         }
     }
-    let hash = hash_password(password).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let hash = hash_new_password(password)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     library
         .set_user_password_hash(target_id, Some(&hash))
         .await
@@ -3044,8 +3152,7 @@ pub async fn set_password(
             LibraryError::LimitExceeded(_) => StatusCode::UNPROCESSABLE_ENTITY,
         })?;
     // A new password (including a provisioner's reset) lifts the account lockout.
-    auth.clear_login_failures(&password_throttle_key(target_id))
-        .await;
+    auth.clear_account_lockouts(target_id).await;
     let revoked = library
         .delete_portal_sessions_for_user(target_id)
         .await
