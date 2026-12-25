@@ -1154,14 +1154,9 @@ The release job runs at one of two scopes:
   assertions. It runs when a packaging input changes (`bookclerk-dev`, the
   workerd pins, the platform manifests) or on the full suite.
 
-The `full` scope builds the media worker with its `libav` feature, as
-release archives and the Docker image do, so it also compiles the pinned
-FFmpeg decoders (`bookclerk-libav`; about half a minute on 4 cores). The
-`affected` scope leaves the feature off. Test builds turn it on through
-`bookclerk-codecs`'s dev-dependencies, so the test jobs cover the FFmpeg
-path on every OS. Windows jobs that compile `bookclerk-codecs` install
-MSYS2's `make` first (FFmpeg's `configure` runs under the runner's MSYS2
-with MSVC; see [media.md](../server/media.md#ffmpeg-decoders)).
+Test builds on Linux compile the pinned FFmpeg decoders
+(`bookclerk-libav`; about half a minute on 4 cores), which
+`bookclerk-codecs` compares its own decoders with. No release build does.
 
 The release profile ships fat LTO with one codegen unit, which links on a
 single core. On pull requests the job sets

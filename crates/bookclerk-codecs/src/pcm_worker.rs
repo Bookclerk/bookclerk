@@ -19,11 +19,9 @@
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use symphonia::core::formats::{SeekMode, SeekTo};
 use symphonia::core::io::MediaSource;
-use symphonia::core::units::Time;
 
-use crate::decode::{open_audio, OutChannels, Primed};
+use crate::decode::{open_audio, OutChannels};
 use crate::sample_enc::SampleEncoder;
 use bookclerk_media::pcm_wire::{
     body_len, decode_request, encode_reply, PcmHeader, PcmReply, PcmRequest, MAX_ENCODED_BYTES,
@@ -258,24 +256,7 @@ where
         .filter(|ms| *ms <= MAX_POSITION_MS);
     let mut actual_ms = 0;
     if start_ms > 0 {
-        let seeked = opened
-            .format
-            .seek(
-                SeekMode::Accurate,
-                SeekTo::Time {
-                    time: Time::from_millis_u64(start_ms),
-                    track_id: Some(opened.track_id),
-                },
-            )
-            .map_err(|err| MediaError::Native(format!("seek failed: {err}")))?;
-        opened.decoder.reset();
-        // The primed packet is from the start of the file, not the seek.
-        opened.primed = Primed::default();
-        actual_ms = time_base
-            .and_then(|base| base.calc_time(seeked.actual_ts))
-            .and_then(|time| u64::try_from(time.as_millis()).ok())
-            .unwrap_or(start_ms)
-            .min(MAX_POSITION_MS);
+        actual_ms = opened.seek(start_ms)?.min(MAX_POSITION_MS);
     }
     Ok(Positioned {
         opened,

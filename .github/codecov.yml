@@ -101,7 +101,6 @@ component_management:
         - crates/bookclerk-media-worker/
         - crates/bookclerk-codecs/
         - crates/bookclerk-mp4/
-        - crates/bookclerk-libav/
         - crates/bookclerk-secrets/
     - component_id: daemon
       name: daemon
