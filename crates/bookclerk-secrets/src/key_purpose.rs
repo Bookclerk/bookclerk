@@ -61,11 +61,11 @@ impl MasterKey {
     ///
     /// The same key for the same library key and purpose every time, erased
     /// from memory when dropped.
+    // HKDF-SHA256 fails only for outputs over 255 blocks; this is one.
+    #[allow(clippy::expect_used, clippy::missing_panics_doc)]
     #[must_use]
     pub fn subkey(&self, purpose: KeyPurpose) -> Zeroizing<[u8; 32]> {
         let mut key = Zeroizing::new([0u8; 32]);
-        // HKDF-SHA256 fails only for outputs over 255 blocks; this is one.
-        #[allow(clippy::expect_used)]
         Hkdf::<Sha256>::new(None, self.as_bytes())
             .expand(purpose.info(), key.as_mut_slice())
             .expect("one HKDF block");
