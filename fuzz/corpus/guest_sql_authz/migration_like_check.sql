@@ -1,0 +1,1 @@
+4CREATE TABLE IF NOT EXISTS liked (body TEXT CHECK (body LIKE 'a%' OR length(trim(body)) IN (1, 2)))

@@ -1296,7 +1296,10 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   `fuzz/oracles/guest_read_relay.rs`, replayed from `bookclerk-library-schema`.
 - **`guest_sql_authz`**: every table, column, function and schema action
   that SQLite's own authorizer reports for an admitted statement is inside
-  the policy. The shared oracle is `fuzz/oracles/guest_sql_authz.rs`,
+  the policy, and SQLite compiles every admitted `CREATE` and `DROP`
+  statement, except where the refusal depends on the tables that exist
+  (a missing table, a name already taken) or on SQLite's own depth
+  limits. The shared oracle is `fuzz/oracles/guest_sql_authz.rs`,
   replayed from `bookclerk-library`.
 - **`mux_peer`**: the link settles within a bound once the peer's bytes
   end, delivers no more than the peer sent, accepts no more streams than

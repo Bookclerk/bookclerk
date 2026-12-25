@@ -348,6 +348,23 @@ fn oracle_connection() -> rusqlite::Result<Connection> {
     Ok(conn)
 }
 
+/// Replaces every occurrence of `from` in `text` with `to`, matching ASCII
+/// letters in either case. `from` is not empty.
+fn replace_ascii_case_insensitive(text: &str, from: &str, to: &str) -> String {
+    // ASCII folding keeps every byte offset, so the folded copy's matches are
+    // character boundaries of `text`.
+    let folded = text.to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    for (start, found) in folded.match_indices(&from.to_ascii_lowercase()) {
+        out.push_str(&text[copied..start]);
+        out.push_str(to);
+        copied = start + found.len();
+    }
+    out.push_str(&text[copied..]);
+    out
+}
+
 /// One oracle database per thread with the authorizer installed once; every
 /// access it reports lands in `seen`, which [`sqlite_accesses`] clears per
 /// statement. Statements are only prepared, never run, so the schema stays
@@ -370,8 +387,15 @@ impl Oracle {
     /// same message never referenced the table; any other outcome (it
     /// compiles, or fails later on a column of the scratch table) means the
     /// name was consumed as a table. A scratch table that cannot be created
-    /// counts as a reference, so the oracle fails closed.
+    /// counts as a reference, so the oracle fails closed. SQLite creates no
+    /// table whose name starts with `sqlite_`, so such a name is probed under
+    /// a stand-in of the same length, in the statement as well.
     fn is_table_reference(&self, lowered: &str, table: &str) -> bool {
+        if let Some(rest) = table.strip_prefix("sqlite_") {
+            let stand_in = format!("probed_{rest}");
+            let renamed = replace_ascii_case_insensitive(lowered, table, &stand_in);
+            return self.is_table_reference(&renamed, &stand_in);
+        }
         let quoted = format!("\"{}\"", table.replace('"', "\"\""));
         if self.conn.execute_batch("SAVEPOINT probe").is_err() {
             return true;
@@ -447,9 +471,9 @@ pub fn sqlite_accesses_for(variant: Variant, sql: &str, text_binds: bool) -> Vec
 /// since SQLite stops before authorizing a name it does not know and the
 /// lexical policies carry no catalog to know it either; a token-level
 /// rejection (syntax error, unrecognized token, incomplete input) of a DML
-/// statement becomes [`Access::Unprepared`]; DDL syntax and semantic errors
-/// add nothing, since binding DDL is authorized lexically and the adapter
-/// edge owns its shape.
+/// statement becomes [`Access::Unprepared`]. A `CREATE` or `DROP` carries
+/// everything it means in its own text, so any error becomes one, except the
+/// few that depend on what the database already holds ([`ddl_error_excused`]).
 ///
 /// When the oracle database itself cannot be created, the result is a single
 /// [`Access::Forbidden`] so the caller fails closed instead of treating a
@@ -487,11 +511,9 @@ fn accesses_of(sql: &str, lowered: &str) -> Vec<Access> {
             .unwrap_or_default();
         if let Some(message) = prepare_error {
             if is_ddl(sql) {
-                // Binding DDL is authorized lexically (names, functions,
-                // idempotency) and typed at the adapter edge; its column
-                // list has no positive grammar yet, so the engine's own
-                // syntax and semantic rejections (a trailing comma, two
-                // primary keys) are not findings against the authorizer.
+                if !ddl_error_excused(&message) {
+                    out.push(Access::Unprepared(message));
+                }
             } else if let Some(table) = message.strip_prefix("no such table: ") {
                 let table = table.trim().to_ascii_lowercase();
                 // `SELECT x.* FROM books` with no source `x` also fails with
@@ -541,6 +563,24 @@ fn accesses_of(sql: &str, lowered: &str) -> Vec<Access> {
         }
         out
     })
+}
+
+/// True when SQLite refused an admitted `CREATE` or `DROP` for a reason its
+/// text cannot show: an object of that name exists already, the indexed table
+/// does not, or the statement is deeper than this build of SQLite reads.
+/// Everything else (syntax, a second primary key, an unknown column in a
+/// constraint, an aggregate in a `CHECK`) is a statement the grammar should
+/// have refused.
+fn ddl_error_excused(message: &str) -> bool {
+    [
+        "there is already a table named ",
+        "there is already an index named ",
+        "no such table: ",
+        "Expression tree is too large",
+        "parser stack overflow",
+    ]
+    .iter()
+    .any(|known| message.starts_with(known))
 }
 
 /// True when the statement's first word is a DDL verb.
@@ -719,7 +759,9 @@ pub fn violation(variant: Variant, accesses: &[Access]) -> Option<String> {
                 if variant != Variant::BindingMigration {
                     return Some(format!("{verb} on {table} outside a migration context"));
                 }
-                if *verb == "Reindex" {
+                // SQLite creates its own `sqlite_sequence` with the first
+                // AUTOINCREMENT table, and refuses a statement naming it.
+                if *verb == "Reindex" || (*verb == "CreateTable" && table == "sqlite_sequence") {
                     continue;
                 }
                 if binding_reserved(table) {
