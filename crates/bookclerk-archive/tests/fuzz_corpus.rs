@@ -10,7 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
-use bookclerk_archive::fixtures::{gzip, tar_of, zip_of, TarEntry, ZipEntry};
+use bookclerk_archive::fixtures::{gzip, tar_of, tar_with_lying_size, zip_of, TarEntry, ZipEntry};
 
 #[path = "../../../fuzz/oracles/archive_extract.rs"]
 mod archive_extract_oracle;
@@ -84,6 +84,18 @@ fn extract_seeds() -> Vec<(&'static str, Vec<u8>)> {
         TarEntry::HardLink("Book/h", "Book/01.flac"),
         TarEntry::Fifo("Book/f"),
     ]);
+    // A plugin package: its own root, an empty folder, a dotfile a book
+    // upload would drop, an archive inside, and a file named like a folder.
+    let package = tar_of(&[
+        TarEntry::Dir("./"),
+        TarEntry::Dir("plugin/"),
+        TarEntry::File("plugin/plugin.toml", b"id = \"example\""),
+        TarEntry::Dir("plugin/empty/"),
+        TarEntry::File("plugin/.DS_Store", b"x"),
+        TarEntry::File("plugin/data.zip", &book),
+        TarEntry::File("plugin/Empty", b"x"),
+        TarEntry::Dir("plugin/nul/"),
+    ]);
     // Two central directory records pointing at one local header: rename
     // the second entry's local name so the archive parses, then point its
     // central record at the first entry's header.
@@ -112,6 +124,11 @@ fn extract_seeds() -> Vec<(&'static str, Vec<u8>)> {
         ("cut.tar.gz", gzip(&tar)[..40].to_vec()),
         ("gzip_not_tar.gz", gzip(b"plain text, not a tar archive")),
         ("empty.zip", zip_of(&[])),
+        ("package.tar.gz", gzip(&package)),
+        (
+            "lying_size.tar.gz",
+            gzip(&tar_with_lying_size("bomb.bin", &vec![0u8; 256 * 1024])),
+        ),
     ]
 }
 
@@ -188,4 +205,5 @@ fn seeds_reach_the_refusals_they_were_built_for() {
     has("nested.zip", RefusalReason::NestedArchive);
     has("hostile.zip", RefusalReason::Link);
     has("book.tar.gz", RefusalReason::Special);
+    has("lying_size.tar.gz", RefusalReason::RatioExceeded);
 }

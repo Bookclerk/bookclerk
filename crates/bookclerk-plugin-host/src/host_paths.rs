@@ -12,7 +12,9 @@
 //! - other programs' keys under the home folder ([`PROTECTED_HOME_PATHS`]);
 //! - Bookclerk's own state in the files directory: `master.key`, the
 //!   database, node identity, `config.toml`, plugin installs and plugin
-//!   state, the search index, the stage journal and logs.
+//!   state, the search index, the stage journal and logs;
+//! - for a host file, Bookclerk's download scratch
+//!   ([`ProtectedPaths::check_host_file`]).
 //!
 //! The user's own temporary folder is a hole too, since macOS keeps it under
 //! `/private/var`.
@@ -55,6 +57,22 @@ const PROTECTED_FILES_DIR_ENTRIES: &[&str] = &[
     "stage-journal",
     "logs",
 ];
+
+/// Bookclerk's scratch folders: the default cache and wherever downloads are
+/// unpacked. No host file is read from them; unlike the state files, they
+/// may sit under a folder a plugin is handed, such as an output root that
+/// holds the download folder.
+///
+/// # Arguments
+///
+/// * `config` - The loaded configuration.
+#[must_use]
+pub fn scratch_folders(config: &bookclerk_config::Config) -> Vec<PathBuf> {
+    vec![
+        config.paths().cache_dir.clone(),
+        config.download_cache_dir(),
+    ]
+}
 
 /// Bookclerk's state where the configuration actually keeps it: the
 /// configuration file, the database with its SQLite sidecars, the search
@@ -114,6 +132,9 @@ pub struct ProtectedPaths {
     /// Folders protected wherever they are, holes or not: other programs'
     /// keys and Bookclerk's own state.
     always: Vec<PathBuf>,
+    /// Bookclerk's scratch, out of reach of a host file read only (see
+    /// [`scratch_folders`]).
+    scratch: Vec<PathBuf>,
 }
 
 impl ProtectedPaths {
@@ -170,6 +191,7 @@ impl ProtectedPaths {
             system: resolved_list(&system),
             holes: resolved_list(&holes),
             always: resolved_list(&always),
+            scratch: resolved_list(&[files_dir.join("cache")]),
         }
     }
 
@@ -195,12 +217,50 @@ impl ProtectedPaths {
     /// * `files` - The files, resolved through symlinks where they exist.
     #[must_use]
     pub fn with_state_files(mut self, files: &[PathBuf]) -> Self {
-        let absolute: Vec<PathBuf> = files
-            .iter()
-            .map(|file| std::path::absolute(file).unwrap_or_else(|_| file.clone()))
-            .collect();
-        self.always.extend(resolved_list(&absolute));
+        self.always.extend(resolved_list(&absolute_list(files)));
         self
+    }
+
+    /// Adds scratch folders no host file is read from (see
+    /// [`scratch_folders`]).
+    ///
+    /// # Arguments
+    ///
+    /// * `folders` - The folders, resolved through symlinks where they exist.
+    #[must_use]
+    pub fn with_scratch(mut self, folders: &[PathBuf]) -> Self {
+        self.scratch.extend(resolved_list(&absolute_list(folders)));
+        self
+    }
+
+    /// Checks a path the host is about to read for a plugin's `HOST_FILES`:
+    /// [`Self::check_read`], and out of Bookclerk's scratch as well.
+    ///
+    /// The answer holds only while no folder on the way changes, so the
+    /// caller opens the returned path without following links.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - An absolute path.
+    ///
+    /// # Returns
+    ///
+    /// The path with every symlink followed.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::check_read`], with [`PathRefusal::Inside`] for a path in a
+    /// scratch folder too.
+    pub fn check_host_file(&self, path: &Path) -> Result<PathBuf, PathRefusal> {
+        let real = self.check_read(path)?;
+        let key = comparable(&real);
+        match self.scratch.iter().find(|p| key.starts_with(p)) {
+            Some(scratch) => Err(PathRefusal::Inside {
+                path: real,
+                protected: scratch.clone(),
+            }),
+            None => Ok(real),
+        }
     }
 
     /// Checks a path the host is about to read.
@@ -325,6 +385,14 @@ pub fn resolve_host_path(path: &HostPath, home: Option<&Path>) -> Option<PathBuf
     Some(path.parts.iter().fold(base, |dir, part| dir.join(part)))
 }
 
+/// Every path in `paths` made absolute from the working directory.
+fn absolute_list(paths: &[PathBuf]) -> Vec<PathBuf> {
+    paths
+        .iter()
+        .map(|path| std::path::absolute(path).unwrap_or_else(|_| path.clone()))
+        .collect()
+}
+
 /// Every path in `paths` in comparison form, both as written and with its
 /// symlinks followed (macOS `/etc` is `/private/etc`), sorted and unique.
 fn resolved_list(paths: &[PathBuf]) -> Vec<PathBuf> {
@@ -397,6 +465,25 @@ mod tests {
 
     fn protected(files: &Path, home: &Path) -> ProtectedPaths {
         ProtectedPaths::for_host(files, Some(home))
+    }
+
+    #[test]
+    fn a_host_file_is_never_read_from_the_download_scratch() {
+        let files = tempfile::tempdir().expect("files");
+        let books = tempfile::tempdir().expect("books");
+        let downloads = books.path().join("in-progress");
+        let protected = ProtectedPaths::for_host(files.path(), None)
+            .with_scratch(std::slice::from_ref(&downloads));
+        for path in [files.path().join("cache/x"), downloads.join("x")] {
+            assert!(
+                protected.check_host_file(&path).is_err(),
+                "{}",
+                path.display()
+            );
+        }
+        assert!(protected.check_host_file(&books.path().join("x")).is_ok());
+        // An output root may still hold the download folder.
+        assert!(protected.check_tree(books.path()).is_ok());
     }
 
     #[test]

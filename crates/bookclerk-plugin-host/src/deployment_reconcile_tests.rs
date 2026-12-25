@@ -506,6 +506,14 @@ async fn an_operator_package_becomes_the_active_version_and_reaches_healthy() {
         spawns[0].installed.as_ref().map(|r| r.version.as_str()),
         Some("0.1.0")
     );
+    // A cached tree that was changed on disk is replaced before it runs.
+    std::fs::write(cache.join("planted"), b"x").unwrap();
+    let again = crate::materialize_version(&world.store, &world.files, &release)
+        .await
+        .expect("materialized again");
+    assert_eq!(again, cache);
+    assert!(!cache.join("planted").exists());
+    assert!(cache.join("plugin.toml").is_file());
     // Nothing host-local was written: no ledger row, no receipt, no
     // `plugins/<fs-id>` tree.
     let key = PluginKey::parse(&world.key).unwrap();

@@ -2649,7 +2649,7 @@ export const PROTECTED_WINDOWS_PATHS = [
   "Recovery",
 ] as const;
 
-/** Folders under the home folder no plugin may read: other programs' keys. */
+/** Files and folders under the home folder no plugin may read: other programs' keys, sign-ins and browser profiles. */
 export const PROTECTED_HOME_PATHS = [
   ".ssh",
   ".gnupg",
@@ -2657,6 +2657,33 @@ export const PROTECTED_HOME_PATHS = [
   ".password-store",
   ".local/share/keyrings",
   "Library/Keychains",
+  ".kube",
+  ".docker/config.json",
+  ".netrc",
+  "_netrc",
+  ".git-credentials",
+  ".config/git/credentials",
+  ".config/gh",
+  ".config/gcloud",
+  "AppData/Roaming/gcloud",
+  ".azure",
+  ".mozilla",
+  ".config/google-chrome",
+  ".config/chromium",
+  ".config/BraveSoftware",
+  ".config/microsoft-edge",
+  "Library/Application Support/Firefox",
+  "Library/Application Support/Google/Chrome",
+  "Library/Application Support/Chromium",
+  "Library/Application Support/BraveSoftware",
+  "Library/Application Support/Microsoft Edge",
+  "Library/Safari",
+  "Library/Cookies",
+  "AppData/Roaming/Mozilla",
+  "AppData/Local/Google/Chrome",
+  "AppData/Local/Chromium",
+  "AppData/Local/BraveSoftware",
+  "AppData/Local/Microsoft/Edge",
 ] as const;
 
 /**

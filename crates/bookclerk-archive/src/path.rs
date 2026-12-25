@@ -305,6 +305,31 @@ impl FoldedNames {
         Ok(())
     }
 
+    /// Adds a folder path, such as an archive's own entry for one.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - The folder being created; one already in the set is fine.
+    ///
+    /// # Errors
+    ///
+    /// [`NameClash::FileFolder`] when it, or a folder it sits in, is a file;
+    /// the set is then unchanged.
+    pub fn insert_folder(&mut self, path: &EntryPath) -> Result<(), NameClash> {
+        let key = path.fold_key();
+        let prefixes: Vec<&str> = key
+            .match_indices('/')
+            .map(|(at, _)| &key[..at])
+            .chain([key.as_str()])
+            .collect();
+        if prefixes.iter().any(|prefix| self.files.contains(*prefix)) {
+            return Err(NameClash::FileFolder);
+        }
+        self.folders
+            .extend(prefixes.into_iter().map(str::to_string));
+        Ok(())
+    }
+
     /// How many files the set holds.
     #[must_use]
     pub fn len(&self) -> usize {

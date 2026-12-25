@@ -3,16 +3,17 @@
 use bookclerk_tls::ureq;
 use std::fs;
 use std::io::Read;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chrono::Utc;
+use url::{Host, Url};
 
 use crate::coordinate::{PackageCoordinate, RegistrySource};
 use crate::error::{CatalogError, Result};
 use crate::extract::{
-    detect_archive_format, extract_archive, require_mutable_child, require_under, safe_join,
-    sha256_file,
+    extract_archive, require_mutable_child, require_under, safe_join, sha256_file,
 };
 use crate::identity::{PluginKey, PluginProvenance};
 use crate::kind::RuntimeIdentity;
@@ -323,7 +324,12 @@ impl Installer {
 
         let archive_path = staging.join("download.archive");
         let archive_path = require_mutable_child(&opts.plugins_root, &archive_path)?;
-        download_to(&artifact.url, &archive_path, opts.offline)?;
+        fetch_artifact(
+            &artifact.url,
+            &archive_path,
+            opts.offline,
+            ArtifactSource::of(&coordinate.source),
+        )?;
 
         let actual = sha256_file(&archive_path)?;
         if !actual.eq_ignore_ascii_case(&artifact.archive_sha256) {
@@ -337,8 +343,11 @@ impl Installer {
         let extract_root = staging.join("root");
         let extract_root = require_mutable_child(&opts.plugins_root, &extract_root)?;
         fs::create_dir_all(&extract_root)?;
-        let format = detect_archive_format(&archive_path)?;
-        extract_archive(&archive_path, format, &extract_root)?;
+        if let Err(err) = extract_archive(&archive_path, &extract_root) {
+            // A refused archive may have written up to the size limit.
+            let _ = fs::remove_dir_all(&staging);
+            return Err(err);
+        }
 
         let plugin_src = if artifact.archive_root == "." || artifact.archive_root.is_empty() {
             extract_root.clone()
@@ -1446,42 +1455,130 @@ fn installed_alias_owners(plugins_root: &Path) -> Result<Vec<(PluginKey, String,
     Ok(out)
 }
 
-/// Fetches an artifact URL (`file://` or local path, or HTTPS/localhost
-/// HTTP bounded by [`MAX_DOWNLOAD_BYTES`] and [`DOWNLOAD_TIMEOUT`]) into
-/// `dest`, refusing oversized bodies.
+/// Who named an artifact's URL, which decides whether it may be a file on
+/// this host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArtifactSource {
+    /// The operator of this host: a local archive, or a registry index that
+    /// is itself a local file. The URL may be a `file://` URL or a path.
+    LocalFiles,
+    /// A registry's package manifest. The URL is only ever fetched over the
+    /// network, so a manifest cannot make the host copy one of its own files.
+    Registry,
+}
+
+impl ArtifactSource {
+    /// Who names the artifact URLs of packages from `source`.
+    ///
+    /// # Arguments
+    ///
+    /// * `source` - Where the package manifest was found.
+    #[must_use]
+    pub fn of(source: &RegistrySource) -> Self {
+        match source {
+            RegistrySource::LocalArchive => Self::LocalFiles,
+            RegistrySource::Static { index_url } if !index_url.contains("://") => Self::LocalFiles,
+            RegistrySource::Static { index_url } if index_url.starts_with("file://") => {
+                Self::LocalFiles
+            }
+            RegistrySource::Static { .. }
+            | RegistrySource::Cargo { .. }
+            | RegistrySource::Npm { .. }
+            | RegistrySource::Pypi { .. } => Self::Registry,
+        }
+    }
+
+    /// [`Self::of`] for a coordinate recorded as text on an installed
+    /// version.
+    ///
+    /// # Arguments
+    ///
+    /// * `coordinate` - The coordinate, empty for a local archive.
+    ///
+    /// # Returns
+    ///
+    /// [`Self::Registry`], the stricter answer, for text that is no
+    /// coordinate.
+    #[must_use]
+    pub fn of_coordinate(coordinate: &str) -> Self {
+        if coordinate.is_empty() {
+            return Self::LocalFiles;
+        }
+        PackageCoordinate::parse(coordinate).map_or(Self::Registry, |c| Self::of(&c.source))
+    }
+}
+
+/// Checks a URL the host may fetch a package or index from: `https:`, or
+/// `http:` to this host itself (fixtures), without credentials.
+///
+/// # Arguments
+///
+/// * `url` - The URL as the manifest or operator wrote it.
+///
+/// # Returns
+///
+/// The parsed URL.
 ///
 /// # Errors
 ///
-/// Returns an error when the URL is unsupported, the host is offline for a
-/// remote URL, or the transfer fails or exceeds the cap.
-pub fn fetch_artifact(url: &str, dest: &Path, offline: bool) -> Result<()> {
-    download_to(url, dest, offline)
+/// Returns an error for text that is no absolute URL, another scheme,
+/// `http:` to any host but `127.0.0.1`, `::1` and `localhost` exactly, and
+/// a URL carrying a user name or password.
+pub(crate) fn check_remote_url(url: &str) -> Result<Url> {
+    let refused = || {
+        CatalogError::message("remote install requires https:// (or localhost http for fixtures)")
+    };
+    let parsed = Url::parse(url).map_err(|_| refused())?;
+    let loopback = match parsed.host() {
+        Some(Host::Ipv4(ip)) => ip == Ipv4Addr::LOCALHOST,
+        Some(Host::Ipv6(ip)) => ip == Ipv6Addr::LOCALHOST,
+        Some(Host::Domain(name)) => name == "localhost",
+        None => false,
+    };
+    if parsed.scheme() != "https" && !(parsed.scheme() == "http" && loopback) {
+        return Err(refused());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(CatalogError::message(
+            "an artifact or index URL may not carry credentials",
+        ));
+    }
+    Ok(parsed)
 }
 
-/// Implementation of [`fetch_artifact`] (the installer's own name for it).
-fn download_to(url: &str, dest: &Path, offline: bool) -> Result<()> {
-    if let Some(path) = url.strip_prefix("file://") {
-        fs::copy(path, dest)?;
-        return Ok(());
-    }
-    if url.starts_with('/') || Path::new(url).exists() {
-        fs::copy(url, dest)?;
-        return Ok(());
+/// Fetches an artifact URL into `dest`, bounded by [`MAX_DOWNLOAD_BYTES`]
+/// and [`DOWNLOAD_TIMEOUT`].
+///
+/// # Arguments
+///
+/// * `url` - `https:` (or `http:` to this host, for fixtures); also a
+///   `file://` URL or a path when `source` is the operator's.
+/// * `dest` - The file to write.
+/// * `offline` - Refuse anything but a local file.
+/// * `source` - Who named the URL.
+///
+/// # Errors
+///
+/// Returns an error when the URL is not one `source` may name, the host is
+/// offline for a remote URL, or the transfer fails or exceeds the cap.
+pub fn fetch_artifact(url: &str, dest: &Path, offline: bool, source: ArtifactSource) -> Result<()> {
+    match source {
+        ArtifactSource::LocalFiles => {
+            let path = url.strip_prefix("file://").unwrap_or(url);
+            if path.len() < url.len() || url.starts_with('/') || Path::new(url).exists() {
+                fs::copy(path, dest)?;
+                return Ok(());
+            }
+        }
+        ArtifactSource::Registry => {}
     }
     if offline {
         return Err(CatalogError::message(
             "offline install requires a local file:// artifact url",
         ));
     }
-    if !url.starts_with("https://")
-        && !url.starts_with("http://127.0.0.1")
-        && !url.starts_with("http://localhost")
-    {
-        return Err(CatalogError::message(
-            "remote install requires https:// (or localhost http for fixtures)",
-        ));
-    }
-    download_resumable(url, dest, &Transfer::PACKAGE)
+    let url = check_remote_url(url)?;
+    download_resumable(url.as_str(), dest, &Transfer::PACKAGE)
 }
 
 /// Attempts one remote package download may make; each picks up where
@@ -1576,6 +1673,8 @@ pub(crate) fn download_resumable(url: &str, dest: &Path, transfer: &Transfer<'_>
             .config()
             .timeout_global(Some(DOWNLOAD_TIMEOUT))
             .max_redirects(MAX_REDIRECTS)
+            // An encrypted transfer is never redirected to a plain one.
+            .https_only(url.starts_with("https://"))
             // A registry redirects a blob to object storage on another
             // host; the token is for the registry alone.
             .redirect_auth_headers(ureq::config::RedirectAuthHeaders::Never)
@@ -2855,6 +2954,75 @@ mod tests {
     }
 
     #[test]
+    fn only_https_and_this_host_itself_are_fetched_from() {
+        for url in [
+            "https://registry.example/p.tar.gz",
+            "http://127.0.0.1:4873/p.tar.gz",
+            "http://[::1]:4873/p.tar.gz",
+            "http://localhost/p.tar.gz",
+        ] {
+            assert!(check_remote_url(url).is_ok(), "{url}");
+        }
+        for url in [
+            "http://127.0.0.1.evil.example/p.tar.gz",
+            "http://localhost.evil.example/p.tar.gz",
+            "http://localhost@evil.example/p.tar.gz",
+            "http://127.0.0.1@evil.example/p.tar.gz",
+            "https://user@registry.example/p.tar.gz",
+            "http://registry.example/p.tar.gz",
+            "ftp://localhost/p.tar.gz",
+            "file:///etc/passwd",
+            "/etc/passwd",
+            "p.tar.gz",
+        ] {
+            assert!(check_remote_url(url).is_err(), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_registry_manifest_cannot_name_a_local_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("secret");
+        fs::write(&file, b"secret").unwrap();
+        let path = file.display().to_string();
+        let dest = dir.path().join("dest");
+        let registry = ArtifactSource::of_coordinate("npm:bookclerk-plugin-source-x@1.0.0");
+        for url in [path.clone(), format!("file://{path}")] {
+            for offline in [false, true] {
+                assert!(fetch_artifact(&url, &dest, offline, registry).is_err());
+                assert!(!dest.exists(), "{url} was copied");
+            }
+            fetch_artifact(&url, &dest, true, ArtifactSource::LocalFiles).unwrap();
+            fs::remove_file(&dest).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_coordinate_says_who_named_the_artifact() {
+        for (text, want) in [
+            ("", ArtifactSource::LocalFiles),
+            ("local:/srv/p.tar.gz", ArtifactSource::LocalFiles),
+            (
+                "registry:file:///srv/index.json#a@1.0.0",
+                ArtifactSource::LocalFiles,
+            ),
+            (
+                "registry:/srv/index.json#a@1.0.0",
+                ArtifactSource::LocalFiles,
+            ),
+            (
+                "registry:https://example.com/index.json#a@1.0.0",
+                ArtifactSource::Registry,
+            ),
+            ("cargo:a@1.0.0", ArtifactSource::Registry),
+            ("pypi:a==1.0.0", ArtifactSource::Registry),
+            ("no coordinate", ArtifactSource::Registry),
+        ] {
+            assert_eq!(ArtifactSource::of_coordinate(text), want, "{text}");
+        }
+    }
+
+    #[test]
     fn remove_tampered_receipt_cannot_redirect_to_other_plugin_key() {
         let tmp = tempfile::tempdir().unwrap();
         let (dest_a, state_a, key_a) = installed_named(tmp.path(), "a.tar.gz", "plugina");
@@ -3356,7 +3524,7 @@ mod tests {
         ]);
         let dir = tempfile::tempdir().expect("dir");
         let dest = dir.path().join("plugin.tar.gz");
-        fetch_artifact(&url, &dest, false).expect("download");
+        fetch_artifact(&url, &dest, false, ArtifactSource::Registry).expect("download");
         assert_eq!(fs::read(&dest).expect("read"), body);
         let seen = seen.lock().expect("log").clone();
         assert_eq!(seen.len(), 2);
@@ -3372,7 +3540,7 @@ mod tests {
         )]);
         let dir = tempfile::tempdir().expect("dir");
         let dest = dir.path().join("plugin.tar.gz");
-        let err = fetch_artifact(&url, &dest, false).expect_err("404");
+        let err = fetch_artifact(&url, &dest, false, ArtifactSource::Registry).expect_err("404");
         assert!(err.to_string().contains("404"), "{err}");
         assert_eq!(seen.lock().expect("log").len(), 1);
     }
@@ -3401,7 +3569,7 @@ mod tests {
         ]);
         let dir = tempfile::tempdir().expect("dir");
         let dest = dir.path().join("plugin.tar.gz");
-        fetch_artifact(&url, &dest, false).expect("download");
+        fetch_artifact(&url, &dest, false, ArtifactSource::Registry).expect("download");
         assert_eq!(fs::read(&dest).expect("read"), body);
         let seen = seen.lock().expect("log").clone();
         assert_eq!(seen.len(), 3);
@@ -3427,7 +3595,7 @@ mod tests {
         ]);
         let dir = tempfile::tempdir().expect("dir");
         let dest = dir.path().join("plugin.tar.gz");
-        fetch_artifact(&url, &dest, false).expect("download");
+        fetch_artifact(&url, &dest, false, ArtifactSource::Registry).expect("download");
         assert_eq!(fs::read(&dest).expect("read"), body);
         assert_eq!(seen.lock().expect("log").len(), 3);
     }
@@ -3447,7 +3615,7 @@ mod tests {
         ]);
         let dir = tempfile::tempdir().expect("dir");
         let dest = dir.path().join("plugin.tar.gz");
-        fetch_artifact(&url, &dest, false).expect("download");
+        fetch_artifact(&url, &dest, false, ArtifactSource::Registry).expect("download");
         assert_eq!(fs::read(&dest).expect("read"), body);
         assert_eq!(seen.lock().expect("log").len(), 2);
     }
@@ -3473,7 +3641,7 @@ mod tests {
         ]);
         let dir = tempfile::tempdir().expect("dir");
         let dest = dir.path().join("plugin.tar.gz");
-        fetch_artifact(&url, &dest, false).expect("download");
+        fetch_artifact(&url, &dest, false, ArtifactSource::Registry).expect("download");
         assert_eq!(fs::read(&dest).expect("read"), body);
         let seen = seen.lock().expect("log").clone();
         assert_eq!(seen.len(), 3);

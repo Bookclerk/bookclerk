@@ -4727,20 +4727,29 @@ fn any_setting_pending(views: &[PluginSettingDestinationView]) -> bool {
 /// Refuses a grant whose host file targets reach a protected folder on this
 /// host (checked again on every read, with symlinks followed then).
 ///
+/// # Arguments
+///
+/// * `grant` - The grant being approved.
+/// * `paths` - The configuration's resolved paths.
+/// * `scratch` - Bookclerk's scratch folders
+///   ([`bookclerk_plugin_host::scratch_folders`]).
+///
 /// # Errors
 ///
 /// `400 Bad Request` for a target that is, or is inside, a protected folder.
 pub fn refuse_protected_targets(
     grant: &PluginGrant,
     paths: &bookclerk_config::Paths,
+    scratch: &[PathBuf],
 ) -> Result<(), StatusCode> {
     if grant.host_file_targets.is_empty() {
         return Ok(());
     }
     let home = std::env::home_dir();
-    let protected = bookclerk_plugin_host::ProtectedPaths::for_config(paths, home.as_deref());
+    let protected = bookclerk_plugin_host::ProtectedPaths::for_config(paths, home.as_deref())
+        .with_scratch(scratch);
     for (path, target) in &grant.host_file_targets {
-        if let Err(refusal) = protected.check_read(Path::new(target)) {
+        if let Err(refusal) = protected.check_host_file(Path::new(target)) {
             tracing::warn!(plugin = %grant.plugin_id, %path, %refusal, "host file target refused");
             return Err(StatusCode::BAD_REQUEST);
         }
@@ -5025,7 +5034,11 @@ pub async fn post_plugin_consent(
             })
             .unwrap_or_default();
     }
-    refuse_protected_targets(&approved, cfg.paths())?;
+    refuse_protected_targets(
+        &approved,
+        cfg.paths(),
+        &bookclerk_plugin_host::scratch_folders(&cfg),
+    )?;
     refuse_bucket_cycle(&state, &store, &approved, &discovered).await?;
     let (_, in_use) = plugin_setting_destinations(&state, plugin, existing).await?;
     let mut approve = bookclerk_plugin_host::SettingDestinationMap::new();

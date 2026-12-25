@@ -598,7 +598,7 @@ artifacts = ["bookclerk"]
 
 [targets.archive_extract]
 crate = "bookclerk-archive"
-boundary = "Archives people upload (ZIP and tar, plain or gzip): entry names, links, sizes and ratios, expanded in the media worker's extract job"
+boundary = "Archives people upload (ZIP and tar, plain or gzip): entry names, links, sizes and ratios, expanded in the media worker's extract job; and the plugin packages a registry serves, expanded by the installer"
 input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]

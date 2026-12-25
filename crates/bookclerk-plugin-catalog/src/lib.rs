@@ -45,8 +45,8 @@ pub use coordinate::{PackageCoordinate, RegistrySource};
 pub use error::{CatalogError, Result};
 pub use evaluate::{evaluate_install, evaluate_install_in, stamp_platform_receipt};
 pub use extract::{
-    detect_archive_format, extract_archive, require_mutable_child, require_under, safe_join,
-    sha256_bytes, sha256_file, MAX_ARCHIVE_BYTES, MAX_EXTRACTED_BYTES,
+    extract_archive, require_mutable_child, require_under, safe_join, sha256_bytes, sha256_file,
+    MAX_ARCHIVE_BYTES,
 };
 pub use identity::{
     is_first_party_database_adapter, is_first_party_destination, is_platform_plugin_key,
@@ -56,7 +56,7 @@ pub use identity::{
     PLATFORM_PRODUCT, PLUGIN_KEY_FS_ID_HEX_CHARS,
 };
 pub use install::{
-    fetch_artifact, InstallOptions, InstallOutcome, Installer, DOWNLOAD_TIMEOUT,
+    fetch_artifact, ArtifactSource, InstallOptions, InstallOutcome, Installer, DOWNLOAD_TIMEOUT,
     MAX_DOWNLOAD_BYTES, PLUGIN_HOLD_DIR,
 };
 pub use kind::{PluginKind, RuntimeIdentity};

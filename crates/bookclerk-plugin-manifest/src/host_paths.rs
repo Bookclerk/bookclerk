@@ -97,8 +97,11 @@ pub const PROTECTED_WINDOWS_PATHS: &[&str] = &[
     "Recovery",
 ];
 
-/// Folders under the home folder no plugin may read: keys and keyrings of
-/// other programs.
+/// Files and folders under the home folder no plugin may read: keys,
+/// keyrings and saved sign-ins of other programs, and browser profiles.
+///
+/// `.aws` stays off the list on purpose: the S3 destination asks for it,
+/// and the operator approves it by name.
 pub const PROTECTED_HOME_PATHS: &[&str] = &[
     ".ssh",
     ".gnupg",
@@ -106,6 +109,33 @@ pub const PROTECTED_HOME_PATHS: &[&str] = &[
     ".password-store",
     ".local/share/keyrings",
     "Library/Keychains",
+    ".kube",
+    ".docker/config.json",
+    ".netrc",
+    "_netrc",
+    ".git-credentials",
+    ".config/git/credentials",
+    ".config/gh",
+    ".config/gcloud",
+    "AppData/Roaming/gcloud",
+    ".azure",
+    ".mozilla",
+    ".config/google-chrome",
+    ".config/chromium",
+    ".config/BraveSoftware",
+    ".config/microsoft-edge",
+    "Library/Application Support/Firefox",
+    "Library/Application Support/Google/Chrome",
+    "Library/Application Support/Chromium",
+    "Library/Application Support/BraveSoftware",
+    "Library/Application Support/Microsoft Edge",
+    "Library/Safari",
+    "Library/Cookies",
+    "AppData/Roaming/Mozilla",
+    "AppData/Local/Google/Chrome",
+    "AppData/Local/Chromium",
+    "AppData/Local/BraveSoftware",
+    "AppData/Local/Microsoft/Edge",
 ];
 
 /// Longest path a [`HostPath`] may be written as, in bytes.

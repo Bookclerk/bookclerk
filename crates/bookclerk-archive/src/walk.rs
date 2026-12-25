@@ -6,6 +6,7 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use crate::format::{ArchiveFormat, SNIFF_BYTES};
 use crate::limits::Limits;
 use crate::path::{EntryPath, FoldedNames};
+use crate::policy::Policy;
 use crate::report::{ExtractReport, RefusalReason, StopReason, WrittenEntry};
 use crate::sink::Sink;
 
@@ -20,11 +21,39 @@ pub enum ExtractError {
     Io(#[from] io::Error),
 }
 
+/// Whether a Unix mode lets anyone execute the file.
+pub(crate) fn is_executable(mode: u32) -> bool {
+    mode & 0o111 != 0
+}
+
+/// [`extract_with`] for an archive a person uploaded ([`Policy::Upload`]).
+///
+/// # Arguments
+///
+/// * `reader` - The archive, positioned anywhere.
+/// * `limits` - The caps for this extraction.
+/// * `sink` - Where files go.
+///
+/// # Returns
+///
+/// The [`ExtractReport`], as [`extract_with`] returns it.
+///
+/// # Errors
+///
+/// As [`extract_with`].
+pub fn extract<R: Read + Seek, S: Sink>(
+    reader: R,
+    limits: &Limits,
+    sink: &mut S,
+) -> Result<ExtractReport, ExtractError> {
+    extract_with(reader, limits, Policy::Upload, sink)
+}
+
 /// Expands an archive through `sink` under `limits`.
 ///
 /// The format is sniffed from the first bytes. Each entry's name is admitted
 /// by [`EntryPath::admit`] and checked against the names written before it;
-/// links, devices, encrypted entries, nested archives and system files are
+/// links, devices, encrypted entries and what `policy` leaves out are
 /// refused; bytes are counted as they are written. A refused entry's partial
 /// file is discarded. Reaching the entry count or the total stops the walk,
 /// and the caller should then discard everything ([`StopReason`]).
@@ -33,6 +62,7 @@ pub enum ExtractError {
 ///
 /// * `reader` - The archive, positioned anywhere.
 /// * `limits` - The caps for this extraction.
+/// * `policy` - What to keep besides plain files.
 /// * `sink` - Where files go.
 ///
 /// # Returns
@@ -46,9 +76,10 @@ pub enum ExtractError {
 /// [`ExtractError::Io`] when the archive cannot be read before the walk
 /// starts. A structure that breaks partway is reported as
 /// [`StopReason::Corrupt`] instead.
-pub fn extract<R: Read + Seek, S: Sink>(
+pub fn extract_with<R: Read + Seek, S: Sink>(
     mut reader: R,
     limits: &Limits,
+    policy: Policy,
     sink: &mut S,
 ) -> Result<ExtractReport, ExtractError> {
     let archive_len = reader.seek(SeekFrom::End(0))?;
@@ -59,7 +90,7 @@ pub fn extract<R: Read + Seek, S: Sink>(
         .read_to_end(&mut head)?;
     reader.seek(SeekFrom::Start(0))?;
     let format = ArchiveFormat::sniff(&head).ok_or(ExtractError::NotArchive)?;
-    let mut walker = Walker::new(format, *limits);
+    let mut walker = Walker::new(format, *limits, policy);
     match format {
         ArchiveFormat::Zip => crate::zip_walk::walk(reader, &mut walker, sink),
         ArchiveFormat::Tar => crate::tar_walk::walk(reader, archive_len, false, &mut walker, sink),
@@ -78,6 +109,8 @@ pub(crate) struct Walker {
     names: FoldedNames,
     /// The caps.
     pub limits: Limits,
+    /// What to keep besides plain files.
+    policy: Policy,
     /// Entries seen so far, folders included.
     seen: u64,
 }
@@ -96,12 +129,13 @@ pub(crate) enum Copied {
 const CHUNK: usize = 64 * 1024;
 
 impl Walker {
-    /// A walk of a `format` archive under `limits`.
-    pub fn new(format: ArchiveFormat, limits: Limits) -> Self {
+    /// A walk of a `format` archive under `limits` and `policy`.
+    pub fn new(format: ArchiveFormat, limits: Limits, policy: Policy) -> Self {
         Self {
             report: ExtractReport::new(format),
             names: FoldedNames::new(),
             limits,
+            policy,
             seen: 0,
         }
     }
@@ -130,18 +164,8 @@ impl Walker {
     /// * `name` - The name decoded as the format defines, or `None` when it
     ///   is not valid text.
     pub fn admit(&mut self, raw: &[u8], name: Option<&str>) -> Option<EntryPath> {
-        let admitted = match name {
-            Some(name) => EntryPath::admit(name),
-            None => EntryPath::admit_bytes(raw),
-        };
-        let path = match admitted {
-            Ok(path) => path,
-            Err(refusal) => {
-                self.report.refuse(raw, RefusalReason::Path { refusal });
-                return None;
-            }
-        };
-        if path.is_system_file() {
+        let path = self.admit_name(raw, name)?;
+        if self.policy == Policy::Upload && path.is_system_file() {
             self.report.refuse(raw, RefusalReason::SystemFile);
             return None;
         }
@@ -150,6 +174,49 @@ impl Walker {
             return None;
         }
         Some(path)
+    }
+
+    /// Creates the folder an entry names, when the policy keeps folders; a
+    /// refused one is recorded.
+    ///
+    /// # Arguments
+    ///
+    /// * `sink` - Where the folder goes.
+    /// * `raw` - The entry's name bytes.
+    /// * `name` - The name decoded, as for [`Self::admit`].
+    pub fn folder<S: Sink>(&mut self, sink: &mut S, raw: &[u8], name: Option<&str>) {
+        match self.policy {
+            Policy::Upload => return,
+            Policy::Package => {}
+        }
+        // The archive's own root (`./`) names no folder to make.
+        if matches!(raw, b"." | b"./") {
+            return;
+        }
+        let Some(path) = self.admit_name(raw, name) else {
+            return;
+        };
+        if let Err(clash) = self.names.insert_folder(&path) {
+            self.report.refuse(raw, RefusalReason::Clash { clash });
+        } else if sink.create_dir(&path).is_err() {
+            self.report.refuse(raw, RefusalReason::WriteFailed);
+        }
+    }
+
+    /// The part of [`Self::admit`] that holds for folders too: the name
+    /// itself, recorded when it is refused.
+    fn admit_name(&mut self, raw: &[u8], name: Option<&str>) -> Option<EntryPath> {
+        let admitted = match name {
+            Some(name) => EntryPath::admit(name),
+            None => EntryPath::admit_bytes(raw),
+        };
+        match admitted {
+            Ok(path) => Some(path),
+            Err(refusal) => {
+                self.report.refuse(raw, RefusalReason::Path { refusal });
+                None
+            }
+        }
     }
 
     /// Copies one entry's bytes to `path` through `sink`.
@@ -162,6 +229,7 @@ impl Walker {
     /// * `data` - The entry's decoded bytes.
     /// * `ratio_allowance` - Most bytes the entry may expand to by the ratio
     ///   rule; `u64::MAX` for an entry stored without compression.
+    /// * `executable` - Whether the archive marks the file executable.
     pub fn copy<S: Sink>(
         &mut self,
         sink: &mut S,
@@ -169,6 +237,7 @@ impl Walker {
         path: &EntryPath,
         mut data: impl Read,
         ratio_allowance: u64,
+        executable: bool,
     ) -> Copied {
         let total_left = self
             .limits
@@ -217,9 +286,12 @@ impl Walker {
             written = next;
         };
         let outcome = outcome.or_else(|| {
-            if ArchiveFormat::looks_like_archive(&head) {
+            let package = self.policy == Policy::Package;
+            if !package && ArchiveFormat::looks_like_archive(&head) {
                 Some(RefusalReason::NestedArchive)
-            } else if writer.flush().is_err() {
+            } else if writer.flush().is_err()
+                || (package && executable && sink.set_executable(&writer).is_err())
+            {
                 Some(RefusalReason::WriteFailed)
             } else {
                 None

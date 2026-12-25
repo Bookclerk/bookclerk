@@ -375,6 +375,16 @@ reason = "Shared AWS credentials and profiles."
   - other programs' keys in the home folder: `~/.ssh`, `~/.gnupg`,
     `~/.pki`, `~/.password-store`, `~/.local/share/keyrings` and
     `~/Library/Keychains`;
+  - other programs' saved sign-ins there: `~/.kube`,
+    `~/.docker/config.json`, `~/.netrc` (and `~/_netrc`),
+    `~/.git-credentials`, `~/.config/git/credentials`, `~/.config/gh`,
+    `~/.config/gcloud` (on Windows `~/AppData/Roaming/gcloud`) and
+    `~/.azure`, but not `~/.aws`, which the S3 destination asks for;
+  - browser profiles there: Firefox, Chrome, Chromium, Brave, Edge and
+    Safari, where each operating system keeps them;
+  - Bookclerk's download scratch: `cache` in the files directory and the
+    `output.in_progress` folder. Only host files are kept out of it: an
+    output root may still hold it;
   - Bookclerk's own state in the files directory: `master.key`,
     `operator.token`, the database and its sidecars, `node-identity.json`,
     `config.toml`, `plugin-grants.json`, `plugin-databases`, `plugins`,
@@ -386,7 +396,9 @@ reason = "Shared AWS credentials and profiles."
 
   A manifest naming one is refused when it is checked or installed. The
   host checks again on every read, after following symlinks, so a link
-  inside an approved folder that points at a protected one is skipped.
+  inside an approved folder that points at a protected one is skipped. It
+  then opens the path it checked one folder at a time and follows no
+  link, so a folder swapped between the check and the read is not read.
   The same list guards the local destination's output root, which also
   may not hold a protected folder (so it can't be `/`, a drive's root,
   the home folder or the files directory itself).

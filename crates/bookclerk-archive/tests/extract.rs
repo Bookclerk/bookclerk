@@ -7,8 +7,8 @@ use std::io::Cursor;
 
 use bookclerk_archive::fixtures::{gzip, tar_of, zip_of, TarEntry, ZipEntry};
 use bookclerk_archive::{
-    extract, ArchiveFormat, DirSink, EntryPath, ExtractError, Limits, MemorySink, NameClash,
-    PathRefusal, RefusalReason, StopReason,
+    extract, extract_with, ArchiveFormat, DirSink, EntryPath, ExtractError, Limits, MemorySink,
+    NameClash, PathRefusal, Policy, RefusalReason, StopReason,
 };
 
 fn walk(bytes: &[u8], limits: &Limits) -> (bookclerk_archive::ExtractReport, MemorySink) {
@@ -204,4 +204,40 @@ fn dir_sink_writes_inside_its_root_only() {
         b"audio"
     );
     assert!(!root.path().parent().unwrap().join("outside.mp3").exists());
+}
+
+#[test]
+fn a_package_keeps_folders_dotfiles_and_archives_an_upload_drops() {
+    let inner = zip_of(&[ZipEntry::Stored("x", b"x")]);
+    let bytes = tar_of(&[
+        TarEntry::Dir("./"),
+        TarEntry::Dir("plugin/empty/"),
+        TarEntry::File("plugin/.DS_Store", b"x"),
+        TarEntry::File("plugin/data.zip", &inner),
+        TarEntry::File("plugin/EMPTY", b"clash"),
+        TarEntry::Dir("../up/"),
+        TarEntry::Dir("plugin/nul/"),
+    ]);
+    let mut sink = MemorySink::new();
+    let report = extract_with(
+        Cursor::new(&bytes),
+        &Limits::PACKAGE,
+        Policy::Package,
+        &mut sink,
+    )
+    .expect("walk");
+    let folders: Vec<&str> = sink.folders().iter().map(EntryPath::as_str).collect();
+    assert_eq!(folders, ["plugin/empty"]);
+    let files: Vec<String> = sink
+        .files()
+        .keys()
+        .map(|path| path.as_str().to_owned())
+        .collect();
+    assert_eq!(files, ["plugin/.DS_Store", "plugin/data.zip"]);
+    let refused: Vec<&str> = report.refused.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(refused, ["plugin/EMPTY", "../up/", "plugin/nul/"]);
+
+    let (_, sink) = walk(&bytes, &Limits::UPLOAD_DEFAULTS);
+    assert!(sink.folders().is_empty());
+    assert_eq!(sink.files().len(), 1, "only the plain file is kept");
 }

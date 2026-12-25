@@ -1192,8 +1192,10 @@ impl PluginSession {
         // `[[metrics.datasets]]` need the declared row and the
         // `metrics:<BINDING>` token.
         let datasets = crate::metrics_dataset::HostDatasets::new(&id, &manifest, &grant);
-        let host = crate::HostGrants::granted(&manifest, &grant, &spawned.files_dir)
-            .map(|host| host.with_state_files(crate::host_paths::state_files(config.paths())));
+        let host = crate::HostGrants::granted(&manifest, &grant, &spawned.files_dir).map(|host| {
+            host.with_state_files(crate::host_paths::state_files(config.paths()))
+                .with_scratch(crate::host_paths::scratch_folders(config))
+        });
         let spawn_config = spawned.spawn_config.clone();
         #[cfg(windows)]
         let package_sid = spawned.package_sid.clone();

@@ -86,6 +86,7 @@ mod library_binding;
 mod manifest;
 pub mod metrics_dataset;
 mod model_delivery;
+mod no_follow;
 mod notify_raiser;
 mod on_demand;
 mod on_demand_source;
@@ -204,7 +205,9 @@ pub use host_control_plane::{
     PresentDeployment,
 };
 pub use host_grants::HostGrants;
-pub use host_paths::{resolve_host_path, state_files, PathRefusal, ProtectedPaths};
+pub use host_paths::{
+    resolve_host_path, scratch_folders, state_files, PathRefusal, ProtectedPaths,
+};
 pub use ingress::{
     BrokeredOrigin, IngressHost, LibraryOrigin, OriginUpgrade, INGRESS_HEALTH_INTERVAL,
 };
