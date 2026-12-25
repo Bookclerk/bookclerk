@@ -21,6 +21,9 @@ const QUICK_PAUSE_MS = 280;
 /** Space above and below the quick results together, in pixels. */
 const QUICK_GAP = 14;
 
+/** Least height worth opening the quick results in, in pixels. */
+const QUICK_ROOM = 240;
+
 /** What the quick results under the search box need. */
 export type QuickResults = {
   /** The viewer's preferences, for the language and stores of a search. */
@@ -182,7 +185,10 @@ export function StoreSearchBox({
       if (!box) return;
       const page = box.closest("[data-page-scroll]")?.getBoundingClientRect().bottom ?? Infinity;
       const seen = window.visualViewport?.height ?? window.innerHeight;
-      setRoom(Math.min(page, seen) - box.getBoundingClientRect().bottom - QUICK_GAP);
+      const left = () => Math.min(page, seen) - box.getBoundingClientRect().bottom - QUICK_GAP;
+      // A box near the end of the screen moves up to make room for them.
+      if (left() < QUICK_ROOM) box.scrollIntoView({ block: "start" });
+      setRoom(left());
     };
     measure();
     const view: EventTarget = window.visualViewport ?? window;
@@ -217,7 +223,7 @@ export function StoreSearchBox({
   return (
     <div
       ref={wrap}
-      className="relative"
+      className="relative scroll-mt-4"
       onKeyDown={onKeyDown}
       onBlur={(event) => {
         // Focus that leaves for the rest of the page closes the results.
@@ -271,7 +277,7 @@ export function StoreSearchBox({
           style={
             room === null
               ? undefined
-              : { maxHeight: `min(32rem, ${room}px)`, minHeight: `min(9rem, ${room}px)` }
+              : { maxHeight: `min(32rem, ${room}px)`, minHeight: `clamp(4rem, ${room}px, 9rem)` }
           }
         >
           <p className="sr-only" role="status">
