@@ -1145,6 +1145,13 @@ input_from = "store"
 side = "guest"
 artifacts = ["bookclerk"]
 
+[targets.sentencepiece_model]
+crate = "bookclerk-sentencepiece"
+boundary = "The embedder plugin's tokenizer: a tokenizer file, and the book descriptions and search queries it is given"
+input_from = "store"
+side = "guest"
+artifacts = ["bookclerk"]
+
 [targets.model_fetch]
 crate = "bookclerk-plugin-catalog"
 boundary = "What the host parses while it downloads an embedding model: the registry's token reply and the plugin package's model list (models.json)"

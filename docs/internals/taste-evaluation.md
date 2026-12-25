@@ -158,7 +158,7 @@ at startup, stored vectors nobody ranks, and a second build of every
 taste once they were embedded. The harness measured what is lost
 without them, on three exports: the committed fixture, the same run
 with the model's full 384 dimensions, and the same books embedded by a
-second model (Harrier 270M, 4-bit).
+second model (Harrier 270M, 4-bit), which Bookclerk no longer offers.
 
 | Export | Scale | NDCG@10 | Small interest in top 10 | Similar: own kind | Similar: other kind | Given an axis |
 | --- | --- | --- | --- | --- | --- | --- |

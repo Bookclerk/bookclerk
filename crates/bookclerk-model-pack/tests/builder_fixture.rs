@@ -41,16 +41,22 @@ fn the_builders_row_pack_holds_the_rows_the_description_lists() {
     let manifest = PackManifest::parse(MODEL_JSON).expect("parses");
     manifest
         .base_rows
+        .pack
         .verify(BASE_ROWS)
         .expect("the description lists this file");
     let row_bytes = manifest.row_bytes();
-    let head = RowIndex::head_bytes(BASE_ROWS, row_bytes).expect("the header reads");
     let file_bytes = u64::try_from(BASE_ROWS.len()).expect("length");
-    let rows =
-        RowIndex::parse(&BASE_ROWS[..head], file_bytes, row_bytes).expect("the row pack parses");
+    let head = RowIndex::head_bytes(BASE_ROWS, file_bytes, row_bytes).expect("the header reads");
+    let rows = manifest
+        .base_rows
+        .index(&BASE_ROWS[..head], row_bytes)
+        .expect("the description lists this head");
     let row = |id| {
-        let start = usize::try_from(rows.offset(id)?).expect("offset");
-        BASE_ROWS.get(start..start + row_bytes)
+        let place = rows.locate(id)?;
+        let start = usize::try_from(place.offset).expect("offset");
+        let block = &BASE_ROWS[start..start + place.bytes];
+        rows.check_block(place.block, block).expect("block");
+        block.get(place.row_start..place.row_start + row_bytes)
     };
     assert_eq!(rows.len(), 6);
     assert_eq!(rows.ids(), [0, 1, 2, 3, 4, 5]);
