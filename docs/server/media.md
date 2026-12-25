@@ -12,9 +12,8 @@ Every decode, encode and packaging step runs in a short-lived
 On Linux and macOS the worker confines itself; on Windows `bookclerk-jail`
 confines it at spawn.
 
-Acquire feeds audio from outside sources through C libraries: LAME
-(`mp3lame-sys`), FDK-AAC (`fdk-aac-sys`) and libopus (`opusic-sys`), and
-through decoders in Rust. Before the pool, those parsers ran on tokio's blocking
+Acquire feeds audio from outside sources through C libraries, LAME
+(`mp3lame-sys`) and libopus (`opusic-sys`), and through decoders in Rust. Before the pool, those parsers ran on tokio's blocking
 threads, inside the process that holds the master encryption key and an
 open `library.db`. A parser bug there would have disclosed the key, not
 just failed a book.
@@ -60,8 +59,8 @@ It reads these files:
 | Raw Dolby (`.ac3`, `.eac3`) | AC-3, E-AC-3 |
 | AMR (`.amr`, `.awb`, `.3gp`) | AMR-NB, AMR-WB |
 
-Every AAC profile decodes through FDK: AAC-LC, HE-AAC, HE-AAC v2 and
-xHE-AAC (USAC). An HE-AAC book is reported and converted at the rate it
+Every AAC profile decodes through FDK AAC: AAC-LC, HE-AAC, HE-AAC v2 and
+xHE-AAC (USAC). The library is `fdk-aac-rs`, a port of Fraunhofer's to Rust. An HE-AAC book is reported and converted at the rate it
 plays at, not the half rate an MP4 header states for it. Opus decodes
 through libopus at 48 kHz, mono or stereo; a surround Opus stream (more
 than one stream in the file) fails to open. AC-4 isn't read by any build.

@@ -3312,6 +3312,12 @@ book (normalized genres, language, the stored cover, the patron's state),
 with the Library's Play and Acquire when the viewer may use them, so a
 book looks and acts the same from Search as from the Library.
 
+For a patron with a scope, a hit whose held work the scope hides is marked
+as one the library does not have: `in_library`, `library_languages` and
+`library_work_id` stay empty. The scope can hide a book by a library tag or
+a collection, which the store's own listing never carries, so the hit itself
+may still be in the results.
+
 Stores give ISBNs where they can: Audible's catalog `isbn` attribute and
 Libro.fm's product ids are ISBNs, and Chirp, which lists none, names a
 publisher's cover image after the edition's ISBN-13, which the Chirp plugin
@@ -3419,7 +3425,10 @@ search and the shelves; `null` = the browser's in search and the
 shelves of a listed store's feeds are hidden with it),
 `taste_chart` (how [My Taste](#my-taste) draws the taste: `treemap`, the
 default, `sunburst` or `bubbles`). `library_layout` there is how the
-Library shows its titles: `shelves`, the default, `covers` or `list`, and
+Library shows its titles: `shelves`, the default, `covers` or `list`,
+`store_search_layout` how store search shows its results: `covers`, the
+default, `list` or `prices`, `discover_layout` how Discover shows its
+shelves: `spotlight`, the default, or `shelves`, and
 `show_taste_match` whether books show [the taste match](#the-taste-match)
 (`true`, the default). The match is still sent when it is `false`: the web
 app leaves it out.
@@ -3778,7 +3787,11 @@ entrypoint together, each asked the strongest way the store supports (see
 above), so Audible prices up to fifty titles in one catalog request and
 Chirp prices a page in one aliased GraphQL query; Libro.fm and GraphicAudio
 have no bulk endpoint, so the SDK's default `purchaseHints` looks their
-titles up four at a time inside the guest. Audible and Chirp resolve
+titles up four at a time inside the guest. A store's plugin
+answers up to three price calls and, on lanes of their own, four searches
+or title details at once, beside whatever scan or download its plugin is running, so the shelves of a page
+do not wait for each other; a batch the page stopped waiting for is
+cancelled at the store's plugin. Audible and Chirp resolve
 the titles whose product id they already know first, then look the rest up
 by title for at most five seconds, so a slow search never costs a known
 title its price; Audible prices each query in its own marketplace. The batch answers within

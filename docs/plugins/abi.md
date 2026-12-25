@@ -1693,6 +1693,14 @@ still waiting. The default in every SDK fails `loginRequest` with
 
 #### Price lookups
 
+`searchCatalog`, `catalogDetail`, `purchaseHint` and `purchaseHints`
+answer pages people are looking at, so the host does not hold them behind
+other calls: up to three price calls and four searches or details run at
+once in a plugin, also while a scan or a `fetchTitle` runs, and the rest
+wait their turn. Keep no state
+in a module variable that one of these calls would change under another. A
+call whose page stopped waiting is cancelled.
+
 Each `purchaseHint` query carries `lookup`, which says how to find the
 title:
 

@@ -150,14 +150,16 @@ export function decodeListPage(data: unknown): {
  *
  * @param b2 - B2 helpers.
  * @param objectKey - `diagnostics/<version>/<report_id>.json`.
+ * @param authorized - Authorization to reuse when reading several.
  * @returns The stored object, or null when it is
  *   missing, too large or not JSON.
  */
 export async function readStoredReport(
   b2: B2Access,
   objectKey: string,
+  authorized?: B2Auth,
 ): Promise<JsonObject | null> {
-  const auth = await b2.authorize();
+  const auth = authorized ?? (await b2.authorize());
   const page = await listPage(b2, auth, { prefix: objectKey, maxFileCount: 1 });
   const file = page.files.find((f) => f.fileName === objectKey);
   if (!file) return null;

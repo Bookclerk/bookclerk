@@ -78770,6 +78770,14 @@
           }
         }
       },
+      "DiscoverLayout": {
+        "type": "string",
+        "description": "How a person's Discover page shows its shelves.",
+        "enum": [
+          "spotlight",
+          "shelves"
+        ]
+      },
       "DiscoverShelf": {
         "type": "object",
         "description": "One horizontal Discover row (series to finish, more by author, …).",
@@ -89344,6 +89352,28 @@
               }
             ]
           },
+          "store_search_layout": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StoreSearchLayout",
+                "description": "Replacement store search layout when set."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "discover_layout": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DiscoverLayout",
+                "description": "Replacement Discover layout when set."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "show_taste_match": {
             "type": [
               "boolean",
@@ -90187,7 +90217,7 @@
               "string",
               "null"
             ],
-            "description": "Who wrote or publishes it, as the provider names them; absent for a\nstore's own text, which goes by the store's name.",
+            "description": "Who wrote or publishes it, as the provider names them; for a store's\nown text, the store's name. Absent when that store is no longer\nregistered here.",
             "example": "Wikipedia"
           },
           "url": {
@@ -93759,6 +93789,8 @@
           "theme",
           "taste_chart",
           "library_layout",
+          "store_search_layout",
+          "discover_layout",
           "show_taste_match"
         ],
         "properties": {
@@ -93818,6 +93850,14 @@
           "library_layout": {
             "$ref": "#/components/schemas/LibraryLayout",
             "description": "How the Library shows its titles."
+          },
+          "store_search_layout": {
+            "$ref": "#/components/schemas/StoreSearchLayout",
+            "description": "How store search shows its results."
+          },
+          "discover_layout": {
+            "$ref": "#/components/schemas/DiscoverLayout",
+            "description": "How Discover shows its shelves."
           },
           "show_taste_match": {
             "type": "boolean",
@@ -94429,6 +94469,16 @@
               {
                 "type": "null"
               }
+            ]
+          },
+          "member_stores": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Stores among `hints` the caller has an account at, in lower case: a\nmember price is theirs only there, and elsewhere the list price is.\nOmitted when there are none.",
+            "example": [
+              "libro"
             ]
           },
           "incomplete": {
@@ -99652,6 +99702,15 @@
           }
         }
       },
+      "StoreSearchLayout": {
+        "type": "string",
+        "description": "How a person's store search shows its results.",
+        "enum": [
+          "covers",
+          "list",
+          "prices"
+        ]
+      },
       "StoreTextJson": {
         "type": "object",
         "description": "What a store says about a series or person.",
@@ -99688,7 +99747,7 @@
               "string",
               "null"
             ],
-            "description": "PluginKey of the store the text and the page are from; absent when no\nstore has said anything yet.",
+            "description": "Storefront id of the store the text and the page are from, as a store\ncard's `source` names it, or its PluginKey when that store is no\nlonger registered here; absent when no store has said anything yet.",
             "example": "audible"
           },
           "book_count": {

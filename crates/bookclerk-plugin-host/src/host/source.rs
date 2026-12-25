@@ -144,9 +144,11 @@ impl FetchStop {
     /// returns, it removes what this fetch added to `dir` (each file or
     /// folder, at any depth, that was not there when the call started), so
     /// a stopped download leaves nothing behind; what an earlier fetch left
-    /// stays, since its acquire may still be reading it. When `dir` could
-    /// not be listed whole as the call started, or the guest's other calls
-    /// run meanwhile ([`Self::shared`]), nothing is removed.
+    /// stays, since its acquire may still be reading it. A file a catalog
+    /// lookup has there at that moment goes too, which can fail that lookup.
+    /// When `dir` could not be listed whole as the call started, or the
+    /// guest's storage calls run meanwhile ([`Self::shared`]), nothing is
+    /// removed.
     async fn race<T, E: From<bookclerk_plugin_sdk::PluginError>>(
         self,
         fetch: impl std::future::Future<Output = std::result::Result<T, E>>,
@@ -171,9 +173,10 @@ impl FetchStop {
     ///
     /// The budget counts growth from `start`, the size `dir` had when the
     /// call started, and leaves out files an earlier fetch left there.
-    /// Calls on one plugin session run one at a time, so what `dir` gains
-    /// is this fetch's own, unless the guest is a storage destination too
-    /// ([`Self::shared`]): then what its other calls add counts as well.
+    /// Fetches run one at a time, so what `dir` gains is this fetch's own,
+    /// but for what a call beside it adds meanwhile, which counts as well: a
+    /// catalog lookup, a sign-in refresh or, when the guest is a storage
+    /// destination too ([`Self::shared`]), a read or write there.
     ///
     /// # Returns
     ///
@@ -1266,6 +1269,25 @@ impl ExternalSource {
     {
         self.session
             .storefront(call)
+            .await
+            .map_err(|e| bookclerk_source::SourceError::api(e.to_string()))
+    }
+
+    /// Runs one search or title lookup beside the session's queue
+    /// ([`PluginSession::storefront_lookup`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns when the factory or the guest method fails.
+    async fn cs_lookup<T, F, Fut>(&self, call: F) -> bookclerk_source::Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(Box<dyn bookclerk_plugin_sdk::ContentSource>) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = std::result::Result<T, bookclerk_plugin_sdk::PluginError>>
+            + 'static,
+    {
+        self.session
+            .storefront_lookup(crate::rpc_session::LookupKind::Titles, call)
             .await
             .map_err(|e| bookclerk_source::SourceError::api(e.to_string()))
     }
@@ -2400,7 +2422,7 @@ impl ContentSource for ExternalSource {
     ) -> bookclerk_source::Result<Vec<CatalogHit>> {
         let params = SearchCatalogParams::from(opts);
         match self
-            .cs_call(move |src| async move { src.search_catalog(params).await })
+            .cs_lookup(move |src| async move { src.search_catalog(params).await })
             .await
         {
             Ok(hits) => Ok(hits
@@ -2506,7 +2528,10 @@ impl ContentSource for ExternalSource {
         let params = bookclerk_plugin_sdk::PurchaseHintParams::from(opts);
         match self
             .session
-            .storefront(move |src| async move { src.purchase_hint(params).await })
+            .storefront_lookup(
+                crate::rpc_session::LookupKind::Prices,
+                move |src| async move { src.purchase_hint(params).await },
+            )
             .await
         {
             Ok(hint) => Ok(hint.map(purchase_hint_from_abi)),
@@ -2564,7 +2589,10 @@ impl ContentSource for ExternalSource {
         };
         match self
             .session
-            .storefront(move |src| async move { src.purchase_hints_results(params).await })
+            .storefront_lookup(
+                crate::rpc_session::LookupKind::Prices,
+                move |src| async move { src.purchase_hints_results(params).await },
+            )
             .await
         {
             Ok(results) => {
@@ -2641,7 +2669,7 @@ impl ExternalSource {
         params: CatalogDetailParams,
     ) -> bookclerk_source::Result<Option<CatalogHit>> {
         match self
-            .cs_call(move |src| async move { src.catalog_detail(params).await })
+            .cs_lookup(move |src| async move { src.catalog_detail(params).await })
             .await
         {
             Ok(hit) => Ok(hit
@@ -3414,6 +3442,10 @@ async fn drain_reply(
 #[cfg(test)]
 #[path = "source_sign_in_tests.rs"]
 mod sign_in_tests;
+
+#[cfg(test)]
+#[path = "source_lookup_tests.rs"]
+mod lookup_tests;
 
 #[cfg(test)]
 mod tests {

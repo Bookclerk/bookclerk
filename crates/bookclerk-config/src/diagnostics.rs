@@ -1017,24 +1017,34 @@ fn install_panic_hook() {
     panic::set_hook(Box::new(move |info: &PanicHookInfo<'_>| {
         // Record a synthetic redacted panic line into the buffer, then upload.
         if let Some(handle) = GLOBAL_DIAGNOSTICS.get() {
-            let msg = panic_message(info);
-            let redacted = crate::redact::redact_str(&msg);
+            let event = panic_event(&panic_message(info), info.location());
             if let Ok(mut guard) = handle.inner.ring.lock() {
-                guard.push(
-                    BufferedEvent {
-                        ts_unix_ms: unix_now_ms(),
-                        level: "ERROR".into(),
-                        target: "bookclerk::panic".into(),
-                        message: redacted,
-                        fields: vec![],
-                    },
-                    true,
-                );
+                guard.push(event, true);
             }
             handle.upload_blocking("crash");
         }
         prev(info);
     }));
+}
+
+/// The redacted event the panic hook records, with the source file the panic
+/// happened in as its `location` field.
+///
+/// The payload alone (`called Option::unwrap() on a None value`) reads the
+/// same for unrelated panics; the collector groups crashes by both. The line
+/// number is left out, since it moves with every edit of the file.
+fn panic_event(message: &str, at: Option<&std::panic::Location<'_>>) -> BufferedEvent {
+    let location = at.map(|at| {
+        let file = crate::redact::redact_str(at.file());
+        ("location".to_owned(), file)
+    });
+    BufferedEvent {
+        ts_unix_ms: unix_now_ms(),
+        level: "ERROR".into(),
+        target: "bookclerk::panic".into(),
+        message: crate::redact::redact_str(message),
+        fields: location.into_iter().collect(),
+    }
 }
 
 /// Extracts a `&str` or `String` panic payload, else a placeholder.
@@ -1724,6 +1734,16 @@ mod tests {
         assert_eq!(desktop.deployment(), "desktop");
         assert_eq!(ProcessRole::Cli.as_str(), "cli");
         assert_eq!(ProcessRole::Daemon.as_str(), "daemon");
+    }
+
+    /// A panic's event names the source file, so unrelated panics with one
+    /// message group apart.
+    #[test]
+    fn panic_event_names_its_source_file() {
+        let event = panic_event("boom", Some(std::panic::Location::caller()));
+        assert_eq!(event.message, "boom");
+        assert_eq!(event.fields, [("location".to_owned(), file!().to_owned())]);
+        assert!(panic_event("boom", None).fields.is_empty());
     }
 
     #[test]

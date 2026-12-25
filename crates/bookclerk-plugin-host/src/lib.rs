@@ -257,8 +257,8 @@ pub use remote_consent::{
     LocalPlatformInstall, RemoteApprovalError, RemoteConsentState, RemoteNarrowing,
 };
 pub use rpc_session::{
-    plugin_instance_key, ExecutorIdentity, GuestDatabaseFactory, PluginSession, PluginStorage,
-    RpcBackupOps, SessionServices, HOST_SHARED_ACCOUNT, OPERATOR_ACCOUNT,
+    plugin_instance_key, ExecutorIdentity, GuestDatabaseFactory, LookupKind, PluginSession,
+    PluginStorage, RpcBackupOps, SessionServices, HOST_SHARED_ACCOUNT, OPERATOR_ACCOUNT,
 };
 pub use setting_grants::{
     apply_setting_destinations, approve_setting_destinations, destinations_in_use,

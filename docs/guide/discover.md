@@ -5,7 +5,16 @@ track of books you want but do not own yet, across every store at once.
 
 ## Discover
 
-Discover shows rows of suggestions, each with its reason, for example:
+Discover puts one suggestion in front, with its description, its best price
+and a sample to play, and rows of more suggestions under it. The switch above
+the rows chooses how it looks, and Bookclerk remembers it for you on every
+device:
+
+- **Spotlight**: one book in front, then the rows.
+- **Shelves**: only the rows, so more books fit on the screen.
+
+Point at a cover to play a sample or add the book to your wishlist; on a touch
+screen, open the book for them. Each row has its reason, for example:
 
 - **On the wishlist**: what people in your household want, first.
 - **Finish these series**: the next book in a series you started.
@@ -37,8 +46,12 @@ Discover shows rows of suggestions, each with its reason, for example:
   store's own order (number 1 first) rather than ordered for you.
 
 Each row shows up to 20 books. When a row has more, **See all** at its
-end (and beside its heading) opens every book on it, up to 200, in pages
-you can sort by best match, newest, lowest price, shortest or longest.
+end (and beside its heading) opens every book on it, up to 200, with their
+customer ratings, series and lengths. They start in the order that suits you
+best (**For you**), or in the store's order for a store list, and you can
+sort them by newest, lowest price, shortest or longest instead. The page's
+address keeps the row and its order.
+
 No book is among the first six of two rows, so the top of the page
 never repeats itself; further along a row, a book may also appear on
 another. Store lists are the exception: they show the list as the store
@@ -83,13 +96,14 @@ wishlist, and refreshed every day. The first time you open Discover they may
 take a minute; the page shows placeholders and fills in on its own. After
 that, the rows on screen stay where they are while you browse: wishing for
 a book marks its card without moving it, and rows rebuilt in the background
-wait until you press **Refresh** or reload the page (the page says **New
-shelves are ready** when there are some). The exceptions are a change of your
+wait until you ask for them. When there are some, the page says **New
+shelves are ready**: select **Show them**, press the refresh button, or
+reload the page. The exceptions are a change of your
 preferred language, and a change to what your library lets you see: then the
 rows are replaced without asking. Rows keep their headings from one
 rebuild to the next unless another author, genre or wish clearly takes over.
-**Refresh** shows new rows that are ready, or asks for a rebuild right away
-and shows its rows when it lands.
+The refresh button beside **My taste** shows new rows that are ready, or asks
+for a rebuild right away and shows its rows when it lands.
 
 To hide rows you do not want, open **Preferences** in the account menu.
 
@@ -200,25 +214,27 @@ and a book close to several ranks higher still.
 
 ### How well a book matches
 
-In the Library, a small radar with a percentage says the same in one
-number: how well that book goes with your taste, from 0 to 100 %. It comes
-from the group the book is closest to, so a book does not have to suit all
-of your taste to score high. About 80 % and up is a strong match, and 60 % a
-good one.
+In the Library, on Discover and beside the results of a store search, a
+small radar with a percentage says the same in one number: how well that
+book goes with your taste, from 0 to 100 %. It comes from the group the book
+is closest to, so a book does not have to suit all of your taste to score
+high. About 80 % and up is a strong match, and 60 % a good one.
 
-Books you started or finished show no percentage. Neither does a book
-Bookclerk has not read closely enough yet, and nobody sees one before they
-have a taste. The number changes as you finish, rate and wish for books.
+Books you started or finished show no percentage, and on Discover and in a
+store search neither do books the library has. A book Bookclerk has not read
+closely enough yet has none either, though a store result can gain one a few
+seconds after it appears, and nobody sees one before they have a taste. The
+number changes as you finish, rate and wish for books.
 
 Series, authors and narrators have one too: the average of their books, once
 Bookclerk knows it for two or more. It is on their pages, in the Library's
 lists of them, and under **Similar series**, **Similar authors** and
 **Similar narrators**.
 
-Sort the Library by **For you** to see the best matches first, or open
-**Filters** and pick **Match with your taste** to see only good ones. To hide
-the percentages, open the account menu, then **Preferences**, and turn off
-**Show how well books match my taste**.
+Sort the Library or a store search by **For you** to see the best matches
+first, or open **Filters** and pick **Match with your taste** to see only
+good ones. To hide the percentages, open the account menu, then
+**Preferences**, and turn off **Show how well books match my taste**.
 
 ## My taste
 
@@ -252,15 +268,66 @@ Discover knows no such book.
 
 ## Search every store
 
-The search box at the top searches every store's catalog at once. Each
-recording shows up once, with where to buy it and the best current price,
-even when several stores, or one store under two publishers, sell it.
+The search box at the top of Discover searches every store's catalog at
+once. While you type, the first few books show under the box, each with its
+price and a wishlist button: select one to open its page, or press
+<kbd>Enter</kbd> (or select **See all results**) for the results page. On
+that page the results follow what you type.
+
+Each recording shows up once, with where to buy it and the best current
+price, even when several stores, or one store under two publishers, sell it.
+
+### Choose how results look
+
+Pick a layout beside the search box. Bookclerk remembers it for you on every
+device.
+
+- **Covers**: large covers with the best price, the customer rating and how
+  well the book matches your taste.
+- **List**: one line per book with its narrator, description, genres,
+  length, rating, match with your taste and best price.
+- **Prices**: what each store asks for each book, side by side, with the
+  best price marked, including stores where the search itself did not find
+  the book. A store's member price shows only when you have connected
+  an account there. The layout is missing when your account does not show
+  prices.
+
+Books in your library offer **Play** in the list and the price table, and
+other books a sample and the wishlist. Select the wishlist button again to
+take a book off your wishlist. In **Covers**, the same buttons appear when
+you point at a cover; on a touch screen, open the book for them.
+
+### Narrow the results
+
+1. Select **Filters**. On a wide screen the filters are open beside the
+   results already.
+2. Tick what you want: stores, match with your taste, customer reviews,
+   runtime, genre, author, narrator or series. Two ticks in one group show
+   books that match either; ticks in different groups must all match. Books
+   the stores give no rating stay whatever rating you pick.
+3. Under **Show**, tick **Hide books I have** to leave out books in your
+   library. **Hide Virtual Voice**, which leaves out books read by a
+   computer voice, is ticked to begin with.
+
+The number beside a choice counts the results loaded so far, and grows as
+you scroll. A store you tick is searched even if your preferences leave it
+out.
+
+The page's address keeps your search, filters and order, so you can reload
+it, bookmark it or send it to someone. Going back from a book finds the
+results where you left them. The names after the
+number of results open the pages of the authors and series that the books in
+your library belong to.
+
+### Books you already have
 
 Search also shows books your library already has. Those say **In your
 library**, or **Another edition in your library** when you have the book in
 another recording or from another store. The line names the languages you
 have the book in, such as **Another edition in your library (German)**,
 counting a second language that came inside the same audiobook file.
+
+### Prices and order
 
 Prices take the stores you have connected into account, so a member price
 counts where you are a member.
@@ -269,7 +336,8 @@ When your library has an embedding model, results sorted by relevance are
 ordered by what you asked for as well as by the stores' own ranking, so a
 description such as "a slow mystery in a small town" brings the closest
 titles of each page forward. Between results that match equally well, the
-one closer to your taste comes first. The suggestions under the search box
+one closer to your taste comes first. Sort by **For you** to order each page
+by [how well a book matches](#how-well-a-book-matches) instead. The quick results under the search box
 keep the stores' order.
 
 ## Available through a branch
