@@ -3486,6 +3486,24 @@ mod tests {
     use std::sync::OnceLock;
     use tempfile::TempDir;
 
+    /// Only a store with no sign-in that looks a title up by product id may
+    /// give its titles away.
+    #[test]
+    fn open_titles_need_a_store_with_no_sign_in() {
+        let declared = |open_titles, detail_by_product_id| {
+            let catalog = bookclerk_plugin_sdk::CatalogCapabilities {
+                open_titles,
+                detail_by_product_id,
+                ..Default::default()
+            };
+            move |mode| super::open_titles("free", mode, &catalog)
+        };
+        assert!(declared(true, true)(PortalAuthMode::None));
+        assert!(!declared(true, true)(PortalAuthMode::Password));
+        assert!(!declared(true, false)(PortalAuthMode::None));
+        assert!(!declared(false, true)(PortalAuthMode::None));
+    }
+
     fn shared_test_master_key() {
         static SHARED: OnceLock<TempDir> = OnceLock::new();
         let dir = SHARED.get_or_init(|| {
