@@ -57,6 +57,8 @@ describe("Wikidata facts", () => {
     assert.equal(facts.qid, "Q892");
     assert.deepEqual(facts.viaf, tolkien.viaf);
     assert.deepEqual(facts.isni, tolkien.isni);
+    assert.equal(facts.pseudonyms, undefined);
+    assert.deepEqual(personFacts({ ...tolkien, pseudonyms: ["Oxymore"] }).pseudonyms, ["Oxymore"]);
   });
 
   it("files a book under each identifier and a person under their author id", async () => {

@@ -567,7 +567,8 @@ to 150 GB gzip) through the same resumable decoder and keeps only
 book-related items: those with an Open Library ID (P648) or an ISBN (P212,
 P957), and the people and series they link to. It adds what Open Library
 is weak on: series and their order (P179, P1545), Wikipedia articles,
-authority ids for people (VIAF P214, ISNI P213), awards (P166), genres
+authority ids for people (VIAF P214, ISNI P213), their pen names
+(P742), awards (P166), genres
 (P136) and original publication dates (P577).
 
 `wikidata-dump.ts` reads the dump's lines. A book is an item with an ISBN
@@ -575,7 +576,8 @@ or an Open Library edition or work id; an author's Open Library id makes
 a person, not a book. Each entity keeps its English (or multilingual)
 label, English Wikipedia title, instance-of classes, identifiers,
 authors, series with their ordinals, genres, awards, the earliest
-publication date at the precision given, VIAF ids and ISNIs, and for an
+publication date at the precision given, VIAF ids, ISNIs and pen
+names, and for an
 edition item its format (print, ebook or audio, from P437, when every
 format it names agrees) and page count (P1104); deprecated statements
 are dropped. For an ISBN that both imports describe, a reader takes

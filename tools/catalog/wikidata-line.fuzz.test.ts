@@ -116,7 +116,16 @@ function firstDistinct(items: string[]): string[] {
 function checkShape(e: WikidataEntity, label: string): void {
   for (const s of [e.label, e.wikipedia])
     if (s !== undefined) assert.ok(s.length > 0 && s.length <= MAX_TEXT, `${label}: text cap`);
-  for (const l of [e.instanceOf, e.authors, e.genres, e.awards, e.viaf, e.isni, e.series]) {
+  for (const l of [
+    e.instanceOf,
+    e.authors,
+    e.genres,
+    e.awards,
+    e.viaf,
+    e.isni,
+    e.series,
+    e.pseudonyms,
+  ]) {
     assert.ok(l.length <= MAX_ITEMS, `${label}: list cap`);
   }
   for (const q of [...e.instanceOf, ...e.authors, ...e.genres, ...e.awards])
@@ -127,6 +136,8 @@ function checkShape(e: WikidataEntity, label: string): void {
   }
   for (const v of e.viaf) assert.match(v, /^[1-9]\d{0,21}$/, `${label}: viaf`);
   for (const v of e.isni) assert.match(v, /^\d{15}[\dX]$/, `${label}: isni`);
+  for (const v of e.pseudonyms)
+    assert.ok(v.length > 0 && v.length <= MAX_TEXT, `${label}: pseudonym cap`);
   if (e.published !== undefined)
     assert.match(e.published, /^\d{4}(-\d{2}(-\d{2})?)?$/, `${label}: date`);
   const keys = e.identifiers.map((i) => `${i.scheme}:${i.value}`);

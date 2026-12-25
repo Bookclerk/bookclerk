@@ -129,6 +129,8 @@ export interface PersonFacts {
   readonly viaf: readonly string[];
   /** ISNIs. */
   readonly isni: readonly string[];
+  /** Pen names Wikidata lists for them; absent when it lists none. */
+  readonly pseudonyms?: readonly string[];
 }
 
 /** Zero catalog id: facts files are keyed by identifier, not by catalog id. */
@@ -190,6 +192,7 @@ export function personFacts(person: WikidataEntity): PersonFacts {
     ...(person.wikipedia === undefined ? {} : { wikipedia: person.wikipedia }),
     viaf: person.viaf,
     isni: person.isni,
+    ...(person.pseudonyms.length === 0 ? {} : { pseudonyms: person.pseudonyms }),
   };
 }
 
