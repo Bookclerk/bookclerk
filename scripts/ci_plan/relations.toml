@@ -254,6 +254,8 @@ package = "bookclerk-observability"
 paths = [
     "fuzz/corpus/observability_settings/**",
     "fuzz/oracles/observability_settings.rs",
+    "fuzz/corpus/exponential_histogram/**",
+    "fuzz/oracles/exponential_histogram.rs",
     "fuzz/corpus/observability_query_tables/**",
     "fuzz/oracles/observability_query_tables.rs",
 ]
