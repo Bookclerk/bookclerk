@@ -3401,6 +3401,20 @@ test("the store search layout is saved for the patron", async ({ page }) => {
   await expect(page.getByRole("link", { name: /^\$2\.99 at Chirp, the best price/ })).toBeVisible();
 });
 
+test("a quick result the model had not read gets its match", async ({ page }) => {
+  await serveSamples(page, "owner");
+  await page.route("**/api/discover/taste/matches", (route) => {
+    const { books } = route.request().postDataJSON() as { books: { title: string }[] };
+    const matches = books.map((book) => (book.title.includes("Full-Cast") ? 71 : null));
+    return route.fulfill({ json: { matches, pending: false } });
+  });
+  await page.goto(APP_ORIGIN + "/discover");
+  await page.getByRole("combobox", { name: "Search store catalogs" }).fill("stevenson");
+  const quick = page.getByRole("dialog", { name: "Quick results" });
+  await expect(quick.getByText("71% match with your taste")).toBeVisible();
+  await expect(quick.getByText("92% match with your taste")).toBeVisible();
+});
+
 test("the quick results follow the arrow keys and close on Escape", async ({ page }) => {
   await serveSamples(page, "owner");
   await page.goto(APP_ORIGIN + "/discover");

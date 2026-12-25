@@ -10,6 +10,7 @@ import { catalogTitleFromHit, formatShelfBestPrice, type CatalogTitle } from "@/
 import { useKeyChanged } from "@/lib/hooks";
 import { storeSearchRequest, type StoreSearchDefaults } from "@/lib/storeSearch";
 import { MIN_SEARCH_LENGTH, newStoreSearch, queryText } from "@/lib/storeSearchAddress";
+import { followTasteMatches } from "@/lib/tasteMatches";
 import { wishlistUuidForHit } from "@/lib/wishMatch";
 
 /** How many books the quick results show. */
@@ -151,7 +152,20 @@ export function StoreSearchBox({
         rank: "store",
       })
         .then((page) => {
-          if (current) setFound({ q, hits: page.items.slice(0, QUICK_RESULTS) });
+          if (!current) return;
+          const hits = page.items.slice(0, QUICK_RESULTS);
+          setFound({ q, hits });
+          void followTasteMatches(
+            hits,
+            () => current,
+            (matches) => {
+              const marked = (hit: CatalogSearchHit) => ({
+                ...hit,
+                taste_match: matches[hit.work_key] ?? hit.taste_match,
+              });
+              setFound((prev) => (prev?.q === q ? { q, hits: prev.hits.map(marked) } : prev));
+            },
+          );
         })
         .catch(() => {
           if (current) setFound({ q, hits: [] });

@@ -22,17 +22,11 @@ import {
   type StoreSearchRequest,
 } from "@/lib/storeSearch";
 import type { StoreSearchAddress } from "@/lib/storeSearchAddress";
-import { fetchTasteMatches, matchQuery } from "@/lib/tasteMatches";
+import { followTasteMatches } from "@/lib/tasteMatches";
 import { wishlistUuidForHit } from "@/lib/wishMatch";
 
 /** Results asked for at a time. */
 const RESULTS_PAGE_SIZE = 24;
-
-/** How often the matches of one page are asked for while some are being measured. */
-const MATCH_ASKS = 5;
-
-/** How long the first repeat waits; each later one waits that much more. */
-const MATCH_PAUSE_MS = 3_000;
 
 /** The results of a store search as they come in. */
 export type StoreResults = {
@@ -128,34 +122,15 @@ export function useStoreResults(
     }
   }, []);
 
-  // Results the model has not read come without a match, which follows.
-  const measure = useCallback(async (hits: CatalogSearchHit[], at: number) => {
-    let waiting = hits.filter((hit) => hit.taste_match == null);
-    for (let ask = 0; ask < MATCH_ASKS && waiting.length > 0; ask += 1) {
-      if (ask > 0) await new Promise((done) => setTimeout(done, ask * MATCH_PAUSE_MS));
-      if (at !== generation.current) return;
-      const asked = waiting;
-      let answer;
-      try {
-        answer = await fetchTasteMatches(asked.map(matchQuery));
-      } catch {
-        // The results stand without the mark.
-        return;
-      }
-      if (at !== generation.current) return;
-      const known = answer.matches;
-      setMatches((prev) => {
-        const joined = { ...prev };
-        asked.forEach((hit, i) => {
-          const match = known[i];
-          if (match != null) joined[hit.work_key] = match;
-        });
-        return joined;
-      });
-      if (!answer.pending) return;
-      waiting = asked.filter((_, i) => known[i] == null);
-    }
-  }, []);
+  const measure = useCallback(
+    (hits: CatalogSearchHit[], at: number) =>
+      followTasteMatches(
+        hits,
+        () => at === generation.current,
+        (found) => setMatches((prev) => ({ ...prev, ...found })),
+      ),
+    [],
+  );
 
   useEffect(() => {
     if (!request) return;
