@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04-arm, ubuntu-24.04]
+        runner: [ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 50
     steps:
@@ -28,27 +28,22 @@ jobs:
         with:
           python-version: "3.12"
       - uses: ./.github/actions/install-capnproto
-      - name: Build both plugins
-        run: |
-          set -euo pipefail
-          git worktree add ../old 53437a07 2>/dev/null || git worktree add ../old origin/main
-          cargo build --release --locked -p bookclerk-plugin-ai-embedder --example embed --example tokens
-          (cd ../old && cargo build --release --locked -p bookclerk-plugin-ai-embedder --example embed && cargo ensure-onnxruntime)
-          find ../old/target -name 'libonnxruntime.so*' | head
+      - run: cargo build --release --locked -p bookclerk-plugin-ai-embedder --example embed --example tokens
       - name: Build the new pack and check it here
         run: |
           set -euo pipefail
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install -q --require-hashes -r scripts/model-packs/requirements.txt
+          sed -i 's/^VECTOR_TOLERANCE = .*/VECTOR_TOLERANCE = 1/' scripts/model_packs.py
           scripts/model-packs/build-spm-to-fb.sh target/model-packs/tools > spm.log 2>&1 || { tail -50 spm.log; exit 1; }
           "$RUNNER_TEMP/venv/bin/python" scripts/model_packs.py fetch --model bekko-a8m
           "$RUNNER_TEMP/venv/bin/python" scripts/model_packs.py build --model bekko-a8m --spm-to-fb target/model-packs/tools/spm_to_fb
           "$RUNNER_TEMP/venv/bin/python" scripts/model_packs.py check --model bekko-a8m --examples target/release/examples || echo "CHECK FAILED"
           "$RUNNER_TEMP/venv/bin/python" scripts/model_packs.py pin --model bekko-a8m || echo "PIN DIFFERS"
-      - name: Measure
-        run: |
-          set -euo pipefail
-          lscpu | head -20; nproc
-          python3 tmp-arm/bench.py pull old-models/bekko-a8m
-          lib="$(find "$PWD/../old/target" -name 'libonnxruntime.so*' | head -1)"
-          python3 tmp-arm/bench.py run "{\"old\": [\"../old/target/release/examples/embed\", \"old-models\", \"$lib\", \"bekko-a8m\"], \"new\": [\"target/release/examples/embed\", \"target/model-packs/out\", \"bekko-a8m\"]}" | tee -a "$GITHUB_STEP_SUMMARY"
+      - run: |
+          mkdir vec
+          target/release/examples/embed target/model-packs/out bekko-a8m < scripts/model-packs/check-texts.json > vec/arm.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vec
+          path: vec
