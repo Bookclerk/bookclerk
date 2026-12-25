@@ -384,7 +384,8 @@ ids of their own, outside their work's bucket.
 An entry is one source's statement about one record, and its kind names
 the source (`RECORD_SOURCES` in `records.ts`): the kinds above are Open
 Library's; Wikidata's facts about a work, an edition and a person, a
-series and a series' link to one of its works are Wikidata's; a work's or
+series, a series' link to one of its works and the format of a work's
+edition are Wikidata's; a work's or
 edition's plot and a person's bio are Wikipedia's. Three more codes (22 to 24) are kept for vested
 contributed claims, and four (26 to 29) for what audio fingerprints show
 about recordings: two editions holding the same recording, the map of
@@ -413,7 +414,10 @@ catalog id.
   book has from the work's record alone. Reading each linked edition to
   find the audio ones would take a request or more for every book, and
   the runs of cover multiply that. Only audio editions carry the entry,
-  so it adds next to nothing to the files.
+  so it adds next to nothing to the files. Wikidata's format corrects the
+  list as it corrects an edition's own: its import files the format of
+  each edition it describes under the work too (kind 36), an edition it
+  calls print or ebook leaves `audio`, and one only it calls audio joins.
 - A series is a record of its own (`{"name", "qid"}`), under an id
   derived from its Wikidata id (`wd:Q…`) as imported records derive theirs
   from Open Library keys. It lists its works through link entries, capped

@@ -28,7 +28,14 @@ import {
   openLibraryWorkId,
   type CatalogId,
 } from "./ids.ts";
-import { LINK_NAME, RECORD_BYTES, RECORD_KINDS, recordKey, type SeriesData } from "./records.ts";
+import {
+  LINK_NAME,
+  RECORD_BYTES,
+  RECORD_KINDS,
+  recordKey,
+  type EditionMediaData,
+  type SeriesData,
+} from "./records.ts";
 import type { MediaKind } from "./ol-dump.ts";
 import type { WikidataEntity } from "./wikidata-dump.ts";
 import type { PlotFact } from "./wikipedia-plot.ts";
@@ -365,15 +372,21 @@ export async function recordEntries(
   // The works the entity names, and the editions it names or its ISBNs belong to.
   const works = new Map<string, Uint8Array>();
   const editions = new Map<string, Uint8Array>();
+  // The identifiers that lead to each edition, for the audio ones.
+  const names = new Map<string, [string, string][]>();
+  const addEdition = (cid: Uint8Array, scheme: string, value: string): void => {
+    const key = recordKey(cid);
+    editions.set(key, cid);
+    names.set(key, [...(names.get(key) ?? []), [scheme, value]]);
+  };
   for (const id of entity.identifiers) {
     if (id.scheme === "isbn") {
-      for (const cid of joins.editionsOf?.(id.value) ?? []) editions.set(recordKey(cid), cid);
+      for (const cid of joins.editionsOf?.(id.value) ?? []) addEdition(cid, id.scheme, id.value);
     } else if (id.scheme === "olid" && id.value.endsWith("W")) {
       const cid = (await openLibraryWorkId(id.value)).bytes;
       works.set(recordKey(cid), cid);
     } else if (id.scheme === "olid" && id.value.endsWith("M")) {
-      const cid = (await openLibraryEditionId(id.value)).bytes;
-      editions.set(recordKey(cid), cid);
+      addEdition((await openLibraryEditionId(id.value)).bytes, id.scheme, id.value);
     }
   }
   if (works.size === 0 && editions.size === 0) return out;
@@ -418,6 +431,19 @@ export async function recordEntries(
     const work = joins.workOf?.(key);
     if (work === undefined || work.length !== 16) continue;
     const workKey = recordKey(work);
+    // The work lists its audio editions; the edition's carrier corrects it.
+    if (facts.format !== undefined) {
+      const media: EditionMediaData =
+        facts.format === "audio"
+          ? { audio: names.get(key) ?? [], media: facts.format }
+          : { media: facts.format };
+      out.push({
+        key: workKey,
+        name: JSON.stringify(media),
+        kind: RECORD_KINDS.workEditionMedia,
+        cid,
+      });
+    }
     if (!works.has(workKey) && !reached.has(workKey))
       reached.set(workKey, { cid: work, edition: cid });
   }

@@ -500,12 +500,13 @@ test("an author is found through a book, a narrator is not", async () => {
   assert.equal(seen.length, before);
 });
 
-test("rows of names under the prefix are no cover for an edition", async () => {
+test("rows of names and works under the prefix are no cover for an edition", async () => {
   const answer = fixture("lookup");
   const [prefix, rows] = Object.entries(answer.rows as Record<string, unknown[]>)[0] ?? ["", []];
   const names = Array.from({ length: 9 }, (_, i) => [
     prefix.padEnd(31, "7") + String(i),
-    TITLE_SCHEME + (i % 6),
+    // Among them LibraryThing's code, whose rows hold work ids.
+    i % 3 === 0 ? 9 : TITLE_SCHEME + (i % 6),
     String(i).repeat(32),
   ]);
   const plain = service();

@@ -9,7 +9,7 @@
  * and every call about a book goes through the same steps, so a later call
  * for its plot or its author sends what the lookup sent and adds nothing.
  */
-import { ARTICLE_LICENCE, FIRST_NAME_SCHEME, MAX_PREFIXES, SCHEMES, TITLE_SCHEME, catalogId, catalogIdHex, coverOf, foldLetters, indexKey, normalizeAsin, normalizeIsbn, normalizeOlid, openLibraryCatalogId, prefixOf, titleKey, } from "./protocol.js";
+import { ARTICLE_LICENCE, LAST_EDITION_SCHEME, MAX_PREFIXES, SCHEMES, TITLE_SCHEME, catalogId, catalogIdHex, coverOf, foldLetters, indexKey, normalizeAsin, normalizeIsbn, normalizeOlid, openLibraryCatalogId, prefixOf, titleKey, } from "./protocol.js";
 /** Most identifiers of editions one call tries, each on its own. */
 export const MAX_EDITION_TRIES = 2;
 /** Edition identifiers in the order they are tried: the likeliest known first. */
@@ -120,8 +120,9 @@ function authorIds(edition, work) {
  * @returns The run, or `undefined` when no row has the key.
  */
 function editionRun(rows, key, scheme) {
-    // Rows of names share the prefixes; one of them would be no cover here.
-    const editions = rows.filter((r) => r.scheme < FIRST_NAME_SCHEME);
+    // Rows of names and of works share the prefixes; read as an edition, one
+    // of them would be an id that does not exist and so no cover here.
+    const editions = rows.filter((r) => r.scheme <= LAST_EDITION_SCHEME);
     const at = editions.findIndex((r) => r.key === key && r.scheme === SCHEMES[scheme]);
     const row = editions[at];
     if (row === undefined)

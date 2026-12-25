@@ -168,8 +168,12 @@ export function indexKey(id: IndexedId): Promise<string> {
   return hash128(`${id.scheme}:${id.value}`);
 }
 
-/** Lowest scheme code of a name's key; the codes below name editions. */
-export const FIRST_NAME_SCHEME = 16;
+/**
+ * Highest scheme code whose rows hold an edition's id. Code 9 (LibraryThing)
+ * holds a work's, codes from 16 on are names' keys, and any other is not
+ * known to hold an edition's.
+ */
+export const LAST_EDITION_SCHEME = 8;
 
 /** Scheme code of the exact key of a title, in the same index. */
 export const TITLE_SCHEME = 16;

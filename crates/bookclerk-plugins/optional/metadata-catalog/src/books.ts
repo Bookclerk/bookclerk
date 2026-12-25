@@ -27,7 +27,7 @@ import type {
 import type { CatalogClient } from "./client.ts";
 import {
   ARTICLE_LICENCE,
-  FIRST_NAME_SCHEME,
+  LAST_EDITION_SCHEME,
   MAX_PREFIXES,
   SCHEMES,
   TITLE_SCHEME,
@@ -217,8 +217,9 @@ function editionRun(
   key: string,
   scheme: IndexedId["scheme"],
 ): EditionRun | undefined {
-  // Rows of names share the prefixes; one of them would be no cover here.
-  const editions = rows.filter((r) => r.scheme < FIRST_NAME_SCHEME);
+  // Rows of names and of works share the prefixes; read as an edition, one
+  // of them would be an id that does not exist and so no cover here.
+  const editions = rows.filter((r) => r.scheme <= LAST_EDITION_SCHEME);
   const at = editions.findIndex((r) => r.key === key && r.scheme === SCHEMES[scheme]);
   const row = editions[at];
   if (row === undefined) return undefined;
