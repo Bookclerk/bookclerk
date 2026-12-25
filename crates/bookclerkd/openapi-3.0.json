@@ -70923,7 +70923,7 @@
             }
           },
           "400": {
-            "description": "The body is not `{\"enabled\": true|false}`, or the account is not linked to this identity or is signed out. As `text/plain`, when the body is not syntactically valid JSON.",
+            "description": "The body is not `{\"enabled\": true|false}`, or the account is not linked to this identity or is signed out.",
             "content": {
               "application/json": {
                 "schema": {
@@ -70949,12 +70949,6 @@
                     }
                   }
                 }
-              },
-              "text/plain": {
-                "schema": {
-                  "type": "string"
-                },
-                "example": "Failed to parse the request body as JSON: expected value at line 1 column 1"
               }
             }
           },
@@ -70998,7 +70992,7 @@
             }
           },
           "413": {
-            "description": "The body is longer than 256 bytes. As `text/plain`, when the body is larger than 2 MB.",
+            "description": "The body is longer than 256 bytes.",
             "content": {
               "application/json": {
                 "schema": {
@@ -71007,17 +71001,11 @@
                 "example": {
                   "error": "the body is at most 256 bytes"
                 }
-              },
-              "text/plain": {
-                "schema": {
-                  "type": "string"
-                },
-                "example": "Failed to buffer the request body: length limit exceeded"
               }
             }
           },
           "415": {
-            "description": "The request did not declare an `application/json` body. As `text/plain`, when the request did not declare a JSON body.",
+            "description": "The request did not declare an `application/json` body.",
             "content": {
               "application/json": {
                 "schema": {
@@ -71031,23 +71019,6 @@
                     }
                   }
                 }
-              },
-              "text/plain": {
-                "schema": {
-                  "type": "string"
-                },
-                "example": "Expected request with `Content-Type: application/json`"
-              }
-            }
-          },
-          "422": {
-            "description": "The JSON does not fit the body: a missing field, a wrong type or an unknown shape.",
-            "content": {
-              "text/plain": {
-                "schema": {
-                  "type": "string"
-                },
-                "example": "Failed to deserialize the JSON body into the target type: missing field `enabled` at line 1 column 2"
               }
             }
           },

@@ -55,8 +55,8 @@ are never shown again, and nobody else in your household can see them.
 
 Bookclerk downloads from each store account at a gentle pace, so the store
 doesn't see a burst of downloads. On each store's card on **Accounts** a
-line shows how many automatic downloads the account had in the last day, out
-of how many it may have, and when the next one can start.
+line shows how many downloads started in the last day, your own included, out
+of how many the account may have, and when the next automatic one can start.
 
 - The pace only slows downloads Bookclerk starts on its own, such as
   auto-acquire. A book you choose to download starts right away.

@@ -1092,6 +1092,15 @@ async fn a_person_chooses_whether_their_account_is_checked_for_new_books() {
     assert!(!stored.scan_enabled);
     let (status, _, _) = call(&app, "POST", route, None, off()).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+    // The write itself checks the link: an account another identity has is left alone.
+    let account = ("test:source-libro", "reader@example.com");
+    let changed = library
+        .set_connected_scan_enabled(i64::MAX, account.0, account.1, true)
+        .await
+        .unwrap();
+    assert!(!changed);
+    let stored = library.get_account(account.0, account.1).await.unwrap();
+    assert!(!stored.unwrap().scan_enabled);
     let bad = Some(json!({"enabled": "yes"}));
     let (status, _, body) = call(&app, "POST", route, Some(&cookie), bad).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");

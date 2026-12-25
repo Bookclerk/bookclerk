@@ -1295,7 +1295,7 @@ async fn set_connection_scan(
         return Err(PortalError::bad("account not linked to this identity"));
     };
     if !library
-        .set_connected_scan_enabled(&link.plugin_key, &link.account_id, enabled)
+        .set_connected_scan_enabled(identity.id, &link.plugin_key, &link.account_id, enabled)
         .await?
     {
         return Err(PortalError::bad(

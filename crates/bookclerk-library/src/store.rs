@@ -804,20 +804,35 @@ impl LibraryStore {
     /// Sets whether scheduled scans include an account that is still
     /// connected, as the person it belongs to asked.
     ///
+    /// One batch checks the link, writes the switch and tells open Accounts
+    /// pages, so an account unlinked meanwhile is left alone.
+    ///
+    /// # Arguments
+    ///
+    /// * `identity_id` - The portal identity the account must be linked to.
+    ///
     /// # Returns
     ///
-    /// False, with nothing changed, when the account is revoked or gone: its
-    /// scanning stays off until it is connected again.
+    /// False, with nothing changed, when the account is revoked, gone or not
+    /// linked to the identity: its scanning stays off until it is connected
+    /// again.
     ///
     /// # Errors
     ///
     /// Returns an error when the write fails.
     pub async fn set_connected_scan_enabled(
         &self,
+        identity_id: i64,
         plugin_key: &str,
         account_id: &str,
         scan_enabled: bool,
     ) -> Result<bool> {
+        let linked = sea_orm::sea_query::Query::select()
+            .column(account_links::Column::AccountId)
+            .from(account_links::Entity)
+            .and_where(account_links::Column::IdentityId.eq(identity_id))
+            .and_where(account_links::Column::PluginKey.eq(plugin_key))
+            .to_owned();
         let update = accounts::Entity::update_many()
             .col_expr(
                 accounts::Column::ScanEnabled,
@@ -829,15 +844,12 @@ impl LibraryStore {
             )
             .filter(accounts::Column::PluginKey.eq(plugin_key))
             .filter(accounts::Column::AccountId.eq(account_id))
-            .filter(accounts::Column::ConnectionStatus.ne("revoked"))
-            .exec(&self.db)
-            .await
-            .map_err(LibraryError::Orm)?;
-        if update.rows_affected == 0 {
-            return Ok(false);
-        }
-        self.bump_live_topic(LiveTopic::Accounts).await?;
-        Ok(true)
+            .filter(accounts::Column::AccountId.in_subquery(linked))
+            .filter(accounts::Column::ConnectionStatus.ne("revoked"));
+        let changed = self
+            .exec_bumped(update, LiveTopic::Accounts, Bump::Always)
+            .await?;
+        Ok(changed > 0)
     }
 
     /// Mark bookstore credentials active again (after reconnect).

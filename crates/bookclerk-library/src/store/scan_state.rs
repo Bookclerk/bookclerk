@@ -37,7 +37,8 @@ pub struct ScanState {
     pub resume_token: String,
     /// When the last complete pass ended.
     pub last_complete_at: Option<DateTime<Utc>>,
-    /// Id of the pass in progress or last run; empty before the first.
+    /// Id of the pass in progress or stopped; empty before the first and
+    /// once a pass finished.
     pub pass_id: String,
     /// When the row was last written.
     pub updated_at: DateTime<Utc>,
@@ -47,16 +48,17 @@ impl ScanState {
     /// When a pass last read the whole account to its end, as well as the
     /// row can tell.
     ///
-    /// `updated_at` also moves at each page and when the state is reset, so
-    /// it counts only for a finished pass that left a token. A pass that
-    /// leaves none was complete, and one under way does not count yet.
+    /// `updated_at` also moves at each page, when a resumed pass starts over
+    /// and when the state is reset, so it counts only for a finished pass
+    /// that left a token. A pass that leaves none was complete, and one under
+    /// way or stopped (it still has its id) does not count yet.
     ///
     /// # Returns
     ///
     /// `None` before the first finished pass.
     #[must_use]
     pub fn last_read_at(&self) -> Option<DateTime<Utc>> {
-        if self.resume_cursor.is_empty() && !self.sync_token.is_empty() {
+        if self.pass_id.is_empty() && !self.sync_token.is_empty() {
             Some(self.updated_at)
         } else {
             self.last_complete_at
@@ -291,7 +293,7 @@ impl LibraryStore {
     }
 
     /// Records the end of a pass: stores the plugin's next sync token, drops
-    /// the resume cursor, and stamps `last_complete_at` for a complete pass.
+    /// the resume cursor and pass id, and stamps `last_complete_at` for a complete pass.
     /// Open Accounts pages hear of it.
     ///
     /// # Errors
@@ -308,14 +310,14 @@ impl LibraryStore {
         let (sql, mut params) = if complete {
             (
                 "UPDATE account_scan_state SET sync_token = ?, resume_cursor = '', \
-                 resume_token = '', last_complete_at = ?, updated_at = ? \
+                 resume_token = '', pass_id = '', last_complete_at = ?, updated_at = ? \
                  WHERE plugin_key = ? AND account_id = ?",
                 vec![batch::text(sync_token), batch::text(&now)],
             )
         } else {
             (
                 "UPDATE account_scan_state SET sync_token = ?, resume_cursor = '', \
-                 resume_token = '', updated_at = ? \
+                 resume_token = '', pass_id = '', updated_at = ? \
                  WHERE plugin_key = ? AND account_id = ?",
                 vec![batch::text(sync_token)],
             )
@@ -756,6 +758,15 @@ mod tests {
             // A delta counts too; a reset goes back to what is known.
             store.finish_scan_pass("p", "a", "t2", false).await.unwrap();
             assert!(read_at().await.expect("read") >= complete);
+            // A later pass that stopped and then failed from its start again
+            // read nothing to the end, though the old token is still there.
+            for cursor in ["page-2", ""] {
+                store
+                    .save_scan_checkpoint("p", "a", cursor, "", "pass-2")
+                    .await
+                    .unwrap();
+                assert_eq!(read_at().await, Some(complete), "stopped at {cursor:?}");
+            }
             store.reset_scan_state("p", "a").await.unwrap();
             assert_eq!(read_at().await, Some(complete));
         }

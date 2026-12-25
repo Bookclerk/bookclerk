@@ -17,30 +17,43 @@ fn held(id: &str, kind: &str, acquire_status: AcquireStatus, played: bool) -> He
     }
 }
 
+/// A begun work, with or without a position here.
+fn heard(played_here: bool) -> WorkListening {
+    WorkListening {
+        is_started: true,
+        played_here,
+        ..WorkListening::default()
+    }
+}
+
 #[test]
 fn a_downloaded_narration_does_not_make_a_wished_dramatisation_playable() {
     let wanted = track("dramatisation");
     let read = held("read", "narration", AcquireStatus::Acquired, true);
     assert_eq!(
-        arrival(Some(&wanted), std::slice::from_ref(&read), true),
+        arrival(
+            Some(&wanted),
+            std::slice::from_ref(&read),
+            Some(&heard(true))
+        ),
         None
     );
 
     // Bought, not downloaded; the narration's state and place say nothing.
     let bought = held("cast", "dramatisation", AcquireStatus::NotAcquired, false);
     let editions = [read.clone(), bought];
-    let at = arrival(Some(&wanted), &editions, true).unwrap();
+    let at = arrival(Some(&wanted), &editions, Some(&heard(true))).unwrap();
     assert_eq!(at.acquire_status, AcquireStatus::NotAcquired);
     assert_eq!(at.play_edition_id, None);
     assert!(!at.is_started);
 
     let stored = held("cast", "dramatisation", AcquireStatus::Acquired, false);
     let editions = [read, stored];
-    let at = arrival(Some(&wanted), &editions, true).unwrap();
+    let at = arrival(Some(&wanted), &editions, Some(&heard(true))).unwrap();
     assert_eq!(at.play_edition_id.as_deref(), Some("cast"));
     assert!(!at.is_started, "the listener heard the narration only");
     // A wish naming no recording takes either.
-    let any = arrival(None, &editions, false).unwrap();
+    let any = arrival(None, &editions, None).unwrap();
     assert_eq!(any.play_edition_id.as_deref(), Some("read"));
     assert!(any.is_started);
 }
@@ -54,8 +67,18 @@ fn another_players_report_counts_when_only_the_wished_recording_is_held() {
         false,
     )];
     let wanted = track("dramatisation");
-    assert!(arrival(Some(&wanted), &editions, true).unwrap().is_started);
-    assert!(!arrival(Some(&wanted), &editions, false).unwrap().is_started);
+    // Played here, but not in this edition: another one, since removed.
+    assert!(
+        !arrival(Some(&wanted), &editions, Some(&heard(true)))
+            .unwrap()
+            .is_started
+    );
+    assert!(
+        arrival(Some(&wanted), &editions, Some(&heard(false)))
+            .unwrap()
+            .is_started
+    );
+    assert!(!arrival(Some(&wanted), &editions, None).unwrap().is_started);
 }
 
 #[test]
@@ -64,7 +87,7 @@ fn a_stored_ebook_has_arrived_and_cannot_be_played() {
         is_audio: false,
         ..held("text", "narration", AcquireStatus::Acquired, false)
     };
-    let at = arrival(None, &[ebook], false).unwrap();
+    let at = arrival(None, &[ebook], None).unwrap();
     assert_eq!(at.acquire_status, AcquireStatus::Acquired);
     assert_eq!(at.play_edition_id, None);
 }

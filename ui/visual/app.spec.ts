@@ -3777,6 +3777,18 @@ test("the Wishlist plays an arrived book, opens a book's page and adds a wish", 
 
   // Held, as in startPlaying: the samples have no audio.
   await page.route(/\/api\/playback\/sessions\/[^/]+\/stream\//, () => {});
+  // With the wished recording gone since, no other is played in its place.
+  const work = /\/api\/library\/works\/[^/]+$/;
+  await page.route(work, (route) => {
+    const { pathname } = new URL(route.request().url());
+    const detail = answer("owner", "GET", pathname, null)!.json as { editions: object[] };
+    const editions = detail.editions.map((edition) => ({ ...edition, id: "another" }));
+    return route.fulfill({ json: { ...detail, editions } });
+  });
+  await ready.getByRole("button", { name: /^Play / }).click();
+  await expect(page.getByRole("alert")).toContainText("is no longer on this server");
+  await page.unroute(work);
+
   const streaming = page.waitForRequest(/\/stream\//);
   await ready.getByRole("button", { name: /^Play / }).click();
   await streaming;
@@ -3873,6 +3885,27 @@ test("My taste shows the stores' closest books, and wishes for one from its page
   await page.goBack();
   await expect(page).toHaveURL(/\/taste$/);
   await expect(shelf).toBeVisible();
+  expect(problems).toEqual([]);
+});
+
+test("My taste shows the stores' books once the server has worked them out", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "the same at every size; runs once");
+  await page.clock.install();
+  const { problems } = await serveSamples(page, "owner");
+  let reads = 0;
+  await page.route("**/api/discover/recommendations*", (route) => {
+    reads += 1;
+    if (reads > 1) return route.fallback();
+    return route.fulfill({ json: { state: "preparing", shelves: [] } });
+  });
+  await page.goto(APP_ORIGIN + "/taste");
+  const shelf = page.getByRole("region", { name: "Closest to your taste at the stores" });
+  await expect.poll(() => reads).toBe(1);
+  await expect(shelf).toHaveCount(0);
+  await page.clock.runFor(31_000);
+  await expect(shelf.getByRole("listitem").first()).toBeVisible();
   expect(problems).toEqual([]);
 });
 

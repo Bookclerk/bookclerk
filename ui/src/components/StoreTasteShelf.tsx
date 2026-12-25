@@ -7,11 +7,18 @@ import { useBookChanges, useOpenBook } from "@/lib/bookNav";
 import { bookRouteFor } from "@/lib/bookRoute";
 import type { CatalogTitle } from "@/lib/catalogTitle";
 import { useLoad, useNewestRead } from "@/lib/hooks";
+import { useLiveRefresh } from "@/lib/live";
 import { closestToTaste, type TasteFind } from "@/lib/storeTaste";
 import { followPrices } from "@/lib/wishlist";
 
 /** Most books the shelf shows. */
 const SHELF_BOOKS = 20;
+
+/** Delay between re-reads of a feed the server is still building, in ms. */
+const UNFINISHED_POLL_MS = 15_000;
+
+/** The same delay while the live socket is open and tells of the feed itself. */
+const UNFINISHED_OPEN_POLL_MS = 30_000;
 
 /**
  * The books Discover knows at the stores that match the viewer's taste
@@ -21,6 +28,8 @@ const SHELF_BOOKS = 20;
 export function StoreTasteShelf() {
   const [finds, setFinds] = useState<TasteFind[]>([]);
   const [prices, setPrices] = useState<ReadonlyMap<string, string>>(new Map());
+  // The server is still building the feed, and nothing matches so far.
+  const [waiting, setWaiting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const openBookPage = useOpenBook();
   const startRead = useNewestRead();
@@ -32,6 +41,7 @@ export function StoreTasteShelf() {
       if (!isNewest()) return;
       const found = closestToTaste(feed, wishes, SHELF_BOOKS);
       setFinds(found);
+      setWaiting(found.length === 0 && feed.state !== "ready");
       const named = found.map(({ title }) => ({ ...title, entry_key: title.work_key }));
       await followPrices(named, fetchPurchaseHints, isNewest, (lines) =>
         setPrices((shown) => new Map([...shown, ...lines])),
@@ -42,6 +52,11 @@ export function StoreTasteShelf() {
   }, [startRead]);
   useLoad(read);
   useBookChanges(() => void read());
+  useLiveRefresh(["discover"], read, {
+    enabled: waiting,
+    pollMs: UNFINISHED_POLL_MS,
+    openPollMs: UNFINISHED_OPEN_POLL_MS,
+  });
   // A page that is gone shows no late answer.
   useEffect(() => () => void startRead(), [startRead]);
 

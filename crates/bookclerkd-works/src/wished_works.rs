@@ -10,7 +10,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use axum::http::HeaderMap;
-use bookclerk_library::{furthest_acquire, AcquireStatus, HeldEdition, TitleRequestRecord};
+use bookclerk_library::{
+    furthest_acquire, AcquireStatus, HeldEdition, TitleRequestRecord, WorkListening,
+};
 use serde::Serialize;
 
 use crate::api::AppState;
@@ -34,9 +36,11 @@ pub struct WishArrivalJson {
 ///
 /// # Arguments
 ///
-/// * `work_heard` - Whether the caller has begun or finished the work. Other
-///   players tell the work and not the recording, so this counts only when
-///   every held edition is one the wish is for.
+/// * `listening` - How far the caller is in the work. Other players tell the
+///   work and not the recording, so for a wish that names a recording this
+///   counts only when every held edition is one the wish is for, and the
+///   caller has played none of the work here (a position says which edition
+///   was heard, also one the library no longer holds).
 ///
 /// # Returns
 ///
@@ -44,17 +48,21 @@ pub struct WishArrivalJson {
 fn arrival(
     wanted: Option<&bookclerk_library::RecordingTrack>,
     held: &[HeldEdition],
-    work_heard: bool,
+    listening: Option<&WorkListening>,
 ) -> Option<WishArrivalJson> {
     let wished: Vec<&HeldEdition> = held.iter().filter(|e| e.answers(wanted)).collect();
     let acquire_status = furthest_acquire(wished.iter().copied())?;
     let play = wished
         .iter()
         .find(|e| e.is_audio && e.acquire_status == AcquireStatus::Acquired);
+    let work_heard = listening.is_some_and(|work| {
+        (work.is_started || work.is_finished)
+            && (wanted.is_none() || (!work.played_here && wished.len() == held.len()))
+    });
     Some(WishArrivalJson {
         acquire_status,
         play_edition_id: play.map(|e| e.edition_id.clone()),
-        is_started: wished.iter().any(|e| e.played) || (work_heard && wished.len() == held.len()),
+        is_started: work_heard || wished.iter().any(|e| e.played),
     })
 }
 
@@ -107,11 +115,8 @@ pub async fn wish_arrivals(
     Ok(wishes
         .iter()
         .filter_map(|wish| {
-            let heard = listening
-                .get(&wish.work_id)
-                .is_some_and(|work| work.is_started || work.is_finished);
             let held = held.get(&wish.work_id)?;
-            let arrival = arrival(wish.recording.as_ref(), held, heard)?;
+            let arrival = arrival(wish.recording.as_ref(), held, listening.get(&wish.work_id))?;
             Some((wish.uuid.clone(), arrival))
         })
         .collect())
