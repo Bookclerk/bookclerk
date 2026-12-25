@@ -192,6 +192,8 @@ describe("findPressedSample", () => {
     const player = choices();
     const failed = () => Promise.reject(new Error("offline"));
     await expect(findPressedSample(player, failed)).rejects.toThrow("offline");
+    // The book that plays may go on to the next again.
+    expect(player.drop).toHaveBeenCalledOnce();
     const late = findPressedSample(player, () => {
       player.claim();
       return failed();

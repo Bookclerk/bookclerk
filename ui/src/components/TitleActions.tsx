@@ -12,7 +12,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { detailIdentityKey } from "@/lib/bookDetail";
 import type { CatalogTitle } from "@/lib/catalogTitle";
-import { findSample, storeSampleFallback } from "@/lib/sample";
+import { findPressedSample, findSample, storeSampleFallback } from "@/lib/sample";
 import { useKeyChanged } from "@/lib/hooks";
 import type { SampleState } from "@/lib/samplePlayer";
 import { titleDetailFromCatalog } from "@/lib/titleDetail";
@@ -73,7 +73,9 @@ function useSampleButton(title: CatalogTitle): SampleButton {
     const player = webSamplePlayer();
     if (mine) {
       // Going on with this one stands over a sample still being looked up.
-      if (status !== "playing" && status !== "loading") webPlayer().claim();
+      if (status !== "playing" && status !== "loading") {
+        webPlayer().drop(webPlayer().claim());
+      }
       player.toggle();
       return;
     }
@@ -84,14 +86,13 @@ function useSampleButton(title: CatalogTitle): SampleButton {
       isbn: title.isbn,
       store_editions: title.store_editions,
     };
-    // Another sample or book chosen while this one is looked up stands.
-    const latest = webPlayer().claim();
     setLook("looking");
-    findSample(null, query)
+    // Another sample or book chosen while this one is looked up stands.
+    findPressedSample(webPlayer(), () => findSample(null, query))
       .then((sample) => {
         if (showing.current !== key) return;
         setLook(sample ? "idle" : "none");
-        if (!sample || !latest()) return;
+        if (!sample || sample === "overtaken") return;
         player.play({
           key,
           title: title.title,
