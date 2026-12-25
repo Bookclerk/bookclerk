@@ -2,12 +2,13 @@
 //!
 //! One rule for every PostgreSQL connection Bookclerk opens: TLS, except to
 //! loopback. A URL that names another machine gets a verified TLS connection
-//! unless it asks for a weaker check by name, and never a cleartext one:
+//! unless it asks by name for a weaker one, which the host logs a warning
+//! about ([`PgTransport::warning`]):
 //!
 //! | `sslmode` | Loopback | Another machine |
 //! | --- | --- | --- |
 //! | absent, `allow`, `prefer` | no TLS | [`PgTls::VerifyFull`] |
-//! | `disable` | no TLS | refused |
+//! | `disable` | no TLS | no TLS |
 //! | `require` | [`PgTls::Unverified`] | [`PgTls::Unverified`] |
 //! | `require` with `sslrootcert` | [`PgTls::VerifyFull`] | [`PgTls::VerifyFull`] |
 //! | `verify-ca`, `verify-full` | [`PgTls::VerifyFull`] | [`PgTls::VerifyFull`] |
@@ -44,8 +45,9 @@ pub enum PgTransportError {
     NoServer,
     /// `sslmode` holds a value PostgreSQL does not define.
     UnknownSslMode,
-    /// `sslmode=disable` for a server on another machine (its host name).
-    CleartextRefused(String),
+    /// `PGHOSTADDR` is set, and nothing would notice that it leads to another
+    /// server than the one the URL names (its host name).
+    AmbientAddress(String),
     /// `sslrootcert` names a file. The host replaces the path in its own
     /// configuration with the certificate, so a path left here came from
     /// somewhere else, such as another host's settings.
@@ -62,11 +64,10 @@ impl std::fmt::Display for PgTransportError {
             Self::UnknownSslMode => {
                 f.write_str("unknown sslmode in the PostgreSQL URL (use verify-full or require)")
             }
-            Self::CleartextRefused(host) => write!(
+            Self::AmbientAddress(host) => write!(
                 f,
-                "sslmode=disable is refused for `{host}`: PostgreSQL on another machine needs \
-                 TLS. Remove sslmode to verify the server's certificate, or see the TLS section \
-                 of docs/server/database.md"
+                "PGHOSTADDR is set and would replace the address of `{host}`, whose certificate \
+                 is not checked; unset it, or put hostaddr=<address> in the PostgreSQL URL"
             ),
             Self::RootCertPath => f.write_str(
                 "sslrootcert in the PostgreSQL URL names a file that was not read; set the URL \
@@ -87,7 +88,7 @@ impl From<PgTransportError> for DbErr {
 /// The TLS a PostgreSQL connection uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PgTls {
-    /// Cleartext, only ever to loopback.
+    /// Cleartext: loopback, or `sslmode=disable` in the URL.
     Off,
     /// Encrypted, but any certificate is accepted (`sslmode=require`), so
     /// someone who can redirect the connection can still read it.
@@ -177,10 +178,7 @@ impl PgTransport {
             .filter(|host| !is_loopback(host));
         let tls = match (mode.as_deref(), remote) {
             (None | Some("allow" | "prefer"), Some(_)) => PgTls::VerifyFull,
-            (None | Some("allow" | "prefer" | "disable"), None) => PgTls::Off,
-            (Some("disable"), Some(host)) => {
-                return Err(PgTransportError::CleartextRefused(host.clone()))
-            }
+            (None | Some("allow" | "prefer"), None) | (Some("disable"), _) => PgTls::Off,
             (Some("require"), _) if !names_roots => PgTls::Unverified,
             (Some("require" | "verify-ca" | "verify-full"), _) => PgTls::VerifyFull,
             (Some(_), _) => return Err(PgTransportError::UnknownSslMode),
@@ -230,6 +228,51 @@ impl PgTransport {
         self.tls
     }
 
+    /// What is weak about this connection, for the log; `None` when nothing
+    /// is. The host logs it: the database guest has no log of its own.
+    #[must_use]
+    pub fn warning(&self) -> Option<&'static str> {
+        let remote = self
+            .target
+            .as_ref()
+            .is_some_and(|(host, _)| !is_loopback(host));
+        match self.tls {
+            PgTls::Off if remote => Some(
+                "the PostgreSQL connection to another machine is not encrypted \
+                 (sslmode=disable): anyone on the network between can read the password and the \
+                 data. Turn on TLS on the server and remove sslmode",
+            ),
+            PgTls::Unverified => Some(
+                "the PostgreSQL server's certificate is not checked (sslmode=require); remove \
+                 sslmode, or add sslrootcert=<file> for a private authority",
+            ),
+            PgTls::Off | PgTls::VerifyFull => None,
+        }
+    }
+
+    /// Refuses an address from the environment that this connection would
+    /// follow without noticing.
+    ///
+    /// # Arguments
+    ///
+    /// * `ambient` - The environment names an address (`PGHOSTADDR`).
+    ///
+    /// # Errors
+    ///
+    /// [`PgTransportError::AmbientAddress`] when `ambient` is set, the URL
+    /// names the server only by name, and no certificate check would tell a
+    /// different server apart.
+    pub fn check_ambient_address(&self, ambient: bool) -> Result<(), PgTransportError> {
+        match (&self.target, self.tls) {
+            (Some((host, _)), PgTls::Off | PgTls::Unverified)
+                if ambient && self.pinned_address(true).is_none() =>
+            {
+                Err(PgTransportError::AmbientAddress(host.clone()))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Sets this transport on sqlx options parsed from [`Self::url`].
     ///
     /// # Arguments
@@ -277,8 +320,8 @@ impl PgTransport {
     /// # Returns
     ///
     /// The target when it is an address, and a loopback address for
-    /// `localhost` when `ambient`. Another machine's name needs none: its
-    /// certificate is what identifies it.
+    /// `localhost` when `ambient`. Another machine's name gets none: its
+    /// certificate identifies it, or [`Self::check_ambient_address`] refuses.
     fn pinned_address(&self, ambient: bool) -> Option<IpAddr> {
         let (host, _) = self.target.as_ref()?;
         address_of(host).or_else(|| {
@@ -303,10 +346,17 @@ impl PgTransport {
         if !tls_failed || self.tls == PgTls::Off {
             return err;
         }
+        // Only a server that has no TLS: one with a bad certificate may be an
+        // impostor, which is no reason to send it the password in cleartext.
+        let without = if err.to_string().contains("does not support TLS") {
+            ". On a network you trust, sslmode=disable connects without TLS"
+        } else {
+            ""
+        };
         DbErr::Conn(RuntimeErr::Internal(format!(
             "no TLS connection to the PostgreSQL server `{}`: {err}. The server must \
              offer TLS with a certificate from a trusted authority; for a private authority add \
-             sslrootcert=<file> to the URL (see the TLS section of docs/server/database.md)",
+             sslrootcert=<file> to the URL (see the TLS section of docs/server/database.md){without}",
             self.server_name
         )))
     }
@@ -414,6 +464,7 @@ mod tests {
             assert_eq!(tls(url), Ok(PgTls::VerifyFull), "{url}");
         }
         let at = |query: &str| tls(&format!("postgres://u:p@db.example.com/db?{query}"));
+        assert_eq!(at("sslmode=disable"), Ok(PgTls::Off));
         assert_eq!(at("sslmode=require"), Ok(PgTls::Unverified));
         assert_eq!(at("sslmode=verify-ca"), Ok(PgTls::VerifyFull));
         assert_eq!(at("sslmode=verify-full"), Ok(PgTls::VerifyFull));
@@ -451,10 +502,6 @@ mod tests {
     #[test]
     fn refusals_never_repeat_the_password() {
         let refused = [
-            (
-                "postgres://u:hunter2@db.example.com/db?sslmode=disable",
-                PgTransportError::CleartextRefused("db.example.com".into()),
-            ),
             (
                 "postgres://u:hunter2@db/db?sslmode=hunter2",
                 PgTransportError::UnknownSslMode,
@@ -515,6 +562,51 @@ mod tests {
             Some(Path::new("/run/pg"))
         );
         assert!(matches!(options.get_ssl_mode(), PgSslMode::VerifyFull));
+    }
+
+    #[test]
+    fn only_a_weaker_connection_to_another_machine_warns() {
+        let warning = |url: &str| {
+            PgTransport::from_url(url)
+                .expect(url)
+                .warning()
+                .unwrap_or_default()
+        };
+        for url in [
+            "postgres://u@db/db?sslmode=disable",
+            "postgres://u@localhost/db?sslmode=disable&hostaddr=10.0.0.5",
+        ] {
+            assert!(warning(url).contains("not encrypted"), "{url}");
+        }
+        assert!(warning("postgres://u@db/db?sslmode=require").contains("not checked"));
+        for url in [
+            "postgres://u@db/db",
+            "postgres://u@localhost/db?sslmode=disable",
+            "postgres:///db?host=/run/pg&sslmode=disable",
+        ] {
+            assert_eq!(warning(url), "", "{url}");
+        }
+    }
+
+    #[test]
+    fn an_address_from_the_environment_is_refused_where_no_certificate_is_checked() {
+        let check = |url: &str, ambient| {
+            PgTransport::from_url(url)
+                .expect(url)
+                .check_ambient_address(ambient)
+        };
+        for mode in ["disable", "require"] {
+            let url = format!("postgres://u:hunter2@db/db?sslmode={mode}");
+            assert_eq!(check(&url, false), Ok(()));
+            let err = check(&url, true).expect_err("refused");
+            assert_eq!(err, PgTransportError::AmbientAddress("db".into()));
+            assert!(!err.to_string().contains("hunter2"), "{err}");
+            // The URL's own address wins over the environment's.
+            assert_eq!(check(&format!("{url}&hostaddr=10.0.0.5"), true), Ok(()));
+        }
+        for url in ["postgres://u@db/db", "postgres://u@localhost/db"] {
+            assert_eq!(check(url, true), Ok(()), "{url}");
+        }
     }
 
     /// `PGHOSTADDR` must not move a connection that was judged by its URL.
@@ -595,6 +687,12 @@ mod tests {
             assert!(text.contains("sslrootcert"), "{text}");
             assert!(text.contains("db.example.com"), "{text}");
             assert!(!text.contains("hunter2"), "{text}");
+            // A bad certificate is no reason to go without one.
+            assert_eq!(
+                text.contains("sslmode=disable"),
+                text.contains("does not support TLS"),
+                "{text}"
+            );
         }
         let text = t.explain(conn(Error::PoolTimedOut)).to_string();
         assert!(!text.contains("sslrootcert"), "{text}");

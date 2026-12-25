@@ -40,7 +40,7 @@ Other clients pick aws-lc-rs through their features:
 ## PostgreSQL
 
 `bookclerk_db_exec::pg_transport` decides how every PostgreSQL connection
-travels: TLS, except to loopback. The database guest and
+travels: TLS, except to loopback or when the URL says `sslmode=disable`. The database guest and
 `bookclerk export postgres` both build their sqlx options with it, and the
 host reads the address it grants the guest with the same code, so a URL
 means one thing everywhere. The rule itself is under

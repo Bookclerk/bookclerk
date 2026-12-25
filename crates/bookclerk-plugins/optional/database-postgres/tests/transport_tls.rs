@@ -222,10 +222,6 @@ async fn connect(url: &str, host: &str) -> (String, Vec<Seen>) {
         .await
         .expect_err("the fixture refuses every sign-in")
         .to_string();
-    if err.contains("is refused") {
-        let seen = gateway.seen.lock().unwrap().remove(host);
-        return (err, seen.unwrap_or_default());
-    }
     // The client can give up before the fixture has written down why.
     for _ in 0..500 {
         if let Some(seen) = gateway.seen.lock().unwrap().remove(host) {
@@ -306,13 +302,17 @@ async fn a_remote_server_without_tls_is_refused_before_the_sign_in() {
     let (err, seen) = connect("postgres://u:pw@plain.example:7030/db", "plain.example").await;
     assert_eq!(seen, vec![Seen::TlsDeclined], "{err}");
     assert!(err.contains("does not support TLS"), "{err}");
+    assert!(err.contains("sslmode=disable"), "{err}");
+}
+
+#[tokio::test]
+async fn a_remote_server_is_reached_without_tls_only_when_the_url_says_so() {
     let (err, seen) = connect(
         "postgres://u:pw@plain.disabled:7031/db?sslmode=disable",
         "plain.disabled",
     )
     .await;
-    assert_eq!(seen, vec![], "nothing is dialled: {err}");
-    assert!(err.contains("sslmode=disable is refused"), "{err}");
+    assert_eq!(seen, vec![Seen::CleartextStartup], "{err}");
 }
 
 #[tokio::test]

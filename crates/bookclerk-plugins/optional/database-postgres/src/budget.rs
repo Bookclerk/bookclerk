@@ -26,7 +26,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use bookclerk_db_exec::pg_transport::{PgTls, PgTransport};
+use bookclerk_db_exec::pg_transport::PgTransport;
 use bookclerk_db_guest::ConnectionLanes;
 use bookclerk_plugin_abi::{PostgresConnectionBudget, MIN_POOL_CONNECTIONS};
 use sea_orm::sqlx::{self, PgConnection, Row};
@@ -212,13 +212,6 @@ impl ConnectionBudget {
     /// Returns when the URL is refused or cannot be mediated, or the first
     /// connection fails.
     pub async fn connect_library(&self, url: &str) -> Result<DatabaseConnection, DbErr> {
-        if PgTransport::from_url(url)?.tls() == PgTls::Unverified {
-            tracing::warn!(
-                plugin = "postgres",
-                "sslmode=require encrypts the PostgreSQL connection but accepts any certificate; \
-                 use sslmode=verify-full, with sslrootcert for a private authority"
-            );
-        }
         self.connect(
             url,
             self.settings.library,

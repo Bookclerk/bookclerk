@@ -15,7 +15,7 @@ use std::path::PathBuf;
 
 use anyhow::Context as _;
 use bookclerk_config::Config;
-use bookclerk_db_exec::pg_transport::{PgTls, PgTransport};
+use bookclerk_db_exec::pg_transport::PgTransport;
 use bookclerk_library::{content_kind_to_classic, AcquireStatus};
 use clap::{Args, ValueEnum};
 use sqlx::{AssertSqlSafe, Connection as _, PgConnection};
@@ -108,17 +108,15 @@ fn read_url(file: Option<&std::path::Path>) -> anyhow::Result<Zeroizing<String>>
 ///
 /// # Errors
 ///
-/// Returns when the URL is refused (cleartext to another machine) or the
-/// connection fails.
+/// Returns when the URL is refused, when `PGHOSTADDR` would replace a server
+/// whose certificate is not checked, or when the connection fails.
 async fn connect(url: &str) -> anyhow::Result<PgConnection> {
     use sea_orm::{DbErr, RuntimeErr};
 
     let transport = PgTransport::from_url(url)?;
-    if transport.tls() == PgTls::Unverified {
-        tracing::warn!(
-            "the PostgreSQL server's certificate is not checked (sslmode=require); remove \
-             sslmode, or add sslrootcert=<file> for a private authority"
-        );
+    transport.check_ambient_address(std::env::var_os("PGHOSTADDR").is_some())?;
+    if let Some(warning) = transport.warning() {
+        tracing::warn!("{warning}");
     }
     let options = transport
         .url()
@@ -834,15 +832,14 @@ mod tests {
         }
     }
 
-    /// A server on another machine is refused in cleartext before anything
-    /// is dialled.
+    /// A URL the TLS rule cannot judge is refused before anything is dialled.
     #[tokio::test]
-    async fn a_cleartext_export_to_another_machine_is_refused() {
-        let err = super::connect("postgres://u:hunter2@db.example.com/lib?sslmode=disable")
+    async fn an_export_with_an_unread_certificate_path_is_refused() {
+        let err = super::connect("postgres://u:hunter2@db.example.com/lib?sslrootcert=ca.pem")
             .await
             .unwrap_err()
             .to_string();
-        assert!(err.contains("sslmode=disable is refused"), "{err}");
+        assert!(err.contains("names a file that was not read"), "{err}");
         assert!(!err.contains("hunter2"), "{err}");
     }
 
