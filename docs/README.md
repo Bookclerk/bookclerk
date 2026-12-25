@@ -132,6 +132,7 @@ Build and agent conventions for this repository live in
 - [Edition chapters](adr/edition-chapters.md): chapters belong to the edition, each source's list is a claim, and Bookclerk's aligned result wins unless an Administrator edits or pins
 - [Audio streams](adr/audio-streams.md): every audio stream of a file (languages, commentary, qualities) is recorded and kept, one row per stream
 - [Cover fingerprints](adr/cover-fingerprints.md): a 64-bit perceptual hash of every processed cover, stored per image and found by band lookups
+- [Audio fingerprints](adr/audio-fingerprints.md): an acoustic fingerprint of every stored audio file, computed in the background from the media worker's decoded samples
 - [Patron scopes and linked sign-in](adr/patron-scopes.md): which part of the library a Member sees, and how a linked server's permissions follow one authority
 - [Desktop window identity](adr/desktop-window-identity.md): the window is the person signed in to the computer, named by a per-account profile
 - [Store sign-in from apps](adr/store-sign-in-from-apps.md): a clerk or the desktop app opens a store's sign-in in the system browser, and a `bookclerk://` link only brings the app back

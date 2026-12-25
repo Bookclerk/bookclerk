@@ -316,6 +316,10 @@ pub fn claimant_may_run(claimant: Claimant, job: &JobRecord) -> bool {
     if job.kind == JobKind::FileProbe {
         return claimant == Claimant::Local;
     }
+    // A fingerprint walk reads the same rows and writes their prints.
+    if job.kind == JobKind::FileFingerprint {
+        return claimant == Claimant::Local;
+    }
     // A store sync merges the patron's reading state in the library
     // database with the store's.
     if job.kind == JobKind::PersonalSync {

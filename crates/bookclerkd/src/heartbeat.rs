@@ -133,6 +133,7 @@ async fn beat(
             crate::library_index::queue_rebuild_if_missing(state).await;
             crate::library_index::refresh_marked_taste_rows(state).await;
             crate::file_probes::queue_file_probe_if_due(state, &node_id).await;
+            crate::file_fingerprints::queue_file_fingerprint_if_due(state, &node_id).await;
         }
         // The libraries this node is a branch of share what its budget
         // fits now.

@@ -1934,6 +1934,13 @@ pub enum JobKind {
     /// whose destinations it reads; it runs only on a node that holds the
     /// library database.
     FileProbe,
+    /// Fingerprint the audio files on one node's destinations that have no
+    /// current acoustic fingerprint (`file_fingerprint`): each file's audio
+    /// is decoded by the confined media worker and its print stored
+    /// (`docs/adr/audio-fingerprints.md`). Pinned by
+    /// [`JobPayload::node_id`] to the node whose destinations it reads; it
+    /// runs only on a node that holds the library database.
+    FileFingerprint,
     /// Place the ISBNs of store feed entries under their works
     /// (`edition_lookup`): asks the metadata providers'
     /// `MetadataProvider.editions` about the due rows of the lookup queue,
@@ -1964,7 +1971,7 @@ pub enum JobKind {
 impl JobKind {
     /// Every kind, in declaration order; the SQL plans derive their kind
     /// lists from it so a new kind cannot be left unclaimable.
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 27] = [
         Self::Scan,
         Self::Acquire,
         Self::ListenSync,
@@ -1986,6 +1993,7 @@ impl JobKind {
         Self::NotifySend,
         Self::ChapterAlign,
         Self::FileProbe,
+        Self::FileFingerprint,
         Self::EditionLookup,
         Self::PassageLookup,
         Self::PersonLookup,
@@ -2018,6 +2026,7 @@ impl JobKind {
             Self::NotifySend => "notify_send",
             Self::ChapterAlign => "chapter_align",
             Self::FileProbe => "file_probe",
+            Self::FileFingerprint => "file_fingerprint",
             Self::EditionLookup => "edition_lookup",
             Self::PassageLookup => "passage_lookup",
             Self::PersonLookup => "person_lookup",
@@ -2051,6 +2060,7 @@ impl JobKind {
             "notify_send" => Some(Self::NotifySend),
             "chapter_align" => Some(Self::ChapterAlign),
             "file_probe" => Some(Self::FileProbe),
+            "file_fingerprint" => Some(Self::FileFingerprint),
             "edition_lookup" => Some(Self::EditionLookup),
             "passage_lookup" => Some(Self::PassageLookup),
             "person_lookup" => Some(Self::PersonLookup),
@@ -2246,6 +2256,11 @@ impl JobKind {
             // One queued or running probe walk per node.
             Self::FileProbe => format!(
                 "file_probe:node={}",
+                payload.node_id.as_deref().unwrap_or("-")
+            ),
+            // One queued or running fingerprint walk per node.
+            Self::FileFingerprint => format!(
+                "file_fingerprint:node={}",
                 payload.node_id.as_deref().unwrap_or("-")
             ),
             // One queued or running sync per work and store account: the

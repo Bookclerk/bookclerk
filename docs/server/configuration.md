@@ -83,6 +83,7 @@ Environment variables win over `config.toml`. Settings the database owns
 | `BOOKCLERK_MEDIA_WORKERS` | Concurrent codec jobs (`0` means one per core, up to 8) |
 | `BOOKCLERK_MEDIA_ISOLATION` | `required`, `best-effort` or `off` |
 | `BOOKCLERK_MEDIA_WORKER` | Path to `bookclerk-media-worker` |
+| `BOOKCLERK_MEDIA_FINGERPRINTS` | `true` or `false`: whether stored audio is [fingerprinted](media.md#audio-fingerprints) in the background (default `true`) |
 | `BOOKCLERK_PLUGIN_DIRS` | Extra plugin search folders (an OS path list) |
 | `BOOKCLERK_PLUGIN_ISOLATION` | `required`, `best-effort` or `off`, for plugins |
 | `BOOKCLERK_PLUGIN_JAIL` | Path to `bookclerk-jail` |
@@ -476,13 +477,16 @@ and `config/config.example.toml`.
 workers = 0             # 0 derives one per core, capped at 8
 isolation = "required"  # required | best-effort | off
 # worker_bin = "/usr/local/bin/bookclerk-media-worker"
+fingerprints = true     # fingerprint stored audio in the background
 ```
 
 Decoding, encoding and packaging run in `bookclerk-media-worker` child
 processes, each confined to the paths its job declared. `required`
 refuses media work when the jail doesn't engage, `off` runs the worker
 unconfined, and every mode needs the worker installed. A reload applies changes to new jobs and lets the
-old pool drain, so no restart is needed. See [Media worker](media.md).
+old pool drain, so no restart is needed. `fingerprints` turns the
+background [audio fingerprint](media.md#audio-fingerprints) walk on or
+off. See [Media worker](media.md).
 
 ## Upload limits
 

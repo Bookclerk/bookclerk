@@ -294,7 +294,12 @@ pub use store::{
         EditionExpectation, EvidenceCheck, EvidenceSource, EvidenceVerdict, MismatchReason,
         MAX_EVIDENCE_SOURCE_ID_BYTES, MAX_REVIEW_PAGE,
     },
-    fallback_work_key, furthest_acquire,
+    fallback_work_key,
+    file_fingerprints::{
+        FilePrint, FilePrintState, NewFilePrint, UnprintedFile, MAX_PRINT_SEGMENTS,
+        MAX_PRINT_SEGMENT_BYTES,
+    },
+    furthest_acquire,
     genre_listings::GenreListing,
     group_by_track, inject_dispatch_page_failures,
     library_model::{

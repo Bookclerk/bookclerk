@@ -237,6 +237,7 @@ stateDiagram-v2
 | `ingest_batch` | `ingest_batch:batch={id}` | `network` | `run_ingest_batch` on the node that holds the upload's bytes (pinned by `payload.node_id`; never handed to a branch) |
 | `personal_sync` | `personal_sync:work={id}:store={plugin key}:account={id}` | `network` | `run_personal_sync` on a node that runs the account's storefront: syncs one patron's place, ratings, review, shelf and wish of one work with the store (see [Store sync](../server/stores.md#store-sync)); parks itself with `defer_job` while the store asks to be left alone or a branch refreshes the account's sign-in |
 | `file_probe` | `file_probe:node={id}` | `network` | `run_file_probe` on the node it is pinned to (no network; probes the audio files on its destinations that have no probe, see [What a stored file's row says](../server/media.md#what-a-stored-files-row-says)) |
+| `file_fingerprint` | `file_fingerprint:node={id}` | `network` | `run_file_fingerprint` on the node it is pinned to (no network; fingerprints the probed audio files on its destinations that have no current print, see [Audio fingerprints](../server/media.md#audio-fingerprints)); queued at priority -10, so every other waiting job is claimed first |
 | `chapter_align` | `chapter_align:edition={id}` | `network` | `run_chapter_align` on a node that holds the library database; the edition is `payload.title` (see [Aligning chapters to a copy](../server/playback.md#aligning-chapters-to-a-copy)) |
 
 `plugin_scheduled` jobs aren't enqueued through the API. Each daemon's cron
@@ -324,6 +325,14 @@ expression yet. It walks those files in pages and skips one it
 cannot read, so the next day's job tries it again, then links those
 streams (see [A file in several
 languages](../server/media.md#a-file-in-several-languages)).
+
+A `file_fingerprint` job is pinned to one node as well. With
+`media.fingerprints` on, the heartbeat queues one every other beat while
+a destination deployed on the node holds a probed audio file with no
+current print. One job works for at most two minutes and ends, so a long
+first walk runs as many short jobs with other work in between. After a
+walk that fingerprinted nothing (no media worker, or a destination that
+did not answer) the node waits a day before it queues another.
 
 Reserved classes (no worker in this release): `media`, `transcription`,
 `indexing`.

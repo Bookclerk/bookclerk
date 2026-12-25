@@ -299,6 +299,7 @@ pub async fn run(
                 "media.worker_bin = {}",
                 helper_bin(&config.media.worker_bin)
             );
+            println!("media.fingerprints = {}", config.media.fingerprints);
             println!("plugins.isolation = {}", config.plugins.isolation.as_str());
             println!(
                 "plugins.jail_bin = {}",
@@ -1318,6 +1319,7 @@ fn lookup(config: &Config, key: &str) -> Option<String> {
         "media.workers" => config.media.workers.to_string(),
         "media.isolation" => config.media.isolation.as_str().to_string(),
         "media.worker_bin" => helper_bin(&config.media.worker_bin),
+        "media.fingerprints" => config.media.fingerprints.to_string(),
         "plugins.isolation" => config.plugins.isolation.as_str().to_string(),
         "plugins.webhooks" => config.plugins.webhooks.as_str().to_string(),
         "plugins.jail_bin" => helper_bin(&config.plugins.jail_bin),

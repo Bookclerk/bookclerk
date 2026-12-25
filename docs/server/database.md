@@ -1423,6 +1423,19 @@ library holds as works, expressions and editions:
   empty when unknown, as for a copy taken from another library. They are
   written with the file, so a run that stops before the copy is recorded
   doesn't lose them.
+- `edition_file_fingerprints`: the acoustic fingerprint of a stored audio
+  file, one row per `(destination, storage_key, stream_index)`, made by
+  the `file_fingerprint` job (see [Audio
+  fingerprints](media.md#audio-fingerprints)). `written_at` copies the
+  file row's stamp when the file was read, and a row whose stamp differs
+  from its file's is stale. `status` is `ok`, or `unreadable` for audio
+  the media worker could not decode. An `ok` row holds the `algorithm`
+  (`chromaprint-1`), the number of `hashes`, the audio's `duration_ms`,
+  the number of `segments` and a `digest` (SHA-256 of the hashes, the
+  same for any two files with the same decoded audio). The hashes are in
+  `edition_file_fingerprint_segments`, one row per run of at most 2,048
+  hashes (`seq` from 0, `data` in Chromaprint's compressed form, at most
+  25,348 bytes). Both tables' rows go with their file row.
 - `edition_copies`: each output copy of an edition on each destination,
   one row per copy (`copy_format` and `copy_quality`, spelled as in
   `edition_files`; both empty when the row names none, as for an upload

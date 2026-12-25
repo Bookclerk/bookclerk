@@ -1,0 +1,481 @@
+//! The `file_fingerprint` job: compute the acoustic fingerprint of the
+//! audio files on one node's destinations that have none
+//! (`docs/adr/audio-fingerprints.md`).
+//!
+//! A fingerprint needs the whole file decoded, so nothing on the acquire
+//! path waits for it. Every other heartbeat (once a minute) a node with
+//! `media.fingerprints` on checks whether a destination deployed on it
+//! holds a probed audio file with no current print and, when one does,
+//! queues a `file_fingerprint` job pinned to this node, below every other
+//! job's priority. The job walks those files in `(destination,
+//! storage_key)` order. For each it opens the confined media worker's PCM
+//! stream over the destination's ranged reads
+//! ([`bookclerk_media::MediaPool::open_pcm`]), feeds the samples to
+//! [`bookclerk_fingerprint::Recorder`] and stores the print. No audio is
+//! parsed in this process: without a worker the walk stops.
+//!
+//! A node runs few jobs at a time, and a library's first walk may have
+//! thousands of books to decode, so one job works for at most
+//! [`SLICE`] and then ends; the next beat queues the next slice, after
+//! whatever else was waiting. A print is stored only while the file row
+//! still carries the `written_at` the walk read, so a file replaced while
+//! it was decoded keeps no print of the old bytes. Audio the worker cannot
+//! decode is recorded as unreadable and not read again until the file is
+//! rewritten; a file that could not be fetched is left for a later walk.
+//! When a walk gets nothing done (no worker, a destination offline), the
+//! node waits [`IDLE_INTERVAL`] before the next.
+
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use bookclerk_fingerprint::{Recorder, ALGORITHM, MAX_PRINT_HASHES};
+use bookclerk_library::{
+    EnqueueJobSpec, JobKind, JobPayload, JobTrigger, LibraryStore, NewFilePrint, UnprintedFile,
+};
+use bookclerk_media::{MediaError, MediaPool};
+use chrono::Utc;
+use tracing::{debug, warn};
+
+use crate::api::AppState;
+use crate::job_handler::JobExecCtx;
+use crate::jobs::{admit, job_cancelled, queue_limits, AdmitJob};
+use crate::node_api::uploads::{owner_destinations, OwnerDestination};
+use crate::samples::StoredFile;
+
+/// How long one job works before it ends and lets other jobs run.
+const SLICE: Duration = Duration::from_secs(120);
+
+/// How long a node waits after a walk that fingerprinted nothing before it
+/// queues another: the cause (no media worker, a destination offline)
+/// rarely clears within minutes.
+const IDLE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Rows read per page of the walk.
+const PAGE: u64 = 16;
+
+/// How long a row must stand unchanged before the walk reads its file, as
+/// for probes: a row written moments ago may name a file about to be
+/// replaced.
+const SETTLE: Duration = Duration::from_secs(60 * 60);
+
+/// Decoded chunks that may wait for the recorder before the reader of the
+/// worker's stream pauses.
+const CHUNK_QUEUE: usize = 4;
+
+/// Claim priority of a walk: below the default of 0, so anything else
+/// waiting is claimed first.
+const PRIORITY: i64 = -10;
+
+/// When this process may queue its next walk after one that got nothing
+/// done; `None` when the last walk made progress or none ran.
+static IDLE_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Sets or clears the wait after an idle walk.
+fn set_idle_until(until: Option<Instant>) {
+    *IDLE_UNTIL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = until;
+}
+
+/// Whether the wait after an idle walk is still running.
+fn idle() -> bool {
+    IDLE_UNTIL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .is_some_and(|until| Instant::now() < until)
+}
+
+/// The `written_before` cutoff for rows that have stood unchanged for
+/// `settle`.
+fn settled_before(settle: Duration) -> String {
+    chrono::Duration::from_std(settle)
+        .map(|d| Utc::now() - d)
+        .unwrap_or_else(|_| Utc::now())
+        .to_rfc3339()
+}
+
+/// The payload of `node_id`'s fingerprint walk.
+fn walk_payload(node_id: &str) -> JobPayload {
+    JobPayload {
+        trigger: JobTrigger::Scheduler,
+        node_id: Some(node_id.to_owned()),
+        ..JobPayload::default()
+    }
+}
+
+/// The ids of `destinations`.
+fn destination_ids(destinations: &[OwnerDestination]) -> Vec<String> {
+    destinations.iter().map(|d| d.id.clone()).collect()
+}
+
+/// Admits a `file_fingerprint` job pinned to `node_id`.
+///
+/// # Returns
+///
+/// The admission outcome; a walk already queued or running for the node
+/// is a [`AdmitJob::Duplicate`].
+///
+/// # Errors
+///
+/// Returns the admission error.
+pub(crate) async fn enqueue_file_fingerprint(
+    state: &AppState,
+    node_id: &str,
+) -> anyhow::Result<AdmitJob> {
+    let (max_pending, max_attempts) = queue_limits(state).await;
+    admit(
+        state,
+        EnqueueJobSpec {
+            kind: JobKind::FileFingerprint,
+            payload: walk_payload(node_id),
+            priority: PRIORITY,
+            max_attempts,
+            max_pending,
+            run_after: None,
+        },
+    )
+    .await
+}
+
+/// Queues a fingerprint walk for `node_id` when `media.fingerprints` is on,
+/// the last walk did not come up empty within [`IDLE_INTERVAL`], and a
+/// destination deployed here holds a probed audio file with no current
+/// print (one that has stood for [`SETTLE`]). The heartbeat calls it once
+/// its beat is recorded.
+///
+/// # Arguments
+///
+/// * `state` - The daemon.
+/// * `node_id` - This node.
+#[doc(hidden)]
+pub async fn queue_file_fingerprint_if_due(state: &AppState, node_id: &str) {
+    queue_file_fingerprint_settled(state, node_id, SETTLE).await;
+}
+
+/// [`queue_file_fingerprint_if_due`] for rows that have stood for `settle`.
+async fn queue_file_fingerprint_settled(state: &AppState, node_id: &str, settle: Duration) {
+    if !state.config.read().await.media.fingerprints || idle() {
+        return;
+    }
+    let Ok(destinations) = owner_destinations(state).await else {
+        // No destination deployed here: nothing this node could read.
+        return;
+    };
+    let library = state.library_snapshot().await;
+    match library
+        .unprinted_audio_files(
+            &destination_ids(&destinations),
+            ALGORITHM,
+            &settled_before(settle),
+            None,
+            1,
+        )
+        .await
+    {
+        Ok(rows) if rows.is_empty() => return,
+        Ok(_) => {}
+        Err(err) => {
+            warn!(error = %err, "could not look for audio files without a fingerprint");
+            return;
+        }
+    }
+    match enqueue_file_fingerprint(state, node_id).await {
+        Ok(AdmitJob::Created(id)) => debug!(job_id = %id, "fingerprint walk queued"),
+        Ok(AdmitJob::Duplicate(_)) => {}
+        Ok(AdmitJob::QueueFull) => warn!("job queue is full; fingerprint walk not queued"),
+        Err(err) => warn!(error = %err, "could not queue the fingerprint walk"),
+    }
+}
+
+/// What the walk did with one file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Printed {
+    /// The print is stored.
+    Stored,
+    /// The worker could not decode the audio; recorded, not read again
+    /// until the file is rewritten.
+    Unreadable,
+    /// The file could not be fetched or the worker failed; a later walk
+    /// tries again.
+    Skipped,
+    /// The key changed hands, left, or was written again since the page
+    /// was read.
+    Moved,
+    /// There is no confined media worker: no file can be decoded.
+    NoWorker,
+}
+
+/// Why a file's audio gave no print.
+#[derive(Debug)]
+enum Unprinted {
+    /// The audio cannot be decoded, or is longer than a print holds.
+    Unreadable(String),
+    /// A fetch or the worker failed; the file itself may be fine.
+    Transient(String),
+    /// There is no confined media worker.
+    NoWorker,
+}
+
+impl From<MediaError> for Unprinted {
+    fn from(err: MediaError) -> Self {
+        match err {
+            MediaError::NotIsolated { .. } => Self::NoWorker,
+            MediaError::Native(_) | MediaError::Mp4(_) => Self::Unreadable(err.to_string()),
+            MediaError::InputMissing(_)
+            | MediaError::OutputMissing(_)
+            | MediaError::Worker { .. }
+            | MediaError::Cover(_)
+            | MediaError::Tags(_)
+            | MediaError::Archive(_)
+            | MediaError::Io(_)
+            | MediaError::Other(_) => Self::Transient(err.to_string()),
+        }
+    }
+}
+
+/// A print with the length of the audio it was made from.
+struct Recorded {
+    /// The hashes.
+    print: bookclerk_fingerprint::Print,
+    /// Length of the decoded audio, in milliseconds.
+    duration_ms: u64,
+}
+
+/// Decodes the file at `source` through `pool`'s media worker and
+/// fingerprints its audio.
+///
+/// # Errors
+///
+/// [`Unprinted`] for audio that cannot be decoded or fetched, and for a
+/// missing worker.
+async fn record(pool: &MediaPool, size: u64, source: StoredFile) -> Result<Recorded, Unprinted> {
+    let mut stream = pool.open_pcm(size, 0, source).await?;
+    let header = stream.header();
+    // The recorder is not `Send` and takes about a millisecond a chunk,
+    // so it lives on a blocking thread and is fed through a short queue.
+    let (chunks, mut queued) = tokio::sync::mpsc::channel::<Vec<i16>>(CHUNK_QUEUE);
+    let recording = bookclerk_config::task::spawn_blocking(move || {
+        let mut recorder = Recorder::new(header.sample_rate, header.channels)
+            .map_err(|err| Unprinted::Unreadable(err.to_string()))?;
+        while let Some(chunk) = queued.blocking_recv() {
+            recorder.push(&chunk);
+            if recorder.hashes() > MAX_PRINT_HASHES {
+                return Err(Unprinted::Unreadable(
+                    "the audio is longer than a fingerprint holds".to_owned(),
+                ));
+            }
+        }
+        Ok(recorder.finish())
+    });
+    let mut frames = 0_u64;
+    let per_frame = u64::from(header.channels.max(1));
+    let mut failed = None;
+    while let Some(chunk) = stream.next_chunk().await {
+        match chunk {
+            Ok(chunk) => {
+                frames += u64::try_from(chunk.len()).unwrap_or(u64::MAX) / per_frame;
+                if chunks.send(chunk).await.is_err() {
+                    // The recorder gave up; its result says why.
+                    break;
+                }
+            }
+            Err(err) => {
+                failed = Some(Unprinted::from(err));
+                break;
+            }
+        }
+    }
+    drop(chunks);
+    let print = recording
+        .await
+        .map_err(|err| Unprinted::Transient(format!("the recorder stopped: {err}")))?;
+    if let Some(failed) = failed {
+        return Err(failed);
+    }
+    let print = print?;
+    if print.hashes().is_empty() {
+        return Err(Unprinted::Unreadable(
+            "the audio is too short to fingerprint".to_owned(),
+        ));
+    }
+    let duration_ms = frames.saturating_mul(1000) / u64::from(header.sample_rate.max(1));
+    Ok(Recorded { print, duration_ms })
+}
+
+/// Fingerprints one file from `destination` through `pool` and stores what
+/// it found.
+///
+/// # Errors
+///
+/// Returns the library error of a failed write.
+async fn print_one(
+    pool: &MediaPool,
+    library: &LibraryStore,
+    destination: &OwnerDestination,
+    file: &UnprintedFile,
+) -> bookclerk_library::Result<Printed> {
+    let key = file.storage_key.as_str();
+    let size = match destination.backend.head(key).await {
+        Ok(Some(head)) => head.size,
+        Ok(None) => return Ok(Printed::Skipped),
+        Err(err) => {
+            debug!(destination = %destination.id, key, error = %err, "could not stat a file to fingerprint");
+            return Ok(Printed::Skipped);
+        }
+    };
+    let source = StoredFile {
+        backend: destination.backend.clone_box(),
+        key: key.to_owned(),
+    };
+    let recorded = match record(pool, size, source).await {
+        Ok(recorded) => recorded,
+        Err(Unprinted::NoWorker) => return Ok(Printed::NoWorker),
+        Err(Unprinted::Transient(reason)) => {
+            debug!(destination = %destination.id, key, reason, "could not fingerprint a stored file");
+            return Ok(Printed::Skipped);
+        }
+        Err(Unprinted::Unreadable(reason)) => {
+            debug!(destination = %destination.id, key, reason, "a stored file's audio cannot be fingerprinted");
+            return Ok(
+                if library
+                    .mark_file_fingerprint_unreadable(file, ALGORITHM)
+                    .await?
+                {
+                    Printed::Unreadable
+                } else {
+                    Printed::Moved
+                },
+            );
+        }
+    };
+    let segments = recorded.print.segments();
+    let digest = hex::encode(recorded.print.digest());
+    let print = NewFilePrint {
+        algorithm: ALGORITHM,
+        hashes: u64::try_from(recorded.print.hashes().len()).unwrap_or(u64::MAX),
+        duration_ms: recorded.duration_ms,
+        digest: &digest,
+        segments: &segments,
+    };
+    Ok(if library.store_file_fingerprint(file, &print).await? {
+        Printed::Stored
+    } else {
+        Printed::Moved
+    })
+}
+
+/// Runs a `file_fingerprint` job on the node it is pinned to.
+///
+/// # Arguments
+///
+/// * `state` - The daemon.
+/// * `ctx` - The claim, for progress and cancellation.
+///
+/// # Returns
+///
+/// A one-line summary for the job row.
+///
+/// # Errors
+///
+/// Fails when the job is cancelled or the library cannot be read or
+/// written; the next walk picks up the files left.
+#[doc(hidden)]
+pub async fn run_file_fingerprint(
+    state: &AppState,
+    ctx: Option<&JobExecCtx>,
+) -> anyhow::Result<String> {
+    walk_file_fingerprints(state, ctx, &bookclerk_media::pool(), SETTLE, SLICE).await
+}
+
+/// Running totals of one walk.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Totals {
+    /// Prints stored.
+    stored: u64,
+    /// Files recorded as unreadable.
+    unreadable: u64,
+    /// Files left for a later walk.
+    skipped: u64,
+    /// Files that changed while they were read.
+    moved: u64,
+}
+
+impl Totals {
+    /// The one-line summary, with how the walk ended.
+    fn summary(self, ending: &str) -> String {
+        format!(
+            "{} file(s) fingerprinted, {} could not be decoded, {} left for later, \
+             {} changed hands; {ending}",
+            self.stored, self.unreadable, self.skipped, self.moved
+        )
+    }
+}
+
+/// [`run_file_fingerprint`] over rows that have stood for `settle`, decoding
+/// through `pool`, for at most `slice`.
+async fn walk_file_fingerprints(
+    state: &AppState,
+    ctx: Option<&JobExecCtx>,
+    pool: &MediaPool,
+    settle: Duration,
+    slice: Duration,
+) -> anyhow::Result<String> {
+    let started = Instant::now();
+    let written_before = settled_before(settle);
+    let library = state.library_snapshot().await;
+    let destinations = owner_destinations(state).await?;
+    let ids = destination_ids(&destinations);
+    let mut after: Option<(String, String)> = None;
+    let mut totals = Totals::default();
+    let ending = 'walk: loop {
+        if job_cancelled(ctx, &library).await {
+            anyhow::bail!("cancelled");
+        }
+        let page = library
+            .unprinted_audio_files(
+                &ids,
+                ALGORITHM,
+                &written_before,
+                after.as_ref().map(|(d, k)| (d.as_str(), k.as_str())),
+                PAGE,
+            )
+            .await?;
+        let Some(last) = page.last() else {
+            break "done";
+        };
+        after = Some((last.destination.clone(), last.storage_key.clone()));
+        for file in &page {
+            if started.elapsed() >= slice {
+                break 'walk "more remain";
+            }
+            if ctx.is_some_and(JobExecCtx::is_cancelled) {
+                anyhow::bail!("cancelled");
+            }
+            let Some(destination) = destinations.iter().find(|d| d.id == file.destination) else {
+                continue;
+            };
+            match print_one(pool, &library, destination, file).await? {
+                Printed::Stored => totals.stored += 1,
+                Printed::Unreadable => totals.unreadable += 1,
+                Printed::Skipped => totals.skipped += 1,
+                Printed::Moved => totals.moved += 1,
+                Printed::NoWorker => break 'walk "no confined media worker",
+            }
+        }
+        if let Some(ctx) = ctx {
+            let _ = library
+                .set_job_progress(&ctx.fence, &totals.summary("working"))
+                .await;
+        }
+    };
+    // A walk that changed nothing would repeat as it is on the next beat.
+    set_idle_until(
+        (totals.stored + totals.unreadable == 0 && (totals.skipped > 0 || ending != "done"))
+            .then(|| Instant::now() + IDLE_INTERVAL),
+    );
+    Ok(totals.summary(ending))
+}
+
+#[cfg(test)]
+#[path = "file_fingerprints_tests.rs"]
+mod tests;

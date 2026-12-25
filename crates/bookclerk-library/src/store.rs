@@ -8153,6 +8153,7 @@ test_visible_mod! {
     mod edition_copies;
     mod edition_enrichment;
     mod edition_files;
+    mod file_fingerprints;
     mod entity_pages;
     mod stream_expressions;
     mod follow_request;

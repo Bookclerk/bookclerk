@@ -109,6 +109,12 @@ const UPKEEP: Record<string, JobWords> = {
     "Inspected stored files",
     "Inspecting stored files",
   ),
+  file_fingerprint: words(
+    "Fingerprint stored audio",
+    "Fingerprinting stored audio",
+    "Fingerprinted stored audio",
+    "Fingerprinting stored audio",
+  ),
   edition_lookup: words(
     "Match editions to books",
     "Matching editions to books",
