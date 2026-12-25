@@ -149,7 +149,7 @@ describe("Wikidata import object", () => {
     const o = fakeObject(() => new Response("ok"), {
       phase: "copying",
       generation: "wd-1",
-      manifest: { generation: "wd-1", files: [] },
+      manifest: { generation: "wd-1", files: [], records: [] },
       next: 0,
     });
     await onStop.call(o.self);
@@ -197,7 +197,15 @@ describe("Wikidata scheduled start", () => {
   it("knows the job's output keys", () => {
     assert.ok(isFactObjectKey(FACTS_MANIFEST_KEY));
     assert.ok(isFactObjectKey("wikidata/wd-1/000-000.parquet"));
-    for (const bad of ["wikidata/../x", "records/manifest.json", "wikidata/wd-1/0-0.parquet", ""])
+    assert.ok(isFactObjectKey("wikidata/wd-1/records/000-000.parquet"));
+    for (const bad of [
+      "wikidata/../x",
+      "records/manifest.json",
+      "wikidata/wd-1/0-0.parquet",
+      "wikidata/wd-1/records/records/000-000.parquet",
+      "wikidata/wd-1/other/000-000.parquet",
+      "",
+    ])
       assert.ok(!isFactObjectKey(bad), bad);
   });
 });
