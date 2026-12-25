@@ -946,22 +946,31 @@ test("similar authors come from the server again while it still reads books", as
   const sample = answer("owner", "GET", path, null, undefined, "role=author")!.json as {
     similar: object[];
   };
+  // One more author with each read, so the list says which answer the page has.
+  const authors = [
+    ...sample.similar,
+    ...["Edith Nesbit", "Bram Stoker"].map((name, i) => ({
+      ...sample.similar[1],
+      id: `ctb-extra-${i}`,
+      name,
+    })),
+  ];
   let reads = 0;
   await page.route(`**${path}?role=author`, (route) => {
     reads += 1;
     return route.fulfill({
-      json: { ...sample, pending: true, similar: sample.similar.slice(0, reads) },
+      json: { ...sample, pending: true, similar: authors.slice(0, reads) },
     });
   });
   await page.goto(APP_ORIGIN + "/authors/ctb-h-g-wells");
   const similar = page.getByRole("region", { name: "Similar authors" });
   await expect(similar.getByRole("listitem")).toHaveCount(1);
-  await page.clock.fastForward(5_000);
-  await expect(similar.getByRole("listitem")).toHaveCount(2);
-  // It stops asking after a few reads, though the server is never done.
-  for (const n of [3, 4]) {
+  // The page sets its next timer when an answer arrives, so each answer is
+  // on the page before the clock moves on. It stops asking after a few
+  // reads, though the server is never done.
+  for (const n of [2, 3, 4]) {
     await page.clock.fastForward(5_000);
-    await expect.poll(() => reads).toBe(n);
+    await expect(similar.getByRole("listitem")).toHaveCount(n);
   }
   await page.clock.fastForward(60_000);
   expect(reads).toBe(4);
