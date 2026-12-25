@@ -1,0 +1,15 @@
+{
+  "page": "https://www.editeur.org/151/Thema/",
+  "files": [
+    {
+      "name": "20261020_Thema_v1.7_en.json",
+      "url": "https://www.editeur.org/files/Thema/1.7/en/20261020_Thema_v1.7_en.json",
+      "sha256": "852641e00bf009b8ad547cde7c72170c10b200eeadbc606d59b70f625dd2ddde"
+    },
+    {
+      "name": "BISAC 2025 to Thema 1.6 Mapping_Public.xlsx",
+      "url": "https://www.editeur.org/files/Thema/BISAC%202025%20to%20Thema%201.6%20Mapping_Public.xlsx",
+      "sha256": "b3404fc14f8593a9a73606ac697f2e0598810253701a9b0e80311c9482c54cdf"
+    }
+  ]
+}

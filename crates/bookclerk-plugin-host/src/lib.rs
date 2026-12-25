@@ -127,7 +127,7 @@ pub use authority::{
 };
 pub use bookclerk_plugin_catalog::host_bookclerk_target;
 pub use bookclerk_plugin_manifest::{
-    derive_setting_destination, DestinationScope, SettingDestination, TcpGrant,
+    derive_setting_destination, DestinationScope, Scope, ScopeRequest, SettingDestination, TcpGrant,
 };
 pub use bookclerk_plugin_sdk::{JobCheckpoint, JobInvocationLease, JobOutcome};
 pub use bucket_binding::{
@@ -135,31 +135,32 @@ pub use bucket_binding::{
 };
 pub use bundled_platform::install_bundled_platform_plugins;
 pub use consent::{
-    active_processes_for, ai_task_grant, bucket_grant, canonical_event_filter, consent_request,
-    consent_request_alias, consent_summary, consumers_cover, cores_to_percent, cron_grant,
-    database_binding_name, effective_cpu_cores, effective_cpu_rate_percent,
-    effective_disk_budget_bytes, effective_disk_mib, effective_extra_processes, effective_grant,
-    effective_memory_mib, format_cpu_cores, grant_covers, grant_has_binding, grant_revision,
-    grant_within_ceiling, granted_buckets, granted_consumers_from_manifest,
+    active_processes_for, ai_task_grant, bucket_grant, consent_request, consent_request_alias,
+    consent_summary, cores_to_percent, cron_grant, database_binding_name, effective_cpu_cores,
+    effective_cpu_rate_percent, effective_disk_budget_bytes, effective_disk_mib,
+    effective_extra_processes, effective_grant, effective_memory_mib, format_cpu_cores,
+    grant_covers, grant_has_binding, grant_revision, grant_within_ceiling, granted_buckets,
     granted_database_bindings, granted_host_env, granted_host_files, granted_jobs_from_manifest,
-    granted_queue_consumers, host_cpu_cores_max, host_cpu_rate_max, host_env_grant,
-    host_file_grant, host_overlay_config_digest, inject_workerd_grant_env, is_platform_envelope,
-    jail_process_overhead, network_compatible, node_logical_cpus, overlay_host_implied_network,
-    pending_structural, percent_to_cores, queue_consumer_grant, queue_producer_grant,
-    reapprove_grant, reconcile_host_overlay_authority, require_binding, require_grant,
+    granted_queue_consumers, granted_webhook_responders, host_cpu_cores_max, host_cpu_rate_max,
+    host_env_grant, host_file_grant, host_overlay_config_digest, inject_workerd_grant_env,
+    is_platform_envelope, jail_process_overhead, missing_required_scopes, network_compatible,
+    node_logical_cpus, overlay_host_implied_network, pending_structural, percent_to_cores,
+    queue_consumer_grant, queue_producer_grant, reapprove_grant, reasked_scopes,
+    reconcile_host_overlay_authority, refuse_scopes, require_binding, require_grant, scope_granted,
     spawn_config_for_grant, spawn_grant, validate_approved_grant, validate_described_capabilities,
     validate_described_config_options, validate_described_media, validated_bucket_targets,
-    validated_host_file_targets, windows_session_active_processes, BucketTarget,
-    GrantedEventConsumer, PendingStructural, PluginGrant, PluginGrantStore, SettingNetworkOverlay,
-    AI_TASK_BINDING_PREFIX, BUCKET_BINDING_PREFIX, GRANTS_FILE, GRANT_SCHEMA_VERSION,
-    HOST_ENV_BINDING_PREFIX, HOST_FILE_BINDING_PREFIX, KNOWN_HOST_BINDINGS,
+    validated_host_file_targets, webhook_respond_grant, windows_session_active_processes,
+    BucketTarget, EventAccess, PendingStructural, PluginGrant, PluginGrantStore,
+    SettingNetworkOverlay, AI_TASK_BINDING_PREFIX, BUCKET_BINDING_PREFIX, GRANTS_FILE,
+    GRANT_SCHEMA_VERSION, HOST_ENV_BINDING_PREFIX, HOST_FILE_BINDING_PREFIX, KNOWN_HOST_BINDINGS,
     MAX_HOST_FILE_TARGET_LEN, PENDING_HEADER, PLUGIN_JAIL_ACTIVE_PROCESSES_MAX,
     PLUGIN_JAIL_CPU_CORES_DEFAULT, PLUGIN_JAIL_CPU_RATE_DEFAULT, PLUGIN_JAIL_CPU_RATE_MAX,
     PLUGIN_JAIL_EXTRA_PROCESSES_DEFAULT, PLUGIN_JAIL_EXTRA_PROCESSES_MAX,
     PLUGIN_JAIL_MEMORY_MIB_DEFAULT, PLUGIN_JAIL_MEMORY_MIB_MAX, PLUGIN_STATE_BUDGET_MIB_DEFAULT,
     PLUGIN_STATE_BUDGET_MIB_MAX, QUEUE_CONSUMER_BINDING_PREFIX, QUEUE_PRODUCER_BINDING_PREFIX,
-    WINDOWS_SESSION_PROCESS_BASELINE, WORKERD_GRANT_CPU_MS_ENV, WORKERD_GRANT_DOMAINS_ENV,
-    WORKERD_GRANT_NETWORK_MODE_ENV, WORKERD_GRANT_POLICY_ENV, WORKERD_GRANT_SUBREQUESTS_ENV,
+    WEBHOOK_RESPOND_BINDING_PREFIX, WINDOWS_SESSION_PROCESS_BASELINE, WORKERD_GRANT_CPU_MS_ENV,
+    WORKERD_GRANT_DOMAINS_ENV, WORKERD_GRANT_NETWORK_MODE_ENV, WORKERD_GRANT_POLICY_ENV,
+    WORKERD_GRANT_SUBREQUESTS_ENV,
 };
 pub use crates_io::search_crates_io;
 pub use db_stream::DbStream;
@@ -182,8 +183,7 @@ pub use enrollment::{
 };
 pub use error::{ErrorDetails, PluginError, Result};
 pub use event_publisher::{
-    granted_event_subscriptions, manifest_event_subscriptions, EventOutbox, EventReaders,
-    OutboxEventPublisher,
+    granted_event_subscriptions, without_identity, EventOutbox, EventReaders, OutboxEventPublisher,
 };
 pub use host::{
     backup_adapter_id, capture_live_binding_units, database_connect_bindings,
@@ -205,11 +205,12 @@ pub use ingress::{
     BrokeredOrigin, IngressHost, LibraryOrigin, OriginUpgrade, INGRESS_HEALTH_INTERVAL,
 };
 pub use install::{
-    add_package_version, enroll_version, grant_covers_version, host_artifact, install_plugin_key,
-    install_version, is_sha256_hex, materialize_owner_version, materialize_version,
-    open_installed_plugin, sweep_version_cache, version_cache_path, version_cache_root,
-    version_consent_request, version_grant, Activate, AddedVersion, InstallRequest,
-    InstalledVersion, VersionRequest, VERSION_CACHE_DIR, VERSION_CACHE_GRACE,
+    add_package_version, approve_version_request, earlier_version_grant, enroll_version,
+    grant_covers_version, host_artifact, install_plugin_key, install_version, is_sha256_hex,
+    materialize_owner_version, materialize_version, open_installed_plugin, sweep_version_cache,
+    version_cache_path, version_cache_root, version_consent_request, version_grant, Activate,
+    AddedVersion, InstallRequest, InstalledVersion, VersionRequest, VERSION_CACHE_DIR,
+    VERSION_CACHE_GRACE,
 };
 pub use install_preflight::{
     configured_alias_occupants, install_from_manifest_with_configured_aliases,
@@ -247,10 +248,10 @@ pub use registry::{
     PluginCatalogEntry, PluginCrateName, CRATE_NAME_PREFIX, PRODUCT_KEYWORD, REGISTRY_KEYWORD,
 };
 pub use remote_consent::{
-    approve_remote_request, narrow_remote_grant, remote_consent, remote_consent_state,
-    remote_consent_view, remote_platform_auto_approval, remote_request_changes,
-    remote_request_within, remote_row_changes, remote_row_consent_state, LocalPlatformInstall,
-    RemoteApprovalError, RemoteConsentState, RemoteNarrowing,
+    approve_remote_request, narrow_remote_grant, remembered_scope_denials, remote_consent,
+    remote_consent_state, remote_consent_view, remote_platform_auto_approval,
+    remote_request_changes, remote_request_within, remote_row_changes, remote_row_consent_state,
+    LocalPlatformInstall, RemoteApprovalError, RemoteConsentState, RemoteNarrowing,
 };
 pub use rpc_session::{
     plugin_instance_key, ExecutorIdentity, GuestDatabaseFactory, PluginSession, PluginStorage,

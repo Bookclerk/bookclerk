@@ -949,6 +949,11 @@ struct Bindings {
   # Empty when the manifest declares none or the operator did not grant
   # the binding.
   metricsDatasets @18 :List(NamedMetricsDataset);
+  # Consent scopes the operator approved, each as plugin.toml's rows ask for
+  # it (`activity.progress.identity:read`), so a guest can turn a feature off
+  # when the scope it needs was refused (`env.EVENTS.granted(scope)`). The
+  # host enforces them either way. Sorted; empty when none is approved.
+  scopes @19 :List(Text);
 }
 
 # One read-only value the host hands a guest: a `HOST_ENV` variable or a
@@ -2585,7 +2590,7 @@ struct CatalogCapabilities {
   # True when `catalogDetail` resolves this store's own `productId` (an id
   # its search, expand or deals hits gave) to a full bibliographic record.
   # Catalog search then asks this store to fill lean result rows it listed
-  # itself, and title dialogs ask it for the editions it listed. A store
+  # itself, and a book's page asks it for the editions it listed. A store
   # that leaves it false is never woken for a detail lookup by product id.
   detailByProductId @3 :Bool;
   # True when `qualityOffers` answers which audio quality an account would

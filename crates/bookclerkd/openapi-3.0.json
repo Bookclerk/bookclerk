@@ -1052,7 +1052,7 @@
         "tags": [
           "Settings"
         ],
-        "summary": "Changes what the library lets its patrons see of each other: with\n`places` off, the player shows nobody where anybody else is in a book,\nwhatever each patron chose, and with `stats` off the Stats page shows\nnobody anybody else's listening. A switch left out keeps its value.",
+        "summary": "Changes what the library lets its patrons see of each other: with\n`places` off, the player shows nobody where anybody else is in a book,\nwith `reviews` off a book's page shows nobody's review but the reader's\nown, and with `stats` off the Stats page shows nobody anybody else's\nlistening, whatever each patron chose. A switch left out keeps its value.",
         "operationId": "patch_library_sharing",
         "requestBody": {
           "content": {
@@ -14012,6 +14012,36 @@
             }
           }
         ],
+        "requestBody": {
+          "description": "What to leave out; no body approves everything but the scopes refused before.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "Body for `POST /api/config/plugins/{key}/versions/{version}/approve`.",
+                "properties": {
+                  "refuse_scopes": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Consent scopes to refuse, such as `activity.progress.identity:read`,\nbesides the ones refused in the plugin's earlier approval. Never one\nthe plugin cannot run without.",
+                    "example": [
+                      "activity.progress.identity:read"
+                    ]
+                  },
+                  "reset": {
+                    "type": "boolean",
+                    "description": "Forgets the scopes refused in the plugin's earlier approval, so that\nonly `refuse_scopes` is left out.",
+                    "example": false
+                  }
+                },
+                "additionalProperties": false,
+                "nullable": true
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "The version's grant was approved.",
@@ -14024,7 +14054,7 @@
             }
           },
           "400": {
-            "description": "The version's manifest does not parse.",
+            "description": "The version's manifest does not parse, or a scope to refuse is not asked for or is one the plugin cannot run without. As `text/plain`, when the body is not syntactically valid JSON.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14033,6 +14063,12 @@
                 "example": {
                   "error": "version plugin.toml: missing field `id`"
                 }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to parse the request body as JSON: expected value at line 1 column 1"
               }
             }
           },
@@ -14076,6 +14112,39 @@
                 "example": {
                   "error": "version source-libro 0.4.2"
                 }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than 2 MB.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to buffer the request body: length limit exceeded"
+              }
+            }
+          },
+          "415": {
+            "description": "The request declared a `Content-Type` other than JSON; one without the header is read as having no body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Expected request with `Content-Type: application/json`"
+              }
+            }
+          },
+          "422": {
+            "description": "The JSON does not fit the body: a missing field, a wrong type or an unknown shape.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize the JSON body into the target type: reset: invalid type: integer `1`, expected a boolean at line 1 column 10"
               }
             }
           },
@@ -14902,7 +14971,7 @@
         "tags": [
           "Plugins"
         ],
-        "summary": "Loads the consent dialog for one plugin, including coverage against the stored grant.",
+        "summary": "Loads the consent dialog for one plugin, including coverage against the\ngrant its guests run under.",
         "operationId": "get_plugin_consent",
         "parameters": [
           {
@@ -15051,7 +15120,7 @@
         "tags": [
           "Plugins"
         ],
-        "summary": "Persists an approved plugin grant after validating operator overrides.",
+        "summary": "Persists an approved plugin grant after validating operator overrides.\nFor a library-installed plugin, that is the active version's grant, which\napplies on every node.",
         "operationId": "post_plugin_consent",
         "parameters": [
           {
@@ -15095,15 +15164,15 @@
             }
           },
           "400": {
-            "description": "An override is not allowed. As `text/plain`, when the body is not syntactically valid JSON.",
+            "description": "An override is not allowed, or the approval leaves out a scope the plugin cannot run without (`required_scope`). As `text/plain`, when the body is not syntactically valid JSON.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorJson"
                 },
                 "example": {
-                  "error": "bad_request",
-                  "message": "The request could not be understood.",
+                  "error": "required_scope",
+                  "message": "The plugin cannot run without this: Know which books are downloaded or uploaded, and when. Allow it, or turn the plugin off.",
                   "status": 400
                 }
               },
@@ -37019,6 +37088,179 @@
         "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
       }
     },
+    "/api/works/{work_id}/reviews": {
+      "get": {
+        "tags": [
+          "Discover"
+        ],
+        "summary": "Reads what the library's other patrons wrote about a book.",
+        "description": "Only written reviews are shared, with the stars their writers gave; a\nrating with no text, shelves, dates and tags stay private. The caller's\nown review is in `GET /api/library/works/{id}` instead. Nobody's review\nis listed while the library shows none (`enabled`) or the caller hides\ntheirs (`sharing`), and a patron who hides theirs is in nobody's list:\nsee `GET /api/sharing`. A work outside the caller's scope reads as one\nnobody reviewed.",
+        "operationId": "list_patron_reviews",
+        "parameters": [
+          {
+            "name": "work_id",
+            "in": "path",
+            "description": "The work's id, as a card or a Library row gives it.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "description": "1-based page; the first when left out.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "example": 1
+          },
+          {
+            "name": "page_size",
+            "in": "query",
+            "description": "Reviews per page, at most 50; 10 when left out.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "example": 10
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of reviews and the totals of all of them.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatronReviewsJson"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The session ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in again"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A library card sent over plain HTTP from another machine gets `transport_insecure`. A library card sent where the node API is not mounted gets `clerk_sign_in_unavailable`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "clerk_sign_in_unavailable": {
+                    "summary": "A library card on a listener without the node API",
+                    "value": {
+                      "error": "clerk_sign_in_unavailable",
+                      "message": "This library does not accept clerks on this address.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "transport_insecure": {
+                    "summary": "A library card over plain HTTP from another machine",
+                    "value": {
+                      "error": "transport_insecure",
+                      "message": "A library card is only accepted over HTTPS, or on this machine.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be read"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          },
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
+      }
+    },
     "/api/wishlist": {
       "get": {
         "tags": [
@@ -43784,7 +44026,7 @@
         "tags": [
           "Discover"
         ],
-        "summary": "Reads an author or narrator page: their held books, their series,\ntheir other books the pool knows and, on an author page, the narrators\nthey work with (on a narrator page, the top genres of their books).",
+        "summary": "Reads an author or narrator page: their held books, their series,\ntheir other books the pool knows and, on an author page, the narrators\nthey work with (on a narrator page, the authors they read and the top\ngenres of their books).",
         "description": "Reads stored data only. When the person's store text is missing or more\nthan a week old, a catalog fill is queued and `store.filling` is true;\nwhen the metadata providers were never asked about them, or more than a\nmonth ago, a person lookup is queued and `about.filling` is true.",
         "operationId": "get_person_page",
         "parameters": [
@@ -44246,6 +44488,543 @@
                 "example": {
                   "error": "the library could not be read"
                 }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          },
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
+      }
+    },
+    "/api/works/{work_id}/card": {
+      "get": {
+        "tags": [
+          "Discover"
+        ],
+        "summary": "Reads how the stores list a work, from the shared listing pool; no store\nis asked.",
+        "operationId": "get_work_card",
+        "parameters": [
+          {
+            "name": "work_id",
+            "in": "path",
+            "description": "The work's id, as a card or a wish gives it.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The work as the stores list it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoreBookJson"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The session ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in again"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A library card sent over plain HTTP from another machine gets `transport_insecure`. A library card sent where the node API is not mounted gets `clerk_sign_in_unavailable`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "clerk_sign_in_unavailable": {
+                    "summary": "A library card on a listener without the node API",
+                    "value": {
+                      "error": "clerk_sign_in_unavailable",
+                      "message": "This library does not accept clerks on this address.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "transport_insecure": {
+                    "summary": "A library card over plain HTTP from another machine",
+                    "value": {
+                      "error": "transport_insecure",
+                      "message": "A library card is only accepted over HTTPS, or on this machine.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No store lists the work, or it is outside the caller's scope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "no such book at the stores"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be read"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          },
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
+      }
+    },
+    "/api/store-books/{store}/{product_id}": {
+      "get": {
+        "tags": [
+          "Discover"
+        ],
+        "summary": "Reads one store's product as a book: from the shared listing pool, with\nthe other stores' prices for the same recording, or, for a product the\npool does not have, from the store itself.",
+        "operationId": "get_store_book",
+        "parameters": [
+          {
+            "name": "store",
+            "in": "path",
+            "description": "The storefront's id, as a card's `candidate_source` gives it.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "audible"
+          },
+          {
+            "name": "product_id",
+            "in": "path",
+            "description": "The store's own id for the product.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "B002V0QK4C"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The book as the stores list it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoreBookJson"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The session ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in again"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A library card sent over plain HTTP from another machine gets `transport_insecure`. A library card sent where the node API is not mounted gets `clerk_sign_in_unavailable`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "clerk_sign_in_unavailable": {
+                    "summary": "A library card on a listener without the node API",
+                    "value": {
+                      "error": "clerk_sign_in_unavailable",
+                      "message": "This library does not accept clerks on this address.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "transport_insecure": {
+                    "summary": "A library card over plain HTTP from another machine",
+                    "value": {
+                      "error": "transport_insecure",
+                      "message": "A library card is only accepted over HTTPS, or on this machine.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The store does not know the product, did not answer, or the book is outside the caller's scope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "no such book at the stores"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be read"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          },
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
+      }
+    },
+    "/api/discover/title-ratings": {
+      "post": {
+        "tags": [
+          "Discover"
+        ],
+        "summary": "Reads how each store and book site rates a title.",
+        "description": "Audible's public catalog, the stores that list the title and the\ndeployed metadata providers are asked together; one that does not say\nhow many people rated is left out, since the page weighs them by that.",
+        "operationId": "title_ratings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TitleMetaQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "One rating per source, the most rated first; empty when nobody rates the title.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TitleRatings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The query is malformed or too large. As `text/plain`, when the body is not syntactically valid JSON.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "examples": {
+                  "extractor": {
+                    "summary": "The JSON extractor's refusal",
+                    "value": "Failed to parse the request body as JSON: expected value at line 1 column 1"
+                  },
+                  "route": {
+                    "summary": "The route's own refusal",
+                    "value": "title, asin, or isbn is required"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The caller is not signed in, or the credential is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "unauthorized",
+                  "message": "Sign in to use this, or check the credentials you sent.",
+                  "status": 401
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A library card sent over plain HTTP from another machine gets `transport_insecure`. A library card sent where the node API is not mounted gets `clerk_sign_in_unavailable`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "clerk_sign_in_unavailable": {
+                    "summary": "A library card on a listener without the node API",
+                    "value": {
+                      "error": "clerk_sign_in_unavailable",
+                      "message": "This library does not accept clerks on this address.",
+                      "status": 403
+                    }
+                  },
+                  "forbidden": {
+                    "summary": "The caller may not do this",
+                    "value": {
+                      "error": "forbidden",
+                      "message": "You do not have access to this resource.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "transport_insecure": {
+                    "summary": "A library card over plain HTTP from another machine",
+                    "value": {
+                      "error": "transport_insecure",
+                      "message": "A library card is only accepted over HTTPS, or on this machine.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than 2 MB.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to buffer the request body: length limit exceeded"
+              }
+            }
+          },
+          "415": {
+            "description": "The request did not declare a JSON body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Expected request with `Content-Type: application/json`"
+              }
+            }
+          },
+          "422": {
+            "description": "The JSON does not fit the body: a missing field, a wrong type or an unknown shape.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize the JSON body into the target type: title: invalid type: integer `1`, expected a string at line 1 column 10"
               }
             }
           },
@@ -45906,7 +46685,7 @@
         "tags": [
           "Settings"
         ],
-        "summary": "Reads what patrons see of each other: the library's switches, and\nthe caller's own choices.",
+        "summary": "Reads what patrons see of each other: the library's switches, and the\ncaller's own choices.",
         "operationId": "get_sharing",
         "responses": {
           "200": {
@@ -46045,7 +46824,7 @@
         "tags": [
           "Settings"
         ],
-        "summary": "Changes what the caller lets the other patrons see of them. Hiding is\nmutual: with `places` false the others do not see where the caller is\nin a book, and the caller does not see where they are; with `stats`\nfalse neither sees the other's listening, and the caller's is left out\nof what the patrons add up to. A choice left out keeps its value.",
+        "summary": "Changes what the caller lets the other patrons see of them. Hiding is\nmutual: with `places` false the others do not see where the caller is\nin a book, and the caller does not see where they are; with `reviews`\nfalse the same goes for written reviews; with `stats` false neither sees\nthe other's listening, and the caller's is left out of what the patrons\nadd up to. A choice left out keeps its value.",
         "operationId": "patch_my_sharing",
         "requestBody": {
           "content": {
@@ -70945,6 +71724,17 @@
             ],
             "uniqueItems": true
           },
+          "deny_scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Requested consent scopes to refuse. One the plugin cannot run\nwithout is not accepted here; leave the plugin unapproved instead.\nLeft out, the scopes refused in this host's last approval of the\nplugin stay refused; an empty list approves every requested scope.",
+            "example": [
+              "activity.progress.identity:read"
+            ],
+            "nullable": true
+          },
           "deny_network": {
             "type": "boolean",
             "description": "Deny all network access.",
@@ -75225,6 +76015,67 @@
           }
         }
       },
+      "ConsentScopeView": {
+        "type": "object",
+        "description": "One consent scope a plugin asks for, as the consent screens show it.",
+        "required": [
+          "scope",
+          "sentence",
+          "sensitive",
+          "required",
+          "reasons",
+          "events"
+        ],
+        "properties": {
+          "scope": {
+            "type": "string",
+            "description": "The scope's name, sent back to approve it.",
+            "example": "activity.progress:read"
+          },
+          "sentence": {
+            "type": "string",
+            "description": "What it allows, as a sentence that starts with a verb.",
+            "example": "Know which books are started, finished or shelved, and how far along they are"
+          },
+          "sensitive": {
+            "type": "boolean",
+            "description": "True when it covers what patrons do, or names someone.",
+            "example": true
+          },
+          "required": {
+            "type": "boolean",
+            "description": "True when the plugin cannot run without it.",
+            "example": false
+          },
+          "extends": {
+            "type": "string",
+            "description": "The scope this one adds who the event is about to; approving it\nneeds that one too. Absent for a scope that names nobody.",
+            "example": "activity.progress:read",
+            "nullable": true
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The plugin author's reasons, from `plugin.toml`.",
+            "example": [
+              "Marks the book finished on your player."
+            ]
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Event types the scope lets through.",
+            "example": [
+              "progress_finished",
+              "progress_updated"
+            ]
+          }
+        }
+      },
       "ConsentingUser": {
         "type": "object",
         "description": "The user a branch consent is for.",
@@ -77688,7 +78539,8 @@
         "required": [
           "id",
           "name",
-          "works"
+          "works",
+          "cover_paths"
         ],
         "properties": {
           "id": {
@@ -77708,11 +78560,15 @@
             "example": 4,
             "minimum": 0
           },
-          "cover_path": {
-            "type": "string",
-            "description": "Same-origin path of one of those works' covers.",
-            "example": "/api/covers/eyJ1IjoiaHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYy5qcGcifQ",
-            "nullable": true
+          "cover_paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Same-origin paths of the covers of up to three of those works; empty\nwhen none has one.",
+            "example": [
+              "/api/covers/eyJ1IjoiaHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYy5qcGcifQ"
+            ]
           },
           "picture_path": {
             "type": "string",
@@ -87429,6 +88285,12 @@
             "example": false,
             "nullable": true
           },
+          "reviews": {
+            "type": "boolean",
+            "description": "Whether written reviews are shown; left out or `null`, it keeps its\nvalue.",
+            "example": true,
+            "nullable": true
+          },
           "stats": {
             "type": "boolean",
             "description": "Whether listening is shown on the Stats page; left out or `null`,\nit keeps its value.",
@@ -87708,6 +88570,169 @@
           }
         }
       },
+      "PatronRatingJson": {
+        "type": "object",
+        "description": "The mean of the stars the reviews' writers gave. Each score is absent\nunless at least three of them gave it.",
+        "required": [
+          "rating_count",
+          "performance_count",
+          "story_count"
+        ],
+        "properties": {
+          "overall": {
+            "type": "number",
+            "format": "double",
+            "description": "Mean overall rating, absent when fewer than three writers gave one.",
+            "example": 4.5,
+            "nullable": true
+          },
+          "performance": {
+            "type": "number",
+            "format": "double",
+            "description": "Mean narration rating, absent when fewer than three writers gave one.",
+            "example": 4.0,
+            "nullable": true
+          },
+          "story": {
+            "type": "number",
+            "format": "double",
+            "description": "Mean story rating, absent when fewer than three writers gave one.",
+            "example": 5.0,
+            "nullable": true
+          },
+          "rating_count": {
+            "type": "integer",
+            "description": "How many writers `overall` averages; 0 while it is absent.",
+            "example": 3,
+            "minimum": 0
+          },
+          "performance_count": {
+            "type": "integer",
+            "description": "How many writers `performance` averages; 0 while it is absent.",
+            "example": 3,
+            "minimum": 0
+          },
+          "story_count": {
+            "type": "integer",
+            "description": "How many writers `story` averages; 0 while it is absent.",
+            "example": 4,
+            "minimum": 0
+          }
+        }
+      },
+      "PatronReviewJson": {
+        "type": "object",
+        "description": "One patron's review, as other patrons read it.",
+        "required": [
+          "author",
+          "text",
+          "written_at"
+        ],
+        "properties": {
+          "author": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/QueueWisher"
+              }
+            ],
+            "description": "Who wrote it: a display name, when they set one, and a picture."
+          },
+          "title": {
+            "type": "string",
+            "description": "Its headline.",
+            "example": "A quiet masterpiece",
+            "nullable": true
+          },
+          "text": {
+            "type": "string",
+            "description": "Its text, plain.",
+            "example": "The narration carries every chapter."
+          },
+          "rating_overall": {
+            "type": "number",
+            "format": "double",
+            "description": "The writer's overall rating, 0.5 to 5.",
+            "example": 4.5,
+            "nullable": true
+          },
+          "rating_performance": {
+            "type": "number",
+            "format": "double",
+            "description": "The writer's narration rating, 0.5 to 5.",
+            "example": 4.0,
+            "nullable": true
+          },
+          "rating_story": {
+            "type": "number",
+            "format": "double",
+            "description": "The writer's story rating, 0.5 to 5.",
+            "example": 5.0,
+            "nullable": true
+          },
+          "written_at": {
+            "type": "string",
+            "description": "When the text last changed (RFC 3339).",
+            "example": "2026-02-03T10:15:00Z"
+          }
+        }
+      },
+      "PatronReviewsJson": {
+        "type": "object",
+        "description": "`GET /api/works/{work_id}/reviews` answer.",
+        "required": [
+          "enabled",
+          "sharing",
+          "reviews",
+          "total",
+          "rating",
+          "page",
+          "has_more"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether the library shows patrons each other's reviews; when false,\nnobody's are listed.",
+            "example": true
+          },
+          "sharing": {
+            "type": "boolean",
+            "description": "Whether the caller shows the others theirs; when false, nobody's are\nlisted. True for the operator, who has none.",
+            "example": true
+          },
+          "reviews": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PatronReviewJson"
+            },
+            "description": "This page's reviews, the newest first."
+          },
+          "total": {
+            "type": "integer",
+            "description": "All of the book's patron reviews but the caller's own.",
+            "example": 3,
+            "minimum": 0
+          },
+          "rating": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PatronRatingJson"
+              }
+            ],
+            "description": "The stars of all of them."
+          },
+          "page": {
+            "type": "integer",
+            "description": "The 1-based page this is.",
+            "example": 1,
+            "minimum": 0
+          },
+          "has_more": {
+            "type": "boolean",
+            "description": "Whether a further page has more.",
+            "example": false
+          }
+        }
+      },
       "PatronScope": {
         "type": "object",
         "description": "Which part of the library a patron sees.",
@@ -87770,6 +88795,11 @@
           "places": {
             "type": "boolean",
             "description": "Whether the player shows where the other patrons are in a book.",
+            "example": true
+          },
+          "reviews": {
+            "type": "boolean",
+            "description": "Whether a book's page shows the reviews the other patrons wrote.",
             "example": true
           },
           "stats": {
@@ -88339,7 +89369,7 @@
             "items": {
               "$ref": "#/components/schemas/CollaboratorJson"
             },
-            "description": "On an author page, the narrators of their books, most books first."
+            "description": "Who they make books with, most books first, without themselves: on an\nauthor page the narrators of their books, on a narrator page the\nauthors they read."
           },
           "genres": {
             "type": "array",
@@ -89737,12 +90767,24 @@
                 ],
                 "nullable": true
               },
+              "scopes": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "The consent scopes to approve, each one the request lists; one left\nout is refused and not asked again. When absent, every requested\nscope is approved except those refused before.",
+                "example": [
+                  "activity.progress:read",
+                  "library.downloads:read"
+                ],
+                "nullable": true
+              },
               "bindings": {
                 "type": "array",
                 "items": {
                   "type": "string"
                 },
-                "description": "Override approved bindings when set.\n\nEntries are host binding names (`config`, `secrets`, `plugin_kv`,\n`work_fs`, `oauth`) and the manifest tokens the consent request lists\n(`database:<NAME>`, `queue:<BINDING>`, `queue_consumer:<queue>`,\n`cron:<schedule>`). A manifest token must match one in the request\nexactly; leaving one out narrows the grant.",
+                "description": "Override approved bindings when set.\n\nEntries are host binding names (`config`, `secrets`, `plugin_kv`,\n`work_fs`, `oauth`) and the manifest tokens the consent request lists\n(`database:<NAME>`, `queue:<BINDING>`, `queue_consumer:<queue>`,\n`cron:<schedule>`, `webhook_respond:<name>`). A manifest token must match one in the request\nexactly; leaving one out narrows the grant.",
                 "example": [
                   "config",
                   "secrets",
@@ -89843,6 +90885,11 @@
               "$ref": "#/components/schemas/PluginSettingDestinationApproval"
             },
             "description": "Setting destinations to approve, from the response's\n`setting_destinations`. An approved destination stays approved while\na setting still names it; one left out stays pending, and one no\nsetting names any more is withdrawn."
+          },
+          "turn_off": {
+            "type": "boolean",
+            "description": "Accept an approval that leaves out a scope the plugin cannot run\nwithout: the plugin is turned off on every node. Without it such an\napproval is refused with `required_scope`.",
+            "example": false
           }
         }
       },
@@ -90075,6 +91122,7 @@
           "provenance",
           "runtime",
           "request",
+          "scopes",
           "covered",
           "summary",
           "limits",
@@ -90110,6 +91158,13 @@
             ],
             "description": "Manifest-derived grant the plugin is asking for."
           },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConsentScopeView"
+            },
+            "description": "What the request's consent scopes mean, one row per scope."
+          },
           "covered": {
             "type": "boolean",
             "description": "True when an existing on-disk grant already satisfies the request.",
@@ -90135,8 +91190,7 @@
               "pluginKey",
               "pluginId",
               "entrypoints",
-              "producers",
-              "consumers",
+              "scopes",
               "jobs",
               "networkMode",
               "domains",
@@ -90177,30 +91231,25 @@
                   "storefront"
                 ]
               },
-              "producers": {
+              "scopes": {
                 "type": "array",
                 "items": {
                   "type": "string"
                 },
-                "description": "Event types the operator approved the plugin to publish.",
+                "description": "Consent scopes: which events the plugin may receive and publish, and\nwhether it learns who they are about.",
                 "example": [
-                  "book_acquired"
+                  "activity.progress:read",
+                  "library.downloads:read"
                 ]
               },
-              "consumers": {
+              "refusedScopes": {
                 "type": "array",
                 "items": {
-                  "type": "object"
+                  "type": "string"
                 },
-                "description": "Approved event-consumer subscriptions.",
+                "description": "Scopes an Administrator reviewed and refused; they are not pending.",
                 "example": [
-                  {
-                    "eventType": "book_acquired",
-                    "schemaVersions": [
-                      1
-                    ],
-                    "supportsSuspend": false
-                  }
+                  "activity.progress.identity:read"
                 ]
               },
               "jobs": {
@@ -90751,12 +91800,24 @@
             ],
             "nullable": true
           },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The consent scopes to approve, each one the request lists; one left\nout is refused and not asked again. When absent, every requested\nscope is approved except those refused before.",
+            "example": [
+              "activity.progress:read",
+              "library.downloads:read"
+            ],
+            "nullable": true
+          },
           "bindings": {
             "type": "array",
             "items": {
               "type": "string"
             },
-            "description": "Override approved bindings when set.\n\nEntries are host binding names (`config`, `secrets`, `plugin_kv`,\n`work_fs`, `oauth`) and the manifest tokens the consent request lists\n(`database:<NAME>`, `queue:<BINDING>`, `queue_consumer:<queue>`,\n`cron:<schedule>`). A manifest token must match one in the request\nexactly; leaving one out narrows the grant.",
+            "description": "Override approved bindings when set.\n\nEntries are host binding names (`config`, `secrets`, `plugin_kv`,\n`work_fs`, `oauth`) and the manifest tokens the consent request lists\n(`database:<NAME>`, `queue:<BINDING>`, `queue_consumer:<queue>`,\n`cron:<schedule>`, `webhook_respond:<name>`). A manifest token must match one in the request\nexactly; leaving one out narrows the grant.",
             "example": [
               "config",
               "secrets",
@@ -90857,8 +91918,7 @@
           "pluginKey",
           "pluginId",
           "entrypoints",
-          "producers",
-          "consumers",
+          "scopes",
           "jobs",
           "networkMode",
           "domains",
@@ -90899,30 +91959,25 @@
               "storefront"
             ]
           },
-          "producers": {
+          "scopes": {
             "type": "array",
             "items": {
               "type": "string"
             },
-            "description": "Event types the operator approved the plugin to publish.",
+            "description": "Consent scopes: which events the plugin may receive and publish, and\nwhether it learns who they are about.",
             "example": [
-              "book_acquired"
+              "activity.progress:read",
+              "library.downloads:read"
             ]
           },
-          "consumers": {
+          "refusedScopes": {
             "type": "array",
             "items": {
-              "type": "object"
+              "type": "string"
             },
-            "description": "Approved event-consumer subscriptions.",
+            "description": "Scopes an Administrator reviewed and refused; they are not pending.",
             "example": [
-              {
-                "eventType": "book_acquired",
-                "schemaVersions": [
-                  1
-                ],
-                "supportsSuspend": false
-              }
+              "activity.progress.identity:read"
             ]
           },
           "jobs": {
@@ -92428,6 +93483,28 @@
           }
         }
       },
+      "PluginVersionApproval": {
+        "type": "object",
+        "description": "Body for `POST /api/config/plugins/{key}/versions/{version}/approve`.",
+        "properties": {
+          "refuse_scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Consent scopes to refuse, such as `activity.progress.identity:read`,\nbesides the ones refused in the plugin's earlier approval. Never one\nthe plugin cannot run without.",
+            "example": [
+              "activity.progress.identity:read"
+            ]
+          },
+          "reset": {
+            "type": "boolean",
+            "description": "Forgets the scopes refused in the plugin's earlier approval, so that\nonly `refuse_scopes` is left out.",
+            "example": false
+          }
+        },
+        "additionalProperties": false
+      },
       "PluginVersionApproved": {
         "type": "object",
         "description": "`POST /api/config/plugins/{key}/versions/{version}/approve` body.",
@@ -92465,7 +93542,6 @@
                 "secrets"
               ],
               "compatibilityFlags": [],
-              "consumers": [],
               "cpuRatePercent": 80,
               "diskMib": 512,
               "domains": [],
@@ -92495,8 +93571,8 @@
               "ownUserAgentHosts": [],
               "pluginId": "libro",
               "pluginKey": "cargo:https://crates.io#bookclerk-plugin-source-libro",
-              "producers": [],
               "schemaVersion": 2,
+              "scopes": [],
               "tcp": [
                 {
                   "host": "*.libro.fm",
@@ -95270,6 +96346,7 @@
           "plugin_key",
           "requested_version",
           "requested_grant",
+          "requested_scopes",
           "requested_artifact",
           "request_digest",
           "grant",
@@ -95304,7 +96381,6 @@
                 "secrets"
               ],
               "compatibilityFlags": [],
-              "consumers": [],
               "domains": [
                 "api.libro.fm",
                 "cdn.libro.fm"
@@ -95328,10 +96404,19 @@
               "operatorDeniedTcp": [],
               "pluginId": "libro",
               "pluginKey": "bookclerk:source-libro",
-              "producers": [],
               "schemaVersion": 2,
+              "scopes": [
+                "library.downloads:read"
+              ],
               "tcp": []
             }
+          },
+          "requested_scopes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConsentScopeView"
+            },
+            "description": "What the request's consent scopes mean, one row per scope."
           },
           "requested_artifact": {
             "allOf": [
@@ -95363,7 +96448,6 @@
                 "secrets"
               ],
               "compatibilityFlags": [],
-              "consumers": [],
               "domains": [
                 "api.libro.fm",
                 "cdn.libro.fm"
@@ -95387,8 +96471,10 @@
               "operatorDeniedTcp": [],
               "pluginId": "libro",
               "pluginKey": "bookclerk:source-libro",
-              "producers": [],
               "schemaVersion": 2,
+              "scopes": [
+                "library.downloads:read"
+              ],
               "tcp": []
             }
           },
@@ -96864,6 +97950,7 @@
           "id",
           "name",
           "authors",
+          "narrators",
           "store",
           "tracks",
           "entries",
@@ -96886,6 +97973,13 @@
               "$ref": "#/components/schemas/EntityLinkJson"
             },
             "description": "The series' authors, most books first."
+          },
+          "narrators": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EntityLinkJson"
+            },
+            "description": "Who reads its books, most books first, at most 24."
           },
           "store": {
             "allOf": [
@@ -98043,6 +99137,7 @@
         "description": "What patrons see of each other.",
         "required": [
           "places",
+          "reviews",
           "stats"
         ],
         "properties": {
@@ -98053,6 +99148,14 @@
               }
             ],
             "description": "Each other's place in a book."
+          },
+          "reviews": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SharedJson"
+              }
+            ],
+            "description": "The reviews they wrote."
           },
           "stats": {
             "allOf": [
@@ -98355,7 +99458,7 @@
           },
           "image_path": {
             "type": "string",
-            "description": "Path of a person's picture on this server; absent for a series and\nwhen no store has one.",
+            "description": "Path of a person's picture on this server; absent for a series and\nwhen no source has one.",
             "example": "/api/covers/eyJ1IjoiaHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYy5qcGcifQ",
             "nullable": true
           },
@@ -98552,6 +99655,61 @@
               }
             ],
             "description": "Storefront colors and logo href for the Accounts UI."
+          }
+        }
+      },
+      "SourceRating": {
+        "type": "object",
+        "description": "How one store or book site rates a title.",
+        "required": [
+          "source",
+          "overall",
+          "rating_count"
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "The storefront or metadata provider: its plugin id, which also names\nits icon (`/api/stores/{id}/icon`).",
+            "example": "audible"
+          },
+          "name": {
+            "type": "string",
+            "description": "The plugin's display name, when it is deployed here.",
+            "example": "Audible",
+            "nullable": true
+          },
+          "overall": {
+            "type": "number",
+            "format": "double",
+            "description": "Mean overall rating, above 0 and at most 5.",
+            "example": 4.6
+          },
+          "performance": {
+            "type": "number",
+            "format": "double",
+            "description": "Mean narration rating, when the source splits its ratings.",
+            "example": 4.7,
+            "nullable": true
+          },
+          "story": {
+            "type": "number",
+            "format": "double",
+            "description": "Mean story rating, when the source splits its ratings.",
+            "example": 4.4,
+            "nullable": true
+          },
+          "rating_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many people rated it; at least 1.",
+            "example": 12840
+          },
+          "review_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many wrote a review, when the source says.",
+            "example": 1932,
+            "nullable": true
           }
         }
       },
@@ -99044,6 +100202,35 @@
           }
         }
       },
+      "StoreBookJson": {
+        "type": "object",
+        "description": "The card of a book the stores sell.",
+        "required": [
+          "held",
+          "recording_held",
+          "card"
+        ],
+        "properties": {
+          "held": {
+            "type": "boolean",
+            "description": "Whether the library holds the card's work (`card.work_id`), so the\nbook has a library page (`GET /api/library/works/{id}`).",
+            "example": false
+          },
+          "recording_held": {
+            "type": "boolean",
+            "description": "Whether the library holds the kind of recording the address names:\nfalse for a dramatised edition of a book held only as a narration,\nwhich can still be wished for. An address that names a work, or a\nrecording whose kind is not known, answers the same as `held`.",
+            "example": false
+          },
+          "card": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Recommendation"
+              }
+            ],
+            "description": "The book as the stores list it, with the prices they gave."
+          }
+        }
+      },
       "StoreEdition": {
         "type": "object",
         "description": "One storefront edition of a work (for multi-store purchase links).",
@@ -99118,6 +100305,12 @@
             "type": "string",
             "description": "The store's own page; absent for a caller who may not see store\nlinks.",
             "example": "https://www.audible.com/series/B0123",
+            "nullable": true
+          },
+          "source": {
+            "type": "string",
+            "description": "PluginKey of the store the text and the page are from; absent when no\nstore has said anything yet.",
+            "example": "audible",
             "nullable": true
           },
           "book_count": {
@@ -99880,6 +101073,22 @@
               "$ref": "#/components/schemas/StoreEdition"
             },
             "description": "Store editions that listed this title (the search hit's or card's\n`store_editions`), at most 16. A sparse record is filled from each of\nthese stores that declared `detailByProductId`, by the product id it\ngave the title, before the stores that declared `detailByIsbn` are\nasked by ISBN."
+          }
+        }
+      },
+      "TitleRatings": {
+        "type": "object",
+        "description": "The ratings of one title, one per source, the most rated first.",
+        "required": [
+          "sources"
+        ],
+        "properties": {
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SourceRating"
+            },
+            "description": "Each source that rates the title and says how many people did."
           }
         }
       },

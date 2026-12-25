@@ -21,7 +21,7 @@ may be used. The reasons behind these choices are in
 | `match_score` in `bookclerk-enrich`, ported from audiobookshelf | GPL-3.0-only |
 | `normalize` in `bookclerk-resolve`, ported from audiobookshelf (title and author cleaning moved out of `match_score`) | GPL-3.0-only |
 | Vendored code under `third_party/` and fonts under `ui/public/fonts/` | Their own licenses, next to them |
-| The Thema subject codes and headings, and the BISAC to Thema pairs, in `crates/bookclerk-genres/vocab/` | [EDItEUR's licence](https://doi.org/10.4400/nwgj) |
+| The Thema scheme and the BISAC to Thema mapping, in `crates/bookclerk-genres/vocab/editeur/` | [EDItEUR's licence](https://doi.org/10.4400/nwgj) |
 | The WMA decoders in the media worker, the `karbon-audio-lgpl` crate (ported from FFmpeg) | LGPL-2.1-or-later |
 | FFmpeg, which `bookclerk-libav` downloads and builds for tests on Linux only; no package holds it | LGPL-2.1-or-later |
 | Fraunhofer's FDK AAC library, which `fdk-aac-sys` compiles into the media worker (the Rust wrapper around it is MIT) | [Software License for The Fraunhofer FDK AAC Codec Library for Android](https://android.googlesource.com/platform/external/aac/+/refs/heads/main/NOTICE) |
@@ -129,6 +129,31 @@ The second command needs the built web app (`npm run build` in `ui/`).
 - **`workerd` moves to another version.** Its version follows the pin by
   itself. Its texts, in `workerd.txt`, change only when `workerd` takes on
   another library, so compare its dependencies from time to time.
+
+## EDItEUR's Thema files
+
+`bookclerk-genres` compiles in two files that EDItEUR publishes, the English
+Thema scheme and the BISAC-to-Thema mapping.
+[Its licence](https://doi.org/10.4400/nwgj) lets anyone use them and pass on
+copies free of charge, on conditions that shape how the repository keeps
+them:
+
+- **Unmodified.** Shortening or changing them needs EDItEUR's written
+  permission. The files are byte for byte the published ones, and a test
+  checks their SHA-256. The matcher reads what it needs from them when it
+  first runs.
+- **Attributed.** The licence and the copyright line are in every package's
+  notices.
+- **Kept current.** `editeur-files.yml` compares them each month with the ones
+  on [EDItEUR's Thema page](https://www.editeur.org/151/Thema/) and files an
+  issue when one is replaced.
+
+To take a new version:
+
+1. Run `python3 scripts/editeur_files.py --update`.
+2. Change the file names in `crates/bookclerk-genres/src/editeur.rs`.
+3. Run `cargo test -p bookclerk-genres`. It fails when the vocabulary lists a
+   Thema code the new version no longer has.
 
 ## What the AGPL asks of people who run Bookclerk
 

@@ -123,6 +123,7 @@ Build and agent conventions for this repository live in
 - [Audio decoders in Rust](adr/rust-audio-decoders.md): WMA, AC-3, E-AC-3 and AMR decode in Rust, and FFmpeg is only a test reference
 - [Event delivery model](adr/event-delivery-model.md): events fan out to every subscriber, jobs have one handler, subscriptions follow deployments
 - [Host event names](adr/host-event-names.md): one event states one fact, names fit every kind of book, and the host consumes its own events
+- [Plugin consent scopes](adr/plugin-consent-scopes.md): an Administrator approves what a plugin learns and sends scope by scope, and who an event is about is a scope of its own
 - [Library catalog network](adr/library-catalog-network.md): a branch of several libraries, what each library owns, and how libraries list and lend books
 - [Metadata claims and file sync](adr/metadata-claims-and-file-sync.md): every value is a claim with its source, one resolver, evidence-based works, and two-way sync with tags and sidecar files
 - [Edition chapters](adr/edition-chapters.md): chapters belong to the edition, each source's list is a claim, and Bookclerk's aligned result wins unless an Administrator edits or pins

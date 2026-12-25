@@ -677,7 +677,8 @@ def _invocation_env(raw_env: Any, context: Any) -> _EnvView:
         granted["WORK_FS"] = storage
     events = _get(ctx, "events")
     if events is not None:
-        granted["EVENTS"] = transport_events(events)
+        scopes = py(_get(ctx, "scopes"))
+        granted["EVENTS"] = transport_events(events, scopes if isinstance(scopes, list) else [])
     notify = _get(ctx, "notify")
     if notify is not None:
         granted["NOTIFY"] = transport_notify(notify)
@@ -1206,8 +1207,28 @@ class EventsBinding:
     grant; this wrapper converts Python values into the JS values it expects.
     """
 
-    def __init__(self, stub: Any) -> None:
+    def __init__(self, stub: Any, scopes: Sequence[str] = ()) -> None:
         self._stub = stub
+        self._scopes = frozenset(str(scope) for scope in scopes)
+
+    def granted(self, scope: str) -> bool:
+        """Say whether an Administrator approved a consent scope.
+
+        Lets the plugin turn off what it cannot do without the scope. Asks
+        nothing of the host, which enforces the scopes either way.
+        ``EVENTS`` itself is absent when no event scope was approved.
+
+        Args:
+            scope: Scope name, such as ``activity.progress.identity:read``.
+
+        Returns:
+            ``True`` when the scope is approved, by name or, for one limited
+            to a publisher (``plugins.price_dropped@<plugin key>:read``),
+            through the one for every publisher.
+        """
+        area, _, limited = scope.partition("@")
+        any_publisher = f"{area}:{limited.rpartition(':')[2]}" if limited else scope
+        return scope in self._scopes or any_publisher in self._scopes
 
     async def publish(self, event: abi.PluginEvent) -> abi.PublishReply:
         """Append one event to the outbox (``env.EVENTS.publish``).
@@ -1271,16 +1292,17 @@ class EventsBinding:
         }
 
 
-def transport_events(stub: Any) -> EventsBinding:
+def transport_events(stub: Any, scopes: Sequence[str] = ()) -> EventsBinding:
     """Wrap the adapter's granted events stub as an :class:`EventsBinding`.
 
     Args:
         stub: ``SettledTransport`` JS stub from the granted context.
+        scopes: Approved consent scopes, for :meth:`EventsBinding.granted`.
 
     Returns:
         The author-facing binding.
     """
-    return EventsBinding(stub)
+    return EventsBinding(stub, scopes)
 
 
 class QueueBinding:

@@ -516,6 +516,7 @@ paths = [
     "fuzz/corpus/cron_schedule/**",
     "fuzz/oracles/cron_schedule.rs",
     "fuzz/corpus/setting_destination/**",
+    "fuzz/oracles/plugin_scopes.rs",
     "fuzz/oracles/setting_destination.rs",
     "fuzz/corpus/host_file_target/**",
     "fuzz/oracles/host_file_target.rs",
@@ -851,6 +852,14 @@ package = "bookclerkd"
 paths = [
     "crates/bookclerk-plugins/optional/source-audible/plugin.toml",
     "crates/bookclerk-plugins/platform/destination-local/plugin.toml",
+]
+
+[[test_input]]
+package = "bookclerk-plugin-host"
+# The event_consent oracle is shared with the replay test through `#[path]`.
+paths = [
+    "fuzz/corpus/event_consent/**",
+    "fuzz/oracles/event_consent.rs",
 ]
 
 [[test_input]]

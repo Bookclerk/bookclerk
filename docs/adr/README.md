@@ -118,6 +118,9 @@ a later change supersedes one, its **Status** says so.
 - [Genre vocabulary](genre-vocabulary.md): one curated vocabulary in four
   facets; plugins send store labels and ladders unchanged, and the host
   matches them.
+- [Plugin consent scopes](plugin-consent-scopes.md): an Administrator
+  approves what a plugin learns and sends scope by scope, and who an event is
+  about is a scope of its own
 - [Plugin host values](plugin-host-values.md): a plugin reads host
   variables (only under `BOOKCLERK_PLUGIN_<ID>_`) and files read-only,
   never inside a protected folder, through consent, and the host reads
