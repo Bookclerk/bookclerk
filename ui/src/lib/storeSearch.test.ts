@@ -321,6 +321,21 @@ describe("the price table", () => {
     expect(priceColumns(POOL, enabled, search({ stores: ["libro"] }))).toEqual(["libro"]);
   });
 
+  it("has a column for a store only a price lookup found", () => {
+    const enabled = ["Chirp", "audible", "graphicaudio"];
+    const offered = new Map([
+      [POOL[0]!.work_key, ["audible", "graphicaudio"]],
+      ["gone", ["echo"]],
+    ]);
+    expect(priceColumns(POOL, enabled, search(), offered)).toEqual([
+      "chirp",
+      "audible",
+      "graphicaudio",
+      "libro",
+    ]);
+    expect(priceColumns(POOL, enabled, search({ stores: ["libro"] }), offered)).toEqual(["libro"]);
+  });
+
   it("keeps prices an unfinished answer lacks, and takes a finished one", () => {
     const shown = { hints: [hint("chirp", 399)], best: hint("chirp", 399) };
     const links = { hints: [hint("libro", null)], best: hint("libro", null) };

@@ -1,4 +1,4 @@
-import { useContext, useMemo, useState, type ReactNode } from "react";
+import { useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { PreferencesContext } from "@/components/preferencesContext";
 import { StoreLogo } from "@/components/StoreLogo";
 import {
@@ -55,6 +55,25 @@ function useResult(title: CatalogTitle, near: boolean): [TitlePrices, CatalogTit
   );
   return [prices, priced];
 }
+
+/**
+ * Tells the price table which stores a result's prices came from: a lookup
+ * can find the book at a store the search did not.
+ *
+ * @param title - The result.
+ * @param prices - Its prices.
+ * @param onOffers - Takes the title's `work_key` and the store ids.
+ */
+function useOfferStores(title: CatalogTitle, prices: TitlePrices, onOffers: OnOffers) {
+  const { work_key: key } = title;
+  const { hints } = prices;
+  useEffect(() => {
+    if (hints.length > 0) onOffers(key, [...new Set(hints.map((h) => h.source.toLowerCase()))]);
+  }, [key, hints, onOffers]);
+}
+
+/** Takes the stores a result's prices came from; keep it the same between renders. */
+type OnOffers = (workKey: string, stores: string[]) => void;
 
 /** One result, with what pressing it does. */
 type ResultProps = ResultHandlers & { title: CatalogTitle };
@@ -250,16 +269,18 @@ function StoreCell({
  * One result as a row of the price table.
  *
  * @param props - The result, the stores with a column, whether matches have
- *   one, and the handlers.
+ *   one, what takes the stores that made offers, and the handlers.
  */
 function PriceRow({
   title,
   stores,
   matched,
+  onOffers,
   ...handlers
-}: ResultProps & { stores: readonly string[]; matched: boolean }) {
+}: ResultProps & { stores: readonly string[]; matched: boolean; onOffers: OnOffers }) {
   const [ref, near] = useReached<HTMLTableRowElement>();
   const [prices, priced] = useResult(title, near);
+  useOfferStores(title, prices, onOffers);
   const open = () => handlers.onOpen(priced);
   return (
     <tr ref={ref} className="border-b border-ink/10 hover:bg-card-mid">
@@ -308,11 +329,18 @@ function PriceRow({
  * One result with every store's price under it, for a screen too narrow
  * for the table.
  *
- * @param props - The result, the stores, and the handlers.
+ * @param props - The result, the stores, what takes the stores that made
+ *   offers, and the handlers.
  */
-function PriceCard({ title, stores, ...handlers }: ResultProps & { stores: readonly string[] }) {
+function PriceCard({
+  title,
+  stores,
+  onOffers,
+  ...handlers
+}: ResultProps & { stores: readonly string[]; onOffers: OnOffers }) {
   const [ref, near] = useReached<HTMLLIElement>();
   const [prices, priced] = useResult(title, near);
+  useOfferStores(title, prices, onOffers);
   const open = () => handlers.onOpen(priced);
   return (
     <li ref={ref} className="border-b border-ink/10 py-3">
@@ -368,6 +396,8 @@ export type StoreSearchResultsProps = ResultHandlers & {
   layout: StoreSearchLayout;
   /** The stores the price layout compares. */
   stores: readonly string[];
+  /** Told which stores a result's prices came from, in the price layout. */
+  onOffers: OnOffers;
   /** Whether the screen is wide enough for the price table. */
   roomForTable: boolean;
 };
@@ -381,6 +411,7 @@ export function StoreSearchResults({
   titles,
   layout,
   stores,
+  onOffers,
   roomForTable,
   ...handlers
 }: StoreSearchResultsProps) {
@@ -441,6 +472,7 @@ export function StoreSearchResults({
                   title={title}
                   stores={stores}
                   matched={matched}
+                  onOffers={onOffers}
                   {...handlers}
                 />
               ))}
@@ -450,7 +482,13 @@ export function StoreSearchResults({
       ) : (
         <ul>
           {titles.map((title) => (
-            <PriceCard key={title.work_key} title={title} stores={stores} {...handlers} />
+            <PriceCard
+              key={title.work_key}
+              title={title}
+              stores={stores}
+              onOffers={onOffers}
+              {...handlers}
+            />
           ))}
         </ul>
       );

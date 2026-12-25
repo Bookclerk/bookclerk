@@ -3530,6 +3530,37 @@ test("the store search layout is saved for the patron", async ({ page }) => {
   await expect(page.getByRole("link", { name: /^\$2\.99 at Chirp, the best price/ })).toBeVisible();
 });
 
+test("the price table shows a store only the price lookup found", async ({ page }) => {
+  const { problems } = await serveSamples(page, "owner");
+  await page.route("**/api/preferences", (route) => {
+    const sample = answer("owner", "GET", "/api/preferences", null)!.json as object;
+    return route.fulfill({ json: { ...sample, store_search_layout: "prices" } });
+  });
+  // The search finds nothing at Chirp; the lookups for its results do.
+  await page.route(/\/api\/discover\/search\?/, (route) => {
+    const sample = answer("owner", "GET", "/api/discover/search", null)!.json as {
+      items: { sources: string[]; purchase_hints: object[]; store_editions: object[] }[];
+    };
+    const elsewhere = (from: { source?: string }) => from.source !== "chirp";
+    const items = sample.items
+      .map((hit) => ({
+        ...hit,
+        sources: hit.sources.filter((source) => source !== "chirp"),
+        purchase_hints: hit.purchase_hints.filter(elsewhere),
+        store_editions: hit.store_editions.filter(elsewhere),
+      }))
+      .filter((hit) => hit.sources.length > 0);
+    return route.fulfill({ json: { ...sample, items } });
+  });
+  await page.goto(APP_ORIGIN + "/discover?q=stevenson");
+  await expect(page.getByRole("link", { name: /^\$2\.99 at Chirp, the best price/ })).toBeVisible();
+  // Stores picked in the filters stay the only ones compared.
+  await page.goto(APP_ORIGIN + "/discover?q=stevenson&store=echo");
+  await expect(page.getByRole("link", { name: /^\$7\.99 at echo/ })).toBeVisible();
+  await expect(page.getByRole("link", { name: /at Chirp/ })).toHaveCount(0);
+  expect(problems).toEqual([]);
+});
+
 test("a quick result the model had not read gets its match", async ({ page }) => {
   await serveSamples(page, "owner");
   await page.route("**/api/discover/taste/matches", (route) => {

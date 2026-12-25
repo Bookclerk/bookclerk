@@ -458,20 +458,26 @@ export function storePrice(title: CatalogTitle, store: string, prices: TitlePric
 }
 
 /**
- * The stores the price table has a column for: the ones of the results, in
- * the order the library lists its stores.
+ * The stores the price table has a column for: the ones of the results and
+ * the ones their price lookups found, in the order the library lists its
+ * stores.
  *
  * @param titles - The titles shown.
  * @param enabled - The library's stores.
  * @param state - The search; stores picked in it are the only columns.
+ * @param offered - The stores whose offers came in, by the title's
+ *   `work_key`; ones of titles no longer shown do not count.
  * @returns Store ids.
  */
 export function priceColumns(
   titles: readonly CatalogTitle[],
   enabled: readonly string[],
   state: StoreSearchAddress,
+  offered: ReadonlyMap<string, readonly string[]> = new Map(),
 ): string[] {
-  const listed = new Set(titles.flatMap(titleStores));
+  const listed = new Set(
+    titles.flatMap((title) => [...titleStores(title), ...(offered.get(title.work_key) ?? [])]),
+  );
   const known = enabled.map((id) => id.toLowerCase());
   const all = [
     ...known.filter((id) => listed.has(id)),

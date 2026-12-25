@@ -287,7 +287,8 @@ device.
 - **List**: one line per book with its narrator, description, genres,
   length, rating, match with your taste and best price.
 - **Prices**: what each store asks for each book, side by side, with the
-  best price marked. A store's member price shows only when you have connected
+  best price marked, including stores where the search itself did not find
+  the book. A store's member price shows only when you have connected
   an account there. The layout is missing when your account does not show
   prices.
 

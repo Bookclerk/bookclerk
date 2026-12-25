@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDownAZ, ArrowUpAZ, ListFilter, Loader2 } from "lucide-react";
 import { FiltersScreen } from "@/components/LibraryFilters";
 import { StoreFilters } from "@/components/StoreFilters";
@@ -120,6 +120,13 @@ export function StoreSearch({
     [results.titles, search],
   );
   const pages = useNamedPages(titles, search.q);
+  // The stores price lookups found, for the price table's columns.
+  const [offered, setOffered] = useState<ReadonlyMap<string, readonly string[]>>(new Map());
+  const onOffers = useCallback((workKey: string, found: string[]) => {
+    setOffered((prev) =>
+      prev.get(workKey)?.join() === found.join() ? prev : new Map(prev).set(workKey, found),
+    );
+  }, []);
   const choices = defaults ? resolvedChoices(search, defaults) : null;
   const filtersOn = storeFilterCount(search);
 
@@ -279,7 +286,8 @@ export function StoreSearch({
                 <StoreSearchResults
                   titles={titles}
                   layout={layout}
-                  stores={priceColumns(titles, stores, search)}
+                  stores={priceColumns(titles, stores, search, offered)}
+                  onOffers={onOffers}
                   roomForTable={roomForTable}
                   {...handlers}
                 />
