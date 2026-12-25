@@ -8048,6 +8048,7 @@ test_visible_mod! {
     mod overrides;
     mod pacing;
     mod patron_places;
+    mod patron_reviews;
     mod person_records;
     mod personal_events;
     mod personal_merge;

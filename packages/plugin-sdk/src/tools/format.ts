@@ -185,6 +185,23 @@ function trueOnly(src: Source, key: string): boolean | undefined {
 }
 
 /**
+ * The `identity` table of an event consumer, kept even when empty (asking
+ * with no reason is still asking).
+ *
+ * @param identity - Source table.
+ * @returns The canonical table, or `undefined` when the row has none.
+ */
+function identityTable(identity: Source | undefined): Table | undefined {
+  return (
+    identity &&
+    table([
+      ["required", trueOnly(identity, "required")],
+      ["reason", optString(identity, "reason")],
+    ])
+  );
+}
+
+/**
  * An integer field, or `undefined` when absent.
  *
  * @param src - Parent table.
@@ -430,6 +447,10 @@ export function canonicalManifest(manifest: Manifest, options: FormatOptions = {
           ["filter", c.filter === undefined ? undefined : anyValue(c.filter, floats)],
           ["max_retries", optInt(c, "max_retries")],
           ["message_retention_period", optInt(c, "message_retention_period")],
+          ["required", trueOnly(c, "required")],
+          ["identity", identityTable(tableAt(c, "identity"))],
+          ["reason", optString(c, "reason")],
+          ["from", nonEmptyStrings(c, "from")],
         ]),
       ),
     ],
@@ -439,6 +460,8 @@ export function canonicalManifest(manifest: Manifest, options: FormatOptions = {
         table([
           ["type", str(p, "type")],
           ["binding", nonEmptyString(p, "binding")],
+          ["required", trueOnly(p, "required")],
+          ["reason", optString(p, "reason")],
         ]),
       ),
     ],

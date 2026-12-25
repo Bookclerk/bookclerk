@@ -1,0 +1,6 @@
+book_acquired
+
+me@example.com
+library.downloads:read
+library.downloads:read=book_acquired library.downloads.identity:read=book_acquired
+{"editionId":"e1","accountId":"me@example.com","asin":null}

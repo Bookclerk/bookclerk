@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  bookHomeView,
   entityFromPath,
   entityHomeView,
   isAppPath,
@@ -123,5 +124,15 @@ describe("keepsAddressAcrossSignIn", () => {
     expect(keepsAddressAcrossSignIn("callback")).toBe(false);
     expect(keepsAddressAcrossSignIn("clerk-callback")).toBe(false);
     expect(keepsAddressAcrossSignIn(null)).toBe(false);
+  });
+});
+
+describe("bookHomeView", () => {
+  it("is the view a book was opened from, else Discover", () => {
+    expect(bookHomeView("?from=library")).toBe("library");
+    expect(bookHomeView("?from=wishlist")).toBe("wishlist");
+    expect(bookHomeView("?from=taste")).toBe("taste");
+    expect(bookHomeView("?from=settings")).toBe("discover");
+    expect(bookHomeView("")).toBe("discover");
   });
 });

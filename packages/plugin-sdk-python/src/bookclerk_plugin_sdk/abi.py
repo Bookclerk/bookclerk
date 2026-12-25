@@ -940,6 +940,10 @@ class Bindings(TypedDict):
             metrics data points into one dataset (Workers Analytics Engine's
             `writeDataPoint`). Empty when the manifest declares none or the operator did
             not grant the binding.
+        scopes: Consent scopes the operator approved, each as plugin.toml's rows ask for
+            it (`activity.progress.identity:read`), so a guest can turn a feature off
+            when the scope it needs was refused (`env.EVENTS.granted(scope)`). The host
+            enforces them either way. Sorted; empty when none is approved.
     """
 
     config: ExtensibleConfig
@@ -961,6 +965,7 @@ class Bindings(TypedDict):
     hostFiles: list[HostValue]
     buckets: list[NamedBucket]
     metricsDatasets: list[NamedMetricsDataset]
+    scopes: list[str]
 
 
 class HostValue(TypedDict):
@@ -4178,7 +4183,7 @@ class CatalogCapabilities(TypedDict):
         detailByProductId: True when `catalogDetail` resolves this store's own
             `productId` (an id its search, expand or deals hits gave) to a full
             bibliographic record. Catalog search then asks this store to fill lean
-            result rows it listed itself, and title dialogs ask it for the editions it
+            result rows it listed itself, and a book's page asks it for the editions it
             listed. A store that leaves it false is never woken for a detail lookup by
             product id.
         qualityOffers: True when `qualityOffers` answers which audio quality an account
