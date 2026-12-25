@@ -1,0 +1,90 @@
+{
+  "comment": "What `check` says about env.ACTIVITY and env.PATRONS calls against [bindings]. Every author tool runs both sources of every case.",
+  "cases": [
+    {
+      "name": "a declared call",
+      "tables": "[bindings.activity.wishlist]\naccess = [\"write\"]\n",
+      "js": "await this.env.ACTIVITY.wishlist.add({ patronId, book });",
+      "py": "await env.ACTIVITY.wishlist.add(patron_id, book)",
+      "warnings": []
+    },
+    {
+      "name": "a call no row asks for",
+      "tables": "",
+      "js": "await env.ACTIVITY.wishlist.add(x);\nconst who = await env.PATRONS.linked(id);",
+      "py": "await env.ACTIVITY.wishlist.add(x)\nwho = await env.PATRONS.linked(id)",
+      "warnings": [
+        "warning: the plugin calls env.ACTIVITY.wishlist, which needs `[bindings.activity.wishlist]` with `access = [\"write\"]` in plugin.toml; without it the call is refused.",
+        "warning: the plugin calls env.PATRONS, which needs `[bindings.patrons]` with `access = [\"write\"]` in plugin.toml; without it the call is refused."
+      ]
+    },
+    {
+      "name": "access the row leaves out",
+      "tables": "[bindings.activity.wishlist]\naccess = [\"write\"]\n",
+      "js": "env.ACTIVITY.wishlist.add(x); env.ACTIVITY.wishlist.list();",
+      "py": "env.ACTIVITY.wishlist.add(x); env.ACTIVITY.wishlist.list()",
+      "warnings": [
+        "warning: the plugin calls env.ACTIVITY.wishlist, which needs `[bindings.activity.wishlist]` with `access = [\"read\"]` in plugin.toml; without it the call is refused."
+      ]
+    },
+    {
+      "name": "a row no call needs",
+      "tables": "[bindings.activity.wishlist]\naccess = [\"read\", \"write\"]\n[bindings.patrons]\naccess = [\"read\"]\n",
+      "js": "await env.ACTIVITY.wishlist.remove(x);",
+      "py": "await env.ACTIVITY.wishlist.remove(x)",
+      "warnings": [
+        "warning: plugin.toml asks for `read` in `[bindings.activity.wishlist]`, but no call to env.ACTIVITY.wishlist needs it. Ask only for what the plugin uses.",
+        "warning: plugin.toml asks for `read` in `[bindings.patrons]`, but no call to env.PATRONS needs it. Ask only for what the plugin uses."
+      ]
+    },
+    {
+      "name": "reading status is progress",
+      "tables": "[bindings.activity.progress]\naccess = [\"read\", \"write\"]\n",
+      "js": "env.ACTIVITY.progress.listStatuses();\nenv.ACTIVITY.progress.setStatus(x);",
+      "py": "env.ACTIVITY.progress.list_statuses()\nenv.ACTIVITY.progress.set_status(x)",
+      "warnings": []
+    },
+    {
+      "name": "an event row asks for the lookup too",
+      "tables": "[[events.consumers]]\ntype = \"rating_saved\"\n",
+      "js": "env.ACTIVITY.ratings.list();",
+      "py": "env.ACTIVITY.ratings.list()",
+      "warnings": []
+    },
+    {
+      "name": "optional and spread over lines",
+      "tables": "[bindings.activity.wishlist]\naccess = [\"write\"]\n",
+      "js": "env.ACTIVITY\n  ?.wishlist\n  ?.add(x);",
+      "py": "(env.ACTIVITY\n  .wishlist\n  .add(x))",
+      "warnings": []
+    },
+    {
+      "name": "a binding handed on is not called unused",
+      "tables": "[bindings.activity.reviews]\naccess = [\"write\"]\n",
+      "js": "const { reviews } = env.ACTIVITY;\nreviews.save(x);",
+      "py": "activity = env.ACTIVITY\nactivity.reviews.save(x)",
+      "warnings": []
+    },
+    {
+      "name": "comments are no calls",
+      "tables": "",
+      "js": "/** env.ACTIVITY.wishlist.add(x) */\n// env.PATRONS.list()\nexport default {};",
+      "py": "\"\"\"env.ACTIVITY.wishlist.add(x)\"\"\"\n# env.PATRONS.list()\nx = 1",
+      "warnings": []
+    },
+    {
+      "name": "longer names are other names",
+      "tables": "",
+      "js": "env.ACTIVITY_LOG.wishlist.add(x); MY_PATRONS.list();",
+      "py": "env.ACTIVITY_LOG.wishlist.add(x); MY_PATRONS.list()",
+      "warnings": []
+    },
+    {
+      "name": "a method that does not exist",
+      "tables": "",
+      "js": "env.ACTIVITY.wishlist.burn(x); env.ACTIVITY.loans.list();",
+      "py": "env.ACTIVITY.wishlist.burn(x); env.ACTIVITY.loans.list()",
+      "warnings": []
+    }
+  ]
+}

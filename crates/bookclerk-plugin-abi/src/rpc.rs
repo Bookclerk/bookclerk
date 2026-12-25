@@ -2280,6 +2280,16 @@ fn read_bindings(b: bindings::Reader<'_>, window: u32) -> capnp::Result<Bindings
     } else {
         None
     };
+    let activity: Option<Box<dyn crate::Activity>> = if b.has_activity() {
+        Some(Box::new(ActivityClient::new(b.get_activity()?)))
+    } else {
+        None
+    };
+    let patrons: Option<Box<dyn crate::Patrons>> = if b.has_patrons() {
+        Some(Box::new(PatronsClient::new(b.get_patrons()?)))
+    } else {
+        None
+    };
     Ok(Bindings {
         config,
         secrets,
@@ -2301,6 +2311,8 @@ fn read_bindings(b: bindings::Reader<'_>, window: u32) -> capnp::Result<Bindings
         notify,
         origin,
         ai,
+        activity,
+        patrons,
     })
 }
 
@@ -4772,6 +4784,12 @@ pub struct HostBindings {
     /// `AI` model runner; `None` unless the manifest declares `[ai] calls`
     /// and the operator approved it.
     pub ai: Option<Arc<dyn AiRunner>>,
+    /// `ACTIVITY`; `None` unless a scope of `[bindings.activity.*]` was
+    /// approved.
+    pub activity: Option<Arc<dyn crate::Activity>>,
+    /// `PATRONS`; `None` unless a scope of `[bindings.patrons]` was
+    /// approved.
+    pub patrons: Option<Arc<dyn crate::Patrons>>,
 }
 
 impl HostBindings {
@@ -4793,6 +4811,8 @@ impl HostBindings {
             notify: None,
             origin: None,
             ai: None,
+            activity: None,
+            patrons: None,
         }
     }
 }
@@ -5053,6 +5073,18 @@ impl PluginClient {
             if let Some(ai) = bindings.ai {
                 b.reborrow()
                     .set_ai(capnp_rpc::new_client(AiRunnerServer { inner: ai }));
+            }
+            if let Some(activity) = bindings.activity {
+                b.reborrow()
+                    .set_activity(capnp_rpc::new_client(activity_glue::ActivityServer {
+                        inner: activity,
+                    }));
+            }
+            if let Some(patrons) = bindings.patrons {
+                b.reborrow()
+                    .set_patrons(capnp_rpc::new_client(activity_glue::PatronsServer {
+                        inner: patrons,
+                    }));
             }
         }
         let reply = req.send().promise.await.map_err(from_capnp)?;
@@ -7950,6 +7982,12 @@ mod sockets_glue;
 pub use sockets_glue::{
     connect_socket_broker, roundtrip_socket_message, serve_socket_broker, SocketCodec,
     SocketHandlerClient, SocketWireMessage, SocketsClient,
+};
+
+#[path = "rpc_activity.rs"]
+mod activity_glue;
+pub use activity_glue::{
+    roundtrip_activity_message, ActivityClient, ActivityCodec, ActivityWireMessage, PatronsClient,
 };
 
 #[path = "rpc_webhooks.rs"]
@@ -13147,6 +13185,8 @@ mod tests {
                             notify: None,
                             origin: None,
                             ai: None,
+                            activity: None,
+                            patrons: None,
                         },
                     )
                     .await

@@ -779,6 +779,22 @@ class Ai extends AiEntrypoint {
     const texts = params.input.textEmbeddings.texts;
     if (params.model !== "tiny") throw new PluginError("not_found", "no such model");
     if (texts[0].text === "call") {
+      // `env.ACTIVITY` and `env.PATRONS` go through the adapter's grant.
+      if (this.env.ACTIVITY) {
+        const { ACTIVITY, PATRONS } = this.env;
+        const book = { asin: "B0X" };
+        calls.activity = {
+          parts: Object.keys(ACTIVITY),
+          added: await ACTIVITY.wishlist.add({ patronId: "7", book, title: "T" }),
+          removed: await ACTIVITY.wishlist.remove({ patronId: "7", book }).catch((e) => e.code),
+          followed: await ACTIVITY.follows?.add({ patronId: "7", kind: "series", id: "s" }),
+          statuses: await ACTIVITY.progress.listStatuses({ limit: 5 }),
+          patrons: await PATRONS.list(),
+          link: await PATRONS.linkUrl({ externalId: "9", label: "@riley" }),
+          linked: [await PATRONS.linked("known"), await PATRONS.linked("other")],
+          unlinked: await PATRONS.unlink("9"),
+        };
+      }
       // `env.AI` round-trips through the adapter's ai grant.
       calls.aiRun = await this.env.AI.run("@library/text-embeddings", {
         text: "a query",
@@ -1073,6 +1089,32 @@ const granted = {
       body: init.body,
     });
     if (u.pathname === "/progress") return new Response(null, { status: 200 });
+    if (u.pathname.startsWith("/activity/") || u.pathname.startsWith("/patrons/")) {
+      const body = JSON.parse(init.body);
+      (this.activity ??= []).push({
+        path: u.pathname,
+        auth: init.headers?.Authorization,
+        body,
+      });
+      if (body.change?.kind === "removeWish") {
+        return Response.json(
+          { error: { code: "forbidden", message: "not approved" } },
+          { status: 403 },
+        );
+      }
+      return Response.json(
+        {
+          "/activity/list": {
+            entries: [{ kind: "readingStatus", value: { workId: "w1", status: "reading" } }],
+          },
+          "/activity/change": { outcome: "saved" },
+          "/patrons/list": { patrons: [{ patronId: "7", name: "Riley" }] },
+          "/patrons/link": { url: "https://l/#t", expiresAtUnixMs: 1 },
+          "/patrons/linked": { patronId: body.externalId === "known" ? "7" : null },
+          "/patrons/unlink": {},
+        }[u.pathname],
+      );
+    }
     if (u.pathname === "/ai/run") {
       const body = JSON.parse(init.body);
       (this.aiRuns ??= []).push({ auth: init.headers?.Authorization, body });
@@ -3165,6 +3207,45 @@ const jobParams = (commandType) => ({
     model: "@library/text-embeddings",
     input: { textEmbeddings: { texts: [{ text: "a query", role: "query" }] } },
   });
+
+  // The activity token becomes `env.ACTIVITY` and `env.PATRONS`, with the
+  // parts the approved scopes name.
+  assert.equal(calls.activity, undefined, "no token, no binding");
+  const activityCtx = JSON.stringify({
+    ...JSON.parse(aiCtx),
+    activityToken: "acttok",
+    scopes: ["activity.wishlist:write", "activity.progress:read", "patrons:read", "patrons:write"],
+  });
+  assert.equal((await run("tiny", ["call"], activityCtx)).kind, "ok");
+  assert.deepEqual(calls.activity, {
+    parts: ["wishlist", "progress"],
+    added: "saved",
+    removed: "forbidden",
+    followed: undefined,
+    statuses: { entries: [{ workId: "w1", status: "reading" }] },
+    patrons: { patrons: [{ patronId: "7", name: "Riley" }] },
+    link: { url: "https://l/#t", expiresAtUnixMs: 1 },
+    linked: ["7", undefined],
+    unlinked: undefined,
+  });
+  assert.ok(granted.activity.every((r) => r.auth === "Bearer acttok"));
+  const book = { asin: "B0X" };
+  assert.deepEqual(
+    granted.activity.map((r) => [r.path, r.body]),
+    [
+      [
+        "/activity/change",
+        { patronId: "7", change: { kind: "addWish", value: { book, title: "T" } } },
+      ],
+      ["/activity/change", { patronId: "7", change: { kind: "removeWish", value: book } }],
+      ["/activity/list", { limit: 5, kind: "readingStatus" }],
+      ["/patrons/list", {}],
+      ["/patrons/link", { externalId: "9", label: "@riley" }],
+      ["/patrons/linked", { externalId: "known" }],
+      ["/patrons/linked", { externalId: "other" }],
+      ["/patrons/unlink", { externalId: "9" }],
+    ],
+  );
 
   assert.throws(() => packEmbeddingVectors([[1, 2], [3]]), /differ in length/);
   assert.throws(() => unpackEmbeddingVectors(new Uint8Array(6), 2), /whole vectors/);

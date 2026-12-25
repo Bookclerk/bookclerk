@@ -1008,6 +1008,84 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
             stub.calls, [("@library/text-embeddings", {"text": ["a query"], "role": "query"})]
         )
 
+    async def test_activity_and_patrons_follow_the_approved_scopes(self) -> None:
+        """Approved parts reach ``env``, and calls take the adapter's shape."""
+
+        class _ActivityStub:
+            def __init__(self) -> None:
+                self.calls: list[tuple] = []
+
+            async def change(self, edit: dict) -> dict:
+                self.calls.append(("change", edit))
+                return {"outcome": "saved"}
+
+            async def list(self, query: dict) -> dict:
+                self.calls.append(("list", query))
+                return {"entries": [{"kind": "rating", "value": {"workId": "w1"}}], "cursor": "c"}
+
+            async def linkUrl(self, params: dict) -> dict:
+                self.calls.append(("linkUrl", params))
+                return {"url": "https://l/#t", "expiresAtUnixMs": 1}
+
+            async def linked(self, external_id: str) -> dict:
+                self.calls.append(("linked", external_id))
+                return {"patronId": "7"} if external_id == "known" else {"patronId": None}
+
+        stub = _ActivityStub()
+        seen: list = []
+
+        class Bot(AiEntrypoint):
+            async def run(self, params: dict) -> dict:
+                env = self.env
+                book = {"asin": "B0X"}
+                if getattr(env, "ACTIVITY", None) is None:
+                    seen.append("no ACTIVITY")
+                    return {}
+                seen.append((env.ACTIVITY.wishlist, env.ACTIVITY.follows is not None))
+                seen.append(await env.ACTIVITY.follows.add("7", "author", "p1"))
+                seen.append(await env.ACTIVITY.progress.set_position("7", book, 5))
+                seen.append(await env.ACTIVITY.ratings.list(work_id="w1"))
+                seen.append(await env.PATRONS.linked("known"))
+                seen.append(await env.PATRONS.linked("other"))
+                seen.append((await env.PATRONS.link_url("9", "@riley"))["url"])
+                return {}
+
+        scopes = [
+            "activity.follows:write",
+            "activity.progress:write",
+            "activity.ratings:read",
+            "patrons:write",
+        ]
+        call = ("run", {"model": "tiny", "input": {}})
+        await Bot().bookclerkInvoke({"activity": _Settled(stub), "scopes": scopes}, *call)
+        await Bot().bookclerkInvoke({"activity": _Settled(stub), "scopes": []}, *call)
+        self.assertEqual(
+            seen,
+            [
+                (None, True),
+                "saved",
+                "saved",
+                {"entries": [{"workId": "w1"}], "cursor": "c"},
+                "7",
+                None,
+                "https://l/#t",
+                "no ACTIVITY",
+            ],
+        )
+        follow = {"kind": "addFollow", "value": {"kind": "author", "id": "p1"}}
+        position = {"kind": "setPosition", "value": {"book": {"asin": "B0X"}, "positionMs": 5}}
+        self.assertEqual(
+            stub.calls,
+            [
+                ("change", {"patronId": "7", "change": follow}),
+                ("change", {"patronId": "7", "change": position}),
+                ("list", {"kind": "rating", "workId": "w1"}),
+                ("linked", "known"),
+                ("linked", "other"),
+                ("linkUrl", {"externalId": "9", "label": "@riley"}),
+            ],
+        )
+
     async def test_notifier_defaults_and_dispatch(self) -> None:
         """NotifierEntrypoint is healthy, refuses send, echoes addresses, and dispatches overrides."""
         notifier = NotifierEntrypoint()

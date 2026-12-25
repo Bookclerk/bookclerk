@@ -502,7 +502,8 @@ another process of the same plugin may be starting.
 Consent is keyed by `entrypoints`, the granted bindings (`[vars]`,
 `[secrets]`, `[work_fs]`, `[oauth]`, `[sockets]`, `[[kv_namespaces]]`,
 `[[databases]]`, `[[buckets]]`, `[[metrics.datasets]]`), every
-[scope](#scopes-what-a-plugin-learns-and-sends) of its events, every webhook
+[scope](#scopes-what-a-plugin-learns-and-sends) of its events and
+`[bindings]`, every webhook
 it answers (`webhook_respond:<name>`), every `[triggers] crons` schedule (`cron:<schedule>`), every model task under
 `[ai].calls` (`ai:<task>`), and every host value (`host_env:<NAME>`,
 `host_file:<path>`). There is no separate method list.
@@ -512,6 +513,13 @@ it answers (`webhook_respond:<name>`), every `[triggers] crons` schedule (`cron:
 A plugin learns about the library through [events](abi.md#host-events). The
 operator approves them as scopes, which group events into plain sentences.
 The consent screen shows them under **What it learns and sends**.
+
+A plugin can also look things up and change them, through
+[`env.ACTIVITY`](abi.md#what-patrons-do-envactivity) and
+[`env.PATRONS`](abi.md#patrons-and-their-outside-accounts-envpatrons). Its
+[`[bindings]`](manifest.md#bindings-what-patrons-do) rows ask for the same
+scopes: `:read` covers an area's events and its lookups, `:write` its
+changes. Neither includes the other.
 
 | Scope | What the plugin learns | Events |
 | --- | --- | --- |
@@ -523,13 +531,31 @@ The consent screen shows them under **What it learns and sends**.
 | `activity.progress:read` | Which books are started, finished or shelved, and how far along they are | `progress_started`, `progress_updated`, `progress_finished`, `progress_synced`, `reading_status_changed` |
 | `activity.ratings:read` | How books are rated | `rating_saved`, `rating_removed` |
 | `activity.reviews:read` | Which books are reviewed, without the text | `review_saved`, `review_removed` |
+| `patrons:read` | The names of all patrons | None: a lookup |
 | `plugins.<event>:read` | An event other plugins send, from any plugin or, as `plugins.<event>@<plugin key>:read`, from one | That event |
 | `plugins.<event>:write` | Nothing: the plugin sends this event, and other plugins can receive it | That event |
 
+These let a plugin change something:
+
+| Scope | What the plugin can do |
+| --- | --- |
+| `activity.wishlist:write` | Add and remove wishes for any patron |
+| `activity.follows:write` | Follow and unfollow series, authors and narrators for any patron |
+| `activity.progress:write` | Change how far any patron is in a book, and which shelf it is on |
+| `activity.ratings:write` | Rate books for any patron |
+| `activity.reviews:write` | Write and remove reviews for any patron, which are never posted to a store |
+| `patrons:write` | Link patrons to their accounts elsewhere, once they confirm it |
+
+> [!WARNING]
+> "For any patron" means that the plugin decides who a change is for. Approve
+> a `:write` scope only for a plugin you trust to know who is asking. It can
+> do no more than that patron could, and each patron sees what plugins changed
+> for them under **Settings → Devices and apps → Connected services**.
+
 **Who it is about** is a scope of its own: `activity.wishlist.identity:read`
 adds the patron to `activity.wishlist:read`. Every scope above but
-`library.books` and `:write` has one. Without it the host removes names
-before the plugin gets the event (see
+`library.books`, `patrons` and `:write` has one. Without it the host removes names
+before the plugin gets the event or the entry it looked up (see
 [Who an event is about](abi.md#who-an-event-is-about)). Turning down a scope
 also turns down its identity.
 

@@ -175,6 +175,11 @@ fn user_scoped_routes() -> OpenApiRouter<Arc<AppState>> {
         ))
         .routes(routes!(crate::notifications_api::get_my_inbox))
         .routes(routes!(crate::notifications_api::post_my_inbox_read))
+        // Outside accounts a user linked to themselves for a plugin.
+        .routes(routes!(crate::connected_services::get_connected_services))
+        .routes(routes!(crate::connected_services::post_pending_link))
+        .routes(routes!(crate::connected_services::post_confirm_link))
+        .routes(routes!(crate::connected_services::post_remove_link))
 }
 
 /// Routes for the operator or any signed-in patron, a library card included.
