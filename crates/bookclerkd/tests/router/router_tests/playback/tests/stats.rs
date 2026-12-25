@@ -356,7 +356,10 @@ async fn patrons_share_their_stats_until_one_of_them_hides() {
         json!({"stats": false}),
     )
     .await;
-    assert_eq!(answer.json(), json!({"places": true, "stats": false}));
+    assert_eq!(
+        answer.json(),
+        json!({"places": true, "reviews": true, "stats": false})
+    );
     let body = read(&world, uri, Some(riley)).await;
     assert_eq!(body["state"], "off");
     assert_eq!(body["board"], json!([]));

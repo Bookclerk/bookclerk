@@ -117,6 +117,105 @@ pub async fn listing_cards(
     Ok(out)
 }
 
+/// The store card of the recording one pooled listing sells: that listing
+/// and the other stores' listings of the same recording, with their prices.
+///
+/// Unlike [`work_cards`], the work's other recordings stay out, so the page
+/// of a dramatisation never shows the narration's cover or price.
+///
+/// # Arguments
+///
+/// * `library` - The library holding the pool.
+/// * `listing` - The listing the page names.
+/// * `storefront_of` - As for [`work_cards`].
+/// * `now` - As for [`work_cards`].
+///
+/// # Returns
+///
+/// The card; `None` when the listing belongs to no work or is gone.
+///
+/// # Errors
+///
+/// Returns the library read error.
+pub async fn recording_card(
+    library: &LibraryStore,
+    listing: &CatalogListingRecord,
+    storefront_of: &HashMap<String, String>,
+    now: DateTime<Utc>,
+) -> Result<Option<Recommendation>> {
+    let Some(work) = listing.work_id.clone() else {
+        return Ok(None);
+    };
+    let of_work: Vec<String> = library
+        .pool_listings_of_works(std::slice::from_ref(&work))
+        .await?
+        .remove(&work)
+        .unwrap_or_default();
+    let mut same: Vec<String> = library
+        .catalog_listings(&of_work)
+        .await?
+        .into_iter()
+        .filter(|l| l.id != listing.id && l.expression_id == listing.expression_id)
+        .map(|l| l.id)
+        .collect();
+    // The listing the page names comes first, so the card is its edition's.
+    same.insert(0, listing.id.clone());
+    let mut cards = listing_cards(
+        library,
+        BTreeMap::from([(work.clone(), same)]),
+        storefront_of,
+        now,
+    )
+    .await?;
+    Ok(cards.remove(&work))
+}
+
+/// Longest a live store lookup of one product may take, so a slow store
+/// cannot hold a book page open.
+const PRODUCT_LOOKUP_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(3500);
+
+/// The card of one store product the shared pool does not hold, asked of
+/// the store itself.
+///
+/// Used by the book page of a title found in a live store search, whose
+/// address names only the store and its product id.
+///
+/// # Arguments
+///
+/// * `store` - The deployed storefront the address names.
+/// * `product_id` - The store's own id for the product.
+/// * `region` - Marketplace the card's store link is for (`us`, `uk`, …).
+///
+/// # Returns
+///
+/// The card, or `None` when the store has no lookup by product id, does
+/// not know the product, or did not answer in time (logged).
+pub async fn store_product_card(
+    store: &dyn bookclerk_source::ContentSource,
+    product_id: &str,
+    region: &str,
+) -> Option<Recommendation> {
+    if !store.answers_catalog_detail_by_product_id() {
+        return None;
+    }
+    let answer = tokio::time::timeout(PRODUCT_LOOKUP_TIMEOUT, store.catalog_detail(product_id));
+    match answer.await {
+        Ok(Ok(Some(hit))) => {
+            let candidate = crate::candidates::hit_to_candidate(store.id(), hit);
+            Some(listed_card(candidate, region))
+        }
+        Ok(Ok(None)) => None,
+        Ok(Err(err)) => {
+            tracing::debug!(source = %store.id(), error = %err, "store product lookup failed");
+            None
+        }
+        Err(_) => {
+            tracing::debug!(source = %store.id(), "store product lookup timed out");
+            None
+        }
+    }
+}
+
 /// What the books a patron is missing from a series cost together.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
 pub struct MissingPrice {

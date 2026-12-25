@@ -1808,6 +1808,7 @@ dependencies = [
  "bookclerk-search",
  "bookclerk-source",
  "chrono",
+ "futures",
  "hex",
  "reqwest",
  "sea-orm",
@@ -1849,9 +1850,12 @@ version = "0.1.0"
 dependencies = [
  "bookclerk-plugin-abi",
  "html-escape",
+ "quick-xml",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "toml",
+ "zip",
 ]
 
 [[package]]
@@ -1880,6 +1884,7 @@ dependencies = [
  "bookclerk-plugin-manifest",
  "bookclerk-source",
  "chrono",
+ "futures",
  "hex",
  "http-body-util",
  "rand 0.10.5",

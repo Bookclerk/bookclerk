@@ -1127,6 +1127,7 @@ export function catalogTitleFromQueueEntry(
     wishlist_uuid: wishlistUuid ?? null,
     wishers: entry.wishers,
     wish_count: entry.wish_count,
+    catalog_work_id: entry.work_id || null,
   });
 }
 

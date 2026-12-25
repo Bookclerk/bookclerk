@@ -53,6 +53,14 @@ pub fn check_plugin(plugin_dir: &Path) -> Result<String> {
         );
     }
 
+    if manifest.requires_every_scope() {
+        eprintln!(
+            "warning: plugin.toml says the plugin cannot run without any of its [events] rows, \
+             so an Administrator can only accept them all or leave the plugin off. Mark only \
+             the ones it cannot do without as `required`."
+        );
+    }
+
     if let Some(logo) = manifest.logo.as_deref() {
         let kind = bookclerk_plugin_manifest::validate_logo(logo)
             .map_err(|e| SdkError::message(e.to_string()))?;

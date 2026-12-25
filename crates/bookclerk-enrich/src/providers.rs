@@ -209,6 +209,43 @@ pub trait MetadataProviders: Send + Sync {
     /// Every provider's records plus the providers that failed.
     async fn lookup(&self, params: &MetadataLookupParams) -> MetadataAnswer;
 
+    /// Records for a set of identifiers, for a caller that cannot wait: the
+    /// providers are asked together and each has `limit` to itself, so one
+    /// that is slow loses only its own records.
+    ///
+    /// # Arguments
+    ///
+    /// * `params` - As for [`MetadataProviders::lookup`].
+    /// * `limit` - Longest each provider may take.
+    ///
+    /// # Returns
+    ///
+    /// The records of the providers that answered in time, in provider
+    /// order; the late ones are among the failures. The default asks through
+    /// [`MetadataProviders::lookup`], so a set that cannot tell its providers
+    /// apart is late as a whole.
+    async fn lookup_within(
+        &self,
+        params: &MetadataLookupParams,
+        limit: std::time::Duration,
+    ) -> MetadataAnswer {
+        match tokio::time::timeout(limit, self.lookup(params)).await {
+            Ok(answer) => answer,
+            Err(_) => MetadataAnswer {
+                records: Vec::new(),
+                failures: self
+                    .provider_keys()
+                    .into_iter()
+                    .map(|provider| ProviderFailure {
+                        provider,
+                        message: "no answer in time".into(),
+                        retry_after: None,
+                    })
+                    .collect(),
+            },
+        }
+    }
+
     /// Records matching a title and author.
     ///
     /// # Arguments

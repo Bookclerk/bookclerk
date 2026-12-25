@@ -679,6 +679,21 @@ MAX_OWN_USER_AGENT_HOSTS = 32
 """Most hosts one ``[capabilities.network.own_user_agent]`` table may list."""
 
 MAX_OWN_USER_AGENT_REASON_CHARS = 300
+
+#: Most publishers one ``[[events.consumers]]`` row may name in ``from``.
+MAX_EVENT_PUBLISHERS = 16
+
+#: Longest plugin key a ``from`` list may name, in bytes.
+MAX_PUBLISHER_KEY_BYTES = 512
+
+#: Host events that never name anyone, so asking for ``identity`` is a mistake.
+_EVENTS_WITHOUT_IDENTITY = frozenset({"edition_linked", "edition_updated"})
+
+#: Shape of a plugin key: a known scheme, and for a registry package the index
+#: and the package name.
+_PUBLISHER_KEY_RE = re.compile(
+    r"(?:platform|path):[^#]+|(?:cargo|npm|pypi|registry):[^#]+#.+",
+)
 """Longest ``own_user_agent.reason``, in characters."""
 
 
@@ -2470,6 +2485,152 @@ def _validate_triggers(m: dict[str, Any]) -> None:
             )
 
 
+def _is_publisher_key(key: str) -> bool:
+    """Say whether ``key`` has the shape of a plugin key.
+
+    Args:
+        key: The ``from`` entry.
+
+    Returns:
+        ``True`` for a known scheme, with the index and package name for a
+        registry package.
+    """
+    if len(key) > MAX_PUBLISHER_KEY_BYTES or not all("!" <= ch <= "~" for ch in key):
+        return False
+    return _PUBLISHER_KEY_RE.fullmatch(key) is not None
+
+
+def _escape_default(text: str) -> str:
+    """Write a string as the host does in messages (``str::escape_default``).
+
+    Args:
+        text: The text.
+
+    Returns:
+        The text with quotes and backslashes escaped, and everything outside
+        printable ASCII as an escape.
+    """
+    short = {"\t": "\\t", "\r": "\\r", "\n": "\\n", "'": "\\'", '"': '\\"', "\\": "\\\\"}
+    return "".join(
+        short.get(ch) or (ch if " " <= ch <= "~" else f"\\u{{{ord(ch):x}}}") for ch in text
+    )
+
+
+def _validate_scope_reason(field: str, row: dict[str, Any]) -> None:
+    """Validate the consent ``required`` and ``reason`` of an event row.
+
+    Args:
+        field: Table path for the error message.
+        row: The row, or its ``identity`` table.
+
+    Raises:
+        ValueError: When a required row has no reason, or a value is
+            malformed.
+    """
+    required = row.get("required", False)
+    if not isinstance(required, bool):
+        raise ValueError(f"{field}.required must be a boolean")
+    if "reason" in row:
+        _validate_consent_reason(field, row["reason"])
+    elif required:
+        raise ValueError(f"{field} is required, so it needs a reason")
+
+
+def _requires_every_scope(m: dict[str, Any]) -> bool:
+    """Say whether every ``[events]`` request is marked required.
+
+    Args:
+        m: A validated manifest.
+
+    Returns:
+        ``True`` when the manifest asks for more than one thing and says it
+        cannot run without any of them, which leaves an Administrator nothing
+        to turn down.
+    """
+    events = m.get("events") or {}
+    rows = [*(events.get("consumers") or []), *(events.get("producers") or [])]
+    rows += [row["identity"] for row in rows if "identity" in row]
+    return len(rows) > 1 and all(row.get("required") is True for row in rows)
+
+
+def _event_identity_fields(event_type: str) -> tuple[str, ...]:
+    """Name the top-level payload keys that say who an event is about.
+
+    Args:
+        event_type: The event's type.
+
+    Returns:
+        The keys a plugin without the event's identity receives it without.
+    """
+    if event_type not in HOST_EVENT_TYPES:
+        return ("identity",)
+    if event_type == "progress_synced":
+        return ("identityIds",)
+    for prefix, keys in (
+        ("book_", ("accountId",)),
+        ("holding_", ("holder", "holdingId")),
+        ("wishlist_", ("identityId", "userId")),
+        ("follow_", ("subjectKey",)),
+        ("edition_", ()),
+        ("ingest_", ()),
+    ):
+        if event_type.startswith(prefix):
+            return keys
+    return ("userId",)
+
+
+def _validate_event_scope_fields(field: str, event_type: str, consumer: dict[str, Any]) -> None:
+    """Validate the consent fields of one ``[[events.consumers]]`` row.
+
+    Args:
+        field: Table path for the error message.
+        event_type: The row's event type.
+        consumer: The row.
+
+    Raises:
+        ValueError: Naming the first bad field.
+    """
+    _validate_scope_reason(field, consumer)
+    if "identity" in consumer:
+        identity = consumer["identity"]
+        if not isinstance(identity, dict):
+            raise ValueError(f"{field}.identity must be a table")
+        for key in identity:
+            if key not in ("required", "reason"):
+                raise ValueError(f"{field}.identity has an unknown field `{key}`")
+        _validate_scope_reason(f"{field}.identity", identity)
+        if event_type in _EVENTS_WITHOUT_IDENTITY:
+            raise ValueError(f"{field}.identity: `{event_type}` never names anyone")
+    elif isinstance(consumer.get("filter"), dict):
+        for key in _event_identity_fields(event_type):
+            if key in consumer["filter"]:
+                raise ValueError(
+                    f"{field}.filter: `{key}` says who the event is about, "
+                    "so the row needs `identity`"
+                )
+    publishers = consumer.get("from", [])
+    if not isinstance(publishers, list):
+        raise ValueError(f"{field}.from must be a list of plugin keys")
+    if not publishers:
+        return
+    if event_type in HOST_EVENT_TYPES:
+        raise ValueError(
+            f"{field}.from is only for events plugins publish; the host publishes `{event_type}`"
+        )
+    if len(publishers) > MAX_EVENT_PUBLISHERS:
+        raise ValueError(f"{field}.from must list at most {MAX_EVENT_PUBLISHERS} plugins")
+    seen: set[str] = set()
+    for key in publishers:
+        if not isinstance(key, str) or not _is_publisher_key(key):
+            raise ValueError(
+                f"{field}.from: `{_escape_default(str(key))}` is not a plugin key such as "
+                "`platform:bookclerk/source-chirp`"
+            )
+        if key in seen:
+            raise ValueError(f"{field}.from lists `{key}` more than once")
+        seen.add(key)
+
+
 def _validate_event_tables(m: dict[str, Any]) -> None:
     """Validate ``[[events.consumers]]`` and ``[[events.producers]]`` as the host does.
 
@@ -2511,6 +2672,9 @@ def _validate_event_tables(m: dict[str, Any]) -> None:
                 "is not supported (only `network`)"
             )
         _validate_message_retention(f"events.consumers[{index}]", consumer)
+        _validate_event_scope_fields(
+            f"plugin.toml: events.consumers[{index}]", event_type, consumer
+        )
     produced: set[str] = set()
     for index, producer in enumerate(events.get("producers") or []):
         event_type = str(producer.get("type") or "")
@@ -2530,6 +2694,7 @@ def _validate_event_tables(m: dict[str, Any]) -> None:
                 "by the host (after a source's acquire handler returns); plugins may consume it "
                 "but not publish it"
             )
+        _validate_scope_reason(f"plugin.toml: events.producers[{index}]", producer)
 
 
 def _validate_oidc_clients(m: dict[str, Any]) -> None:
@@ -3515,6 +3680,13 @@ def check_plugin(plugin_dir: Path) -> str:
     text = toml_path.read_text(encoding="utf-8")
     m, _ = read_manifest_text(text)
     validate_manifest(m)
+    if _requires_every_scope(m):
+        print(
+            "warning: plugin.toml says the plugin cannot run without any of its [events] rows, "
+            "so an Administrator can only accept them all or leave the plugin off. Mark only "
+            "the ones it cannot do without as `required`.",
+            file=sys.stderr,
+        )
     if m.get("logo") is not None:
         kind, value = validate_logo(str(m["logo"]))
         if kind == "embedded":

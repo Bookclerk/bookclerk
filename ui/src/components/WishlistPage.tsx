@@ -3,22 +3,18 @@ import { Trash2 } from "lucide-react";
 import type { AppNavProps } from "@/components/AppNav";
 import { AppTopBar } from "@/components/AppTopBar";
 import { CoverThumb } from "@/components/CoverThumb";
-import { CatalogTitleDetailModal, type TitleMetaSearchKind } from "@/components/TitleDetailModal";
 import { WisherAvatars } from "@/components/WisherAvatars";
-import { type TitleDetail } from "@/lib/titleDetail";
 import { Button } from "@/components/ui/button";
 import {
   applyTitleMeta,
   attachWishersFromQueue,
   catalogTitleFromQueueEntry,
   catalogTitleFromRequest,
-  discoverSearchFromMeta,
   formatSeriesLabel,
   titleNeedsShelfMeta,
   type CatalogTitle,
 } from "@/lib/catalogTitle";
 import {
-  createWishlistItem,
   fetchRequestQueue,
   fetchTitleMetaBatch,
   fetchWishlist,
@@ -29,10 +25,11 @@ import {
 } from "@/lib/api";
 import { cn, pageHeaderClass, pageWidthClass } from "@/lib/utils";
 import { formatDuration } from "@/lib/libraryFilters";
-import { queueDiscoverSearch } from "@/lib/routes";
+import { useBookChanges, useOpenBook } from "@/lib/bookNav";
+import { bookRouteFor } from "@/lib/bookRoute";
 import { myWishFor } from "@/lib/myWish";
 import { languagesDiffer, notableRecording } from "@/lib/recording";
-import { useLoadOn } from "@/lib/hooks";
+import { useLoadOn, useNewestRead } from "@/lib/hooks";
 
 /**
  * Wishlist view — personal wishes and the global request queue.
@@ -50,7 +47,13 @@ export function WishlistPage({ onLogout, nav }: { onLogout: () => void; nav: App
   // False until the first load answers, so the lists say they are loading
   // instead of showing their empty messages.
   const [loaded, setLoaded] = useState(false);
-  const [selected, setSelected] = useState<CatalogTitle | null>(null);
+  const openBookPage = useOpenBook();
+  /** Opens a wished-for title's page. */
+  function openTitle(title: CatalogTitle) {
+    const book = bookRouteFor(title);
+    if (book) openBookPage(book, { title, commerce: true });
+    else setError(`“${title.title}” has no page: nothing says which book it is.`);
+  }
 
   async function enrichTitles(titles: CatalogTitle[]): Promise<CatalogTitle[]> {
     const sparse = titles
@@ -79,9 +82,12 @@ export function WishlistPage({ onLogout, nav }: { onLogout: () => void; nav: App
     }
   }
 
+  const newest = useNewestRead();
   async function read() {
+    const current = newest();
     try {
       const [w, q] = await Promise.all([fetchWishlist(), fetchRequestQueue()]);
+      if (!current()) return;
       setMine(w);
       setQueue(q);
       const baseMine = w.map((r) => attachWishersFromQueue(catalogTitleFromRequest(r), q, r));
@@ -95,30 +101,15 @@ export function WishlistPage({ onLogout, nav }: { onLogout: () => void; nav: App
         enrichTitles(baseMine),
         enrichTitles(baseQueue),
       ]);
+      if (!current()) return;
       setMineTitles(enrichedMine);
       setQueueTitles(enrichedQueue);
-      setSelected((prev) => {
-        if (!prev) return prev;
-        // The wish the dialog shows, by its uuid; without one, the queue
-        // entry it shows, by its entry key (recordings of one work share a
-        // work key, and enrichment can add an ASIN or ISBN to one title
-        // only). A title with neither keeps showing as it is.
-        const uuid = prev.wishlist_uuid;
-        if (!uuid) {
-          const entry = prev.entry_key;
-          if (!entry) return prev;
-          return enrichedQueue.find((r) => r.entry_key === entry) ?? prev;
-        }
-        const match =
-          enrichedMine.find((r) => r.wishlist_uuid === uuid) ??
-          enrichedQueue.find((r) => r.wishlist_uuid === uuid);
-        return match ?? { ...prev, wishlist_uuid: null, wish_work_id: null };
-      });
     } catch (err) {
+      if (!current()) return;
       setError(err instanceof Error ? err.message : "Failed to load wishlist");
       setLoaded(true);
     } finally {
-      setBusy(false);
+      if (current()) setBusy(false);
     }
   }
 
@@ -130,6 +121,7 @@ export function WishlistPage({ onLogout, nav }: { onLogout: () => void; nav: App
   }
 
   useLoadOn(null, read);
+  useBookChanges(() => void refresh());
 
   async function onRemove(uuid: string) {
     setBusy(true);
@@ -141,48 +133,6 @@ export function WishlistPage({ onLogout, nav }: { onLogout: () => void; nav: App
       setError(err instanceof Error ? err.message : "Failed to remove wishlist item");
       setBusy(false);
     }
-  }
-
-  async function onWishlistFromDetail(title: TitleDetail) {
-    if (title.wishlist_uuid) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const created = await createWishlistItem({
-        title: title.title,
-        authors: title.authors ?? undefined,
-        asin: title.asin ?? undefined,
-        isbn: title.isbn ?? undefined,
-        store_editions: title.store_editions ?? undefined,
-        purchase_hints: title.purchase_hints ?? undefined,
-        cover_url: title.cover_url ?? undefined,
-        description: title.description ?? undefined,
-        subtitle: title.subtitle ?? undefined,
-        narrators: title.narrators ?? undefined,
-        series: title.series ?? undefined,
-        series_index: title.series_index ?? undefined,
-        publisher: title.publisher ?? undefined,
-        length_minutes: title.length_minutes ?? undefined,
-        published_at: title.published_at ?? undefined,
-        genres: title.categories ?? undefined,
-        language: title.language ?? undefined,
-        notes: "Wishlisted from global queue",
-      });
-      setSelected((prev) =>
-        prev && (prev.work_key === title.work_key || prev.title === title.title)
-          ? { ...prev, wishlist_uuid: created.uuid }
-          : prev,
-      );
-      await refresh();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to wishlist title");
-      setBusy(false);
-    }
-  }
-
-  async function onRemoveFromDetail(title: TitleDetail) {
-    if (!title.wishlist_uuid) return;
-    await onRemove(title.wishlist_uuid);
   }
 
   async function onSignOut() {
@@ -233,7 +183,7 @@ export function WishlistPage({ onLogout, nav }: { onLogout: () => void; nav: App
                     <button
                       type="button"
                       className="flex min-w-0 flex-1 items-center gap-3 text-left"
-                      onClick={() => setSelected(title)}
+                      onClick={() => openTitle(title)}
                     >
                       <CoverThumb path={title.cover_path} className="h-14 w-14" />
                       <div className="min-w-0 flex-1">
@@ -318,7 +268,7 @@ export function WishlistPage({ onLogout, nav }: { onLogout: () => void; nav: App
                       <button
                         type="button"
                         className="flex w-full gap-2.5 text-left text-sm"
-                        onClick={() => setSelected(title)}
+                        onClick={() => openTitle(title)}
                       >
                         <span className="w-5 shrink-0 pt-1 text-xs tabular-nums text-ink/70">
                           {i + 1}
@@ -369,24 +319,6 @@ export function WishlistPage({ onLogout, nav }: { onLogout: () => void; nav: App
           </aside>
         </main>
       </div>
-
-      {selected ? (
-        <CatalogTitleDetailModal
-          title={selected}
-          // Only the wish already matched to this title: a title match could
-          // otherwise attach a wish for another recording of the work.
-          wishlist={mine.filter((r) => r.uuid === selected.wishlist_uuid)}
-          busy={busy}
-          onClose={() => setSelected(null)}
-          onWishlist={(t) => void onWishlistFromDetail(t)}
-          onRemoveWishlist={(t) => void onRemoveFromDetail(t)}
-          onMetaSearch={(kind: TitleMetaSearchKind, value: string) => {
-            setSelected(null);
-            queueDiscoverSearch(discoverSearchFromMeta(kind, value));
-            nav.onNavigate("discover");
-          }}
-        />
-      ) : null}
     </div>
   );
 }

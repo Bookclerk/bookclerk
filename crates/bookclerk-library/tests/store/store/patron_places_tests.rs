@@ -443,7 +443,7 @@ async fn only_active_patrons_who_started_and_show_their_place_are_seen_under_eve
             "{name}: the start"
         );
         store
-            .set_shares(sam, PatronShare::Places, false)
+            .set_shares(sam, &[(PatronShare::Places, false)])
             .await
             .unwrap();
         assert_eq!(
@@ -485,7 +485,7 @@ async fn only_active_patrons_who_started_and_show_their_place_are_seen_under_eve
         assert_eq!(direct[0].user_id, kim, "{name}");
 
         store
-            .set_shares(sam, PatronShare::Places, true)
+            .set_shares(sam, &[(PatronShare::Places, true)])
             .await
             .unwrap();
         store
@@ -500,14 +500,14 @@ async fn only_active_patrons_who_started_and_show_their_place_are_seen_under_eve
 
         // A deleted patron leaves no choice behind.
         store
-            .set_shares(sam, PatronShare::Places, false)
+            .set_shares(sam, &[(PatronShare::Places, false)])
             .await
             .unwrap();
         store.delete_user(sam).await.unwrap();
         assert_eq!(names(shown(&store, riley, &work).await), ["Riley"]);
         // Nobody is stored for a user who does not exist.
         store
-            .set_shares(sam, PatronShare::Places, false)
+            .set_shares(sam, &[(PatronShare::Places, false)])
             .await
             .unwrap();
         assert!(

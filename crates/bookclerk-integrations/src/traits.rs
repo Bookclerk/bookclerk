@@ -57,6 +57,11 @@ pub struct EventSubscription {
     /// Seconds a due delivery may wait unleased before the host expires it;
     /// `None` uses the host default.
     pub message_retention_secs: Option<u32>,
+    /// Whether the integration may learn who an event is about; its filter
+    /// is matched without that otherwise.
+    pub identity: bool,
+    /// Plugin keys whose events are accepted; empty accepts any publisher.
+    pub from: Vec<String>,
 }
 
 impl EventSubscription {
@@ -70,6 +75,8 @@ impl EventSubscription {
             resource_class: "network".into(),
             filter: None,
             message_retention_secs: None,
+            identity: false,
+            from: Vec::new(),
         }
     }
 }

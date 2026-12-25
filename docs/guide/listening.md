@@ -108,8 +108,8 @@ You don't have to move a book between shelves yourself:
 - When you finish it, it goes on **Read**, with the day you finished.
 
 Playing a book you already read leaves it on **Read**, and days you typed
-in stay as they are. You can still pick another shelf in the book's
-details. If you connected a reading tracker such as Hardcover, the book
+in stay as they are. You can still pick another shelf on the book's
+page. If you connected a reading tracker such as Hardcover, the book
 moves there too.
 
 ## Media keys and the lock screen
