@@ -23,6 +23,8 @@
 
 mod aac_enc;
 mod aac_fdk;
+mod ac3;
+mod amr;
 mod archive;
 mod asf;
 mod chapter_align;
