@@ -4039,9 +4039,10 @@ impl LibraryStore {
     /// disabled when its plugin moves it: when its redirect URIs gain a callback
     /// path they did not have, or their origin comes from another setting. The
     /// operator enables a client after reviewing where it sends people. A new
-    /// value of the same setting keeps it enabled, because the operator set it. Collisions with custom (operator) clients or another key's
-    /// `client_id` are hard errors, also when both plugins have the same alias —
-    /// this never mutates an unowned row.
+    /// value of the same setting keeps it enabled, because the operator set it.
+    /// Collisions with custom (operator) clients or another key's `client_id`
+    /// are hard errors, also when both plugins have the same alias — this never
+    /// mutates an unowned row.
     ///
     /// # Errors
     ///

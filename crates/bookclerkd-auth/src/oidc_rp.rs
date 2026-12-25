@@ -719,7 +719,8 @@ pub async fn copy_oidc_secret_row(
         return Ok(());
     };
     let plaintext = zeroize::Zeroizing::new(
-        bookclerk_library::unseal_secret(&row).map_err(|e| format!("could not copy secret: {e}"))?,
+        bookclerk_library::unseal_secret(&row)
+            .map_err(|e| format!("could not copy secret: {e}"))?,
     );
     let row = build_sealed_record(
         &plaintext,

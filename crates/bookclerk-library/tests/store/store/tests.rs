@@ -2723,7 +2723,15 @@ async fn plugin_oidc_client_is_disabled_when_its_callback_path_changes() {
         let store = &store;
         async move {
             store
-                .upsert_plugin_oidc_client("abs", key, "ABS", "integrations.abs.base_url", &uris, true, &["openid".into()])
+                .upsert_plugin_oidc_client(
+                    "abs",
+                    key,
+                    "ABS",
+                    "integrations.abs.base_url",
+                    &uris,
+                    true,
+                    &["openid".into()],
+                )
                 .await
                 .unwrap()
         }
@@ -2761,7 +2769,15 @@ async fn plugin_oidc_client_is_disabled_when_its_callback_path_changes() {
         .unwrap();
     let uris: &[String] = &[];
     let empty = store
-        .upsert_plugin_oidc_client("abs", key, "ABS", "integrations.abs.base_url", uris, true, &["openid".into()])
+        .upsert_plugin_oidc_client(
+            "abs",
+            key,
+            "ABS",
+            "integrations.abs.base_url",
+            uris,
+            true,
+            &["openid".into()],
+        )
         .await
         .unwrap();
     assert!(empty.enabled && empty.redirect_uris.is_empty());
