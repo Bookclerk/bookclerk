@@ -128,7 +128,9 @@ pub use recommend::{
     recommend_feed, RankedQueueEntry, RecommendOptions, Recommendation, ShelfLanguages,
     WISH_COUNT_WEIGHT,
 };
-pub use request_queue::{read_request_queue, StoredRequestQueue, REQUEST_QUEUE_MAX_AGE};
+pub use request_queue::{
+    read_queue_entry, read_request_queue, StoredRequestQueue, REQUEST_QUEUE_MAX_AGE,
+};
 pub use shelf_request::{
     parse_shelf_page_request, ShelfId, ShelfPageRequest, ShelfRequestError, SHELF_ID_MAX_BYTES,
     SHELF_OFFSET_MAX, SHELF_PAGE_DEFAULT, SHELF_PAGE_MAX,

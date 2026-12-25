@@ -4469,10 +4469,16 @@ test("the Wishlist plays an arrived book, opens a book's page and adds a wish", 
 }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop", "the same at every size; runs once");
   const { problems } = await serveSamples(page, "owner");
+  const queue = answer("owner", "GET", "/api/request-queue", null)!.json as {
+    title: string;
+    work_id: string;
+  }[];
+  const joined = queue.find((entry) => entry.title === "Great Expectations")!;
   const wished: unknown[] = [];
   await page.route("**/api/wishlist", async (route) => {
     if (route.request().method() !== "POST") return route.fallback();
-    wished.push((route.request().postDataJSON() as { title: string }).title);
+    const { title, queue_entry } = route.request().postDataJSON() as Record<string, unknown>;
+    wished.push([title, queue_entry]);
     const sample = answer("owner", "GET", "/api/wishlist", null)!.json as object[];
     await route.fulfill({ status: 202, json: sample[0] });
   });
@@ -4492,7 +4498,8 @@ test("the Wishlist plays an arrived book, opens a book's page and adds a wish", 
 
   const everyone = page.getByRole("region", { name: "Wished for by everyone" });
   await everyone.getByRole("button", { name: "Wishlist: add Great Expectations" }).click();
-  await expect.poll(() => wished).toEqual(["Great Expectations"]);
+  // The wish names the row it joins.
+  await expect.poll(() => wished).toEqual([["Great Expectations", { work_id: joined.work_id }]]);
 
   // Held, as in startPlaying: the samples have no audio.
   await page.route(/\/api\/playback\/sessions\/[^/]+\/stream\//, () => {});
@@ -4641,19 +4648,36 @@ test("My taste shows the stores' books once the server has worked them out", asy
   expect(problems).toEqual([]);
 });
 
-test("signing in asks for a username before a passkey, and opens a pasted invitation here", async ({
+test("a passkey signs in with or without a username, and a pasted invitation opens here", async ({
   page,
 }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop", "the same at every size; runs once");
   const { problems } = await serveSamples(page, "signed-out");
+  const begun: unknown[] = [];
+  await page.route("**/api/auth/passkeys/login/begin", (route) => {
+    begun.push(route.request().postDataJSON());
+    return route.fulfill({
+      json: { challenge_id: "c1", publicKey: { challenge: "AAAA", allowCredentials: [] } },
+    });
+  });
+  // The reader closes the browser's passkey window each time.
+  await page.addInitScript(() => {
+    navigator.credentials.get = () => Promise.reject(new DOMException("", "NotAllowedError"));
+  });
   // The daemon checks the ticket, then answers this address with the app.
   await page.route("**/invite?ticket=*", async (route) =>
     route.fulfill({ response: await route.fetch({ url: APP_ORIGIN + "/" }) }),
   );
   await page.goto(APP_ORIGIN + "/");
   await page.getByRole("button", { name: "Use a passkey" }).click();
-  await expect(page.getByLabel("Username")).toBeFocused();
-  await expect(page.getByText("Enter your username first, then use your passkey.")).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveText("Passkey sign-in was cancelled.");
+  const hint = page.getByText("enter your username first, then use your passkey.");
+  await expect(hint).toBeVisible();
+  await page.getByLabel("Username").fill("robin");
+  await expect(hint).toHaveCount(0);
+  await page.getByRole("button", { name: "Use a passkey" }).click();
+  await expect.poll(() => begun).toEqual([{}, { login: "robin" }]);
+  await expect(hint).toHaveCount(0);
 
   await page.getByRole("button", { name: "I have an invitation" }).click();
   await page.getByLabel("Invitation link").fill("https://elsewhere.example/discover?ticket=a1");

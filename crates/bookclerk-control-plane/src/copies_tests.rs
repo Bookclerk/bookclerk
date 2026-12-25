@@ -1338,6 +1338,56 @@ async fn a_copy_written_per_language_is_offered_in_the_asked_language() {
             .unwrap()
             .expect("a live grant");
         assert_eq!(download.files[0].key, ES, "{name}");
+
+        // A listener chooses between the main copy's recordings, the one
+        // that plays by default first; the second destination has none to
+        // choose between.
+        let plan = plan_playback(&store, riley, owner.id())
+            .await
+            .unwrap()
+            .expect("a plan");
+        let keys = |tracks: &[PlaybackTrack]| -> Vec<String> {
+            tracks.iter().map(|track| track.key.clone()).collect()
+        };
+        let recordings: Vec<_> = plan
+            .recordings_on("local")
+            .iter()
+            .map(|recording| (recording.language.as_str(), keys(&recording.tracks)))
+            .collect();
+        assert_eq!(
+            recordings,
+            [("en", vec![EN.to_owned()]), ("es", vec![ES.to_owned()])],
+            "{name}"
+        );
+        assert!(plan.recordings_on("s3").is_empty(), "{name}");
+        let playing = |destination: &str, language: Option<&str>| {
+            plan.playing_in(destination, language)
+                .map(|(tracks, digest)| (keys(tracks), digest.to_owned()))
+        };
+        let (english, plain_digest) = playing("local", None).expect("a default");
+        assert_eq!(english, [EN], "{name}");
+        assert_eq!(playing("local", Some("en")).unwrap().0, [EN], "{name}");
+        let (spanish_keys, digest) = playing("local", Some("es")).expect("Spanish");
+        assert_eq!(spanish_keys, [ES], "{name}");
+        assert_ne!(digest, plain_digest, "{name}");
+        assert_eq!(playing("local", Some("de")).unwrap().0, [EN], "{name}");
+        assert_eq!(playing("s3", Some("es")).unwrap().0, [EN], "{name}");
+        assert_eq!(playing("elsewhere", None), None, "{name}");
+        // Each session's digest streams its own recording, there alone.
+        for (destination, digest, expected) in [
+            ("local", &digest, Some(ES)),
+            ("local", &plain_digest, Some(EN)),
+            ("s3", &digest, None),
+        ] {
+            let tracks = authorize_playback(&store, riley, owner.id(), destination, digest)
+                .await
+                .unwrap();
+            assert_eq!(
+                tracks.map(|tracks| keys(&tracks)),
+                expected.map(|key| vec![key.to_owned()]),
+                "{name} {destination}"
+            );
+        }
     }
 }
 

@@ -319,8 +319,10 @@ pub(crate) struct RecordingCountJson {
     #[schema(example = 2)]
     count: usize,
     /// Whether the library holds one of them.
+    #[schema(example = true)]
     held: bool,
     /// Whether it is in a language the caller does not read.
+    #[schema(example = false)]
     other_language: bool,
 }
 

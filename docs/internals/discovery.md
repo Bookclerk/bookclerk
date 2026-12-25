@@ -2674,7 +2674,9 @@ Multi-region storefronts are deferred (US default for now).
 A wish answers as fast as a database write, and the store calls it needs
 run later in one job with every other wish made meanwhile:
 
-1. `POST /api/wishlist` reads only the shared pool. A wish naming an
+1. `POST /api/wishlist` reads only the shared pool. A wish that joins a
+   request-queue entry is for that entry's work and edition (see
+   [Joining an entry](#joining-an-entry)). Any other wish naming an
    edition the pool lists is for that listing's work; otherwise its own
    title, authors and identifiers find the work, with no store call. The
    route saves the wish and the card's store rows, appends one
@@ -2697,7 +2699,8 @@ run later in one job with every other wish made meanwhile:
    time only leaves fewer rows.
 4. It points the wish at the work of the first edition the stores placed,
    or cancels it in favour of the wisher's earlier open wish for that
-   work, one wish at a time so two that converge on a work fold into one;
+   work, one wish at a time so two that converge on a work fold into one.
+   A wish that joined a queue entry stays where the entry put it;
    the store rows of a cancelled wish move to the wish it folded into. A
    fold is one atomic batch: the wish is cancelled and a surviving wish
    for any recording takes its track together, or neither changes.
@@ -3229,6 +3232,32 @@ held the Discover gate and slowed every Wishlist load as libraries grew.
 4. When an entry has no stored row, or the ranking is older than a day, the
    read queues a pass and still answers with what it has. The day limit
    covers taste changes no event announces, such as a removed book.
+
+#### Joining an entry
+
+A wish made from a queue row, or from the page of a book opened from one,
+sends the row's `work_id` and `recording` as `queue_entry` in
+`POST /api/wishlist`. The row's text can't stand in for them: a wish a
+follow made names a work and an edition but has no ASIN, ISBN or store
+edition.
+
+- The server looks the entry up among the open wishes, by work and
+  recording compared field by field. The wish takes the entry's work and
+  the edition of its newest wish that names one, so it is for the same
+  recording as the row.
+- The entry must be one the queue shows: it has an open wish, and the
+  stored ranking does not hide it as already in the library. Everyone who
+  may read the queue sees the same rows, so nothing more depends on the
+  caller. Otherwise the wish is placed from its own text and identifiers,
+  as a wish naming no entry is.
+- The [drain](#batched-intake) still adds the stores' rows and prices to
+  the wish, but leaves it on the entry's edition. A wish that joined a row
+  for any recording stays on that row's work, and takes an edition only
+  when a store places one the card names on that work.
+
+The field only picks among rows the server read, and none of it is stored.
+Its shape is a fuzzed boundary (`queue_entry_request` in
+[Fuzzing](../contributing/fuzzing.md)).
 
 > [!NOTE]
 > Store titles and prices for the queue live in the shared store listing

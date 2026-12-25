@@ -48,12 +48,13 @@
 //!   [`parse_new_bookmark_request`]) or `PUT /api/playback/bookmarks/{id}`
 //!   (`e`, read by [`parse_bookmark_edit_request`]). Accepted exactly
 //!   when it is at most 4096 bytes and one JSON object with no repeated
-//!   keys and no keys besides `position_ms` and `title`, with a
+//!   keys and no keys besides `position_ms`, `title` and `language`
+//!   (absent, `null` or 2 or 3 lowercase letters), with a
 //!   `position_ms` from 0 to sixty days of milliseconds (required for
 //!   `b`; absent or `null` allowed for `e`) and a `title` string (absent
 //!   allowed for both, `null` for `e` only) that, trimmed, is at most 200
 //!   bytes and has no control character. An accepted body yields the
-//!   position and the trimmed title.
+//!   position, the trimmed title and the language.
 //! - `u`: the rest is the body of `PUT /api/playback/queue`, read by
 //!   [`parse_playback_queue_request`]. Accepted exactly when it is at most
 //!   4096 bytes and one JSON object with the one key `works`, written once,
@@ -311,6 +312,20 @@ fn documented_title(title: &str) -> Option<String> {
         .then(|| title.to_string())
 }
 
+/// A documented `language`: absent, `null` or a string of 2 or 3 lowercase
+/// letters; `None` is a refusal.
+fn documented_language(value: Option<&Value>) -> Option<Option<String>> {
+    match value {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::String(code))
+            if (2..=3).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_lowercase()) =>
+        {
+            Some(Some(code.clone()))
+        }
+        Some(_) => None,
+    }
+}
+
 /// Checks one session body.
 fn check_open(body: &[u8]) -> bool {
     let got = parse_open_session_request(body).map(|open| {
@@ -363,15 +378,7 @@ fn expected_open(body: &[u8]) -> Option<OpenSession> {
         }
         name.push(c);
     }
-    let language = match fields.get("language") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(code))
-            if (2..=3).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_lowercase()) =>
-        {
-            Some(code.clone())
-        }
-        Some(_) => return None,
-    };
+    let language = documented_language(fields.get("language"))?;
     let preferred = match fields.get("preferred_languages") {
         None => Vec::new(),
         Some(Value::Array(tags)) if tags.len() <= DOCUMENTED_MAX_PREFERRED_LANGUAGES => tags
@@ -417,16 +424,21 @@ fn expected_progress(body: &[u8]) -> Option<(Option<u64>, Option<u64>, Option<bo
 /// Checks one bookmark body: a new bookmark's, or with `edit` a change's.
 fn check_bookmark(body: &[u8], edit: bool) -> bool {
     let got = if edit {
-        parse_bookmark_edit_request(body).map(|edit| (edit.position.map(|ms| ms.get()), edit.title))
+        parse_bookmark_edit_request(body)
+            .map(|edit| (edit.position.map(|ms| ms.get()), edit.title, edit.language))
     } else {
-        parse_new_bookmark_request(body).map(|new| (Some(new.position.get()), Some(new.title)))
+        parse_new_bookmark_request(body)
+            .map(|new| (Some(new.position.get()), Some(new.title), new.language))
     };
     agree(body, got, expected_bookmark(body, edit))
 }
 
+/// The position, title and language an accepted bookmark body yields.
+type ExpectedBookmark = (Option<u64>, Option<String>, Option<String>);
+
 /// Applies the documented bookmark-body rules; `None` is a refusal.
-fn expected_bookmark(body: &[u8], edit: bool) -> Option<(Option<u64>, Option<String>)> {
-    let fields = object_with(body, &["position_ms", "title"])?;
+fn expected_bookmark(body: &[u8], edit: bool) -> Option<ExpectedBookmark> {
+    let fields = object_with(body, &["position_ms", "title", "language"])?;
     let position = if edit {
         optional_ms(fields.get("position_ms"))?
     } else {
@@ -438,7 +450,11 @@ fn expected_bookmark(body: &[u8], edit: bool) -> Option<(Option<u64>, Option<Str
         Some(Value::Null) if edit => None,
         Some(value) => Some(documented_title(value.as_str()?)?),
     };
-    Some((position, title))
+    Some((
+        position,
+        title,
+        documented_language(fields.get("language"))?,
+    ))
 }
 
 /// Applies the documented queue-body rules; `None` is a refusal.

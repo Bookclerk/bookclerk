@@ -15,6 +15,7 @@
 //! | [`encode`] | OTLP export requests in JSON or protobuf |
 //! | [`metrics`] | Built-in metrics |
 //! | [`datasets`] | Custom metrics from plugins' `[[metrics.datasets]]` |
+//! | [`exponential`] | Exponential histograms for those datasets |
 //! | [`pipeline`] | Lanes per destination and signal, batching and sending |
 //!
 //! See `docs/adr/observability-destinations.md` and
@@ -22,6 +23,7 @@
 
 pub mod datasets;
 pub mod encode;
+pub mod exponential;
 pub mod metrics;
 pub mod pipeline;
 pub mod plan;

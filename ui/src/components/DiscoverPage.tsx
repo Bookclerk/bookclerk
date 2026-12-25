@@ -397,6 +397,7 @@ export function DiscoverPage({
         published_at: title.published_at ?? undefined,
         genres: title.genres ?? undefined,
         language: title.language ?? undefined,
+        queue_entry: title.queue_entry ?? undefined,
         notes: "Wishlisted from Discover",
       });
       await rereadWishes();

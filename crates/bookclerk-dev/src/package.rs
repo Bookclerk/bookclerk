@@ -13,7 +13,9 @@ use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
 
 use crate::ensure_ui_dist;
-use crate::notices::{require_license_files, write_license_files, Contents};
+use crate::notices::{
+    require_license_files, write_license_files, write_plugin_license_files, Contents,
+};
 use crate::plugins::{self, BuildSelection};
 
 /// `(cargo package, on-disk binary name)` for host + helper archives from default-members.
@@ -113,7 +115,8 @@ pub fn uses_zip_archive(triple_or_target: &str) -> bool {
     }
 }
 
-/// Packages discovered plugin guests into the release artifacts directory.
+/// Packages discovered plugin guests into the release artifacts directory,
+/// each with the license files of what it contains.
 ///
 /// # Arguments
 ///
@@ -146,6 +149,7 @@ pub fn package_plugins(root: &Path, out_dir: &Path, version: &str) -> Result<()>
             .clone()
             .unwrap_or_else(|| format!("bookclerk-plugin-{}", guest.id));
         let archive = archive_path(out_dir, &crate_name, version, target);
+        write_plugin_license_files(root, &plugin_dir, &guest, version)?;
         write_plugin_archive(&plugin_dir, &archive)?;
         let digest = sha256_file(&archive)?;
         checksums.push_str(&format!(

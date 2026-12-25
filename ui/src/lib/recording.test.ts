@@ -4,6 +4,7 @@ import {
   languagesDiffer,
   notableRecording,
   queueEntryKey,
+  queueEntryRef,
   recordingKey,
   recordingLabel,
   sameRecording,
@@ -52,6 +53,13 @@ describe("recording", () => {
     expect(languagesDiffer(items, "w")).toBe(true);
     expect(languagesDiffer(items, "x")).toBe(false);
     expect(languagesDiffer(items, null)).toBe(false);
+  });
+
+  it("names the entry a wish joins by its work and track alone", () => {
+    expect(queueEntryRef({ work_id: " w ", recording: null })).toEqual({ work_id: "w" });
+    const row = { work_id: "w", recording: { ...narrated, more: 1 }, title: "Emma" };
+    expect(queueEntryRef(row)).toEqual({ work_id: "w", recording: narrated });
+    expect(queueEntryRef({ work_id: null, recording: narrated })).toBeNull();
   });
 
   it("keys a queue entry by its work and track, apart from its metadata", () => {

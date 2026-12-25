@@ -430,6 +430,7 @@ export function EntityPage({
         published_at: detail.published_at ?? undefined,
         genres: detail.categories ?? undefined,
         language: detail.language ?? undefined,
+        queue_entry: detail.queue_entry ?? undefined,
         notes: `Wishlisted from a ${ENTITY_NOUN[route.kind].toLowerCase()} page`,
       });
       await Promise.all([latestLoad.current(), readWishes()]);

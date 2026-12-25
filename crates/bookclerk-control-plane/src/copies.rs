@@ -405,22 +405,26 @@ async fn files_of(
     edition_id: &str,
     primary: &str,
     language: Option<&str>,
-) -> Result<(
+) -> Result<PlannedFiles> {
+    let read = StoredFiles::read(store, edition_id).await?;
+    Ok(files_in(&read, primary, language))
+}
+
+/// The files a copy lists on each destination, and each list's digest.
+type PlannedFiles = (
     BTreeMap<String, Vec<CopyPlanFile>>,
     BTreeMap<String, String>,
-)> {
+);
+
+/// [`files_of`] over rows already read.
+fn files_in(read: &StoredFiles, primary: &str, language: Option<&str>) -> PlannedFiles {
     let EditionRows {
         rows,
         streams,
         primaries,
-    } = edition_rows(
-        store,
-        edition_id,
-        language.map(|language| (language, primary)),
-    )
-    .await?;
+    } = edition_rows(read, language.map(|language| (language, primary)));
     let mut by_destination: BTreeMap<&str, Vec<&edition_files::Model>> = BTreeMap::new();
-    for row in &rows {
+    for row in rows.iter().copied() {
         by_destination
             .entry(row.destination.as_str())
             .or_default()
@@ -438,6 +442,7 @@ async fn files_of(
             rows.iter()
                 .find(|row| primaries.values().any(|key| *key == row.storage_key))
         })
+        .copied()
         .and_then(copy_of);
     let mut files = BTreeMap::new();
     let mut digests = BTreeMap::new();
@@ -466,17 +471,48 @@ async fn files_of(
         digests.insert(destination.to_string(), digest_of(&listed));
         files.insert(destination.to_string(), plan);
     }
-    Ok((files, digests))
+    (files, digests)
 }
 
 /// The streams each probed audio file's current probe recorded, by
 /// `(destination, storage key)`, as a copy lists them.
 type StreamsByFile = std::collections::HashMap<(String, String), Vec<ProbeStream>>;
 
-/// The rows [`edition_rows`] reads for one edition.
-struct EditionRows {
-    /// The edition's file rows, less other languages' recordings.
+/// Everything this library records of one edition's files, as read once.
+struct StoredFiles {
+    /// The edition's file rows, up to a cap well past what a copy lists.
     rows: Vec<edition_files::Model>,
+    /// Its audio files, each with its probe and streams.
+    files: Vec<bookclerk_library::ProbedAudioFile>,
+}
+
+impl StoredFiles {
+    /// Reads the files of `edition_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the read error.
+    async fn read(store: &LibraryStore, edition_id: &str) -> Result<Self> {
+        let cap = u64::try_from(MAX_COPY_FILES)
+            .unwrap_or(u64::MAX)
+            .saturating_mul(8);
+        let rows = read_paged(
+            store,
+            edition_files::Entity::find()
+                .filter(edition_files::Column::OwnerKind.eq("edition"))
+                .filter(edition_files::Column::OwnerId.eq(edition_id)),
+            Some(cap),
+        )
+        .await?;
+        let files = store.edition_audio_files(edition_id).await?;
+        Ok(Self { rows, files })
+    }
+}
+
+/// What [`edition_rows`] keeps of one edition's files.
+struct EditionRows<'a> {
+    /// The edition's file rows, less other languages' recordings.
+    rows: Vec<&'a edition_files::Model>,
     /// The streams of each probed audio file.
     streams: StreamsByFile,
     /// Per destination, the first file of the asked language's recording,
@@ -558,8 +594,7 @@ fn chosen_language(wanted: &[String], recorded: &[String]) -> Option<String> {
     })
 }
 
-/// Every file row this library records for edition `edition_id`, up to a
-/// cap well past what a copy lists, less the audio files that are another
+/// Every file row of `read`, less the audio files that are another
 /// language's recording of their copy: a copy plays, and is offered, in
 /// one language, never as one language after another.
 ///
@@ -568,27 +603,8 @@ fn chosen_language(wanted: &[String], recorded: &[String]) -> Option<String> {
 /// the primary audio's key, the main copy, where the library wrote it
 /// once per language, keeps that language's recording instead, starting
 /// at its first file to play, where the copy holds it.
-///
-/// # Errors
-///
-/// Returns the read error.
-async fn edition_rows(
-    store: &LibraryStore,
-    edition_id: &str,
-    language: Option<(&str, &str)>,
-) -> Result<EditionRows> {
-    let cap = u64::try_from(MAX_COPY_FILES)
-        .unwrap_or(u64::MAX)
-        .saturating_mul(8);
-    let rows = read_paged(
-        store,
-        edition_files::Entity::find()
-            .filter(edition_files::Column::OwnerKind.eq("edition"))
-            .filter(edition_files::Column::OwnerId.eq(edition_id)),
-        Some(cap),
-    )
-    .await?;
-    let files = store.edition_audio_files(edition_id).await?;
+fn edition_rows<'a>(read: &'a StoredFiles, language: Option<(&str, &str)>) -> EditionRows<'a> {
+    let StoredFiles { rows, files } = read;
     let streams: StreamsByFile = files
         .iter()
         .filter(|file| !file.streams.is_empty())
@@ -604,21 +620,21 @@ async fn edition_rows(
         })
         .collect();
     let (others, primaries) = match language {
-        Some((language, primary)) => language_recording(&files, language, primary),
+        Some((language, primary)) => language_recording(files, language, primary),
         None => (
-            bookclerk_library::other_language_files(&files),
+            bookclerk_library::other_language_files(files),
             BTreeMap::new(),
         ),
     };
     let rows = rows
-        .into_iter()
+        .iter()
         .filter(|row| !others.contains(&(row.destination.clone(), row.storage_key.clone())))
         .collect();
-    Ok(EditionRows {
+    EditionRows {
         rows,
         streams,
         primaries,
-    })
+    }
 }
 
 /// The files of `files` that are not `language`'s recording, and per
@@ -822,6 +838,32 @@ async fn edition_plan(
     edition_id: &str,
     asked: Asked<'_>,
 ) -> Result<Option<CopyPlan>> {
+    Ok(edition_plan_read(store, person, edition_id, asked)
+        .await?
+        .map(|planned| planned.plan))
+}
+
+/// A planned copy with the rows it was planned from.
+struct PlanRead {
+    /// The plan.
+    plan: CopyPlan,
+    /// The edition's files as read for it.
+    read: StoredFiles,
+    /// The key of the acquisition's primary audio.
+    primary: String,
+}
+
+/// [`edition_plan`], with what it read.
+///
+/// # Errors
+///
+/// Returns the read error.
+async fn edition_plan_read(
+    store: &LibraryStore,
+    person: i64,
+    edition_id: &str,
+    asked: Asked<'_>,
+) -> Result<Option<PlanRead>> {
     let ids = [edition_id.to_string()];
     let Some(copy) = copies_of_editions(store, &ids).await?.remove(edition_id) else {
         return Ok(None);
@@ -836,19 +878,15 @@ async fn edition_plan(
     else {
         return Ok(None);
     };
+    let read = StoredFiles::read(store, edition_id).await?;
     let language = match asked {
         Asked::Wanted([]) | Asked::Plain => None,
-        Asked::Wanted(wanted) => chosen_language(
-            wanted,
-            &recorded_languages(
-                &store.edition_audio_files(edition_id).await?,
-                Some(&primary),
-            ),
-        ),
+        Asked::Wanted(wanted) => {
+            chosen_language(wanted, &recorded_languages(&read.files, Some(&primary)))
+        }
         Asked::Recording(language) => Some(language.to_string()),
     };
-    let (destinations, digests) =
-        files_of(store, edition_id, &primary, language.as_deref()).await?;
+    let (destinations, digests) = files_in(&read, &primary, language.as_deref());
     let mut copy = copy;
     if language.is_some() {
         // One language's recording is described by its own primary audio,
@@ -863,13 +901,17 @@ async fn edition_plan(
             copy.bitrate_kbps = measured;
         }
     }
-    Ok((!destinations.is_empty()).then(|| CopyPlan {
-        person,
-        edition_id: edition_id.to_string(),
-        copy,
-        language,
-        destinations,
-        digests,
+    Ok((!destinations.is_empty()).then(|| PlanRead {
+        plan: CopyPlan {
+            person,
+            edition_id: edition_id.to_string(),
+            copy,
+            language,
+            destinations,
+            digests,
+        },
+        read,
+        primary,
     }))
 }
 
@@ -940,10 +982,11 @@ pub async fn stored_copy_files_in(
     destination: &str,
     copy: &bookclerk_config::OutputCopy,
 ) -> Result<Option<Vec<StoredCopyFile>>> {
-    let EditionRows { rows, streams, .. } = edition_rows(store, edition_id, None).await?;
+    let read = StoredFiles::read(store, edition_id).await?;
+    let EditionRows { rows, streams, .. } = edition_rows(&read, None);
     let format = copy.format.as_str();
     let quality = copy.quality.to_string();
-    let wanted = |row: &&edition_files::Model| {
+    let wanted = |row: &&&edition_files::Model| {
         row.destination == destination && copy_of(row) == Some((format, quality.as_str()))
     };
     // The copy's primary audio: the one audio row recorded for the copy.
@@ -959,6 +1002,7 @@ pub async fn stored_copy_files_in(
     // that sit in its folder.
     let rows: Vec<&edition_files::Model> = rows
         .iter()
+        .copied()
         .filter(|row| {
             row.destination == destination
                 && copy_of(row).is_none_or(|row_copy| row_copy == (format, quality.as_str()))
@@ -1230,6 +1274,19 @@ pub struct PlaybackTrack {
     pub lossless: bool,
 }
 
+/// One language's recording of a copy the library wrote once per language
+/// (an MP3 or Opus copy of a delivery with a stream per language).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaybackRecording {
+    /// The language it is in: a normalized code of 2 or 3 lowercase
+    /// letters (`en`).
+    pub language: String,
+    /// Its tracks in play order.
+    pub tracks: Vec<PlaybackTrack>,
+    /// The digest of its file rows, which a play session of it stores.
+    pub digest: String,
+}
+
 /// What a person may play of one edition ([`plan_playback`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlaybackPlan {
@@ -1243,6 +1300,11 @@ pub struct PlaybackPlan {
     /// index. Chapter files of a title also stored whole are left out,
     /// since they repeat the primary audio.
     pub destinations: BTreeMap<String, Vec<PlaybackTrack>>,
+    /// Per destination whose copy was written once per language, the
+    /// recordings a listener can choose between, the one `destinations`
+    /// lists first; at least two, so a destination with no choice is not
+    /// a key.
+    pub recordings: BTreeMap<String, Vec<PlaybackRecording>>,
     /// Per destination, the digest of the file rows the list was made
     /// from: a play session stores it, and [`authorize_playback`]
     /// compares it.
@@ -1256,6 +1318,113 @@ impl PlaybackPlan {
     pub fn digest(&self, destination: &str) -> Option<&str> {
         self.digests.get(destination).map(String::as_str)
     }
+
+    /// The recordings on `destination` a listener can choose between;
+    /// empty when its copy was not written once per language.
+    #[must_use]
+    pub fn recordings_on(&self, destination: &str) -> &[PlaybackRecording] {
+        self.recordings
+            .get(destination)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    /// What plays on `destination` in `language`, with its digest: that
+    /// language's recording where the copy has one, else the tracks the
+    /// copy plays by default.
+    ///
+    /// # Returns
+    ///
+    /// `None` when the destination does not hold the edition.
+    #[must_use]
+    pub fn playing_in(
+        &self,
+        destination: &str,
+        language: Option<&str>,
+    ) -> Option<(&[PlaybackTrack], &str)> {
+        self.recordings_on(destination)
+            .iter()
+            .find(|recording| Some(recording.language.as_str()) == language)
+            .map(|recording| (recording.tracks.as_slice(), recording.digest.as_str()))
+            .or_else(|| {
+                Some((
+                    self.destinations.get(destination)?.as_slice(),
+                    self.digest(destination)?,
+                ))
+            })
+    }
+}
+
+/// The audio a player streams among a destination's planned `files`.
+fn playback_tracks(files: Vec<CopyPlanFile>) -> Vec<PlaybackTrack> {
+    files
+        .into_iter()
+        .filter(|file| matches!(file.file.role, CopyRole::Audio | CopyRole::Part))
+        .map(|file| PlaybackTrack {
+            key: file.key,
+            content_type: file.file.content_type,
+            bitrate_kbps: file
+                .file
+                .probe
+                .as_ref()
+                .and_then(|probe| probe.bitrate_kbps),
+            lossless: file.file.probe.is_some_and(|probe| probe.lossless),
+        })
+        .collect()
+}
+
+/// The recordings a listener can choose between, per destination, of a
+/// copy written once per language ([`PlaybackPlan::recordings`]).
+///
+/// # Arguments
+///
+/// * `read` - The edition's files.
+/// * `primary` - The acquisition's primary audio key.
+/// * `default` - What each destination plays by default.
+fn playback_recordings(
+    read: &StoredFiles,
+    primary: &str,
+    default: &BTreeMap<String, Vec<PlaybackTrack>>,
+) -> BTreeMap<String, Vec<PlaybackRecording>> {
+    let mut languages: Vec<String> = recorded_languages(&read.files, Some(primary))
+        .iter()
+        .map(|language| primary_subtag(language))
+        // A session and a player's `language` are such codes.
+        .filter(|code| {
+            (2..=3).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_lowercase())
+        })
+        .collect();
+    languages.sort();
+    languages.dedup();
+    let mut recordings: BTreeMap<String, Vec<PlaybackRecording>> = BTreeMap::new();
+    if languages.len() < 2 {
+        return recordings;
+    }
+    for language in languages {
+        let (destinations, mut digests) = files_in(read, primary, Some(&language));
+        for (destination, files) in destinations {
+            let tracks = playback_tracks(files);
+            let Some(digest) = digests.remove(&destination).filter(|_| !tracks.is_empty()) else {
+                continue;
+            };
+            recordings
+                .entry(destination)
+                .or_default()
+                .push(PlaybackRecording {
+                    language: language.clone(),
+                    tracks,
+                    digest,
+                });
+        }
+    }
+    recordings.retain(|destination, found| {
+        let plays = default.get(destination).and_then(|tracks| tracks.first());
+        found.sort_by_key(|recording| recording.tracks.first() != plays);
+        // Without the recording that plays by default there is no knowing
+        // what a player that picks no language hears.
+        found.len() > 1 && found.first().and_then(|first| first.tracks.first()) == plays
+    });
+    recordings
 }
 
 /// Decides whether `person` may play this library's copy of
@@ -1296,33 +1465,23 @@ pub async fn plan_playback(
     {
         return Ok(None);
     }
-    let Some(plan) = edition_plan(store, person, edition_id, Asked::Plain).await? else {
+    let Some(PlanRead {
+        plan,
+        read,
+        primary,
+    }) = edition_plan_read(store, person, edition_id, Asked::Plain).await?
+    else {
         return Ok(None);
     };
     let destinations: BTreeMap<String, Vec<PlaybackTrack>> = plan
         .destinations
         .into_iter()
-        .map(|(destination, files)| {
-            let tracks = files
-                .into_iter()
-                .filter(|file| matches!(file.file.role, CopyRole::Audio | CopyRole::Part))
-                .map(|file| PlaybackTrack {
-                    key: file.key,
-                    content_type: file.file.content_type,
-                    bitrate_kbps: file
-                        .file
-                        .probe
-                        .as_ref()
-                        .and_then(|probe| probe.bitrate_kbps),
-                    lossless: file.file.probe.is_some_and(|probe| probe.lossless),
-                })
-                .collect();
-            (destination, tracks)
-        })
+        .map(|(destination, files)| (destination, playback_tracks(files)))
         .collect();
     Ok(Some(PlaybackPlan {
         person,
         edition_id: plan.edition_id,
+        recordings: playback_recordings(&read, &primary, &destinations),
         destinations,
         digests: plan.digests,
     }))
@@ -1334,7 +1493,8 @@ pub async fn plan_playback(
 /// the edition ([`plan_playback`]), and the edition's files on
 /// `destination` must be the ones the session's `files_digest` was made
 /// from, so a replaced file ends the session's streams instead of
-/// splicing two encodings.
+/// splicing two encodings. Of a copy written once per language, the
+/// digest names the language's recording the session plays.
 ///
 /// # Arguments
 ///
@@ -1357,10 +1517,16 @@ pub async fn authorize_playback(
     let Some(mut plan) = plan_playback(store, person, edition_id).await? else {
         return Ok(None);
     };
-    if plan.digest(destination) != Some(files_digest) {
-        return Ok(None);
+    if plan.digest(destination) == Some(files_digest) {
+        return Ok(plan.destinations.remove(destination));
     }
-    Ok(plan.destinations.remove(destination))
+    Ok(plan
+        .recordings
+        .remove(destination)
+        .into_iter()
+        .flatten()
+        .find(|recording| recording.digest == files_digest)
+        .map(|recording| recording.tracks))
 }
 
 #[cfg(test)]
