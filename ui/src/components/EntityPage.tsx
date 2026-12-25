@@ -252,9 +252,8 @@ export function EntityPage({
   const [state, setState] = useState<LoadState>("loading");
   const openBook = useOpenBook();
   const [busy, setBusy] = useState(false);
-  // The patron's wishes, read once one changes while a person's page is open:
-  // its answer does not say which books are wished for. A series says it
-  // itself, for each recording.
+  // The patron's wishes, on a person's page: they mark the stores' books the
+  // patron wished for, on this visit or before.
   const [wishes, setWishes] = useState<readonly TitleRequest[]>([]);
   const [note, setNote] = useState<string | null>(null);
   // A confirmation after a follow or series wish.
@@ -313,6 +312,7 @@ export function EntityPage({
       // The page works without them: a wished book only lacks its mark.
     }
   }, [kind, newestWishes]);
+  useLoad(readWishes);
 
   // The newest `load`, for work that finishes after the patron may have
   // picked another track (a change still saving).

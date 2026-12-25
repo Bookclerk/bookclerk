@@ -3,19 +3,13 @@ name = "bookclerk-codecs"
 description = "Codecs, muxers and tag writers that run inside the media worker (no DRM)"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+# karbon-audio needs it.
+rust-version = "1.95"
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
-[features]
-# FFmpeg decoders (bookclerk-libav) for AC-3, E-AC-3, WMA and AMR. Release
-# and Docker builds turn it on (bookclerk-dev's release build); the default
-# dev build leaves it off. Unix and Windows (MSVC) only.
-libav = ["dep:bookclerk-libav", "bookclerk-media/libav"]
-
 [dependencies]
-bookclerk-libav = { workspace = true, optional = true }
 bookclerk-config.workspace = true
 # The jobs this crate carries out and the PCM worker's frames.
 bookclerk-media.workspace = true
@@ -45,6 +39,10 @@ symphonia = { version = "0.6", default-features = false, features = [
     "vorbis",
     "wav",
 ] }
+# WMA, AC-3, E-AC-3 and AMR in pure Rust (`src/karbon.rs`). Pinned exactly: a
+# young crate that reads untrusted files, so each new version is looked at.
+# `wma` adds karbon-audio-lgpl, which is under the LGPL.
+karbon-audio = { version = "=0.3.7", default-features = false, features = ["wma"] }
 mp3lame-encoder = "0.3"
 fdk-aac = "0.8"
 # FDK-AAC's C API directly, for the peak bit rate the safe wrapper hides
@@ -63,11 +61,10 @@ bookclerk-tags = { workspace = true, features = ["fixtures"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 bookclerk-archive = { workspace = true, features = ["fixtures"] }
 
-# Tests on Linux, macOS and Windows (MSVC) run with the FFmpeg decoders and
-# their sample files, so CI covers the `libav` code paths on every OS.
-[target.'cfg(any(unix, all(windows, target_env = "msvc")))'.dev-dependencies]
-bookclerk-codecs = { path = ".", features = ["libav"] }
-bookclerk-libav = { workspace = true, features = ["fixtures"] }
+# The reference the WMA, AC-3, E-AC-3 and AMR decoders are compared with
+# (`src/ffmpeg_comparison.rs`). Tests on Linux only; nothing ships it.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+bookclerk-libav.workspace = true
 
 [lints]
 workspace = true
