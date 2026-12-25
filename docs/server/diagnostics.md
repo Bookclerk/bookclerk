@@ -437,7 +437,7 @@ and the rustc channel and release.
 
 The collector keeps no client IP address, and no hash of one. To stop
 floods, `/submit` and `/checkin` count requests per network with
-Cloudflare's rate limiting, which forgets the count within a minute (see
+Cloudflare's rate limiting, which counts by the minute (see
 [Sender limits](#sender-limits)); the address never reaches storage, a
 report or the logs. Each report
 stores the uploader's `User-Agent` (at most 200 characters). Cloudflare
@@ -1164,7 +1164,7 @@ stored:
 | `/checkin` | `CHECKIN_LIMIT` | 3 |
 
 - A network is an IPv4 address or an IPv6 /48 (`client-network.ts`).
-  Cloudflare's rate-limiting binding holds the count for a minute; the
+  Cloudflare's rate-limiting binding holds the count, by the minute; the
   collector never stores or logs the address.
 - Reports come in short runs: a burst, then the job that failed. So a
   network may send up to five a minute until a quarter of the day's report

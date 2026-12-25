@@ -181,8 +181,9 @@ every content signal to `no` (`use=immediate`).
      `__Secure-demo-sign-in`, a cookie for that one page's path (an HMAC of
      the token's hash and the session, `SameSite=None` so the sandboxed page's
      form posts carry it). Loading a page without a session cookie needs it,
-     so a sign-in link sent to somebody else opens the demo's front page
-     rather than linking their store account to the sender's copy. Only
+     so a sign-in link sent to somebody else opens the demo's front page, or
+     an "ended" page from their own copy if they have one, rather than
+     linking their store account to the sender's copy. Only
      requests the browser marks as a page's parts (`Sec-Fetch-Mode` `cors`,
      `no-cors` or `same-origin`) go by the token alone, because some browsers
      withhold the cookie from them. bookclerkd admits the page by its

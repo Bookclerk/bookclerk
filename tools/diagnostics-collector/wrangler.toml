@@ -67,7 +67,7 @@ namespace_id = "1011"
 simple = { limit = 60, period = 60 }
 
 # /submit and /checkin (client-network.ts): requests a minute from one network
-# (an IPv4 address or an IPv6 /48), which the binding forgets within a minute
+# (an IPv4 address or an IPv6 /48), which the binding counts by the minute
 # and the collector never stores. SUBMIT_LIMIT is the most a network may send;
 # past SUBMIT_STEADY_LIMIT its reports only use the first quarter of the
 # day's quota. So one network cannot spend a route's daily quota

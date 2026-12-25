@@ -4,7 +4,7 @@
  *
  * The daily admission quotas are shared by every sender, so without this one
  * sender could spend a day's quota alone. The count is Cloudflare's: the
- * network goes to a rate-limiting binding, which forgets it within a minute.
+ * network goes to a rate-limiting binding, which counts by the minute.
  * It is never stored, logged or put in a report.
  */
 import type { RateLimiter } from "./env.ts";
