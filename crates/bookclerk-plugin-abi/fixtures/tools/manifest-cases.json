@@ -1585,6 +1585,18 @@
       "error": null
     },
     {
+      "name": "observability destination with exponential histograms",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"observabilityDestination\"]\n",
+      "tables": "[observability]\nsignals = [\"metrics\"]\nhistograms = \"exponential\"\n",
+      "error": null
+    },
+    {
+      "name": "observability destination with explicit histograms",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"observabilityDestination\"]\n",
+      "tables": "[observability]\nsignals = [\"metrics\"]\nhistograms = \"explicit\"\n",
+      "error": null
+    },
+    {
       "name": "observability destination without its table",
       "top": "runtime = \"workerd\"\nentrypoints = [\"observabilityDestination\"]\n",
       "error": "plugin.toml: `[observability]` is required for a plugin with the `observabilityDestination` entrypoint"

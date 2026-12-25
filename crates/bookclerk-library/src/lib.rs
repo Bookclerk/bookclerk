@@ -340,7 +340,7 @@ pub use store::{
         ReadingRequest, ReviewEdit, ReviewRequest, SettledReading,
     },
     playback::{
-        reaches_end, Bookmark, EditionProgress, EditionProgressEdit, FurthestHeard,
+        reaches_end, Bookmark, BookmarkPlace, EditionProgress, EditionProgressEdit, FurthestHeard,
         NewPlaybackSession, OfflineListening, PlaybackChange, PlaybackEdition, PlaybackMs,
         PlaybackSession, PlaybackSync, PlayedCopy, PlayerKind, PositionCopy, ProgressCursor,
         ProgressEvent, MAX_BOOKMARKS_PER_EDITION, MAX_BOOKMARK_TITLE_BYTES, MAX_PLAYBACK_MS,
