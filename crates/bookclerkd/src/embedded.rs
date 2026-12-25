@@ -52,6 +52,12 @@
 //! `http://localhost/linked-libraries/callback` is handed back to the app
 //! scheme.
 //!
+//! **Other sites' pages.** During a library's sign-in the window shows that
+//! library's page, which could send requests to the app scheme too. The
+//! shell reports each page the webview shows ([`EmbeddedHost::page_shown`]),
+//! and while it is not the app's, only the app's own pages are served,
+//! without any credential.
+//!
 //! **What the window cannot reach.** The request carries no peer address,
 //! so routes that admit only a direct loopback connection (the tray
 //! handoff) and the node API's transport policy refuse it. The node API
@@ -68,6 +74,7 @@ mod branch_server;
 pub mod session;
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tracing::Instrument as _;
@@ -78,7 +85,7 @@ use axum::http::{HeaderValue, Method};
 use axum::Router;
 use bookclerk_window_policy::{
     classify_navigation, refusal, rewrite_request_headers, sign_in_ttl, Credential, Refusal,
-    SIGN_IN_START_PATHS,
+    ShownPage, SIGN_IN_START_PATHS,
 };
 pub use bookclerk_window_policy::{
     live_refusal, LiveRefusal, Navigation, APP_ORIGINS, EMBEDDED_ORIGIN, MAIN_WINDOW_LABEL,
@@ -173,6 +180,8 @@ pub struct EmbeddedHost {
     /// successful join or library card start, cleared when the library
     /// sends it back.
     sign_in_open_until: Mutex<Option<Instant>>,
+    /// Whether the webview shows another site's page now.
+    elsewhere: AtomicBool,
     /// The patron's session cookies, which the page never sees.
     jar: Mutex<session::WindowJar>,
     /// Held across a whole request that may change who the window is
@@ -247,6 +256,7 @@ impl EmbeddedHost {
             state,
             app,
             sign_in_open_until: Mutex::new(None),
+            elsewhere: AtomicBool::new(false),
             jar: Mutex::new(session::WindowJar::default()),
             auth_transitions: tokio::sync::Mutex::new(()),
             node_id,
@@ -349,6 +359,7 @@ impl EmbeddedHost {
             state: Arc::clone(&self.state),
             app: self.app.clone(),
             sign_in_open_until: Mutex::new(None),
+            elsewhere: AtomicBool::new(false),
             jar: Mutex::new(session::WindowJar::default()),
             auth_transitions: tokio::sync::Mutex::new(()),
             node_id: self.node_id.clone(),
@@ -391,7 +402,7 @@ impl EmbeddedHost {
     /// # Returns
     ///
     /// The router's response, whole, without `Set-Cookie`; or `403` for a
-    /// request from another origin, `404` for a refused path, `502` for an
+    /// request from another site's page, `404` for a refused path, `502` for an
     /// oversized body, `504` on timeout.
     pub async fn handle(&self, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
         let changes_who = !matches!(*request.method(), Method::GET | Method::HEAD)
@@ -403,11 +414,16 @@ impl EmbeddedHost {
         } else {
             None
         };
-        let (enabled, credential) = self.credential_now().await;
+        let shown = self.shown_page();
+        let (enabled, credential) = match shown {
+            ShownPage::App => self.credential_now().await,
+            ShownPage::Elsewhere => (false, OwnedCredential::None),
+        };
         let post = request.method() == Method::POST;
         let path = request.uri().path().to_owned();
         let transition = Transition::of(request.method(), &path);
-        let (response, set_cookies) = serve(self.app.clone(), credential.borrow(), request).await;
+        let (response, set_cookies) =
+            serve(self.app.clone(), credential.borrow(), shown, request).await;
         let ok = response.status().is_success();
         if post && ok && path == BOOTSTRAP_PATH {
             if let Some(server) = self.branch_server.get() {
@@ -677,6 +693,27 @@ impl EmbeddedHost {
         }
     }
 
+    /// Records the page the webview shows from now on. The shell calls it
+    /// when a page has replaced the last one, before that page's scripts
+    /// run.
+    ///
+    /// # Arguments
+    ///
+    /// * `url` - The page's URL.
+    pub fn page_shown(&self, url: &str) {
+        self.elsewhere
+            .store(ShownPage::at(url) == ShownPage::Elsewhere, Ordering::SeqCst);
+    }
+
+    /// Whose page the webview shows now.
+    fn shown_page(&self) -> ShownPage {
+        if self.elsewhere.load(Ordering::SeqCst) {
+            ShownPage::Elsewhere
+        } else {
+            ShownPage::App
+        }
+    }
+
     /// Decides whether the window may show `url`.
     ///
     /// # Arguments
@@ -790,6 +827,7 @@ pub use bookclerkd_core::embedded::WindowRequest;
 ///
 /// * `app` - The router.
 /// * `credential` - What the window presents (see [`Credential`]).
+/// * `shown` - Whose page the window shows.
 /// * `request` - The webview's request.
 ///
 /// # Returns
@@ -800,13 +838,14 @@ pub use bookclerkd_core::embedded::WindowRequest;
 async fn serve(
     mut app: Router,
     credential: Credential<'_>,
+    shown: ShownPage,
     request: Request<Vec<u8>>,
 ) -> (Response<Vec<u8>>, Vec<HeaderValue>) {
     let (parts, body) = request.into_parts();
-    if let Some(reason) = refusal(&parts.method, &parts.headers, parts.uri.path()) {
+    if let Some(reason) = refusal(&parts.method, &parts.headers, parts.uri.path(), shown) {
         tracing::debug!(?reason, path = parts.uri.path(), "embedded request refused");
         let status = match reason {
-            Refusal::ForeignOrigin => StatusCode::FORBIDDEN,
+            Refusal::ForeignOrigin | Refusal::ForeignPage => StatusCode::FORBIDDEN,
             Refusal::NodeApi | Refusal::LiveSocket => StatusCode::NOT_FOUND,
         };
         return (status_only(status), Vec::new());
@@ -918,6 +957,7 @@ mod tests {
         let (response, set_cookies) = serve(
             echo_router(),
             Credential::Operator("op-token"),
+            ShownPage::App,
             page_request("/api/echo?x=1"),
         )
         .await;
@@ -933,7 +973,13 @@ mod tests {
 
     #[tokio::test]
     async fn auth_off_adds_no_token() {
-        let (response, _) = serve(echo_router(), Credential::None, page_request("/api/echo")).await;
+        let (response, _) = serve(
+            echo_router(),
+            Credential::None,
+            ShownPage::App,
+            page_request("/api/echo"),
+        )
+        .await;
         let seen = String::from_utf8(response.into_body()).unwrap();
         assert_eq!(
             seen,
@@ -949,8 +995,13 @@ mod tests {
             "/api/live",
             "/api/live/x",
         ] {
-            let (response, _) =
-                serve(echo_router(), Credential::Operator("t"), page_request(path)).await;
+            let (response, _) = serve(
+                echo_router(),
+                Credential::Operator("t"),
+                ShownPage::App,
+                page_request(path),
+            )
+            .await;
             assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
             assert!(response.body().is_empty(), "{path}");
         }
@@ -958,6 +1009,7 @@ mod tests {
         let (response, _) = serve(
             echo_router(),
             Credential::Operator("t"),
+            ShownPage::App,
             page_request("/api/nodes"),
         )
         .await;
@@ -985,10 +1037,13 @@ mod tests {
             (Some("https://library.example"), None, "GET"),
             (Some("null"), None, "POST"),
             (None, Some("https://library.example/join/approve"), "POST"),
+            // It does not say that it is the app's.
+            (None, None, "POST"),
         ] {
             let (response, _) = serve(
                 app(),
                 Credential::Operator("t"),
+                ShownPage::App,
                 with(origin, referer, method),
             )
             .await;
@@ -1002,13 +1057,13 @@ mod tests {
             (Some("bookclerk://localhost"), None, "POST"),
             (Some("http://bookclerk.localhost"), None, "POST"),
             (None, Some("bookclerk://localhost/settings"), "POST"),
-            (None, None, "POST"),
             // A plain read with a foreign referer (an image, a link) is not a write.
             (None, Some("https://library.example/"), "GET"),
         ] {
             let (response, _) = serve(
                 app(),
                 Credential::Operator("t"),
+                ShownPage::App,
                 with(origin, referer, method),
             )
             .await;
@@ -1043,6 +1098,7 @@ mod tests {
             state,
             app,
             sign_in_open_until: Mutex::new(None),
+            elsewhere: AtomicBool::new(false),
             jar: Mutex::new(session::WindowJar::default()),
             auth_transitions: tokio::sync::Mutex::new(()),
             node_id: None,
@@ -1055,6 +1111,14 @@ mod tests {
         let echoed = host.handle(page_request("/api/echo")).await;
         assert_eq!(echoed.status(), StatusCode::OK);
         assert_eq!(host.navigation(sign_in), Navigation::Refuse);
+
+        // While the library's page is shown, the app scheme gives it nothing.
+        host.page_shown(sign_in);
+        let from_there = host.handle(page_request("/api/echo")).await;
+        assert_eq!(from_there.status(), StatusCode::FORBIDDEN);
+        host.page_shown("bookclerk://localhost/join/callback?code=c");
+        let back = host.handle(page_request("/api/echo")).await;
+        assert_eq!(back.status(), StatusCode::OK);
 
         for (start_path, callback) in [
             ("/api/config/join/start", "/join/callback"),
@@ -1087,6 +1151,7 @@ mod tests {
             state,
             app: echo_router(),
             sign_in_open_until: Mutex::new(None),
+            elsewhere: AtomicBool::new(false),
             jar: Mutex::new(session::WindowJar::default()),
             auth_transitions: tokio::sync::Mutex::new(()),
             node_id: None,
