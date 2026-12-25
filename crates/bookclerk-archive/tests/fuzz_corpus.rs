@@ -126,6 +126,15 @@ fn extract_seeds() -> Vec<(&'static str, Vec<u8>)> {
         ("empty.zip", zip_of(&[])),
         ("package.tar.gz", gzip(&package)),
         (
+            "respelled_folders.tar.gz",
+            gzip(&tar_of(&[
+                TarEntry::Dir("plugin/assets/"),
+                TarEntry::Dir("plugin/ASSETS/"),
+                TarEntry::File("Plugin/other/a", b"a"),
+                TarEntry::File("plugin/other/b", b"b"),
+            ])),
+        ),
+        (
             "lying_size.tar.gz",
             gzip(&tar_with_lying_size("bomb.bin", &vec![0u8; 256 * 1024])),
         ),

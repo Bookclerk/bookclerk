@@ -48,8 +48,9 @@ version before it keeps running, with what it was approved for.
    a loopback address).
 3. **Contents.** The node extracts the archive to scratch, at most 50,000
    entries, 1 GiB in all and 512 MiB in one file. It refuses links, two
-   names that one of the supported systems would give the same file, and
-   names Windows can't hold. Then it parses
+   names that one of the supported systems would give the same file, a
+   folder spelled two ways (`assets` and `ASSETS`), and names Windows can't
+   hold. Then it parses
    `plugin.toml`, checks that the file the package manifest names as
    `executable` is present, and computes the payload-root digest.
 4. **Same plugin on every platform.** Every artifact must carry the same

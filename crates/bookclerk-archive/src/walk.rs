@@ -169,7 +169,11 @@ impl Walker {
             self.report.refuse(raw, RefusalReason::SystemFile);
             return None;
         }
-        if let Err(clash) = self.names.check(&path) {
+        let clash = self.names.check(&path).and_then(|()| match self.policy {
+            Policy::Upload => Ok(()),
+            Policy::Package => self.names.check_spelling(&path),
+        });
+        if let Err(clash) = clash {
             self.report.refuse(raw, RefusalReason::Clash { clash });
             return None;
         }
@@ -196,7 +200,11 @@ impl Walker {
         let Some(path) = self.admit_name(raw, name) else {
             return;
         };
-        if let Err(clash) = self.names.insert_folder(&path) {
+        let clash = self
+            .names
+            .check_spelling(&path)
+            .and_then(|()| self.names.insert_folder(&path));
+        if let Err(clash) = clash {
             self.report.refuse(raw, RefusalReason::Clash { clash });
         } else if sink.create_dir(&path).is_err() {
             self.report.refuse(raw, RefusalReason::WriteFailed);

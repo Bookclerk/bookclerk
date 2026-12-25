@@ -10,10 +10,10 @@
 //! character; no two written paths fold to the same name; the sink holds
 //! exactly the files the report lists, with the sizes it states; and the
 //! total stays under the cap. The folders a package walk creates follow the
-//! same path rule, none of them is also a file, and an upload walk creates
-//! none.
+//! same path rule, none of them is also a file or appears in a second
+//! spelling, and an upload walk creates none.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 
 use bookclerk_archive::{extract_with, Limits, MemorySink, Policy};
@@ -103,6 +103,20 @@ fn check_policy(data: &[u8], policy: Policy) {
             !folded.contains(&path.to_ascii_lowercase()),
             "{path:?} is a file and a folder"
         );
+    }
+    if policy == Policy::Package {
+        // One spelling for each folder, so every filesystem holds the same
+        // tree.
+        let mut spelled: HashMap<String, &str> = HashMap::new();
+        let files = report.written.iter().map(|entry| entry.path.as_str());
+        let made = first.folders();
+        let parents = files.flat_map(|path| path.match_indices('/').map(|(at, _)| &path[..at]));
+        for folder in parents.chain(made.iter().map(|folder| folder.as_str())) {
+            if folder.is_ascii() {
+                let kept = spelled.entry(folder.to_ascii_lowercase()).or_insert(folder);
+                assert_eq!(*kept, folder, "a folder has two spellings");
+            }
+        }
     }
     assert_eq!(total, report.total_bytes);
     assert!(total <= LIMITS.max_total_bytes);

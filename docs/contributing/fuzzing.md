@@ -543,7 +543,7 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   component, no `\`, `:` or control character), no two paths fold to one
   name, and the sink holds exactly the files the report lists with the
   sizes it states. Only a package walk creates folders of its own, by the
-  same rule and never where a file is. The shared oracle is
+  same rule, never where a file is and never in a second spelling. The shared oracle is
   `fuzz/oracles/archive_extract.rs`,
   replayed from `bookclerk-archive`.
 - **`archive_report`**: the input is a worker's JSON report. A report the

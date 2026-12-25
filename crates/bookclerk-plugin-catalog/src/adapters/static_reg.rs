@@ -189,6 +189,22 @@ mod tests {
     use crate::kind::PluginKind;
     use crate::manifest::{ArtifactTarget, PROTOCOL_WORKERS_RPC};
 
+    #[test]
+    fn an_index_is_not_fetched_over_a_plain_or_look_alike_address() {
+        for url in [
+            "http://example.com/index.json",
+            "http://localhost.example.com/index.json",
+            "http://127.0.0.1@example.com/index.json",
+            "ftp://example.com/index.json",
+        ] {
+            let err = load_static_index(url).unwrap_err().to_string();
+            assert!(err.contains("cannot load static index"), "{url}: {err}");
+        }
+        // One that may be fetched is: nothing listens on this port.
+        let err = load_static_index("http://127.0.0.1:1/index.json").unwrap_err();
+        assert!(err.to_string().contains("fetch failed"), "{err}");
+    }
+
     fn sample_manifest(id: &str) -> BookclerkPackageManifest {
         BookclerkPackageManifest {
             schema_version: 1,

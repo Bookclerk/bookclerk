@@ -1,7 +1,7 @@
 //! The path policy for names that come from untrusted input: archive entry
 //! names and the relative paths of an upload manifest.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -210,6 +210,12 @@ fn fold(text: &str) -> String {
     text.nfc().collect::<String>().to_lowercase()
 }
 
+/// The folders `path` sits in, outermost first.
+fn parents(path: &EntryPath) -> impl Iterator<Item = &str> {
+    let text = path.as_str();
+    text.match_indices('/').map(|(at, _)| &text[..at])
+}
+
 /// Why a path cannot join a [`FoldedNames`] set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
 #[serde(rename_all = "snake_case")]
@@ -221,6 +227,10 @@ pub enum NameClash {
     /// folder already is.
     #[error("a file and a folder share a name")]
     FileFolder,
+    /// A folder is already there under another spelling, such as `Assets`
+    /// beside `assets`: one folder on some filesystems and two on others.
+    #[error("a folder has the same name in another spelling")]
+    FolderSpelling,
 }
 
 /// The files written so far, by folded name, and the folders they imply.
@@ -231,8 +241,8 @@ pub enum NameClash {
 pub struct FoldedNames {
     /// Folded keys of the files.
     files: HashSet<String>,
-    /// Folded keys of every folder a file sits in.
-    folders: HashSet<String>,
+    /// The first spelling of every folder a file sits in, by folded key.
+    folders: HashMap<String, String>,
 }
 
 impl FoldedNames {
@@ -256,7 +266,7 @@ impl FoldedNames {
         if self.files.contains(&key) {
             return Err(NameClash::Duplicate);
         }
-        if self.folders.contains(&key) {
+        if self.folders.contains_key(&key) {
             return Err(NameClash::FileFolder);
         }
         let mut prefix = String::new();
@@ -288,20 +298,10 @@ impl FoldedNames {
     /// is then unchanged.
     pub fn insert(&mut self, path: &EntryPath) -> Result<(), NameClash> {
         self.check(path)?;
-        let key = path.fold_key();
-        let mut prefix = String::new();
-        let mut parts = key.split('/').peekable();
-        while let Some(part) = parts.next() {
-            if parts.peek().is_none() {
-                break;
-            }
-            if !prefix.is_empty() {
-                prefix.push('/');
-            }
-            prefix.push_str(part);
-            self.folders.insert(prefix.clone());
+        for folder in parents(path) {
+            self.keep_folder(folder);
         }
-        self.files.insert(key);
+        self.files.insert(path.fold_key());
         Ok(())
     }
 
@@ -325,9 +325,43 @@ impl FoldedNames {
         if prefixes.iter().any(|prefix| self.files.contains(*prefix)) {
             return Err(NameClash::FileFolder);
         }
-        self.folders
-            .extend(prefixes.into_iter().map(str::to_string));
+        for folder in parents(path).chain([path.as_str()]) {
+            self.keep_folder(folder);
+        }
         Ok(())
+    }
+
+    /// Refuses a path that spells a folder of the set another way.
+    ///
+    /// [`Self::check`] lets such a path pass, because files that sit in
+    /// `Disc` and `disc` do not overwrite one another. A tree that must come
+    /// out the same on every filesystem needs this check as well.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - The file or folder about to be made.
+    ///
+    /// # Errors
+    ///
+    /// [`NameClash::FolderSpelling`] when the path, or a folder it sits in,
+    /// is in the set in another spelling.
+    pub fn check_spelling(&self, path: &EntryPath) -> Result<(), NameClash> {
+        let respelled = |folder: &str| {
+            self.folders
+                .get(&fold(folder))
+                .is_some_and(|kept| kept != folder)
+        };
+        if parents(path).chain([path.as_str()]).any(respelled) {
+            return Err(NameClash::FolderSpelling);
+        }
+        Ok(())
+    }
+
+    /// Records `folder` under its folded key, keeping its first spelling.
+    fn keep_folder(&mut self, folder: &str) {
+        self.folders
+            .entry(fold(folder))
+            .or_insert_with(|| folder.to_string());
     }
 
     /// How many files the set holds.
