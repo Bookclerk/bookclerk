@@ -16,6 +16,7 @@ use bookclerk_plugin_sdk::{
     MetadataSearchParams, ScanLibraryParams, PRODUCT_API_VERSION,
 };
 
+use super::named_media::NamedMedia;
 use crate::discover::DiscoveredPlugin;
 use crate::rpc_session::{PluginSession, SessionServices, HOST_SHARED_ACCOUNT};
 use crate::Result;
@@ -163,9 +164,11 @@ impl ExternalIntegration {
 
     /// Keeps the metadata records whose kinds are inside this provider's
     /// declared media, without the source ids whose label the plugin did not
-    /// declare; the rest are logged and dropped.
+    /// declare and without a cover address it may not name; the rest are
+    /// logged and dropped.
     fn declared_records(&self, records: Vec<MetadataRecord>) -> Vec<MetadataRecord> {
         let media = &self.session.describe_snapshot().media;
+        let mut named = NamedMedia::of(&self.session);
         records
             .into_iter()
             .filter(|r| {
@@ -178,7 +181,7 @@ impl ExternalIntegration {
             })
             .map(|mut r| {
                 self.keep_declared_ids(&mut r.identifiers);
-                r
+                named.metadata_record(r)
             })
             .collect()
     }
@@ -1421,7 +1424,7 @@ impl Integration for ExternalIntegration {
         &self,
         params: MetadataPersonParams,
     ) -> bookclerk_integrations::Result<Option<MetadataPerson>> {
-        Ok(self
+        let person = self
             .session
             .metadata(move |provider| async move {
                 match provider.person(params).await {
@@ -1432,7 +1435,8 @@ impl Integration for ExternalIntegration {
                     Err(err) => Err(err),
                 }
             })
-            .await?)
+            .await?;
+        Ok(person.map(|person| NamedMedia::of(&self.session).person(person)))
     }
 
     fn supports_credential_login(&self) -> bool {

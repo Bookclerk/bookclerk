@@ -180,3 +180,7 @@ hosts = [
     "*.cloudfront.net",
 ]
 reason = "Audible's sign-in, device registration, app API and content servers answer only Audible's own iOS and Android apps."
+
+[capabilities.media_hosts]
+hosts = ["*.ssl-images-amazon.com"]
+reason = "Amazon's older image host, which serves some Audible covers."

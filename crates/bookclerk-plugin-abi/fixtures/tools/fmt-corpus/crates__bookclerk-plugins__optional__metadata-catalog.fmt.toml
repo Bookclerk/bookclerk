@@ -52,3 +52,7 @@ editions = ["librivox"]
 [capabilities.network]
 mode = "outbound"
 domains = ["api.bookclerk.app"]
+
+[capabilities.media_hosts]
+hosts = ["covers.openlibrary.org"]
+reason = "The catalog names each book's Open Library cover, which is on this host."

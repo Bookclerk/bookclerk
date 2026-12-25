@@ -443,6 +443,41 @@ reason = "Shared AWS credentials and profiles."
 > several nodes reads each node's own variables and files, the way an
 > instance role differs per machine.
 
+### Covers and samples on other hosts
+
+A storefront or metadata plugin names covers, pictures and audio samples
+by address (`coverUrl`, `imageUrl`, `sampleUrl`). It doesn't fetch them:
+the [media downloader](../server/integrations.md#cover-images-and-samples)
+does, and that plugin may reach any public website. So the host holds each
+address to the plugin that named it. Otherwise a plugin approved for one
+store could send data to any host by putting it in an address.
+
+An address is kept when it is a plain `https` URL (default port, a host
+name rather than an IP address, no user name) and its host is one of:
+
+- a host the plugin's own network grant reaches on port 443, through
+  `domains` or `tcp`, including hosts the operator added;
+- a host in `[capabilities.media_hosts]` that the operator approved.
+
+```toml
+[capabilities.media_hosts]
+hosts = ["covers.openlibrary.org"]
+reason = "Open Library serves its covers from this host."
+```
+
+- `hosts` lists 1 to 32 exact names or `*.` wildcards, never `*`. The
+  plugin itself gains no reach to them.
+- `reason` is one line of at most 300 characters. The consent form shows it
+  with every host, and the operator approves or clears each one. The consent
+  tokens are `media_host:<host>`.
+- Any other address is dropped and the rest of the record is kept: the title
+  has no cover from that plugin, or no sample. A person's picture is left out
+  whole. The host logs a warning with the plugin and the refused hosts.
+- A list added in an update waits for approval like any new request. Until
+  then, new addresses on those hosts are dropped.
+- The check covers the address the plugin names. The media downloader may
+  still follow that host's own redirects to another public host.
+
 ### Buckets
 
 A [`[[buckets]]`](abi.md#buckets) row asks for object storage without
@@ -529,8 +564,8 @@ Consent is keyed by `entrypoints`, the granted bindings (`[vars]`,
 it receives (`webhook:<name>`) or answers (`webhook_respond:<name>`), every
 `[[kv_namespaces]]` row (`kv:<BINDING>`), every notification type it raises
 (`notify:<type>`), every `[triggers] crons` schedule (`cron:<schedule>`), every model task under
-`[ai].calls` (`ai:<task>`), and every host value (`host_env:<NAME>`,
-`host_file:<path>`). There is no separate method list.
+`[ai].calls` (`ai:<task>`), every host value (`host_env:<NAME>`,
+`host_file:<path>`), and every media host (`media_host:<host>`). There is no separate method list.
 
 ### Scopes: what a plugin learns and sends
 

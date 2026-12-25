@@ -698,6 +698,9 @@ _PUBLISHER_KEY_RE = re.compile(
 )
 """Longest ``own_user_agent.reason``, in characters."""
 
+MAX_MEDIA_HOSTS = 32
+"""Most hosts one ``[capabilities.media_hosts]`` table may list."""
+
 
 _FORBIDDEN_HOST_CHARS = frozenset("#%,/:<>?@[\\]^|\x7f")
 """Code points a URL host may not contain (WHATWG forbidden domain code points)."""
@@ -1131,12 +1134,12 @@ def _validate_host_list(
     valid: Any,
     rule: str,
 ) -> None:
-    """Validate ``[capabilities.host_env]`` or ``[capabilities.host_files]``.
+    """Validate one of ``host_env``, ``host_files`` and ``media_hosts``.
 
     Args:
         caps: The ``[capabilities]`` table.
-        table: ``host_env`` or ``host_files``.
-        key: The list key, ``names`` or ``paths``.
+        table: ``host_env``, ``host_files`` or ``media_hosts``.
+        key: The list key, ``names``, ``paths`` or ``hosts``.
         limit: Most entries the list may hold.
         valid: Predicate for one entry.
         rule: What a valid entry looks like, for the error message.
@@ -1154,7 +1157,7 @@ def _validate_host_list(
     if unknown:
         raise ValueError(f"{field}: unknown field `{unknown[0]}` (expected {key}, reason)")
     entries = src.get(key)
-    noun = "variables" if key == "names" else "paths"
+    noun = "variables" if key == "names" else key
     if not isinstance(entries, list) or not 1 <= len(entries) <= limit:
         raise ValueError(f"{field}.{key} must list between 1 and {limit} {noun}")
     seen: set[str] = set()
@@ -1168,13 +1171,13 @@ def _validate_host_list(
 
 
 def _validate_host_grants(m: dict[str, Any]) -> None:
-    """Validate ``[capabilities.host_env]`` and ``[capabilities.host_files]``.
+    """Validate the ``host_env``, ``host_files`` and ``media_hosts`` capabilities.
 
     Args:
         m: Parsed manifest.
 
     Raises:
-        ValueError: When either table is present and malformed.
+        ValueError: When any of the tables is present and malformed.
     """
     caps = m.get("capabilities") or {}
     _validate_host_list(
@@ -1193,6 +1196,14 @@ def _validate_host_grants(m: dict[str, Any]) -> None:
         MAX_HOST_FILE_PATHS,
         is_valid_host_file_path,
         _HOST_FILE_RULE,
+    )
+    _validate_host_list(
+        caps,
+        "media_hosts",
+        "hosts",
+        MAX_MEDIA_HOSTS,
+        _is_own_user_agent_host,
+        "a hostname or `*.` wildcard (`*` is not allowed)",
     )
 
 

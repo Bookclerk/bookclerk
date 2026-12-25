@@ -85,6 +85,10 @@ reason = "Audible's sign-in, device registration, app API and content servers an
 # hosts list the same marketplaces (`tests/manifest_grants.rs` checks both
 # against audible-rs's marketplace table).
 
+[capabilities.media_hosts]
+hosts = ["*.ssl-images-amazon.com"]
+reason = "Amazon's older image host, which serves some Audible covers."
+
 [vars]
 
 [[settings]]
