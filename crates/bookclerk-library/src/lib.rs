@@ -315,7 +315,10 @@ pub use store::{
     overrides::{ConflictCursor, PinOutcome, ResolutionConflict, MAX_CONFLICT_PAGE},
     pacing::{AccountPaceState, DownloadId, DownloadStarter},
     patron_activity::{PluginChange, PluginChangeKind, WishProduct, PLUGIN_CHANGE_DAYS},
-    patron_links::{NewPatronLink, PatronLink, PendingPatronLink, PATRON_LINK_TTL_MS},
+    patron_links::{
+        parse_patron_link_body, parse_patron_link_removal, NewPatronLink, PatronLink,
+        PatronLinkBody, PatronLinkRemoval, PatronLinkToken, PendingPatronLink, PATRON_LINK_TTL_MS,
+    },
     patron_places::{EditionPlace, PatronFace, PatronPlace, PatronShare, Telling, WorkPlaces},
     personal_events::ChangeOrigin,
     personal_merge::{

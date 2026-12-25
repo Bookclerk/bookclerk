@@ -67,7 +67,7 @@ async fn a_patron_confirms_an_address_once_and_can_remove_the_link() {
         .new_patron_link(PLUGIN, "42", "@riley on Discord")
         .await
         .expect("a link");
-    let token = json!({ "token": link.token.as_str() });
+    let token = json!({ "token": link.token.expose() });
 
     let pending = format!("{LIST}/pending");
     let confirm = format!("{LIST}/confirm");
@@ -113,7 +113,7 @@ async fn a_patron_sees_what_plugins_changed_for_them() {
         .new_patron_link(PLUGIN, "42", "@riley")
         .await
         .expect("a link");
-    let token = json!({ "token": link.token.as_str() });
+    let token = json!({ "token": link.token.expose() });
     let confirm = format!("{LIST}/confirm");
     call(&app, Some(&riley), "POST", &confirm, Some(token)).await;
     let patron = library
@@ -202,7 +202,7 @@ async fn an_operator_acting_as_a_patron_links_nothing() {
         Some(&operator),
         "POST",
         &format!("{LIST}/confirm"),
-        Some(json!({ "token": link.token.as_str() })),
+        Some(json!({ "token": link.token.expose() })),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");

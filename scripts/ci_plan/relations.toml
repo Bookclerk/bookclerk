@@ -353,6 +353,8 @@ paths = [
     "fuzz/oracles/account_mail_request.rs",
     "fuzz/corpus/password_reset_request/**",
     "fuzz/oracles/password_reset_request.rs",
+    "fuzz/corpus/connected_services_request/**",
+    "fuzz/oracles/connected_services_request.rs",
 ]
 
 # The control plane's request, plan and linked-page oracles, shared the

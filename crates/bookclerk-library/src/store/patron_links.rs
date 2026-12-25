@@ -10,12 +10,13 @@ use std::collections::VecDeque;
 use std::sync::{Mutex, PoisonError};
 
 use base64::Engine as _;
-use bookclerk_plugin_abi::PluginError;
+use bookclerk_plugin_abi::{activity::check_external_id, PluginError};
 use crate::token_hash::hash_token;
 use chrono::Utc;
 use sea_orm::{
     ColumnTrait as _, EntityTrait as _, QueryFilter as _, QueryOrder as _, QuerySelect as _,
 };
+use serde::Deserialize;
 use zeroize::Zeroizing;
 
 use super::patron_activity::refusal;
@@ -36,7 +37,7 @@ const TOKEN_CHARS: usize = 43;
 pub struct NewPatronLink {
     /// The address's token. Whoever holds it can link the account to
     /// themselves, so it is only ever given to the plugin.
-    pub token: Zeroizing<String>,
+    pub token: PatronLinkToken,
     /// When it stops working, Unix milliseconds.
     pub expires_at_ms: i64,
 }
@@ -84,13 +85,148 @@ fn keep_out_of_logs(token: &Zeroizing<String>, expires_at_ms: i64, now_ms: i64) 
     live.push_back((expires_at_ms, token.clone()));
 }
 
-/// The stored digest of `token`, when it has the shape of one.
-fn digest_of(token: &str) -> Option<String> {
-    let shaped = token.len() == TOKEN_CHARS
-        && token
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-    shaped.then(|| hash_token(token))
+/// The token of a one-time link address: 43 base64url characters, which is
+/// 32 random bytes.
+///
+/// Having one says nothing about whether the address still works; only
+/// [`LibraryStore::pending_patron_link`] and
+/// [`LibraryStore::confirm_patron_link`] know that.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PatronLinkToken(Zeroizing<String>);
+
+impl PatronLinkToken {
+    /// Reads a token as a browser or a test sends it.
+    ///
+    /// # Returns
+    ///
+    /// `None` for anything but 43 base64url characters.
+    #[must_use]
+    pub fn parse(token: &str) -> Option<Self> {
+        let shaped = token.len() == TOKEN_CHARS
+            && token
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        shaped.then(|| Self(Zeroizing::new(token.to_owned())))
+    }
+
+    /// A new token of 32 random bytes.
+    fn generate() -> Self {
+        let mut raw = Zeroizing::new([0u8; 32]);
+        rand::Rng::fill_bytes(
+            &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+            raw.as_mut_slice(),
+        );
+        Self(Zeroizing::new(
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw.as_slice()),
+        ))
+    }
+
+    /// The raw token, for the address handed to the plugin. Never logged.
+    #[must_use]
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+
+    /// What the library keeps of it.
+    fn digest(&self) -> String {
+        hash_token(&self.0)
+    }
+}
+
+impl std::fmt::Debug for PatronLinkToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PatronLinkToken(<redacted>)")
+    }
+}
+
+/// The body of `POST /api/me/connected-services/pending` and `/confirm`: a
+/// link address's token, read from a JSON object only.
+pub struct PatronLinkBody(PatronLinkFields);
+
+/// The fields of [`PatronLinkBody`].
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PatronLinkFields {
+    /// What follows `#` in the address.
+    token: String,
+}
+
+impl std::fmt::Debug for PatronLinkBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PatronLinkBody(<redacted>)")
+    }
+}
+
+impl<'de> Deserialize<'de> for PatronLinkBody {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        crate::store_support::json::from_object(d, "a JSON object").map(Self)
+    }
+}
+
+impl PatronLinkBody {
+    /// The token sent; `None` when it is not one, which no address has.
+    #[must_use]
+    pub fn token(&self) -> Option<PatronLinkToken> {
+        PatronLinkToken::parse(&self.0.token)
+    }
+}
+
+/// The body of `POST /api/me/connected-services/remove`: which link, read
+/// from a JSON object only.
+#[derive(Debug)]
+pub struct PatronLinkRemoval(PatronLinkRemovalFields);
+
+/// The fields of [`PatronLinkRemoval`].
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PatronLinkRemovalFields {
+    /// The plugin's key, as listed.
+    plugin_key: String,
+    /// The outside account's id, as listed.
+    external_id: String,
+}
+
+impl<'de> Deserialize<'de> for PatronLinkRemoval {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        crate::store_support::json::from_object(d, "a JSON object").map(Self)
+    }
+}
+
+impl PatronLinkRemoval {
+    /// The plugin key and outside account id sent; `None` when the id is
+    /// one no plugin can link, so there is no such link.
+    #[must_use]
+    pub fn link(&self) -> Option<(&str, &str)> {
+        check_external_id(&self.0.external_id).ok()?;
+        Some((&self.0.plugin_key, &self.0.external_id))
+    }
+}
+
+/// Reads the body of `POST /api/me/connected-services/pending` or
+/// `/confirm` from bytes (sans-IO), for the fuzz target and tests; the
+/// routes read the same [`PatronLinkBody`] with the JSON extractor.
+///
+/// # Returns
+///
+/// The token; `None` for a body or token of another shape.
+#[must_use]
+pub fn parse_patron_link_body(body: &[u8]) -> Option<PatronLinkToken> {
+    serde_json::from_slice::<PatronLinkBody>(body).ok()?.token()
+}
+
+/// Reads the body of `POST /api/me/connected-services/remove` from bytes
+/// (sans-IO), for the fuzz target and tests; the route reads the same
+/// [`PatronLinkRemoval`] with the JSON extractor.
+///
+/// # Returns
+///
+/// The plugin key and outside account id; `None` for a body of another
+/// shape or an id no plugin can link.
+#[must_use]
+pub fn parse_patron_link_removal(body: &[u8]) -> Option<(String, String)> {
+    let body = serde_json::from_slice::<PatronLinkRemoval>(body).ok()?;
+    let (plugin_key, external_id) = body.link()?;
+    Some((plugin_key.to_owned(), external_id.to_owned()))
 }
 
 impl LibraryStore {
@@ -112,17 +248,10 @@ impl LibraryStore {
         external_id: &str,
         label: &str,
     ) -> Result<NewPatronLink> {
-        let mut raw = Zeroizing::new([0u8; 32]);
-        rand::Rng::fill_bytes(
-            &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
-            raw.as_mut_slice(),
-        );
-        let token = Zeroizing::new(
-            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw.as_slice()),
-        );
+        let token = PatronLinkToken::generate();
         let now = Utc::now().timestamp_millis();
         let expires_at_ms = now.saturating_add(PATRON_LINK_TTL_MS);
-        keep_out_of_logs(&token, expires_at_ms, now);
+        keep_out_of_logs(&token.0, expires_at_ms, now);
         let statements = vec![
             batch::exec(
                 "DELETE FROM plugin_patron_link_requests \
@@ -140,7 +269,7 @@ impl LibraryStore {
                 vec![
                     batch::text(plugin_key),
                     batch::text(external_id),
-                    batch::text(&hash_token(&token)),
+                    batch::text(&token.digest()),
                     batch::text(label.trim()),
                     batch::int(expires_at_ms),
                 ],
@@ -161,13 +290,13 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns the database error.
-    pub async fn pending_patron_link(&self, token: &str) -> Result<Option<PendingPatronLink>> {
+    pub async fn pending_patron_link(
+        &self,
+        token: &PatronLinkToken,
+    ) -> Result<Option<PendingPatronLink>> {
         use plugin_patron_link_requests::Column as C;
-        let Some(digest) = digest_of(token) else {
-            return Ok(None);
-        };
         Ok(plugin_patron_link_requests::Entity::find()
-            .filter(C::TokenHash.eq(digest))
+            .filter(C::TokenHash.eq(token.digest()))
             .filter(C::ExpiresAtMs.gt(Utc::now().timestamp_millis()))
             .one(self.db())
             .await
@@ -191,10 +320,8 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns the database error.
-    pub async fn confirm_patron_link(&self, token: &str, user_id: i64) -> Result<bool> {
-        let Some(digest) = digest_of(token) else {
-            return Ok(false);
-        };
+    pub async fn confirm_patron_link(&self, token: &PatronLinkToken, user_id: i64) -> Result<bool> {
+        let digest = token.digest();
         let now = Utc::now();
         let live = "EXISTS (SELECT 1 FROM plugin_patron_link_requests r \
                     WHERE r.token_hash = ? AND r.expires_at_ms > ? \

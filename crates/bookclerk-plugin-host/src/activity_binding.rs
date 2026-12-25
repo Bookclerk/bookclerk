@@ -229,7 +229,7 @@ impl Patrons for HostActivity {
             .await
             .map_err(|err| unavailable(&err))?;
         Ok(PatronLinkUrl {
-            url: format!("{origin}{PATRON_LINK_PATH}#{}", link.token.as_str()),
+            url: format!("{origin}{PATRON_LINK_PATH}#{}", link.token.expose()),
             expires_at_unix_ms: u64::try_from(link.expires_at_ms).unwrap_or(0),
         })
     }

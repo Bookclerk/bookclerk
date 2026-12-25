@@ -34,7 +34,7 @@ use super::personal_request::{ReadingRequest, ReviewRequest};
 use super::store_personal::{HeldTitle, PersonalTitle};
 use super::user_title_state::{FieldEdit};
 use super::{
-    parse_dt, DiscoverSubject, LibraryStore, NewTitleRequest, WishWork,
+    parse_dt, DiscoverSubject, LibraryStore, NewTitleRequest, WishBook, WishWork,
 };
 use crate::entities::{
     editions, plugin_patron_changes, removed_reviews, store_listings, works,
@@ -954,8 +954,13 @@ impl LibraryStore {
             .and_then(|before| before.identity_id)
             .unwrap_or(first.id);
         let uuid = Uuid::new_v4().to_string();
+        let book = match (&known, wish_name(name, actor.plugin_key)) {
+            (Some(work), _) => WishBook::Known(work),
+            (None, Some(name)) => WishBook::Unplaced(name),
+            (None, None) => WishBook::Described,
+        };
         let row = self
-            .create_title_request_for(
+            .create_wish(
                 &NewTitleRequest {
                     uuid: Some(uuid.clone()),
                     identity_id: Some(identity_id),
@@ -968,14 +973,19 @@ impl LibraryStore {
                     resolved_edition_id: None,
                     cover_url: None,
                 },
-                known.as_ref(),
+                book,
                 actor.origin(),
             )
             .await
             .map_err(refusal)?;
-        self.name_wish(&row, name, actor.plugin_key).await;
-        let outcome = if row.uuid == uuid {
+        // A known book is found by every name it has.
+        if known.is_none() {
+            self.name_wish(&row, name, actor.plugin_key).await;
+        }
+        if known.is_none() || row.uuid == uuid {
             self.look_up_wish(&row, product).await;
+        }
+        let outcome = if row.uuid == uuid {
             ActivityOutcome::Saved
         } else if before.is_some_and(|before| before.edition_id != row.edition_id) {
             // The patron's wish for any recording now names this one.

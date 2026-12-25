@@ -17,7 +17,9 @@ use std::sync::Arc;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
-use bookclerk_library::{LibraryError, PluginChangeKind};
+use bookclerk_library::{
+    LibraryError, PatronLinkBody, PatronLinkRemoval, PatronLinkToken, PluginChangeKind,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::api::AppState;
@@ -235,6 +237,7 @@ pub async fn get_connected_services(
 /// The token of a link address, from the page's fragment.
 #[derive(Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
+#[allow(dead_code)] // Documents the body; the routes read `PatronLinkBody`.
 pub struct LinkTokenBody {
     /// What follows `#` in the address.
     #[schema(example = "u3Jx0m5vQkq2n8Zr4Wc7Yb1Td6Hf9Lg0Ps5Va2Ne8Ko")]
@@ -261,6 +264,16 @@ pub struct PendingLinkView {
 /// The answer to a token that asks for nothing (anymore).
 const NOT_WAITING: &str = "this address was used, has expired, or was replaced by a newer one";
 
+/// The token in `body`.
+///
+/// # Errors
+///
+/// `404` for one no address has, as for one that no longer works.
+fn link_token(body: &PatronLinkBody) -> Result<PatronLinkToken, ApiError> {
+    body.token()
+        .ok_or_else(|| refuse(StatusCode::NOT_FOUND, NOT_WAITING))
+}
+
 /// Reads what a link address asks for, without confirming it.
 ///
 /// Access: any signed-in library user, for themselves; not an operator
@@ -283,13 +296,14 @@ const NOT_WAITING: &str = "this address was used, has expired, or was replaced b
 pub async fn post_pending_link(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Json(body): Json<LinkTokenBody>,
+    Json(body): Json<PatronLinkBody>,
 ) -> Result<Json<PendingLinkView>, ApiError> {
     const ROUTE: &str = "POST /api/me/connected-services/pending";
     let user_id = patron(&state, &headers).await?;
+    let token = link_token(&body)?;
     let library = state.library_snapshot().await;
     let pending = library
-        .pending_patron_link(&body.token)
+        .pending_patron_link(&token)
         .await
         .map_err(|err| failed(ROUTE, &err))?
         .ok_or_else(|| refuse(StatusCode::NOT_FOUND, NOT_WAITING))?;
@@ -328,13 +342,14 @@ pub async fn post_pending_link(
 pub async fn post_confirm_link(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Json(body): Json<LinkTokenBody>,
+    Json(body): Json<PatronLinkBody>,
 ) -> Result<StatusCode, ApiError> {
     let user_id = patron(&state, &headers).await?;
+    let token = link_token(&body)?;
     let linked = state
         .library_snapshot()
         .await
-        .confirm_patron_link(&body.token, user_id)
+        .confirm_patron_link(&token, user_id)
         .await
         .map_err(|err| failed("POST /api/me/connected-services/confirm", &err))?;
     if linked {
@@ -345,9 +360,15 @@ pub async fn post_confirm_link(
     }
 }
 
+/// The answer to a link the caller does not have.
+fn no_such_account() -> ApiError {
+    refuse(StatusCode::NOT_FOUND, "no such connected account")
+}
+
 /// Which link to remove.
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
+#[allow(dead_code)] // Documents the body; the route reads `PatronLinkRemoval`.
 pub struct RemoveLinkBody {
     /// The plugin's key, as listed.
     #[schema(example = "platform:bookclerk/discord-bot")]
@@ -380,18 +401,19 @@ pub struct RemoveLinkBody {
 pub async fn post_remove_link(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Json(body): Json<RemoveLinkBody>,
+    Json(body): Json<PatronLinkRemoval>,
 ) -> Result<StatusCode, ApiError> {
     let user_id = patron(&state, &headers).await?;
+    let (plugin_key, external_id) = body.link().ok_or_else(no_such_account)?;
     let removed = state
         .library_snapshot()
         .await
-        .remove_patron_link(&body.plugin_key, &body.external_id, Some(user_id))
+        .remove_patron_link(plugin_key, external_id, Some(user_id))
         .await
         .map_err(|err| failed("POST /api/me/connected-services/remove", &err))?;
     if removed {
         Ok(StatusCode::NO_CONTENT)
     } else {
-        Err(refuse(StatusCode::NOT_FOUND, "no such connected account"))
+        Err(no_such_account())
     }
 }

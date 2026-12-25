@@ -152,7 +152,10 @@ async fn a_link_address_keeps_its_token_in_the_fragment() {
     }
     assert_eq!(host.linked("42".into()).await.expect("read"), None);
     assert!(store
-        .confirm_patron_link(token, patron)
+        .confirm_patron_link(
+            &bookclerk_library::PatronLinkToken::parse(token).expect("a token"),
+            patron,
+        )
         .await
         .expect("confirmed"));
     assert_eq!(

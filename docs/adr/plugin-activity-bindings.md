@@ -56,7 +56,10 @@ patron, and it must not let anyone there claim to be someone else.
    edition id, by a store's product id, by ASIN or by ISBN. A book the
    library does not know is refused, except for a wish, which is looked up in
    the stores. The wish keeps the names it was made by, so the same name
-   finds it again before a store has placed the book.
+   finds it again before a store has placed the book. Until then it stays a
+   wish of its own, even beside one with the same title: it may be for
+   another recording. Once a store has placed it, it joins the patron's wish
+   for the same recording.
 8. **The newest change wins, and repeating a call is safe,** by the rules
    store sync uses. A time in the future counts as now. The time a patron
    took a review back is kept too, so an older change cannot restore it.

@@ -207,7 +207,8 @@ async fn a_chat_user_links_themselves_and_wishes_for_a_book() {
     let token = url
         .strip_prefix("https://books.example.net/connected-services/approve#")
         .expect("the web app's page");
-    assert!(library.confirm_patron_link(token, riley).await.unwrap());
+    let token = bookclerk_library::PatronLinkToken::parse(token).expect("a token");
+    assert!(library.confirm_patron_link(&token, riley).await.unwrap());
 
     assert_eq!(
         ask(&session, wish.clone()).await,

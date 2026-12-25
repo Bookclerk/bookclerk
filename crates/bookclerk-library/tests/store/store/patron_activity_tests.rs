@@ -11,7 +11,7 @@ use bookclerk_plugin_abi::{
 use bookclerk_resolve as resolve;
 use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _, QueryOrder as _};
 
-use crate::entities::{domain_events, plugin_patron_link_requests, series};
+use crate::entities::{domain_events, plugin_patron_link_requests, series, title_requests};
 use crate::models::{UserRole, UserStatus};
 use crate::test_support::{sqlite::memory, Profile};
 use crate::{EditionProgressEdit, LibraryStore, PlaybackMs, PluginChangeKind, UserStateEdit};
@@ -336,6 +336,91 @@ async fn a_wish_is_known_by_its_name_and_not_its_title_under_every_profile() {
                 shelf.all(ActivityKind::Wish, true).await.len(),
                 left,
                 "{name}: {book:?}"
+            );
+        }
+    }
+}
+
+/// A store's number nobody has looked up may be another recording of a book
+/// the patron wished for already, whatever its title says. It is a wish of
+/// its own, and looked up, until a store has placed it.
+#[tokio::test]
+async fn an_unplaced_product_is_not_taken_for_a_wish_of_its_title_under_every_profile() {
+    for profile in Profile::ALL {
+        let shelf = Shelf::new(profile).await;
+        let name = profile.name();
+        let wish = |book: &BookRef| {
+            ActivityChange::AddWish(WishAdd {
+                book: book.clone(),
+                title: Some("Listed Book".into()),
+                authors: Some("Ann Author".into()),
+            })
+        };
+        let listed = BookRef {
+            plugin_key: Some("audible".into()),
+            product_id: Some("B0LISTED01".into()),
+            ..BookRef::default()
+        };
+        let numbered = BookRef {
+            product_id: Some("4711".into()),
+            ..BookRef::default()
+        };
+        // Either way round: the known recording neither takes the unplaced
+        // wish over nor is taken for it.
+        for order in [[&listed, &numbered], [&numbered, &listed]] {
+            for book in order {
+                assert_eq!(
+                    shelf.change(shelf.riley, wish(book)).await,
+                    Ok(ActivityOutcome::Saved),
+                    "{name}: {book:?}"
+                );
+            }
+            for book in order {
+                assert_eq!(
+                    shelf.change(shelf.riley, wish(book)).await,
+                    Ok(ActivityOutcome::Unchanged),
+                    "{name}: {book:?} again"
+                );
+            }
+            let mut wishes = title_requests::Entity::find()
+                .filter(title_requests::Column::Status.eq("open"))
+                .all(shelf.store.db())
+                .await
+                .unwrap();
+            assert_eq!(wishes.len(), 2, "{name}");
+            assert_eq!(wishes[0].work_id, wishes[1].work_id, "{name}: one title");
+            let intake = shelf.store.catalog_intake_page(10).await.unwrap();
+            assert!(
+                intake
+                    .iter()
+                    .any(|item| item.payload.contains(r#""product_id":"4711""#)),
+                "{name}: its store is asked"
+            );
+
+            // The store says it is the recording wished for already: one wish.
+            let known = wishes.iter().position(|w| w.edition_id.is_some()).unwrap();
+            let known = wishes.swap_remove(known);
+            let placed = crate::WishWork {
+                work_id: known.work_id.clone(),
+                edition_id: known.edition_id.clone(),
+            };
+            let unplaced = wishes.remove(0);
+            assert_eq!(
+                shelf
+                    .store
+                    .repoint_read_wish(unplaced, &placed)
+                    .await
+                    .unwrap(),
+                crate::Repointed::Folded(known.uuid),
+                "{name}"
+            );
+            assert_eq!(shelf.all(ActivityKind::Wish, true).await.len(), 1, "{name}");
+            assert_eq!(
+                shelf
+                    .change(shelf.riley, ActivityChange::RemoveWish(listed.clone()))
+                    .await,
+                Ok(ActivityOutcome::Saved),
+                "{name}"
             );
         }
     }
@@ -1107,11 +1192,18 @@ async fn a_patron_links_an_outside_account_once_under_every_profile() {
             .await
             .unwrap()
             .unwrap();
-        assert_ne!(kept.token_hash, *link.token, "{name}: only its digest");
+        assert_ne!(
+            kept.token_hash,
+            link.token.expose(),
+            "{name}: only its digest"
+        );
         assert_eq!(store.linked_patron(PLUGIN, "42").await.unwrap(), None);
 
         assert!(!store
-            .confirm_patron_link("nope", shelf.riley)
+            .confirm_patron_link(
+                &crate::PatronLinkToken::parse(&"A".repeat(43)).unwrap(),
+                shelf.riley
+            )
             .await
             .unwrap());
         assert!(!store.confirm_patron_link(&link.token, 9_999).await.unwrap());

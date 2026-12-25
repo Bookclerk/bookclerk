@@ -1002,6 +1002,13 @@ input_from = "Administrator, Owner or operator (settings); anyone who can reach 
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.connected_services_request]
+crate = "bookclerk-library"
+boundary = "What a patron's browser sends the connected services routes: a link address's one-time token from POST /api/me/connected-services/pending and /confirm, and the link to end from /remove"
+input_from = "signed-in user"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.password_reset_request]
 crate = "bookclerk-library"
 boundary = "Self-service password reset: the address from POST /api/auth/password-reset, a link's token from /check and /passkey, and the finish body (token, new password, authenticator code or passkey assertion) from /finish"
