@@ -1,0 +1,596 @@
+/**
+ * Unit tests for the answers built from catalog records.
+ */
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import type { Identifier, MediaKind, MetadataEditionsParams } from "@bookclerk/plugin-sdk/workerd";
+
+import {
+  MAX_SEARCH_WORKS,
+  worksEach,
+  asksOf,
+  editions,
+  foldName,
+  lookup,
+  passages,
+  person,
+  search,
+} from "../src/books.ts";
+import {
+  PATHS,
+  TITLE_SCHEME,
+  catalogId,
+  coverOf,
+  normalizeIsbn,
+  normalizeTitle,
+  parseRecord,
+  parseRows,
+  titleKey,
+} from "../src/protocol.ts";
+import { fixture, lookupParams, service } from "./support/service.ts";
+
+/** The ISBN of the book the fixtures are about. */
+const ISBN = "9780593135204";
+
+/** The book's Open Library work id. */
+const WORK = "OL105W";
+
+/** Its work's catalog id. */
+const WORK_ID = "W14JV21GZ8C7CH9FMVD3RCS3HB9";
+
+/** Its edition's catalog id. */
+const EDITION_ID = "E3P8NNBJTAPJSFZJJVJ7TQN33X4";
+
+/** Its author's Open Library id. */
+const AUTHOR = "OL205A";
+
+test("lookup by ISBN reads the edition, its work and its authors", async () => {
+  const { client, seen } = service();
+  const found = await lookup(client, lookupParams([{ scheme: "isbn", value: "0-593-13520-2" }]));
+  assert.equal(found.length, 1);
+  const [record] = found;
+  assert.equal(record?.title, "Project Hail Mary");
+  assert.equal(record?.subtitle, "A Novel");
+  assert.equal(record?.publisher, "Ballantine Books");
+  assert.equal(record?.publishedAt, "May 4, 2021");
+  assert.equal(record?.language, "eng");
+  assert.equal(record?.mediaKind, "print");
+  assert.equal(record?.expressionKind, "text");
+  assert.equal(record?.description, "Description 5.");
+  assert.equal(record?.coverUrl, "https://covers.openlibrary.org/b/id/11200092-L.jpg");
+  assert.deepEqual(record?.identifiers, [
+    { scheme: "openLibraryEdition", value: "OL305M" },
+    { scheme: "isbn", value: ISBN },
+    { scheme: "catalogEdition", value: EDITION_ID },
+    { scheme: "catalogWork", value: WORK_ID },
+  ]);
+  assert.deepEqual(record?.seriesEntries, [{ name: "Hail Mary", position: "1" }]);
+  assert.deepEqual(record?.genres, [
+    { path: [{ name: "science fiction" }] },
+    { path: [{ name: "Astronauts" }] },
+  ]);
+  assert.equal(record?.credits.length, 1);
+  assert.equal(record?.credits[0]?.name, "Andy Weir");
+  assert.match(record?.credits[0]?.storeContributorId ?? "", /^P[0-9A-Z]{26}$/);
+  assert.deepEqual(
+    seen.map((s) => s.path),
+    [PATHS.session, PATHS.lookup, PATHS.records, PATHS.records, PATHS.records],
+  );
+});
+
+test("every book of a run sends the same requests", async () => {
+  const prefix = Object.keys(fixture("lookup").rows as object)[0] ?? "";
+  const rows = parseRows(fixture("lookup"), prefix);
+  assert.equal(rows.length, 9);
+  // Nine rows make two runs: four books, then the five left.
+  for (const [at, size] of [
+    [0, 4],
+    [3, 4],
+    [4, 5],
+    [8, 5],
+  ] as const)
+    assert.equal(coverOf(rows, at).length, size);
+  assert.deepEqual(coverOf(rows, 5), coverOf(rows, 8));
+
+  const { client, seen } = service();
+  await lookup(client, lookupParams([{ scheme: "isbn", value: ISBN }]));
+  const lookupRequest = seen[1];
+  assert.deepEqual(lookupRequest?.prefixes, [prefix]);
+  const at = rows.findIndex((r) => r.cid.startsWith("76456"));
+  const run = coverOf(rows, at);
+  assert.deepEqual(seen[2]?.prefixes, run.map((r) => r.cid.slice(0, 5)).sort());
+  // The works and authors of the whole run are read, not just the wanted ones.
+  assert.equal(seen[3]?.prefixes.length, run.length);
+  assert.equal(seen[4]?.prefixes.length, run.length);
+  // Only prefixes leave: never the ISBN, its key or an id.
+  for (const request of seen)
+    for (const sent of request.prefixes) assert.match(sent, /^[0-9a-f]{5}$/);
+});
+
+test("lookup by an Open Library work id skips the index", async () => {
+  const { client, seen } = service();
+  const [record] = await lookup(
+    client,
+    lookupParams([{ scheme: "openLibraryWork", value: WORK.toLowerCase() }]),
+  );
+  assert.equal(record?.title, "Project Hail Mary");
+  assert.equal(record?.publishedAt, "2021-05-04");
+  assert.equal(record?.credits[0]?.name, "Andy Weir");
+  assert.deepEqual(record?.identifiers, [
+    { scheme: "openLibraryWork", value: WORK },
+    { scheme: "catalogWork", value: WORK_ID },
+  ]);
+  assert.deepEqual(
+    seen.map((s) => s.path),
+    [PATHS.session, PATHS.records, PATHS.records],
+  );
+});
+
+test("lookup asks one identifier at a time and gives up after two editions", async () => {
+  const { client, seen } = service();
+  const unknown = { scheme: "isbn", value: "9780000000002" } as const;
+  const found = await lookup(client, lookupParams([unknown, { scheme: "isbn", value: ISBN }]));
+  assert.equal(found[0]?.title, "Project Hail Mary");
+  assert.deepEqual(
+    seen.slice(1, 3).map((s) => s.prefixes.length),
+    [1, 1],
+  );
+  const missed = await lookup(
+    client,
+    lookupParams([
+      unknown,
+      { scheme: "asin", value: "B000000000" },
+      { scheme: "asin", value: "B000000001" },
+    ]),
+  );
+  assert.deepEqual(missed, []);
+  const before = seen.length;
+  assert.deepEqual(
+    await lookup(client, lookupParams([{ scheme: "hardcoverBook", value: "1" }])),
+    [],
+  );
+  assert.equal(seen.length, before, "nothing it can ask by costs no request");
+});
+
+test("asks are distinct, editions first, and capped", async () => {
+  assert.deepEqual(
+    await asksOf([
+      { scheme: "openLibraryWork", value: WORK },
+      { scheme: "isbn", value: "0593135202" },
+      { scheme: "isbn", value: ISBN },
+      { scheme: "isbn", value: "not one" },
+    ]),
+    [
+      { kind: "index", id: { scheme: "isbn", value: ISBN } },
+      { kind: "work", id: WORK_ID, olid: WORK },
+    ],
+  );
+  const many = ["OL1M", "OL2M", "OL3M"].map((value) => ({
+    scheme: "openLibraryEdition" as const,
+    value,
+  }));
+  assert.equal((await asksOf(many)).length, 2);
+  assert.deepEqual(
+    (
+      await asksOf([
+        { scheme: "hardcoverEdition", value: "1" },
+        { scheme: "asin", value: "B08G9PRS1K" },
+        { scheme: "isbn", value: ISBN },
+        ...many.slice(0, 1),
+        { scheme: "openLibraryWork", value: WORK },
+        { scheme: "openLibraryWork", value: "OL9W" },
+      ])
+    ).map((a) => (a.kind === "index" ? a.id.scheme : a.id)),
+    ["olid", "isbn", WORK_ID],
+    "the ISBN goes before the ASIN, and one work is always left to try",
+  );
+  // A catalog id is tried before anything the index has to be asked for.
+  assert.deepEqual(
+    await asksOf([
+      { scheme: "isbn", value: ISBN },
+      { scheme: "catalogEdition", value: ` ${EDITION_ID.toLowerCase()}` },
+      { scheme: "catalogEdition", value: WORK_ID },
+      { scheme: "catalogWork", value: WORK_ID },
+    ]),
+    [
+      { kind: "edition", id: EDITION_ID },
+      { kind: "index", id: { scheme: "isbn", value: ISBN } },
+      { kind: "work", id: WORK_ID },
+    ],
+  );
+  assert.equal(normalizeIsbn("0593135202"), ISBN);
+});
+
+test("lookup by a catalog id reads the same book without the index", async () => {
+  const { client, seen } = service();
+  const [byEdition] = await lookup(
+    client,
+    lookupParams([{ scheme: "catalogEdition", value: EDITION_ID }]),
+  );
+  assert.equal(byEdition?.title, "Project Hail Mary");
+  assert.equal(byEdition?.credits[0]?.name, "Andy Weir");
+  assert.ok(byEdition?.identifiers.some((i) => i.scheme === "isbn" && i.value === ISBN));
+  const [byWork] = await lookup(client, lookupParams([{ scheme: "catalogWork", value: WORK_ID }]));
+  assert.deepEqual(byWork?.identifiers, [{ scheme: "catalogWork", value: WORK_ID }]);
+  assert.ok(seen.every((s) => s.path !== PATHS.lookup));
+  const unknown = catalogId("E", "0".repeat(32));
+  assert.deepEqual(
+    await lookup(client, lookupParams([{ scheme: "catalogEdition", value: unknown }])),
+    [],
+  );
+});
+
+/**
+ * Editions params as the host sends them to a provider without an account.
+ *
+ * @param identifiers - The identifiers to place.
+ * @param mediaKinds - The wanted carriers.
+ * @returns The params.
+ */
+function editionsParams(
+  identifiers: Identifier[],
+  mediaKinds: MediaKind[] = ["audio"],
+): MetadataEditionsParams {
+  return { ...lookupParams(identifiers), mediaKinds };
+}
+
+test("editions names each identifier's work and its audio editions", async () => {
+  const { client, seen } = service();
+  const asked: Identifier = { scheme: "isbn", value: "978-0-593-13520-4" };
+  const byWork: Identifier = { scheme: "openLibraryWork", value: WORK };
+  const byEdition: Identifier = { scheme: "catalogEdition", value: EDITION_ID };
+  const { groups } = await editions(
+    client,
+    editionsParams([
+      asked,
+      asked,
+      byWork,
+      byEdition,
+      { scheme: "isbn", value: "9780000000002" },
+      { scheme: "openLibraryWork", value: "OL9W" },
+      { scheme: "hardcoverBook", value: "1" },
+    ]),
+  );
+  assert.deepEqual(new Set(groups.map((g) => g.identifier)), new Set([asked, byWork, byEdition]));
+  for (const group of groups) {
+    assert.deepEqual(group.workIdentifiers, [{ scheme: "catalogWork", value: WORK_ID }]);
+    assert.deepEqual(group.otherIdentifiers, []);
+    assert.equal(group.editions.length, 1);
+    const [audio] = group.editions;
+    assert.equal(audio?.title, "Project Hail Mary");
+    assert.equal(audio?.mediaKind, "audio");
+    assert.deepEqual(audio?.identifiers, [
+      { scheme: "openLibraryEdition", value: "OL400M" },
+      { scheme: "isbn", value: "9781603935470" },
+      { scheme: "asin", value: "B08G9PRS1K" },
+      { scheme: "catalogEdition", value: "E50M6HA7955MTKTHADANEPAVBNF" },
+      { scheme: "catalogWork", value: WORK_ID },
+    ]);
+  }
+  // However many are asked, each step is one request here, and the known
+  // book brings its run of neighbours.
+  assert.deepEqual(
+    seen.map((s) => s.path),
+    [PATHS.session, PATHS.lookup, PATHS.records, PATHS.records],
+  );
+  assert.ok((seen[2]?.prefixes.length ?? 0) >= 5);
+});
+
+test("editions lists audio only when it is wanted, and asks only when it can", async () => {
+  const { client, seen } = service();
+  const { groups } = await editions(
+    client,
+    editionsParams([{ scheme: "isbn", value: ISBN }], ["print"]),
+  );
+  assert.equal(groups.length, 1);
+  assert.deepEqual(groups[0]?.editions, []);
+  const any = await editions(client, editionsParams([{ scheme: "isbn", value: ISBN }], []));
+  assert.equal(any.groups[0]?.editions.length, 1);
+  const before = seen.length;
+  const none = await editions(client, editionsParams([{ scheme: "hardcoverBook", value: "1" }]));
+  assert.deepEqual(none, { groups: [] });
+  assert.equal(seen.length, before);
+});
+
+test("editions leaves out a book whose answer was cut short", async () => {
+  const { client } = service((request, count) =>
+    request.path === PATHS.records && count === 2
+      ? Response.json({ records: {}, truncated: request.prefixes })
+      : undefined,
+  );
+  assert.deepEqual(await editions(client, editionsParams([{ scheme: "isbn", value: ISBN }])), {
+    groups: [],
+  });
+});
+
+test("editions places a full batch within one call's requests", async () => {
+  const identifiers = Array.from({ length: 50 }, (_, i): Identifier => {
+    const body = `978${String(100_000_000 + i)}`;
+    const sum = [...body].reduce((n, c, at) => n + Number(c) * (at % 2 === 0 ? 1 : 3), 0);
+    return { scheme: "isbn", value: `${body}${(10 - (sum % 10)) % 10}` };
+  });
+  const { client, seen } = service((request) => {
+    if (request.path !== PATHS.lookup) return undefined;
+    // Four rows of other editions under each prefix, none of them asked for.
+    const rows = Object.fromEntries(
+      request.prefixes.map((p) => [
+        p,
+        [0, 1, 2, 3].map((n) => [p.padEnd(31, "0") + String(n), 1, p.padEnd(32, "0")]),
+      ]),
+    );
+    return Response.json({ rows });
+  });
+  assert.deepEqual(await editions(client, editionsParams(identifiers)), { groups: [] });
+  assert.equal(seen.length, 2, "unknown books cost the lookup alone");
+  assert.equal(seen[1]?.prefixes.length, 50);
+});
+
+/**
+ * Search params as the host sends them to a provider without an account.
+ *
+ * @param title - The title.
+ * @param author - The author's name, if known.
+ * @returns The params.
+ */
+function searchParams(title: string, author?: string): Parameters<typeof search>[1] {
+  const { credential } = lookupParams([]);
+  return { title, ...(author === undefined ? {} : { author }), credential };
+}
+
+test("search finds a work by title and author without sending either", async () => {
+  const { client, seen } = service();
+  const found = await search(client, searchParams("Project Hail Mary!", "Weir, Andy"));
+  assert.equal(found.length, 1);
+  assert.equal(found[0]?.title, "Project Hail Mary!", "the title the index has for it");
+  assert.equal(found[0]?.description, "Description 5.");
+  assert.deepEqual(found[0]?.identifiers, [], "a likeness is not an identity");
+  assert.deepEqual(found[0]?.credits, [
+    { name: "Andy Weir", role: "author", level: "roleDefault" },
+  ]);
+  assert.deepEqual(
+    seen.map((s) => s.path),
+    [PATHS.session, PATHS.lookup, PATHS.records, PATHS.records],
+  );
+  const prefix = Object.keys(fixture("titles").rows as object)[0];
+  assert.deepEqual(seen[1]?.prefixes, [prefix]);
+  // The wanted title's work and author go out among those of its run.
+  assert.ok((seen[2]?.prefixes.length ?? 0) >= 4);
+  assert.equal(seen[3]?.prefixes.length, seen[2]?.prefixes.length);
+  for (const request of seen)
+    for (const sent of request.prefixes) assert.match(sent, /^[0-9a-f]{5}$/);
+});
+
+test("search answers nothing without the right author", async () => {
+  const { client, seen } = service();
+  assert.deepEqual(await search(client, searchParams("Project Hail Mary")), []);
+  assert.deepEqual(await search(client, searchParams("--", "Andy Weir")), []);
+  assert.equal(seen.length, 0, "a title alone names no book");
+  assert.deepEqual(await search(client, searchParams("Project Hail Mary", "Ann Leckie")), []);
+  const before = seen.length;
+  assert.deepEqual(await search(client, searchParams("No Such Title", "Andy Weir")), []);
+  assert.equal(seen.length, before + 1);
+});
+
+test("search reads a common title's works in parts and puts the fullest first", async () => {
+  const cid = (i: number): string => i.toString(16).padStart(5, "0").padEnd(32, "0");
+  const key = (await titleKey("Poems")) ?? "";
+  const prefix = key.slice(0, 5);
+  const { client, seen } = service((s) => {
+    if (s.path === PATHS.lookup)
+      return Response.json({
+        rows: { [prefix]: Array.from({ length: 200 }, (_, i) => [key, TITLE_SCHEME, cid(i + 1)]) },
+      });
+    if (s.path !== PATHS.records) return undefined;
+    const author = catalogId("P", cid(0xfffff));
+    return Response.json({
+      records: Object.fromEntries(
+        s.prefixes.map((p) => [
+          p,
+          p === "fffff"
+            ? [{ id: author, type: "person", data: { name: "A. Poet" }, resolved: {} }]
+            : [
+                {
+                  id: catalogId("W", p.padEnd(32, "0")),
+                  type: "work",
+                  data: {
+                    title: "Poems",
+                    authors: [author],
+                    ...(p === "00055" ? { subjects: ["Verse"] } : {}),
+                  },
+                },
+              ],
+        ]),
+      ),
+    });
+  });
+  const found = await search(client, { ...searchParams("Poems", "A Poet"), limit: 2 });
+  assert.equal(found.length, 2);
+  assert.deepEqual(found[0]?.genres, [{ path: [{ name: "Verse" }] }]);
+  assert.deepEqual(
+    seen.slice(2).map((s) => s.prefixes.length),
+    [50, 50, 1],
+  );
+  assert.equal(worksEach([200, 1, 1, 1]), 97);
+  assert.equal(worksEach([200, 300, 1, 1]), 49);
+  assert.equal(worksEach([1, 1, 1, 1]), MAX_SEARCH_WORKS);
+});
+
+test("passages answers the work's plot with its credit", async () => {
+  const { client, seen } = service();
+  const answer = await passages(client, {
+    identifiers: [
+      { scheme: "isbn", value: ISBN },
+      { scheme: "openLibraryWork", value: WORK },
+    ],
+    languages: ["de", "en-US"],
+  });
+  assert.equal(answer.passages.length, 1);
+  const [plot] = answer.passages;
+  assert.match(plot?.text ?? "", /^Plot of book 5\./);
+  assert.equal(plot?.kind, "plot");
+  assert.equal(plot?.language, "en");
+  assert.equal(plot?.title, "Article 5");
+  assert.equal(plot?.revision, "1005");
+  assert.equal(plot?.licence, "CC-BY-SA-4.0");
+  assert.equal(plot?.sourceUrl, "https://en.wikipedia.org/w/index.php?title=Article_5&oldid=1005");
+  assert.equal(seen.length, 4, "the edition is asked first, as a lookup does");
+  const byWork = await passages(client, {
+    identifiers: [
+      { scheme: "isbn", value: "9780000000002" },
+      { scheme: "openLibraryWork", value: WORK },
+    ],
+    languages: [],
+  });
+  assert.deepEqual(byWork, answer, "an unknown edition falls back to the work");
+});
+
+test("passages asks nothing when English is not wanted", async () => {
+  const { client, seen } = service();
+  const identifiers = [{ scheme: "isbn", value: ISBN } as const];
+  assert.deepEqual(await passages(client, { identifiers, languages: ["de"] }), { passages: [] });
+  assert.equal(seen.length, 0);
+});
+
+test("a person without a book is found by either id with one read", async () => {
+  const { client, seen } = service();
+  const base = { name: "Andy Weir", roles: [], workIdentifiers: [], languages: ["en"] };
+  const byOpenLibrary = await person(client, {
+    ...base,
+    ids: [
+      { source: "audible", value: "B00G0WYW92" },
+      { source: "openlibrary", value: AUTHOR },
+    ],
+  });
+  const [bio] = byOpenLibrary.biographies;
+  assert.match(bio?.text ?? "", /^Biography of book 5\./);
+  assert.equal(bio?.sourceName, "Wikipedia");
+  assert.equal(bio?.revision, "1005");
+  assert.equal(bio?.licence, "CC-BY-SA-4.0");
+  assert.deepEqual(byOpenLibrary.pictures, []);
+  assert.equal(seen.length, 2);
+  const [record] = await lookup(client, lookupParams([{ scheme: "isbn", value: ISBN }]));
+  const value = record?.credits[0]?.storeContributorId ?? "";
+  assert.deepEqual(
+    await person(client, { ...base, ids: [{ source: "catalog", value }] }),
+    byOpenLibrary,
+  );
+});
+
+test("an author is found through a book, a narrator is not", async () => {
+  const nobody = { biographies: [], pictures: [] };
+  const { client, seen } = service();
+  const params = {
+    name: "Weir, Andy",
+    roles: ["author" as const],
+    ids: [{ source: "openlibrary", value: "OL999A" }],
+    workIdentifiers: [{ scheme: "isbn" as const, value: ISBN }],
+    languages: ["en"],
+  };
+  assert.equal((await person(client, params)).biographies.length, 1);
+  assert.deepEqual(await person(client, { ...params, name: "Ray Porter" }), nobody);
+  const before = seen.length;
+  assert.deepEqual(
+    await person(client, { ...params, ids: [], roles: ["narrator"] }),
+    nobody,
+    "a narrator of the book is not its author",
+  );
+  assert.deepEqual(await person(client, { ...params, languages: ["fr"] }), nobody);
+  assert.equal(seen.length, before);
+});
+
+test("rows of names and works under the prefix are no cover for an edition", async () => {
+  const answer = fixture("lookup");
+  const [prefix, rows] = Object.entries(answer.rows as Record<string, unknown[]>)[0] ?? ["", []];
+  const names = Array.from({ length: 9 }, (_, i) => [
+    prefix.padEnd(31, "7") + String(i),
+    // Among them LibraryThing's code, whose rows hold work ids.
+    i % 3 === 0 ? 9 : TITLE_SCHEME + (i % 6),
+    String(i).repeat(32),
+  ]);
+  const plain = service();
+  const mixed = service((s) =>
+    s.path === PATHS.lookup
+      ? Response.json({ rows: { [prefix]: [...names, ...rows] } })
+      : undefined,
+  );
+  const params = lookupParams([{ scheme: "isbn", value: ISBN }]);
+  assert.deepEqual(await lookup(mixed.client, params), await lookup(plain.client, params));
+  assert.deepEqual(mixed.seen, plain.seen);
+});
+
+test("later calls about a book send what its lookup sent", async () => {
+  const { client, seen } = service();
+  const identifiers = [
+    { scheme: "isbn", value: ISBN } as const,
+    { scheme: "openLibraryWork", value: WORK } as const,
+  ];
+  const [record] = await lookup(client, lookupParams(identifiers));
+  const sent = (from: number): string[] =>
+    seen.slice(from).map((s) => `${s.path} ${s.prefixes.join()}`);
+  const first = new Set(sent(1));
+  const before = seen.length;
+  await passages(client, { identifiers, languages: [] });
+  const byId = {
+    name: "",
+    roles: ["author" as const],
+    ids: [{ source: "catalog", value: record?.credits[0]?.storeContributorId ?? "" }],
+    workIdentifiers: identifiers,
+    languages: [],
+  };
+  assert.equal((await person(client, byId)).biographies.length, 1);
+  // A name that does not match ends there: no second identifier is asked.
+  await person(client, { ...byId, name: "Somebody Else", ids: [] });
+  assert.ok(seen.length > before);
+  for (const request of sent(before)) assert.ok(first.has(request), request);
+});
+
+test("a wanted record in a part cut short is a failure to try again", async () => {
+  // The editions, the works and the people of a lookup.
+  for (const step of [2, 3, 4]) {
+    const { client } = service((s, count) =>
+      count === step ? Response.json({ records: {}, truncated: s.prefixes }) : undefined,
+    );
+    await assert.rejects(
+      lookup(client, lookupParams([{ scheme: "isbn", value: ISBN }])),
+      { code: "unavailable" },
+      `request ${step}`,
+    );
+  }
+});
+
+test("titles fold to the index's spelling", () => {
+  assert.equal(normalizeTitle("The Café & Æther"), "cafe and aether");
+  assert.equal(normalizeTitle("The"), "the");
+  assert.equal(normalizeTitle("!?"), undefined);
+  // A long title is cut at a word, and never inside a character.
+  assert.equal(normalizeTitle(`${"x".repeat(498)} yz`), "x".repeat(498));
+  assert.equal(normalizeTitle(`x${"𝕏".repeat(1500)}`)?.length, 500);
+  assert.equal(normalizeTitle(`x${"𠀀".repeat(1500)}`)?.length, 499);
+});
+
+test("names compare by their letters", () => {
+  assert.equal(foldName("Tolkien, J. R. R."), foldName("J.R.R. Tolkien"));
+  assert.equal(foldName("Émile Zola"), foldName("Emile Zola"));
+  assert.notEqual(foldName("Andy Weir"), foldName("Andrew Weir"));
+  assert.equal(foldName("Jo Nesbø"), foldName("Jo Nesbo"));
+  assert.equal(foldName(" - "), "");
+});
+
+test("a book whose record is gone is not found", async () => {
+  const { client } = service((s) =>
+    s.path === PATHS.records ? Response.json({ records: {} }) : undefined,
+  );
+  const identifiers = [{ scheme: "isbn", value: ISBN } as const];
+  assert.deepEqual(await lookup(client, lookupParams(identifiers)), []);
+  assert.deepEqual(await passages(client, { identifiers, languages: [] }), { passages: [] });
+  assert.match(catalogId("E", "0".repeat(32)), /^E0{26}$/);
+});
+
+test("a work without a title of its own takes Wikidata's label", () => {
+  const entry = (type: string, id: string) =>
+    parseRecord({ type, id, data: { title: " " }, wikidata: { label: "Dune" } });
+  assert.equal(entry("work", WORK_ID)?.name, "Dune");
+  assert.equal(entry("edition", EDITION_ID)?.name, undefined);
+});

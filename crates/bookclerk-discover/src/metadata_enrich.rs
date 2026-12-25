@@ -357,19 +357,24 @@ async fn apply_record(
         return Ok(None);
     }
 
-    // The work's Open Library id first: the edition is marked last, so a
-    // failed write leaves it unmarked and the next run asks again (#640).
-    if let (Some(work_id), Some(ol)) = (
-        &book.work_id,
-        record_identifier(record, IdentifierScheme::OpenLibraryWork),
-    ) {
-        library
-            .add_work_identifier(
-                work_id,
+    // The work's Open Library and catalog ids first: the edition is marked
+    // last, so a failed write leaves it unmarked and the next run asks again
+    // (#640).
+    if let Some(work_id) = &book.work_id {
+        for (scheme, stored) in [
+            (
+                IdentifierScheme::OpenLibraryWork,
                 bookclerk_resolve::IdentifierScheme::OpenLibraryWork,
-                ol,
-            )
-            .await?;
+            ),
+            (
+                IdentifierScheme::CatalogWork,
+                bookclerk_resolve::IdentifierScheme::CatalogWork,
+            ),
+        ] {
+            if let Some(value) = record_identifier(record, scheme) {
+                library.add_work_identifier(work_id, stored, value).await?;
+            }
+        }
     }
     // The catalog's own ids for the work's authors, so the person's works
     // join across stores by the catalog id as they do by a store's.
@@ -555,6 +560,11 @@ mod tests {
         use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
         let (store, _) = store_with(&[("p1", "Dune", Some("978-0-441-17271-9"))]).await;
         let mut record = ol_record("Dune");
+        record.identifiers.push(Identifier {
+            scheme: IdentifierScheme::CatalogWork,
+            value: "w06afkfdx4vvws5xj6gn2t8yhq3".into(),
+            marketplace: None,
+        });
         record.credits = vec![
             bookclerk_plugin_sdk::Credit {
                 name: "Ann Author".into(),
@@ -597,6 +607,24 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(ids[0].contributor_id, ann.id);
+        // The work keeps both ids the record names it by.
+        let mut works: Vec<(String, String)> =
+            bookclerk_library::entities::work_identifiers::Entity::find()
+                .all(store.db())
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|row| (row.scheme, row.value))
+                .collect();
+        works.sort();
+        assert_eq!(
+            works,
+            [
+                ("catalog_work", "W06AFKFDX4VVWS5XJ6GN2T8YHQ3"),
+                ("openlibrary_work", "OL45883W"),
+            ]
+            .map(|(scheme, value)| (scheme.to_string(), value.to_string()))
+        );
     }
 
     #[tokio::test]
