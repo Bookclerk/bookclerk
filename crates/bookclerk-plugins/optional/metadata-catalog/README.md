@@ -11,8 +11,8 @@ the [global catalog ADR](../../../../docs/adr/global-catalog.md).
 
 ## What it answers
 
-- `lookup`: one record by ISBN, ASIN, or Open Library or catalog edition or
-  work id,
+- `lookup`: one record by ISBN, ASIN, or Open Library or catalog id of an
+  edition or work,
   with its authors, series, genres, description and cover address. A
   credit's `storeContributorId` is the person's catalog id.
 - `editions`: the work each of up to 50 identifiers belongs to, by its
