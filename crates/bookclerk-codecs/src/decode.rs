@@ -31,9 +31,10 @@ use symphonia::core::codecs::CodecParameters;
 use symphonia::core::common::Tier;
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::probe::Hint;
-use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
+use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
 use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
+use symphonia::core::units::Time;
 
 use crate::aac_fdk::FdkAacDecoder;
 use crate::opus_dec::OpusDecoder;
@@ -188,8 +189,7 @@ fn to_i16(sample: f32) -> i16 {
 }
 
 /// The codec registry the decode front uses: Symphonia's enabled decoders,
-/// with FDK preferred for AAC and libopus for Opus, and (with the `libav`
-/// feature) FFmpeg for AC-3, E-AC-3, WMA and AMR.
+/// with FDK preferred for AAC and libopus for Opus.
 fn codecs() -> &'static CodecRegistry {
     static REGISTRY: OnceLock<CodecRegistry> = OnceLock::new();
     REGISTRY.get_or_init(|| {
@@ -197,8 +197,6 @@ fn codecs() -> &'static CodecRegistry {
         symphonia::default::register_enabled_codecs(&mut registry);
         registry.register_audio_decoder_at_tier::<FdkAacDecoder>(Tier::Preferred);
         registry.register_audio_decoder_at_tier::<OpusDecoder>(Tier::Preferred);
-        #[cfg(feature = "libav")]
-        registry.register_audio_decoder_at_tier::<crate::libav::LibavDecoder>(Tier::Fallback);
         registry
     })
 }
@@ -206,9 +204,8 @@ fn codecs() -> &'static CodecRegistry {
 /// Opens the audio in `source` for decoding, primed to its first audible
 /// packet so the layout reported is the decoder's.
 ///
-/// With the `libav` feature, files only FFmpeg reads (WMA in ASF, raw
-/// AC-3/E-AC-3, raw AMR) and tracks Symphonia has no decoder for go
-/// through FFmpeg ([`crate::libav`]).
+/// WMA, AC-3, E-AC-3 and AMR, which Symphonia has no decoders for, go
+/// through [`crate::karbon`].
 ///
 /// # Arguments
 ///
@@ -221,17 +218,7 @@ fn codecs() -> &'static CodecRegistry {
 /// audio track, the track states no usable sample rate, or no decoder
 /// handles its codec; or a demux or fatal decode error while priming.
 pub(crate) fn open_audio(source: Box<dyn MediaSource>, seek_index: bool) -> Result<OpenedAudio> {
-    #[cfg(feature = "libav")]
-    {
-        crate::libav::open_audio(source, seek_index)
-    }
-    #[cfg(not(feature = "libav"))]
-    {
-        match open_reader(probe(source, seek_index)?)? {
-            Opened::Ready(opened) => Ok(opened),
-            Opened::NoDecoder(reason) => Err(MediaError::Native(reason)),
-        }
-    }
+    crate::karbon::open_audio(source, seek_index)
 }
 
 /// Finds the container in `source` by its bytes and opens Symphonia's
@@ -343,6 +330,40 @@ enum NextPcm<'a> {
 }
 
 impl OpenedAudio {
+    /// Seeks to `start_ms` milliseconds.
+    ///
+    /// # Returns
+    ///
+    /// The position decoding goes on from, in milliseconds.
+    ///
+    /// # Errors
+    ///
+    /// [`MediaError::Native`] when the file cannot seek there.
+    pub(crate) fn seek(&mut self, start_ms: u64) -> Result<u64> {
+        let seeked = self
+            .format
+            .seek(
+                SeekMode::Accurate,
+                SeekTo::Time {
+                    time: Time::from_millis_u64(start_ms),
+                    track_id: Some(self.track_id),
+                },
+            )
+            .map_err(|err| MediaError::Native(format!("seek failed: {err}")))?;
+        self.decoder.reset();
+        // The primed packet is from the start of the file, not the seek.
+        self.primed = Primed::default();
+        Ok(self
+            .format
+            .tracks()
+            .iter()
+            .find(|track| track.id == self.track_id)
+            .and_then(|track| track.time_base)
+            .and_then(|base| base.calc_time(seeked.actual_ts))
+            .and_then(|time| u64::try_from(time.as_millis()).ok())
+            .unwrap_or(start_ms))
+    }
+
     /// Demuxes and decodes the next packet.
     ///
     /// # Errors
@@ -546,6 +567,41 @@ where
         return Err(MediaError::Native("decoded no PCM".into()));
     }
     Ok(format)
+}
+
+/// As [`decode_pcm_bytes`], from a position in the file, as the player and
+/// book samples start one.
+///
+/// # Arguments
+///
+/// * `bytes` - The file.
+/// * `out` - The channel layout wanted.
+/// * `start_ms` - Where to start, in milliseconds.
+/// * `on_pcm` - Called once per decoded packet with the stream's layout and
+///   that packet's interleaved samples (a whole number of frames).
+///
+/// # Returns
+///
+/// The layout and the position decoding started at, in milliseconds.
+///
+/// # Errors
+///
+/// [`MediaError::Native`] when the file does not open, cannot seek there, or
+/// fails to demux after that; or what `on_pcm` returns.
+pub fn decode_pcm_bytes_from<F>(
+    bytes: Vec<u8>,
+    out: OutChannels,
+    start_ms: u64,
+    mut on_pcm: F,
+) -> Result<(PcmFormat, u64)>
+where
+    F: FnMut(PcmFormat, &[i16]) -> Result<()>,
+{
+    let mut opened = open_audio(Box::new(Cursor::new(bytes)), true)?;
+    let actual_ms = opened.seek(start_ms)?;
+    let format = opened.pcm_format(out);
+    opened.decode_each(out, |pcm| on_pcm(format, pcm))?;
+    Ok((format, actual_ms))
 }
 
 /// Appends a decoded buffer to `dst` as interleaved i16 with `out_channels`

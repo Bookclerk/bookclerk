@@ -44,8 +44,7 @@ RUN npm run build
 
 FROM rust:1-trixie@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2 AS builder
 # cmake builds the bundled libopus (opusic-sys) for the media worker's Opus
-# encoder. The base image's curl, xz and make fetch and build the pinned
-# FFmpeg decoders (bookclerk-libav) that package-platform turns on.
+# encoder.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends capnproto cmake \
     && rm -rf /var/lib/apt/lists/*
