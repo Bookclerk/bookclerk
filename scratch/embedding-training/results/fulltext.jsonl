@@ -1,0 +1,7 @@
+{"part": "teacher", "text": "description", "books": 2084, "p10": [0.6845, 0.6722, 0.6966], "minus_description": [0.0, 0.0, 0.0]}
+{"part": "teacher", "text": "description+passages", "books": 2084, "p10": [0.7268, 0.7143, 0.7388], "minus_description": [0.0422, 0.0341, 0.0504]}
+{"part": "teacher", "text": "passages", "books": 2084, "p10": [0.6916, 0.6787, 0.7044], "minus_description": [0.0071, -0.0036, 0.0176]}
+{"part": "student", "start": "final-q4-300k", "arm": "start", "books": 2084, "seeds": 1, "p10": [0.5607, 0.548, 0.5735], "minus_description": null}
+{"part": "student", "start": "final-q4-300k", "arm": "description", "books": 2084, "seeds": 3, "p10": [0.5565, 0.5442, 0.5693], "minus_description": null}
+{"part": "student", "start": "final-q4-300k", "arm": "description+passages", "books": 2084, "seeds": 3, "p10": [0.5695, 0.557, 0.5821], "minus_description": [0.013, 0.0078, 0.0182]}
+{"part": "student", "start": "final-q4-300k", "arm": "passages", "books": 2084, "seeds": 3, "p10": [0.5496, 0.5366, 0.5619], "minus_description": [-0.0069, -0.0135, -0.0007]}

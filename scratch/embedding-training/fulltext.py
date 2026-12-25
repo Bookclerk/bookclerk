@@ -28,7 +28,7 @@ if todo:
     for k in todo: t = time.time(); np.save(f"vec/pg-{k}.npy", embed_gpu(m, T[k], INSTRS["genre"], 16000)); print(k, f"{len(B) / (time.time() - t):.1f}/s", flush=True)
     del m; gc.collect(); torch.cuda.empty_cache()
 every = np.arange(len(B)); V = {k: np.load(f"vec/pg-{k}.npy") for k in T}; P = {k: per_book(V[k], every) for k in T}
-for k in T: save(part="teacher", text=k, books=len(B), p10=rng(P[k]), minus_description=rng(P[k] - P["description"]))
+for k in T if len(sys.argv) < 3 else (): save(part="teacher", text=k, books=len(B), p10=rng(P[k]), minus_description=rng(P[k] - P["description"]))
 # folds: works joined by a shared author stay together
 par = {}
 def find(a):
@@ -51,13 +51,15 @@ def embed(tok, net):
     net.eval()
     with torch.inference_mode(): return np.concatenate([enc(tok, net, T["description"][i:i + 64]).cpu().numpy() for i in range(0, len(B), 64)])
 R = {}
-for arm in ("start", "description", "description+passages", "passages", "description, passage pair"):
+ARMS = ("start", "description", "description+passages", "passages", "description, passage pair")
+for arm in ([x for x in ARMS if x in sys.argv[2].split("|")] if len(sys.argv) > 2 else ARMS):
     out = np.zeros(len(B)); runs = 1 if arm == "start" else 3
     for f in range(5):
         for seed in range(runs):
             guard(); torch.manual_seed(seed); g = np.random.RandomState(seed); tok, net = student(); tr = np.where(fold != f)[0]; te = np.where(fold == f)[0]
             if arm != "start":
                 Tm = torch.from_numpy(V[arm.split(",")[0]].astype(np.float32)).cuda(); opt = torch.optim.AdamW([q for q in net.parameters() if q.requires_grad], lr=3e-4, weight_decay=0.01); net.train()
+                if "pair" in arm: net.gradient_checkpointing_enable()  # twice the texts
                 for ep in range(6):
                     p = g.permutation(tr)
                     for i in range(0, len(p) - 127, 128):

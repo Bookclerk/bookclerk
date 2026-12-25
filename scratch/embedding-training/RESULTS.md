@@ -149,6 +149,92 @@ genres: 10,613; with a series: 4,189; with a plot: 6,444.
 Not counted: series stated only on Open Library editions, and editions'
 own descriptions (2,096,770).
 
+## Training settings
+
+Student: Bekko a8m with its token table frozen. Chosen on dev and the
+validation split only. First 3 epochs on 100,000 books, Harrier 0.6b teacher:
+
+| Batch | Rate | dev | dev, 128 numbers | validation KL |
+|---|---|---|---|---|
+| 256 | 0.0001 | 58.4 | 57.5 | 0.3997 |
+| 256 | 0.0003 | 59.1 | 58.4 | 0.3564 |
+| 256 | 0.001 | 59.6 | 59.1 | 0.3273 |
+| 1024 | 0.001 | 59.1 | 58.4 | 0.3540 |
+| 1024 | 0.002 | 59.1 | 58.9 | 0.3370 |
+| 256 | 0.002 | 59.7 | 59.5 | 0.3250 |
+| 512 | 0.0003 | 58.8 | 58.0 | 0.3737 |
+| 512 | 0.001 | 59.4 | 58.9 | 0.3356 |
+| 512 | 0.002 | 59.5 | 59.1 | 0.3255 |
+| 1024 | 0.004 | 59.1 | 59.2 | 0.3292 |
+
+Then the number of epochs, batch 256, 100,000 books, Qwen3 4B teacher:
+
+| Epochs | Rate | dev | dev, 128 numbers | validation KL |
+|---|---|---|---|---|
+| 3 | 0.002 | 63.0 | 62.6 | 0.7376 |
+| 3 | 0.003 | 62.7 | 62.6 | 0.7602 |
+| 10 | 0.001 | 63.7 | 63.3 | 0.6800 |
+| 10 | 0.002 | 63.4 | 63.3 | 0.6799 |
+
+Chosen: batch 256, rate 1e-3, 10 epochs. The validation losses of different
+teachers cannot be compared.
+
+## Runs up to 300,000 books
+
+All values are percentages. Each run is scored once, after its last epoch.
+
+| Run | Books | Epoch | Batch | LR | val KL | dev | dev 128 | test, five-book | same, 128 | test, one book | listing | title de | title es | title fr | en | es | fr | de | en→de | en→es | match en→es |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| stock |  |  | 256 | 0.0001 |  | 49.9 | 46.7 | 43.1 | 39.2 | 30.3 | 89.1 | 77.6 | 82.6 | 78.5 | 30.2 | 25.0 | 20.8 | 19.5 | 21.6 | 27.5 | 98.4 |
+| final-q4-100k | 100000 | 10 | 256 | 0.001 | 0.6822 | 63.6 | 63.2 | 56.1 | 55.0 | 41.8 | 95.6 | 66.5 | 70.0 | 67.2 | 52.3 | 41.9 | 43.1 | 32.7 | 39.2 | 47.3 | 89.0 |
+| final-q4-300k | 300000 | 10 | 256 | 0.001 | 0.5755 | 64.8 | 64.5 | 56.8 | 56.1 | 42.4 | 93.9 | 64.6 | 71.4 | 67.4 | 54.6 | 44.7 | 43.0 | 34.8 | 40.9 | 50.3 | 90.1 |
+| final-q4-300k-seed1 | 300000 | 10 | 256 | 0.001 | 0.5783 | 64.6 | 64.7 | 58.4 | 57.4 | 43.7 | 94.5 | 66.2 | 70.5 | 67.9 | 53.6 | 44.3 | 43.4 | 34.0 | 41.6 | 50.2 | 86.9 |
+| final-h270-300k | 300000 | 10 | 256 | 0.001 | 0.2574 | 58.7 | 58.9 | 53.5 | 53.8 | 40.0 | 96.1 | 71.0 | 73.9 | 71.0 | 45.5 | 37.4 | 37.2 | 27.3 | 33.7 | 41.3 | 93.5 |
+| final-h06-300k | 300000 | 10 | 256 | 0.001 | 0.2512 | 60.0 | 60.1 | 55.3 | 56.0 | 41.0 | 96.7 | 68.9 | 73.0 | 69.9 | 51.3 | 42.8 | 40.7 | 31.9 | 39.2 | 47.3 | 92.1 |
+| final-q4h06-300k | 300000 | 10 | 256 | 0.001 | 0.3232 | 63.9 | 64.1 | 57.0 | 56.9 | 42.7 | 95.8 | 69.5 | 74.2 | 69.9 | 53.8 | 45.2 | 43.8 | 33.4 | 41.2 | 50.7 | 91.5 |
+
+- Every trained model beats stock Bekko at same-genre search by 10 to 15
+  points on the test books, and roughly doubles it on the Wikipedia test,
+  also across languages.
+- Qwen3 4B is the best single teacher. The two seeds differ by 1.6 points
+  (56.8 and 58.4), so Qwen3 4B and the average of Qwen3 4B with Harrier 0.6b
+  (57.0) are equal within that spread, and so are 100,000 and 300,000 books.
+- **What got worse:** finding the same book by its title in another language
+  (77.6 to 82.6 for stock, 64.6 to 74.2 for the Qwen3 4B and paired runs), and
+  matching a book's English and Spanish introductions (98.4 to 86.9 and 91.5).
+  The paired teacher loses least of the Qwen3 4B runs. Candidate fix, not
+  tried: a term that keeps translated titles together.
+- Vectors cut to 128 numbers lose at most 1.1 points after training; stock
+  loses 3.9.
+- Books and training steps grow together here, so "more books" also means
+  "more steps".
+- The two Wikidata-genre runs ran out of memory and are queued again. Only
+  1,758 of the 300,000 books have such genres.
+
+## Full text, on Project Gutenberg books
+
+2,084 books with a description, a Gutenberg text and a shelf category. A hit
+shares a category (Gutenberg's own, broad ones left out); books by the same
+author never count. Eight passages of about 500 characters. Ranges are 95%
+bootstrap ranges over books.
+
+| | Precision at 10 | Against description only |
+|---|---|---|
+| Teacher reads the description | 68.5 | |
+| Teacher reads description and passages | 72.7 | +4.2 (3.4 to 5.0) |
+| Teacher reads passages only | 69.2 | +0.7 (-0.4 to 1.8) |
+| Student before this training | 56.1 | |
+| Student, teacher reads the description | 55.7 | |
+| Student, teacher reads description and passages | 57.0 | +1.3 (0.8 to 1.8) |
+| Student, teacher reads passages only | 55.0 | -0.7 (-1.4 to -0.1) |
+
+The student always reads the description only, and is scored on authors it did
+not train on (five folds, three seeds, about 1,670 books each). The teacher and
+student rows search different numbers of books, so compare within each group.
+So full text helps when it is added to the description, and a small part of
+that reaches the student. The passage-and-description pair ran out of memory
+and is queued again. These are mostly old public-domain novels.
+
 ## Data sources allowed for training
 
 Decided 2026-12-25:

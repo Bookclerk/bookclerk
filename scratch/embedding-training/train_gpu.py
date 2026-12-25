@@ -79,9 +79,10 @@ for ep in range(a.epochs):
         idx = perm[i:i + a.bs]; E = enc_batch([tr[j][0] for j in idx], a.maxlen); loss = a.wt * distil(E, target(TT, idx), a.tt)
         if a.wp:
             L = enc([tr[j][1] for j in idx], 64) @ E.T / 0.05; y = torch.arange(len(idx), device="cuda"); loss = loss + a.wp * (F.cross_entropy(L, y) + F.cross_entropy(L.T, y)) / 2
-        if a.wg:
-            k = g.choice(gi, a.gbs, replace=False); G = gmat(k); loss = loss + a.wg * distil(enc([tr[j][0] for j in k], a.maxlen), G @ G.T, 0.1)
-        opt.zero_grad(); loss.backward(); torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0); opt.step(); sched.step(); step += 1
+        opt.zero_grad(); loss.backward()
+        if a.wg:  # its own backward pass: the gradients add up to the same sum, and only one batch is held in memory
+            k = g.choice(gi, a.gbs, replace=False); G = gmat(k); (a.wg * distil(enc_batch([tr[j][0] for j in k], a.maxlen, 64), G @ G.T, 0.1)).backward()
+        torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0); opt.step(); sched.step(); step += 1
         if step % 200 == 0:
             print(f"ep {ep} step {step}/{steps} loss {loss.item():.4f} {step * a.bs / (time.time() - t0):.0f} texts/s", flush=True); guard()
     last = ep == a.epochs - 1; save(evaluate(last and a.final), epoch=ep + 1, rows=N, val_kl=val_loss(), seconds=round(time.time() - t0)); net.train()
