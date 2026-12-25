@@ -2911,6 +2911,23 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         FOREIGN KEY(plugin_key, account_id) REFERENCES accounts(plugin_key, account_id) ON DELETE CASCADE
     )",
     ),
+    // Whether each account's owner lets the plugin get a Widevine device
+    // file from an outside service (`store::cdm_consent`,
+    // `docs/server/stores.md#the-widevine-cdm`): the service the question is
+    // about (`default` or its URL) and the answer (1 allowed, 0 refused, NULL
+    // while unanswered). A row appears the first time a download needs the
+    // service.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS account_cdm_consent (
+        plugin_key TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        service TEXT NOT NULL,
+        allowed INTEGER CHECK (allowed IN (0, 1)),
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (plugin_key, account_id),
+        FOREIGN KEY(plugin_key, account_id) REFERENCES accounts(plugin_key, account_id) ON DELETE CASCADE
+    )",
+    ),
     // Each download that reached a store, per account (`store::pacing`):
     // the rolling-24-hour budget counts these rows. `paced` is 1 for a
     // download the host started itself, 0 for one a person started by

@@ -8,6 +8,7 @@
 //! at the record boundary and uses these entities (`Entity::find`,
 //! `ActiveModel`) for the majority of CRUD.
 
+pub mod account_cdm_consent;
 pub mod account_credential_revisions;
 pub mod account_downloads;
 pub mod account_links;

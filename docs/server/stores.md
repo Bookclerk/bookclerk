@@ -312,30 +312,45 @@ skipped.
 
 ### The Widevine CDM
 
-A Widevine download needs an L3 device file (`.wvd`). On an account's
-first one, the Audible plugin gets a file from classic Libation's AudibleCdm
-service. The library seals it with the account's sign-in in the
-`encrypted_secrets` table, and later downloads use that copy. Signing in
-again registers a new Android device and gets a new file.
+A Widevine download needs an L3 device file (`.wvd`). The Audible plugin
+can get one from AudibleCdm, the service classic Libation uses, but only
+after the account's owner allows it:
+
+1. The first download that needs the file fails, and nothing is sent to the
+   service.
+2. The account's card on the **Accounts** page then asks its owner whether
+   to get the file. Only the person the account is linked to can answer.
+3. Once they choose **Allow**, download the book again. The plugin gets the
+   file, and the library seals it with the account's sign-in in the
+   `encrypted_secrets` table. Later downloads use that copy.
+
+The owner can change the answer there at any time. After a refusal, a file
+the account already has stays in use. Signing in again registers a new
+Android device and gets a new file under the same answer. Revoking the
+account forgets the answer.
 
 > [!NOTE]
-> AudibleCdm is a third-party service. To prove the account is real, the
-> plugin sends it one signed request for the account's information, which
-> the service passes on to Audible. The request carries the device token
-> that names this sign-in, and the service can read Audible's answer. It
-> never gets your password, your access or refresh token, or the signing
-> key, so it can't make other requests as you.
+> AudibleCdm is an unofficial service that Audible doesn't run. To prove the
+> account is real, the plugin sends it one signed request for the account's
+> information, which the service passes on to Audible. The request carries
+> the device token that names this sign-in, and the service can read
+> Audible's answer. It never gets your password, your access or refresh
+> token, or the signing key, so it can't make other requests as you.
 
-- To never ask the service, set `output.widevine_cdm_provider = "off"`. A
-  file already kept with an account stays in use. An account without one
-  can't use the Widevine path.
+- To never ask the service or the owners, set
+  `output.widevine_cdm_provider = "off"`. A file already kept with an account
+  stays in use. An account without one can't use the Widevine path.
 - To ask another service of the same kind, set
   `output.widevine_cdm_provider` to its URL. The Audible plugin must be
-  allowed to reach its host.
+  allowed to reach its host. An owner's answer covers one service, so each
+  owner is asked again, and the question names the new host.
 - `output.widevine_cdm` names a file of your own. The service is then never
   asked, and a download fails if the plugin can't read the file. The plugin
   runs confined and can't read the files directory, so a path there does
   not work yet ([#2125](https://github.com/Bookclerk/bookclerk/issues/2125)).
+
+A download that a [branch](branches.md) runs for the library follows the
+answer given in the library.
 
 When a [branch keeps](branches.md#one-refresh-keeper) an account's
 sign-in, a download that the library runs itself has nowhere to keep a new

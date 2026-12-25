@@ -1298,9 +1298,9 @@ impl Config {
     pub fn warn_unsupported_options(&self) {
         if self.output.widevine && self.output.widevine_cdm.is_none() {
             tracing::info!(
-                "output.widevine=true — an account's first Widevine acquire provisions an L3 CDM \
-                 from output.widevine_cdm_provider (default: AudibleCdm, a third-party \
-                 service; off = never) and seals it with the account's sign-in"
+                "output.widevine=true — a Widevine acquire needs an L3 CDM, which comes from \
+                 output.widevine_cdm_provider (default: AudibleCdm, a third-party service; \
+                 off = never) once the account's owner allows it on the Accounts page"
             );
         }
         if self.auth_password().is_none() {

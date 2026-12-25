@@ -71750,6 +71750,175 @@
         "x-bookclerk-access": "No auth layer. Routes that need a caller say so in `security`; the handler checks it."
       }
     },
+    "/api/portal/sources/{source}/connections/{account_id}/widevine-device": {
+      "post": {
+        "tags": [
+          "Accounts"
+        ],
+        "summary": "Answers whether an outside service may be asked for a Widevine device\nfile with one of the caller's own store accounts.",
+        "description": "Asking sends the service one request signed with the account's sign-in.\nThe answer covers the service shown on the account only. A file the\naccount already has stays in use after a refusal.",
+        "operationId": "portal_set_connection_widevine_device",
+        "parameters": [
+          {
+            "name": "source",
+            "in": "path",
+            "description": "Source plugin id or PluginKey.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "account_id",
+            "in": "path",
+            "description": "Store account id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WidevineDeviceRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer was stored; the question as it now stands.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WidevineDeviceView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not `{\"enabled\": true|false}`, the account is not linked to this identity, or no download has needed the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "examples": {
+                  "invalid": {
+                    "summary": "Not a boolean.",
+                    "value": {
+                      "error": "invalid input: widevine-device body: invalid type: string \"yes\", expected a boolean at line 1 column 16"
+                    }
+                  },
+                  "not_asked": {
+                    "summary": "Nothing to answer.",
+                    "value": {
+                      "error": "no download from this account has needed a Widevine device file"
+                    }
+                  },
+                  "not_linked": {
+                    "summary": "No link between this identity and the account.",
+                    "value": {
+                      "error": "account not linked to this identity"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The caller is not signed in, or the portal session expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "examples": {
+                  "not_signed_in": {
+                    "summary": "No portal session cookie.",
+                    "value": {
+                      "error": "not signed in"
+                    }
+                  },
+                  "session_expired": {
+                    "summary": "The cookie names a session that is gone.",
+                    "value": {
+                      "error": "session expired"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "forbidden",
+                  "message": "You do not have access to this resource.",
+                  "status": 403
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is longer than 256 bytes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "example": {
+                  "error": "the body is at most 256 bytes"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The request did not declare an `application/json` body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "examples": {
+                  "not_json": {
+                    "summary": "No JSON Content-Type.",
+                    "value": {
+                      "error": "the body must be sent as application/json"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "No auth layer. Routes that need a caller say so in `security`; the handler checks it."
+      }
+    },
     "/api/portal/sources/{source}/connections/{account_id}/scan": {
       "post": {
         "tags": [
@@ -77560,6 +77729,27 @@
                 "type": "string",
                 "description": "Why the last sync failed, when it did.",
                 "example": null,
+                "nullable": true
+              }
+            },
+            "nullable": true
+          },
+          "widevine_device": {
+            "description": "The question whether an outside service may be asked for a Widevine\ndevice file; absent until a download from the account needed one.",
+            "type": "object",
+            "required": [
+              "answer"
+            ],
+            "properties": {
+              "answer": {
+                "type": "string",
+                "description": "`asked` while the owner has not answered, then `allowed` or\n`refused`. Nothing is sent to the service unless it is `allowed`.",
+                "example": "asked"
+              },
+              "service_host": {
+                "type": "string",
+                "description": "Host name of the service when the library's administrator chose\nanother one; absent for the store plugin's own (AudibleCdm).",
+                "example": "cdm.example.com",
                 "nullable": true
               }
             },
@@ -105539,6 +105729,41 @@
           }
         },
         "additionalProperties": false
+      },
+      "WidevineDeviceRequestBody": {
+        "type": "object",
+        "description": "Body of the Widevine device route.",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether the service may be asked for a device file.",
+            "example": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "WidevineDeviceView": {
+        "type": "object",
+        "description": "Whether an outside service may be asked for a Widevine device file with\none store account's sign-in\n(`docs/server/stores.md#the-widevine-cdm`).",
+        "required": [
+          "answer"
+        ],
+        "properties": {
+          "answer": {
+            "type": "string",
+            "description": "`asked` while the owner has not answered, then `allowed` or\n`refused`. Nothing is sent to the service unless it is `allowed`.",
+            "example": "asked"
+          },
+          "service_host": {
+            "type": "string",
+            "description": "Host name of the service when the library's administrator chose\nanother one; absent for the store plugin's own (AudibleCdm).",
+            "example": "cdm.example.com",
+            "nullable": true
+          }
+        }
       },
       "WindowBooks": {
         "type": "object",

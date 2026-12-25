@@ -1555,6 +1555,11 @@ library holds as works, expressions and editions:
   whether [store sync](stores.md#store-sync) is on, the patron it last
   synced for, the store's sync token, when it last pulled and pushed, and
   the last error. Removed with its account.
+- `account_cdm_consent`: per store account (`plugin_key`, `account_id`),
+  the outside service a download needed for a
+  [Widevine device file](stores.md#the-widevine-cdm) and the owner's answer
+  (null until they give one). Removed with its account, or when the account
+  is revoked.
 - `store_personal_baseline`: per store account and product id, the
   position, finished mark, ratings, review, reading status and dates both
   sides last agreed on, and the store's own reference for a store matched

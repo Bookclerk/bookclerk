@@ -143,19 +143,27 @@ struct ProvisionKey {
 static PROVISIONED: LazyLock<Mutex<HashMap<ProvisionKey, Arc<OnceCell<Wvd>>>>> =
     LazyLock::new(Mutex::default);
 
-/// Resolve provider URL: `None` config → built-in AudibleCdm; empty/`off` → disabled.
-#[must_use]
-pub fn effective_cdm_provider(configured: Option<&str>) -> Option<&str> {
-    match configured {
-        None => Some(DEFAULT_WIDEVINE_CDM_PROVIDER),
-        Some(s) => {
-            let trimmed = s.trim();
-            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("off") {
-                None
-            } else {
-                Some(trimmed)
-            }
-        }
+/// The endpoint to ask for a device file.
+///
+/// # Arguments
+///
+/// * `allowed` - `FetchOptions.widevineCdmProvider`: `default` or a URL once
+///   the account's owner allowed that service; `None` before.
+///
+/// # Errors
+///
+/// Returns [`AudibleError::CdmServiceNotAllowed`] for `None` and
+/// [`AudibleError::Widevine`] when the operator turned the service off.
+pub fn cdm_endpoint(allowed: Option<&str>) -> Result<&str> {
+    match allowed.map(str::trim) {
+        None | Some("") => Err(AudibleError::CdmServiceNotAllowed),
+        Some("off") => Err(AudibleError::Widevine(
+            "this account has no Widevine CDM (.wvd) and output.widevine_cdm_provider is off; \
+             set output.widevine_cdm or turn the provider on in Settings → Files and names"
+                .into(),
+        )),
+        Some("default") => Ok(DEFAULT_WIDEVINE_CDM_PROVIDER),
+        Some(url) => Ok(url),
     }
 }
 
@@ -169,8 +177,7 @@ pub fn effective_cdm_provider(configured: Option<&str>) -> Option<&str> {
 ///
 /// * `configured` - `output.widevine_cdm`, already absolute.
 /// * `account` - The account's credentials; remembers a provisioned device.
-/// * `provider_url` - Provisioning service (`None` = default; empty / `off`
-///   = never provision).
+/// * `provider_url` - The service the owner allowed ([`cdm_endpoint`]).
 ///
 /// # Returns
 ///
@@ -180,7 +187,8 @@ pub fn effective_cdm_provider(configured: Option<&str>) -> Option<&str> {
 ///
 /// Returns [`AudibleError::Widevine`] when the configured file does not
 /// load, or when the account has no usable device and provisioning is off or
-/// fails.
+/// fails, and [`AudibleError::CdmServiceNotAllowed`] when the owner has not
+/// allowed it.
 pub(crate) async fn ensure_widevine_cdm(
     configured: Option<&Path>,
     account: &AccountCdm<'_>,
@@ -192,13 +200,7 @@ pub(crate) async fn ensure_widevine_cdm(
     if let Some(cdm) = account.stored() {
         return Ok((cdm, CdmOrigin::Account));
     }
-    let Some(endpoint) = effective_cdm_provider(provider_url) else {
-        return Err(AudibleError::Widevine(
-            "this account has no Widevine CDM (.wvd) and output.widevine_cdm_provider is off; \
-             set output.widevine_cdm or turn the provider on in Settings → Files and names"
-                .into(),
-        ));
-    };
+    let endpoint = cdm_endpoint(provider_url)?;
     let wvd = provisioned_wvd(account.credentials, endpoint).await?;
     let cdm = load_wvd(&wvd.0)?;
     *account
@@ -560,17 +562,32 @@ pub(crate) mod tests {
         assert!(check_wvd(&long).is_err());
     }
 
+    /// Without the owner's permission nothing is sent, whatever else is
+    /// set up.
+    #[tokio::test]
+    async fn an_account_whose_owner_allowed_nothing_sends_nothing() {
+        let creds = credentials("SERIAL-ASK");
+        for unsaid in [None, Some(""), Some(" ")] {
+            let account = AccountCdm::new(&creds);
+            let refused = ensure_widevine_cdm(None, &account, unsaid).await;
+            assert!(matches!(refused, Err(AudibleError::CdmServiceNotAllowed)));
+            assert!(account.provisioned().is_none());
+        }
+    }
+
     #[test]
-    fn provider_defaults_and_off() {
+    fn the_allowed_service_names_the_endpoint() {
         assert_eq!(
-            effective_cdm_provider(None),
-            Some(DEFAULT_WIDEVINE_CDM_PROVIDER)
+            cdm_endpoint(Some("default")).unwrap(),
+            DEFAULT_WIDEVINE_CDM_PROVIDER
         );
-        assert_eq!(effective_cdm_provider(Some("off")), None);
-        assert_eq!(effective_cdm_provider(Some("")), None);
         assert_eq!(
-            effective_cdm_provider(Some("https://example.test/cdm")),
-            Some("https://example.test/cdm")
+            cdm_endpoint(Some("https://example.test/cdm")).unwrap(),
+            "https://example.test/cdm"
         );
+        assert!(matches!(
+            cdm_endpoint(Some("off")),
+            Err(AudibleError::Widevine(_))
+        ));
     }
 }

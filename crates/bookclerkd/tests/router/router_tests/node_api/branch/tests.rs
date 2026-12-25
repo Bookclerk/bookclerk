@@ -1304,6 +1304,39 @@ async fn a_keeping_branch_pushes_newer_sign_ins_to_the_library() {
     assert!(wanted().await.is_empty());
     super::super::work::ask_keepers_for(&store, &state, "other-node", &handed).await;
     assert_eq!(wanted().await, [kept]);
+
+    // A host's guest needed a Widevine device service: the library asks the
+    // account's owner, and names the service to hosts once they allow it.
+    assert!(super::super::work::cdm_services(&store, &state, &handed)
+        .await
+        .is_empty());
+    super::super::work::ask_cdm_consents(&store, &state, &handed[1..]).await;
+    assert!(super::super::work::cdm_services(&store, &state, &handed)
+        .await
+        .is_empty());
+    let service = bookclerk_library::CdmService::Default;
+    assert!(store
+        .cdm_consent(&plugin_key, "here@example.com")
+        .await
+        .unwrap()
+        .is_some_and(|asked| asked.service == service));
+    let identity = store
+        .ensure_local_portal_identity(member, None)
+        .await
+        .unwrap()
+        .id;
+    assert!(store
+        .answer_cdm_consent(identity, &plugin_key, "here@example.com", true)
+        .await
+        .unwrap());
+    let grants = super::super::work::cdm_services(&store, &state, &handed).await;
+    assert_eq!(grants.len(), 1);
+    assert_eq!(grants[0].account_id, "here@example.com");
+    assert_eq!(grants[0].service, "default");
+    state.config.write().await.output.widevine_cdm_provider = Some("off".into());
+    assert!(super::super::work::cdm_services(&store, &state, &handed)
+        .await
+        .is_empty());
 }
 
 /// A keeper branch's first push from the copy it was sent is answered with
