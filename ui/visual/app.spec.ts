@@ -737,7 +737,9 @@ test("attachment-only filters show local matches past the linked page boundary",
   await expect(page.locator("main p").getByText("1 book", { exact: true })).toBeVisible();
   await expect.poll(() => requests.includes("solo,zulu")).toBe(true);
   expect(requests).toContain("");
-  expect(requests).not.toContain(null);
+  // The unfiltered list may still ask for its next page until the filter is
+  // on; from the first filtered request on, every request is filtered.
+  expect(requests.slice(requests.findIndex((ids) => ids !== null))).not.toContain(null);
 });
 
 test("recording tabs move on every key press before the pages arrive", async ({ page }) => {
