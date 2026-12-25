@@ -265,7 +265,10 @@ async fn pool_packages_m4b_in_a_confined_worker() {
         })
         .await
         .expect("remux AAC parts through the pool");
-    assert_eq!(result, bookclerk_media::MediaJobOutput::File);
+    let bookclerk_media::MediaJobOutput::FileWithChapters { chapters, .. } = result else {
+        panic!("packaging answers with its chapters: {result:?}");
+    };
+    assert_eq!(chapters.len(), 2);
     assert!(
         std::fs::metadata(&remuxed).expect("remuxed file").len() > 1_000,
         "remuxed M4B is implausibly small"

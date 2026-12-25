@@ -534,9 +534,9 @@ async fn a_large_manifest_writes_its_members_in_few_batches() {
         let sizes = kit.batch_sizes()[before..].to_vec();
         let cap = usize::try_from(kit.capabilities().max_statements).unwrap();
         assert!(sizes.iter().all(|n| *n <= cap), "{name}: {sizes:?}");
-        // The batch row and its checks, then the members.
+        // The staged total, the batch row and its checks, then the members.
         assert!(
-            sizes.len() <= 4,
+            sizes.len() <= 5,
             "{name}: {} batches: {sizes:?}",
             sizes.len()
         );
