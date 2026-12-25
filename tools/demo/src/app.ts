@@ -642,8 +642,8 @@ async function proxy(
   // browser dropped) gets it back instead of bookclerkd's sign-in page,
   // which the demo refuses. The demo's cookie already lets that browser
   // read it from /_demo/enter, so this gives nobody more than they have.
-  // A sign-in page needs no portal session: bookclerkd admits it by its
-  // token and never passes cookies on to the store.
+  // A sign-in page is not given one: bookclerkd shows it only to a browser
+  // that brings its own proof, and never passes cookies on to the store.
   const restored =
     signInPage || hasPortalCookie(cookies) ? null : await sessionStub(env, id).portalSession();
   if (restored)

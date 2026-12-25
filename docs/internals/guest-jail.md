@@ -470,8 +470,15 @@ The host keeps the guest from acting as the person on the library:
   scripts cannot read the library's cookies or storage, and its requests to
   the library carry no session. It also sends no referrer, since the path
   carries the token.
-- The token (128 random bits) admits a request, and the path stops
+- The token (128 random bits) names the sign-in, and the path stops
   answering a minute after the login ends or times out.
+- A page is shown only to the session of the person who started the
+  sign-in, or to the browser that carries the sign-in's own cookie, which
+  their first page (or the one-use address a clerk or the desktop app
+  opens) sets. A form from the sandbox carries no cookie, so its answer is
+  kept, and the browser is sent to fetch it with a request that does (see
+  the [ADR](../adr/sign-ins-finish-where-they-started.md)). The guest sees
+  neither the cookie nor the second request.
 
 The checks live in `bookclerk-plugin-abi::sign_in`, which the
 `sign_in_answer` fuzz target drives. `--external` paste flows remain

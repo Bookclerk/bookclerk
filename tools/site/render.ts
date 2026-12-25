@@ -285,6 +285,7 @@ export const NAV: NavSpec[] = [
       "adr/global-catalog",
       "adr/person-state",
       "adr/sign-in-relay",
+      "adr/sign-ins-finish-where-they-started",
     ],
   },
 ];

@@ -7,10 +7,10 @@
 //! person's browser already reaches the library: a domain name, a local
 //! address, a branch, or the hosted demo. The plugin binds no listener.
 //!
-//! The token admits the request; the library's own session never reaches
-//! the plugin (cookies and credentials are removed), and the answer runs in
-//! a sandbox with an opaque origin, so the page cannot act as the person on
-//! the library ([`bookclerk_plugin_abi::sign_in`]).
+//! The library's own session never reaches the plugin (cookies and
+//! credentials are removed), and the answer runs in a sandbox with an opaque
+//! origin, so the page cannot act as the person on the library
+//! ([`bookclerk_plugin_abi::sign_in`]).
 //!
 //! The last page is the library's own: when the storefront says the
 //! browser's part is over, [`finish_page`] answers in its place, with the
@@ -24,6 +24,21 @@
 //! the desktop app the path works once and sends the browser on to a fresh one:
 //! a system starts its browser with the address on a command line, so that
 //! address must be worth nothing once the browser has used it.
+//!
+//! # Whose browser may open a page
+//!
+//! The store account signed in to belongs to the person who started the
+//! sign-in, so nobody else may be led into one: a page, the introduction
+//! included, is shown only to that person's session or to a browser that
+//! carries the sign-in's page cookie ([`PageProof`]). The first page they
+//! open sets it, and so does a one-use path, which is why the introduction
+//! names whose account the sign-in connects. The token alone opens nothing.
+//!
+//! A form posted from the sandbox comes from an opaque origin, so browsers
+//! send no `SameSite=Lax` cookie with it, and `SameSite=None` needs `https`,
+//! which a library on a local address may not have. Such a form still
+//! reaches the store, but its answer is [kept](SignInRoutes::keep) and the
+//! browser is sent to fetch it with a `GET`, which carries the cookie.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -31,17 +46,20 @@ use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::extract::{OriginalUri, Path, Request, State};
-use axum::http::{header, HeaderName, HeaderValue, Method, StatusCode};
+use axum::http::request::Parts;
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
+use bookclerk_config::cookie_secure_suffix;
+use bookclerk_library::hash_token;
 use bookclerk_plugin_abi::sign_in::{
-    check_sign_in_response, check_sign_in_target, forwarded_request_headers,
+    check_sign_in_response, check_sign_in_target, forwarded_request_headers, ServedSignIn,
     SIGN_IN_SECURITY_HEADERS,
 };
 use bookclerk_plugin_abi::{SignInResponse, MAX_SIGN_IN_REQUEST_BODY_BYTES};
 use bookclerk_source::{ContentSource, SignInHttpRequest, SignInRoute};
 use tracing::warn;
 
-use super::routes::PortalState;
+use super::routes::{cookie_value, require_identity, PortalState};
 
 /// Where browser sign-ins are served on the library's origin; each one is
 /// `{SIGN_IN_MOUNT}/{token}`.
@@ -59,9 +77,52 @@ const OWN_PAGE_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; base-
 /// How long a one-use hand-off waits for the browser to open it.
 const HAND_OFF_TTL: Duration = Duration::from_secs(120);
 
+/// How long a browser sign-in may take before the store gives up.
+pub(crate) const SIGN_IN_TTL: Duration = Duration::from_secs(300);
+
 /// How long a sign-in path keeps answering after the login's own time limit,
 /// so the last page (the "you can close this tab" page) still loads.
 const SIGN_IN_GRACE: Duration = Duration::from_secs(60);
+
+/// The cookie that ties a sign-in's pages to one browser. Its path is that
+/// sign-in's, so several can run side by side.
+const PAGE_COOKIE: &str = "bookclerk_sign_in_page";
+
+/// The value of a sign-in's [`PAGE_COOKIE`]: 128 random bits, hexadecimal.
+#[derive(Clone)]
+pub(crate) struct PageProof(String);
+
+impl PageProof {
+    /// A fresh proof.
+    fn fresh() -> Self {
+        Self(fresh_token())
+    }
+
+    /// Whether the browser that sent `headers` carries this proof.
+    fn is_in(&self, headers: &HeaderMap) -> bool {
+        // Hashed first, so the comparison's time tells nothing of the value.
+        cookie_value(headers, PAGE_COOKIE)
+            .is_some_and(|value| hash_token(&value) == hash_token(&self.0))
+    }
+
+    /// The `Set-Cookie` line that gives this proof to a browser.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - The full path to send it to: the sign-in's, or one of its
+    ///   hand-offs'.
+    /// * `origin` - The origin the browser opens it on, when known; an
+    ///   `https` one makes the cookie `Secure`.
+    fn cookie(&self, path: &str, origin: Option<&str>) -> Option<HeaderValue> {
+        let max_age = (SIGN_IN_TTL + SIGN_IN_GRACE).as_secs();
+        HeaderValue::from_str(&format!(
+            "{PAGE_COOKIE}={}; Path={path}; HttpOnly; SameSite=Lax; Max-Age={max_age}{}",
+            self.0,
+            cookie_secure_suffix(origin)
+        ))
+        .ok()
+    }
+}
 
 /// The request target as the browser sent it, before the daemon trims a
 /// trailing slash. The daemon puts it on requests under [`SIGN_IN_MOUNT`];
@@ -79,7 +140,7 @@ pub(crate) enum StartedFrom {
 }
 
 /// A sign-in that was started and waits for the person's browser.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct StartedSignIn {
     /// Where the plugin's part starts: the sign-in's own path, or the
     /// provider's `https://` page.
@@ -88,6 +149,52 @@ pub(crate) struct StartedSignIn {
     pub(crate) store: String,
     /// The plugin's id, which the plugin cannot make read like another's.
     pub(crate) plugin: String,
+    /// The name of the person whose account it connects.
+    pub(crate) person: String,
+    /// What a browser needs to open its pages.
+    pub(crate) access: SignInAccess,
+}
+
+/// Which browsers may open a sign-in's pages.
+#[derive(Clone)]
+pub(crate) struct SignInAccess {
+    /// The sign-in's path.
+    path: String,
+    /// The portal identity signing in, whose session may open them.
+    identity_id: i64,
+    /// What another browser must carry.
+    proof: PageProof,
+    /// The origin the pages are opened on, when known.
+    origin: Option<String>,
+}
+
+impl SignInAccess {
+    /// Says that the pages are opened on `origin` rather than the library's
+    /// public one, which decides whether their cookie is `Secure`.
+    pub(crate) fn open_on(&mut self, origin: &str) {
+        self.origin = Some(origin.to_owned());
+    }
+
+    /// Whether the browser that sent `headers` may be shown a page.
+    async fn admits(&self, state: &PortalState, headers: &HeaderMap) -> bool {
+        self.proof.is_in(headers) || self.is_starter(state, headers).await
+    }
+
+    /// Whether the browser is signed in to the library as the person the
+    /// sign-in belongs to.
+    async fn is_starter(&self, state: &PortalState, headers: &HeaderMap) -> bool {
+        require_identity(state, headers)
+            .await
+            .is_ok_and(|identity| identity.id == self.identity_id)
+    }
+
+    /// Adds the page cookie for `path` to `response`.
+    pub(crate) fn give(&self, path: &str, mut response: Response) -> Response {
+        if let Some(cookie) = self.proof.cookie(path, self.origin.as_deref()) {
+            response.headers_mut().append(header::SET_COOKIE, cookie);
+        }
+        response
+    }
 }
 
 /// How often a hand-off's path answers.
@@ -115,12 +222,24 @@ struct HandOff {
 }
 
 /// What a visit to a hand-off's path answers.
-#[derive(Debug)]
 enum HandOffVisit {
     /// The page that introduces the sign-in.
     Introduce(StartedSignIn),
-    /// A redirect to this path, for the one visit of a one-use path.
-    SendOn(String),
+    /// A redirect to this path, for the one visit of a one-use path, whose
+    /// browser may open the sign-in from then on.
+    SendOn(String, SignInAccess),
+}
+
+/// A store's answer to a posted form, waiting for the browser to fetch it.
+struct KeptAnswer {
+    /// The request target it answered, which the browser asks for again.
+    target: String,
+    /// The sign-in's proof, which that request must carry.
+    proof: PageProof,
+    /// The answer, checked.
+    answer: ServedSignIn,
+    /// When it is thrown away.
+    expires_at: Instant,
 }
 
 /// A live sign-in, as one request needs it.
@@ -133,6 +252,8 @@ pub(crate) struct LiveSignIn {
     path: String,
     /// Where it was started.
     from: StartedFrom,
+    /// Which browsers may open its pages.
+    access: SignInAccess,
 }
 
 /// One sign-in the library serves.
@@ -153,6 +274,8 @@ struct SignInEntry {
     from: StartedFrom,
     /// When the path stops answering.
     expires_at: Instant,
+    /// Which browsers may open its pages.
+    access: SignInAccess,
 }
 
 /// The sign-ins the library serves now, by token. Cheap to clone.
@@ -162,6 +285,9 @@ pub struct SignInRoutes {
     inner: Arc<Mutex<HashMap<String, SignInEntry>>>,
     /// Unused hand-offs by token.
     hand_offs: Arc<Mutex<HashMap<String, HandOff>>>,
+    /// Answers to posted forms by token, at most one each. Apart from the
+    /// sign-ins, so the page that says why one failed outlives it.
+    kept: Arc<Mutex<HashMap<String, KeptAnswer>>>,
 }
 
 /// A fresh token of 128 random bits, 32 lowercase hexadecimal digits.
@@ -184,7 +310,8 @@ impl SignInRoutes {
     ///
     /// # Returns
     ///
-    /// The token and the route to hand the storefront.
+    /// The token, the route to hand the storefront, and which browsers may
+    /// open its pages.
     pub(crate) fn open(
         &self,
         source: Arc<dyn ContentSource>,
@@ -192,9 +319,15 @@ impl SignInRoutes {
         ttl: Duration,
         origin: Option<String>,
         from: StartedFrom,
-    ) -> (String, SignInRoute) {
+    ) -> (String, SignInRoute, SignInAccess) {
         let token = fresh_token();
         let path = format!("{SIGN_IN_MOUNT}/{token}");
+        let access = SignInAccess {
+            path: path.clone(),
+            identity_id,
+            proof: PageProof::fresh(),
+            origin: origin.clone(),
+        };
         let entry = SignInEntry {
             source,
             identity_id,
@@ -203,6 +336,7 @@ impl SignInRoutes {
             path: path.clone(),
             from,
             expires_at: Instant::now() + ttl + SIGN_IN_GRACE,
+            access: access.clone(),
         };
         if let Ok(mut map) = self.inner.lock() {
             let now = Instant::now();
@@ -213,7 +347,7 @@ impl SignInRoutes {
             }
             map.insert(token.clone(), entry);
         }
-        (token, SignInRoute { path, origin })
+        (token, SignInRoute { path, origin }, access)
     }
 
     /// Makes a path under [`SIGN_IN_MOUNT`] whose page introduces a started
@@ -263,9 +397,39 @@ impl SignInRoutes {
             let spent = map.remove(token)?;
             (spent.started, spent.once.filter(|_| live)?)
         };
-        Some(HandOffVisit::SendOn(
-            self.hand_off(started, HandOffUse::WhileOpen(then)),
-        ))
+        let access = started.access.clone();
+        let path = self.hand_off(started, HandOffUse::WhileOpen(then));
+        Some(HandOffVisit::SendOn(path, access))
+    }
+
+    /// Keeps the answer to a form posted under `token`, in place of an
+    /// earlier one, until the browser asks for its target again.
+    fn keep(&self, token: &str, target: String, proof: PageProof, answer: ServedSignIn) {
+        if let Ok(mut map) = self.kept.lock() {
+            let now = Instant::now();
+            map.retain(|_, kept| kept.expires_at > now);
+            map.insert(
+                token.to_owned(),
+                KeptAnswer {
+                    target,
+                    proof,
+                    answer,
+                    expires_at: now + SIGN_IN_GRACE,
+                },
+            );
+        }
+    }
+
+    /// The answer kept for `target` under `token`, once, for a browser whose
+    /// `headers` carry the sign-in's proof.
+    fn take_kept(&self, token: &str, target: &str, headers: &HeaderMap) -> Option<ServedSignIn> {
+        let mut map = self.kept.lock().ok()?;
+        let kept = map.get(token)?;
+        if kept.target != target || !kept.proof.is_in(headers) {
+            return None;
+        }
+        let kept = map.remove(token)?;
+        (kept.expires_at > Instant::now()).then_some(kept.answer)
     }
 
     /// Records the storefront's session id for `token`.
@@ -310,6 +474,7 @@ impl SignInRoutes {
             session_id: entry.session_id.clone(),
             path: entry.path.clone(),
             from: entry.from,
+            access: entry.access.clone(),
         })
     }
 }
@@ -369,6 +534,7 @@ fn finish_page(store: &str, from: StartedFrom) -> Response {
 fn introduction_page(started: &StartedSignIn) -> Response {
     let store = escape_html(&started.store);
     let plugin = escape_html(&started.plugin);
+    let person = escape_html(&started.person);
     let href = escape_html(&started.url);
     let place = match url::Url::parse(&started.url)
         .ok()
@@ -385,6 +551,8 @@ fn introduction_page(started: &StartedSignIn) -> Response {
             "<p>The plugin <strong>{plugin}</strong> runs this sign-in. {place}</p>\
              <p>Enter only your {store} account there. Never enter your Bookclerk password, \
              passkey or codes.</p>\
+             <p>Your {store} account will be connected to <strong>{person}</strong> in this \
+             library. If that is not you, or someone sent you this link, close this tab.</p>\
              <p><a href=\"{href}\" style=\"{BUTTON_STYLE}\">Continue to {store}</a></p>"
         ),
     )
@@ -438,8 +606,9 @@ fn secure(mut response: Response) -> Response {
     response
 }
 
-/// Serves one browser request of a sign-in: looks the token up, forwards the
-/// request to the storefront and serves its checked answer.
+/// Serves one browser request of a sign-in: checks that this browser may
+/// open it, forwards the request to the storefront and serves its checked
+/// answer.
 ///
 /// # Arguments
 ///
@@ -454,26 +623,6 @@ pub(crate) async fn forward(
     uri: &OriginalUri,
     request: Request,
 ) -> Response {
-    let Some(LiveSignIn {
-        source,
-        session_id,
-        path,
-        from,
-    }) = state.sign_ins.lookup(token)
-    else {
-        return page(
-            StatusCode::NOT_FOUND,
-            "This sign-in link has ended",
-            "Start the sign-in again from Accounts in Bookclerk.",
-        );
-    };
-    let Some(session_id) = session_id else {
-        return page(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "The sign-in is still starting",
-            "Reload this page in a moment.",
-        );
-    };
     let target = request
         .extensions()
         .get::<RawSignInTarget>()
@@ -483,6 +632,120 @@ pub(crate) async fn forward(
                 .path_and_query()
                 .map_or_else(|| uri.0.path().to_string(), ToString::to_string)
         });
+    let (parts, body) = request.into_parts();
+    if parts.method == Method::GET {
+        if let Some(kept) = state.sign_ins.take_kept(token, &target, &parts.headers) {
+            return serve(kept);
+        }
+    }
+    let Some(live) = state.sign_ins.lookup(token) else {
+        return page(
+            StatusCode::NOT_FOUND,
+            "This sign-in link has ended",
+            "Start the sign-in again from Accounts in Bookclerk.",
+        );
+    };
+    // A page's parts are answered without the cookie, which a request from
+    // the sandbox doesn't carry; they are never shown as a page.
+    let posted = parts.method != Method::GET && parts.method != Method::HEAD;
+    let mut fetch_again = false;
+    let access = live.access.clone();
+    let mut starter = false;
+    if shows_a_page(&parts.headers) && !access.proof.is_in(&parts.headers) {
+        if access.is_starter(state, &parts.headers).await {
+            starter = true;
+        } else if posted && from_a_sandbox(&parts.headers) {
+            fetch_again = true;
+        } else {
+            return started_elsewhere();
+        }
+    }
+    let path = live.access.path.clone();
+    let response = answer(state, token, live, target, parts, body, fetch_again).await;
+    if starter {
+        access.give(&path, response)
+    } else {
+        response
+    }
+}
+
+/// Whether the answer to a request may be shown as a page, going by the
+/// headers browsers set themselves. Browsers send `Sec-Fetch-Mode` to
+/// `https` and localhost addresses only; on another one, a visit is told
+/// from the parts a page loads by its `Accept`. A request that says neither
+/// counts as a visit.
+///
+/// # Arguments
+///
+/// * `headers` - The request's headers.
+fn shows_a_page(headers: &HeaderMap) -> bool {
+    let named = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
+    match named("sec-fetch-mode") {
+        Some("cors" | "no-cors" | "same-origin") => matches!(
+            named("sec-fetch-dest"),
+            Some("document" | "embed" | "fencedframe" | "frame" | "iframe" | "object")
+        ),
+        Some(_) => true,
+        None => named("accept").is_none_or(|accept| accept.contains("text/html")),
+    }
+}
+
+/// Whether a form was posted from a page with an opaque origin, as a
+/// sign-in's own pages are. A form another site posts here names that site,
+/// so a store can't return to somebody else's browser with a `POST`.
+fn from_a_sandbox(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::ORIGIN)
+        .is_some_and(|origin| origin == "null")
+}
+
+/// The page for a browser that is not the one a sign-in was started in.
+fn started_elsewhere() -> Response {
+    page(
+        StatusCode::FORBIDDEN,
+        "This sign-in was started somewhere else",
+        "It connects a store account to the person who started it, so only their browser can \
+         open it. To connect yours, start from Accounts in Bookclerk.",
+    )
+}
+
+/// Forwards one admitted request of `live` to its storefront and serves the
+/// checked answer.
+///
+/// # Arguments
+///
+/// * `state` - Portal state holding the live sign-ins.
+/// * `token` - The sign-in's token.
+/// * `live` - The sign-in.
+/// * `target` - The request target as the browser sent it.
+/// * `parts` - The request's head.
+/// * `body` - The request's body.
+/// * `fetch_again` - Whether the request is a form that came without the page
+///   cookie, so that the page it answers with is kept for a `GET` with it.
+async fn answer(
+    state: &PortalState,
+    token: &str,
+    live: LiveSignIn,
+    target: String,
+    parts: Parts,
+    body: Body,
+    fetch_again: bool,
+) -> Response {
+    let LiveSignIn {
+        source,
+        session_id,
+        path,
+        from,
+        access,
+        ..
+    } = live;
+    let Some(session_id) = session_id else {
+        return page(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The sign-in is still starting",
+            "Reload this page in a moment.",
+        );
+    };
     if check_sign_in_target(&target, &path).is_err() {
         return page(
             StatusCode::BAD_REQUEST,
@@ -490,7 +753,6 @@ pub(crate) async fn forward(
             "Start the sign-in again from Accounts in Bookclerk.",
         );
     }
-    let (parts, body) = request.into_parts();
     let limit = usize::try_from(MAX_SIGN_IN_REQUEST_BODY_BYTES).unwrap_or(usize::MAX);
     let Ok(body) = axum::body::to_bytes(body, limit).await else {
         return page(
@@ -507,7 +769,7 @@ pub(crate) async fn forward(
     );
     let forwarded = SignInHttpRequest {
         method: parts.method.as_str().to_string(),
-        target,
+        target: target.clone(),
         headers: headers
             .into_iter()
             .map(|header| (header.name, header.value))
@@ -552,6 +814,18 @@ pub(crate) async fn forward(
     if served.finished {
         return finish_page(source.display_name(), from);
     }
+    // A redirect shows nothing here, and where it leads is a GET.
+    let redirects = served.headers.iter().any(|kept| kept.name == "location");
+    if fetch_again && !redirects {
+        let again = secure(Redirect::to(&target).into_response());
+        state.sign_ins.keep(token, target, access.proof, served);
+        return again;
+    }
+    serve(served)
+}
+
+/// Serves a storefront's checked answer under the sign-in policy.
+fn serve(served: ServedSignIn) -> Response {
     let mut response = Response::new(Body::from(served.body));
     *response.status_mut() = StatusCode::from_u16(served.status).unwrap_or(StatusCode::OK);
     for kept in served.headers {
@@ -578,6 +852,7 @@ pub(crate) async fn forward(
         (status = 302, description = "A redirect within the sign-in, or to the store's own `https://` page."),
         (status = 303, description = "The path was handed out for one use: the browser is sent on to the library's own page, and a second request gets 404."),
         (status = 400, description = "The address is not part of the sign-in.", content_type = "text/html"),
+        (status = 403, description = "The browser is neither signed in as the person who started the sign-in nor the one that opened its first page.", content_type = "text/html"),
         (status = 404, description = "No sign-in has this token, or it has ended.", content_type = "text/html"),
         (status = 502, description = "The store failed to answer, or answered something the library does not serve.", content_type = "text/html"),
         (status = 503, description = "The sign-in is still starting.", content_type = "text/html"),
@@ -592,9 +867,16 @@ pub(crate) async fn sign_in_page(
     // A HEAD request is routed here too; only a real visit counts.
     if request.method() == Method::GET {
         match state.sign_ins.visit_hand_off(&token) {
-            Some(HandOffVisit::Introduce(started)) => return introduction_page(&started),
-            Some(HandOffVisit::SendOn(path)) => {
-                return secure(Redirect::to(&path).into_response());
+            Some(HandOffVisit::Introduce(started)) => {
+                let access = &started.access;
+                if !access.admits(&state, request.headers()).await {
+                    return started_elsewhere();
+                }
+                return access.give(&access.path, introduction_page(&started));
+            }
+            Some(HandOffVisit::SendOn(path, access)) => {
+                let response = secure(Redirect::to(&path).into_response());
+                return access.give(&path, response);
             }
             None => {}
         }
@@ -612,7 +894,9 @@ pub(crate) async fn sign_in_page(
     responses(
         (status = 200, description = "The next page of the store's sign-in.", content_type = "text/html"),
         (status = 302, description = "A redirect within the sign-in, or to the store's own `https://` page."),
+        (status = 303, description = "The next page is ready at the same address. A form from the sandbox carries no cookie, so the browser fetches the page with a request that does."),
         (status = 400, description = "The address is not part of the sign-in.", content_type = "text/html"),
+        (status = 403, description = "The browser is neither signed in as the person who started the sign-in nor the one that opened its first page.", content_type = "text/html"),
         (status = 404, description = "No sign-in has this token, or it has ended.", content_type = "text/html"),
         (status = 413, description = "The form is longer than 1 MiB.", content_type = "text/html"),
         (status = 502, description = "The store failed to answer, or answered something the library does not serve.", content_type = "text/html"),
@@ -641,6 +925,7 @@ pub(crate) async fn sign_in_form(
         (status = 200, description = "A page of the store's sign-in, in a sandbox with no access to the library.", content_type = "text/html"),
         (status = 302, description = "A redirect within the sign-in, or to the store's own `https://` page."),
         (status = 400, description = "The address is not part of the sign-in.", content_type = "text/html"),
+        (status = 403, description = "The browser is neither signed in as the person who started the sign-in nor the one that opened its first page.", content_type = "text/html"),
         (status = 404, description = "No sign-in has this token, or it has ended.", content_type = "text/html"),
         (status = 502, description = "The store failed to answer, or answered something the library does not serve.", content_type = "text/html"),
         (status = 503, description = "The sign-in is still starting.", content_type = "text/html"),
@@ -669,6 +954,7 @@ pub(crate) async fn sign_in_subpage(
         (status = 200, description = "The next page of the store's sign-in.", content_type = "text/html"),
         (status = 302, description = "A redirect within the sign-in, or to the store's own `https://` page."),
         (status = 400, description = "The address is not part of the sign-in.", content_type = "text/html"),
+        (status = 403, description = "The browser is neither signed in as the person who started the sign-in nor the one that opened its first page.", content_type = "text/html"),
         (status = 404, description = "No sign-in has this token, or it has ended.", content_type = "text/html"),
         (status = 413, description = "The form is longer than 1 MiB.", content_type = "text/html"),
         (status = 502, description = "The store failed to answer, or answered something the library does not serve.", content_type = "text/html"),

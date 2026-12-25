@@ -32,17 +32,20 @@ export const SCOPES: readonly string[] = [
   "offline_access",
 ];
 
-/** Path, under the host's sign-in route, the relay sends the browser back to. */
-export const CALLBACK_SEGMENT = "/callback";
-
 /** Longest text field accepted from the relay or Hardcover. */
 export const MAX_FIELD = 4096;
 
-/** Longest a pickup may be waited for: the relay forgets a sign-in after ten minutes. */
-export const PICKUP_WAIT_MS = 10 * 60 * 1000;
+/** Longest a sign-in may be waited for: the relay forgets one after ten minutes. */
+export const SIGN_IN_WAIT_MS = 10 * 60 * 1000;
 
-/** Least time between two pickup polls (the relay refuses faster ones). */
-export const PICKUP_POLL_MS = 2000;
+/** Longest form body the sign-in page reads, in bytes. */
+export const MAX_FORM_BYTES = 1024;
+
+/** Most tries the relay says are left after a wrong finish code. */
+const MAX_TRIES_LEFT = 4;
+
+/** A finish code as the relay takes it: eight consonants. */
+const FINISH_CODE = /^[BCDFGHJKLMNPQRSTVWXZ]{8}$/;
 
 /** Bytes of a raw uncompressed P-384 public key. */
 export const PICKUP_KEY_BYTES = 97;
@@ -177,8 +180,8 @@ export interface RelaySession {
   readonly clientId: string;
   /** The redirect URI the token request repeats. */
   readonly redirectUri: string;
-  /** The pickup URL and its bearer secret, in pickup mode. */
-  readonly pickup?: { readonly url: string; readonly secret: string };
+  /** Where the finish code is traded for the sealed code, and the bearer secret for it. */
+  readonly pickup: { readonly url: string; readonly secret: string };
 }
 
 /**
@@ -200,20 +203,18 @@ function onRelay(text: unknown): text is string {
  * Reads the relay's answer to `POST /v1/sessions`.
  *
  * @param value - Parsed JSON body.
- * @param pickup - Whether the registration asked for pickup mode.
  * @returns The session, or `undefined` when the answer is not one: a
  *   `state` other than the session id, a start or pickup URL off the relay,
  *   a redirect URI other than the relay's Hardcover callback, or a missing
  *   field.
  */
-export function parseRelaySession(value: unknown, pickup: boolean): RelaySession | undefined {
+export function parseRelaySession(value: unknown): RelaySession | undefined {
   if (!isObject(value)) return undefined;
   const { session, state, startUrl, clientId, redirectUri, issuer } = value;
   if (!isToken(session) || !/^[A-Za-z0-9_-]{16,128}$/.test(session) || state !== session)
     return undefined;
   if (!onRelay(startUrl) || !isToken(clientId)) return undefined;
   if (redirectUri !== `${RELAY_ORIGIN}/v1/hardcover` || issuer !== ISSUER) return undefined;
-  if (!pickup) return { session, startUrl, clientId, redirectUri };
   const { pickupUrl, pickupSecret } = value;
   if (!onRelay(pickupUrl) || !isToken(pickupSecret)) return undefined;
   return {
@@ -225,60 +226,79 @@ export function parseRelaySession(value: unknown, pickup: boolean): RelaySession
   };
 }
 
-/** What a finished sign-in delivered: a code, or the provider's refusal. */
-export type Callback =
+/**
+ * Reads the form a person sends the finish code with. What people type is
+ * forgiven (lower case, spaces, the hyphen); what is left must be a code.
+ *
+ * @param body - The form body.
+ * @returns The code's letters, or `undefined` when there is no such code.
+ */
+export function parseFinishForm(body: Uint8Array): string | undefined {
+  if (body.length > MAX_FORM_BYTES) return undefined;
+  const values = new URLSearchParams(new TextDecoder().decode(body)).getAll("code");
+  const typed = values[0];
+  if (typed === undefined || values.length !== 1) return undefined;
+  const code = typed.replaceAll(/[\s-]/g, "").toUpperCase();
+  return FINISH_CODE.test(code) ? code : undefined;
+}
+
+/** What the relay answered a finish code with. */
+export type PickupReply =
   | {
-      /** The person approved. */
-      readonly kind: "code";
-      /** The authorization code. */
-      readonly code: string;
+      /** The code was right. */
+      readonly kind: "sealed";
+      /** The sealed authorization code, base64url. */
+      readonly sealed: string;
     }
   | {
-      /** The person declined, or Hardcover refused. */
-      readonly kind: "error";
-      /** The OAuth error code. */
-      readonly error: string;
+      /** The code was wrong. */
+      readonly kind: "wrong";
+      /** Tries left; the relay forgot the sign-in at 0. */
+      readonly left: number;
+    }
+  | {
+      /**
+       * `pending`: not approved at Hardcover yet. `gone`: the relay has no
+       * such sign-in any more. `busy`: nothing usable came back; try again.
+       */
+      readonly kind: "pending" | "gone" | "busy";
     };
 
 /**
- * Reads the query the relay sends the browser back with (redirect mode).
+ * Reads the relay's answer to a finish code.
  *
- * @param target - The request target, path and query.
- * @param path - The host's sign-in path for this session.
- * @param state - The session's `state`.
- * @returns The callback, or `undefined` when the target is not this
- *   session's callback or names another issuer.
+ * @param status - HTTP status.
+ * @param value - Parsed JSON body.
+ * @returns What it says; `busy` for anything that is not an answer.
  */
-export function parseCallbackTarget(
-  target: string,
-  path: string,
-  state: string,
-): Callback | undefined {
-  if (target.length > 2 * MAX_FIELD) return undefined;
-  const at = target.indexOf("?");
-  if (at < 0 || target.slice(0, at) !== path + CALLBACK_SEGMENT) return undefined;
-  const query = new URLSearchParams(target.slice(at + 1));
-  if (query.get("state") !== state) return undefined;
-  const error = query.get("error");
-  if (error !== null) return isToken(error) ? { kind: "error", error } : undefined;
-  const code = query.get("code");
-  if (!isToken(code) || query.get("iss") !== ISSUER) return undefined;
-  return { kind: "code", code };
+export function parsePickupReply(status: number, value: unknown): PickupReply {
+  if (status === 409) return { kind: "pending" };
+  if (status === 403 || status === 404) return { kind: "gone" };
+  if (!isObject(value)) return { kind: "busy" };
+  const { sealed, left } = value;
+  if (status === 200 && isToken(sealed)) return { kind: "sealed", sealed };
+  if (
+    status === 422 &&
+    typeof left === "number" &&
+    Number.isInteger(left) &&
+    left >= 0 &&
+    left <= MAX_TRIES_LEFT
+  )
+    return { kind: "wrong", left };
+  return { kind: "busy" };
 }
 
 /**
  * Reads an opened pickup message.
  *
  * @param value - Parsed JSON plaintext.
- * @returns The callback, or `undefined` when it is not one or names
- *   another issuer.
+ * @returns The authorization code, or `undefined` when there is none or it
+ *   names another issuer.
  */
-export function parsePickupMessage(value: unknown): Callback | undefined {
+export function parsePickupMessage(value: unknown): string | undefined {
   if (!isObject(value)) return undefined;
-  if ("error" in value)
-    return isToken(value["error"]) ? { kind: "error", error: value["error"] } : undefined;
   const { code, iss } = value;
-  return isToken(code) && iss === ISSUER ? { kind: "code", code } : undefined;
+  return isToken(code) && iss === ISSUER ? code : undefined;
 }
 
 /** A P-384 key pair for one pickup. */
@@ -310,9 +330,10 @@ export async function pickupKey(): Promise<PickupKey> {
  *
  * @param key - This sign-in's pickup key.
  * @param sealed - The sealed message, base64url.
- * @returns The callback, or `undefined` when it does not open or is not one.
+ * @returns The authorization code, or `undefined` when the message does not
+ *   open or holds none.
  */
-export async function openPickup(key: PickupKey, sealed: string): Promise<Callback | undefined> {
+export async function openPickup(key: PickupKey, sealed: string): Promise<string | undefined> {
   if (sealed.length > 2 * MAX_FIELD) return undefined;
   const bytes = fromBase64Url(sealed);
   if (bytes === undefined || bytes.length < PICKUP_KEY_BYTES + NONCE_BYTES + 16) return undefined;

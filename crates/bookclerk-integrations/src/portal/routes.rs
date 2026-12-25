@@ -21,7 +21,8 @@ use tracing::{info, warn};
 
 use super::brands::{integration_brand, Brand};
 use super::sign_in::{
-    document_tail_parameters, HandOffUse, SignInRoutes, StartedFrom, StartedSignIn,
+    document_tail_parameters, HandOffUse, SignInAccess, SignInRoutes, StartedFrom, StartedSignIn,
+    SIGN_IN_TTL,
 };
 
 use crate::registry::IntegrationRegistry;
@@ -806,14 +807,13 @@ async fn source_oauth_start(
     Path(id): Path<String>,
 ) -> Result<Json<OAuthStartUrl>, PortalError> {
     let identity = require_identity(&state, &headers).await?;
-    let open = std::time::Duration::from_secs(SIGN_IN_TIMEOUT_SECS);
     let url = match (state.sign_in_browser)().await {
         SignInBrowser::Here => {
             let started =
                 start_browser_sign_in(&state, identity.id, &id, StartedFrom::Browser, None).await?;
             state
                 .sign_ins
-                .hand_off(started, HandOffUse::WhileOpen(open))
+                .hand_off(started, HandOffUse::WhileOpen(SIGN_IN_TTL))
         }
         SignInBrowser::System(origin) => {
             let started =
@@ -823,7 +823,9 @@ async fn source_oauth_start(
             // on the browser's command line.
             format!(
                 "{origin}{}",
-                state.sign_ins.hand_off(started, HandOffUse::Once(open))
+                state
+                    .sign_ins
+                    .hand_off(started, HandOffUse::Once(SIGN_IN_TTL))
             )
         }
         SignInBrowser::Unreachable => return Err(PortalError::unavailable(NO_LOCAL_ADDRESS)),
@@ -880,8 +882,42 @@ pub(super) async fn start_browser_sign_in(
     }
     let store = source.display_name().to_string();
     let plugin = source.id().to_string();
-    let url = start_source_oauth_session(state, source, identity_id, from, local_origin).await?;
-    Ok(StartedSignIn { url, store, plugin })
+    let person = person_name(state, identity_id).await?;
+    let (url, mut access) =
+        start_source_oauth_session(state, source, identity_id, from, local_origin).await?;
+    if let Some(origin) = local_origin {
+        access.open_on(origin);
+    }
+    Ok(StartedSignIn {
+        url,
+        store,
+        plugin,
+        person,
+        access,
+    })
+}
+
+/// The name people know the portal identity `identity_id` by: the patron's
+/// display name, else what they sign in with, else the identity's own label.
+///
+/// # Arguments
+///
+/// * `state` - Portal state holding the library.
+/// * `identity_id` - The identity that signs in.
+async fn person_name(state: &PortalState, identity_id: i64) -> Result<String, PortalError> {
+    let library = state.library_snapshot().await;
+    let identity = library
+        .get_portal_identity_by_id(identity_id)
+        .await?
+        .ok_or_else(|| PortalError::bad("this sign-in belongs to nobody here"))?;
+    let user = match identity.user_id {
+        Some(id) => library.get_user(id).await?,
+        None => None,
+    };
+    Ok(user
+        .and_then(|user| user.display_name.or(user.login_name))
+        .or(identity.label)
+        .unwrap_or(identity.external_user_id))
 }
 
 /// Legacy `POST /libro/login` alias that forwards to the Libro password-login handler.
@@ -944,9 +980,6 @@ async fn audible_start(
     source_oauth_start(State(state), headers, Path("audible".into())).await
 }
 
-/// How long a browser sign-in may take before the store gives up, in seconds.
-pub(super) const SIGN_IN_TIMEOUT_SECS: u64 = 300;
-
 /// Start interactive OAuth via [`ContentSource::login_with_oauth_progress`].
 ///
 /// The sign-in is served on the library's own origin under a fresh
@@ -960,7 +993,7 @@ async fn start_source_oauth_session(
     identity_id: i64,
     from: StartedFrom,
     local_origin: Option<&str>,
-) -> Result<String, PortalError> {
+) -> Result<(String, SignInAccess), PortalError> {
     use bookclerk_source::{LoginOptions, OAuthProgress};
     use tokio::sync::mpsc;
 
@@ -973,13 +1006,10 @@ async fn start_source_oauth_session(
         .effective_public_origin()
         .or(local_origin)
         .map(|origin| origin.trim_end_matches('/').to_string());
-    let (token, route) = state.sign_ins.open(
-        Arc::clone(&source),
-        identity_id,
-        std::time::Duration::from_secs(SIGN_IN_TIMEOUT_SECS),
-        origin,
-        from,
-    );
+    let (token, route, access) =
+        state
+            .sign_ins
+            .open(Arc::clone(&source), identity_id, SIGN_IN_TTL, origin, from);
     let sign_ins = state.sign_ins.clone();
     let progress_routes = sign_ins.clone();
     let progress_token = token.clone();
@@ -994,7 +1024,7 @@ async fn start_source_oauth_session(
             LoginOptions {
                 force: true,
                 sign_in: Some(route),
-                timeout_secs: Some(SIGN_IN_TIMEOUT_SECS),
+                timeout_secs: Some(SIGN_IN_TTL.as_secs()),
                 ..Default::default()
             },
             &move |progress| {
@@ -1022,7 +1052,7 @@ async fn start_source_oauth_session(
         .await
         .map_err(|_| PortalError::bad("timed out waiting for OAuth login URL"))?
         .ok_or_else(|| PortalError::bad("OAuth login URL channel closed"))?;
-    Ok(url)
+    Ok((url, access))
 }
 
 /// Runs one browser sign-in to its end and links the account it signed in
@@ -1894,7 +1924,7 @@ fn cleanup_failed(err: bookclerk_library::LibraryError) -> PortalError {
 }
 
 /// Resolves the portal identity from the session cookie, or returns 401.
-async fn require_identity(
+pub(super) async fn require_identity(
     state: &PortalState,
     headers: &HeaderMap,
 ) -> Result<bookclerk_library::PortalIdentity, PortalError> {
@@ -2004,7 +2034,7 @@ async fn session_response(session: String, state: &PortalState) -> Response {
 }
 
 /// Extracts a named cookie value from the `Cookie` header, if present.
-fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
+pub(super) fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
     let cookie = headers.get(header::COOKIE)?.to_str().ok()?;
     for part in cookie.split(';') {
         let part = part.trim();

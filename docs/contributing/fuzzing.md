@@ -3389,16 +3389,14 @@ The tests and corpora live in `tools/link/` (see the
   - Corpus: `corpus/registration/`.
   - Oracle: an independent reading of the JSON. A body is accepted exactly
     when it has only the known keys, a known provider, a 43-character
-    challenge, distinct scopes from the provider's list, and either a
-    return URL the URL oracle accepts (redirect mode) or a 97-byte
-    uncompressed P-384 point (pickup mode).
-- **Return URL** (`parseReturnUrl` in `requests.ts`). It decides where a
-  browser is sent with a code.
-  - Corpus: `corpus/return_url/`.
-  - Oracle: a character-level reading of the URL, independent of `URL`.
-    It is accepted exactly when it is already canonical, has no query,
-    fragment or credentials, its path holds the sign-in route, and it is
-    `https`, or `http` to a host the private-address oracle accepts.
+    challenge, distinct scopes from the provider's list and a 97-byte
+    uncompressed P-384 point.
+- **Finish code** (`parsePickupRequest` in `requests.ts`). It reads the
+  code a library presents to `POST /v1/sessions/<id>/pickup`.
+  - Corpus: `corpus/pickup/`.
+  - Oracle: an independent reading of the JSON. A body is accepted exactly
+    when it is short enough and its only key is a code of eight letters of
+    the code alphabet.
 - **Callback** (`parseCallback` in `requests.ts`). It reads the query the
   provider sends to `/v1/hardcover`.
   - Corpus: `corpus/callback/`.
@@ -3935,17 +3933,18 @@ tree and on its text, in `npm test` (the `workerd_guests` check).
   per role, lists stay within their caps, and every string is non-empty,
   trimmed, well-formed UTF-16 and within its cap. Groups pass the host's
   own `editions` checks and name no work identifier.
-- **Hardcover sign-in** (`parseRelaySession`, `parseCallbackTarget`,
-  `parsePickupMessage`, `parseTokenReply`, `decodeCredentials` and
-  `parseMe` in
+- **Hardcover sign-in** (`parseRelaySession`, `parseFinishForm`,
+  `parsePickupReply`, `parsePickupMessage`, `parseTokenReply`,
+  `decodeCredentials` and `parseMe` in
   `crates/bookclerk-plugins/optional/metadata-hardcover/src/signin.ts`).
-  Corpora `fuzz/relay_session/`, `fuzz/callback_target/`,
-  `fuzz/pickup_message/`, `fuzz/token_reply/`, `fuzz/credentials/` and
+  Corpora `fuzz/relay_session/`, `fuzz/finish_form/`,
+  `fuzz/pickup_reply/`, `fuzz/pickup_message/`, `fuzz/token_reply/`, `fuzz/credentials/` and
   `fuzz/me_response/`. Oracle: an accepted relay session repeats the body,
   its `state` is its session id, and its start and pickup URLs are on
-  `link.bookclerk.app`; an accepted callback is this session's callback
-  path with its `state`, and a code names `https://api.hardcover.app` as
-  issuer (in the query or the opened pickup); an accepted token reply is a
+  `link.bookclerk.app`; an accepted finish form holds one code of the
+  relay's alphabet, however it was spaced or cased; a pickup reply is read
+  by its status, and its sealed message or tries left repeat the body; an
+  opened pickup names `https://api.hardcover.app` as issuer; an accepted token reply is a
   `Bearer` token with a positive lifetime of at most a year and keeps the
   old refresh token only when none was sent; an accepted credential blob
   is version 1, repeats its fields and survives a round trip; and an

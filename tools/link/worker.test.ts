@@ -4,18 +4,21 @@ import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "vitest";
 
 import { escapeHtml, STYLE, STYLE_HASH } from "./pages.ts";
-import { encodeBase64Url } from "./requests.ts";
+import { encodeBase64Url, FINISH_CODE_ALPHABET } from "./requests.ts";
 import { open } from "./seal.ts";
-import { POLL_INTERVAL_MS, SESSION_TTL_MS } from "./session.ts";
+import { MAX_WRONG_CODES, SESSION_TTL_MS } from "./session.ts";
 import { CountingLimiter, MemoryNamespace } from "./test-support/memory.ts";
-import worker, { cookieName, handle, HARDCOVER_ISSUER, readCookie, type Env } from "./worker.ts";
+import worker, {
+  cookieName,
+  finishCode,
+  handle,
+  HARDCOVER_ISSUER,
+  readCookie,
+  type Env,
+} from "./worker.ts";
 
 /** The relay's origin in tests. */
 const ORIGIN = "https://link.bookclerk.app";
-
-/** A library's sign-in return URL. */
-const RETURN =
-  "https://books.example.org/api/portal/sign-in/0123456789abcdef0123456789abcdef/callback";
 
 /** A PKCE challenge. */
 const CHALLENGE = "Bi_s9WU_Rdm6pzMRYJfp2XTPExEeIefgEUL1sFt2h7M";
@@ -46,13 +49,34 @@ function call(path: string, init: RequestInit = {}): Promise<Response> {
   return handle(new Request(ORIGIN + path, init), env);
 }
 
+/** A library's pickup key pair. */
+interface LibraryKey {
+  /** The private half. */
+  readonly privateKey: CryptoKey;
+  /** The public half, raw uncompressed. */
+  readonly publicKey: Uint8Array;
+}
+
+/**
+ * Makes a library's pickup key pair.
+ *
+ * @returns The pair.
+ */
+async function libraryKey(): Promise<LibraryKey> {
+  const pair = (await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-384" }, true, [
+    "deriveBits",
+  ])) as CryptoKeyPair;
+  const raw = (await crypto.subtle.exportKey("raw", pair.publicKey)) as ArrayBuffer;
+  return { privateKey: pair.privateKey, publicKey: new Uint8Array(raw) };
+}
+
 /**
  * Registers a session.
  *
- * @param extra - Mode fields.
+ * @param key - The library's key; a fresh one by default.
  * @returns The registration answer.
  */
-async function register(extra: Record<string, string>): Promise<Record<string, string>> {
+async function register(key?: LibraryKey): Promise<Record<string, string>> {
   const response = await call("/v1/sessions", {
     method: "POST",
     headers: { "Content-Type": "application/json", "CF-Connecting-IP": "203.0.113.9" },
@@ -60,11 +84,39 @@ async function register(extra: Record<string, string>): Promise<Record<string, s
       provider: "hardcover",
       challenge: CHALLENGE,
       scopes: ["read:catalog", "offline_access"],
-      ...extra,
+      pickupKey: encodeBase64Url((key ?? (await libraryKey())).publicKey),
     }),
   });
   assert.equal(response.status, 201);
   return (await response.json()) as Record<string, string>;
+}
+
+/**
+ * Presents a finish code as a library does.
+ *
+ * @param session - Session id.
+ * @param secret - Pickup secret.
+ * @param code - The code's letters.
+ * @returns The response.
+ */
+function present(session: string, secret: string, code: string): Promise<Response> {
+  return call(`/v1/sessions/${session}/pickup`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${secret}` },
+    body: JSON.stringify({ code }),
+  });
+}
+
+/**
+ * The finish code a page shows.
+ *
+ * @param page - The page's HTML.
+ * @returns Its letters.
+ */
+function codeOn(page: string): string {
+  const code = /<p class="code">([A-Z]{4})-([A-Z]{4})<\/p>/.exec(page);
+  assert.ok(code !== null, "the page shows a finish code");
+  return `${code[1]}${code[2]}`;
 }
 
 /**
@@ -107,7 +159,7 @@ describe("pages", () => {
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(STYLE));
     const hash = btoa(String.fromCharCode(...new Uint8Array(digest)));
     assert.equal(STYLE_HASH, `'sha256-${hash}'`);
-    const reg = await register({ mode: "redirect", returnUrl: RETURN });
+    const reg = await register();
     const page = await call(`/v1/start/${reg["session"] ?? ""}`);
     const text = await page.text();
     const policy = page.headers.get("Content-Security-Policy") ?? "";
@@ -123,19 +175,24 @@ describe("pages", () => {
 });
 
 describe("relay", () => {
-  it("relays a redirect sign-in to the library, once", async () => {
-    const reg = await register({ mode: "redirect", returnUrl: RETURN });
+  it("gives a library its sealed code for the finish code, once", async () => {
+    const key = await libraryKey();
+    const reg = await register(key);
     assert.equal(reg["clientId"], "client-123");
     assert.equal(reg["redirectUri"], `${ORIGIN}/v1/hardcover`);
     assert.equal(reg["issuer"], HARDCOVER_ISSUER);
     assert.equal(reg["state"], reg["session"]);
-    assert.equal(reg["pickupSecret"], undefined);
     const session = reg["session"] ?? "";
+    const secret = reg["pickupSecret"] ?? "";
+    assert.equal(reg["pickupUrl"], `${ORIGIN}/v1/sessions/${session}/pickup`);
     const page = await call(`/v1/start/${session}`);
     assert.equal(page.status, 200);
-    const text = await page.text();
-    assert.match(text, /books\.example\.org/);
-    assert.match(page.headers.get("Content-Security-Policy") ?? "", /default-src 'none'/);
+    assert.match(await page.text(), /the Bookclerk library that sent you here/);
+    assert.match(
+      page.headers.get("Content-Security-Policy") ?? "",
+      /default-src 'none';.*form-action 'self' https:\/\/hardcover\.app;/,
+    );
+    assert.equal((await present(session, secret, "BCDFGHJK")).status, 409);
     const { location, cookie } = await pressContinue(session);
     const authorize = new URL(location);
     assert.equal(authorize.origin + authorize.pathname, "https://hardcover.app/oauth2/authorize");
@@ -148,84 +205,81 @@ describe("relay", () => {
       code_challenge: CHALLENGE,
       code_challenge_method: "S256",
     });
-    const back = await hardcover(
-      { code: "hc_ac_1", state: session, iss: HARDCOVER_ISSUER },
-      cookie,
-    );
-    assert.equal(back.status, 303);
-    assert.equal(
-      back.headers.get("Location"),
-      `${RETURN}?code=hc_ac_1&state=${session}&iss=https%3A%2F%2Fapi.hardcover.app`,
-    );
-    assert.match(back.headers.get("Set-Cookie") ?? "", /Max-Age=0/);
-    const again = await hardcover(
-      { code: "hc_ac_1", state: session, iss: HARDCOVER_ISSUER },
-      cookie,
-    );
-    assert.equal(again.status, 404);
-  });
-
-  it("relays a denial to the library", async () => {
-    const session = (await register({ mode: "redirect", returnUrl: RETURN }))["session"] ?? "";
-    const { cookie } = await pressContinue(session);
-    const back = await hardcover({ error: "access_denied", state: session }, cookie);
-    assert.equal(back.headers.get("Location"), `${RETURN}?error=access_denied&state=${session}`);
-  });
-
-  it("seals a pickup sign-in for the library to fetch", async () => {
-    const pair = (await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-384" }, true, [
-      "deriveBits",
-    ])) as CryptoKeyPair;
-    const raw = new Uint8Array(
-      (await crypto.subtle.exportKey("raw", pair.publicKey)) as ArrayBuffer,
-    );
-    const reg = await register({ mode: "pickup", pickupKey: encodeBase64Url(raw) });
-    const session = reg["session"] ?? "";
-    const secret = reg["pickupSecret"] ?? "";
-    assert.equal(reg["pickupUrl"], `${ORIGIN}/v1/sessions/${session}/pickup`);
-    const poll = (auth: string): Promise<Response> =>
-      call(`/v1/sessions/${session}/pickup`, { headers: { Authorization: auth } });
-    assert.equal((await poll("Bearer " + secret)).status, 202);
-    assert.equal((await poll("Bearer " + secret)).status, 429);
-    assert.equal((await poll("Bearer " + "A".repeat(42) + "E")).status, 403);
-    assert.equal((await poll("nope")).status, 401);
-    const page = await call(`/v1/start/${session}`);
-    assert.match(await page.text(), /the Bookclerk library or app that sent you here/);
-    const { cookie } = await pressContinue(session);
-    const back = await hardcover(
-      { code: "hc_ac_2", state: session, iss: HARDCOVER_ISSUER },
-      cookie,
-    );
+    const answer = { code: "hc_ac_1", state: session, iss: HARDCOVER_ISSUER };
+    const back = await hardcover(answer, cookie);
     assert.equal(back.status, 200);
-    assert.match(await back.text(), /Hardcover linked/);
-    env.SESSIONS.now += POLL_INTERVAL_MS;
-    const ready = await poll("Bearer " + secret);
+    assert.equal(back.headers.get("Location"), null);
+    assert.match(back.headers.get("Set-Cookie") ?? "", /Max-Age=0/);
+    const text = await back.text();
+    assert.doesNotMatch(text, /hc_ac_1/);
+    const code = codeOn(text);
+    assert.equal((await hardcover(answer, cookie)).status, 403);
+
+    const stranger = "A".repeat(42) + "E";
+    assert.equal((await present(session, stranger, code)).status, 403);
+    const wrong = await present(session, secret, code === "ZZZZZZZZ" ? "BBBBBBBB" : "ZZZZZZZZ");
+    assert.equal(wrong.status, 422);
+    assert.deepEqual(await wrong.json(), { error: "wrong_code", left: MAX_WRONG_CODES - 1 });
+    const ready = await present(session, secret, code);
     assert.equal(ready.status, 200);
     const { sealed } = (await ready.json()) as { sealed: string };
-    assert.deepEqual(await open(pair.privateKey, raw, sealed), {
-      code: "hc_ac_2",
+    assert.deepEqual(await open(key.privateKey, key.publicKey, sealed), {
+      code: "hc_ac_1",
       iss: HARDCOVER_ISSUER,
     });
-    env.SESSIONS.now += POLL_INTERVAL_MS;
-    assert.equal((await poll("Bearer " + secret)).status, 404);
+    assert.equal((await present(session, secret, code)).status, 404);
   });
 
-  it("seals a pickup denial", async () => {
-    const pair = (await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-384" }, true, [
-      "deriveBits",
-    ])) as CryptoKeyPair;
-    const raw = new Uint8Array(
-      (await crypto.subtle.exportKey("raw", pair.publicKey)) as ArrayBuffer,
-    );
-    const session =
-      (await register({ mode: "pickup", pickupKey: encodeBase64Url(raw) }))["session"] ?? "";
+  it("ends a sign-in after five wrong finish codes", async () => {
+    const reg = await register();
+    const session = reg["session"] ?? "";
+    const secret = reg["pickupSecret"] ?? "";
+    const { cookie } = await pressContinue(session);
+    const back = await hardcover({ code: "c", state: session, iss: HARDCOVER_ISSUER }, cookie);
+    const code = codeOn(await back.text());
+    const wrong = code === "ZZZZZZZZ" ? "BBBBBBBB" : "ZZZZZZZZ";
+    for (let left = MAX_WRONG_CODES - 1; left >= 0; left--)
+      assert.deepEqual(await (await present(session, secret, wrong)).json(), {
+        error: "wrong_code",
+        left,
+      });
+    assert.equal((await present(session, secret, code)).status, 404);
+  });
+
+  it("ends a sign-in Hardcover refused", async () => {
+    const reg = await register();
+    const session = reg["session"] ?? "";
     const { cookie } = await pressContinue(session);
     const back = await hardcover({ error: "access_denied", state: session }, cookie);
     assert.match(await back.text(), /did not link/);
+    assert.equal((await present(session, reg["pickupSecret"] ?? "", "BCDFGHJK")).status, 404);
+  });
+
+  it("reads a pickup request before it looks at the session", async () => {
+    const session = "A".repeat(22);
+    const post = (headers: Record<string, string>, body: string): Promise<Response> =>
+      call(`/v1/sessions/${session}/pickup`, { method: "POST", headers, body });
+    const auth = { Authorization: `Bearer ${"A".repeat(42)}E` };
+    const type = { "Content-Type": "application/json" };
+    assert.equal((await post(type, "{}")).status, 401);
+    assert.equal((await post(auth, "{}")).status, 415);
+    assert.equal((await post({ ...auth, ...type }, "{}")).status, 400);
+    assert.equal((await post({ ...auth, ...type }, " ".repeat(2000))).status, 413);
+    assert.equal((await post({ ...auth, ...type }, '{"code":"BCDFGHJK"}')).status, 404);
+  });
+
+  it("draws every letter of a finish code", () => {
+    const seen = new Set<string>();
+    for (let i = 0; i < 200; i++) {
+      const code = finishCode();
+      assert.match(code, /^[A-Z]{8}$/);
+      for (const letter of code) seen.add(letter);
+    }
+    assert.deepEqual([...seen].sort().join(""), FINISH_CODE_ALPHABET);
   });
 
   it("refuses a callback from another browser, a bad issuer, or an unknown session", async () => {
-    const session = (await register({ mode: "redirect", returnUrl: RETURN }))["session"] ?? "";
+    const session = (await register())["session"] ?? "";
     assert.equal(
       (await hardcover({ code: "c", state: session, iss: HARDCOVER_ISSUER }, "")).status,
       403,
@@ -253,15 +307,8 @@ describe("relay", () => {
     );
   });
 
-  it("refuses a pickup callback after the session expired", async () => {
-    const pair = (await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-384" }, true, [
-      "deriveBits",
-    ])) as CryptoKeyPair;
-    const raw = new Uint8Array(
-      (await crypto.subtle.exportKey("raw", pair.publicKey)) as ArrayBuffer,
-    );
-    const session =
-      (await register({ mode: "pickup", pickupKey: encodeBase64Url(raw) }))["session"] ?? "";
+  it("refuses a callback after the session expired", async () => {
+    const session = (await register())["session"] ?? "";
     const { cookie } = await pressContinue(session);
     env.SESSIONS.now += SESSION_TTL_MS;
     assert.equal(
@@ -270,31 +317,8 @@ describe("relay", () => {
     );
   });
 
-  it("lets the confirm page's form reach the library through redirects", async () => {
-    const policyOf = async (extra: Record<string, string>): Promise<string> => {
-      const session = (await register(extra))["session"] ?? "";
-      const page = await call(`/v1/start/${session}`);
-      assert.equal(page.status, 200);
-      return page.headers.get("Content-Security-Policy") ?? "";
-    };
-    assert.match(
-      await policyOf({ mode: "redirect", returnUrl: RETURN }),
-      /form-action 'self' https:\/\/hardcover\.app https:\/\/books\.example\.org;/,
-    );
-    const lan = "http://192.168.1.20:8787/api/portal/sign-in/0123456789abcdef0123456789abcdef";
-    assert.match(
-      await policyOf({ mode: "redirect", returnUrl: lan }),
-      /form-action 'self' https:\/\/hardcover\.app http:\/\/192\.168\.1\.20:8787;/,
-    );
-    const v6 = "http://[fd00::1]:8787/api/portal/sign-in/0123456789abcdef0123456789abcdef";
-    assert.match(
-      await policyOf({ mode: "redirect", returnUrl: v6 }),
-      /form-action 'self' https:\/\/hardcover\.app http:;/,
-    );
-  });
-
   it("only lets the relay's own page press Continue, once", async () => {
-    const session = (await register({ mode: "redirect", returnUrl: RETURN }))["session"] ?? "";
+    const session = (await register())["session"] ?? "";
     const forged = await call(`/v1/start/${session}`, {
       method: "POST",
       headers: { Origin: "https://evil.example" },
@@ -327,13 +351,12 @@ describe("relay", () => {
     const post = (body: string, type = "application/json"): Promise<Response> =>
       call("/v1/sessions", { method: "POST", headers: { "Content-Type": type }, body });
     assert.equal((await post("{}", "text/plain")).status, 415);
-    assert.deepEqual(await (await post("{}")).json(), { error: "mode" });
+    assert.deepEqual(await (await post("{}")).json(), { error: "shape" });
     const noScopes = JSON.stringify({
       provider: "hardcover",
       challenge: CHALLENGE,
       scopes: [],
-      mode: "redirect",
-      returnUrl: RETURN,
+      pickupKey: "",
     });
     assert.deepEqual(await (await post(noScopes)).json(), { error: "scopes" });
     const huge = await call("/v1/sessions", {
@@ -386,7 +409,7 @@ describe("relay", () => {
     assert.equal((await call("/v1/sessions", { method: "POST", body: "{}" })).status, 429);
     assert.equal((await call(`/v1/start/${id}`)).status, 429);
     assert.equal((await call("/v1/hardcover?state=x")).status, 429);
-    assert.equal((await call(`/v1/sessions/${id}/pickup`)).status, 429);
+    assert.equal((await call(`/v1/sessions/${id}/pickup`, { method: "POST" })).status, 429);
   });
 
   it("answers robots, unknown paths and wrong methods", async () => {
@@ -394,7 +417,7 @@ describe("relay", () => {
     assert.equal((await call("/")).status, 404);
     assert.equal((await call("/v1/hardcover", { method: "POST" })).status, 405);
     const id = "A".repeat(22);
-    assert.equal((await call(`/v1/sessions/${id}/pickup`, { method: "POST" })).status, 405);
+    assert.equal((await call(`/v1/sessions/${id}/pickup`)).status, 405);
     const viaDefault = await worker.fetch(new Request(ORIGIN + "/robots.txt"), env);
     assert.equal(viaDefault.status, 200);
   });

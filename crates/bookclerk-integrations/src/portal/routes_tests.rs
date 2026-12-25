@@ -21,7 +21,7 @@ use tower::ServiceExt;
 use super::{
     portal_spa_router, ConnectedAccount, PortalState, MAX_PACE_BODY_BYTES, SESSION_COOKIE,
 };
-use crate::portal::sign_in::StartedFrom;
+use crate::portal::sign_in::{SignInAccess, StartedFrom};
 use crate::portal::SignInBrowser;
 use crate::registry::IntegrationRegistry;
 use crate::tickets::session_for_identity;
@@ -659,9 +659,9 @@ async fn oauth_start_returns_the_login_url() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let address = body["url"].as_str().unwrap();
-    assert_eq!(introduced(&app, address).await, LOGIN_URL);
+    assert_eq!(introduced(&app, address, &cookie).await, LOGIN_URL);
     let host = url::Url::parse(LOGIN_URL).unwrap();
-    let (_, _, page) = sign_in_page(&app, "GET", address, None).await;
+    let (_, _, page) = sign_in_page(&app, "GET", address, Some(&cookie)).await;
     let says = format!("continues at <strong>{}</strong>", host.host_str().unwrap());
     assert!(page.contains(&says), "{page}");
 
@@ -669,7 +669,7 @@ async fn oauth_start_returns_the_login_url() {
     let (status, _, body) = call(&app, "POST", "/audible/start", Some(&cookie), None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let address = body["url"].as_str().unwrap();
-    assert_eq!(introduced(&app, address).await, LOGIN_URL);
+    assert_eq!(introduced(&app, address, &cookie).await, LOGIN_URL);
 
     let (status, _, body) = call(
         &app,
@@ -1245,32 +1245,53 @@ impl ContentSource for SignInStub {
     }
 }
 
-/// Opens the address a started sign-in answered and returns where the
-/// library's own page there leads on to, once that page named the plugin.
-async fn introduced(app: &Router, address: &str) -> String {
-    let (status, headers, body) = sign_in_page(app, "GET", address, None).await;
+/// The `name=value` a page cookie's `Set-Cookie` line gives the browser,
+/// once it was set for `path` alone.
+fn page_cookie(headers: &HeaderMap, path: &str) -> String {
+    let set: Vec<_> = headers.get_all(header::SET_COOKIE).iter().collect();
+    assert_eq!(set.len(), 1);
+    let line = set[0].to_str().unwrap();
+    assert!(line.starts_with("bookclerk_sign_in_page="), "{line}");
+    let scope = format!("; Path={path}; HttpOnly; SameSite=Lax; Max-Age=360");
+    assert!(line.contains(&scope), "{line}");
+    line.split(';').next().unwrap().to_owned()
+}
+
+/// Opens the address a started sign-in answered, with the browser's
+/// `cookie`, and returns where the library's own page there leads on to, once
+/// that page named the plugin and the person.
+async fn introduced(app: &Router, address: &str, cookie: &str) -> String {
+    let (status, _, _) = sign_in_page(app, "GET", address, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "another browser");
+    let (status, headers, body) = sign_in_page(app, "GET", address, Some(cookie)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let policy = headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
     assert!(policy.starts_with("default-src 'none'"), "{policy}");
     assert_eq!(headers[header::CACHE_CONTROL], "no-store");
-    assert!(
-        body.contains("The plugin <strong>audible</strong> runs this sign-in"),
-        "{body}"
-    );
-    assert!(
-        body.contains("Never enter your Bookclerk password"),
-        "{body}"
-    );
+    for says in [
+        "The plugin <strong>audible</strong> runs this sign-in",
+        "Never enter your Bookclerk password",
+        "will be connected to <strong>Reader</strong>",
+    ] {
+        assert!(body.contains(says), "{says}: {body}");
+    }
     let (_, rest) = body.split_once("<a href=\"").expect("a way on");
-    rest.split_once('"').expect("an address").0.to_owned()
+    let on = rest.split_once('"').expect("an address").0.to_owned();
+    if on.starts_with(crate::portal::SIGN_IN_MOUNT) {
+        page_cookie(&headers, &on);
+    }
+    on
 }
 
-/// Visits a one-use address and returns the path it sends the browser on to.
-async fn sent_on(app: &Router, address: &str) -> String {
+/// Visits a one-use address and returns the path it sends the browser on to,
+/// with the cookie that opens it.
+async fn sent_on(app: &Router, address: &str) -> (String, String) {
     let (status, headers, body) = sign_in_page(app, "GET", address, None).await;
     assert_eq!(status, StatusCode::SEE_OTHER, "{body}");
     assert_eq!(headers[header::CACHE_CONTROL], "no-store");
-    headers[header::LOCATION].to_str().unwrap().to_owned()
+    let path = headers[header::LOCATION].to_str().unwrap().to_owned();
+    let cookie = page_cookie(&headers, &path);
+    (path, cookie)
 }
 
 /// Sends one sign-in page request the way bookclerkd does (the raw target
@@ -1281,16 +1302,20 @@ async fn sign_in_page(
     target: &str,
     cookie: Option<&str>,
 ) -> (StatusCode, HeaderMap, String) {
-    sign_in_page_with(app, method, target, cookie, Body::from("email=a"), true).await
+    let headers: Vec<_> = cookie
+        .map(|cookie| ("cookie", cookie))
+        .into_iter()
+        .collect();
+    sign_in_page_with(app, method, target, &headers, Body::from("email=a"), true).await
 }
 
-/// [`sign_in_page`] with a chosen body, and with or without the raw target
-/// bookclerkd records.
+/// [`sign_in_page`] with chosen headers and body, and with or without the
+/// raw target bookclerkd records.
 async fn sign_in_page_with(
     app: &Router,
     method: &str,
     target: &str,
-    cookie: Option<&str>,
+    headers: &[(&str, &str)],
     body: Body,
     raw: bool,
 ) -> (StatusCode, HeaderMap, String) {
@@ -1298,8 +1323,8 @@ async fn sign_in_page_with(
         .strip_prefix("/api/portal")
         .expect("a sign-in target under the portal");
     let mut request = Request::builder().method(method).uri(routed);
-    if let Some(cookie) = cookie {
-        request = request.header(header::COOKIE, cookie);
+    for (name, value) in headers {
+        request = request.header(*name, *value);
     }
     let mut request = request.body(body).unwrap();
     if raw {
@@ -1344,8 +1369,8 @@ async fn browser_sign_in_pages_are_served_by_token() {
     assert_eq!(status, StatusCode::OK, "{body}");
     // The library's own page comes first, as often as the person opens it.
     let opened = body["url"].as_str().unwrap();
-    let page = introduced(&app, opened).await;
-    assert_eq!(introduced(&app, opened).await, page);
+    let page = introduced(&app, opened, &cookie).await;
+    assert_eq!(introduced(&app, opened, &cookie).await, page);
     assert_ne!(page, opened);
     let token = page
         .strip_prefix(&format!("{}/", crate::portal::SIGN_IN_MOUNT))
@@ -1362,7 +1387,9 @@ async fn browser_sign_in_pages_are_served_by_token() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body, "<form method=post>");
     assert_eq!(headers[header::CONTENT_TYPE], "text/html");
-    assert!(headers.get(header::SET_COOKIE).is_none());
+    // The store's own cookie is dropped; the library's ties the pages to
+    // this browser.
+    page_cookie(&headers, &page);
     assert!(headers.get("x-store").is_none());
     assert!(headers[header::CONTENT_SECURITY_POLICY]
         .to_str()
@@ -1379,27 +1406,45 @@ async fn browser_sign_in_pages_are_served_by_token() {
     }
 
     // A store answer that redirects out of the path is not served.
-    let (status, headers, _) = sign_in_page(&app, "GET", &format!("{page}/away"), None).await;
+    let (status, headers, _) =
+        sign_in_page(&app, "GET", &format!("{page}/away"), Some(&cookie)).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY);
     assert!(headers.get(header::LOCATION).is_none());
     // A target that walks out of the path never reaches the store.
-    let (status, _, _) = sign_in_page(&app, "GET", &format!("{page}/a/%2e%2e/b"), None).await;
+    let (status, _, _) =
+        sign_in_page(&app, "GET", &format!("{page}/a/%2e%2e/b"), Some(&cookie)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(seen.lock().unwrap().len(), 2);
     // A store that fails, a form over the cap, and a request whose raw
     // target was not kept (so the routed path, outside the sign-in path,
     // is what is checked) are each refused with a page.
-    let (status, headers, _) = sign_in_page(&app, "GET", &format!("{page}/fail"), None).await;
+    let (status, headers, _) =
+        sign_in_page(&app, "GET", &format!("{page}/fail"), Some(&cookie)).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY);
     assert!(headers[header::CONTENT_SECURITY_POLICY]
         .to_str()
         .unwrap()
         .starts_with("sandbox "));
     let big = Body::from(vec![b'a'; 2 * 1024 * 1024]);
-    let (status, _, _) =
-        sign_in_page_with(&app, "POST", &format!("{page}/ap"), None, big, true).await;
+    let (status, _, _) = sign_in_page_with(
+        &app,
+        "POST",
+        &format!("{page}/ap"),
+        &[("cookie", &cookie)],
+        big,
+        true,
+    )
+    .await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
-    let (status, _, _) = sign_in_page_with(&app, "GET", &page, None, Body::empty(), false).await;
+    let (status, _, _) = sign_in_page_with(
+        &app,
+        "GET",
+        &page,
+        &[("cookie", &cookie)],
+        Body::empty(),
+        false,
+    )
+    .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(seen.lock().unwrap().len(), 3);
     // Another token is not a sign-in.
@@ -1432,13 +1477,160 @@ async fn browser_sign_in_pages_are_served_by_token() {
     let (_, _, body) = call(&app, "GET", "/connections", Some(&cookie), None).await;
     assert_eq!(body["signing_in"], json!([]));
     for _ in 0..200 {
-        let (status, _, _) = sign_in_page(&app, "GET", &page, None).await;
+        let (status, _, _) = sign_in_page(&app, "GET", &page, Some(&cookie)).await;
         if status == StatusCode::NOT_FOUND {
             return;
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     panic!("the sign-in path still answers after the sign-in ended");
+}
+
+/// Only the browser of the person who started a sign-in is shown its pages:
+/// another one, or another person's, gets a refusal and the store hears
+/// nothing. A form from the sandbox carries no cookie, so its answer waits
+/// for the request that does; a form from another site is refused.
+#[tokio::test]
+async fn only_the_browser_that_started_a_sign_in_is_shown_its_pages() {
+    let finish = Arc::new(tokio::sync::Notify::new());
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let stub: Arc<dyn ContentSource> = Arc::new(SignInStub {
+        finish: Arc::clone(&finish),
+        seen: Arc::clone(&seen),
+    });
+    let (app, library, cookie, ends) = harness_with_ends(vec![stub]).await;
+    let start = "/sources/audible/oauth/start";
+    let (_, _, body) = call(&app, "POST", start, Some(&cookie), None).await;
+    let opened = body["url"].as_str().unwrap().to_owned();
+    let page = introduced(&app, &opened, &cookie).await;
+    let step = format!("{page}/ap/signin");
+    let forwarded = || seen.lock().unwrap().len();
+
+    let other = library
+        .create_user(UserRole::Owner, Some("Other"), None)
+        .await
+        .unwrap();
+    let other = library
+        .ensure_local_portal_identity(other.id, None)
+        .await
+        .unwrap();
+    let other = session_for_identity(&library, &IntegrationsConfig::default(), &other)
+        .await
+        .unwrap();
+    let other = format!("{SESSION_COOKIE}={other}");
+    let html = "text/html,application/xhtml+xml,*/*;q=0.8";
+    let stranger: [&[(&str, &str)]; 6] = [
+        &[],
+        &[("cookie", &other)],
+        &[("cookie", "bookclerk_sign_in_page=0")],
+        &[("accept", html)],
+        &[
+            ("sec-fetch-mode", "navigate"),
+            ("sec-fetch-dest", "document"),
+        ],
+        &[("sec-fetch-mode", "no-cors"), ("sec-fetch-dest", "embed")],
+    ];
+    for headers in stranger {
+        let (status, answer, _) =
+            sign_in_page_with(&app, "GET", &opened, headers, Body::empty(), true).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{headers:?}");
+        assert!(answer.get(header::SET_COOKIE).is_none());
+        for method in ["GET", "HEAD", "POST"] {
+            let (status, answer, _) =
+                sign_in_page_with(&app, method, &step, headers, Body::empty(), true).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {headers:?}");
+            assert!(answer.get(header::SET_COOKIE).is_none());
+        }
+    }
+    let foreign = [("origin", "https://login.example")];
+    let (status, _, _) =
+        sign_in_page_with(&app, "POST", &step, &foreign, Body::empty(), true).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(forwarded(), 0);
+
+    // The person's own first page gives their browser the cookie; from then
+    // on it is enough.
+    let (status, headers, _) = sign_in_page(&app, "GET", &page, Some(&cookie)).await;
+    assert_eq!(status, StatusCode::OK);
+    let browser = page_cookie(&headers, &page);
+    let (status, headers, _) = sign_in_page(&app, "GET", &step, Some(&browser)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(headers.get(header::SET_COOKIE).is_none());
+
+    // What a page in the sandbox loads carries no cookie and is served.
+    for part in [
+        [("sec-fetch-mode", "cors"), ("sec-fetch-dest", "empty")],
+        [("sec-fetch-mode", "no-cors"), ("sec-fetch-dest", "script")],
+        [("accept", "image/avif,*/*;q=0.8"), ("origin", "null")],
+    ] {
+        let (status, _, _) =
+            sign_in_page_with(&app, "GET", &step, &part, Body::empty(), true).await;
+        assert_eq!(status, StatusCode::OK, "{part:?}");
+    }
+
+    // A form from the sandbox: the store gets it at once, and the browser
+    // fetches the answer once, with its cookie.
+    let before = forwarded();
+    let sandbox = [("origin", "null")];
+    let post = || sign_in_page_with(&app, "POST", &step, &sandbox, Body::from("otp=1"), true);
+    let (status, headers, body) = post().await;
+    assert_eq!((status, body.as_str()), (StatusCode::SEE_OTHER, ""));
+    assert_eq!(headers[header::LOCATION], step.as_str());
+    assert_eq!(forwarded(), before + 1);
+    assert_eq!(seen.lock().unwrap()[before].body, b"otp=1");
+    let (status, _, _) = sign_in_page(&app, "GET", &step, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, headers, body) = sign_in_page(&app, "GET", &step, Some(&browser)).await;
+    assert_eq!(
+        (status, body.as_str()),
+        (StatusCode::OK, "<form method=post>")
+    );
+    assert!(headers[header::CONTENT_SECURITY_POLICY]
+        .to_str()
+        .unwrap()
+        .starts_with("sandbox "));
+    assert_eq!(forwarded(), before + 1);
+    let (_, _, _) = sign_in_page(&app, "GET", &step, Some(&browser)).await;
+    assert_eq!(forwarded(), before + 2, "a kept answer is served once");
+
+    // The last form's answer outlives the sign-in; the page that says it is
+    // done is the library's own and needs no second request.
+    let done = format!("{page}/done");
+    let (status, _, body) =
+        sign_in_page_with(&app, "POST", &done, &sandbox, Body::empty(), true).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("sign-in is done"), "{body}");
+    post().await;
+    finish.notify_one();
+    wait_for_end(&ends).await;
+    let (status, _, _) = sign_in_page(&app, "GET", &step, Some(&browser)).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+/// The page cookie is `Secure` on the library's `https` address, and not on
+/// the local `http` one the desktop app's window has the browser open.
+#[test]
+fn the_page_cookie_fits_the_address_the_pages_open_on() {
+    let stub: Arc<dyn ContentSource> = Arc::new(SignInStub {
+        finish: Arc::new(tokio::sync::Notify::new()),
+        seen: Arc::new(std::sync::Mutex::new(Vec::new())),
+    });
+    let (_, route, mut access) = crate::portal::SignInRoutes::default().open(
+        stub,
+        1,
+        std::time::Duration::from_secs(60),
+        Some("https://library.example".to_owned()),
+        StartedFrom::App,
+    );
+    let secure = |access: &SignInAccess| {
+        let answer = access.give(&route.path, axum::response::Response::default());
+        page_cookie(answer.headers(), &route.path);
+        let line = answer.headers()[header::SET_COOKIE].to_str().unwrap();
+        line.ends_with("; Secure")
+    };
+    assert!(secure(&access));
+    access.open_on("http://localhost:8787");
+    assert!(!secure(&access));
 }
 
 /// A sign-in the desktop app's window starts opens in the system browser: the
@@ -1472,17 +1664,20 @@ async fn the_desktop_window_s_sign_in_opens_on_its_localhost_address() {
         .strip_prefix("http://localhost:8787")
         .expect("the app's own address")
         .to_string();
-    let again = sent_on(&app, &opened).await;
+    let (again, browser) = sent_on(&app, &opened).await;
     assert_ne!(again, opened);
-    let page = introduced(&app, &again).await;
+    let page = introduced(&app, &again, &browser).await;
     assert_eq!(
-        introduced(&app, &again).await,
+        introduced(&app, &again, &browser).await,
         page,
         "the browser can go back"
     );
     let (status, _, _) = sign_in_page(&app, "GET", &opened, None).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "the address works once");
-    let (status, _, body) = sign_in_page(&app, "GET", &format!("{page}/done"), None).await;
+    let (status, _, _) = sign_in_page(&app, "GET", &page, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _, body) =
+        sign_in_page(&app, "GET", &format!("{page}/done"), Some(&browser)).await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("href=\"bookclerk://open\""), "{body}");
 }
@@ -1498,9 +1693,9 @@ async fn a_newer_sign_in_replaces_the_earlier_one_in_the_list() {
     });
     let routes = crate::portal::SignInRoutes::default();
     let ttl = std::time::Duration::from_secs(60);
-    let (first, _) = routes.open(Arc::clone(&stub), 1, ttl, None, StartedFrom::Browser);
-    let (other, _) = routes.open(Arc::clone(&stub), 2, ttl, None, StartedFrom::Browser);
-    let (second, _) = routes.open(stub, 1, ttl, None, StartedFrom::Browser);
+    let (first, ..) = routes.open(Arc::clone(&stub), 1, ttl, None, StartedFrom::Browser);
+    let (other, ..) = routes.open(Arc::clone(&stub), 2, ttl, None, StartedFrom::Browser);
+    let (second, ..) = routes.open(stub, 1, ttl, None, StartedFrom::Browser);
     assert_eq!(routes.signing_in(1), ["audible"]);
     routes.close(&second);
     assert!(routes.signing_in(1).is_empty());
@@ -1570,19 +1765,21 @@ async fn a_clerk_starts_a_sign_in_through_a_one_use_path() {
         // Asking without visiting does not spend it; the visit does.
         let (status, _, _) = sign_in_page(&app, "HEAD", &path, None).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
-        let again = sent_on(&app, &path).await;
+        let (again, browser) = sent_on(&app, &path).await;
         assert_ne!(again, path);
-        let start = introduced(&app, &again).await;
+        let start = introduced(&app, &again, &browser).await;
         let (status, _, _) = sign_in_page(&app, "GET", &path, None).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
 
-        let (status, _, body) = sign_in_page(&app, "GET", &start, None).await;
+        let (status, _, _) = sign_in_page(&app, "GET", &start, None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _, body) = sign_in_page(&app, "GET", &start, Some(&browser)).await;
         assert_eq!(
             (status, body.as_str()),
             (StatusCode::OK, "<form method=post>")
         );
         let (status, headers, body) =
-            sign_in_page(&app, "GET", &format!("{start}/done"), None).await;
+            sign_in_page(&app, "GET", &format!("{start}/done"), Some(&browser)).await;
         assert_eq!(status, StatusCode::OK);
         assert!(body.contains("sign-in is done"), "{body}");
         assert_eq!(body.contains("href=\"bookclerk://open\""), in_app, "{body}");
