@@ -3290,9 +3290,12 @@ settings, secrets, summary })`; in Python, `ProvisioningEntrypoint` and
 Export `ai` to serve models: the plugin loads them, the host and other
 plugins call them by name (see the [model plugins ADR](../adr/ai-models.md)).
 `[ai].serves` in [`plugin.toml`](manifest.md#ai-models) declares the tasks.
-**Text embeddings** (`textEmbeddings`) is the only task today: a model
-turns each text into a vector, and texts with similar meaning get nearby
-vectors.
+There are two tasks:
+
+- **Text embeddings** (`textEmbeddings`): a model turns each text into a
+  vector, and texts with similar meaning get nearby vectors.
+- **Speech to text** (`speechToText`): a model writes down what is said
+  in a stretch of audio (see the [transcripts ADR](../adr/transcripts.md)).
 
 The typed methods on `AiModels` and `AiEntrypoint` are:
 
@@ -3303,10 +3306,16 @@ The typed methods on `AiModels` and `AiEntrypoint` are:
 | `run` | `({ model, input })` → `{ output }`. Run one model on one input; `model` is the plugin's own model id |
 
 A listed model has a `modelId` (`[a-z0-9][a-z0-9._-]*`, at most 158
-bytes), a `task`, a `revision` and, for text embeddings, `dimensions`
-(numbers per vector, 1 to `MAX_AI_EMBED_DIMENSIONS`, 4096), `maxTokens`
-and the `languages` it has loaded. Callers name it
-`@<plugin id>/<model id>`.
+bytes), a `task`, a `revision`, the `languages` it has loaded and the
+facts of its task:
+
+- for text embeddings, `dimensions` (numbers per vector, 1 to
+  `MAX_AI_EMBED_DIMENSIONS`, 4096) and `maxTokens`;
+- for speech to text, `maxAudioMs` (the longest audio one run may carry,
+  1 to 60,000 milliseconds) and `wordTimes` (whether a reply carries the
+  time of each word).
+
+Callers name it `@<plugin id>/<model id>`.
 
 > [!IMPORTANT]
 > Vectors are comparable only within one revision. Change `revision`
@@ -3349,7 +3358,7 @@ export class Ai extends AiEntrypoint<Env> {
     };
   }
 
-  async run({ model, input }: AiRunParams): Promise<AiRunOk> {
+  async run({ model, input }: AiRunParams): Promise<AiRunResult> {
     if (model !== "tiny") throw new PluginError("not_found", `no model ${model}`);
     const vectors = input.textEmbeddings.texts.map(({ text }) => embed(text));
     return {
@@ -3371,6 +3380,52 @@ export class Ai extends AiEntrypoint<Env> {
 > with word-hash vectors. The first-party model plugin and Discover on
 > model vectors come next.
 
+#### Speech-to-text models
+
+The input of a speech-to-text run is `speechToText`:
+
+- `audio`: one channel of signed 16-bit little-endian samples at
+  `AI_SPEECH_SAMPLE_RATE_HZ` (16,000 a second). At least one sample, at
+  most `MAX_AI_SPEECH_AUDIO_BYTES` (1,920,000, which is 60 seconds) and no
+  longer than the model's `maxAudioMs`. `unpackSpeechSamples` reads it.
+  The caller decodes and cuts the audio; a model never receives a file.
+- `language`: a BCP 47 tag of the language spoken, when the caller knows
+  it.
+- `hints`: up to `MAX_AI_SPEECH_HINTS` (64) names and unusual words
+  likely to be said, each one line of at most `MAX_AI_SPEECH_HINT_BYTES`
+  (128). Use them as a prompt or to boost phrases, or ignore them.
+
+The output is `speechToText`:
+
+- `text`: what was said, as one line of at most `MAX_AI_SPEECH_TEXT_BYTES`
+  (16 KiB) with no control character. Audio with no speech is an empty
+  text, not an error.
+- `revision`, the same as the listing.
+- `words`: only from a model that lists `wordTimes`, each word of the
+  text with `startMs` and `endMs` from the start of the audio. At most
+  `MAX_AI_SPEECH_WORDS` (1024) words of at most `MAX_AI_SPEECH_WORD_BYTES`
+  (128); a word ends no earlier than it starts and no later than the
+  audio, and starts never go back.
+- `language`, when the model says which language it wrote, and
+  `confidence` from 1 (a guess) to 100 (certain), when it gives a figure.
+
+The host refuses a listing whose speech model has no `maxAudioMs`. A
+reply that breaks a rule above, or that carries vectors beside the text,
+fails the run as `unavailable`.
+
+```ts
+async run({ model, input }: AiRunParams): Promise<AiRunResult> {
+  if (model !== "ears") throw new PluginError("not_found", `no model ${model}`);
+  const { audio, language, hints } = input.speechToText;
+  const heard = transcribe(unpackSpeechSamples(audio), language, hints);
+  return {
+    output: {
+      speechToText: { text: heard.text, words: heard.words, revision: "sha256:0123abcd" },
+    },
+  };
+}
+```
+
 ### Calling models
 
 A plugin that lists tasks under [`[ai].calls`](manifest.md#ai-models) gets
@@ -3385,9 +3440,10 @@ const out = await env.AI.run("@library/text-embeddings", {
 // out.shape = [2, 384]; out.data[0] is the first vector
 ```
 
-- The model is `@<plugin id>/<model id>`, or the alias
-  `@library/text-embeddings` for the library's text-embedding model, so a
-  caller need not know which plugin is installed.
+- The model is `@<plugin id>/<model id>`, or a task alias for the model
+  the library chose (`@library/text-embeddings`,
+  `@library/speech-to-text`), so a caller need not know which plugin is
+  installed. An alias takes only its own task's input.
 - `text` is one text or a batch; `role` is `document` (the default) or
   `query`.
 - The answer has `shape`, `data` (one `number[]` per text), the full
@@ -3401,11 +3457,33 @@ budget, `deadline_exceeded` after 30 seconds, and `unavailable` when the
 model plugin failed or answered wrongly. A plugin cannot call a model it
 serves itself.
 
-A plugin instance may send 240 texts a minute through `AI`. That is
-enough to embed a search query or a handful of new items; work over a
-whole library belongs to the host's jobs.
+A speech-to-text run takes `audio` in place of `text`:
 
-Python authors call `await env.AI.run(model, text=[...], role="query")`.
+```ts
+const heard = await env.AI.run("@library/speech-to-text", {
+  audio: samples, // Int16Array at 16 kHz, one channel, at most 60 seconds
+  language: "en",
+  hints: ["Winston Smith", "Oceania"],
+});
+// heard.text = "Winston Smith walked home."; heard.words[0].startMs = 80
+```
+
+- `audio` is an `Int16Array` of samples, or a `Uint8Array` of their
+  little-endian bytes. Audio longer than the model's `maxAudioMs` is
+  refused with `invalid_params`, so cut long audio into stretches; about
+  25 seconds at a pause works well.
+- `language` and `hints` are optional, and a model may ignore them.
+- The answer has `text`, `words` (empty when the model lists no word
+  times), the full `model` name that ran and its `revision`, and
+  `language` and `confidence` when the model states them.
+
+A plugin instance may send 240 items a minute through `AI`: each text
+counts as one, and so does each run of audio. That is enough to embed a
+search query, a handful of new items or a short clip; work over a whole
+library belongs to the host's jobs.
+
+Python authors call `await env.AI.run(model, text=[...], role="query")`
+or `await env.AI.run(model, audio=samples, language="en", hints=[...])`.
 Native guests receive the binding as `Bindings.ai` and send `AiRunParams`.
 
 ### Observability destinations

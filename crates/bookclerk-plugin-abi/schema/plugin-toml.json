@@ -379,8 +379,8 @@
   "$defs": {
     "AiTask": {
       "type": "string",
-      "enum": ["textEmbeddings"],
-      "description": "What a model does: textEmbeddings turns each text into one vector."
+      "enum": ["textEmbeddings", "speechToText"],
+      "description": "What a model does: textEmbeddings turns each text into one vector; speechToText writes down what is said in a stretch of audio."
     },
     "NotifierAddressField": {
       "type": "object",

@@ -414,6 +414,30 @@ export const MAX_AI_EMBED_DIMENSIONS = 4096 as const;
 /** Most language tags on one `AiModel`. */
 export const MAX_AI_LANGUAGES = 64 as const;
 
+/** Samples per second of the audio in an `AiSpeechToTextInput`. */
+export const AI_SPEECH_SAMPLE_RATE_HZ = 16000 as const;
+
+/**
+ * Longest audio in one `AiSpeechToTextInput`, in bytes: 60 seconds of
+ * 16-bit samples at `aiSpeechSampleRateHz`.
+ */
+export const MAX_AI_SPEECH_AUDIO_BYTES = 1920000 as const;
+
+/** Most hints in one `AiSpeechToTextInput`. */
+export const MAX_AI_SPEECH_HINTS = 64 as const;
+
+/** Longest hint in an `AiSpeechToTextInput`, in UTF-8 bytes. */
+export const MAX_AI_SPEECH_HINT_BYTES = 128 as const;
+
+/** Longest `AiSpeechToTextOutput.text`, in UTF-8 bytes. */
+export const MAX_AI_SPEECH_TEXT_BYTES = 16384 as const;
+
+/** Most words in one `AiSpeechToTextOutput`. */
+export const MAX_AI_SPEECH_WORDS = 1024 as const;
+
+/** Longest `AiSpeechWord.text`, in UTF-8 bytes. */
+export const MAX_AI_SPEECH_WORD_BYTES = 128 as const;
+
 /** Most entries in `MetadataFileRenderParams.audioFiles`. */
 export const MAX_METADATA_AUDIO_FILES = 4096 as const;
 
@@ -1152,7 +1176,7 @@ export type NotifyCheckOutcome = (typeof NOTIFY_CHECK_OUTCOMES)[number];
  *
  * Ordinal-ordered `AiTask` wire names (index = Cap'n Proto ordinal).
  */
-export const AI_TASKS = ["textEmbeddings"] as const;
+export const AI_TASKS = ["textEmbeddings", "speechToText"] as const;
 
 /** Union of `AI_TASKS` wire names. */
 export type AiTask = (typeof AI_TASKS)[number];

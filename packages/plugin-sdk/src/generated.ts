@@ -5943,9 +5943,19 @@ export interface AiModel {
   maxTokens?: number;
   /**
    * BCP 47 tags of the languages the model is loaded for, at most
-   * `maxAiLanguages`; empty when it has no language packs.
+   * `maxAiLanguages`; empty when it has no language packs. For speech to
+   * text, the languages the model transcribes; empty when it does not say.
    */
   languages: string[];
+  /**
+   * Speech to text: longest audio one run takes, in milliseconds, at most
+   * the length `maxAiSpeechAudioBytes` holds. A caller cuts longer audio
+   * into pieces.
+   * Omitted when absent (wire zero value).
+   */
+  maxAudioMs?: number;
+  /** Speech to text: whether a reply carries `AiSpeechToTextOutput.words`. */
+  wordTimes: boolean;
 }
 
 /** Success payload of `AiModels.models`. */
@@ -5993,6 +6003,75 @@ export interface AiTextEmbeddingsOutput {
   fallbacks: number[];
 }
 
+/** Input of the `speechToText` task: one stretch of audio. */
+export interface AiSpeechToTextInput {
+  /**
+   * The audio: one channel of signed 16-bit little-endian samples at
+   * `aiSpeechSampleRateHz`. At least one sample, a whole number of
+   * samples, at most `maxAiSpeechAudioBytes` and no longer than the
+   * model's `AiModel.maxAudioMs`.
+   */
+  audio: Uint8Array;
+  /**
+   * BCP 47 tag of the language spoken, when the caller knows it. Empty
+   * lets the model decide. A model may ignore it.
+   * Omitted when absent (wire zero value).
+   */
+  language?: string;
+  /**
+   * Names and unusual words likely to be spoken (an author, a character),
+   * to help the model spell them. At most `maxAiSpeechHints`, each 1 to
+   * `maxAiSpeechHintBytes` bytes with no control character. A model may
+   * ignore them.
+   */
+  hints: string[];
+}
+
+/** One word of an `AiSpeechToTextOutput`, with when it was spoken. */
+export interface AiSpeechWord {
+  /**
+   * The word as written, with any punctuation attached to it: 1 to
+   * `maxAiSpeechWordBytes` bytes, no control character.
+   */
+  text: string;
+  /** When the word starts, in milliseconds from the start of the audio. */
+  startMs: number;
+  /**
+   * When the word ends, in milliseconds from the start of the audio; not
+   * before `startMs` and not after the end of the audio.
+   */
+  endMs: number;
+}
+
+/** Output of the `speechToText` task. */
+export interface AiSpeechToTextOutput {
+  /**
+   * What was said, as one line: at most `maxAiSpeechTextBytes` bytes, no
+   * control character. Empty when the audio holds no speech.
+   */
+  text: string;
+  /**
+   * The words of `text` in spoken order, at most `maxAiSpeechWords`, with
+   * start times that never go back. Empty when the model's
+   * `AiModel.wordTimes` is false.
+   */
+  words: AiSpeechWord[];
+  /**
+   * BCP 47 tag of the language the model wrote; empty when it does not
+   * say.
+   * Omitted when absent (wire zero value).
+   */
+  language?: string;
+  /** `AiModel.revision` of the model that wrote the text. */
+  revision: string;
+  /**
+   * How sure the model is of the text, 1 (a guess) to 100 (certain); absent
+   * when the model gives no figure.
+   * Omitted when absent (wire zero value).
+   */
+  confidence?: number;
+}
+
 /**
  * Input to one model run: one field per `AiTask`, and exactly one is set
  * (the others are null). A new task appends a field.
@@ -6000,6 +6079,8 @@ export interface AiTextEmbeddingsOutput {
 export interface AiInput {
   /** `textEmbeddings` task. */
   textEmbeddings: AiTextEmbeddingsInput;
+  /** `speechToText` task. */
+  speechToText: AiSpeechToTextInput;
 }
 
 /**
@@ -6009,6 +6090,8 @@ export interface AiInput {
 export interface AiOutput {
   /** `textEmbeddings` task. */
   textEmbeddings: AiTextEmbeddingsOutput;
+  /** `speechToText` task. */
+  speechToText: AiSpeechToTextOutput;
 }
 
 /** Params of `AiModels.run` and `AiRunner.run`. */
