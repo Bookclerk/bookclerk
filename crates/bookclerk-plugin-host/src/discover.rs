@@ -760,7 +760,10 @@ fn push_occupancy_manifest(
         Ok(command) => command,
         Err(_) => root.to_path_buf(),
     };
-    let plugin = DiscoveredPlugin::for_test(manifest, root.to_path_buf(), command);
+    // The identity comes from the resolved folder, as in `discover_plugins`: a
+    // `..` in the configured spelling has no key.
+    let mut plugin = DiscoveredPlugin::for_test(manifest, root.canonicalize()?, command);
+    plugin.root = root.to_path_buf();
     let key = plugin.plugin_key().canonical().to_string();
     if let Some(first_path) = seen.get(&key) {
         return Err(PluginError::message(format!(
@@ -1384,6 +1387,15 @@ binding = "DB"
         for plugin in &expected {
             assert!(found.contains(plugin), "{plugin:?} in {found:?}");
         }
+
+        // A folder may be configured with a `..` in it.
+        let spelled = Config {
+            paths: Some(bookclerk_config::Paths::from_files_dir(
+                tmp.path().join("plugins").join(".."),
+            )),
+            ..Config::default()
+        };
+        assert_eq!(installed_plugin_names(&spelled).unwrap(), found);
 
         // A receipt that cannot be read costs only its own package its name.
         fs::write(installed.join("receipt.json"), b"{not-json").unwrap();

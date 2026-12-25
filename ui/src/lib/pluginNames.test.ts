@@ -66,6 +66,32 @@ describe("namePluginKeys", () => {
   });
 });
 
+describe("a key with unusual characters in a longer text", () => {
+  it.each([
+    ["path:file:///opt/Bookclerk%20(test)/plugins/echo", "echo"],
+    ["path:file:///opt/plugins/echo%20(test)", "echo (test)"],
+    ["path:file:///opt/a,b;c/echo", "echo"],
+  ])("names %s whole", (key, name) => {
+    expect(namePluginKeys(`(${key}), again ${key}.`)).toBe(`(${name}), again ${name}.`);
+    expect(namePluginKeys(`${key},${key};${key}`)).toBe(`${name},${name};${name}`);
+    expect(namePluginKeys(`error: ${key}: gone`, new Map([[key, "Echo"]]))).toBe(
+      "error: Echo: gone",
+    );
+  });
+
+  it("finds a known key with a quote in it, and none inside another key", () => {
+    const quoted = "path:file:///opt/Sam's/echo";
+    const names = new Map([
+      [quoted, "Echo"],
+      ["path:file:///opt/plugins/shop", "Shop"],
+    ]);
+    expect(namePluginKeys(`plugin '${quoted}' stopped`, names)).toBe("plugin 'Echo' stopped");
+    expect(namePluginKeys("path:file:///opt/plugins/shop-two stopped", names)).toBe(
+      "shop-two stopped",
+    );
+  });
+});
+
 describe("pluginsNamed", () => {
   it("finds every reference a name stands for", () => {
     expect(pluginsNamed(" graphicaudio ", NAMES, true)).toEqual([

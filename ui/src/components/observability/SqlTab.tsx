@@ -14,7 +14,7 @@ const SQL_ROWS = 200;
  * SQL: a query of the reader's own over the range.
  *
  * @param props - `sql` ran last, and is in the address (empty for none);
- *   `suggestion` is what the box starts with then; `onRun` runs another;
+ *   `suggestion` is what the box starts with then (empty until it is known); `onRun` runs another;
  *   `active` is whether the tab shows.
  */
 export function SqlTab({

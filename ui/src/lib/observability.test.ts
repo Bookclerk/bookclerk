@@ -193,6 +193,10 @@ describe("a filter on a plugin", () => {
     expect(sql("is", "Echo")).toBe(`(plugin IN ('Echo') OR ${ends})`);
     expect(sql("is not", "Echo")).toBe(`(plugin IS NULL OR NOT (plugin IN ('Echo') OR ${ends}))`);
     expect(sql("is", "My Echo")).toContain("ends_with(lower(plugin), '/my%20echo')");
+    expect(sql("is", "shop#1")).toContain("ends_with(lower(plugin), '/shop%231')");
+    expect(sql("contains", "My Echo")).toBe(
+      "(strpos(plugin, 'My Echo') > 0 OR strpos(plugin, 'My%20Echo') > 0)",
+    );
     // A scoped package is named whole.
     expect(sql("is", "@me/shop")).toBe(
       "(plugin IN ('@me/shop') OR ends_with(lower(plugin), '#@me/shop'))",

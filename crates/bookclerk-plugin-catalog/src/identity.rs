@@ -610,11 +610,10 @@ pub fn plugin_key_short_name(reference: &str) -> Cow<'_, str> {
     }
     match scheme {
         // The folder is written as a file address, with its spaces encoded.
-        ProvenanceScheme::Path => url::Url::parse(source)
-            .ok()
-            .and_then(|folder| folder.to_file_path().ok())
-            .and_then(|folder| Some(folder.file_name()?.to_string_lossy().into_owned()))
-            .map_or(Cow::Borrowed(last), Cow::Owned),
+        // It may be another system's, so it is not read as a path of this one.
+        ProvenanceScheme::Path => percent_encoding::percent_decode_str(last)
+            .decode_utf8()
+            .unwrap_or(Cow::Borrowed(last)),
         ProvenanceScheme::Cargo
         | ProvenanceScheme::Npm
         | ProvenanceScheme::Pypi
@@ -830,6 +829,8 @@ mod tests {
         for (key, name) in [
             ("path:file:///opt/bookclerk/plugins/audible", "audible"),
             ("path:file:///home/me/my%20plugins/an%20echo/", "an echo"),
+            ("path:file:///C:/plugins/shop%231", "shop#1"),
+            ("path:file:///srv/50%", "50%"),
             ("path:/srv/libro#libro", "libro"),
             ("path:file:///", "plugin"),
             ("platform:bookclerk/discord-bot", "discord-bot"),

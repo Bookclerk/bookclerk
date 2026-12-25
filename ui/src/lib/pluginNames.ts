@@ -18,9 +18,49 @@ export const NO_PLUGIN_NAMES: PluginNames = new Map();
 /** A whole plugin key: its scheme, where it is from, and its package if it has one. */
 const PLUGIN_KEY = /^(path|platform|cargo|npm|pypi|registry):([^#]*)(?:#(.*))?$/s;
 
-/** A plugin key inside a longer text. */
+/** A plugin key inside a longer text: up to a space, a quote or the next key of a list. */
 const KEY_IN_TEXT =
-  /\b(?:(?:path|cargo|npm|pypi|registry):(?:file|https?):\/\/[^\s"'`<>\\,;()]+|platform:bookclerk\/[\w.-]+)/g;
+  /\b(?:(?:path|cargo|npm|pypi|registry):(?:file|https?):\/\/(?:(?![,;](?:path|platform|cargo|npm|pypi|registry):)[^\s"'`<>\\])+|platform:bookclerk\/[\w.-]+)/g;
+
+/** What cannot follow a whole key: more of its last part. */
+const MORE_OF_KEY = /^(?:[\w%/~+@-]|\.\w)/;
+
+/**
+ * A text with the keys the server names replaced, wherever they stand.
+ *
+ * @param text - Any text.
+ * @param names - The names the server gave.
+ * @returns The text with those keys named.
+ */
+function nameKnownKeys(text: string, names: PluginNames): string {
+  // The longest first, since one key may start another.
+  const keys = [...names.keys()]
+    .filter((reference) => PLUGIN_KEY.test(reference) && text.includes(reference))
+    .sort((a, b) => b.length - a.length);
+  return keys.reduce((out, key) => {
+    const [first = "", ...rest] = out.split(key);
+    return rest.reduce(
+      (done, after) => done + (MORE_OF_KEY.test(after) ? key : names.get(key)) + after,
+      first,
+    );
+  }, text);
+}
+
+/**
+ * A key without the punctuation of the sentence it stands in.
+ *
+ * @param found - The key and what follows it, up to a space or a quote.
+ * @returns The key; a bracket closed at its end is its own if it opens in it.
+ */
+function trimmedKey(found: string): string {
+  let key = found;
+  for (;;) {
+    const last = key.slice(-1);
+    const opened = key.split("(").length >= key.split(")").length;
+    if (!/[.:!?\]},;)]/.test(last) || (last === ")" && opened)) return key;
+    key = key.slice(0, -1);
+  }
+}
 
 /**
  * The last part of a path or an address.
@@ -74,9 +114,8 @@ export function pluginLabel(reference: string, names: PluginNames = NO_PLUGIN_NA
 export function namePluginKeys(text: string, names: PluginNames = NO_PLUGIN_NAMES): string {
   return (
     names.get(text) ??
-    text.replace(KEY_IN_TEXT, (found) => {
-      // The punctuation after a key is the sentence's.
-      const key = found.replace(/[.:!?\]}]+$/, "");
+    nameKnownKeys(text, names).replace(KEY_IN_TEXT, (found) => {
+      const key = trimmedKey(found);
       return pluginLabel(key, names) + found.slice(key.length);
     })
   );
@@ -100,6 +139,20 @@ export function pluginsNamed(typed: string, names: PluginNames, whole: boolean):
       return whole ? lower === wanted : lower.includes(wanted);
     })
     .map(([reference]) => reference);
+}
+
+/**
+ * A folder's name as its address writes it.
+ *
+ * @param name - The name, or a part of it.
+ * @returns The name encoded, as `file:` addresses are on the server.
+ */
+export function encodedFolder(name: string): string {
+  return encodeURI(name)
+    .replaceAll("#", "%23")
+    .replaceAll("?", "%3F")
+    .replaceAll("%5B", "[")
+    .replaceAll("%5D", "]");
 }
 
 /** How the keys end whose plugins go by one short name. */
@@ -126,7 +179,7 @@ export function shortNameEndings(typed: string, names: PluginNames): ShortNameEn
   // An address has its spaces and the like encoded, and its last part no slash.
   const folders = wanted.includes("/")
     ? []
-    : [...new Set([`/${wanted}`, `/${encodeURI(wanted).toLowerCase()}`])];
+    : [...new Set([`/${wanted}`, `/${encodedFolder(typed.trim()).toLowerCase()}`])];
   const except = [...names]
     .filter(
       ([reference, name]) =>

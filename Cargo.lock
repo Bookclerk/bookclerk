@@ -2284,6 +2284,7 @@ dependencies = [
  "flate2",
  "fs4 1.1.1",
  "hex",
+ "percent-encoding",
  "serde",
  "serde_json",
  "sha2 0.11.3",

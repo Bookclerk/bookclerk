@@ -10,6 +10,7 @@ import dashboards from "@/lib/observability-dashboards.json";
 import {
   NO_PLUGIN_NAMES,
   pluginsNamed,
+  encodedFolder,
   shortNameEndings,
   type PluginNames,
 } from "@/lib/pluginNames";
@@ -260,8 +261,12 @@ function pluginSql(column: string, op: FilterOp, raw: string, names: PluginNames
       return op === "is" ? found : `(${column} IS NULL OR NOT ${found})`;
     }
     case "contains": {
-      const part = `strpos(${column}, ${sqlLiteral(raw)}) > 0`;
-      return named.length ? `(${part} OR ${listed(named)})` : part;
+      // A folder's name is encoded in its key.
+      const parts = [...new Set([raw, encodedFolder(raw)])].map(
+        (part) => `strpos(${column}, ${sqlLiteral(part)}) > 0`,
+      );
+      if (named.length) parts.push(listed(named));
+      return parts.length > 1 ? `(${parts.join(" OR ")})` : (parts[0] ?? null);
     }
     case "at least":
     case "at most":

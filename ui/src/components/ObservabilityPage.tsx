@@ -154,6 +154,8 @@ export function ObservabilityPage({ onLogout, nav }: { onLogout: () => void; nav
   const [view, open] = useAddress();
   const range = timeRange(view.range);
   const names = useReadPluginNames();
+  // A filter on a plugin finds nothing by its name before the names are read.
+  const waits = names === null && view.builder.filters.some((filter) => filter.field === "plugin");
   const openTrace = (trace: string) => open({ tab: "trace", trace }, "push");
   const shared = (tab: ObservabilityTab) => ({
     active: view.tab === tab,
@@ -176,7 +178,7 @@ export function ObservabilityPage({ onLogout, nav }: { onLogout: () => void; nav
       <SqlTab
         {...shared("sql")}
         sql={view.sql}
-        suggestion={listSql(view.builder, names ?? NO_PLUGIN_NAMES)}
+        suggestion={waits ? "" : listSql(view.builder, names ?? NO_PLUGIN_NAMES)}
         onRun={(sql) => open({ sql }, "push")}
         onOpenTrace={openTrace}
       />
