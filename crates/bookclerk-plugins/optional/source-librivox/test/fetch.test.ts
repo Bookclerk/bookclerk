@@ -5,6 +5,10 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, mock, test } from "node:test";
 
 import type { FetchTitleParams } from "@bookclerk/plugin-sdk/workerd";
+import {
+  answerStep,
+  responseValidator,
+} from "../node_modules/@bookclerk/plugin-sdk/dist/fetch-stream.js";
 
 const { chapterMarkers, fetchTitle, qualityOf } = await import("../src/fetch.ts");
 const client = await import("../src/client.ts");
@@ -127,6 +131,43 @@ test("a download resumes only the version it began with", async () => {
     await file.body();
   }
   assert.deepEqual(seen.ranges.slice(2), ["bytes=500-", null]);
+});
+
+test("the SDK accepts the archive's answer to a resumed download", async () => {
+  // What the SDK does with the answer, whose ETag is never the listed MD5.
+  const resumed = async (status: number, range?: string) => {
+    client.resetClient();
+    serve((url) => {
+      if (url.hostname === "librivox.org") return { books: [EMMA] };
+      if (url.pathname.startsWith("/metadata/")) return ITEM;
+      const headers = new Headers({ etag: '"451ecdff-9e59a3"' });
+      if (range !== undefined) headers.set("content-range", range);
+      return new Response("audio", { status, headers });
+    });
+    const got = await fetchTitle(
+      wanted("86", [{ key: "part-0001", offset: 500, validator: MD5 }]),
+      "128",
+    );
+    const body = got.files[0]?.body;
+    assert.ok(typeof body === "function");
+    const answer = await body();
+    assert.ok(answer instanceof Response);
+    assert.equal(await answer.clone().text(), "audio");
+    mock.restoreAll();
+    return answerStep(
+      {
+        status: answer.status,
+        contentRange: answer.headers.get("content-range"),
+        validator: responseValidator(answer),
+      },
+      500,
+      MD5,
+    );
+  };
+  assert.deepEqual(await resumed(206, "bytes 500-1999/2000"), { kind: "body", length: 1500 });
+  assert.deepEqual(await resumed(200), { kind: "skip", count: 500 });
+  // A file of another size is another version.
+  assert.equal((await resumed(206, "bytes 500-2999/3000")).kind, "fail");
 });
 
 test("chapters are left out when a length before the last is unknown", () => {

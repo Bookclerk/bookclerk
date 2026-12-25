@@ -104,6 +104,25 @@ export function chapterMarkers(
 }
 
 /**
+ * The archive's answer to a request for the rest of a file, named by the MD5
+ * the reply gives the file. The SDK refuses a resumed answer whose own
+ * validator is another one, and the archive's ETag always is.
+ *
+ * @param mp3 - The file, as the archive listed it moments ago.
+ * @param answer - The archive's answer.
+ * @returns The answer with the MD5 as its validator; unchanged, so the SDK
+ *   refuses it, when it is about a file of another size.
+ */
+function restOf(mp3: ArchiveMp3, answer: Response): Response {
+  if (mp3.md5 === undefined) return answer;
+  const total = /\/([0-9]{1,15})$/.exec(answer.headers.get("content-range") ?? "")?.[1];
+  if (total !== undefined && mp3.size !== undefined && Number(total) !== mp3.size) return answer;
+  const headers = new Headers(answer.headers);
+  headers.set("etag", mp3.md5);
+  return new Response(answer.body, { status: answer.status, headers });
+}
+
+/**
  * One file of the reply.
  *
  * @param params - The host's fetch request, which says what it holds.
@@ -130,7 +149,10 @@ function partFile(
     ...held,
     // The archive's ETag is not the MD5 it lists, so an `If-Range` with that
     // would always start the file over; the MD5 was compared already.
-    body: () => fetch(url, startOffset > 0 ? { headers: { range: `bytes=${startOffset}-` } } : {}),
+    body: async () =>
+      startOffset > 0
+        ? restOf(part.mp3, await fetch(url, { headers: { range: `bytes=${startOffset}-` } }))
+        : fetch(url),
   };
   if (section.title !== undefined) file.title = section.title;
   if (durationMs !== undefined) file.durationMs = durationMs;
