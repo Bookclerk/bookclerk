@@ -795,6 +795,23 @@ class Ai extends AiEntrypoint {
           unlinked: await PATRONS.unlink("9"),
         };
       }
+      // So do `env.LIBRARY` and `env.DISCOVER`.
+      if (this.env.LIBRARY) {
+        const { LIBRARY, DISCOVER } = this.env;
+        const book = { asin: "B0X" };
+        calls.library = {
+          parts: [Object.keys(LIBRARY), Object.keys(DISCOVER)],
+          walked: await LIBRARY.books.search(),
+          book: await LIBRARY.books.get({ book }),
+          names: await LIBRARY.books.names({ kind: "series", limit: 5 }),
+          downloads: await LIBRARY.downloads.list(),
+          failed: await LIBRARY.downloads.list({ state: "failed" }),
+          asked: await LIBRARY.downloads.request({ book, forPatron: "7" }),
+          stores: await DISCOVER.search({ query: "wolf" }),
+          shelves: await DISCOVER.shelves.list("7"),
+          shelf: await DISCOVER.shelves.get({ patronId: "7", shelfId: "new" }),
+        };
+      }
       // `env.AI` round-trips through the adapter's ai grant.
       calls.aiRun = await this.env.AI.run("@library/text-embeddings", {
         text: "a query",
@@ -1089,6 +1106,26 @@ const granted = {
       body: init.body,
     });
     if (u.pathname === "/progress") return new Response(null, { status: 200 });
+    if (u.pathname.startsWith("/library/") || u.pathname.startsWith("/discover/")) {
+      (this.library ??= []).push({
+        path: u.pathname,
+        auth: init.headers?.Authorization,
+        body: JSON.parse(init.body),
+      });
+      const books = { books: [{ title: u.pathname }] };
+      return Response.json(
+        {
+          "/library/search": books,
+          "/library/get": { workId: "w1" },
+          "/library/names": { names: [] },
+          "/library/downloads": { downloads: [] },
+          "/library/request": { outcome: "queued" },
+          "/discover/search": books,
+          "/discover/shelves": { shelves: [{ shelfId: "new", title: "New", books: 3 }] },
+          "/discover/shelf": books,
+        }[u.pathname],
+      );
+    }
     if (u.pathname.startsWith("/activity/") || u.pathname.startsWith("/patrons/")) {
       const body = JSON.parse(init.body);
       (this.activity ??= []).push({
@@ -3208,12 +3245,12 @@ const jobParams = (commandType) => ({
     input: { textEmbeddings: { texts: [{ text: "a query", role: "query" }] } },
   });
 
-  // The activity token becomes `env.ACTIVITY` and `env.PATRONS`, with the
+  // The bindings token becomes `env.ACTIVITY` and `env.PATRONS`, with the
   // parts the approved scopes name.
   assert.equal(calls.activity, undefined, "no token, no binding");
   const activityCtx = JSON.stringify({
     ...JSON.parse(aiCtx),
-    activityToken: "acttok",
+    bindingsToken: "bindtok",
     scopes: ["activity.wishlist:write", "activity.progress:read", "patrons:read", "patrons:write"],
   });
   assert.equal((await run("tiny", ["call"], activityCtx)).kind, "ok");
@@ -3228,7 +3265,7 @@ const jobParams = (commandType) => ({
     linked: ["7", undefined],
     unlinked: undefined,
   });
-  assert.ok(granted.activity.every((r) => r.auth === "Bearer acttok"));
+  assert.ok(granted.activity.every((r) => r.auth === "Bearer bindtok"));
   const book = { asin: "B0X" };
   assert.deepEqual(
     granted.activity.map((r) => [r.path, r.body]),
@@ -3244,6 +3281,50 @@ const jobParams = (commandType) => ({
       ["/patrons/linked", { externalId: "known" }],
       ["/patrons/linked", { externalId: "other" }],
       ["/patrons/unlink", { externalId: "9" }],
+    ],
+  );
+
+  // The same token becomes `env.LIBRARY` and `env.DISCOVER`.
+  assert.equal(calls.library, undefined, "no scope of theirs, no binding");
+  const libraryCtx = JSON.stringify({
+    ...JSON.parse(aiCtx),
+    bindingsToken: "bindtok",
+    scopes: [
+      "library.books:read",
+      "library.downloads:write",
+      "discover.search:read",
+      "discover.shelves:read",
+    ],
+  });
+  assert.equal((await run("tiny", ["call"], libraryCtx)).kind, "ok");
+  assert.deepEqual(calls.library, {
+    parts: [
+      ["books", "downloads"],
+      ["search", "shelves"],
+    ],
+    walked: { books: [{ title: "/library/search" }] },
+    book: { workId: "w1" },
+    names: { names: [] },
+    downloads: { downloads: [] },
+    failed: { downloads: [] },
+    asked: "queued",
+    stores: { books: [{ title: "/discover/search" }] },
+    shelves: [{ shelfId: "new", title: "New", books: 3 }],
+    shelf: { books: [{ title: "/discover/shelf" }] },
+  });
+  assert.ok(granted.library.every((r) => r.auth === "Bearer bindtok"));
+  assert.deepEqual(
+    granted.library.map((r) => [r.path, r.body]),
+    [
+      ["/library/search", {}],
+      ["/library/get", { book }],
+      ["/library/names", { kind: "series", limit: 5 }],
+      ["/library/downloads", { state: "all" }],
+      ["/library/downloads", { state: "failed" }],
+      ["/library/request", { book, forPatron: "7" }],
+      ["/discover/search", { query: "wolf" }],
+      ["/discover/shelves", { patronId: "7" }],
+      ["/discover/shelf", { patronId: "7", shelfId: "new" }],
     ],
   );
 

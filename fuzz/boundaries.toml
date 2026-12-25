@@ -484,6 +484,13 @@ input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.library_route]
+crate = "bookclerk-workerd"
+boundary = "A workerd plugin's env.LIBRARY and env.DISCOVER calls: the /library/<op> and /discover/<op> JSON bodies"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.webhook_route]
 crate = "bookclerk-workerd"
 boundary = "A workerd isolate's env.WEBHOOKS calls on the granted reverse channel: the POST /webhooks/<op> JSON body for url, pull and ack"

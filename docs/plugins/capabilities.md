@@ -515,9 +515,11 @@ operator approves them as scopes, which group events into plain sentences.
 The consent screen shows them under **What it learns and sends**.
 
 A plugin can also look things up and change them, through
-[`env.ACTIVITY`](abi.md#what-patrons-do-envactivity) and
-[`env.PATRONS`](abi.md#patrons-and-their-outside-accounts-envpatrons). Its
-[`[bindings]`](manifest.md#bindings-what-patrons-do) rows ask for the same
+[`env.ACTIVITY`](abi.md#what-patrons-do-envactivity),
+[`env.PATRONS`](abi.md#patrons-and-their-outside-accounts-envpatrons),
+[`env.LIBRARY`](abi.md#what-the-library-has-envlibrary) and
+[`env.DISCOVER`](abi.md#stores-and-recommendations-envdiscover). Its
+[`[bindings]`](manifest.md#bindings-calls-into-the-library) rows ask for the same
 scopes: `:read` covers an area's events and its lookups, `:write` its
 changes. Neither includes the other.
 
@@ -532,6 +534,8 @@ changes. Neither includes the other.
 | `activity.ratings:read` | How books are rated | `rating_saved`, `rating_removed` |
 | `activity.reviews:read` | Which books are reviewed, without the text | `review_saved`, `review_removed` |
 | `patrons:read` | The names of all patrons | None: a lookup |
+| `discover.search:read` | Books in the connected stores | None: a lookup |
+| `discover.shelves:read` | What the library recommends to each patron | None: a lookup |
 | `plugins.<event>:read` | An event other plugins send, from any plugin or, as `plugins.<event>@<plugin key>:read`, from one | That event |
 | `plugins.<event>:write` | Nothing: the plugin sends this event, and other plugins can receive it | That event |
 
@@ -544,6 +548,7 @@ These let a plugin change something:
 | `activity.progress:write` | Change how far any patron is in a book, and which shelf it is on |
 | `activity.ratings:write` | Rate books for any patron |
 | `activity.reviews:write` | Write and remove reviews for any patron, which are never posted to a store |
+| `library.downloads:write` | Ask for downloads of books that accounts here hold |
 | `patrons:write` | Link patrons to their accounts elsewhere, once they confirm it |
 
 > [!WARNING]
@@ -554,7 +559,7 @@ These let a plugin change something:
 
 **Who it is about** is a scope of its own: `activity.wishlist.identity:read`
 adds the patron to `activity.wishlist:read`. Every scope above but
-`library.books`, `patrons` and `:write` has one. Without it the host removes names
+`library.books`, `patrons`, `discover` and `:write` has one. Without it the host removes names
 before the plugin gets the event or the entry it looked up (see
 [Who an event is about](abi.md#who-an-event-is-about)). Turning down a scope
 also turns down its identity.
@@ -562,7 +567,8 @@ also turns down its identity.
 > [!NOTE]
 > In a small household, "a book was finished" can point to one person even
 > without a name. That is why the consent screen marks every `activity` scope
-> as sensitive.
+> as sensitive. `discover.shelves` is marked too: a shelf says what a patron
+> likes.
 
 **Required and optional.** A scope is optional unless the manifest says
 otherwise:

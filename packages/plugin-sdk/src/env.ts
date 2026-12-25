@@ -8,6 +8,7 @@
  */
 
 import type { ActivityBinding, PatronsBinding } from "./activity.js";
+import type { DiscoverBinding, LibraryBinding } from "./library.js";
 import type { DatabaseBinding } from "./db-execute.js";
 import type { OriginBinding } from "./origin.js";
 import type {
@@ -811,6 +812,10 @@ export interface BookclerkEnv {
   ACTIVITY?: ActivityBinding;
   /** `[bindings.patrons]`: who the patrons are. */
   PATRONS?: PatronsBinding;
+  /** `[bindings.library.*]`: what the library has, and asking for downloads. */
+  LIBRARY?: LibraryBinding;
+  /** `[bindings.discover.*]`: books in the stores and recommendations. */
+  DISCOVER?: DiscoverBinding;
   /** `[oauth]` browser sign-in: the host serves it, so the surface is reserved. */
   OAUTH?: unknown;
   /**

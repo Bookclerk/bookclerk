@@ -316,6 +316,25 @@ export const MAX_PATRON_EXTERNAL_ID_BYTES = 256 as const;
 export const MAX_PATRON_LINK_LABEL_BYTES = 128 as const;
 
 /**
+ * Most `Library` calls one plugin session may make in a minute; later calls
+ * answer `rate_limited`.
+ */
+export const LIBRARY_CALLS_PER_MINUTE = 120 as const;
+
+/**
+ * Most `Discover` calls one plugin session may make in a minute; later calls
+ * answer `rate_limited`. Lower than the others because a search asks the
+ * stores.
+ */
+export const DISCOVER_CALLS_PER_MINUTE = 20 as const;
+
+/** Most books in one `StoreBookPage`; also what a `limit` of 0 asks for. */
+export const MAX_STORE_BOOK_PAGE = 48 as const;
+
+/** Longest `BookSearch.query` or `StoreSearch.query`, in UTF-8 bytes. */
+export const MAX_SEARCH_TEXT_BYTES = 256 as const;
+
+/**
  * Most data points one invocation may write across all its
  * `MetricsDataset` bindings; later writes answer `limit_exceeded`.
  */
@@ -1240,6 +1259,38 @@ export const PERSONAL_WRITE_STATUSS = ["unknown", "applied", "refused", "failed"
 
 /** Union of `PERSONAL_WRITE_STATUSS` wire names. */
 export type PersonalWriteStatus = (typeof PERSONAL_WRITE_STATUSS)[number];
+
+/**
+ * How far the download of an edition is. A download just asked for shows once
+ * its account's pace lets it start; until then the edition keeps the state of
+ * the attempt before, or has none.
+ *
+ * Ordinal-ordered `DownloadState` wire names (index = Cap'n Proto ordinal).
+ */
+export const DOWNLOAD_STATES = ["queued", "downloading", "acquired", "failed"] as const;
+
+/** Union of `DOWNLOAD_STATES` wire names. */
+export type DownloadState = (typeof DOWNLOAD_STATES)[number];
+
+/**
+ * Which downloads `Library.downloads` answers.
+ *
+ * Ordinal-ordered `DownloadFilter` wire names (index = Cap'n Proto ordinal).
+ */
+export const DOWNLOAD_FILTERS = ["all", "queued", "downloading", "acquired", "failed"] as const;
+
+/** Union of `DOWNLOAD_FILTERS` wire names. */
+export type DownloadFilter = (typeof DOWNLOAD_FILTERS)[number];
+
+/**
+ * What came of asking for a download.
+ *
+ * Ordinal-ordered `DownloadAskOutcome` wire names (index = Cap'n Proto ordinal).
+ */
+export const DOWNLOAD_ASK_OUTCOMES = ["queued", "unchanged"] as const;
+
+/** Union of `DOWNLOAD_ASK_OUTCOMES` wire names. */
+export type DownloadAskOutcome = (typeof DOWNLOAD_ASK_OUTCOMES)[number];
 
 /**
  * Universal database cell/parameter domain. Engine-native arrays, enums,

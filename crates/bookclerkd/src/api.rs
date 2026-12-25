@@ -7456,6 +7456,139 @@ fn feed_visibility(scope_revision: Option<i64>, prices: bool) -> String {
     format!("{scope}:{prices}")
 }
 
+/// Whether the library holds no book and nobody wishes for one, so there is
+/// nothing to recommend from.
+///
+/// # Errors
+///
+/// The library read error.
+async fn nothing_to_recommend_from(library: &LibraryStore) -> anyhow::Result<bool> {
+    Ok(!library.has_held_titles().await?
+        && !library.has_title_requests(RequestStatus::Open).await?)
+}
+
+/// A feed without shelves.
+fn empty_feed(state: bookclerk_discover::FeedState) -> bookclerk_discover::DiscoverFeed {
+    bookclerk_discover::DiscoverFeed {
+        shelves: Vec::new(),
+        shelf_kinds: bookclerk_discover::shelf_kind_catalog(),
+        state: Some(state),
+        computed_at: None,
+        visibility: None,
+    }
+}
+
+/// Reads a subject's stored Discover feed for `window`, and queues a fetch
+/// or ranking when the stored data is missing or stale.
+///
+/// # Arguments
+///
+/// * `library` - The library.
+/// * `subject` - Whose feed.
+/// * `disabled_shelves` - The shelves they hide.
+/// * `window` - Which part.
+/// * `scope` - What the reader may see; everything outside it is dropped.
+///
+/// # Returns
+///
+/// The feed as stored, with prices and links, and for a shelf window the
+/// shelf's order revision.
+///
+/// # Errors
+///
+/// The library read error.
+async fn read_subject_feed(
+    state: &Arc<AppState>,
+    library: &LibraryStore,
+    subject: &bookclerk_library::DiscoverSubject,
+    disabled_shelves: &[String],
+    window: &bookclerk_discover::FeedWindow,
+    scope: Option<&bookclerk_library::WorkScope>,
+) -> anyhow::Result<(bookclerk_discover::DiscoverFeed, Option<String>)> {
+    let read =
+        bookclerk_discover::stored_subject_feed(library, subject, disabled_shelves, window, scope)
+            .await?;
+    // A feed that does not decode reads as `None` above and counts as
+    // missing, so a ranking replaces it.
+    let newest = library.newest_discover_candidate_fetch(subject).await?;
+    // A feed ranked by an earlier taste, earlier choices or earlier
+    // evidence is ranked again, whether or not the event for the change
+    // arrived; one ranked before a visibility change is not shown at all.
+    let (refresh, shown) = crate::discover_jobs::feed_read_plan(
+        library,
+        subject,
+        read.as_ref(),
+        newest,
+        chrono::Utc::now(),
+    )
+    .await?;
+    let read = read.filter(|_| shown);
+    crate::discover_jobs::queue_refresh(state, subject, refresh).await;
+    // A fetch or ranking queued by a taste event or the Refresh button is
+    // also a rebuild the page should show.
+    let updating = refresh != crate::discover_jobs::FeedRefresh::None
+        || crate::discover_jobs::subject_refresh_active(library, subject).await?;
+    let mut shelf_order = None;
+    let mut feed = match read {
+        Some(stored) => {
+            shelf_order = stored.shelf_order;
+            let mut feed = stored.feed;
+            feed.state = Some(if updating {
+                bookclerk_discover::FeedState::Refreshing
+            } else {
+                bookclerk_discover::FeedState::Ready
+            });
+            feed.computed_at = Some(stored.computed_at.to_rfc3339());
+            feed
+        }
+        None => empty_feed(bookclerk_discover::FeedState::Preparing),
+    };
+    if feed.shelf_kinds.is_empty() {
+        feed.shelf_kinds = bookclerk_discover::shelf_kind_catalog();
+    }
+    Ok((feed, shelf_order))
+}
+
+/// One patron's stored Discover feed for `window`, for a plugin
+/// ([`crate::plugin_library`]): without the shelves they hide and anything
+/// outside `scope`.
+///
+/// # Returns
+///
+/// The feed, and for a shelf window the shelf's order revision
+/// ([`bookclerk_discover::StoredSubjectFeed::shelf_order`]).
+///
+/// # Errors
+///
+/// The library read error.
+pub(crate) async fn read_patron_feed(
+    state: &Arc<AppState>,
+    library: &LibraryStore,
+    patron: i64,
+    window: &bookclerk_discover::FeedWindow,
+    scope: Option<&bookclerk_library::WorkScope>,
+) -> anyhow::Result<(bookclerk_discover::DiscoverFeed, Option<String>)> {
+    if nothing_to_recommend_from(library).await? {
+        return Ok((empty_feed(bookclerk_discover::FeedState::Ready), None));
+    }
+    let identity = library
+        .first_portal_identity_for_user(patron)
+        .await?
+        .map(|identity| identity.id);
+    let preferences = library
+        .get_user_preferences_or_default(
+            &bookclerk_library::models::user_prefs_key(patron),
+            identity,
+        )
+        .await?;
+    let hidden = bookclerk_discover::hidden_shelves(
+        preferences.disabled_shelves,
+        &preferences.discover_excluded_sources,
+    );
+    let subject = bookclerk_library::DiscoverSubject::User(patron);
+    read_subject_feed(state, library, &subject, &hidden, window, scope).await
+}
+
 /// Reads the caller's stored Discover feed for `window`, as the
 /// recommendations and shelf routes answer it.
 ///
@@ -7482,20 +7615,11 @@ async fn read_caller_feed(
     let library = state.library_snapshot().await;
 
     // Nothing to recommend from: answer at once, queue nothing.
-    let has_books = library.has_held_titles().await.map_err(internal_err)?;
-    let has_open_requests = library
-        .has_title_requests(RequestStatus::Open)
+    if nothing_to_recommend_from(&library)
         .await
-        .map_err(internal_err)?;
-    if !has_books && !has_open_requests {
-        let empty = bookclerk_discover::DiscoverFeed {
-            shelves: Vec::new(),
-            shelf_kinds: bookclerk_discover::shelf_kind_catalog(),
-            state: Some(bookclerk_discover::FeedState::Ready),
-            computed_at: None,
-            visibility: None,
-        };
-        return Ok((empty, None));
+        .map_err(internal_err)?
+    {
+        return Ok((empty_feed(bookclerk_discover::FeedState::Ready), None));
     }
 
     let (subject_key, identity_id) = auth::prefs_subject_for_caller(state, headers)
@@ -7525,7 +7649,8 @@ async fn read_caller_feed(
         .await
         .map_err(|(status, Json(body))| ErrorResponse::from((status, body.error)))?;
 
-    let read = bookclerk_discover::stored_subject_feed(
+    let (mut feed, shelf_order) = read_subject_feed(
+        state,
         &library,
         &subject,
         &disabled_shelves,
@@ -7534,56 +7659,6 @@ async fn read_caller_feed(
     )
     .await
     .map_err(internal_err)?;
-    // A feed that does not decode reads as `None` above and counts as
-    // missing, so a ranking replaces it.
-    let newest = library
-        .newest_discover_candidate_fetch(&subject)
-        .await
-        .map_err(internal_err)?;
-    // A feed ranked by an earlier taste, earlier choices or earlier
-    // evidence is ranked again, whether or not the event for the change
-    // arrived; one ranked before a visibility change is not shown at all.
-    let (refresh, shown) = crate::discover_jobs::feed_read_plan(
-        &library,
-        &subject,
-        read.as_ref(),
-        newest,
-        chrono::Utc::now(),
-    )
-    .await
-    .map_err(internal_err)?;
-    let read = read.filter(|_| shown);
-    crate::discover_jobs::queue_refresh(state, &subject, refresh).await;
-    // A fetch or ranking queued by a taste event or the Refresh button is
-    // also a rebuild the page should show.
-    let updating = refresh != crate::discover_jobs::FeedRefresh::None
-        || crate::discover_jobs::subject_refresh_active(&library, &subject)
-            .await
-            .map_err(internal_err)?;
-    let mut shelf_order = None;
-    let mut feed = match read {
-        Some(stored) => {
-            shelf_order = stored.shelf_order;
-            let mut feed = stored.feed;
-            feed.state = Some(if updating {
-                bookclerk_discover::FeedState::Refreshing
-            } else {
-                bookclerk_discover::FeedState::Ready
-            });
-            feed.computed_at = Some(stored.computed_at.to_rfc3339());
-            feed
-        }
-        None => bookclerk_discover::DiscoverFeed {
-            shelves: Vec::new(),
-            shelf_kinds: bookclerk_discover::shelf_kind_catalog(),
-            state: Some(bookclerk_discover::FeedState::Preparing),
-            computed_at: None,
-            visibility: None,
-        },
-    };
-    if feed.shelf_kinds.is_empty() {
-        feed.shelf_kinds = bookclerk_discover::shelf_kind_catalog();
-    }
     let files = crate::profile::files_dir(state).await;
     for shelf in &mut feed.shelves {
         for item in &mut shelf.items {

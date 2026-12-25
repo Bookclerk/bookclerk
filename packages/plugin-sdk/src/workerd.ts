@@ -237,6 +237,14 @@ export type {
   WishlistActivity,
 } from "./activity.js";
 export type {
+  DiscoverBinding,
+  DiscoverShelves,
+  LibraryBinding,
+  LibraryBooks,
+  LibraryDownloads,
+  LibraryHoldings,
+} from "./library.js";
+export type {
   OriginBinding,
   OriginConnectOptions,
   OriginConnectResult,

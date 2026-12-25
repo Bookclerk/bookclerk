@@ -263,7 +263,7 @@ on the way to the host does not lose the user. A host older than
 
 ## What patrons do
 
-A plugin with [`[bindings]`](../../manifest.md#bindings-what-patrons-do) rows
+A plugin with [`[bindings]`](../../manifest.md#bindings-calls-into-the-library) rows
 gets `this.env.ACTIVITY` and `this.env.PATRONS`. Both are optional in the
 generated `Env`, since an Administrator can refuse them:
 
@@ -282,6 +282,24 @@ See [What patrons do](../../abi.md#what-patrons-do-envactivity) for the
 methods, how books are named and what each outcome means, and
 [Patrons and their outside accounts](../../abi.md#patrons-and-their-outside-accounts-envpatrons)
 for linking.
+
+## What the library and the stores have
+
+The same table of [`[bindings]`](../../manifest.md#bindings-calls-into-the-library)
+rows gives `this.env.LIBRARY` and `this.env.DISCOVER`:
+
+```ts
+async find(patronId: string, words: string): Promise<string[]> {
+  const search = { query: words, forPatron: patronId };
+  const mine = await this.env.LIBRARY?.books?.search(search);
+  if (mine?.books.length) return mine.books.map((book) => book.title);
+  const stores = await this.env.DISCOVER?.search?.(search);
+  return stores?.books.map((book) => book.title) ?? [];
+}
+```
+
+See [What the library has](../../abi.md#what-the-library-has-envlibrary) and
+[Stores and recommendations](../../abi.md#stores-and-recommendations-envdiscover).
 
 ## Inbound webhooks
 

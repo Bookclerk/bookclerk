@@ -209,8 +209,8 @@ pub use documents::{
     PLUGIN_INSTANCE_CONFIG_NAMESPACE, PLUGIN_INSTANCE_SCOPE_TYPE,
 };
 pub use download_requests::{
-    parse_download_request, plan_download_request, DownloadRequestAsk, DownloadRequestBody,
-    DownloadRequestPlan,
+    parse_download_request, plan_download_request, plan_edition_download, DownloadRequestAsk,
+    DownloadRequestBody, DownloadRequestPlan,
 };
 pub use enrollment::{
     authorized_enrollment_link, check_redeem_request, enrollment_link_brings_accounts,

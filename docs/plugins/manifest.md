@@ -645,14 +645,18 @@ The isolate runs at that applied date.
   for each instance and keep them until the plugin pulls them
   (`env.WEBHOOKS`; see [Inbound webhooks](abi.md#inbound-webhooks-webhooks)).
 - `[bindings.activity.*]` and `[bindings.patrons]` ask to look up and change
-  what patrons do (`env.ACTIVITY` and `env.PATRONS`; see
-  [below](#bindings-what-patrons-do)).
+  what patrons do (`env.ACTIVITY` and `env.PATRONS`), and
+  `[bindings.library.*]` and `[bindings.discover.*]` to look up books and
+  ask for downloads (`env.LIBRARY` and `env.DISCOVER`; see
+  [below](#bindings-calls-into-the-library)).
 
-### `[bindings]` (what patrons do)
+### `[bindings]` (calls into the library)
 
 A row here gives the plugin one part of
-[`env.ACTIVITY`](abi.md#what-patrons-do-envactivity) or
-[`env.PATRONS`](abi.md#patrons-and-their-outside-accounts-envpatrons). Each
+[`env.ACTIVITY`](abi.md#what-patrons-do-envactivity),
+[`env.PATRONS`](abi.md#patrons-and-their-outside-accounts-envpatrons),
+[`env.LIBRARY`](abi.md#what-the-library-has-envlibrary) or
+[`env.DISCOVER`](abi.md#stores-and-recommendations-envdiscover). Each
 row asks the operator for the
 [scope](capabilities.md#scopes-what-a-plugin-learns-and-sends) of the same
 name, once per access:
@@ -667,25 +671,32 @@ identity = { reason = "Shows each person only their own wishes." }
 [bindings.patrons]
 access = ["write"]
 reason = "Links chat accounts to patrons who confirm it."
+
+[bindings.library.books]
+access = ["read"]
+reason = "Answers /book in your chat."
 ```
 
 | Key | On | Meaning |
 | --- | --- | --- |
-| `access` | Both | `read` to look things up, `write` to change them, or both. |
-| `reason` | Both | One line for the consent screen, at most 300 characters. |
-| `required` | Both | `true` when the plugin can't run without the row. Needs a `reason`. |
-| `identity` | `activity` | Also ask whose entry each one is: `{ required, reason }`. Only with `read`. |
+| `access` | Every row | `read` to look things up, `write` to change them, or both. |
+| `reason` | Every row | One line for the consent screen, at most 300 characters. |
+| `required` | Every row | `true` when the plugin can't run without the row. Needs a `reason`. |
+| `identity` | `activity.*`, `library.holdings` | Also ask whose entry each one is: `{ required, reason }`. Only with `read`. |
 
 - The parts of `activity` are `wishlist`, `follows`, `progress`, `ratings`
   and `reviews`. `patrons` has no parts, and no `identity`: it always names
   someone.
+- The parts of `library` are `books`, `downloads` and `holdings`, and those
+  of `discover` are `search` and `shelves`. All of them only take `read`,
+  except `library.downloads`, whose `write` asks for downloads.
 - A row and an [event](#events-events-a-plugin-receives-and-sends) of the
   same area share one scope, so the operator sees one line for both.
 - `bookclerk-plugin check` looks for the calls in your sources. It warns
   about a call no row covers and about a row nothing uses. It can miss a call
   made in an unusual way, so the rows are what counts.
-- While a row is there, no other binding can be named `ACTIVITY` or
-  `PATRONS`.
+- While a row is there, no other binding can have its name: `ACTIVITY`,
+  `PATRONS`, `LIBRARY` or `DISCOVER`.
 
 ### `[events]` (events a plugin receives and sends)
 

@@ -517,12 +517,18 @@ def _bindings(src: Table) -> Any:
             ]
         )
 
-    activity = _table_at(src, "activity") or {}
-    parts = ("wishlist", "follows", "progress", "ratings", "reviews")
+    def parts(binding: str, *names: str) -> Any:
+        """Project the rows of a binding with parts, or ``_SKIP`` without any."""
+        rows = _table_at(src, binding) or {}
+        return _non_empty_table(_table([(name, row(rows, name)) for name in names]))
+
+    activity = ("wishlist", "follows", "progress", "ratings", "reviews")
     return _non_empty_table(
         _table(
             [
-                ("activity", _non_empty_table(_table([(p, row(activity, p)) for p in parts]))),
+                ("library", parts("library", "books", "downloads", "holdings")),
+                ("activity", parts("activity", *activity)),
+                ("discover", parts("discover", "search", "shelves")),
                 ("patrons", row(src, "patrons")),
             ]
         )

@@ -217,6 +217,17 @@ const maxWishTextBytes :UInt32 = 1024;
 const maxPatronExternalIdBytes :UInt32 = 256;
 # Longest `PatronLinkParams.label`, in UTF-8 bytes.
 const maxPatronLinkLabelBytes :UInt32 = 128;
+# Most `Library` calls one plugin session may make in a minute; later calls
+# answer `rate_limited`.
+const libraryCallsPerMinute :UInt32 = 120;
+# Most `Discover` calls one plugin session may make in a minute; later calls
+# answer `rate_limited`. Lower than the others because a search asks the
+# stores.
+const discoverCallsPerMinute :UInt32 = 20;
+# Most books in one `StoreBookPage`; also what a `limit` of 0 asks for.
+const maxStoreBookPage :UInt32 = 48;
+# Longest `BookSearch.query` or `StoreSearch.query`, in UTF-8 bytes.
+const maxSearchTextBytes :UInt32 = 256;
 # Most data points one invocation may write across all its
 # `MetricsDataset` bindings; later writes answer `limit_exceeded`.
 const maxDataPointsPerInvocation :UInt32 = 250;
@@ -982,6 +993,14 @@ struct Bindings {
   # elsewhere; null unless `[bindings.patrons]` is declared and the operator
   # approved it.
   patrons @21 :Patrons;
+  # `LIBRARY`: the books the library knows, their downloads and who has them;
+  # null unless `[bindings.library.*]` is declared and the operator approved
+  # at least one of its scopes. `scopes` says which.
+  library @22 :Library;
+  # `DISCOVER`: books in the stores, and what the library recommends to a
+  # patron; null unless `[bindings.discover.*]` is declared and the operator
+  # approved at least one of its scopes.
+  discover @23 :Discover;
 }
 
 # One read-only value the host hands a guest: a `HOST_ENV` variable or a
@@ -2489,6 +2508,60 @@ interface Patrons {
   ) -> (result :EmptyReply);
 }
 
+# `LIBRARY` binding: looks up the books the library knows, how far their
+# downloads are and who has them, and asks for a download. Each part belongs to
+# one consent scope (`library.books`, `library.downloads`,
+# `library.holdings`); a call whose scope the operator did not approve answers
+# `forbidden`.
+interface Library {
+  # Find books by words, or walk all of them. Needs `library.books:read`.
+  search @0 (
+      params :BookSearch  # Words, whose view, and page.
+  ) -> (result :BookPageReply);
+  # One book with its editions, series and people. Needs `library.books:read`.
+  get @1 (
+      params :BookLookup  # The book, and whose view.
+  ) -> (result :LibraryBookReply);
+  # The series, authors or narrators of the library's books, by name. Their
+  # ids are what `ActivityFollowRef` takes. Needs `library.books:read`.
+  names @2 (
+      params :NameQuery  # Kind, whose view, and page.
+  ) -> (result :NamePageReply);
+  # How far the downloads of editions are. Needs `library.downloads:read`.
+  downloads @3 (
+      params :DownloadQuery  # Filters and page.
+  ) -> (result :DownloadPageReply);
+  # Download a book an account of the library holds. Needs
+  # `library.downloads:write`. Safe to repeat: a book already downloaded or
+  # waiting answers `unchanged`.
+  requestDownload @4 (
+      params :DownloadAsk  # The book, and for whom.
+  ) -> (result :DownloadAskReply);
+  # Who has which editions. Needs `library.holdings:read`.
+  holdings @5 (
+      params :HoldingQuery  # Filters and page.
+  ) -> (result :HoldingPageReply);
+}
+
+# `DISCOVER` binding: books in the stores the library is connected to, and
+# what the library recommends to a patron. Prices are never part of an answer,
+# as a patron may not be allowed to see them.
+interface Discover {
+  # Search the stores. Needs `discover.search:read`.
+  search @0 (
+      params :StoreSearch  # Words, whose view, and page.
+  ) -> (result :StoreBookPageReply);
+  # The shelves recommended to a patron, without their books. Needs
+  # `discover.shelves:read`.
+  shelves @1 (
+      patronId :Text  # Whose shelves.
+  ) -> (result :ShelfListReply);
+  # The books on one shelf. Needs `discover.shelves:read`.
+  shelf @2 (
+      params :ShelfQuery  # The shelf and the page.
+  ) -> (result :StoreBookPageReply);
+}
+
 # Marks an enum whose wire strings (where an enum travels as `Text`, e.g.
 # `PluginError.code`) are the snake_case form of the enumerant names
 # (`payloadTooLarge` -> "payload_too_large").
@@ -3594,7 +3667,6 @@ enum FetchedFileRole {
   archive @6;
 }
 
-
 # What a storefront's chapter markers mark (`PlainFetch.chapterKind`).
 enum ChapterKind {
   # The storefront does not say.
@@ -3613,8 +3685,6 @@ struct ChapterMarker {
   # Chapter start offset in milliseconds from the beginning of the title.
   startMs @1 :UInt64;
 }
-
-
 
 # Success payload of `ContentSource.listAccounts`.
 struct SourceAccounts {
@@ -7201,6 +7271,421 @@ struct WritePersonalStateReply {
     # Typed failure; `code` is a `PluginErrorCode` wire string.
     err @1 :PluginError;
   }
+}
+
+# Params of `Library.search`.
+struct BookSearch {
+  # Words of a title, author, narrator or series, at most
+  # `maxSearchTextBytes`; absent walks every book by title.
+  query @0 :Text $optional;
+  # Only what this patron may see; a patron that is disabled or does not
+  # exist is refused. Absent means everything in the library.
+  forPatron @1 :Text $optional;
+  # The page's cursor of the call before; absent starts over.
+  cursor @2 :Text $optional;
+  # Most entries to return, at most `maxActivityPage`; 0 means that many.
+  limit @3 :UInt32 $optional;
+}
+
+# A book in a list.
+struct BookSummary {
+  # The library's work id.
+  workId @0 :Text;
+  # Book or podcast.
+  kind @1 :WorkKind;
+  # Its title.
+  title @2 :Text;
+  # Its authors, comma-separated.
+  authors @3 :Text $optional;
+  # The first series it is in.
+  series @4 :Text $optional;
+  # Its place in `series`, as the store writes it.
+  seriesPosition @5 :Text $optional;
+  # Length of the longest edition held, in minutes.
+  lengthMinutes @6 :UInt64 $optional;
+  # When the library last got a copy of it.
+  addedAtUnixMs @7 :UInt64;
+}
+
+# Success payload of `Library.search`.
+struct BookPage {
+  # The books: the best matches first, or by title without a query.
+  books @0 :List(BookSummary);
+  # Pass it to read the next page; absent on the last one.
+  cursor @1 :Text $optional;
+}
+
+# Result union of `Library.search`.
+struct BookPageReply {
+  union {
+    # One page.
+    ok @0 :BookPage;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# Params of `Library.get`.
+struct BookLookup {
+  # The book.
+  book @0 :BookRef;
+  # Only what this patron may see; a patron that is disabled or does not
+  # exist is refused. Absent means everything in the library.
+  forPatron @1 :Text $optional;
+}
+
+# One edition of a book.
+struct LibraryEdition {
+  # The library's edition id, as events carry it.
+  editionId @0 :Text;
+  # Its title.
+  title @1 :Text;
+  # Audio, ebook or print.
+  mediaKind @2 :MediaKind;
+  # Language as a BCP 47 tag.
+  language @3 :Text $optional;
+  # Length in minutes.
+  durationMinutes @4 :UInt64 $optional;
+  # When it was published, as the store writes it.
+  publishedAt @5 :Text $optional;
+  # Its Audible ASIN.
+  asin @6 :Text $optional;
+  # Its ISBN.
+  isbn @7 :Text $optional;
+}
+
+# A series, author or narrator.
+struct LibraryName {
+  # What it is.
+  kind @0 :ActivityFollowKind;
+  # The library's id for it, as `ActivityFollowRef` takes it.
+  id @1 :Text;
+  # Its name.
+  name @2 :Text;
+}
+
+# Success payload of `Library.get`.
+struct LibraryBook {
+  # The library's work id.
+  workId @0 :Text;
+  # Book or podcast.
+  kind @1 :WorkKind;
+  # Its title.
+  title @2 :Text;
+  # What it is about, plain text.
+  description @3 :Text $optional;
+  # Its place in the first series of `names`, as the store writes it.
+  seriesPosition @4 :Text $optional;
+  # Its genres, as the library names them.
+  genres @5 :List(Text);
+  # Its series, authors and narrators.
+  names @6 :List(LibraryName);
+  # Its editions the library knows.
+  editions @7 :List(LibraryEdition);
+  # Whether an account, a branch or a patron here has it. The library also
+  # knows books it does not have, such as one a patron wishes for.
+  held @8 :Bool;
+}
+
+# Result union of `Library.get`. A book the library does not know, or the
+# patron may not see, is `not_found`.
+struct LibraryBookReply {
+  union {
+    # The book.
+    ok @0 :LibraryBook;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# Params of `Library.names`.
+struct NameQuery {
+  # Series, authors or narrators.
+  kind @0 :ActivityFollowKind;
+  # Only what this patron may see; a patron that is disabled or does not
+  # exist is refused. Absent means everything in the library.
+  forPatron @1 :Text $optional;
+  # The page's cursor of the call before; absent starts over.
+  cursor @2 :Text $optional;
+  # Most entries to return, at most `maxActivityPage`; 0 means that many.
+  limit @3 :UInt32 $optional;
+}
+
+# Success payload of `Library.names`.
+struct NamePage {
+  # The entries, by name.
+  names @0 :List(LibraryName);
+  # Pass it to read the next page; absent on the last one.
+  cursor @1 :Text $optional;
+}
+
+# Result union of `Library.names`.
+struct NamePageReply {
+  union {
+    # One page.
+    ok @0 :NamePage;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# How far the download of an edition is. A download just asked for shows once
+# its account's pace lets it start; until then the edition keeps the state of
+# the attempt before, or has none.
+enum DownloadState {
+  # Its turn has come and it waits for its files.
+  queued @0;
+  # It is being downloaded.
+  downloading @1;
+  # Its files are in the library.
+  acquired @2;
+  # The last attempt failed.
+  failed @3;
+}
+
+# Which downloads `Library.downloads` answers.
+enum DownloadFilter {
+  # Every edition a download was ever started for.
+  all @0;
+  # Only `DownloadState.queued`.
+  queued @1;
+  # Only `DownloadState.downloading`.
+  downloading @2;
+  # Only `DownloadState.acquired`.
+  acquired @3;
+  # Only `DownloadState.failed`.
+  failed @4;
+}
+
+# Params of `Library.downloads`.
+struct DownloadQuery {
+  # Which states.
+  state @0 :DownloadFilter;
+  # Only the editions of this book.
+  workId @1 :Text $optional;
+  # The page's cursor of the call before; absent starts over.
+  cursor @2 :Text $optional;
+  # Most entries to return, at most `maxActivityPage`; 0 means that many.
+  limit @3 :UInt32 $optional;
+}
+
+# The download of one edition.
+struct DownloadEntry {
+  # The book; absent only while the edition moves between works.
+  workId @0 :Text $optional;
+  # The edition.
+  editionId @1 :Text;
+  # The edition's title.
+  title @2 :Text;
+  # How far it is.
+  state @3 :DownloadState;
+  # When that last changed.
+  changedAtUnixMs @4 :UInt64;
+}
+
+# Success payload of `Library.downloads`.
+struct DownloadPage {
+  # The downloads, by edition id.
+  downloads @0 :List(DownloadEntry);
+  # Pass it to read the next page; absent on the last one.
+  cursor @1 :Text $optional;
+}
+
+# Result union of `Library.downloads`.
+struct DownloadPageReply {
+  union {
+    # One page.
+    ok @0 :DownloadPage;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# Params of `Library.requestDownload`.
+struct DownloadAsk {
+  # The book. For a work, the host takes an edition an account holds.
+  book @0 :BookRef;
+  # The patron who asks: only a book they may see, and only while their
+  # controls let them ask for books. Absent asks for the library itself.
+  forPatron @1 :Text $optional;
+}
+
+# What came of asking for a download.
+enum DownloadAskOutcome {
+  # The download waits for its turn.
+  queued @0;
+  # The book is downloaded already, or its download was asked for before.
+  unchanged @1;
+}
+
+# Success payload of `Library.requestDownload`.
+struct DownloadAsked {
+  # What came of it.
+  outcome @0 :DownloadAskOutcome;
+}
+
+# Result union of `Library.requestDownload`. A book the library does not know,
+# or the patron may not see, is `not_found`; one no account can download with
+# is `forbidden`.
+struct DownloadAskReply {
+  union {
+    # What came of it.
+    ok @0 :DownloadAsked;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# Params of `Library.holdings`.
+struct HoldingQuery {
+  # Only holdings of this book.
+  workId @0 :Text $optional;
+  # Only what this patron has. Needs `library.holdings.identity:read`.
+  patronId @1 :Text $optional;
+  # The page's cursor of the call before; absent starts over.
+  cursor @2 :Text $optional;
+  # Most entries to return, at most `maxActivityPage`; 0 means that many.
+  limit @3 :UInt32 $optional;
+}
+
+# That someone has an edition.
+struct HoldingEntry {
+  # The patron who has it, or whose store account does; absent without
+  # `library.holdings.identity:read`, and for a copy of the library's own.
+  patronId @0 :Text $optional;
+  # The book; absent only while the edition moves between works.
+  workId @1 :Text $optional;
+  # The edition.
+  editionId @2 :Text;
+  # Plugin key of the store it comes from.
+  pluginKey @3 :Text;
+  # Whether the store still lets the account download it; false for a copy
+  # without a store account, such as an upload.
+  downloadable @4 :Bool;
+  # When the library learned of it.
+  addedAtUnixMs @5 :UInt64;
+}
+
+# Success payload of `Library.holdings`.
+struct HoldingPage {
+  # The holdings, in an order that says nothing about who they belong to.
+  holdings @0 :List(HoldingEntry);
+  # Pass it to read the next page; absent on the last one.
+  cursor @1 :Text $optional;
+}
+
+# Result union of `Library.holdings`.
+struct HoldingPageReply {
+  union {
+    # One page.
+    ok @0 :HoldingPage;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# Params of `Discover.search`.
+struct StoreSearch {
+  # What to look for, 2 bytes to `maxSearchTextBytes`.
+  query @0 :Text;
+  # Only what this patron may see; a patron that is disabled or does not
+  # exist is refused. Absent means everything the stores answer.
+  forPatron @1 :Text $optional;
+  # The page's cursor of the call before; absent starts over.
+  cursor @2 :Text $optional;
+  # Most entries to return, at most `maxStoreBookPage`; 0 means that many.
+  limit @3 :UInt32 $optional;
+}
+
+# A store's listing of a book, named as `BookRef` names one.
+struct StoreListing {
+  # Plugin key of the store.
+  pluginKey @0 :Text;
+  # The store's id of the book.
+  productId @1 :Text;
+}
+
+# A book in the stores.
+struct StoreBook {
+  # The library's work id, when the library knows the book and the plugin
+  # has the scope `library.books:read`.
+  workId @0 :Text $optional;
+  # Its title.
+  title @1 :Text;
+  # Its authors, comma-separated.
+  authors @2 :Text $optional;
+  # Its narrators, comma-separated.
+  narrators @3 :Text $optional;
+  # The first series it is in.
+  series @4 :Text $optional;
+  # Its place in `series`, as the store writes it.
+  seriesPosition @5 :Text $optional;
+  # Its Audible ASIN.
+  asin @6 :Text $optional;
+  # Its ISBN.
+  isbn @7 :Text $optional;
+  # Length in minutes.
+  lengthMinutes @8 :UInt64 $optional;
+  # The stores that list it.
+  listings @9 :List(StoreListing);
+}
+
+# Success payload of `Discover.search` and `Discover.shelf`.
+struct StoreBookPage {
+  # The books, the best first.
+  books @0 :List(StoreBook);
+  # Pass it to read the next page; absent on the last one.
+  cursor @1 :Text $optional;
+}
+
+# Result union of `Discover.search` and `Discover.shelf`. A shelf the patron
+# does not have is `not_found`.
+struct StoreBookPageReply {
+  union {
+    # One page.
+    ok @0 :StoreBookPage;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# One shelf recommended to a patron.
+struct ShelfInfo {
+  # Its id, as `ShelfQuery.shelfId` takes it.
+  shelfId @0 :Text;
+  # Its heading.
+  title @1 :Text;
+  # How many books are on it.
+  books @2 :UInt32;
+}
+
+# Success payload of `Discover.shelves`.
+struct ShelfList {
+  # The shelves, in the order the patron sees them; empty while the library
+  # has not worked them out yet.
+  shelves @0 :List(ShelfInfo);
+}
+
+# Result union of `Discover.shelves`.
+struct ShelfListReply {
+  union {
+    # The shelves.
+    ok @0 :ShelfList;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# Params of `Discover.shelf`.
+struct ShelfQuery {
+  # Whose shelf. A patron that is disabled or does not exist is refused.
+  patronId @0 :Text;
+  # `ShelfInfo.shelfId` of the shelf.
+  shelfId @1 :Text;
+  # The page's cursor of the call before; absent starts over.
+  cursor @2 :Text $optional;
+  # Most entries to return, at most `maxStoreBookPage`; 0 means that many.
+  limit @3 :UInt32 $optional;
 }
 
 # --- rust-generated: end ---

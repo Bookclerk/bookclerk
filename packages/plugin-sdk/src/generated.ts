@@ -63,6 +63,9 @@ import type {
   MetricsTemporality,
   FinishedState,
   PersonalWriteStatus,
+  DownloadState,
+  DownloadFilter,
+  DownloadAskOutcome,
   DbType,
   DbStatementKind,
   DbResultSelection,
@@ -120,6 +123,9 @@ export type {
   MetricsTemporality,
   FinishedState,
   PersonalWriteStatus,
+  DownloadState,
+  DownloadFilter,
+  DownloadAskOutcome,
   DbType,
   DbStatementKind,
   DbResultSelection,
@@ -728,6 +734,20 @@ export interface Bindings {
    * Null when the guest does not export this capability.
    */
   patrons?: Patrons | null;
+  /**
+   * `LIBRARY`: the books the library knows, their downloads and who has them;
+   * null unless `[bindings.library.*]` is declared and the operator approved
+   * at least one of its scopes. `scopes` says which.
+   * Null when the guest does not export this capability.
+   */
+  library?: Library | null;
+  /**
+   * `DISCOVER`: books in the stores, and what the library recommends to a
+   * patron; null unless `[bindings.discover.*]` is declared and the operator
+   * approved at least one of its scopes.
+   * Null when the guest does not export this capability.
+   */
+  discover?: Discover | null;
 }
 
 /**
@@ -2682,6 +2702,91 @@ export interface Patrons {
    * @returns {@link EmptyReply}
    */
   unlink(externalId: string): Promise<EmptyReply>;
+}
+
+/**
+ * `LIBRARY` binding: looks up the books the library knows, how far their
+ * downloads are and who has them, and asks for a download. Each part belongs to
+ * one consent scope (`library.books`, `library.downloads`,
+ * `library.holdings`); a call whose scope the operator did not approve answers
+ * `forbidden`.
+ */
+export interface Library {
+  /**
+   * Find books by words, or walk all of them. Needs `library.books:read`.
+   *
+   * @param params - Words, whose view, and page.
+   * @returns {@link BookPageReply}
+   */
+  search(params: BookSearch): Promise<BookPageReply>;
+  /**
+   * One book with its editions, series and people. Needs `library.books:read`.
+   *
+   * @param params - The book, and whose view.
+   * @returns {@link LibraryBookReply}
+   */
+  get(params: BookLookup): Promise<LibraryBookReply>;
+  /**
+   * The series, authors or narrators of the library's books, by name. Their
+   * ids are what `ActivityFollowRef` takes. Needs `library.books:read`.
+   *
+   * @param params - Kind, whose view, and page.
+   * @returns {@link NamePageReply}
+   */
+  names(params: NameQuery): Promise<NamePageReply>;
+  /**
+   * How far the downloads of editions are. Needs `library.downloads:read`.
+   *
+   * @param params - Filters and page.
+   * @returns {@link DownloadPageReply}
+   */
+  downloads(params: DownloadQuery): Promise<DownloadPageReply>;
+  /**
+   * Download a book an account of the library holds. Needs
+   * `library.downloads:write`. Safe to repeat: a book already downloaded or
+   * waiting answers `unchanged`.
+   *
+   * @param params - The book, and for whom.
+   * @returns {@link DownloadAskReply}
+   */
+  requestDownload(params: DownloadAsk): Promise<DownloadAskReply>;
+  /**
+   * Who has which editions. Needs `library.holdings:read`.
+   *
+   * @param params - Filters and page.
+   * @returns {@link HoldingPageReply}
+   */
+  holdings(params: HoldingQuery): Promise<HoldingPageReply>;
+}
+
+/**
+ * `DISCOVER` binding: books in the stores the library is connected to, and
+ * what the library recommends to a patron. Prices are never part of an answer,
+ * as a patron may not be allowed to see them.
+ */
+export interface Discover {
+  /**
+   * Search the stores. Needs `discover.search:read`.
+   *
+   * @param params - Words, whose view, and page.
+   * @returns {@link StoreBookPageReply}
+   */
+  search(params: StoreSearch): Promise<StoreBookPageReply>;
+  /**
+   * The shelves recommended to a patron, without their books. Needs
+   * `discover.shelves:read`.
+   *
+   * @param patronId - Whose shelves.
+   * @returns {@link ShelfListReply}
+   */
+  shelves(patronId: string): Promise<ShelfListReply>;
+  /**
+   * The books on one shelf. Needs `discover.shelves:read`.
+   *
+   * @param params - The shelf and the page.
+   * @returns {@link StoreBookPageReply}
+   */
+  shelf(params: ShelfQuery): Promise<StoreBookPageReply>;
 }
 
 /**
@@ -7600,6 +7705,501 @@ export interface WritePersonalStateResult {
 export type WritePersonalStateReply =
   | { kind: "ok"; value: WritePersonalStateResult } // Success: per-change outcomes.
   | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/** Params of `Library.search`. */
+export interface BookSearch {
+  /**
+   * Words of a title, author, narrator or series, at most
+   * `maxSearchTextBytes`; absent walks every book by title.
+   * Omitted when absent (wire zero value).
+   */
+  query?: string;
+  /**
+   * Only what this patron may see; a patron that is disabled or does not
+   * exist is refused. Absent means everything in the library.
+   * Omitted when absent (wire zero value).
+   */
+  forPatron?: string;
+  /**
+   * The page's cursor of the call before; absent starts over.
+   * Omitted when absent (wire zero value).
+   */
+  cursor?: string;
+  /**
+   * Most entries to return, at most `maxActivityPage`; 0 means that many.
+   * Omitted when absent (wire zero value).
+   */
+  limit?: number;
+}
+
+/** A book in a list. */
+export interface BookSummary {
+  /** The library's work id. */
+  workId: string;
+  /** Book or podcast. */
+  kind: WorkKind;
+  /** Its title. */
+  title: string;
+  /**
+   * Its authors, comma-separated.
+   * Omitted when absent (wire zero value).
+   */
+  authors?: string;
+  /**
+   * The first series it is in.
+   * Omitted when absent (wire zero value).
+   */
+  series?: string;
+  /**
+   * Its place in `series`, as the store writes it.
+   * Omitted when absent (wire zero value).
+   */
+  seriesPosition?: string;
+  /**
+   * Length of the longest edition held, in minutes.
+   * Omitted when absent (wire zero value).
+   */
+  lengthMinutes?: number;
+  /** When the library last got a copy of it. */
+  addedAtUnixMs: number;
+}
+
+/** Success payload of `Library.search`. */
+export interface BookPage {
+  /** The books: the best matches first, or by title without a query. */
+  books: BookSummary[];
+  /**
+   * Pass it to read the next page; absent on the last one.
+   * Omitted when absent (wire zero value).
+   */
+  cursor?: string;
+}
+
+/** Result union of `Library.search`. */
+export type BookPageReply =
+  | { kind: "ok"; value: BookPage } // One page.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/** Params of `Library.get`. */
+export interface BookLookup {
+  /** The book. */
+  book: BookRef;
+  /**
+   * Only what this patron may see; a patron that is disabled or does not
+   * exist is refused. Absent means everything in the library.
+   * Omitted when absent (wire zero value).
+   */
+  forPatron?: string;
+}
+
+/** One edition of a book. */
+export interface LibraryEdition {
+  /** The library's edition id, as events carry it. */
+  editionId: string;
+  /** Its title. */
+  title: string;
+  /** Audio, ebook or print. */
+  mediaKind: MediaKind;
+  /**
+   * Language as a BCP 47 tag.
+   * Omitted when absent (wire zero value).
+   */
+  language?: string;
+  /**
+   * Length in minutes.
+   * Omitted when absent (wire zero value).
+   */
+  durationMinutes?: number;
+  /**
+   * When it was published, as the store writes it.
+   * Omitted when absent (wire zero value).
+   */
+  publishedAt?: string;
+  /**
+   * Its Audible ASIN.
+   * Omitted when absent (wire zero value).
+   */
+  asin?: string;
+  /**
+   * Its ISBN.
+   * Omitted when absent (wire zero value).
+   */
+  isbn?: string;
+}
+
+/** A series, author or narrator. */
+export interface LibraryName {
+  /** What it is. */
+  kind: ActivityFollowKind;
+  /** The library's id for it, as `ActivityFollowRef` takes it. */
+  id: string;
+  /** Its name. */
+  name: string;
+}
+
+/** Success payload of `Library.get`. */
+export interface LibraryBook {
+  /** The library's work id. */
+  workId: string;
+  /** Book or podcast. */
+  kind: WorkKind;
+  /** Its title. */
+  title: string;
+  /**
+   * What it is about, plain text.
+   * Omitted when absent (wire zero value).
+   */
+  description?: string;
+  /**
+   * Its place in the first series of `names`, as the store writes it.
+   * Omitted when absent (wire zero value).
+   */
+  seriesPosition?: string;
+  /** Its genres, as the library names them. */
+  genres: string[];
+  /** Its series, authors and narrators. */
+  names: LibraryName[];
+  /** Its editions the library knows. */
+  editions: LibraryEdition[];
+  /**
+   * Whether an account, a branch or a patron here has it. The library also
+   * knows books it does not have, such as one a patron wishes for.
+   */
+  held: boolean;
+}
+
+/**
+ * Result union of `Library.get`. A book the library does not know, or the
+ * patron may not see, is `not_found`.
+ */
+export type LibraryBookReply =
+  | { kind: "ok"; value: LibraryBook } // The book.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/** Params of `Library.names`. */
+export interface NameQuery {
+  /** Series, authors or narrators. */
+  kind: ActivityFollowKind;
+  /**
+   * Only what this patron may see; a patron that is disabled or does not
+   * exist is refused. Absent means everything in the library.
+   * Omitted when absent (wire zero value).
+   */
+  forPatron?: string;
+  /**
+   * The page's cursor of the call before; absent starts over.
+   * Omitted when absent (wire zero value).
+   */
+  cursor?: string;
+  /**
+   * Most entries to return, at most `maxActivityPage`; 0 means that many.
+   * Omitted when absent (wire zero value).
+   */
+  limit?: number;
+}
+
+/** Success payload of `Library.names`. */
+export interface NamePage {
+  /** The entries, by name. */
+  names: LibraryName[];
+  /**
+   * Pass it to read the next page; absent on the last one.
+   * Omitted when absent (wire zero value).
+   */
+  cursor?: string;
+}
+
+/** Result union of `Library.names`. */
+export type NamePageReply =
+  | { kind: "ok"; value: NamePage } // One page.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/** Params of `Library.downloads`. */
+export interface DownloadQuery {
+  /** Which states. */
+  state: DownloadFilter;
+  /**
+   * Only the editions of this book.
+   * Omitted when absent (wire zero value).
+   */
+  workId?: string;
+  /**
+   * The page's cursor of the call before; absent starts over.
+   * Omitted when absent (wire zero value).
+   */
+  cursor?: string;
+  /**
+   * Most entries to return, at most `maxActivityPage`; 0 means that many.
+   * Omitted when absent (wire zero value).
+   */
+  limit?: number;
+}
+
+/** The download of one edition. */
+export interface DownloadEntry {
+  /**
+   * The book; absent only while the edition moves between works.
+   * Omitted when absent (wire zero value).
+   */
+  workId?: string;
+  /** The edition. */
+  editionId: string;
+  /** The edition's title. */
+  title: string;
+  /** How far it is. */
+  state: DownloadState;
+  /** When that last changed. */
+  changedAtUnixMs: number;
+}
+
+/** Success payload of `Library.downloads`. */
+export interface DownloadPage {
+  /** The downloads, by edition id. */
+  downloads: DownloadEntry[];
+  /**
+   * Pass it to read the next page; absent on the last one.
+   * Omitted when absent (wire zero value).
+   */
+  cursor?: string;
+}
+
+/** Result union of `Library.downloads`. */
+export type DownloadPageReply =
+  | { kind: "ok"; value: DownloadPage } // One page.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/** Params of `Library.requestDownload`. */
+export interface DownloadAsk {
+  /** The book. For a work, the host takes an edition an account holds. */
+  book: BookRef;
+  /**
+   * The patron who asks: only a book they may see, and only while their
+   * controls let them ask for books. Absent asks for the library itself.
+   * Omitted when absent (wire zero value).
+   */
+  forPatron?: string;
+}
+
+/** Success payload of `Library.requestDownload`. */
+export interface DownloadAsked {
+  /** What came of it. */
+  outcome: DownloadAskOutcome;
+}
+
+/**
+ * Result union of `Library.requestDownload`. A book the library does not know,
+ * or the patron may not see, is `not_found`; one no account can download with
+ * is `forbidden`.
+ */
+export type DownloadAskReply =
+  | { kind: "ok"; value: DownloadAsked } // What came of it.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/** Params of `Library.holdings`. */
+export interface HoldingQuery {
+  /**
+   * Only holdings of this book.
+   * Omitted when absent (wire zero value).
+   */
+  workId?: string;
+  /**
+   * Only what this patron has. Needs `library.holdings.identity:read`.
+   * Omitted when absent (wire zero value).
+   */
+  patronId?: string;
+  /**
+   * The page's cursor of the call before; absent starts over.
+   * Omitted when absent (wire zero value).
+   */
+  cursor?: string;
+  /**
+   * Most entries to return, at most `maxActivityPage`; 0 means that many.
+   * Omitted when absent (wire zero value).
+   */
+  limit?: number;
+}
+
+/** That someone has an edition. */
+export interface HoldingEntry {
+  /**
+   * The patron who has it, or whose store account does; absent without
+   * `library.holdings.identity:read`, and for a copy of the library's own.
+   * Omitted when absent (wire zero value).
+   */
+  patronId?: string;
+  /**
+   * The book; absent only while the edition moves between works.
+   * Omitted when absent (wire zero value).
+   */
+  workId?: string;
+  /** The edition. */
+  editionId: string;
+  /** Plugin key of the store it comes from. */
+  pluginKey: string;
+  /**
+   * Whether the store still lets the account download it; false for a copy
+   * without a store account, such as an upload.
+   */
+  downloadable: boolean;
+  /** When the library learned of it. */
+  addedAtUnixMs: number;
+}
+
+/** Success payload of `Library.holdings`. */
+export interface HoldingPage {
+  /** The holdings, in an order that says nothing about who they belong to. */
+  holdings: HoldingEntry[];
+  /**
+   * Pass it to read the next page; absent on the last one.
+   * Omitted when absent (wire zero value).
+   */
+  cursor?: string;
+}
+
+/** Result union of `Library.holdings`. */
+export type HoldingPageReply =
+  | { kind: "ok"; value: HoldingPage } // One page.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/** Params of `Discover.search`. */
+export interface StoreSearch {
+  /** What to look for, 2 bytes to `maxSearchTextBytes`. */
+  query: string;
+  /**
+   * Only what this patron may see; a patron that is disabled or does not
+   * exist is refused. Absent means everything the stores answer.
+   * Omitted when absent (wire zero value).
+   */
+  forPatron?: string;
+  /**
+   * The page's cursor of the call before; absent starts over.
+   * Omitted when absent (wire zero value).
+   */
+  cursor?: string;
+  /**
+   * Most entries to return, at most `maxStoreBookPage`; 0 means that many.
+   * Omitted when absent (wire zero value).
+   */
+  limit?: number;
+}
+
+/** A store's listing of a book, named as `BookRef` names one. */
+export interface StoreListing {
+  /** Plugin key of the store. */
+  pluginKey: string;
+  /** The store's id of the book. */
+  productId: string;
+}
+
+/** A book in the stores. */
+export interface StoreBook {
+  /**
+   * The library's work id, when the library knows the book and the plugin
+   * has the scope `library.books:read`.
+   * Omitted when absent (wire zero value).
+   */
+  workId?: string;
+  /** Its title. */
+  title: string;
+  /**
+   * Its authors, comma-separated.
+   * Omitted when absent (wire zero value).
+   */
+  authors?: string;
+  /**
+   * Its narrators, comma-separated.
+   * Omitted when absent (wire zero value).
+   */
+  narrators?: string;
+  /**
+   * The first series it is in.
+   * Omitted when absent (wire zero value).
+   */
+  series?: string;
+  /**
+   * Its place in `series`, as the store writes it.
+   * Omitted when absent (wire zero value).
+   */
+  seriesPosition?: string;
+  /**
+   * Its Audible ASIN.
+   * Omitted when absent (wire zero value).
+   */
+  asin?: string;
+  /**
+   * Its ISBN.
+   * Omitted when absent (wire zero value).
+   */
+  isbn?: string;
+  /**
+   * Length in minutes.
+   * Omitted when absent (wire zero value).
+   */
+  lengthMinutes?: number;
+  /** The stores that list it. */
+  listings: StoreListing[];
+}
+
+/** Success payload of `Discover.search` and `Discover.shelf`. */
+export interface StoreBookPage {
+  /** The books, the best first. */
+  books: StoreBook[];
+  /**
+   * Pass it to read the next page; absent on the last one.
+   * Omitted when absent (wire zero value).
+   */
+  cursor?: string;
+}
+
+/**
+ * Result union of `Discover.search` and `Discover.shelf`. A shelf the patron
+ * does not have is `not_found`.
+ */
+export type StoreBookPageReply =
+  | { kind: "ok"; value: StoreBookPage } // One page.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/** One shelf recommended to a patron. */
+export interface ShelfInfo {
+  /** Its id, as `ShelfQuery.shelfId` takes it. */
+  shelfId: string;
+  /** Its heading. */
+  title: string;
+  /** How many books are on it. */
+  books: number;
+}
+
+/** Success payload of `Discover.shelves`. */
+export interface ShelfList {
+  /**
+   * The shelves, in the order the patron sees them; empty while the library
+   * has not worked them out yet.
+   */
+  shelves: ShelfInfo[];
+}
+
+/** Result union of `Discover.shelves`. */
+export type ShelfListReply =
+  | { kind: "ok"; value: ShelfList } // The shelves.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/** Params of `Discover.shelf`. */
+export interface ShelfQuery {
+  /** Whose shelf. A patron that is disabled or does not exist is refused. */
+  patronId: string;
+  /** `ShelfInfo.shelfId` of the shelf. */
+  shelfId: string;
+  /**
+   * The page's cursor of the call before; absent starts over.
+   * Omitted when absent (wire zero value).
+   */
+  cursor?: string;
+  /**
+   * Most entries to return, at most `maxStoreBookPage`; 0 means that many.
+   * Omitted when absent (wire zero value).
+   */
+  limit?: number;
+}
 
 /**
  * One file of a fetched title, streamed to the host. The host drains the

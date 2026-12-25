@@ -18,7 +18,7 @@ import { TomlDate } from "smol-toml";
 import { TomlDatetime } from "./toml-exact.js";
 import { MAX_OBSERVABILITY_BATCH_BYTES } from "../abi.js";
 
-import { ACTIVITY_PARTS, type Manifest } from "./validate.js";
+import { BINDING_PARTS, SPLIT_BINDINGS, type Manifest } from "./validate.js";
 
 /**
  * A TOML table in emit order (insertion order is the key order). A `Map`
@@ -467,7 +467,6 @@ export function canonicalManifest(manifest: Manifest, options: FormatOptions = {
     ],
   ]);
   const bindings = tableAt(m, "bindings") ?? {};
-  const activity = tableAt(bindings, "activity") ?? {};
   const bindingRow = (row: Source | undefined): Table | undefined =>
     row &&
     table([
@@ -477,10 +476,16 @@ export function canonicalManifest(manifest: Manifest, options: FormatOptions = {
       ["identity", identityTable(tableAt(row, "identity"))],
     ]);
   const bindingsTable = table([
-    [
-      "activity",
-      nonEmpty(table(ACTIVITY_PARTS.map((part) => [part, bindingRow(tableAt(activity, part))]))),
-    ],
+    ...SPLIT_BINDINGS.map((binding): [string, Table | undefined] => {
+      const rows = tableAt(bindings, binding) ?? {};
+      const parts = BINDING_PARTS.map(({ area }) => area.split("."))
+        .filter(([name]) => name === binding)
+        .map(([, part = ""]): [string, Table | undefined] => [
+          part,
+          bindingRow(tableAt(rows, part)),
+        ]);
+      return [binding, nonEmpty(table(parts))];
+    }),
     ["patrons", bindingRow(tableAt(bindings, "patrons"))],
   ]);
   const vars = tableAt(m, "vars");

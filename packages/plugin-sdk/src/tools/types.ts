@@ -65,7 +65,9 @@ const TYPED_ENV_PROPERTIES: ReadonlyMap<string, string> = new Map([
   ["NOTIFY", "NotifyBinding"],
   ["ORIGIN", "OriginBinding"],
   ["AI", "AiBinding"],
+  ["LIBRARY", "LibraryBinding"],
   ["ACTIVITY", "ActivityBinding"],
+  ["DISCOVER", "DiscoverBinding"],
   ["PATRONS", "PatronsBinding"],
 ]);
 
@@ -237,12 +239,17 @@ export function envPropertiesFor(m: Manifest): EnvProperty[] {
       doc: `\`[ai].calls\` model runner (${(m.ai!.calls ?? []).join(", ")}); the host routes each run to the plugin that serves the model.`,
     });
   }
-  const activity = Object.keys(m.bindings?.activity ?? {});
-  if (activity.length > 0) {
+  for (const [binding, type] of [
+    ["library", "LibraryBinding"],
+    ["activity", "ActivityBinding"],
+    ["discover", "DiscoverBinding"],
+  ] as const) {
+    const parts = Object.keys(m.bindings?.[binding] ?? {});
+    if (parts.length === 0) continue;
     props.push({
-      name: "ACTIVITY",
-      type: "ActivityBinding",
-      doc: `\`[bindings.activity]\` (${activity.join(", ")}); absent until an Administrator approves a part.`,
+      name: binding.toUpperCase(),
+      type,
+      doc: `\`[bindings.${binding}]\` (${parts.join(", ")}); absent until an Administrator approves a part.`,
       optional: true,
     });
   }
@@ -363,8 +370,10 @@ export function renderEnvTypes(m: Manifest): string {
       "ActivityBinding",
       "AiBinding",
       "DatabaseBinding",
+      "DiscoverBinding",
       "EventPublisherBinding",
       "KvNamespaceBinding",
+      "LibraryBinding",
       "MetricsDatasetBinding",
       "NotifyBinding",
       "OriginBinding",

@@ -737,6 +737,12 @@ def _write_bindings(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("patrons") is not None:
         if v["patrons"] is not None:
             s.set_cap(21, caps.export_cap(v["patrons"]))
+    if v.get("library") is not None:
+        if v["library"] is not None:
+            s.set_cap(22, caps.export_cap(v["library"]))
+    if v.get("discover") is not None:
+        if v["discover"] is not None:
+            s.set_cap(23, caps.export_cap(v["discover"]))
 
 
 def _read_bindings(s: _StructReader, caps: _CapTable) -> Any:
@@ -784,11 +790,17 @@ def _read_bindings(s: _StructReader, caps: _CapTable) -> Any:
     patrons = caps.import_cap(s.get_cap_index(21))
     if not (patrons is None):
         out["patrons"] = patrons
+    library = caps.import_cap(s.get_cap_index(22))
+    if not (library is None):
+        out["library"] = library
+    discover = caps.import_cap(s.get_cap_index(23))
+    if not (discover is None):
+        out["discover"] = discover
     return out
 
 
-_bindings_codec = _Codec(0, 22, _write_bindings, _read_bindings)
-"""Wire codec for ``Bindings`` (0 data words, 22 pointers)."""
+_bindings_codec = _Codec(0, 24, _write_bindings, _read_bindings)
+"""Wire codec for ``Bindings`` (0 data words, 24 pointers)."""
 
 
 def _write_host_value(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -9648,6 +9660,865 @@ _write_personal_state_reply_codec = _Codec(1, 1, _write_write_personal_state_rep
 """Wire codec for ``WritePersonalStateReply`` (1 data words, 1 pointers)."""
 
 
+def _write_book_search(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("query") is not None:
+        s.set_text(0, v["query"])
+    if v.get("forPatron") is not None:
+        s.set_text(1, v["forPatron"])
+    if v.get("cursor") is not None:
+        s.set_text(2, v["cursor"])
+    if v.get("limit") is not None:
+        s.set_u32(0, v["limit"])
+
+
+def _read_book_search(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+    }
+    query = s.get_text(0)
+    if not (query == ""):
+        out["query"] = query
+    for_patron = s.get_text(1)
+    if not (for_patron == ""):
+        out["forPatron"] = for_patron
+    cursor = s.get_text(2)
+    if not (cursor == ""):
+        out["cursor"] = cursor
+    limit = s.get_u32(0)
+    if not (limit == 0):
+        out["limit"] = limit
+    return out
+
+
+_book_search_codec = _Codec(1, 3, _write_book_search, _read_book_search)
+"""Wire codec for ``BookSearch`` (1 data words, 3 pointers)."""
+
+
+def _write_book_summary(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["workId"])
+    s.set_u16(0, _ord(A.WORK_KINDS, v["kind"], "WorkKind"))
+    s.set_text(1, v["title"])
+    if v.get("authors") is not None:
+        s.set_text(2, v["authors"])
+    if v.get("series") is not None:
+        s.set_text(3, v["series"])
+    if v.get("seriesPosition") is not None:
+        s.set_text(4, v["seriesPosition"])
+    if v.get("lengthMinutes") is not None:
+        s.set_u64(1, v["lengthMinutes"])
+    s.set_u64(2, v["addedAtUnixMs"])
+
+
+def _read_book_summary(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "workId": s.get_text(0),
+        "kind": _from_ord(A.WORK_KINDS, s.get_u16(0), "WorkKind"),
+        "title": s.get_text(1),
+        "addedAtUnixMs": s.get_u64(2),
+    }
+    authors = s.get_text(2)
+    if not (authors == ""):
+        out["authors"] = authors
+    series = s.get_text(3)
+    if not (series == ""):
+        out["series"] = series
+    series_position = s.get_text(4)
+    if not (series_position == ""):
+        out["seriesPosition"] = series_position
+    length_minutes = s.get_u64(1)
+    if not (length_minutes == 0):
+        out["lengthMinutes"] = length_minutes
+    return out
+
+
+_book_summary_codec = _Codec(3, 5, _write_book_summary, _read_book_summary)
+"""Wire codec for ``BookSummary`` (3 data words, 5 pointers)."""
+
+
+def _write_book_page(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    items = s.init_struct_list(0, len(v["books"]), 3, 5)
+    for item, elem in zip(items, v["books"], strict=True):
+        _book_summary_codec.write(item, elem, caps)
+    if v.get("cursor") is not None:
+        s.set_text(1, v["cursor"])
+
+
+def _read_book_page(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "books": [_book_summary_codec.read(item, caps) for item in s.get_struct_list(0, 3, 5)],
+    }
+    cursor = s.get_text(1)
+    if not (cursor == ""):
+        out["cursor"] = cursor
+    return out
+
+
+_book_page_codec = _Codec(0, 2, _write_book_page, _read_book_page)
+"""Wire codec for ``BookPage`` (0 data words, 2 pointers)."""
+
+
+def _write_book_page_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    kind = v["kind"]
+    if kind == "ok":
+        s.set_u16(0, 0)
+        _book_page_codec.write(s.init_struct(0, 0, 2), v["value"], caps)
+    elif kind == "err":
+        s.set_u16(0, 1)
+        _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
+    else:
+        raise ValueError(f"unknown BookPageReply union member: {kind}")
+
+
+def _read_book_page_reply(s: _StructReader, caps: _CapTable) -> Any:
+    disc = s.get_u16(0)
+    if disc == 0:
+        return {"kind": "ok", "value": _book_page_codec.read(s.get_struct(0, 0, 2), caps)}
+    elif disc == 1:
+        return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
+    raise ValueError(f"unknown BookPageReply union member: {disc}")
+
+
+_book_page_reply_codec = _Codec(1, 1, _write_book_page_reply, _read_book_page_reply)
+"""Wire codec for ``BookPageReply`` (1 data words, 1 pointers)."""
+
+
+def _write_book_lookup(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("book") is not None:
+        _book_ref_codec.write(s.init_struct(0, 0, 6), v["book"], caps)
+    if v.get("forPatron") is not None:
+        s.set_text(1, v["forPatron"])
+
+
+def _read_book_lookup(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "book": _book_ref_codec.read(s.get_struct(0, 0, 6), caps),
+    }
+    for_patron = s.get_text(1)
+    if not (for_patron == ""):
+        out["forPatron"] = for_patron
+    return out
+
+
+_book_lookup_codec = _Codec(0, 2, _write_book_lookup, _read_book_lookup)
+"""Wire codec for ``BookLookup`` (0 data words, 2 pointers)."""
+
+
+def _write_library_edition(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["editionId"])
+    s.set_text(1, v["title"])
+    s.set_u16(0, _ord(A.MEDIA_KINDS, v["mediaKind"], "MediaKind"))
+    if v.get("language") is not None:
+        s.set_text(2, v["language"])
+    if v.get("durationMinutes") is not None:
+        s.set_u64(1, v["durationMinutes"])
+    if v.get("publishedAt") is not None:
+        s.set_text(3, v["publishedAt"])
+    if v.get("asin") is not None:
+        s.set_text(4, v["asin"])
+    if v.get("isbn") is not None:
+        s.set_text(5, v["isbn"])
+
+
+def _read_library_edition(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "editionId": s.get_text(0),
+        "title": s.get_text(1),
+        "mediaKind": _from_ord(A.MEDIA_KINDS, s.get_u16(0), "MediaKind"),
+    }
+    language = s.get_text(2)
+    if not (language == ""):
+        out["language"] = language
+    duration_minutes = s.get_u64(1)
+    if not (duration_minutes == 0):
+        out["durationMinutes"] = duration_minutes
+    published_at = s.get_text(3)
+    if not (published_at == ""):
+        out["publishedAt"] = published_at
+    asin = s.get_text(4)
+    if not (asin == ""):
+        out["asin"] = asin
+    isbn = s.get_text(5)
+    if not (isbn == ""):
+        out["isbn"] = isbn
+    return out
+
+
+_library_edition_codec = _Codec(2, 6, _write_library_edition, _read_library_edition)
+"""Wire codec for ``LibraryEdition`` (2 data words, 6 pointers)."""
+
+
+def _write_library_name(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_u16(0, _ord(A.ACTIVITY_FOLLOW_KINDS, v["kind"], "ActivityFollowKind"))
+    s.set_text(0, v["id"])
+    s.set_text(1, v["name"])
+
+
+def _read_library_name(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "kind": _from_ord(A.ACTIVITY_FOLLOW_KINDS, s.get_u16(0), "ActivityFollowKind"),
+        "id": s.get_text(0),
+        "name": s.get_text(1),
+    }
+
+
+_library_name_codec = _Codec(1, 2, _write_library_name, _read_library_name)
+"""Wire codec for ``LibraryName`` (1 data words, 2 pointers)."""
+
+
+def _write_library_book(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["workId"])
+    s.set_u16(0, _ord(A.WORK_KINDS, v["kind"], "WorkKind"))
+    s.set_text(1, v["title"])
+    if v.get("description") is not None:
+        s.set_text(2, v["description"])
+    if v.get("seriesPosition") is not None:
+        s.set_text(3, v["seriesPosition"])
+    s.set_text_list(4, v["genres"])
+    items = s.init_struct_list(5, len(v["names"]), 1, 2)
+    for item, elem in zip(items, v["names"], strict=True):
+        _library_name_codec.write(item, elem, caps)
+    items = s.init_struct_list(6, len(v["editions"]), 2, 6)
+    for item, elem in zip(items, v["editions"], strict=True):
+        _library_edition_codec.write(item, elem, caps)
+    s.set_bool(16, v["held"])
+
+
+def _read_library_book(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "workId": s.get_text(0),
+        "kind": _from_ord(A.WORK_KINDS, s.get_u16(0), "WorkKind"),
+        "title": s.get_text(1),
+        "genres": s.get_text_list(4),
+        "names": [_library_name_codec.read(item, caps) for item in s.get_struct_list(5, 1, 2)],
+        "editions": [_library_edition_codec.read(item, caps) for item in s.get_struct_list(6, 2, 6)],
+        "held": s.get_bool(16),
+    }
+    description = s.get_text(2)
+    if not (description == ""):
+        out["description"] = description
+    series_position = s.get_text(3)
+    if not (series_position == ""):
+        out["seriesPosition"] = series_position
+    return out
+
+
+_library_book_codec = _Codec(1, 7, _write_library_book, _read_library_book)
+"""Wire codec for ``LibraryBook`` (1 data words, 7 pointers)."""
+
+
+def _write_library_book_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    kind = v["kind"]
+    if kind == "ok":
+        s.set_u16(0, 0)
+        _library_book_codec.write(s.init_struct(0, 1, 7), v["value"], caps)
+    elif kind == "err":
+        s.set_u16(0, 1)
+        _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
+    else:
+        raise ValueError(f"unknown LibraryBookReply union member: {kind}")
+
+
+def _read_library_book_reply(s: _StructReader, caps: _CapTable) -> Any:
+    disc = s.get_u16(0)
+    if disc == 0:
+        return {"kind": "ok", "value": _library_book_codec.read(s.get_struct(0, 1, 7), caps)}
+    elif disc == 1:
+        return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
+    raise ValueError(f"unknown LibraryBookReply union member: {disc}")
+
+
+_library_book_reply_codec = _Codec(1, 1, _write_library_book_reply, _read_library_book_reply)
+"""Wire codec for ``LibraryBookReply`` (1 data words, 1 pointers)."""
+
+
+def _write_name_query(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_u16(0, _ord(A.ACTIVITY_FOLLOW_KINDS, v["kind"], "ActivityFollowKind"))
+    if v.get("forPatron") is not None:
+        s.set_text(0, v["forPatron"])
+    if v.get("cursor") is not None:
+        s.set_text(1, v["cursor"])
+    if v.get("limit") is not None:
+        s.set_u32(1, v["limit"])
+
+
+def _read_name_query(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "kind": _from_ord(A.ACTIVITY_FOLLOW_KINDS, s.get_u16(0), "ActivityFollowKind"),
+    }
+    for_patron = s.get_text(0)
+    if not (for_patron == ""):
+        out["forPatron"] = for_patron
+    cursor = s.get_text(1)
+    if not (cursor == ""):
+        out["cursor"] = cursor
+    limit = s.get_u32(1)
+    if not (limit == 0):
+        out["limit"] = limit
+    return out
+
+
+_name_query_codec = _Codec(1, 2, _write_name_query, _read_name_query)
+"""Wire codec for ``NameQuery`` (1 data words, 2 pointers)."""
+
+
+def _write_name_page(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    items = s.init_struct_list(0, len(v["names"]), 1, 2)
+    for item, elem in zip(items, v["names"], strict=True):
+        _library_name_codec.write(item, elem, caps)
+    if v.get("cursor") is not None:
+        s.set_text(1, v["cursor"])
+
+
+def _read_name_page(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "names": [_library_name_codec.read(item, caps) for item in s.get_struct_list(0, 1, 2)],
+    }
+    cursor = s.get_text(1)
+    if not (cursor == ""):
+        out["cursor"] = cursor
+    return out
+
+
+_name_page_codec = _Codec(0, 2, _write_name_page, _read_name_page)
+"""Wire codec for ``NamePage`` (0 data words, 2 pointers)."""
+
+
+def _write_name_page_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    kind = v["kind"]
+    if kind == "ok":
+        s.set_u16(0, 0)
+        _name_page_codec.write(s.init_struct(0, 0, 2), v["value"], caps)
+    elif kind == "err":
+        s.set_u16(0, 1)
+        _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
+    else:
+        raise ValueError(f"unknown NamePageReply union member: {kind}")
+
+
+def _read_name_page_reply(s: _StructReader, caps: _CapTable) -> Any:
+    disc = s.get_u16(0)
+    if disc == 0:
+        return {"kind": "ok", "value": _name_page_codec.read(s.get_struct(0, 0, 2), caps)}
+    elif disc == 1:
+        return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
+    raise ValueError(f"unknown NamePageReply union member: {disc}")
+
+
+_name_page_reply_codec = _Codec(1, 1, _write_name_page_reply, _read_name_page_reply)
+"""Wire codec for ``NamePageReply`` (1 data words, 1 pointers)."""
+
+
+def _write_download_query(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_u16(0, _ord(A.DOWNLOAD_FILTERS, v["state"], "DownloadFilter"))
+    if v.get("workId") is not None:
+        s.set_text(0, v["workId"])
+    if v.get("cursor") is not None:
+        s.set_text(1, v["cursor"])
+    if v.get("limit") is not None:
+        s.set_u32(1, v["limit"])
+
+
+def _read_download_query(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "state": _from_ord(A.DOWNLOAD_FILTERS, s.get_u16(0), "DownloadFilter"),
+    }
+    work_id = s.get_text(0)
+    if not (work_id == ""):
+        out["workId"] = work_id
+    cursor = s.get_text(1)
+    if not (cursor == ""):
+        out["cursor"] = cursor
+    limit = s.get_u32(1)
+    if not (limit == 0):
+        out["limit"] = limit
+    return out
+
+
+_download_query_codec = _Codec(1, 2, _write_download_query, _read_download_query)
+"""Wire codec for ``DownloadQuery`` (1 data words, 2 pointers)."""
+
+
+def _write_download_entry(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("workId") is not None:
+        s.set_text(0, v["workId"])
+    s.set_text(1, v["editionId"])
+    s.set_text(2, v["title"])
+    s.set_u16(0, _ord(A.DOWNLOAD_STATES, v["state"], "DownloadState"))
+    s.set_u64(1, v["changedAtUnixMs"])
+
+
+def _read_download_entry(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "editionId": s.get_text(1),
+        "title": s.get_text(2),
+        "state": _from_ord(A.DOWNLOAD_STATES, s.get_u16(0), "DownloadState"),
+        "changedAtUnixMs": s.get_u64(1),
+    }
+    work_id = s.get_text(0)
+    if not (work_id == ""):
+        out["workId"] = work_id
+    return out
+
+
+_download_entry_codec = _Codec(2, 3, _write_download_entry, _read_download_entry)
+"""Wire codec for ``DownloadEntry`` (2 data words, 3 pointers)."""
+
+
+def _write_download_page(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    items = s.init_struct_list(0, len(v["downloads"]), 2, 3)
+    for item, elem in zip(items, v["downloads"], strict=True):
+        _download_entry_codec.write(item, elem, caps)
+    if v.get("cursor") is not None:
+        s.set_text(1, v["cursor"])
+
+
+def _read_download_page(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "downloads": [_download_entry_codec.read(item, caps) for item in s.get_struct_list(0, 2, 3)],
+    }
+    cursor = s.get_text(1)
+    if not (cursor == ""):
+        out["cursor"] = cursor
+    return out
+
+
+_download_page_codec = _Codec(0, 2, _write_download_page, _read_download_page)
+"""Wire codec for ``DownloadPage`` (0 data words, 2 pointers)."""
+
+
+def _write_download_page_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    kind = v["kind"]
+    if kind == "ok":
+        s.set_u16(0, 0)
+        _download_page_codec.write(s.init_struct(0, 0, 2), v["value"], caps)
+    elif kind == "err":
+        s.set_u16(0, 1)
+        _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
+    else:
+        raise ValueError(f"unknown DownloadPageReply union member: {kind}")
+
+
+def _read_download_page_reply(s: _StructReader, caps: _CapTable) -> Any:
+    disc = s.get_u16(0)
+    if disc == 0:
+        return {"kind": "ok", "value": _download_page_codec.read(s.get_struct(0, 0, 2), caps)}
+    elif disc == 1:
+        return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
+    raise ValueError(f"unknown DownloadPageReply union member: {disc}")
+
+
+_download_page_reply_codec = _Codec(1, 1, _write_download_page_reply, _read_download_page_reply)
+"""Wire codec for ``DownloadPageReply`` (1 data words, 1 pointers)."""
+
+
+def _write_download_ask(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("book") is not None:
+        _book_ref_codec.write(s.init_struct(0, 0, 6), v["book"], caps)
+    if v.get("forPatron") is not None:
+        s.set_text(1, v["forPatron"])
+
+
+def _read_download_ask(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "book": _book_ref_codec.read(s.get_struct(0, 0, 6), caps),
+    }
+    for_patron = s.get_text(1)
+    if not (for_patron == ""):
+        out["forPatron"] = for_patron
+    return out
+
+
+_download_ask_codec = _Codec(0, 2, _write_download_ask, _read_download_ask)
+"""Wire codec for ``DownloadAsk`` (0 data words, 2 pointers)."""
+
+
+def _write_download_asked(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_u16(0, _ord(A.DOWNLOAD_ASK_OUTCOMES, v["outcome"], "DownloadAskOutcome"))
+
+
+def _read_download_asked(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "outcome": _from_ord(A.DOWNLOAD_ASK_OUTCOMES, s.get_u16(0), "DownloadAskOutcome"),
+    }
+
+
+_download_asked_codec = _Codec(1, 0, _write_download_asked, _read_download_asked)
+"""Wire codec for ``DownloadAsked`` (1 data words, 0 pointers)."""
+
+
+def _write_download_ask_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    kind = v["kind"]
+    if kind == "ok":
+        s.set_u16(0, 0)
+        _download_asked_codec.write(s.init_struct(0, 1, 0), v["value"], caps)
+    elif kind == "err":
+        s.set_u16(0, 1)
+        _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
+    else:
+        raise ValueError(f"unknown DownloadAskReply union member: {kind}")
+
+
+def _read_download_ask_reply(s: _StructReader, caps: _CapTable) -> Any:
+    disc = s.get_u16(0)
+    if disc == 0:
+        return {"kind": "ok", "value": _download_asked_codec.read(s.get_struct(0, 1, 0), caps)}
+    elif disc == 1:
+        return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
+    raise ValueError(f"unknown DownloadAskReply union member: {disc}")
+
+
+_download_ask_reply_codec = _Codec(1, 1, _write_download_ask_reply, _read_download_ask_reply)
+"""Wire codec for ``DownloadAskReply`` (1 data words, 1 pointers)."""
+
+
+def _write_holding_query(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("workId") is not None:
+        s.set_text(0, v["workId"])
+    if v.get("patronId") is not None:
+        s.set_text(1, v["patronId"])
+    if v.get("cursor") is not None:
+        s.set_text(2, v["cursor"])
+    if v.get("limit") is not None:
+        s.set_u32(0, v["limit"])
+
+
+def _read_holding_query(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+    }
+    work_id = s.get_text(0)
+    if not (work_id == ""):
+        out["workId"] = work_id
+    patron_id = s.get_text(1)
+    if not (patron_id == ""):
+        out["patronId"] = patron_id
+    cursor = s.get_text(2)
+    if not (cursor == ""):
+        out["cursor"] = cursor
+    limit = s.get_u32(0)
+    if not (limit == 0):
+        out["limit"] = limit
+    return out
+
+
+_holding_query_codec = _Codec(1, 3, _write_holding_query, _read_holding_query)
+"""Wire codec for ``HoldingQuery`` (1 data words, 3 pointers)."""
+
+
+def _write_holding_entry(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("patronId") is not None:
+        s.set_text(0, v["patronId"])
+    if v.get("workId") is not None:
+        s.set_text(1, v["workId"])
+    s.set_text(2, v["editionId"])
+    s.set_text(3, v["pluginKey"])
+    s.set_bool(0, v["downloadable"])
+    s.set_u64(1, v["addedAtUnixMs"])
+
+
+def _read_holding_entry(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "editionId": s.get_text(2),
+        "pluginKey": s.get_text(3),
+        "downloadable": s.get_bool(0),
+        "addedAtUnixMs": s.get_u64(1),
+    }
+    patron_id = s.get_text(0)
+    if not (patron_id == ""):
+        out["patronId"] = patron_id
+    work_id = s.get_text(1)
+    if not (work_id == ""):
+        out["workId"] = work_id
+    return out
+
+
+_holding_entry_codec = _Codec(2, 4, _write_holding_entry, _read_holding_entry)
+"""Wire codec for ``HoldingEntry`` (2 data words, 4 pointers)."""
+
+
+def _write_holding_page(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    items = s.init_struct_list(0, len(v["holdings"]), 2, 4)
+    for item, elem in zip(items, v["holdings"], strict=True):
+        _holding_entry_codec.write(item, elem, caps)
+    if v.get("cursor") is not None:
+        s.set_text(1, v["cursor"])
+
+
+def _read_holding_page(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "holdings": [_holding_entry_codec.read(item, caps) for item in s.get_struct_list(0, 2, 4)],
+    }
+    cursor = s.get_text(1)
+    if not (cursor == ""):
+        out["cursor"] = cursor
+    return out
+
+
+_holding_page_codec = _Codec(0, 2, _write_holding_page, _read_holding_page)
+"""Wire codec for ``HoldingPage`` (0 data words, 2 pointers)."""
+
+
+def _write_holding_page_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    kind = v["kind"]
+    if kind == "ok":
+        s.set_u16(0, 0)
+        _holding_page_codec.write(s.init_struct(0, 0, 2), v["value"], caps)
+    elif kind == "err":
+        s.set_u16(0, 1)
+        _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
+    else:
+        raise ValueError(f"unknown HoldingPageReply union member: {kind}")
+
+
+def _read_holding_page_reply(s: _StructReader, caps: _CapTable) -> Any:
+    disc = s.get_u16(0)
+    if disc == 0:
+        return {"kind": "ok", "value": _holding_page_codec.read(s.get_struct(0, 0, 2), caps)}
+    elif disc == 1:
+        return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
+    raise ValueError(f"unknown HoldingPageReply union member: {disc}")
+
+
+_holding_page_reply_codec = _Codec(1, 1, _write_holding_page_reply, _read_holding_page_reply)
+"""Wire codec for ``HoldingPageReply`` (1 data words, 1 pointers)."""
+
+
+def _write_store_search(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["query"])
+    if v.get("forPatron") is not None:
+        s.set_text(1, v["forPatron"])
+    if v.get("cursor") is not None:
+        s.set_text(2, v["cursor"])
+    if v.get("limit") is not None:
+        s.set_u32(0, v["limit"])
+
+
+def _read_store_search(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "query": s.get_text(0),
+    }
+    for_patron = s.get_text(1)
+    if not (for_patron == ""):
+        out["forPatron"] = for_patron
+    cursor = s.get_text(2)
+    if not (cursor == ""):
+        out["cursor"] = cursor
+    limit = s.get_u32(0)
+    if not (limit == 0):
+        out["limit"] = limit
+    return out
+
+
+_store_search_codec = _Codec(1, 3, _write_store_search, _read_store_search)
+"""Wire codec for ``StoreSearch`` (1 data words, 3 pointers)."""
+
+
+def _write_store_listing(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["pluginKey"])
+    s.set_text(1, v["productId"])
+
+
+def _read_store_listing(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "pluginKey": s.get_text(0),
+        "productId": s.get_text(1),
+    }
+
+
+_store_listing_codec = _Codec(0, 2, _write_store_listing, _read_store_listing)
+"""Wire codec for ``StoreListing`` (0 data words, 2 pointers)."""
+
+
+def _write_store_book(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("workId") is not None:
+        s.set_text(0, v["workId"])
+    s.set_text(1, v["title"])
+    if v.get("authors") is not None:
+        s.set_text(2, v["authors"])
+    if v.get("narrators") is not None:
+        s.set_text(3, v["narrators"])
+    if v.get("series") is not None:
+        s.set_text(4, v["series"])
+    if v.get("seriesPosition") is not None:
+        s.set_text(5, v["seriesPosition"])
+    if v.get("asin") is not None:
+        s.set_text(6, v["asin"])
+    if v.get("isbn") is not None:
+        s.set_text(7, v["isbn"])
+    if v.get("lengthMinutes") is not None:
+        s.set_u64(0, v["lengthMinutes"])
+    items = s.init_struct_list(8, len(v["listings"]), 0, 2)
+    for item, elem in zip(items, v["listings"], strict=True):
+        _store_listing_codec.write(item, elem, caps)
+
+
+def _read_store_book(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "title": s.get_text(1),
+        "listings": [_store_listing_codec.read(item, caps) for item in s.get_struct_list(8, 0, 2)],
+    }
+    work_id = s.get_text(0)
+    if not (work_id == ""):
+        out["workId"] = work_id
+    authors = s.get_text(2)
+    if not (authors == ""):
+        out["authors"] = authors
+    narrators = s.get_text(3)
+    if not (narrators == ""):
+        out["narrators"] = narrators
+    series = s.get_text(4)
+    if not (series == ""):
+        out["series"] = series
+    series_position = s.get_text(5)
+    if not (series_position == ""):
+        out["seriesPosition"] = series_position
+    asin = s.get_text(6)
+    if not (asin == ""):
+        out["asin"] = asin
+    isbn = s.get_text(7)
+    if not (isbn == ""):
+        out["isbn"] = isbn
+    length_minutes = s.get_u64(0)
+    if not (length_minutes == 0):
+        out["lengthMinutes"] = length_minutes
+    return out
+
+
+_store_book_codec = _Codec(1, 9, _write_store_book, _read_store_book)
+"""Wire codec for ``StoreBook`` (1 data words, 9 pointers)."""
+
+
+def _write_store_book_page(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    items = s.init_struct_list(0, len(v["books"]), 1, 9)
+    for item, elem in zip(items, v["books"], strict=True):
+        _store_book_codec.write(item, elem, caps)
+    if v.get("cursor") is not None:
+        s.set_text(1, v["cursor"])
+
+
+def _read_store_book_page(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "books": [_store_book_codec.read(item, caps) for item in s.get_struct_list(0, 1, 9)],
+    }
+    cursor = s.get_text(1)
+    if not (cursor == ""):
+        out["cursor"] = cursor
+    return out
+
+
+_store_book_page_codec = _Codec(0, 2, _write_store_book_page, _read_store_book_page)
+"""Wire codec for ``StoreBookPage`` (0 data words, 2 pointers)."""
+
+
+def _write_store_book_page_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    kind = v["kind"]
+    if kind == "ok":
+        s.set_u16(0, 0)
+        _store_book_page_codec.write(s.init_struct(0, 0, 2), v["value"], caps)
+    elif kind == "err":
+        s.set_u16(0, 1)
+        _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
+    else:
+        raise ValueError(f"unknown StoreBookPageReply union member: {kind}")
+
+
+def _read_store_book_page_reply(s: _StructReader, caps: _CapTable) -> Any:
+    disc = s.get_u16(0)
+    if disc == 0:
+        return {"kind": "ok", "value": _store_book_page_codec.read(s.get_struct(0, 0, 2), caps)}
+    elif disc == 1:
+        return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
+    raise ValueError(f"unknown StoreBookPageReply union member: {disc}")
+
+
+_store_book_page_reply_codec = _Codec(1, 1, _write_store_book_page_reply, _read_store_book_page_reply)
+"""Wire codec for ``StoreBookPageReply`` (1 data words, 1 pointers)."""
+
+
+def _write_shelf_info(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["shelfId"])
+    s.set_text(1, v["title"])
+    s.set_u32(0, v["books"])
+
+
+def _read_shelf_info(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "shelfId": s.get_text(0),
+        "title": s.get_text(1),
+        "books": s.get_u32(0),
+    }
+
+
+_shelf_info_codec = _Codec(1, 2, _write_shelf_info, _read_shelf_info)
+"""Wire codec for ``ShelfInfo`` (1 data words, 2 pointers)."""
+
+
+def _write_shelf_list(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    items = s.init_struct_list(0, len(v["shelves"]), 1, 2)
+    for item, elem in zip(items, v["shelves"], strict=True):
+        _shelf_info_codec.write(item, elem, caps)
+
+
+def _read_shelf_list(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "shelves": [_shelf_info_codec.read(item, caps) for item in s.get_struct_list(0, 1, 2)],
+    }
+
+
+_shelf_list_codec = _Codec(0, 1, _write_shelf_list, _read_shelf_list)
+"""Wire codec for ``ShelfList`` (0 data words, 1 pointers)."""
+
+
+def _write_shelf_list_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    kind = v["kind"]
+    if kind == "ok":
+        s.set_u16(0, 0)
+        _shelf_list_codec.write(s.init_struct(0, 0, 1), v["value"], caps)
+    elif kind == "err":
+        s.set_u16(0, 1)
+        _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
+    else:
+        raise ValueError(f"unknown ShelfListReply union member: {kind}")
+
+
+def _read_shelf_list_reply(s: _StructReader, caps: _CapTable) -> Any:
+    disc = s.get_u16(0)
+    if disc == 0:
+        return {"kind": "ok", "value": _shelf_list_codec.read(s.get_struct(0, 0, 1), caps)}
+    elif disc == 1:
+        return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
+    raise ValueError(f"unknown ShelfListReply union member: {disc}")
+
+
+_shelf_list_reply_codec = _Codec(1, 1, _write_shelf_list_reply, _read_shelf_list_reply)
+"""Wire codec for ``ShelfListReply`` (1 data words, 1 pointers)."""
+
+
+def _write_shelf_query(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["patronId"])
+    s.set_text(1, v["shelfId"])
+    if v.get("cursor") is not None:
+        s.set_text(2, v["cursor"])
+    if v.get("limit") is not None:
+        s.set_u32(0, v["limit"])
+
+
+def _read_shelf_query(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "patronId": s.get_text(0),
+        "shelfId": s.get_text(1),
+    }
+    cursor = s.get_text(2)
+    if not (cursor == ""):
+        out["cursor"] = cursor
+    limit = s.get_u32(0)
+    if not (limit == 0):
+        out["limit"] = limit
+    return out
+
+
+_shelf_query_codec = _Codec(1, 3, _write_shelf_query, _read_shelf_query)
+"""Wire codec for ``ShelfQuery`` (1 data words, 3 pointers)."""
+
+
 def _write_fetched_stream(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_text(0, v["key"])
     s.set_u16(0, _ord(A.FETCHED_FILE_ROLES, v["role"], "FetchedFileRole"))
@@ -14709,6 +15580,275 @@ _patrons_unlink_results_codec = _Codec(0, 1, _write_patrons_unlink_results, _rea
 """Wire codec for ``PatronsUnlinkResults`` (0 data words, 1 pointers)."""
 
 
+def _write_library_search_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("params") is not None:
+        _book_search_codec.write(s.init_struct(0, 1, 3), v["params"], caps)
+
+
+def _read_library_search_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "params": _book_search_codec.read(s.get_struct(0, 1, 3), caps),
+    }
+
+
+_library_search_params_codec = _Codec(0, 1, _write_library_search_params, _read_library_search_params)
+"""Wire codec for ``LibrarySearchParams`` (0 data words, 1 pointers)."""
+
+
+def _write_library_search_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _book_page_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_library_search_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _book_page_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_library_search_results_codec = _Codec(0, 1, _write_library_search_results, _read_library_search_results)
+"""Wire codec for ``LibrarySearchResults`` (0 data words, 1 pointers)."""
+
+
+def _write_library_get_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("params") is not None:
+        _book_lookup_codec.write(s.init_struct(0, 0, 2), v["params"], caps)
+
+
+def _read_library_get_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "params": _book_lookup_codec.read(s.get_struct(0, 0, 2), caps),
+    }
+
+
+_library_get_params_codec = _Codec(0, 1, _write_library_get_params, _read_library_get_params)
+"""Wire codec for ``LibraryGetParams`` (0 data words, 1 pointers)."""
+
+
+def _write_library_get_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _library_book_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_library_get_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _library_book_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_library_get_results_codec = _Codec(0, 1, _write_library_get_results, _read_library_get_results)
+"""Wire codec for ``LibraryGetResults`` (0 data words, 1 pointers)."""
+
+
+def _write_library_names_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("params") is not None:
+        _name_query_codec.write(s.init_struct(0, 1, 2), v["params"], caps)
+
+
+def _read_library_names_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "params": _name_query_codec.read(s.get_struct(0, 1, 2), caps),
+    }
+
+
+_library_names_params_codec = _Codec(0, 1, _write_library_names_params, _read_library_names_params)
+"""Wire codec for ``LibraryNamesParams`` (0 data words, 1 pointers)."""
+
+
+def _write_library_names_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _name_page_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_library_names_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _name_page_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_library_names_results_codec = _Codec(0, 1, _write_library_names_results, _read_library_names_results)
+"""Wire codec for ``LibraryNamesResults`` (0 data words, 1 pointers)."""
+
+
+def _write_library_downloads_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("params") is not None:
+        _download_query_codec.write(s.init_struct(0, 1, 2), v["params"], caps)
+
+
+def _read_library_downloads_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "params": _download_query_codec.read(s.get_struct(0, 1, 2), caps),
+    }
+
+
+_library_downloads_params_codec = _Codec(0, 1, _write_library_downloads_params, _read_library_downloads_params)
+"""Wire codec for ``LibraryDownloadsParams`` (0 data words, 1 pointers)."""
+
+
+def _write_library_downloads_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _download_page_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_library_downloads_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _download_page_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_library_downloads_results_codec = _Codec(0, 1, _write_library_downloads_results, _read_library_downloads_results)
+"""Wire codec for ``LibraryDownloadsResults`` (0 data words, 1 pointers)."""
+
+
+def _write_library_request_download_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("params") is not None:
+        _download_ask_codec.write(s.init_struct(0, 0, 2), v["params"], caps)
+
+
+def _read_library_request_download_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "params": _download_ask_codec.read(s.get_struct(0, 0, 2), caps),
+    }
+
+
+_library_request_download_params_codec = _Codec(0, 1, _write_library_request_download_params, _read_library_request_download_params)
+"""Wire codec for ``LibraryRequestDownloadParams`` (0 data words, 1 pointers)."""
+
+
+def _write_library_request_download_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _download_ask_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_library_request_download_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _download_ask_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_library_request_download_results_codec = _Codec(0, 1, _write_library_request_download_results, _read_library_request_download_results)
+"""Wire codec for ``LibraryRequestDownloadResults`` (0 data words, 1 pointers)."""
+
+
+def _write_library_holdings_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("params") is not None:
+        _holding_query_codec.write(s.init_struct(0, 1, 3), v["params"], caps)
+
+
+def _read_library_holdings_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "params": _holding_query_codec.read(s.get_struct(0, 1, 3), caps),
+    }
+
+
+_library_holdings_params_codec = _Codec(0, 1, _write_library_holdings_params, _read_library_holdings_params)
+"""Wire codec for ``LibraryHoldingsParams`` (0 data words, 1 pointers)."""
+
+
+def _write_library_holdings_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _holding_page_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_library_holdings_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _holding_page_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_library_holdings_results_codec = _Codec(0, 1, _write_library_holdings_results, _read_library_holdings_results)
+"""Wire codec for ``LibraryHoldingsResults`` (0 data words, 1 pointers)."""
+
+
+def _write_discover_search_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("params") is not None:
+        _store_search_codec.write(s.init_struct(0, 1, 3), v["params"], caps)
+
+
+def _read_discover_search_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "params": _store_search_codec.read(s.get_struct(0, 1, 3), caps),
+    }
+
+
+_discover_search_params_codec = _Codec(0, 1, _write_discover_search_params, _read_discover_search_params)
+"""Wire codec for ``DiscoverSearchParams`` (0 data words, 1 pointers)."""
+
+
+def _write_discover_search_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _store_book_page_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_discover_search_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _store_book_page_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_discover_search_results_codec = _Codec(0, 1, _write_discover_search_results, _read_discover_search_results)
+"""Wire codec for ``DiscoverSearchResults`` (0 data words, 1 pointers)."""
+
+
+def _write_discover_shelves_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["patronId"])
+
+
+def _read_discover_shelves_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "patronId": s.get_text(0),
+    }
+
+
+_discover_shelves_params_codec = _Codec(0, 1, _write_discover_shelves_params, _read_discover_shelves_params)
+"""Wire codec for ``DiscoverShelvesParams`` (0 data words, 1 pointers)."""
+
+
+def _write_discover_shelves_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _shelf_list_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_discover_shelves_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _shelf_list_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_discover_shelves_results_codec = _Codec(0, 1, _write_discover_shelves_results, _read_discover_shelves_results)
+"""Wire codec for ``DiscoverShelvesResults`` (0 data words, 1 pointers)."""
+
+
+def _write_discover_shelf_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("params") is not None:
+        _shelf_query_codec.write(s.init_struct(0, 1, 3), v["params"], caps)
+
+
+def _read_discover_shelf_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "params": _shelf_query_codec.read(s.get_struct(0, 1, 3), caps),
+    }
+
+
+_discover_shelf_params_codec = _Codec(0, 1, _write_discover_shelf_params, _read_discover_shelf_params)
+"""Wire codec for ``DiscoverShelfParams`` (0 data words, 1 pointers)."""
+
+
+def _write_discover_shelf_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _store_book_page_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_discover_shelf_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _store_book_page_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_discover_shelf_results_codec = _Codec(0, 1, _write_discover_shelf_results, _read_discover_shelf_results)
+"""Wire codec for ``DiscoverShelfResults`` (0 data words, 1 pointers)."""
+
+
 def _write_database_open_session_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     pass
 
@@ -15661,13 +16801,13 @@ def _write_plugin_worker_open_params(s: _CapnpStruct, v: Any, caps: _CapTable) -
     if v.get("invocation") is not None:
         _invocation_codec.write(s.init_struct(0, 2, 4), v["invocation"], caps)
     if v.get("bindings") is not None:
-        _bindings_codec.write(s.init_struct(1, 0, 22), v["bindings"], caps)
+        _bindings_codec.write(s.init_struct(1, 0, 24), v["bindings"], caps)
 
 
 def _read_plugin_worker_open_params(s: _StructReader, caps: _CapTable) -> Any:
     return {
         "invocation": _invocation_codec.read(s.get_struct(0, 2, 4), caps),
-        "bindings": _bindings_codec.read(s.get_struct(1, 0, 22), caps),
+        "bindings": _bindings_codec.read(s.get_struct(1, 0, 24), caps),
     }
 
 

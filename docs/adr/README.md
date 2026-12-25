@@ -128,6 +128,10 @@ a later change supersedes one, its **Status** says so.
 - [Plugin activity bindings](plugin-activity-bindings.md): a plugin looks
   up and changes what patrons do with books through `env.ACTIVITY`, and a
   patron links their outside account to themselves through `env.PATRONS`.
+- [Plugin library bindings](plugin-library-bindings.md): a plugin looks up
+  books, downloads and holdings and asks for downloads through
+  `env.LIBRARY`, and searches the stores and reads recommendations through
+  `env.DISCOVER`.
 - [Plugin host values](plugin-host-values.md): a plugin reads host
   variables (only under `BOOKCLERK_PLUGIN_<ID>_`) and files read-only,
   never inside a protected folder, through consent, and the host reads

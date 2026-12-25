@@ -325,6 +325,19 @@ pub const MAX_AI_LANGUAGES: u32 = crate::plugin_capnp::MAX_AI_LANGUAGES;
 /// Most calls to the `ACTIVITY` binding in one minute, for one plugin.
 pub const ACTIVITY_CALLS_PER_MINUTE: u32 = crate::plugin_capnp::ACTIVITY_CALLS_PER_MINUTE;
 
+/// Most calls to the `LIBRARY` binding in one minute, for one plugin.
+pub const LIBRARY_CALLS_PER_MINUTE: u32 = crate::plugin_capnp::LIBRARY_CALLS_PER_MINUTE;
+
+/// Most calls to the `DISCOVER` binding in one minute, for one plugin.
+pub const DISCOVER_CALLS_PER_MINUTE: u32 = crate::plugin_capnp::DISCOVER_CALLS_PER_MINUTE;
+
+/// Most books on one page of the `DISCOVER` binding.
+pub const MAX_STORE_BOOK_PAGE: u32 = crate::plugin_capnp::MAX_STORE_BOOK_PAGE;
+
+/// Longest text of a search on the `LIBRARY` and `DISCOVER` bindings, in
+/// UTF-8 bytes.
+pub const MAX_SEARCH_TEXT_BYTES: u32 = crate::plugin_capnp::MAX_SEARCH_TEXT_BYTES;
+
 /// Most calls to the `PATRONS` binding in one minute, for one plugin.
 pub const PATRON_CALLS_PER_MINUTE: u32 = crate::plugin_capnp::PATRON_CALLS_PER_MINUTE;
 

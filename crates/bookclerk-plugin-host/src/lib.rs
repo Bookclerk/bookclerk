@@ -82,6 +82,7 @@ mod install_preflight;
 mod instance_bindings;
 mod jail;
 mod kv_binding;
+mod library_binding;
 mod manifest;
 pub mod metrics_dataset;
 mod model_delivery;
@@ -224,6 +225,7 @@ pub use instance_bindings::{
 };
 pub use jail::{guest_reservation, plugin_data_dir};
 pub use kv_binding::{KvNamespaces, LibraryKvNamespace, KV_GRANT_BINDING};
+pub use library_binding::{set_library_services, LibraryServices, PluginDownload};
 pub use manifest::{
     embedded_logo_api_path, entrypoint_family, logo_content_type, validate_logo,
     BindingCapabilities, CapabilitiesManifest, CredentialSharing, DatabaseBindingManifest,

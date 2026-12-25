@@ -198,6 +198,14 @@ pub use bookclerk_plugin_abi::{
     MAX_STREAM_WINDOW_BYTES, PRODUCT_API_VERSION, SQL_CONTRACT_VERSION, STORAGE_OPERATION_FEATURES,
 };
 pub use bookclerk_plugin_abi::{
+    library::{LibraryArea, DOWNLOAD_WRITE_SCOPE, HOLDING_IDENTITY_SCOPE},
+    BookLookup, BookPage, BookSearch, BookSummary, Discover, DownloadAsk, DownloadAskOutcome,
+    DownloadAsked, DownloadEntry, DownloadFilter, DownloadPage, DownloadQuery, DownloadState,
+    HoldingEntry, HoldingPage, HoldingQuery, Library, LibraryBook, LibraryEdition, LibraryName,
+    NamePage, NameQuery, ShelfInfo, ShelfList, ShelfQuery, StoreBook, StoreBookPage, StoreListing,
+    StoreSearch, MAX_STORE_BOOK_PAGE,
+};
+pub use bookclerk_plugin_abi::{
     AiEmbedText, AiInput, AiModel, AiModelList, AiModels, AiModelsClient, AiOutput, AiRunOk,
     AiRunParams, AiRunner, AiRunnerClient, AiTask, AiTextEmbeddingsInput, AiTextEmbeddingsOutput,
     AiTextRole, MAX_AI_EMBED_DIMENSIONS, MAX_AI_EMBED_TEXTS, MAX_AI_EMBED_TEXT_BYTES,

@@ -315,7 +315,7 @@ pub use store::{
     other_language_files,
     overrides::{ConflictCursor, PinOutcome, ResolutionConflict, MAX_CONFLICT_PAGE},
     pacing::{AccountPaceState, DownloadId, DownloadStarter},
-    patron_activity::{PluginChange, PluginChangeKind, WishProduct, PLUGIN_CHANGE_DAYS},
+    patron_activity::{FoundBook, PluginChange, PluginChangeKind, WishProduct, PLUGIN_CHANGE_DAYS},
     patron_links::{
         parse_patron_link_body, parse_patron_link_removal, NewPatronLink, PatronLink,
         PatronLinkBody, PatronLinkRemoval, PatronLinkToken, PendingPatronLink, PATRON_LINK_TTL_MS,
@@ -360,6 +360,7 @@ pub use store::{
     player_catalog::{PlayerCatalogTotals, PlayerFacet, PlayerItem},
     plugin_databases::PluginDatabaseRecord,
     plugin_kv::{KvEntry, KvListPage, KvPutOutcome, KvWriteSpec, KV_LIST_DEFAULT_LIMIT},
+    plugin_library::book_summary,
     retention::{
         RecordPruneStep, AUDIT_RETENTION_DAYS, CONFIGURATION_CHANGE_RETENTION_DAYS,
         STORAGE_SCAN_STALE_DAYS, TOKEN_HISTORY_DAYS, UPLOAD_HISTORY_DAYS,

@@ -16887,6 +16887,67 @@ function patronsBinding(call3, scopes) {
   });
 }
 
+// dist/library.js
+var LIBRARY_METHODS = [
+  "books",
+  "book",
+  "names",
+  "downloads",
+  "requestDownload",
+  "holdings",
+  "stores",
+  "shelves",
+  "shelf"
+];
+function libraryTransport(post) {
+  return {
+    books: (search) => post("/library/search", search),
+    book: (lookup) => post("/library/get", lookup),
+    names: (query) => post("/library/names", query),
+    downloads: (query) => post("/library/downloads", query),
+    requestDownload: (ask) => post("/library/request", ask),
+    holdings: (query) => post("/library/holdings", query),
+    stores: (search) => post("/discover/search", search),
+    shelves: (patronId) => post("/discover/shelves", { patronId }),
+    shelf: (query) => post("/discover/shelf", query)
+  };
+}
+function libraryBinding(call3, scopes) {
+  const binding = {};
+  if (scopes.includes("library.books:read")) {
+    binding.books = Object.freeze({
+      search: async (search = {}) => await call3("books", search),
+      get: async (lookup) => await call3("book", lookup),
+      names: async (query) => await call3("names", query)
+    });
+  }
+  if (scopes.includes("library.downloads:read") || scopes.includes("library.downloads:write")) {
+    binding.downloads = Object.freeze({
+      list: async (query = {}) => await call3("downloads", { ...query, state: query.state ?? "all" }),
+      request: async (ask) => (await call3("requestDownload", ask)).outcome
+    });
+  }
+  if (scopes.includes("library.holdings:read")) {
+    binding.holdings = Object.freeze({
+      list: async (query = {}) => await call3("holdings", query)
+    });
+  }
+  return Object.keys(binding).length > 0 ? Object.freeze(binding) : void 0;
+}
+function discoverBinding(call3, scopes) {
+  const binding = {};
+  if (scopes.includes("discover.search:read")) {
+    binding.search = async (search) => await call3("stores", search);
+  }
+  if (scopes.includes("discover.shelves:read")) {
+    binding.shelves = Object.freeze({
+      list: async (patronId) => (await call3("shelves", patronId)).shelves,
+      get: async (query) => await call3("shelf", query)
+    });
+  }
+  return Object.keys(binding).length > 0 ? Object.freeze(binding) : void 0;
+}
+
 // dist/metrics-datasets.js
 var METRICS_WRITE_CHUNK_BYTES = 1024 * 1024;
 var METRICS_DATASET_METHODS = ["writeDataPoints"];
@@ -19344,9 +19405,9 @@ function invocationEnv(rawEnv, context, waitUntil) {
     if (context.notify) {
       merged.NOTIFY = settledBinding(context.notify, NOTIFY_METHODS);
     }
-    if (context.activity) {
-      const { activity } = context;
-      const call3 = async (method, argument) => unwrapGrantedReply(await activity.settle(method, [argument]));
+    if (context.bindings) {
+      const { bindings } = context;
+      const call3 = async (method, argument) => unwrapGrantedReply(await bindings.settle(method, [argument]));
       const scopes = Array.isArray(context.scopes) ? context.scopes : [];
       const doings = activityBinding(call3, scopes);
       if (doings)
@@ -19354,6 +19415,12 @@ function invocationEnv(rawEnv, context, waitUntil) {
       const patrons = patronsBinding(call3, scopes);
       if (patrons)
         merged.PATRONS = patrons;
+      const library = libraryBinding(call3, scopes);
+      if (library)
+        merged.LIBRARY = library;
+      const discover = discoverBinding(call3, scopes);
+      if (discover)
+        merged.DISCOVER = discover;
     }
     if (context.ai)
       merged.AI = settledBinding(context.ai, AI_METHODS);
@@ -22750,7 +22817,7 @@ var InvocationAdapter = class extends WorkerEntrypoint {
    */
   #bindContext(ctx) {
     const source = ctx && typeof ctx === "object" ? ctx : {};
-    const { eventsToken, notifyToken, aiToken, activityToken, databases, queues, kv, buckets, metricsDatasets, sockets, originToken, webhooksToken, ...rest } = source;
+    const { eventsToken, notifyToken, aiToken, bindingsToken, databases, queues, kv, buckets, metricsDatasets, sockets, originToken, webhooksToken, ...rest } = source;
     const bound = rest;
     const granted = this.env.GRANTED;
     if (typeof eventsToken === "string" && eventsToken && granted) {
@@ -22762,12 +22829,12 @@ var InvocationAdapter = class extends WorkerEntrypoint {
     if (typeof aiToken === "string" && aiToken && granted) {
       bound.ai = new SettledTarget(new GrantedAi(granted, { Authorization: `Bearer ${aiToken}` }), AI_METHODS);
     }
-    if (typeof activityToken === "string" && activityToken && granted) {
+    if (typeof bindingsToken === "string" && bindingsToken && granted) {
       const headers = {
-        Authorization: `Bearer ${activityToken}`,
+        Authorization: `Bearer ${bindingsToken}`,
         "content-type": "application/json"
       };
-      bound.activity = new SettledTarget(activityTransport(async (path, body) => {
+      const post = async (path, body) => {
         const resp = await granted.fetch(`http://granted${path}`, {
           method: "POST",
           headers,
@@ -22780,7 +22847,8 @@ var InvocationAdapter = class extends WorkerEntrypoint {
           throw PluginError.fromWire("internal", `${path} HTTP ${resp.status}`);
         }
         return value;
-      }), ACTIVITY_METHODS);
+      };
+      bound.bindings = new SettledTarget({ ...activityTransport(post), ...libraryTransport(post) }, [...ACTIVITY_METHODS, ...LIBRARY_METHODS]);
     }
     if (databases && typeof databases === "object" && !Array.isArray(databases) && granted) {
       const named2 = [];

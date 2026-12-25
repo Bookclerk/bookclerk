@@ -74,6 +74,7 @@ pub mod ai;
 pub mod backup_ops;
 pub mod bucket;
 pub mod db;
+pub mod library;
 pub use bookclerk_plugin_abi_sql::db_execute;
 pub use bookclerk_plugin_abi_sql::db_execute_many;
 pub use bookclerk_plugin_abi_sql::db_handles;
@@ -309,12 +310,13 @@ pub use host_values::{
 pub use jobs::{read_all, stream_copy_keys, StreamCopyHandler, StreamCopySpec};
 pub use limits::{
     download_sink_slot, max_download_bytes, ScalarLimits, ACTIVITY_CALLS_PER_MINUTE,
-    DELIVERABILITY_CHECK_DEADLINE_MS, MAX_ACTIVITY_CURSOR_BYTES, MAX_ACTIVITY_ID_BYTES,
-    MAX_ACTIVITY_PAGE, MAX_AI_EMBED_DIMENSIONS, MAX_AI_EMBED_TEXTS, MAX_AI_EMBED_TEXT_BYTES,
-    MAX_AI_LANGUAGES, MAX_AI_MODELS, MAX_AI_MODEL_NAME_BYTES, MAX_AUDIO_BYTES, MAX_CRON_BYTES,
-    MAX_DELIVERABILITY_ADVICE, MAX_DELIVERABILITY_CHECKS, MAX_DOWNLOAD_HEADER_BYTES,
-    MAX_DOWNLOAD_URLS, MAX_EVENT_CURSOR_BYTES, MAX_EVENT_PAYLOAD_BYTES, MAX_FETCHED_FILES,
-    MAX_FETCH_KEY_BYTES, MAX_FETCH_VALIDATOR_BYTES, MAX_GENRE_LABELS, MAX_GENRE_LABEL_PIECES,
+    DELIVERABILITY_CHECK_DEADLINE_MS, DISCOVER_CALLS_PER_MINUTE, LIBRARY_CALLS_PER_MINUTE,
+    MAX_ACTIVITY_CURSOR_BYTES, MAX_ACTIVITY_ID_BYTES, MAX_ACTIVITY_PAGE, MAX_AI_EMBED_DIMENSIONS,
+    MAX_AI_EMBED_TEXTS, MAX_AI_EMBED_TEXT_BYTES, MAX_AI_LANGUAGES, MAX_AI_MODELS,
+    MAX_AI_MODEL_NAME_BYTES, MAX_AUDIO_BYTES, MAX_CRON_BYTES, MAX_DELIVERABILITY_ADVICE,
+    MAX_DELIVERABILITY_CHECKS, MAX_DOWNLOAD_HEADER_BYTES, MAX_DOWNLOAD_URLS,
+    MAX_EVENT_CURSOR_BYTES, MAX_EVENT_PAYLOAD_BYTES, MAX_FETCHED_FILES, MAX_FETCH_KEY_BYTES,
+    MAX_FETCH_VALIDATOR_BYTES, MAX_GENRE_LABELS, MAX_GENRE_LABEL_PIECES,
     MAX_GENRE_LABEL_PIECE_BYTES, MAX_IMAGE_BYTES, MAX_INGRESS_ORIGIN_BYTES, MAX_KV_KEY_BYTES,
     MAX_KV_METADATA_BYTES, MAX_KV_VALUE_BYTES, MAX_LIST_PAGE, MAX_METADATA_AUDIO_FILES,
     MAX_METADATA_FILE_BYTES, MAX_METADATA_FILE_CHAPTERS, MAX_METADATA_FILE_DESCRIPTION_BYTES,
@@ -332,18 +334,18 @@ pub use limits::{
     MAX_PLUGIN_MIGRATION_REGISTRATION_BYTES, MAX_PLUGIN_MIGRATION_TOTAL_OPS, MAX_PROVISION_SECRETS,
     MAX_PROVISION_SECRET_BYTES, MAX_PROVISION_SETTINGS_BYTES, MAX_PROVISION_SUMMARY_LINES,
     MAX_PROVISION_SUMMARY_LINE_BYTES, MAX_PROVISION_TOKEN_BYTES, MAX_REFRESHED_CREDENTIAL_BYTES,
-    MAX_SCALAR_BYTES, MAX_SCAN_CURSOR_BYTES, MAX_SCAN_PAGE_BOOKS, MAX_SIGN_IN_HEADERS,
-    MAX_SIGN_IN_HEADER_BYTES, MAX_SIGN_IN_PATH_BYTES, MAX_SIGN_IN_REQUEST_BODY_BYTES,
-    MAX_SIGN_IN_RESPONSE_BODY_BYTES, MAX_SIGN_IN_TARGET_BYTES, MAX_SOCKETS_PER_INSTANCE,
-    MAX_SOCKET_ATTACHMENT_BYTES, MAX_SOCKET_AUTO_RESPONSES, MAX_SOCKET_AUTO_RESPONSE_BYTES,
-    MAX_SOCKET_FRAME_BYTES, MAX_SOCKET_HEADERS, MAX_SOCKET_HEARTBEAT_MATCHES,
-    MAX_SOCKET_HEARTBEAT_MS, MAX_SOCKET_SERVER_NAME_BYTES, MAX_SOCKET_TRUST_ANCHORS,
-    MAX_SOCKET_TRUST_ANCHOR_BYTES, MAX_SOCKET_URL_BYTES, MAX_STREAM_WINDOW_BYTES,
-    MAX_WEBHOOK_BODY_BYTES, MAX_WEBHOOK_HEADERS, MAX_WEBHOOK_HEADER_VALUE_BYTES,
-    MAX_WEBHOOK_LEASE_ID_BYTES, MAX_WEBHOOK_NAME_BYTES, MAX_WEBHOOK_PULL_BATCH,
-    MAX_WEBHOOK_RESPONSE_BYTES, MAX_WEBHOOK_RESPONSE_MS, MAX_WEBHOOK_VISIBILITY_MS,
-    MAX_WISH_TEXT_BYTES, MIN_SOCKET_HEARTBEAT_MS, OBSERVABILITY_CALL_DEADLINE_MS,
-    PATRON_CALLS_PER_MINUTE, PRODUCT_API_VERSION,
+    MAX_SCALAR_BYTES, MAX_SCAN_CURSOR_BYTES, MAX_SCAN_PAGE_BOOKS, MAX_SEARCH_TEXT_BYTES,
+    MAX_SIGN_IN_HEADERS, MAX_SIGN_IN_HEADER_BYTES, MAX_SIGN_IN_PATH_BYTES,
+    MAX_SIGN_IN_REQUEST_BODY_BYTES, MAX_SIGN_IN_RESPONSE_BODY_BYTES, MAX_SIGN_IN_TARGET_BYTES,
+    MAX_SOCKETS_PER_INSTANCE, MAX_SOCKET_ATTACHMENT_BYTES, MAX_SOCKET_AUTO_RESPONSES,
+    MAX_SOCKET_AUTO_RESPONSE_BYTES, MAX_SOCKET_FRAME_BYTES, MAX_SOCKET_HEADERS,
+    MAX_SOCKET_HEARTBEAT_MATCHES, MAX_SOCKET_HEARTBEAT_MS, MAX_SOCKET_SERVER_NAME_BYTES,
+    MAX_SOCKET_TRUST_ANCHORS, MAX_SOCKET_TRUST_ANCHOR_BYTES, MAX_SOCKET_URL_BYTES,
+    MAX_STORE_BOOK_PAGE, MAX_STREAM_WINDOW_BYTES, MAX_WEBHOOK_BODY_BYTES, MAX_WEBHOOK_HEADERS,
+    MAX_WEBHOOK_HEADER_VALUE_BYTES, MAX_WEBHOOK_LEASE_ID_BYTES, MAX_WEBHOOK_NAME_BYTES,
+    MAX_WEBHOOK_PULL_BATCH, MAX_WEBHOOK_RESPONSE_BYTES, MAX_WEBHOOK_RESPONSE_MS,
+    MAX_WEBHOOK_VISIBILITY_MS, MAX_WISH_TEXT_BYTES, MIN_SOCKET_HEARTBEAT_MS,
+    OBSERVABILITY_CALL_DEADLINE_MS, PATRON_CALLS_PER_MINUTE, PRODUCT_API_VERSION,
 };
 pub use listening_history::{
     decode_listening_sessions_bytes, encode_listening_sessions_bytes, read_listening_history,
@@ -396,12 +398,13 @@ pub use quality_offers::{
 pub use roles::{
     hint_result, purchase_hint_results_one_by_one, scope_granted, Activity, AdapterDatabaseSession,
     AiModels, AiRunner, BindingValues, Bindings, ByteRange, Cancellation, ContentSource, Database,
-    Destination, Entrypoints, EventConsumer, EventPublisher, GuestDatabase, Ingress, JobController,
-    JobRunner, KvNamespace, MediaDownloader, MetadataFiles, MetadataProvider, MetricsDataset,
-    NamedBucketBinding, NamedKvBinding, NamedMetricsDatasetBinding, NamedQueueBinding, NeverCancel,
-    NotificationRaiser, Notifier, ObservabilityDestination, Oidc, Origin, OriginReply, Patrons,
-    PluginCli, PluginWorker, ProgressSink, Provisioning, QueueConsumer, QueueProducer, ReadResult,
-    RemoteLibrary, ScheduledHandler, SocketHandler, Sockets, Source, WebhookHandler, Webhooks,
+    Destination, Discover, Entrypoints, EventConsumer, EventPublisher, GuestDatabase, Ingress,
+    JobController, JobRunner, KvNamespace, Library, MediaDownloader, MetadataFiles,
+    MetadataProvider, MetricsDataset, NamedBucketBinding, NamedKvBinding,
+    NamedMetricsDatasetBinding, NamedQueueBinding, NeverCancel, NotificationRaiser, Notifier,
+    ObservabilityDestination, Oidc, Origin, OriginReply, Patrons, PluginCli, PluginWorker,
+    ProgressSink, Provisioning, QueueConsumer, QueueProducer, ReadResult, RemoteLibrary,
+    ScheduledHandler, SocketHandler, Sockets, Source, WebhookHandler, Webhooks,
     PURCHASE_HINTS_BUDGET, PURCHASE_HINTS_CONCURRENCY,
 };
 #[cfg(feature = "host")]
@@ -413,14 +416,15 @@ pub use rpc::{
     roundtrip_socket_message, roundtrip_webhook_message, serve_plugin, serve_plugin_stdio,
     serve_socket_broker, ActivityClient, ActivityCodec, ActivityWireMessage, AiModelsClient,
     AiRunnerClient, ContentSourceClient, DatabaseClient, DestinationClient, DestinationServer,
-    EventConsumerClient, EventPublisherClient, EventReadCodec, EventReadMessage, HostBindings,
-    IngressClient, JobRunnerClient, KvNamespaceClient, MediaDownloaderClient, MetadataFilesClient,
-    MetadataProviderClient, MetricsDatasetClient, NoOrigin, NotificationRaiserClient,
-    NotifierClient, ObservabilityDestinationClient, OidcClient, OpenedEntrypoints, OriginClient,
-    PatronsClient, PluginCliClient, PluginClient, PluginServer, ProvisioningClient,
-    QueueConsumerClient, QueueProducerClient, RemoteLibraryClient, ScheduledHandlerClient,
-    SocketCodec, SocketHandlerClient, SocketWireMessage, SocketsClient, SourceClient, SourceServer,
-    WebhookCodec, WebhookHandlerClient, WebhookWireMessage, WebhooksClient,
+    DiscoverClient, EventConsumerClient, EventPublisherClient, EventReadCodec, EventReadMessage,
+    HostBindings, IngressClient, JobRunnerClient, KvNamespaceClient, LibraryClient,
+    MediaDownloaderClient, MetadataFilesClient, MetadataProviderClient, MetricsDatasetClient,
+    NoOrigin, NotificationRaiserClient, NotifierClient, ObservabilityDestinationClient, OidcClient,
+    OpenedEntrypoints, OriginClient, PatronsClient, PluginCliClient, PluginClient, PluginServer,
+    ProvisioningClient, QueueConsumerClient, QueueProducerClient, RemoteLibraryClient,
+    ScheduledHandlerClient, SocketCodec, SocketHandlerClient, SocketWireMessage, SocketsClient,
+    SourceClient, SourceServer, WebhookCodec, WebhookHandlerClient, WebhookWireMessage,
+    WebhooksClient,
 };
 pub use rpc_types::{
     CopyResult, DomainEvent, EventResult, ExtensibleConfig, HealthOk, JobCheckpoint, JobInvocation,

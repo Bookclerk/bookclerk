@@ -2408,10 +2408,9 @@ def _validate_bindings(m: dict[str, Any]) -> None:
         named.append(("ai", "AI", 0))
     asked = m.get("bindings")
     if isinstance(asked, dict):
-        if asked.get("activity"):
-            named.append(("bindings.activity", "ACTIVITY", 0))
-        if asked.get("patrons"):
-            named.append(("bindings.patrons", "PATRONS", 0))
+        for binding in ("library", "activity", "discover", "patrons"):
+            if asked.get(binding):
+                named.append((f"bindings.{binding}", binding.upper(), 0))
     if m.get("webhooks") or []:
         named.append(("webhooks", "WEBHOOKS", 0))
     for index, kv in enumerate(m.get("kv_namespaces") or []):
@@ -2563,8 +2562,24 @@ def _requires_every_scope(m: dict[str, Any]) -> bool:
     return len(rows) > 1 and all(row.get("required") is True for row in rows)
 
 
-ACTIVITY_PARTS = ("wishlist", "follows", "progress", "ratings", "reviews")
-"""The parts of ``env.ACTIVITY``, in the order the consent screen shows them."""
+BINDING_PARTS = {
+    "library.books": (False, False),
+    "library.downloads": (True, False),
+    "library.holdings": (False, True),
+    "activity.wishlist": (True, True),
+    "activity.follows": (True, True),
+    "activity.progress": (True, True),
+    "activity.ratings": (True, True),
+    "activity.reviews": (True, True),
+    "discover.search": (False, False),
+    "discover.shelves": (False, False),
+    "patrons": (True, False),
+}
+"""Every row ``[bindings]`` can have, in the order the consent screen shows them.
+
+Each has whether it may list ``write``, and whether it may have an
+``identity`` table.
+"""
 
 
 def _binding_rows(m: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
@@ -2578,10 +2593,12 @@ def _binding_rows(m: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
         row.
     """
     bindings = m.get("bindings") or {}
-    activity = bindings.get("activity") or {}
-    rows = [(f"activity.{part}", activity[part]) for part in ACTIVITY_PARTS if part in activity]
-    if "patrons" in bindings:
-        rows.append(("patrons", bindings["patrons"]))
+    rows = []
+    for area in BINDING_PARTS:
+        binding, dot, part = area.partition(".")
+        table = bindings.get(binding, {}) if dot else bindings
+        if (part or binding) in table:
+            rows.append((area, table[part or binding]))
     return rows
 
 
@@ -2608,17 +2625,18 @@ def binding_scopes(m: dict[str, Any]) -> list[str]:
     ]
 
 
-def _validate_binding_row(field: str, row: Any, identity: bool) -> None:
+def _validate_binding_row(area: str, row: Any) -> None:
     """Validate one ``[bindings]`` row.
 
     Args:
-        field: Table path for the error message.
+        area: The row's consent area, one of ``BINDING_PARTS``.
         row: The row.
-        identity: Whether the row may have an ``identity`` table.
 
     Raises:
         ValueError: Naming the first bad field.
     """
+    field = f"plugin.toml: bindings.{area}"
+    writable, identity = BINDING_PARTS[area]
     if not isinstance(row, dict):
         raise ValueError(f"{field} must be a table")
     known = ("access", "required", "reason", *(("identity",) if identity else ()))
@@ -2633,6 +2651,8 @@ def _validate_binding_row(field: str, row: Any, identity: bool) -> None:
         or len(set(access)) != len(access)
     ):
         raise ValueError(f"{field}.access must list `read`, `write` or both, each once")
+    if "write" in access and not writable:
+        raise ValueError(f"{field}.access can only list `read`")
     _validate_scope_reason(field, row)
     if "identity" not in row:
         return
@@ -2665,19 +2685,17 @@ def _validate_binding_rows(m: dict[str, Any]) -> None:
     if not isinstance(bindings, dict):
         raise ValueError(f"{table} must be a table")
     for key in bindings:
-        if key not in ("activity", "patrons"):
+        if key not in ("library", "activity", "discover", "patrons"):
             raise ValueError(f"{table} has an unknown field `{key}`")
-    activity = bindings.get("activity", {})
-    if not isinstance(activity, dict):
-        raise ValueError(f"{table}.activity must be a table")
-    for key in activity:
-        if key not in ACTIVITY_PARTS:
-            raise ValueError(f"{table}.activity has an unknown field `{key}`")
-    for part in ACTIVITY_PARTS:
-        if part in activity:
-            _validate_binding_row(f"{table}.activity.{part}", activity[part], True)
-    if "patrons" in bindings:
-        _validate_binding_row(f"{table}.patrons", bindings["patrons"], False)
+    for binding in ("library", "activity", "discover"):
+        rows = bindings.get(binding, {})
+        if not isinstance(rows, dict):
+            raise ValueError(f"{table}.{binding} must be a table")
+        for key in rows:
+            if f"{binding}.{key}" not in BINDING_PARTS:
+                raise ValueError(f"{table}.{binding} has an unknown field `{key}`")
+    for area, row in _binding_rows(m):
+        _validate_binding_row(area, row)
 
 
 def _event_identity_fields(event_type: str) -> tuple[str, ...]:

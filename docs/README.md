@@ -125,6 +125,7 @@ Build and agent conventions for this repository live in
 - [Host event names](adr/host-event-names.md): one event states one fact, names fit every kind of book, and the host consumes its own events
 - [Plugin consent scopes](adr/plugin-consent-scopes.md): an Administrator approves what a plugin learns and sends scope by scope, and who an event is about is a scope of its own
 - [Plugin activity bindings](adr/plugin-activity-bindings.md): a plugin looks up and changes what patrons do with books through `env.ACTIVITY`, and a patron links their outside account to themselves through `env.PATRONS`
+- [Plugin library bindings](adr/plugin-library-bindings.md): a plugin looks up books, downloads and holdings and asks for downloads through `env.LIBRARY`, and searches the stores and reads recommendations through `env.DISCOVER`
 - [Library catalog network](adr/library-catalog-network.md): a branch of several libraries, what each library owns, and how libraries list and lend books
 - [Metadata claims and file sync](adr/metadata-claims-and-file-sync.md): every value is a claim with its source, one resolver, evidence-based works, and two-way sync with tags and sidecar files
 - [Edition chapters](adr/edition-chapters.md): chapters belong to the edition, each source's list is a claim, and Bookclerk's aligned result wins unless an Administrator edits or pins

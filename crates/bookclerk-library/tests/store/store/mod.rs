@@ -17,6 +17,7 @@ mod notifications_tests;
 mod paging_tests;
 mod patron_activity_tests;
 mod personal_events_tests;
+mod plugin_library_tests;
 mod recovery_codes_tests;
 mod recovery_requests_tests;
 /// The store's own tests, and helpers the other test modules share.

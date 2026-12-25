@@ -93,4 +93,5 @@ they need no scope of this kind.
   choose lets them act for each other.
 - Whoever holds a linked outside account can act for the patron through the
   plugin. The confirmation page says so.
-- Looking up what the library or the stores hold needs bindings of its own.
+- Looking up what the library or the stores hold needs bindings of its own
+  ([Plugin library bindings](plugin-library-bindings.md)).

@@ -214,7 +214,7 @@ A remote library whose message announced a new user returns
 
 ## What patrons do
 
-A plugin with [`[bindings]`](../../manifest.md#bindings-what-patrons-do) rows
+A plugin with [`[bindings]`](../../manifest.md#bindings-calls-into-the-library) rows
 gets `self.env.ACTIVITY` and `self.env.PATRONS`. A part an Administrator
 refused is `None`:
 
@@ -231,6 +231,22 @@ See [What patrons do](../../abi.md#what-patrons-do-envactivity) for the
 methods, how books are named and what each outcome means, and
 [Patrons and their outside accounts](../../abi.md#patrons-and-their-outside-accounts-envpatrons)
 for linking.
+
+## What the library and the stores have
+
+The same table of [`[bindings]`](../../manifest.md#bindings-calls-into-the-library)
+rows gives `self.env.LIBRARY` and `self.env.DISCOVER`:
+
+```python
+async def find(self, patron_id: str, words: str) -> list[str]:
+    page = await self.env.LIBRARY.books.search(words, for_patron=patron_id)
+    if not page["books"]:
+        page = await self.env.DISCOVER.search(words, for_patron=patron_id)
+    return [book["title"] for book in page["books"]]
+```
+
+See [What the library has](../../abi.md#what-the-library-has-envlibrary) and
+[Stores and recommendations](../../abi.md#stores-and-recommendations-envdiscover).
 
 ## Inbound webhooks
 

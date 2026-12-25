@@ -267,6 +267,7 @@ export const NAV: NavSpec[] = [
       "adr/plugin-host-values",
       "adr/plugin-consent-scopes",
       "adr/plugin-activity-bindings",
+      "adr/plugin-library-bindings",
       "adr/copy-sources",
       "adr/sealed-ci-reports",
       "adr/sealed-report-lifetimes",

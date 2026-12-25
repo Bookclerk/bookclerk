@@ -127,19 +127,19 @@ pub enum BookName<'a> {
 }
 
 /// `value` as text that was sent: `None` for an absent or empty field.
-fn sent(value: Option<&String>) -> Option<&str> {
+pub(crate) fn sent(value: Option<&String>) -> Option<&str> {
     value.map(String::as_str).filter(|text| !text.is_empty())
 }
 
 /// Whether `text` can be an identifier: visible ASCII, not too long.
-fn is_id(text: &str) -> bool {
+pub(crate) fn is_id(text: &str) -> bool {
     !text.is_empty()
         && text.len() <= limit(MAX_ACTIVITY_ID_BYTES)
         && text.bytes().all(|b| b.is_ascii_graphic())
 }
 
 /// An ABI limit as a length.
-fn limit(max: u32) -> usize {
+pub(crate) fn limit(max: u32) -> usize {
     usize::try_from(max).unwrap_or(usize::MAX)
 }
 
@@ -358,7 +358,7 @@ pub fn check_activity_edit(edit: &ActivityEdit) -> Result<i64> {
 /// # Errors
 ///
 /// `invalid_params` over `maxActivityPage`.
-fn page_limit(sent: Option<u32>) -> Result<u32> {
+pub(crate) fn page_limit(sent: Option<u32>) -> Result<u32> {
     match sent.unwrap_or(0) {
         0 => Ok(MAX_ACTIVITY_PAGE),
         limit if limit <= MAX_ACTIVITY_PAGE => Ok(limit),
@@ -374,7 +374,7 @@ fn page_limit(sent: Option<u32>) -> Result<u32> {
 /// # Errors
 ///
 /// `invalid_cursor`.
-fn check_cursor(cursor: Option<&String>) -> Result<()> {
+pub(crate) fn check_cursor(cursor: Option<&String>) -> Result<()> {
     match sent(cursor) {
         Some(cursor)
             if cursor.len() > limit(MAX_ACTIVITY_CURSOR_BYTES)

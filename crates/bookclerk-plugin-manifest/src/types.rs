@@ -1531,6 +1531,12 @@ pub const NOTIFY_BINDING: &str = "NOTIFY";
 /// fixed, so no other binding may take it.
 pub const AI_BINDING: &str = "AI";
 
+/// `env` name of the `[bindings.library]` binding.
+pub const LIBRARY_BINDING: &str = "LIBRARY";
+
+/// `env` name of the `[bindings.discover]` binding.
+pub const DISCOVER_BINDING: &str = "DISCOVER";
+
 /// The `ACTIVITY` binding a plugin with `[bindings.activity.*]` receives;
 /// its name is fixed, so no other binding may take it.
 pub const ACTIVITY_BINDING: &str = "ACTIVITY";
@@ -4203,8 +4209,14 @@ impl PluginManifest {
             if !self.ai.calls.is_empty() {
                 named.push(("ai", AI_BINDING, 0));
             }
-            if self.bindings.activity != crate::ActivityBindings::default() {
+            if !self.bindings.library.is_default() {
+                named.push(("bindings.library", LIBRARY_BINDING, 0));
+            }
+            if !self.bindings.activity.is_default() {
                 named.push(("bindings.activity", ACTIVITY_BINDING, 0));
+            }
+            if !self.bindings.discover.is_default() {
+                named.push(("bindings.discover", DISCOVER_BINDING, 0));
             }
             if self.bindings.patrons.is_some() {
                 named.push(("bindings.patrons", PATRONS_BINDING, 0));

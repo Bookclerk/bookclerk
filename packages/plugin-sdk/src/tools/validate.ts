@@ -365,38 +365,104 @@ export type IdentityRequestToml = {
 /** What a `[bindings]` row does: look something up, or change it. */
 export type BindingAccessToml = "read" | "write";
 
-/** The `[bindings.patrons]` row. */
-export type PatronsBindingToml = {
-  /** `read` lists the patrons by name, `write` links outside accounts to them. */
-  access: BindingAccessToml[];
-  /** True when the plugin cannot run without all of `access`; needs a `reason`. */
-  required?: boolean;
-  /** Why the plugin asks, shown on the consent screen (one line). */
-  reason?: string;
-};
-
-/** One `[bindings.activity.<part>]` row. */
-export type ActivityBindingToml = {
+/** One `[bindings]` row for a part whose answers name nobody, or always do. */
+export type BindingRowToml = {
   /** `read` looks the part up, `write` changes it. */
   access: BindingAccessToml[];
   /** True when the plugin cannot run without all of `access`; needs a `reason`. */
   required?: boolean;
   /** Why the plugin asks, shown on the consent screen (one line). */
   reason?: string;
-  /** Asks to learn which patron each looked-up entry belongs to; needs `read`. */
+};
+
+/** One `[bindings]` row for a part that can also say who an entry is about. */
+export type IdentityBindingRowToml = BindingRowToml & {
+  /** Asks to learn who each looked-up entry is about; needs `read`. */
   identity?: IdentityRequestToml;
 };
 
-/** The parts of `env.ACTIVITY`, in the order the consent screen shows them. */
-export const ACTIVITY_PARTS = ["wishlist", "follows", "progress", "ratings", "reviews"] as const;
-
-/** `[bindings]`: the parts of `env.ACTIVITY` and `env.PATRONS` the plugin calls. */
+/** `[bindings]`: the parts of the bindings the plugin calls, one row each. */
 export type BindingsToml = {
-  /** What patrons do with books, one row for each part. */
-  activity?: { [part in (typeof ACTIVITY_PARTS)[number]]?: ActivityBindingToml };
-  /** Who the patrons are. */
-  patrons?: PatronsBindingToml;
+  /** The library's books, through `env.LIBRARY`. */
+  library?: {
+    /** The books and their details; `read` only. */
+    books?: BindingRowToml;
+    /** Downloads: `read` lists them, `write` asks for one. */
+    downloads?: BindingRowToml;
+    /** Which accounts, branches and patrons have a book; `read` only. */
+    holdings?: IdentityBindingRowToml;
+  };
+  /** What patrons do with books, through `env.ACTIVITY`. */
+  activity?: {
+    /** Wishes. */
+    wishlist?: IdentityBindingRowToml;
+    /** Followed series, authors and narrators. */
+    follows?: IdentityBindingRowToml;
+    /** Progress and reading status. */
+    progress?: IdentityBindingRowToml;
+    /** Ratings. */
+    ratings?: IdentityBindingRowToml;
+    /** Reviews. */
+    reviews?: IdentityBindingRowToml;
+  };
+  /** What the stores have and the library recommends, through `env.DISCOVER`. */
+  discover?: {
+    /** Books in the connected stores; `read` only. */
+    search?: BindingRowToml;
+    /** What the library recommends to each patron; `read` only. */
+    shelves?: BindingRowToml;
+  };
+  /**
+   * Who the patrons are, through `env.PATRONS`: `read` lists them by name,
+   * `write` links outside accounts to them.
+   */
+  patrons?: BindingRowToml;
 };
+
+/** What the rows of one part of a binding may ask for. */
+type BindingPart = {
+  /** Consent area, which also names the row: `bindings.<area>`. */
+  area: string;
+  /** Whether the row may list `write`. */
+  writable: boolean;
+  /** Whether the row may have an `identity` table. */
+  identity: boolean;
+};
+
+/** Every row `[bindings]` can have, in the order the consent screen shows them. */
+export const BINDING_PARTS: readonly BindingPart[] = [
+  { area: "library.books", writable: false, identity: false },
+  { area: "library.downloads", writable: true, identity: false },
+  { area: "library.holdings", writable: false, identity: true },
+  { area: "activity.wishlist", writable: true, identity: true },
+  { area: "activity.follows", writable: true, identity: true },
+  { area: "activity.progress", writable: true, identity: true },
+  { area: "activity.ratings", writable: true, identity: true },
+  { area: "activity.reviews", writable: true, identity: true },
+  { area: "discover.search", writable: false, identity: false },
+  { area: "discover.shelves", writable: false, identity: false },
+  { area: "patrons", writable: true, identity: false },
+];
+
+/** The bindings whose rows are split into parts. */
+export const SPLIT_BINDINGS = ["library", "activity", "discover"] as const;
+
+/**
+ * The `[bindings]` rows of a validated manifest.
+ *
+ * @param m - A validated manifest.
+ * @returns Each row there is with its area, in the order of
+ *   {@link BINDING_PARTS}.
+ */
+export function bindingRows(m: Manifest): Array<{ area: string; row: IdentityBindingRowToml }> {
+  const tables: Record<string, unknown> = { ...m.bindings };
+  return BINDING_PARTS.flatMap(({ area }) => {
+    const [binding = "", part] = area.split(".");
+    const table = tables[binding] as Record<string, unknown> | undefined;
+    const row = part === undefined ? table : table?.[part];
+    return row === undefined ? [] : [{ area, row: row as IdentityBindingRowToml }];
+  });
+}
 
 /** One `[[events.producers]]` row. */
 export type EventProducerToml = {
@@ -2979,10 +3045,11 @@ function validateBindings(m: Manifest): void {
   if (m.sockets) named.push(["sockets", m.sockets.binding || "SOCKETS", 0]);
   if ((m.notifications?.types ?? []).length > 0) named.push(["notifications", "NOTIFY", 0]);
   if ((m.ai?.calls ?? []).length > 0) named.push(["ai", "AI", 0]);
-  if (Object.keys(m.bindings?.activity ?? {}).length > 0) {
-    named.push(["bindings.activity", "ACTIVITY", 0]);
+  for (const binding of [...SPLIT_BINDINGS, "patrons"] as const) {
+    if (Object.keys(m.bindings?.[binding] ?? {}).length > 0) {
+      named.push([`bindings.${binding}`, binding.toUpperCase(), 0]);
+    }
   }
-  if (m.bindings?.patrons) named.push(["bindings.patrons", "PATRONS", 0]);
   if ((m.webhooks ?? []).length > 0) named.push(["webhooks", "WEBHOOKS", 0]);
   for (const [index, kv] of (m.kv_namespaces ?? []).entries()) {
     named.push(["kv_namespaces", kv.binding || "KV", index]);
@@ -3160,16 +3227,17 @@ function validateScopeReason(field: string, row: IdentityRequestToml): void {
 /**
  * Validates one `[bindings]` row.
  *
- * @param field - Table path for the error message.
+ * @param part - What the row may ask for.
  * @param value - The row.
- * @param identity - Whether the row may have an `identity` table.
  * @throws {Error} Naming the first bad field.
  */
-function validateBindingRow(field: string, value: unknown, identity: boolean): void {
+function validateBindingRow(part: BindingPart, value: unknown): void {
+  const { area, writable, identity } = part;
+  const field = `plugin.toml: bindings.${area}`;
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new Error(`${field} must be a table`);
   }
-  const row = value as Partial<ActivityBindingToml>;
+  const row = value as Partial<IdentityBindingRowToml>;
   const known = ["access", "required", "reason", ...(identity ? ["identity"] : [])];
   const unknown = Object.keys(row).find((key) => !known.includes(key));
   if (unknown !== undefined) {
@@ -3183,6 +3251,9 @@ function validateBindingRow(field: string, value: unknown, identity: boolean): v
     new Set(access).size !== access.length
   ) {
     throw new Error(`${field}.access must list \`read\`, \`write\` or both, each once`);
+  }
+  if (access.includes("write") && !writable) {
+    throw new Error(`${field}.access can only list \`read\``);
   }
   validateScopeReason(field, row);
   if (row.identity === undefined) return;
@@ -3214,20 +3285,22 @@ function validateBindingRows(m: Manifest): void {
   const isTable = (value: unknown): value is Record<string, unknown> =>
     typeof value === "object" && value !== null && !Array.isArray(value);
   if (!isTable(bindings)) throw new Error(`${table} must be a table`);
-  const other = Object.keys(bindings).find((key) => key !== "activity" && key !== "patrons");
+  const split: readonly string[] = SPLIT_BINDINGS;
+  const other = Object.keys(bindings).find((key) => !split.includes(key) && key !== "patrons");
   if (other !== undefined) throw new Error(`${table} has an unknown field \`${other}\``);
-  const activity = bindings.activity ?? {};
-  if (!isTable(activity)) throw new Error(`${table}.activity must be a table`);
-  const parts: readonly string[] = ACTIVITY_PARTS;
-  const part = Object.keys(activity).find((key) => !parts.includes(key));
-  if (part !== undefined) throw new Error(`${table}.activity has an unknown field \`${part}\``);
-  for (const key of parts) {
-    if (activity[key] !== undefined) {
-      validateBindingRow(`${table}.activity.${key}`, activity[key], true);
+  for (const binding of split) {
+    const rows = bindings[binding] ?? {};
+    if (!isTable(rows)) throw new Error(`${table}.${binding} must be a table`);
+    const unknown = Object.keys(rows).find(
+      (key) => !BINDING_PARTS.some(({ area }) => area === `${binding}.${key}`),
+    );
+    if (unknown !== undefined) {
+      throw new Error(`${table}.${binding} has an unknown field \`${unknown}\``);
     }
   }
-  if (bindings.patrons !== undefined) {
-    validateBindingRow(`${table}.patrons`, bindings.patrons, false);
+  const rows = new Map<string, unknown>(bindingRows(m).map(({ area, row }) => [area, row]));
+  for (const part of BINDING_PARTS) {
+    if (rows.has(part.area)) validateBindingRow(part, rows.get(part.area));
   }
 }
 
@@ -3239,17 +3312,10 @@ function validateBindingRows(m: Manifest): void {
  * @returns Scope names such as `activity.wishlist:write`, in manifest order.
  */
 export function bindingScopes(m: Manifest): Array<{ scope: string; required: boolean }> {
-  const rows: Array<[string, PatronsBindingToml | undefined]> = [
-    ...ACTIVITY_PARTS.map((part): [string, PatronsBindingToml | undefined] => [
-      `activity.${part}`,
-      m.bindings?.activity?.[part],
-    ]),
-    ["patrons", m.bindings?.patrons],
-  ];
-  return rows.flatMap(([area, row]) =>
+  return bindingRows(m).flatMap(({ area, row }) =>
     (["read", "write"] as const)
-      .filter((access) => row?.access.includes(access))
-      .map((access) => ({ scope: `${area}:${access}`, required: row?.required === true })),
+      .filter((access) => row.access.includes(access))
+      .map((access) => ({ scope: `${area}:${access}`, required: row.required === true })),
   );
 }
 
@@ -3266,7 +3332,7 @@ export function requiresEveryScope(m: Manifest): boolean {
     ...(m.events?.consumers ?? []).flatMap((row) => (row.identity ? [row, row.identity] : [row])),
     ...(m.events?.producers ?? []),
     ...bindingScopes(m),
-    ...ACTIVITY_PARTS.flatMap((part) => m.bindings?.activity?.[part]?.identity ?? []),
+    ...bindingRows(m).flatMap(({ row }) => row.identity ?? []),
   ];
   return rows.length > 1 && rows.every((row) => row.required === true);
 }

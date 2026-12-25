@@ -1,21 +1,27 @@
 /**
- * Finds the `env.ACTIVITY` and `env.PATRONS` calls in a plugin's sources and
- * compares them with the `[bindings]` rows of its manifest, by the same rules
+ * Finds the calls to the bindings of `[bindings]`, such as `env.ACTIVITY`, in a
+ * plugin's sources and compares them with the `[bindings]` rows of its manifest, by the same rules
  * as `bookclerk-plugin check` (`binding-scan-cases.json`).
  *
  * @module
  */
 
-import { ACTIVITY_PARTS, bindingScopes, type Manifest } from "./validate.js";
+import { bindingScopes, HOST_EVENT_TYPES, type Manifest } from "./validate.js";
 
 /** Language of a plugin module. */
 export type SourceLanguage = "js" | "python";
 
 /** Methods that only look something up; the others change something. */
-const LOOKUPS = new Set(["list", "listStatuses", "list_statuses"]);
+const LOOKUPS = new Set(["list", "listStatuses", "list_statuses", "search", "get", "names"]);
 
-/** The methods of each part of `env.ACTIVITY`, and of `env.PATRONS`. */
+/**
+ * The methods of each part of a binding, and of `env.PATRONS`.
+ * `env.DISCOVER.search` is a call of its own.
+ */
 const METHODS: Readonly<Record<string, readonly string[]>> = {
+  "library.books": ["search", "get", "names"],
+  "library.downloads": ["list", "request"],
+  "library.holdings": ["list"],
   "activity.wishlist": ["list", "add", "remove"],
   "activity.follows": ["list", "add", "remove"],
   "activity.progress": [
@@ -31,6 +37,7 @@ const METHODS: Readonly<Record<string, readonly string[]>> = {
   ],
   "activity.ratings": ["list", "save", "remove"],
   "activity.reviews": ["list", "save", "remove"],
+  "discover.shelves": ["list", "get"],
   patrons: ["list", "linkUrl", "link_url", "linked", "unlink"],
 };
 
@@ -61,10 +68,10 @@ function withoutComments(source: string, language: SourceLanguage): string {
  */
 function spelled(scope: string): { row: string; binding: string; access: string } {
   const [area = "", access = ""] = scope.split(":");
-  const part = area.split(".")[1];
+  const [binding = "", part] = area.split(".");
   return {
     row: `bindings.${area}`,
-    binding: part === undefined ? "env.PATRONS" : `env.ACTIVITY.${part}`,
+    binding: `env.${binding.toUpperCase()}${part === undefined ? "" : `.${part}`}`,
     access,
   };
 }
@@ -73,21 +80,25 @@ function spelled(scope: string): { row: string; binding: string; access: string 
  * The read scopes the event rows ask for, which cover lookups too.
  *
  * @param m - A validated manifest.
- * @returns Scope names of the `activity` areas.
+ * @returns Scope names of the host's own areas.
  */
 function eventReadScopes(m: Manifest): string[] {
-  const areas: ReadonlyArray<[string, (typeof ACTIVITY_PARTS)[number]]> = [
-    ["wishlist_", "wishlist"],
-    ["follow_", "follows"],
-    ["progress_", "progress"],
-    ["reading_status_", "progress"],
-    ["rating_", "ratings"],
-    ["review_", "reviews"],
+  const areas: ReadonlyArray<[string, string]> = [
+    ["edition_", "library.books"],
+    ["book_", "library.downloads"],
+    ["ingest_batch_finished", "library.downloads"],
+    ["holding_", "library.holdings"],
+    ["wishlist_", "activity.wishlist"],
+    ["follow_", "activity.follows"],
+    ["progress_", "activity.progress"],
+    ["reading_status_", "activity.progress"],
+    ["rating_", "activity.ratings"],
+    ["review_", "activity.reviews"],
   ];
-  return (m.events?.consumers ?? []).flatMap((row) =>
-    areas
-      .filter(([prefix]) => row.type.startsWith(prefix))
-      .map(([, part]) => `activity.${part}:read`),
+  // Another plugin's event asks for that plugin's scope, whatever its name.
+  const rows = (m.events?.consumers ?? []).filter((row) => HOST_EVENT_TYPES.has(row.type));
+  return rows.flatMap((row) =>
+    areas.filter(([prefix]) => row.type.startsWith(prefix)).map(([, area]) => `${area}:read`),
   );
 }
 
@@ -115,15 +126,18 @@ export function bindingWarnings(
   let opaque = false;
   const member = String.raw`\s*[?!]?\.\s*([\w$]+)`;
   const call = new RegExp(
-    String.raw`(?<![\w$])(?:(ACTIVITY)(?![\w$])(?:${member}(?:${member})?)?|PATRONS(?![\w$])(?:${member})?)`,
+    String.raw`(?<![\w$])(LIBRARY|ACTIVITY|DISCOVER|PATRONS)(?![\w$])(?:${member}(?:${member})?)?`,
     "g",
   );
   for (const { language, source } of sources) {
     for (const match of withoutComments(source, language).matchAll(call)) {
-      const [, activity, part, method, patrons] = match;
-      const area = activity ? `activity.${part ?? ""}` : "patrons";
-      const name = (activity ? method : patrons) ?? "";
-      if (Object.hasOwn(METHODS, area) && METHODS[area]?.includes(name)) {
+      const [, binding = "", first = "", second = ""] = match;
+      const whole = binding === "PATRONS";
+      const area = whole ? "patrons" : `${binding.toLowerCase()}.${first}`;
+      const name = whole ? first : second;
+      if (area === "discover.search") {
+        found.add(`${area}:read`);
+      } else if (Object.hasOwn(METHODS, area) && METHODS[area]?.includes(name)) {
         found.add(`${area}:${LOOKUPS.has(name) ? "read" : "write"}`);
       } else {
         opaque = true;

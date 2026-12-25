@@ -658,29 +658,40 @@
     "Bindings": {
       "type": "object",
       "additionalProperties": false,
-      "description": "What the plugin looks up and changes for patrons through `env.ACTIVITY` and `env.PATRONS`. Each row asks an Administrator for the consent scope of the same name.",
+      "description": "What the plugin looks up and changes through `env.LIBRARY`, `env.ACTIVITY`, `env.DISCOVER` and `env.PATRONS`. Each row asks an Administrator for the consent scope of the same name.",
       "properties": {
+        "library": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "books": { "$ref": "#/$defs/LookupBindingRow" },
+            "downloads": { "$ref": "#/$defs/BindingRow" },
+            "holdings": {
+              "allOf": [{ "$ref": "#/$defs/IdentityBindingRow" }],
+              "properties": { "access": { "items": { "const": "read" } } }
+            }
+          }
+        },
         "activity": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "wishlist": { "$ref": "#/$defs/ActivityBinding" },
-            "follows": { "$ref": "#/$defs/ActivityBinding" },
-            "progress": { "$ref": "#/$defs/ActivityBinding" },
-            "ratings": { "$ref": "#/$defs/ActivityBinding" },
-            "reviews": { "$ref": "#/$defs/ActivityBinding" }
+            "wishlist": { "$ref": "#/$defs/IdentityBindingRow" },
+            "follows": { "$ref": "#/$defs/IdentityBindingRow" },
+            "progress": { "$ref": "#/$defs/IdentityBindingRow" },
+            "ratings": { "$ref": "#/$defs/IdentityBindingRow" },
+            "reviews": { "$ref": "#/$defs/IdentityBindingRow" }
           }
         },
-        "patrons": {
+        "discover": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["access"],
           "properties": {
-            "access": { "$ref": "#/$defs/BindingAccess" },
-            "required": { "type": "boolean", "default": false },
-            "reason": { "type": "string", "minLength": 1, "maxLength": 300 }
+            "search": { "$ref": "#/$defs/LookupBindingRow" },
+            "shelves": { "$ref": "#/$defs/LookupBindingRow" }
           }
-        }
+        },
+        "patrons": { "$ref": "#/$defs/BindingRow" }
       }
     },
     "BindingAccess": {
@@ -690,7 +701,45 @@
       "uniqueItems": true,
       "description": "`read` looks things up, `write` changes them."
     },
-    "ActivityBinding": {
+    "BindingRow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["access"],
+      "properties": {
+        "access": { "$ref": "#/$defs/BindingAccess" },
+        "required": {
+          "type": "boolean",
+          "default": false,
+          "description": "True when the plugin cannot run without all of `access`; needs a reason."
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300,
+          "description": "Why the plugin asks, shown on the consent screen (one line)."
+        }
+      }
+    },
+    "LookupBindingRow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["access"],
+      "properties": {
+        "access": { "type": "array", "items": { "const": "read" }, "minItems": 1, "maxItems": 1 },
+        "required": {
+          "type": "boolean",
+          "default": false,
+          "description": "True when the plugin cannot run without all of `access`; needs a reason."
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300,
+          "description": "Why the plugin asks, shown on the consent screen (one line)."
+        }
+      }
+    },
+    "IdentityBindingRow": {
       "type": "object",
       "additionalProperties": false,
       "required": ["access"],
@@ -710,7 +759,7 @@
         "identity": {
           "type": "object",
           "additionalProperties": false,
-          "description": "Ask to learn which patron each looked-up entry belongs to; only with `read`.",
+          "description": "Ask to learn who each looked-up entry is about; only with `read`.",
           "properties": {
             "required": { "type": "boolean", "default": false },
             "reason": { "type": "string", "minLength": 1, "maxLength": 300 }

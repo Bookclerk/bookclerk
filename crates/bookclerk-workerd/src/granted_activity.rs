@@ -3,7 +3,7 @@
 //! parsed and answered over plain byte slices.
 //!
 //! The isolate holds one grant token minted at `open` that reaches only
-//! these two. Every request is checked with the same
+//! these and the calls of [`crate::granted_library`]. Every request is checked with the same
 //! `bookclerk_plugin_abi::activity` rules the host applies again when it
 //! serves `Activity` and `Patrons`, so a malformed call fails here with a
 //! typed error and never reaches the host. Whether the operator approved a
@@ -22,7 +22,7 @@ use bookclerk_plugin_abi::{
 };
 use serde::{Deserialize, Serialize};
 
-/// Largest `/activity/*` or `/patrons/*` request body: a review at
+/// Largest request body of a `[bindings]` call: a review at
 /// `maxReviewTextBytes` and `maxReviewTitleBytes` with every character
 /// escaped, plus room for the book and the patron. The ABI checks bound each
 /// field once decoded; this only bounds the read.
@@ -38,7 +38,7 @@ pub const ACTIVITY_ROUTE_PATHS: [&str; 6] = [
     "/patrons/unlink",
 ];
 
-/// The host stubs one activity grant reaches; the one the operator approved
+/// The host stubs behind `env.ACTIVITY` and `env.PATRONS`; the one the operator approved
 /// nothing for is absent.
 #[derive(Clone, Default)]
 pub struct ActivityGrant {
@@ -94,7 +94,10 @@ pub enum ActivityReply {
 ///
 /// Serde would also read a struct from a JSON array of its fields in order;
 /// the route takes only an object, so the shape is checked first.
-fn decode<T: serde::de::DeserializeOwned>(path: &str, body: &[u8]) -> Result<T, PluginError> {
+pub(crate) fn decode<T: serde::de::DeserializeOwned>(
+    path: &str,
+    body: &[u8],
+) -> Result<T, PluginError> {
     let malformed =
         |err: serde_json::Error| PluginError::invalid_params(format!("malformed {path}: {err}"));
     let value: serde_json::Value = serde_json::from_slice(body).map_err(malformed)?;
