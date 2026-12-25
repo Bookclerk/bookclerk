@@ -217,6 +217,12 @@ first:
 ```
 
 Add `app`, `workers` or `stories` after `--` to run only one of the specs.
+To compare two recorded sets, say from before and after a change:
+
+```bash
+VISUAL_RECORDED_DIR=/tmp/after VISUAL_BASELINES_DIR=/tmp/before npm run compare:visual
+```
+
 Set `VISUAL_COVERAGE_CHECK=1` on a run of all of them to check coverage as
 CI does, and `VISUAL_COVERAGE_REPORT=1` as well to list every component and
 whether it rendered.
@@ -258,8 +264,9 @@ alone. `scripts/tests/test_dev_env.py` fails when any of them disagree. A
 new browser can render some screenshots differently; approve those in the
 visual comment as usual.
 
-Each run first records a full set of screenshots, then, once any are
-approved, compares with them. The job uploads a `ui-visual` artifact:
+Each run opens every page once to record a full set of screenshots, then,
+once any are approved, compares the recorded images with them
+([How CI compares](#how-ci-compares)). The job uploads a `ui-visual` artifact:
 `baselines/` holds the recorded set, `record/` and `compare/` the HTML
 reports and Playwright's JSON report (`results.json`), with the expected,
 actual and diff image of each mismatch, and `compared.lock` the lock the
@@ -305,6 +312,15 @@ repository and writes each screenshot's image into one folder. The
 repository is public, so this needs no token and works the same on a pull
 request from a fork. It sets `CI_VISUAL_BASELINES` to that folder, and the
 check compares after recording.
+
+The comparison (`npm run compare:visual`, `ui/visual/compare.check.ts`)
+reads the images the recording run wrote and opens no page again. It has one
+test per recorded image, so none can be left out, and it fails when a
+viewport recorded nothing. It uses the comparer behind Playwright's
+`toHaveScreenshot`, with the limit `ui/visual/playwright.config.ts` sets; a
+limit set on a single `toHaveScreenshot` call has no effect on it. The
+recording run already waits until two screenshots in a row are the same.
+The axe-core and behaviour tests run in the recording run only.
 
 The `Visual baselines` workflow compares against the same lock CI used:
 the one in the pull request merged into its base branch. A pull request

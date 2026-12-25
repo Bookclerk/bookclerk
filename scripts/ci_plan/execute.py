@@ -1561,10 +1561,11 @@ def check_commands(check: str, plan: Plan, ctx: Context, *, event: str = "", com
         # Storybook's static build, then every story checked with axe-core
         # inside the pinned Playwright image. The first run always records a
         # full set into the artifact (what the baselines bot proposes); with
-        # approved baselines fetched (`CI_VISUAL_BASELINES`), a second run
-        # compares against them and fails on any difference beyond
-        # Playwright's per-pixel threshold; the bot reads its report and
-        # failures (docs/contributing/ui/visual-testing.md).
+        # approved baselines fetched (`CI_VISUAL_BASELINES`), every recorded
+        # screenshot is then compared with them (ui/visual/compare.check.ts,
+        # which opens no page again) and any difference beyond Playwright's
+        # per-pixel threshold fails; the bot reads its report and failures
+        # (docs/contributing/ui/visual-testing.md).
         #
         # The same run covers the website and the diagnostics collector
         # (ui/visual/workers.spec.ts): the Playwright config starts their
@@ -1612,9 +1613,13 @@ def check_commands(check: str, plan: Plan, ctx: Context, *, event: str = "", com
             cmds.append(
                 Command(
                     "compare with baselines (ui)",
-                    ["npm", "run", "test:visual"],
+                    ["npm", "run", "compare:visual"],
                     cwd=ui,
-                    env={"VISUAL_OUTPUT_DIR": str(out / "compare"), "VISUAL_BASELINES_DIR": baselines},
+                    env={
+                        "VISUAL_OUTPUT_DIR": str(out / "compare"),
+                        "VISUAL_RECORDED_DIR": str(out / "baselines"),
+                        "VISUAL_BASELINES_DIR": baselines,
+                    },
                 )
             )
         return cmds
