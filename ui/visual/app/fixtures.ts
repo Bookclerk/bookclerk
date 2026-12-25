@@ -1663,9 +1663,7 @@ function observabilityTrace(): Answer {
         ],
         truncated: false,
       },
-      partial: [
-        { node: "6f1c2d3e-4b5a-6978-8a9b-0c1d2e3f4a5b", reason: "did not answer within 8 s" },
-      ],
+      partial: [{ node: "node-kit", reason: "did not answer within 8 s" }],
     },
   };
 }
@@ -1945,6 +1943,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
           id: "job-3",
           kind: "acquire",
           status: "running",
+          node_id: "node-main",
           detail: "62%",
           progress: "62%",
           attempt_count: 1,
@@ -2102,7 +2101,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
     "GET /api/library-status": () => ({
       json: {
         library: {
-          nodes: 2,
+          nodes: 3,
           live: 2,
           drained: 0,
           branch_nodes: 1,
@@ -2582,6 +2581,15 @@ function signedIn(viewer: "owner" | "operator"): Routes {
       },
     }),
     "GET /api/me/linked-libraries": () => ({ json: { libraries: [] } }),
+    "GET /api/me/connected-services": () => ({ json: { accounts: [], changes: [] } }),
+    "POST /api/me/connected-services/pending": () => ({
+      json: {
+        plugin_key: "platform:bookclerk/discord-bot",
+        plugin_name: "Discord bot",
+        label: "@robin on Discord",
+        display_name: "Robin Reader",
+      },
+    }),
     "POST /api/me/linked-libraries/callback": () => ({
       json: {
         library_id: "lib-ana",
@@ -3539,6 +3547,40 @@ export const SCENARIOS = {
           { id: "libro", name: "Libro.fm", auth: "password", signing_in: false },
         ],
         accounts: [{ store: "echo", account_id: "robin@echo", label: "Robin", active: true }],
+      },
+    }),
+  },
+  /** A patron with a linked chat account, and what its plugin changed. */
+  "connected-services": {
+    "GET /api/me/connected-services": () => ({
+      json: {
+        accounts: [
+          {
+            plugin_key: "platform:bookclerk/discord-bot",
+            plugin_name: "Discord bot",
+            external_id: "80351110224678912",
+            label: "@robin on Discord",
+            linked_at: ago(12 * DAY),
+          },
+        ],
+        changes: [
+          {
+            plugin_key: "platform:bookclerk/discord-bot",
+            plugin_name: "Discord bot",
+            kind: "add_wish",
+            title: "The Tide Clock",
+            changes: 1,
+            changed_at: ago(DAY),
+          },
+          {
+            plugin_key: "platform:bookclerk/discord-bot",
+            plugin_name: "Discord bot",
+            kind: "set_rating",
+            title: "Salt and Lanterns",
+            changes: 2,
+            changed_at: ago(3 * DAY),
+          },
+        ],
       },
     }),
   },

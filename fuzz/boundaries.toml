@@ -477,6 +477,13 @@ input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.activity_route]
+crate = "bookclerk-workerd"
+boundary = "A workerd plugin's env.ACTIVITY and env.PATRONS calls: the /activity/<op> and /patrons/<op> JSON bodies"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.webhook_route]
 crate = "bookclerk-workerd"
 boundary = "A workerd isolate's env.WEBHOOKS calls on the granted reverse channel: the POST /webhooks/<op> JSON body for url, pull and ack"
@@ -992,6 +999,13 @@ artifacts = ["bookclerk"]
 crate = "bookclerk-library"
 boundary = "Account mail's notifier from PUT /api/notifications/account-mail, and the token of a verification link from POST /api/auth/verify-email"
 input_from = "Administrator, Owner or operator (settings); anyone who can reach the library (verify)"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.connected_services_request]
+crate = "bookclerk-library"
+boundary = "What a patron's browser sends the connected services routes: a link address's one-time token from POST /api/me/connected-services/pending and /confirm, and the link to end from /remove"
+input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]
 

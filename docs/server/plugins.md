@@ -435,6 +435,30 @@ another.
 Accounts are keyed by plugin key, not instance. Every instance of a
 plugin, on every host, serves the same connected accounts.
 
+## Plugins that act for patrons
+
+Some plugins serve people outside the library, such as a chat bot that adds
+to a wishlist. When you [approve](#consent-rides-on-the-version) such a
+plugin, look for scopes that say **for any patron**: the plugin decides which
+patron a request is for, and Bookclerk makes the change as that patron.
+
+- The plugin can do no more than the patron could, and nothing while the
+  patron is disabled.
+- A plugin can ask Bookclerk to link an account elsewhere to a patron. It
+  hands the person an address that works once, for 15 minutes. They sign in,
+  see which plugin and which account ask, and choose **Link account**.
+- The address starts with the library's public address, so a library without
+  one can't make it (see [Public address](ingress.md)).
+
+A patron finds both under **Settings → Devices and apps → Connected services**: the
+linked accounts, each with **Remove**, and what plugins changed for them in
+the last 90 days. The section is hidden when there is neither. An
+Administrator can't link accounts for someone else, also not while acting as
+them.
+
+To stop a plugin from acting for anyone, turn off its **for any patron**
+scopes in **Settings → Plugins**; links stay, but do nothing.
+
 ## Placement
 
 By default an operator deploys an instance node by node with
@@ -755,6 +779,9 @@ receipt can't redirect `--purge-state` onto another PluginKey.
 [plugins]
 isolation = "required"  # required | best-effort | off
 # jail_bin = "/usr/local/bin/bookclerk-jail"
+
+[plugins.jail]
+# session_cgroups = "auto"  # auto | off (Linux)
 ```
 
 These environment variables override the file:
@@ -763,6 +790,7 @@ These environment variables override the file:
 | --- | --- |
 | `BOOKCLERK_PLUGIN_ISOLATION` | The isolation mode |
 | `BOOKCLERK_PLUGIN_JAIL` | The path to `bookclerk-jail` |
+| `BOOKCLERK_PLUGIN_JAIL_SESSION_CGROUPS` | Whether plugin sessions get cgroups |
 | `BOOKCLERK_PLUGIN_WORKERD` | The path to `bookclerk-workerd` |
 | `BOOKCLERK_WORKERD_BIN` | The path to the pinned `workerd` |
 
@@ -792,6 +820,20 @@ jail is handled. Confirm what is in effect with
 | Linux | Landlock and seccomp-bpf | Allowlist, ABI-probed | Deny list | Per policy | cgroup v2 best-effort (`memory.max`, `cpu.max`, `pids.max`) when the spec sets limits |
 | macOS | Seatbelt (`sandbox_init`) | Deny-default SBPL profile | Not applicable | Per policy | Not supported (file system and network only; no fake enforcement) |
 | Windows | AppContainer | ACL allowlist at spawn | Not applicable | Capability SIDs | Job Object (spec fields override label heuristics) |
+
+### Session cgroups on Linux
+
+Bookclerk puts each plugin session in a cgroup of its own, which holds it
+to its memory, CPU and thread limits and lets the host end every process
+the session started. Many containers and desktop sessions don't allow
+that. Bookclerk then logs `session cgroup unavailable` once each time it
+starts and runs the plugin without those limits; the file, system call and
+network limits stay.
+
+To clear the warning, delegate a cgroup to Bookclerk. If you can't, and
+something else already limits Bookclerk (such as a memory limit on its
+container), set `session_cgroups = "off"`: Bookclerk stops trying and
+stops warning.
 
 ## Installing the launcher
 

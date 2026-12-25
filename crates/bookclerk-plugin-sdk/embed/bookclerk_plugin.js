@@ -16803,6 +16803,90 @@ function bodyOf(source) {
 // dist/plugin.js
 import { WorkerEntrypoint, RpcTarget } from "cloudflare:workers";
 
+// dist/activity.js
+var ACTIVITY_METHODS = [
+  "list",
+  "change",
+  "patrons",
+  "linkUrl",
+  "linked",
+  "unlink"
+];
+function activityTransport(post) {
+  return {
+    list: (query) => post("/activity/list", query),
+    change: (edit) => post("/activity/change", edit),
+    patrons: (params) => post("/patrons/list", params),
+    linkUrl: (params) => post("/patrons/link", params),
+    linked: (externalId) => post("/patrons/linked", { externalId }),
+    unlink: (externalId) => post("/patrons/unlink", { externalId })
+  };
+}
+function activityBinding(call3, scopes) {
+  const lister = (kind) => async (options = {}) => {
+    const page = await call3("list", { ...options, kind });
+    const entries = page.entries.filter((entry) => entry.kind === kind).map((entry) => entry.value);
+    return page.cursor ? { entries, cursor: page.cursor } : { entries };
+  };
+  const change = async (patronId, change2) => {
+    const edit = { patronId, change: change2 };
+    return (await call3("change", edit)).outcome;
+  };
+  const changer = (kind) => ({ patronId, ...value }) => change(patronId, { kind, value });
+  const approved = (area) => scopes.includes(`activity.${area}:read`) || scopes.includes(`activity.${area}:write`);
+  const binding = {};
+  if (approved("wishlist")) {
+    binding.wishlist = Object.freeze({
+      list: lister("wish"),
+      add: changer("addWish"),
+      remove: ({ patronId, book }) => change(patronId, { kind: "removeWish", value: book })
+    });
+  }
+  if (approved("follows")) {
+    binding.follows = Object.freeze({
+      list: lister("follow"),
+      add: changer("addFollow"),
+      remove: changer("removeFollow")
+    });
+  }
+  if (approved("progress")) {
+    binding.progress = Object.freeze({
+      list: lister("progress"),
+      listStatuses: lister("readingStatus"),
+      setPosition: changer("setPosition"),
+      setFinished: changer("setFinished"),
+      setStatus: changer("setReadingStatus")
+    });
+  }
+  if (approved("ratings")) {
+    binding.ratings = Object.freeze({
+      list: lister("rating"),
+      save: changer("setRating"),
+      remove: changer("removeRating")
+    });
+  }
+  if (approved("reviews")) {
+    binding.reviews = Object.freeze({
+      list: lister("review"),
+      save: changer("setReview"),
+      remove: changer("removeReview")
+    });
+  }
+  return Object.keys(binding).length > 0 ? Object.freeze(binding) : void 0;
+}
+function patronsBinding(call3, scopes) {
+  if (!scopes.includes("patrons:read") && !scopes.includes("patrons:write"))
+    return void 0;
+  return Object.freeze({
+    list: async (params = {}) => await call3("patrons", params),
+    linkUrl: async (params) => await call3("linkUrl", params),
+    linked: async (externalId) => (await call3("linked", externalId)).patronId || void 0,
+    unlink: async (externalId) => {
+      await call3("unlink", externalId);
+    }
+  });
+}
+
 // dist/metrics-datasets.js
 var METRICS_WRITE_CHUNK_BYTES = 1024 * 1024;
 var METRICS_DATASET_METHODS = ["writeDataPoints"];
@@ -19259,6 +19343,17 @@ function invocationEnv(rawEnv, context, waitUntil) {
     }
     if (context.notify) {
       merged.NOTIFY = settledBinding(context.notify, NOTIFY_METHODS);
+    }
+    if (context.activity) {
+      const { activity } = context;
+      const call3 = async (method, argument) => unwrapGrantedReply(await activity.settle(method, [argument]));
+      const scopes = Array.isArray(context.scopes) ? context.scopes : [];
+      const doings = activityBinding(call3, scopes);
+      if (doings)
+        merged.ACTIVITY = doings;
+      const patrons = patronsBinding(call3, scopes);
+      if (patrons)
+        merged.PATRONS = patrons;
     }
     if (context.ai)
       merged.AI = settledBinding(context.ai, AI_METHODS);
@@ -22655,7 +22750,7 @@ var InvocationAdapter = class extends WorkerEntrypoint {
    */
   #bindContext(ctx) {
     const source = ctx && typeof ctx === "object" ? ctx : {};
-    const { eventsToken, notifyToken, aiToken, databases, queues, kv, buckets, metricsDatasets, sockets, originToken, webhooksToken, ...rest } = source;
+    const { eventsToken, notifyToken, aiToken, activityToken, databases, queues, kv, buckets, metricsDatasets, sockets, originToken, webhooksToken, ...rest } = source;
     const bound = rest;
     const granted = this.env.GRANTED;
     if (typeof eventsToken === "string" && eventsToken && granted) {
@@ -22666,6 +22761,26 @@ var InvocationAdapter = class extends WorkerEntrypoint {
     }
     if (typeof aiToken === "string" && aiToken && granted) {
       bound.ai = new SettledTarget(new GrantedAi(granted, { Authorization: `Bearer ${aiToken}` }), AI_METHODS);
+    }
+    if (typeof activityToken === "string" && activityToken && granted) {
+      const headers = {
+        Authorization: `Bearer ${activityToken}`,
+        "content-type": "application/json"
+      };
+      bound.activity = new SettledTarget(activityTransport(async (path, body) => {
+        const resp = await granted.fetch(`http://granted${path}`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(body ?? {})
+        });
+        const value = await resp.json().catch(() => void 0);
+        if (value?.error)
+          throw grantedError(value.error);
+        if (!resp.ok || value === void 0) {
+          throw PluginError.fromWire("internal", `${path} HTTP ${resp.status}`);
+        }
+        return value;
+      }), ACTIVITY_METHODS);
     }
     if (databases && typeof databases === "object" && !Array.isArray(databases) && granted) {
       const named2 = [];

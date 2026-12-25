@@ -295,6 +295,11 @@ describe("GET /report?unfiled=1", () => {
       out.reports.map((r) => r.report_id),
       [FILED, FRESH],
     );
+    assert.deepEqual(
+      out.reports.map((r) => (r.triage_item as { report_id: string }).report_id),
+      [FILED, FRESH],
+      "each comes with its triage entry",
+    );
     assert.equal(out.skipped_filed, 0);
     assert.equal(out.filed_filter, "off");
     assert.deepEqual(out.linked, []);

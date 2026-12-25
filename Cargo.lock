@@ -1714,9 +1714,11 @@ name = "bookclerk-demo-seed"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "bookclerk-config",
  "bookclerk-control-plane",
  "bookclerk-cover",
+ "bookclerk-discover",
  "bookclerk-library",
  "bookclerk-node-proto",
  "bookclerk-plugin-database-sqlite",

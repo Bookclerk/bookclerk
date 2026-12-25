@@ -1,4 +1,13 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type PointerEvent,
+  type ReactNode,
+} from "react";
+import type { ChartOutcome } from "@/components/observability/useStoreRead";
 import {
   formatValue,
   axisFraction,
@@ -12,16 +21,22 @@ import { cn } from "@/lib/utils";
 
 /** The chart's width until its box is measured, in pixels. */
 const DEFAULT_WIDTH = 720;
-/** The chart's height, in pixels. */
-const HEIGHT = 220;
-/** Room for the value labels on the left. */
-const LEFT = 64;
+/** The browser's usual text size, in pixels; the chart grows with the page's. */
+const ROOT_TEXT = 16;
+/** The chart's height at that size. */
+const HEIGHT = 240;
 /** Room above the plot. */
 const TOP = 12;
 /** Room for the time labels below. */
-const BOTTOM = 28;
+const BOTTOM = 30;
 /** Room on the right. */
 const RIGHT = 12;
+/** The width of one letter of a label, on the safe side. */
+const LETTER = 8;
+/** The most room the value labels take on the left. */
+const MAX_LEFT = 112;
+/** The width a time label needs, with its gap: a time of day, and one with its date. */
+const TICK_WIDTH = { day: 72, date: 118 };
 
 /**
  * The colour of a series: its tone's colour when its name has a meaning
@@ -114,25 +129,24 @@ function linePath(series: ChartSeries, x: (i: number) => number, y: (v: number) 
  * a crosshair with every value at the bucket under the pointer (or chosen
  * with the arrow keys), and the same numbers as a table.
  *
- * @param props - The chart, what its values count, and its title.
+ * @param props - The chart, what its values count, and its title, which the
+ *   card around it already shows.
  */
 export function TimeSeriesChart({
   chart,
   unit,
   title,
-  className,
 }: {
   chart: Chart;
   unit: PanelUnit | "value";
   title: string;
-  className?: string;
 }) {
   // A bucket picked on one answer means nothing on the next: the pick
   // remembers its chart, and a new chart starts with none.
   const [picked, setPicked] = useState<{ chart: Chart; index: number } | null>(null);
   const active = picked?.chart === chart ? picked.index : null;
   const setActive = (index: number | null) => setPicked(index === null ? null : { chart, index });
-  const [width, setWidth] = useState(DEFAULT_WIDTH);
+  const [{ width, scale }, setSize] = useState({ width: DEFAULT_WIDTH, scale: 1 });
   const frame = useRef<HTMLDivElement>(null);
   const id = useId();
   const long = chart.buckets.length > 1 && chart.buckets.at(-1)! - chart.buckets[0]! > 86_400_000;
@@ -145,7 +159,8 @@ export function TimeSeriesChart({
     if (!drawn || !box) return;
     const observer = new ResizeObserver(([entry]) => {
       const measured = Math.round(entry?.contentRect.width ?? 0);
-      if (measured > 0) setWidth(measured);
+      const text = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+      if (measured > 0) setSize({ width: measured, scale: text > 0 ? text / ROOT_TEXT : 1 });
     });
     observer.observe(box);
     return () => observer.disconnect();
@@ -155,41 +170,48 @@ export function TimeSeriesChart({
     // an empty range.
     const unknown = chart.buckets.length > 0 && chart.series.length > 0;
     return (
-      <div
-        className={cn(
-          "space-y-1 rounded-lg border border-ink/10 bg-card px-4 py-8 text-center text-sm text-ink/70",
-          className,
-        )}
-      >
+      <div className="space-y-1 py-8 text-center text-ink/70">
         <p>
           {unknown
             ? "Records came back, but no value can be worked out for this range yet."
             : "Nothing recorded in this range."}
         </p>
-        {chart.truncated ? <p className="text-xs">{TRUNCATED}</p> : null}
+        {chart.truncated ? <p>{TRUNCATED}</p> : null}
       </div>
     );
   }
   const axis = valueAxis(values);
-  const plotW = width - LEFT - RIGHT;
-  const plotH = HEIGHT - TOP - BOTTOM;
-  const count = chart.buckets.length;
-  const x = (i: number) => LEFT + (count === 1 ? plotW / 2 : (i / (count - 1)) * plotW);
-  const y = (v: number) => TOP + plotH - axisFraction(axis, v) * plotH;
   // Counted in steps, so the lines land on round values (and 0).
   const grid = axisGrid(axis, MAX_GRID_LINES);
+  const letters = Math.max(...grid.map((v) => formatValue(v, unit).length));
+  const left = Math.min(MAX_LEFT, 14 + letters * LETTER) * scale;
+  const right = RIGHT * scale;
+  const top = TOP * scale;
+  const height = HEIGHT * scale;
+  const plotW = Math.max(1, width - left - right);
+  const plotH = height - top - BOTTOM * scale;
+  const count = chart.buckets.length;
+  const x = (i: number) => left + (count === 1 ? plotW / 2 : (i / (count - 1)) * plotW);
+  const y = (v: number) => top + plotH - axisFraction(axis, v) * plotH;
+  // As many times as fit without touching, the first and the last always.
+  const steps = Math.min(
+    3,
+    Math.max(1, Math.floor(plotW / (scale * (long ? TICK_WIDTH.date : TICK_WIDTH.day))) - 1),
+  );
   const ticks = Array.from(
-    new Set([0, Math.round((count - 1) / 3), Math.round((2 * (count - 1)) / 3), count - 1]),
+    new Set(Array.from({ length: steps + 1 }, (_, i) => Math.round((i * (count - 1)) / steps))),
   );
 
   const pick = (event: PointerEvent<SVGSVGElement>) => {
     const box = event.currentTarget.getBoundingClientRect();
     const at = ((event.clientX - box.left) / box.width) * width;
-    const i = count === 1 ? 0 : Math.round(((at - LEFT) / plotW) * (count - 1));
+    const i = count === 1 ? 0 : Math.round(((at - left) / plotW) * (count - 1));
     setActive(Math.min(count - 1, Math.max(0, i)));
   };
   const keys = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    // Alt and an arrow is the browser's Back.
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     event.preventDefault();
     const from = active ?? (event.key === "ArrowLeft" ? count : -1);
     setActive(Math.min(count - 1, Math.max(0, from + (event.key === "ArrowLeft" ? -1 : 1))));
@@ -203,15 +225,15 @@ export function TimeSeriesChart({
           .sort((a, b) => (b.value ?? 0) - (a.value ?? 0));
 
   return (
-    <figure className={cn("space-y-2", className)}>
+    <figure className="min-w-0 space-y-3">
       {chart.series.length > 1 ? (
         <ul
-          className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-ink/80"
+          className="flex flex-wrap gap-x-4.5 gap-y-1 text-[0.9375rem]/5 text-ink"
           aria-label={`${title} series`}
         >
           {chart.series.map((s) => (
-            <li key={s.key} className="flex items-center gap-1.5">
-              <svg aria-hidden="true" width="16" height="4" className="shrink-0">
+            <li key={s.key} className="flex min-w-0 items-center gap-2 [overflow-wrap:anywhere]">
+              <svg aria-hidden="true" viewBox="0 0 16 4" className="h-1.5 w-6 shrink-0">
                 <line
                   x1="1"
                   x2="15"
@@ -230,7 +252,7 @@ export function TimeSeriesChart({
       ) : null}
       <div
         ref={frame}
-        className="relative rounded-lg border border-ink/10 bg-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40"
+        className="relative rounded-md focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-teal"
         tabIndex={0}
         role="group"
         aria-label={`${title}: use the arrow keys to read each time`}
@@ -239,24 +261,32 @@ export function TimeSeriesChart({
         onBlur={() => setActive(null)}
       >
         <svg
-          viewBox={`0 0 ${width} ${HEIGHT}`}
-          className="block h-auto w-full touch-none"
+          viewBox={`0 0 ${width} ${height}`}
+          // A finger along the chart reads it; up or down still scrolls the page.
+          className="block h-auto w-full touch-pan-y"
           role="img"
           aria-label={title}
+          onPointerDown={pick}
           onPointerMove={pick}
+          onPointerCancel={() => setActive(null)}
           onPointerLeave={() => setActive(null)}
         >
           {grid.map((v) => (
             <g key={v}>
               <line
-                x1={LEFT}
-                x2={width - RIGHT}
+                x1={left}
+                x2={width - right}
                 y1={y(v)}
                 y2={y(v)}
                 className="stroke-ink/10"
                 strokeWidth={1}
               />
-              <text x={LEFT - 8} y={y(v) + 4} textAnchor="end" className="fill-ink/70 text-[11px]">
+              <text
+                x={left - 8 * scale}
+                y={y(v) + 5 * scale}
+                textAnchor="end"
+                className="fill-ink/70 text-[0.875rem]"
+              >
                 {formatValue(v, unit)}
               </text>
             </g>
@@ -265,9 +295,9 @@ export function TimeSeriesChart({
             <text
               key={i}
               x={x(i)}
-              y={HEIGHT - 8}
+              y={height - 8 * scale}
               textAnchor={i === 0 ? "start" : i === count - 1 ? "end" : "middle"}
-              className="fill-ink/70 text-[11px]"
+              className="fill-ink/70 text-[0.875rem]"
             >
               {timeLabel(chart.buckets[i]!, long)}
             </text>
@@ -278,7 +308,7 @@ export function TimeSeriesChart({
                 d={linePath(s, x, y)}
                 fill="none"
                 stroke="currentColor"
-                strokeWidth={2}
+                strokeWidth={2.5 * scale}
                 strokeDasharray={seriesDash(s)}
                 strokeLinejoin="round"
                 strokeLinecap="round"
@@ -289,9 +319,9 @@ export function TimeSeriesChart({
                     key={i}
                     cx={x(i)}
                     cy={y(v)}
-                    r={4}
+                    r={4.5 * scale}
                     fill="currentColor"
-                    className="stroke-paper"
+                    className="stroke-card"
                     strokeWidth={2}
                   />
                 ) : null,
@@ -303,8 +333,8 @@ export function TimeSeriesChart({
               <line
                 x1={x(active)}
                 x2={x(active)}
-                y1={TOP}
-                y2={TOP + plotH}
+                y1={top}
+                y2={top + plotH}
                 className="stroke-ink/40"
                 strokeWidth={1}
               />
@@ -313,9 +343,9 @@ export function TimeSeriesChart({
                   key={series.key}
                   cx={x(active)}
                   cy={y(value ?? 0)}
-                  r={4}
+                  r={4.5 * scale}
                   fill={seriesColour(series)}
-                  className="stroke-paper"
+                  className="stroke-card"
                   strokeWidth={2}
                 />
               ))}
@@ -326,9 +356,9 @@ export function TimeSeriesChart({
           id={`${id}-reading`}
           aria-live="polite"
           className={cn(
-            "pointer-events-none absolute top-2 max-w-[16rem] rounded-md border border-ink/10 bg-paper px-3 py-2 text-xs text-ink shadow-md",
+            "pointer-events-none absolute top-2 max-w-[min(20rem,75%)] rounded-lg bg-paper px-3.5 py-2.5 text-[0.9375rem]/5.5 text-ink shadow-lg ring-1 ring-ink/10",
             active === null && "sr-only",
-            active !== null && x(active) > width / 2 ? "left-16" : "right-3",
+            active !== null && x(active) > width / 2 ? "left-1" : "right-1",
           )}
         >
           {active !== null ? (
@@ -340,7 +370,7 @@ export function TimeSeriesChart({
                     <li key={series.key} className="flex items-center gap-2">
                       <span
                         aria-hidden="true"
-                        className="inline-block h-2 w-2 rounded-full"
+                        className="h-2.5 w-2.5 shrink-0 rounded-full"
                         style={{ background: seriesColour(series) }}
                       />
                       <span className="min-w-0 flex-1 truncate">{series.label}</span>
@@ -355,14 +385,12 @@ export function TimeSeriesChart({
           ) : null}
         </div>
       </div>
-      {chart.truncated ? <p className="text-xs text-ink/70">{TRUNCATED}</p> : null}
+      {chart.truncated ? <p className="text-ink/70">{TRUNCATED}</p> : null}
       {chart.hidden > 0 ? (
-        <p className="text-xs text-ink/70">
-          {chart.hidden} smaller series not shown; filter to see them.
-        </p>
+        <p className="text-ink/70">{chart.hidden} smaller series not shown; filter to see them.</p>
       ) : null}
-      <details className="text-xs text-ink/80">
-        <summary className="cursor-pointer select-none text-ink/70 hover:text-ink">
+      <details className="text-[0.9375rem]/5 text-ink">
+        <summary className="w-fit cursor-pointer select-none rounded-sm py-1 text-ink/70 hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal">
           Show as a table
         </summary>
         <div
@@ -373,13 +401,17 @@ export function TimeSeriesChart({
         >
           <table className="w-full text-left tabular-nums">
             <caption className="sr-only">{title}</caption>
-            <thead className="sticky top-0 bg-paper">
+            <thead className="sticky top-0 bg-card">
               <tr>
-                <th scope="col" className="px-2 py-1 font-semibold">
+                <th scope="col" className="whitespace-nowrap px-2.5 py-1.5 font-semibold">
                   Time
                 </th>
                 {chart.series.map((s) => (
-                  <th key={s.key} scope="col" className="px-2 py-1 font-semibold">
+                  <th
+                    key={s.key}
+                    scope="col"
+                    className="whitespace-nowrap px-2.5 py-1.5 font-semibold"
+                  >
                     {s.label}
                   </th>
                 ))}
@@ -388,11 +420,11 @@ export function TimeSeriesChart({
             <tbody>
               {chart.buckets.map((at, i) => (
                 <tr key={at} className="border-t border-ink/5">
-                  <th scope="row" className="px-2 py-1 font-normal">
+                  <th scope="row" className="whitespace-nowrap px-2.5 py-1.5 font-normal">
                     {timeLabel(at, long, fine)}
                   </th>
                   {chart.series.map((s) => (
-                    <td key={s.key} className="px-2 py-1">
+                    <td key={s.key} className="px-2.5 py-1.5">
                       {s.values[i] === null ? "—" : formatValue(s.values[i] ?? 0, unit)}
                     </td>
                   ))}
@@ -403,5 +435,50 @@ export function TimeSeriesChart({
         </div>
       </details>
     </figure>
+  );
+}
+
+/**
+ * A chart with its name and what it shows, or why there is none.
+ *
+ * @param props - `outcome` is `null` until the first answer; `busy` is true
+ *   while the next one is read.
+ */
+export function ChartCard({
+  title,
+  sub,
+  outcome,
+  busy,
+}: {
+  title: string;
+  sub?: ReactNode;
+  outcome: ChartOutcome | null;
+  busy: boolean;
+}) {
+  const id = useId();
+  return (
+    <section
+      aria-labelledby={id}
+      aria-busy={busy}
+      className="flex min-w-0 flex-col gap-3 rounded-xl bg-card px-3.5 py-4 shadow-sm ring-1 ring-ink/5 md:px-5"
+    >
+      <div>
+        <h2 id={id} className="font-display text-xl font-semibold text-ink">
+          {title}
+        </h2>
+        {sub ? <p className="max-w-[75ch] text-ink/70">{sub}</p> : null}
+      </div>
+      {outcome === null ? (
+        <p className="py-8 text-center text-ink/70">Loading…</p>
+      ) : outcome.chart === null ? (
+        <p className="text-brick-text">{outcome.error}</p>
+      ) : (
+        <div
+          className={cn("transition-opacity motion-reduce:transition-none", busy && "opacity-60")}
+        >
+          <TimeSeriesChart chart={outcome.chart} unit={outcome.unit} title={title} />
+        </div>
+      )}
+    </section>
   );
 }

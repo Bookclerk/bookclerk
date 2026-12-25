@@ -3619,3 +3619,23 @@ async fn postgres_an_offer_commit_orders_with_a_reclaim_of_its_job() {
         assert_eq!(commit.await.unwrap().unwrap(), expected, "{reclaimed}");
     }
 }
+
+/// The two owners a running job can have tell the node back; an owner that
+/// carries no node, such as an earlier build's, names none.
+#[test]
+fn a_lease_owner_names_its_node() {
+    assert_eq!(lease_owner_node(&remote_lease_owner(HOST)), Some(HOST));
+    for node_id in [HOST, "odd/id"] {
+        let owner = local_lease_owner(node_id, "network-0-1f2e");
+        assert_eq!(lease_owner_node(&owner), Some(node_id));
+    }
+    for owner in [
+        local_lease_owner("", "network-0-1f2e").as_str(),
+        remote_lease_owner("").as_str(),
+        "network-0-1f2e",
+        "node:no-worker",
+        "",
+    ] {
+        assert_eq!(lease_owner_node(owner), None, "{owner}");
+    }
+}

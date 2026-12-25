@@ -14,7 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useKeyChanged } from "@/lib/hooks";
 import { inAppClick } from "@/lib/links";
-import { cn } from "@/lib/utils";
+import { cn, selectClass } from "@/lib/utils";
 
 /** The line of a row: its name at the start, its value or control at the end. */
 const lineClass = "flex min-h-14 w-full items-center gap-3.5 py-2 text-left text-base/5";
@@ -22,10 +22,6 @@ const lineClass = "flex min-h-14 w-full items-center gap-3.5 py-2 text-left text
 /** The keyboard focus ring of a row. */
 const focusClass =
   "rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal";
-
-/** A select, in a row or a form. */
-const selectClass =
-  "min-h-10 rounded-md border border-ink/15 bg-card-strong px-2.5 text-base text-ink outline-none focus:border-teal focus:ring-2 focus:ring-teal/30 disabled:opacity-60";
 
 /** Where a page inside another leads back to. */
 export interface BackTarget {

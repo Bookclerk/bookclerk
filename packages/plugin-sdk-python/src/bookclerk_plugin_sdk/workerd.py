@@ -181,6 +181,13 @@ __all__ = [
     "provisioned",
     "MetadataEntrypoint",
     "NamedEntrypoint",
+    "ActivityBinding",
+    "FollowsActivity",
+    "PatronsBinding",
+    "ProgressActivity",
+    "RatingsActivity",
+    "ReviewsActivity",
+    "WishlistActivity",
     "AiBinding",
     "AiEntrypoint",
     "NotifierEntrypoint",
@@ -685,6 +692,15 @@ def _invocation_env(raw_env: Any, context: Any) -> _EnvView:
     ai = _get(ctx, "ai")
     if ai is not None:
         granted["AI"] = transport_ai(ai)
+    activity = _get(ctx, "activity")
+    if activity is not None:
+        scopes = py(_get(ctx, "scopes"))
+        scopes = scopes if isinstance(scopes, list) else []
+        doings = ActivityBinding(activity, scopes)
+        if doings:
+            granted["ACTIVITY"] = doings
+        if "patrons:read" in scopes or "patrons:write" in scopes:
+            granted["PATRONS"] = PatronsBinding(activity)
     databases = _get(ctx, "databases")
     if databases is not None:
         for entry in databases:
@@ -1423,6 +1439,537 @@ def unpack_embedding_vectors(data: bytes, dimensions: int) -> list[list[float]]:
     return [
         list(struct.unpack_from(f"<{dimensions}f", data, at)) for at in range(0, len(data), width)
     ]
+
+
+def _sent(**fields: Any) -> dict[str, Any]:
+    """The given fields without those left out.
+
+    Args:
+        **fields: Wire field names with their values; ``None`` is left out.
+
+    Returns:
+        The fields to send.
+    """
+    return {name: value for name, value in fields.items() if value is not None}
+
+
+class _ActivityPart:
+    """One part of ``env.ACTIVITY`` over the adapter's grant."""
+
+    def __init__(self, stub: Any) -> None:
+        self._stub = stub
+
+    async def _change(self, patron_id: str, kind: str, value: Any) -> abi.ActivityOutcome:
+        """Make one change.
+
+        Args:
+            patron_id: The patron to act for.
+            kind: ``ActivityChange`` member name.
+            value: That member's value.
+
+        Returns:
+            What came of it.
+        """
+        edit = {"patronId": patron_id, "change": {"kind": kind, "value": value}}
+        return (await _settle(self._stub, "change", edit))["outcome"]
+
+    async def _list(
+        self,
+        kind: abi.ActivityKind,
+        patron_id: str | None,
+        work_id: str | None,
+        cursor: str | None,
+        limit: int | None,
+    ) -> dict[str, Any]:
+        """Look up one page of a kind.
+
+        Args:
+            kind: The kind of entry.
+            patron_id: Only this patron's entries.
+            work_id: Only entries about this work.
+            cursor: Where the page before ended.
+            limit: Most entries to return.
+
+        Returns:
+            ``{"entries": [...], "cursor": ...}``.
+        """
+        query = _sent(kind=kind, patronId=patron_id, workId=work_id, cursor=cursor, limit=limit)
+        page = await _settle(self._stub, "list", query)
+        entries = [entry["value"] for entry in page["entries"] if entry["kind"] == kind]
+        return {"entries": entries, "cursor": page.get("cursor") or None}
+
+
+class WishlistActivity(_ActivityPart):
+    """``env.ACTIVITY.wishlist``: the books patrons wish for."""
+
+    async def list(
+        self,
+        *,
+        patron_id: str | None = None,
+        work_id: str | None = None,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        """Look up open wishes (``activity.wishlist:read``).
+
+        Args:
+            patron_id: Only this patron's; needs ``activity.wishlist.identity:read``.
+            work_id: Only entries about this work.
+            cursor: ``cursor`` of the page before; ``None`` starts over.
+            limit: Most entries to return, at most ``MAX_ACTIVITY_PAGE``.
+
+        Returns:
+            ``{"entries": [...], "cursor": ...}``; each entry is an
+            ``abi.WishEntry`` and ``cursor`` is ``None`` on the last page.
+        """
+        return await self._list("wish", patron_id, work_id, cursor, limit)
+
+    async def add(
+        self,
+        patron_id: str,
+        book: abi.BookRef,
+        *,
+        title: str | None = None,
+        authors: str | None = None,
+    ) -> abi.ActivityOutcome:
+        """Wish for a book (``activity.wishlist:write``).
+
+        A book the library does not know is looked up in the stores by its
+        ``asin``, ``isbn`` or ``productId``.
+
+        Args:
+            patron_id: The patron to act for.
+            book: The book, by exactly one id.
+            title: Title to show until the stores answer.
+            authors: Authors to show until the stores answer.
+
+        Returns:
+            ``unchanged`` when the patron already wished for it.
+        """
+        return await self._change(
+            patron_id, "addWish", _sent(book=book, title=title, authors=authors)
+        )
+
+    async def remove(self, patron_id: str, book: abi.BookRef) -> abi.ActivityOutcome:
+        """Stop wishing for a book (``activity.wishlist:write``).
+
+        Args:
+            patron_id: The patron to act for.
+            book: The book, by exactly one id.
+
+        Returns:
+            ``unchanged`` when there was no such wish.
+        """
+        return await self._change(patron_id, "removeWish", book)
+
+
+class FollowsActivity(_ActivityPart):
+    """``env.ACTIVITY.follows``: the series, authors and narrators patrons follow."""
+
+    async def list(
+        self,
+        *,
+        patron_id: str | None = None,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        """Look up follows (``activity.follows:read``).
+
+        Args:
+            patron_id: Only this patron's; needs ``activity.follows.identity:read``.
+            cursor: ``cursor`` of the page before; ``None`` starts over.
+            limit: Most entries to return, at most ``MAX_ACTIVITY_PAGE``.
+
+        Returns:
+            ``{"entries": [...], "cursor": ...}``; each entry is an
+            ``abi.FollowEntry`` and ``cursor`` is ``None`` on the last page.
+        """
+        return await self._list("follow", patron_id, None, cursor, limit)
+
+    async def add(
+        self, patron_id: str, kind: abi.ActivityFollowKind, followed_id: str
+    ) -> abi.ActivityOutcome:
+        """Follow a series, author or narrator (``activity.follows:write``).
+
+        Args:
+            patron_id: The patron to act for.
+            kind: What it is followed as.
+            followed_id: The library's series or person id, as events carry it.
+
+        Returns:
+            ``unchanged`` when the patron already follows it.
+        """
+        return await self._change(patron_id, "addFollow", {"kind": kind, "id": followed_id})
+
+    async def remove(
+        self, patron_id: str, kind: abi.ActivityFollowKind, followed_id: str
+    ) -> abi.ActivityOutcome:
+        """Stop following one (``activity.follows:write``).
+
+        Args:
+            patron_id: The patron to act for.
+            kind: What it is followed as.
+            followed_id: The library's series or person id.
+
+        Returns:
+            ``unchanged`` when the patron did not follow it.
+        """
+        return await self._change(patron_id, "removeFollow", {"kind": kind, "id": followed_id})
+
+
+class ProgressActivity(_ActivityPart):
+    """``env.ACTIVITY.progress``: how far patrons are, and their shelves."""
+
+    async def list(
+        self,
+        *,
+        patron_id: str | None = None,
+        work_id: str | None = None,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        """Look up positions (``activity.progress:read``).
+
+        Args:
+            patron_id: Only this patron's; needs ``activity.progress.identity:read``.
+            work_id: Only entries about this work.
+            cursor: ``cursor`` of the page before; ``None`` starts over.
+            limit: Most entries to return, at most ``MAX_ACTIVITY_PAGE``.
+
+        Returns:
+            ``{"entries": [...], "cursor": ...}``; each entry is an
+            ``abi.ProgressEntry`` and ``cursor`` is ``None`` on the last page.
+        """
+        return await self._list("progress", patron_id, work_id, cursor, limit)
+
+    async def list_statuses(
+        self,
+        *,
+        patron_id: str | None = None,
+        work_id: str | None = None,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        """Look up reading statuses (``activity.progress:read``).
+
+        Args:
+            patron_id: Only this patron's; needs ``activity.progress.identity:read``.
+            work_id: Only entries about this work.
+            cursor: ``cursor`` of the page before; ``None`` starts over.
+            limit: Most entries to return, at most ``MAX_ACTIVITY_PAGE``.
+
+        Returns:
+            ``{"entries": [...], "cursor": ...}``; each entry is an
+            ``abi.ReadingStatusEntry`` and ``cursor`` is ``None`` on the last page.
+        """
+        return await self._list("readingStatus", patron_id, work_id, cursor, limit)
+
+    async def set_position(
+        self,
+        patron_id: str,
+        book: abi.BookRef,
+        position_ms: int,
+        *,
+        changed_at_unix_ms: int | None = None,
+    ) -> abi.ActivityOutcome:
+        """Set how far a patron is (``activity.progress:write``).
+
+        Args:
+            patron_id: The patron to act for.
+            book: The book; an edition is the clearest name.
+            position_ms: Milliseconds from the start of the library's copy.
+            changed_at_unix_ms: When the patron did it; ``None`` means now.
+
+        Returns:
+            ``outdated`` when the library holds a newer position.
+        """
+        value = _sent(book=book, positionMs=position_ms, changedAtUnixMs=changed_at_unix_ms)
+        return await self._change(patron_id, "setPosition", value)
+
+    async def set_finished(
+        self,
+        patron_id: str,
+        book: abi.BookRef,
+        finished: bool,
+        *,
+        changed_at_unix_ms: int | None = None,
+    ) -> abi.ActivityOutcome:
+        """Mark a book finished, or not (``activity.progress:write``).
+
+        Args:
+            patron_id: The patron to act for.
+            book: The book, by exactly one id.
+            finished: Whether the patron finished it.
+            changed_at_unix_ms: When the patron did it; ``None`` means now.
+
+        Returns:
+            ``outdated`` when the library holds a newer change.
+        """
+        value = _sent(book=book, finished=finished, changedAtUnixMs=changed_at_unix_ms)
+        return await self._change(patron_id, "setFinished", value)
+
+    async def set_status(
+        self,
+        patron_id: str,
+        book: abi.BookRef,
+        status: abi.ReadingStatus,
+        *,
+        started_on: str | None = None,
+        finished_on: str | None = None,
+        changed_at_unix_ms: int | None = None,
+    ) -> abi.ActivityOutcome:
+        """Put a book on a shelf, or take it off (``activity.progress:write``).
+
+        Args:
+            patron_id: The patron to act for.
+            book: The book, by exactly one id.
+            status: The shelf; ``none`` takes the book off every shelf.
+            started_on: The day the patron started, ``YYYY-MM-DD``; ``None`` keeps it.
+            finished_on: The day the patron finished; ``None`` keeps it.
+            changed_at_unix_ms: When the patron did it; ``None`` means now.
+
+        Returns:
+            ``outdated`` when the library holds a newer change.
+        """
+        value = _sent(
+            book=book,
+            status=status,
+            startedOn=started_on,
+            finishedOn=finished_on,
+            changedAtUnixMs=changed_at_unix_ms,
+        )
+        return await self._change(patron_id, "setReadingStatus", value)
+
+
+class RatingsActivity(_ActivityPart):
+    """``env.ACTIVITY.ratings``: the stars patrons gave books."""
+
+    async def list(
+        self,
+        *,
+        patron_id: str | None = None,
+        work_id: str | None = None,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        """Look up ratings (``activity.ratings:read``).
+
+        Args:
+            patron_id: Only this patron's; needs ``activity.ratings.identity:read``.
+            work_id: Only entries about this work.
+            cursor: ``cursor`` of the page before; ``None`` starts over.
+            limit: Most entries to return, at most ``MAX_ACTIVITY_PAGE``.
+
+        Returns:
+            ``{"entries": [...], "cursor": ...}``; each entry is an
+            ``abi.RatingEntry`` and ``cursor`` is ``None`` on the last page.
+        """
+        return await self._list("rating", patron_id, work_id, cursor, limit)
+
+    async def save(
+        self,
+        patron_id: str,
+        book: abi.BookRef,
+        *,
+        overall: float | None = None,
+        performance: float | None = None,
+        story: float | None = None,
+        changed_at_unix_ms: int | None = None,
+    ) -> abi.ActivityOutcome:
+        """Rate a book (``activity.ratings:write``).
+
+        Args:
+            patron_id: The patron to act for.
+            book: The book, by exactly one id.
+            overall: Stars for the book, 0.5 to 5 in half steps; ``None`` keeps them.
+            performance: Stars for the narration; ``None`` keeps them.
+            story: Stars for the story; ``None`` keeps them.
+            changed_at_unix_ms: When the patron did it; ``None`` means now.
+
+        Returns:
+            ``outdated`` when the library holds a newer rating.
+        """
+        value = _sent(
+            book=book,
+            overall=overall,
+            performance=performance,
+            story=story,
+            changedAtUnixMs=changed_at_unix_ms,
+        )
+        return await self._change(patron_id, "setRating", value)
+
+    async def remove(
+        self, patron_id: str, book: abi.BookRef, *, changed_at_unix_ms: int | None = None
+    ) -> abi.ActivityOutcome:
+        """Remove the ratings of a book (``activity.ratings:write``).
+
+        Args:
+            patron_id: The patron to act for.
+            book: The book, by exactly one id.
+            changed_at_unix_ms: When the patron did it; ``None`` means now.
+
+        Returns:
+            ``unchanged`` when there was none.
+        """
+        value = _sent(book=book, changedAtUnixMs=changed_at_unix_ms)
+        return await self._change(patron_id, "removeRating", value)
+
+
+class ReviewsActivity(_ActivityPart):
+    """``env.ACTIVITY.reviews``: which books patrons reviewed."""
+
+    async def list(
+        self,
+        *,
+        patron_id: str | None = None,
+        work_id: str | None = None,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        """Look up reviews, without their text (``activity.reviews:read``).
+
+        Args:
+            patron_id: Only this patron's; needs ``activity.reviews.identity:read``.
+            work_id: Only entries about this work.
+            cursor: ``cursor`` of the page before; ``None`` starts over.
+            limit: Most entries to return, at most ``MAX_ACTIVITY_PAGE``.
+
+        Returns:
+            ``{"entries": [...], "cursor": ...}``; each entry is an
+            ``abi.ReviewEntry`` and ``cursor`` is ``None`` on the last page.
+        """
+        return await self._list("review", patron_id, work_id, cursor, limit)
+
+    async def save(
+        self,
+        patron_id: str,
+        book: abi.BookRef,
+        text: str,
+        *,
+        title: str | None = None,
+        changed_at_unix_ms: int | None = None,
+    ) -> abi.ActivityOutcome:
+        """Write a review, which stays in the library (``activity.reviews:write``).
+
+        Args:
+            patron_id: The patron to act for.
+            book: The book, by exactly one id.
+            text: The review, plain text.
+            title: Headline, plain text.
+            changed_at_unix_ms: When the patron did it; ``None`` means now.
+
+        Returns:
+            ``outdated`` when the library holds a newer review.
+        """
+        value = _sent(book=book, title=title, text=text, changedAtUnixMs=changed_at_unix_ms)
+        return await self._change(patron_id, "setReview", value)
+
+    async def remove(
+        self, patron_id: str, book: abi.BookRef, *, changed_at_unix_ms: int | None = None
+    ) -> abi.ActivityOutcome:
+        """Remove a review (``activity.reviews:write``).
+
+        Args:
+            patron_id: The patron to act for.
+            book: The book, by exactly one id.
+            changed_at_unix_ms: When the patron did it; ``None`` means now.
+
+        Returns:
+            ``unchanged`` when there was none.
+        """
+        value = _sent(book=book, changedAtUnixMs=changed_at_unix_ms)
+        return await self._change(patron_id, "removeReview", value)
+
+
+class ActivityBinding:
+    """``ACTIVITY`` binding, present when an Administrator approved any part of it.
+
+    A plugin asks for each part under ``[bindings.activity.*]``. A part is
+    ``None`` when neither reading nor changing it is approved. Every method
+    raises :class:`PluginError`: ``forbidden`` for what was not approved,
+    ``invalid_params`` for a malformed call, ``not_found`` for a book or
+    patron the library does not know, ``rate_limited`` past
+    ``ACTIVITY_CALLS_PER_MINUTE``, ``unavailable`` when it is worth trying
+    again.
+
+    Attributes:
+        wishlist: The books patrons wish for.
+        follows: What patrons follow.
+        progress: How far patrons are, and their shelves.
+        ratings: The stars patrons gave.
+        reviews: Which books patrons reviewed.
+    """
+
+    def __init__(self, stub: Any, scopes: list[str]) -> None:
+        def approved(area: str) -> bool:
+            """Whether reading or changing ``area`` is approved."""
+            return f"activity.{area}:read" in scopes or f"activity.{area}:write" in scopes
+
+        self.wishlist = WishlistActivity(stub) if approved("wishlist") else None
+        self.follows = FollowsActivity(stub) if approved("follows") else None
+        self.progress = ProgressActivity(stub) if approved("progress") else None
+        self.ratings = RatingsActivity(stub) if approved("ratings") else None
+        self.reviews = ReviewsActivity(stub) if approved("reviews") else None
+
+    def __bool__(self) -> bool:
+        """Whether any part is approved."""
+        return any((self.wishlist, self.follows, self.progress, self.ratings, self.reviews))
+
+
+class PatronsBinding:
+    """``PATRONS`` binding, present when an Administrator approved ``[bindings.patrons]``.
+
+    Each call counts against ``PATRON_CALLS_PER_MINUTE``; what is not
+    approved raises ``forbidden``.
+    """
+
+    def __init__(self, stub: Any) -> None:
+        self._stub = stub
+
+    async def list(self, *, cursor: str | None = None, limit: int | None = None) -> abi.PatronPage:
+        """List the active patrons by name (``patrons:read``).
+
+        Args:
+            cursor: ``cursor`` of the page before; ``None`` starts over.
+            limit: Most patrons to return, at most ``MAX_ACTIVITY_PAGE``.
+
+        Returns:
+            One page.
+        """
+        return await _settle(self._stub, "patrons", _sent(cursor=cursor, limit=limit))
+
+    async def link_url(self, external_id: str, label: str) -> abi.PatronLinkUrl:
+        """Make a one-time address that links an outside account (``patrons:write``).
+
+        Args:
+            external_id: The outside account's id.
+            label: The name the patron knows the account by.
+
+        Returns:
+            The address, to be handed to that person alone.
+        """
+        params = {"externalId": external_id, "label": label}
+        return await _settle(self._stub, "linkUrl", params)
+
+    async def linked(self, external_id: str) -> str | None:
+        """Find the patron an outside account is linked to (``patrons:write``).
+
+        Args:
+            external_id: The outside account's id.
+
+        Returns:
+            The patron, or ``None`` when it is linked to nobody.
+        """
+        reply = await _settle(self._stub, "linked", external_id) or {}
+        return reply.get("patronId") or None
+
+    async def unlink(self, external_id: str) -> None:
+        """Remove the link of an outside account, if there is one (``patrons:write``).
+
+        Args:
+            external_id: The outside account's id.
+        """
+        await _settle(self._stub, "unlink", external_id)
 
 
 class AiBinding:

@@ -414,7 +414,15 @@ async fn follow_checked(
     followed: &FollowedWorks,
     route: &str,
 ) -> Result<FollowSet, Response> {
-    match library.set_follow(subject, identity_id, choice).await {
+    match library
+        .set_follow(
+            subject,
+            identity_id,
+            choice,
+            bookclerk_library::ChangeOrigin::Patron,
+        )
+        .await
+    {
         Ok(Some(set)) => {
             // List the followed series or person at its stores when its
             // listing is older than a page's, so new titles show up.
@@ -452,7 +460,15 @@ pub(crate) async fn delete_follow(
     let id = entity_id(&id, "not following")?;
     let (subject, _) = caller(&state, &headers).await?;
     let library = state.library_snapshot().await;
-    match library.remove_follow(&subject, kind, id.as_str()).await {
+    match library
+        .remove_follow(
+            &subject,
+            kind,
+            id.as_str(),
+            bookclerk_library::ChangeOrigin::Patron,
+        )
+        .await
+    {
         Ok(true) => Ok(StatusCode::NO_CONTENT),
         Ok(false) => Err(error(StatusCode::NOT_FOUND, "not following")),
         Err(e) => Err(failed(ROUTE, &e)),

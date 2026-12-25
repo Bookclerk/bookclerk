@@ -22,14 +22,14 @@ import {
 const ID = "11111111-1111-4111-8111-111111111111";
 
 describe("triage now batch", () => {
-  it("shapes one report as the ingest run does", () => {
+  it("cuts one report down for the model", async () => {
     const events = Array.from({ length: 45 }, (_, i) => ({
-      level: "WARN",
+      level: "INFO",
       target: "t",
       message: "m".repeat(600),
       fields: Array.from({ length: 25 }, (_, j) => [`k${j}`, i]),
     }));
-    const item = triageItem(ID, "diagnostics/1.0.0/x.json", {
+    const item = await triageItem(ID, "diagnostics/1.0.0/x.json", {
       received_at_unix_ms: 5,
       payload: { trigger: "panic", version: "1.0.0", os: "linux", arch: 7, events },
     });
@@ -43,7 +43,7 @@ describe("triage now batch", () => {
     assert.equal(shown[0]?.message.length, 500);
     assert.equal(shown[0]?.fields.length, 20);
 
-    const bare = triageItem(ID, "f", { payload: { events: [7, { message: 3 }] } });
+    const bare = await triageItem(ID, "f", { payload: { events: [7, { message: 3 }] } });
     assert.equal(bare.trigger, "report");
     assert.equal(bare.version, "?");
     assert.equal(bare.os, "?");
@@ -52,13 +52,13 @@ describe("triage now batch", () => {
       { level: null, target: null, message: "", fields: [] },
       { level: null, target: null, message: "", fields: [] },
     ]);
-    assert.equal(triageItem(ID, "f", null).event_count, 0);
+    assert.equal((await triageItem(ID, "f", null)).event_count, 0);
     assert.equal(bare.telemetry, null);
   });
 
-  it("passes the units of work on, cut down, and drops a malformed section", () => {
+  it("passes the units of work on, cut down, and drops a malformed section", async () => {
     const telemetry = JSON.parse(seed("report_telemetry", "section.json")) as unknown;
-    const item = triageItem(ID, "f", { payload: { events: [], telemetry } });
+    const item = await triageItem(ID, "f", { payload: { events: [], telemetry } });
     const t = item.telemetry as {
       busiest: { op: string | null; count: number; worst_p95_ms: number }[];
       failed: { op: string | null; status?: number; duration_ms: number }[];
@@ -75,11 +75,51 @@ describe("triage now batch", () => {
       duration_ms: 3001,
     });
     assert.equal(t.slowest[0]?.plugin, "libro");
-    const bad = triageItem(ID, "f", { payload: { events: [], telemetry: { minutes: 3 } } });
+    const bad = await triageItem(ID, "f", { payload: { events: [], telemetry: { minutes: 3 } } });
     assert.equal(bad.telemetry, null);
   });
 
-  it("leaves out database requests that succeeded", () => {
+  it("puts what tripped the report ahead of a long log's routine lines", async () => {
+    const slow = (route: string, ms: number): unknown => ({
+      level: "WARN",
+      target: "bookclerk::slow",
+      message: "slow response",
+      fields: [
+        ["route", route],
+        ["latency_ms", String(ms)],
+      ],
+    });
+    const events = [
+      { level: "WARN", target: "jail", message: "no delegated cgroup", fields: [] },
+      ...Array.from({ length: 60 }, (_, i) => ({ level: "INFO", target: "x", message: `m${i}` })),
+      ...Array.from({ length: 14 }, () => slow("/api/covers/{token}", 4100)),
+      ...Array.from({ length: 6 }, () => slow("/api/authors", 900)),
+    ];
+    const item = await triageItem(ID, "f", { payload: { trigger: "slow_burst", events } });
+    assert.deepEqual(item.tripped_by, {
+      summary: "20 slow responses, mostly /api/covers/{token} (14, up to 4.1 s)",
+      events: 20,
+      groups: [
+        {
+          what: "bookclerk::slow · slow response · /api/covers/{token}",
+          count: 14,
+          slowest_ms: 4100,
+        },
+        { what: "bookclerk::slow · slow response · /api/authors", count: 6, slowest_ms: 900 },
+      ],
+      other_errors: 0,
+      other_warnings: 1,
+      other_groups: [{ what: "jail · no delegated cgroup", count: 1, slowest_ms: null }],
+    });
+    const shown = item.events as { target: string; message: string; tripped?: boolean }[];
+    assert.equal(shown.length, 40);
+    assert.equal(shown[0]?.target, "jail", "events stay in order");
+    // Three examples of each tripping group at least, then the latest events.
+    assert.ok(shown.filter((e) => e.tripped).length >= 6);
+    assert.ok(shown.filter((e) => e.target !== "bookclerk::slow").every((e) => !e.tripped));
+  });
+
+  it("leaves out database requests that succeeded", async () => {
     const sql = (outcome: unknown): unknown => ({
       level: "DEBUG",
       target: "sql_trace",
@@ -93,7 +133,7 @@ describe("triage now batch", () => {
       { level: "ERROR", target: "bookclerk_library", message: "boom", fields: [] },
       { level: "DEBUG", target: "sql_trace", message: "no fields" },
     ];
-    const item = triageItem(ID, "f", { payload: { events } });
+    const item = await triageItem(ID, "f", { payload: { events } });
     assert.equal(item.event_count, 54);
     const shown = item.events as { message: string; fields: unknown[] }[];
     assert.deepEqual(

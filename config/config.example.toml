@@ -115,6 +115,12 @@ isolation = "required"
 # Normally unset: the launcher is found beside the running executable.
 # jail_bin = "/usr/local/bin/bookclerk-jail"
 
+# Linux: each plugin session gets a cgroup that enforces its memory, CPU and
+# thread limits. Where the system allows none, Bookclerk warns once and goes
+# on without. "off" stops trying (see docs/server/plugins.md).
+# [plugins.jail]
+# session_cgroups = "auto"
+
 # The embedding model (141 MB for the default) is downloaded by each node the
 # first time the embedder plugin starts, and verified against pinned digests.
 # See docs/server/configuration.md#model-downloads.

@@ -14,12 +14,14 @@
 //!
 //! See `docs/plugins/README.md` and the crate README.
 
+mod binding_scan;
 mod check;
 mod cli;
 mod package;
 mod profiles;
 mod smoke;
 
+pub use binding_scan::binding_warnings;
 pub use check::{
     check_main_module_source, check_plugin, entrypoint_export_class, sync_embed, MainModuleLanguage,
 };

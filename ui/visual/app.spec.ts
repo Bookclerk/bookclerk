@@ -206,6 +206,14 @@ const PAGES: AppPage[] = [
       await page.getByRole("button", { name: /plugin call libro\.lookup/ }).click();
     },
   },
+  {
+    name: "observability-sql",
+    viewer: "owner",
+    path: "/observability?view=sql&sql=SELECT+*+FROM+logs",
+    prepare: async (page) => {
+      await expect(page.getByRole("region", { name: "Your query's rows" })).toBeVisible();
+    },
+  },
   // A phone lists the pages here; a wider screen shows Your account.
   { name: "settings", viewer: "owner", path: "/settings" },
   { name: "settings-account", viewer: "owner", path: "/settings/account" },
@@ -217,6 +225,18 @@ const PAGES: AppPage[] = [
     scenario: "elevated",
   },
   { name: "settings-devices", viewer: "owner", path: "/settings/devices" },
+  // An outside account linked for a plugin, and what the plugin changed.
+  {
+    name: "settings-connected-services",
+    viewer: "owner",
+    path: "/settings/devices",
+    scenario: "connected-services",
+    prepare: async (page) => {
+      await page.getByText("Changed by plugins", { exact: true }).click();
+      const heading = page.getByRole("heading", { name: "Connected services" });
+      await heading.evaluate((el) => el.scrollIntoView({ block: "start" }));
+    },
+  },
   // A branch patron's linked libraries: one linked, one not.
   {
     name: "settings-linked",
@@ -486,6 +506,8 @@ const PAGES: AppPage[] = [
     viewer: "owner",
     path: "/apps/approve?client_id=player&state=s1&code_challenge=c1",
   },
+  // A plugin's one-time address: confirming an outside account.
+  { name: "connect-account", viewer: "owner", path: "/connected-services/approve#sample-token" },
   { name: "join-callback", viewer: "operator", path: "/join/callback?code=c1&state=s1" },
   { name: "clerk-callback", viewer: "operator", path: "/clerk/callback?code=c1&state=s1" },
   { name: "link-callback", viewer: "owner", path: "/linked-libraries/callback?code=c1&state=s1" },
@@ -2860,6 +2882,56 @@ for (const path of ["/join/approve", "/clerk/approve", "/apps/approve"]) {
   });
 }
 
+test("an outside account is linked once, and its address is forgotten", async ({ page }) => {
+  await serveSamples(page, "owner");
+  const confirmed: unknown[] = [];
+  let refuse = true;
+  await page.route("**/api/me/connected-services/confirm", (route) => {
+    confirmed.push(route.request().postDataJSON());
+    return refuse
+      ? route.fulfill({ status: 500, json: { error: "the library could not be read or changed" } })
+      : route.fulfill({ status: 204, body: "" });
+  });
+  await page.goto(APP_ORIGIN + "/connected-services/approve#sample-token");
+  await page.getByRole("button", { name: "Link account" }).click();
+  await expect(page.getByRole("alert")).toContainText("could not be read or changed");
+  refuse = false;
+  await page.getByRole("button", { name: "Link account" }).click();
+  await expect(page.getByRole("heading", { name: "@robin on Discord is linked" })).toBeVisible();
+  expect(confirmed).toEqual([{ token: "sample-token" }, { token: "sample-token" }]);
+  expect(new URL(page.url()).hash).toBe("");
+});
+
+test("an address that asks for nothing says so", async ({ page }) => {
+  await serveSamples(page, "owner");
+  await page.route("**/api/me/connected-services/pending", (route) =>
+    route.fulfill({ status: 404, json: { error: "this address was used" } }),
+  );
+  await page.goto(APP_ORIGIN + "/connected-services/approve#old-token");
+  await expect(page.getByText("this address was used")).toBeVisible();
+  await page.goto(APP_ORIGIN + "/connected-services/approve");
+  await expect(page.getByText("This address is not valid.")).toBeVisible();
+  await page.getByRole("button", { name: "Open settings" }).click();
+  await expect(page.getByRole("heading", { name: "Devices and apps", exact: true })).toBeVisible();
+});
+
+test("a removed outside account leaves the list", async ({ page }) => {
+  await serveSamples(page, "owner", "connected-services");
+  let removed: unknown = null;
+  await page.route("**/api/me/connected-services/remove", (route) => {
+    removed = route.request().postDataJSON();
+    return route.fulfill({ status: 204, body: "" });
+  });
+  await page.goto(APP_ORIGIN + "/settings/devices");
+  await page.getByRole("button", { name: "Remove @robin on Discord" }).click();
+  await expect(page.getByText("@robin on Discord is no longer linked to you.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Remove @robin on Discord" })).toHaveCount(0);
+  expect(removed).toEqual({
+    plugin_key: "platform:bookclerk/discord-bot",
+    external_id: "80351110224678912",
+  });
+});
+
 test("an older session check cannot undo a newer elevation change", async ({ page }) => {
   await serveSamples(page, "owner");
   await page.goto(APP_ORIGIN + "/wishlist");
@@ -4053,4 +4125,47 @@ test("text and covers grow with a very wide window", async ({ page }, testInfo) 
   expect(measured[3440]).toEqual({ text: 18.88, cover: 236 });
   // No further than that: a wider window has more of them instead.
   expect(measured[5120]).toEqual(measured[3440]);
+});
+
+test("Observability keeps each view in its address", async ({ page }) => {
+  await serveSamples(page, "owner");
+  await page.goto(APP_ORIGIN + "/observability");
+  const address = () => new URL(page.url()).search;
+  await page.getByLabel("Show", { exact: true }).selectOption({ label: "Traces (spans)" });
+  // A choice is only in the address once it runs.
+  expect(address()).toBe("");
+  await page.getByRole("button", { name: "Run", exact: true }).click();
+  await expect.poll(address).toBe("?signal=spans");
+  await page.getByRole("button", { name: "24 hours" }).click();
+  await expect.poll(address).toBe("?range=24h&signal=spans");
+
+  await page.getByTitle("Open this trace").first().click();
+  await expect.poll(address).toBe(`?range=24h&trace=${SAMPLE_TRACE}`);
+  await expect(page.getByRole("list", { name: "Spans" })).toBeVisible();
+  // The arrow keys only move between the tabs; Enter opens one.
+  await page.getByRole("tab", { name: "Trace" }).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByRole("tab", { name: "SQL" })).toBeFocused();
+  await expect(page.getByRole("tabpanel", { name: "Trace" })).toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect.poll(address).toBe("?view=sql&range=24h");
+  await expect(page.getByRole("textbox", { name: "SQL" })).toHaveValue(/FROM spans/);
+
+  await page.getByRole("textbox", { name: "SQL" }).fill("SELECT level FROM logs");
+  await page.getByRole("button", { name: "Run SQL" }).click();
+  await expect(page.getByRole("region", { name: "Your query's rows" })).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole("region", { name: "Your query's rows" })).toHaveCount(0);
+
+  await page.goBack();
+  await expect(page.getByRole("list", { name: "Spans" })).toBeVisible();
+  await page.goBack();
+  await expect(page.getByLabel("Show", { exact: true })).toHaveValue("spans");
+  await expect(page.getByRole("button", { name: "24 hours" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  // Leaving the page leaves its address behind.
+  await page.getByRole("link", { name: "Library", exact: true }).first().click();
+  await expect.poll(address).toBe("");
 });

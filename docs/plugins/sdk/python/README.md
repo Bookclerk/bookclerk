@@ -212,6 +212,26 @@ A remote library whose message announced a new user returns
 `{"poll_events": True}` from `web_socket_message`, and the host calls
 `poll_events` right away instead of at its next scheduled poll.
 
+## What patrons do
+
+A plugin with [`[bindings]`](../../manifest.md#bindings-what-patrons-do) rows
+gets `self.env.ACTIVITY` and `self.env.PATRONS`. A part an Administrator
+refused is `None`:
+
+```python
+async def wish(self, chat_user_id: str, asin: str) -> str:
+    patron_id = await self.env.PATRONS.linked(chat_user_id)
+    if patron_id is None:
+        return "Link your library account first."
+    outcome = await self.env.ACTIVITY.wishlist.add(patron_id, {"asin": asin})
+    return "Added to your wishlist." if outcome == "saved" else "It is there already."
+```
+
+See [What patrons do](../../abi.md#what-patrons-do-envactivity) for the
+methods, how books are named and what each outcome means, and
+[Patrons and their outside accounts](../../abi.md#patrons-and-their-outside-accounts-envpatrons)
+for linking.
+
 ## Inbound webhooks
 
 A plugin that declares `[[webhooks]]` (see

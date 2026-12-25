@@ -1,5 +1,5 @@
 //! Replays the checked-in `granted_http`, `bridge_error`, `workerd_control`, `socket_broker`,
-//! `socket_route`, `webhook_route`, `webhook_request`, `egress_bridge`,
+//! `socket_route`, `activity_route`, `webhook_route`, `webhook_request`, `egress_bridge`,
 //! `egress_relay_head` and `egress_starttls_frames` fuzz corpora in
 //! PR CI (no libFuzzer required), so an input that once broke one of them
 //! stays fixed
@@ -619,6 +619,138 @@ fn socket_route_seeds_are_current() {
         ),
     ];
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/socket_route");
+    if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
+        std::fs::create_dir_all(&dir).expect("corpus dir");
+    }
+    for (name, seed) in seeds {
+        let path = dir.join(name);
+        if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
+            std::fs::write(&path, &seed).expect("write seed");
+        }
+        assert_eq!(
+            std::fs::read(&path).expect("read seed"),
+            seed,
+            "{} is stale; rerun with UPDATE_FUZZ_SEEDS=1",
+            path.display()
+        );
+    }
+}
+
+/// The `activity_route` oracle, shared with the fuzz target.
+#[path = "../../../fuzz/oracles/activity_route.rs"]
+mod activity_route_oracle;
+
+/// Mirrors `fuzz/fuzz_targets/activity_route.rs` with the shared oracle.
+// Test code: an unreadable seed is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn fuzz_corpus_activity_route_holds_invariants() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fuzz/corpus/activity_route")
+        .canonicalize()
+        .expect("canonicalize activity_route corpus");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .expect("activity_route corpus")
+        .map(|entry| entry.expect("entry").path())
+        .filter_map(|path| path.canonicalize().ok())
+        .filter(|path| path.starts_with(&dir) && path.is_file())
+        .collect();
+    files.sort();
+    assert!(!files.is_empty(), "empty activity_route corpus");
+    for path in files {
+        activity_route_oracle::check(&std::fs::read(&path).expect("read"));
+    }
+}
+
+/// Seeds for `activity_route`. Refresh with `UPDATE_FUZZ_SEEDS=1`.
+// Test code: failed I/O is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn activity_route_seeds_are_current() {
+    let seeds: Vec<(&str, Vec<u8>)> = vec![
+        (
+            "list.bin",
+            route_seed(0, r#"{"kind":"wish","patronId":"7","limit":5}"#),
+        ),
+        (
+            "list_follow_of_a_work.bin",
+            route_seed(0, r#"{"kind":"follow","workId":"w1"}"#),
+        ),
+        (
+            "list_bad_cursor.bin",
+            route_seed(0, r#"{"kind":"rating","cursor":"a b"}"#),
+        ),
+        ("list_array.bin", route_seed(0, r#"["wish"]"#)),
+        (
+            "add_wish.bin",
+            route_seed(
+                1,
+                r#"{"patronId":"7","change":{"kind":"addWish","value":{"book":{"asin":"B0WISHED01"},"title":"The Tide Clock"}}}"#,
+            ),
+        ),
+        (
+            "add_wish_two_names.bin",
+            route_seed(
+                1,
+                r#"{"patronId":"7","change":{"kind":"addWish","value":{"book":{"asin":"B0WISHED01","isbn":"9780000000002"}}}}"#,
+            ),
+        ),
+        (
+            "follow.bin",
+            route_seed(
+                1,
+                r#"{"patronId":"7","change":{"kind":"addFollow","value":{"kind":"series","id":"s1"}}}"#,
+            ),
+        ),
+        (
+            "set_status.bin",
+            route_seed(
+                1,
+                r#"{"patronId":"7","change":{"kind":"setReadingStatus","value":{"book":{"workId":"w1"},"status":"finished","finishedOn":"2026-12-23"}}}"#,
+            ),
+        ),
+        (
+            "rate.bin",
+            route_seed(
+                1,
+                r#"{"patronId":"7","change":{"kind":"setRating","value":{"book":{"pluginKey":"local:store","productId":"p1"},"overall":4.5}}}"#,
+            ),
+        ),
+        (
+            "rate_quarter_star.bin",
+            route_seed(
+                1,
+                r#"{"patronId":"7","change":{"kind":"setRating","value":{"book":{"workId":"w1"},"overall":4.25}}}"#,
+            ),
+        ),
+        (
+            "review.bin",
+            route_seed(
+                1,
+                r#"{"patronId":"7","change":{"kind":"setReview","value":{"book":{"workId":"w1"},"title":"Good","text":"Read it twice."}}}"#,
+            ),
+        ),
+        (
+            "patron_leading_zero.bin",
+            route_seed(
+                1,
+                r#"{"patronId":"07","change":{"kind":"removeWish","value":{"asin":"B0WISHED01"}}}"#,
+            ),
+        ),
+        ("patrons.bin", route_seed(2, r#"{"cursor":"7","limit":2}"#)),
+        (
+            "link.bin",
+            route_seed(3, r#"{"externalId":"42","label":"@riley on Discord"}"#),
+        ),
+        (
+            "link_reversed_label.bin",
+            route_seed(3, r#"{"externalId":"42","label":"@\u202eyelir"}"#),
+        ),
+        ("linked.bin", route_seed(4, r#"{"externalId":"42"}"#)),
+        ("unlink_empty.bin", route_seed(5, r#"{"externalId":""}"#)),
+        ("unknown_path.bin", route_seed(9, "{}")),
+    ];
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/activity_route");
     if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
         std::fs::create_dir_all(&dir).expect("corpus dir");
     }

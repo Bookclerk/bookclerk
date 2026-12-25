@@ -834,6 +834,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "connected_services_request"
+path = "fuzz_targets/connected_services_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "password_reset_request"
 path = "fuzz_targets/password_reset_request.rs"
 test = false
@@ -1172,6 +1179,13 @@ bench = false
 [[bin]]
 name = "model_fetch"
 path = "fuzz_targets/model_fetch.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "activity_route"
+path = "fuzz_targets/activity_route.rs"
 test = false
 doc = false
 bench = false

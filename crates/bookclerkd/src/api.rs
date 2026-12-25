@@ -249,6 +249,10 @@ pub struct JobInfo {
     /// The library's book the job is about, when it names exactly one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub book: Option<JobBookInfo>,
+    /// The node running the job; absent for a job that is not running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = "node-7f3a9c")]
+    pub node_id: Option<String>,
     /// Plugin the job runs or fills from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = "audiobookshelf")]
@@ -2021,6 +2025,9 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
                 "/linked-libraries/callback",
                 // A player app's browser sign-in: the consent page.
                 "/apps/approve",
+                // A plugin's link address: the page where a patron confirms
+                // an outside account.
+                bookclerk_plugin_host::PATRON_LINK_PATH,
                 // Mailed links: one that verifies an email address, one
                 // that resets a forgotten password, and one that cancels a
                 // recovery.
@@ -6285,6 +6292,12 @@ fn job_info(row: ActivityJob) -> JobInfo {
         superseded,
         ..
     } = row;
+    let node_id = job
+        .lease_owner
+        .as_deref()
+        .filter(|_| job.state == bookclerk_library::JobState::Running)
+        .and_then(bookclerk_control_plane::lease_owner_node)
+        .map(str::to_owned);
     JobInfo {
         id: job.id,
         kind: job.kind,
@@ -6303,6 +6316,7 @@ fn job_info(row: ActivityJob) -> JobInfo {
             work_id: book.work_id,
             title: book.title,
         }),
+        node_id,
         plugin: job.payload.integration_id.or(job.payload.plugin_id),
         convert: job.payload.convert.map(|copy| copy.to_string()),
         pdf_only: job.payload.pdf_only,

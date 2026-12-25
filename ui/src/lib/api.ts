@@ -597,6 +597,8 @@ export interface JobInfo {
   title_id?: string | null;
   /** The library's book it is about, when it names exactly one. */
   book?: { work_id: string; title: string } | null;
+  /** The branch (node) running it; none while it does not run. */
+  node_id?: string | null;
   /** The plugin it runs or fills from. */
   plugin?: string | null;
   /** The copy it makes from the stored book (`mp3:128k`) instead of downloading. */
@@ -7462,7 +7464,7 @@ export interface Collaborator extends EntityLink {
 export interface PersonCredit {
   /** Plugin key of the store or metadata provider that gave it. */
   provider: string;
-  /** Who publishes it, such as `Wikipedia`; absent for a store's own. */
+  /** Who publishes it, such as `Wikipedia` or the store; absent for a store no longer here. */
   name?: string;
   /** The page it is from; absent for a patron who may not see store links. */
   url?: string;

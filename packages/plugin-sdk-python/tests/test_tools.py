@@ -76,7 +76,7 @@ def test_check_warns_when_every_event_is_required(tmp_path: Path, capsys):
     rows += f'\n[[events.producers]]\ntype = "demo_synced"\n{needed}'
     manifest.write_text(base + rows, encoding="utf-8")
     check_plugin(root)
-    assert "cannot run without any of its [events] rows" in capsys.readouterr().err
+    assert "cannot run without any of its [events] and [bindings] rows" in capsys.readouterr().err
 
 
 def test_check_warns_when_compatibility_date_is_newer_than_pin(tmp_path: Path, capsys):
@@ -1520,6 +1520,28 @@ def test_compatibility_date_rejects_shared_invalid(date_text: str) -> None:
         match=r"^plugin\.toml: workerd\.compatibility_date must be a calendar YYYY-MM-DD$",
     ):
         validate_author_compatibility_date(date_text)
+
+
+BINDING_SCAN_CASES = json.loads((FIXTURES / "binding-scan-cases.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("case", BINDING_SCAN_CASES["cases"], ids=lambda c: c["name"])
+def test_binding_warnings_match_shared_cases(case: dict[str, Any]) -> None:
+    """Calls and ``[bindings]`` rows are compared as the Rust checker does."""
+    import tomllib
+
+    from bookclerk_plugin_sdk._binding_scan import binding_warnings
+    from bookclerk_plugin_sdk.tools import format_manifest, validate_manifest
+
+    manifest = tomllib.loads(
+        f"{MANIFEST_CASES['prelude']}{MANIFEST_CASES['top']}\n"
+        f"{MANIFEST_CASES['base_tables']}\n{case['tables']}"
+    )
+    validate_manifest(manifest)
+    assert binding_warnings(manifest, [("js", case["js"])]) == case["warnings"]
+    assert binding_warnings(manifest, [("python", case["py"])]) == case["warnings"]
+    formatted = tomllib.loads(format_manifest(manifest))
+    assert formatted.get("bindings") == manifest.get("bindings")
 
 
 MANIFEST_CASES = json.loads((FIXTURES / "manifest-cases.json").read_text(encoding="utf-8"))
