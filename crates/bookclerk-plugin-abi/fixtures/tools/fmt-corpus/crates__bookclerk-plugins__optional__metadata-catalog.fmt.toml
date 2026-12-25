@@ -14,7 +14,7 @@ entrypoint = "default"
 
 [workerd.limits]
 cpu_ms = 30000
-subrequests = 12
+subrequests = 16
 
 [[modules]]
 name = "index.js"
