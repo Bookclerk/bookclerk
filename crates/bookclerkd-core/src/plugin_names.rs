@@ -105,9 +105,9 @@ impl PluginNames {
     /// * `library` - The library the instances are in.
     pub async fn load(state: &AppState, library: &LibraryStore) -> Self {
         let config = state.config.read().await.clone();
-        let mut plugins = library_names(library).await.unwrap_or_else(|err| {
+        let (mut plugins, active) = library_names(library).await.unwrap_or_else(|err| {
             tracing::warn!(error = %err, "installed plugin versions could not be read");
-            Vec::new()
+            (Vec::new(), Vec::new())
         });
         let packages = if config.paths.is_none() {
             Vec::new()
@@ -128,7 +128,9 @@ impl PluginNames {
                 }
             }
         };
+        // A package left in a folder may be older than the active version.
         plugins.extend(packages);
+        plugins.extend(active);
         let instances = bookclerk_control_plane::list_all_plugin_instances(library)
             .await
             .unwrap_or_else(|err| {
@@ -167,14 +169,16 @@ impl PluginNames {
     }
 }
 
-/// What the versions installed into the library call themselves, oldest
-/// first and the active ones last.
+/// What the versions installed into the library call themselves: the ones no
+/// longer active, oldest first, and the active ones.
 ///
 /// # Errors
 ///
 /// Returns an error when the tables cannot be read. A manifest that no
 /// longer parses is left out.
-async fn library_names(library: &LibraryStore) -> bookclerk_library::Result<Vec<PluginNaming>> {
+async fn library_names(
+    library: &LibraryStore,
+) -> bookclerk_library::Result<(Vec<PluginNaming>, Vec<PluginNaming>)> {
     let active: HashSet<(String, String)> = bookclerk_control_plane::list_installs(library)
         .await?
         .into_iter()
@@ -182,17 +186,18 @@ async fn library_names(library: &LibraryStore) -> bookclerk_library::Result<Vec<
         .collect();
     let mut versions = bookclerk_control_plane::list_versions(library, None).await?;
     versions.reverse();
-    let (last, first): (Vec<_>, Vec<_>) = versions
+    let (current, former): (Vec<_>, Vec<_>) = versions
         .into_iter()
         .partition(|row| active.contains(&(row.plugin_key.clone(), row.version.clone())));
-    Ok(first
-        .into_iter()
-        .chain(last)
-        .filter_map(|row| {
-            let manifest = PluginManifest::parse(&row.manifest_toml).ok()?;
-            Some(PluginNaming::new(row.plugin_key, manifest))
-        })
-        .collect())
+    let named = |rows: Vec<bookclerk_control_plane::PluginVersion>| {
+        rows.into_iter()
+            .filter_map(|row| {
+                let manifest = PluginManifest::parse(&row.manifest_toml).ok()?;
+                Some(PluginNaming::new(row.plugin_key, manifest))
+            })
+            .collect()
+    };
+    Ok((named(former), named(current)))
 }
 
 #[cfg(test)]

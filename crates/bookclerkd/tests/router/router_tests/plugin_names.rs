@@ -139,3 +139,34 @@ async fn a_version_installed_into_the_library_goes_by_its_active_name() {
     let names = read(&app, "/api/plugins/names").await;
     assert_eq!(names["names"][key], "Echo Plus", "its records keep a name");
 }
+
+#[tokio::test]
+async fn an_active_version_names_a_plugin_over_an_older_folder() {
+    let (state, app, library) = crate::auth::tests::phase2_harness(TOKEN).await;
+    let files = tempfile::tempdir().expect("a folder");
+    let root = files.path().join("plugins").join("echo");
+    std::fs::create_dir_all(&root).expect("a plugin folder");
+    let old = echo_version(INSTALLED, "1.0.0", "Echo Books");
+    std::fs::write(root.join("plugin.toml"), &old.manifest_toml).expect("a manifest");
+    state.config.write().await.paths = Some(bookclerk_config::Paths::from_files_dir(
+        files.path().to_path_buf(),
+    ));
+    let root = root.canonicalize().expect("its path");
+    let key = bookclerk_plugin_catalog::PluginKey::from_install_path(&root, "echo").expect("a key");
+    let key = key.canonical();
+    let names = read(&app, "/api/plugins/names").await;
+    assert_eq!(names["names"][key], "Echo Books", "the folder's own name");
+
+    let actor = ConfigActor::Bootstrap;
+    add_plugin_version(&library, &actor, echo_version(key, "2.0.0", "Echo Plus"))
+        .await
+        .expect("a version");
+    let names = read(&app, "/api/plugins/names").await;
+    assert_eq!(names["names"][key], "Echo Books", "not active yet");
+    activate_version(&library, &actor, key, "2.0.0", "node-a")
+        .await
+        .expect("an active version");
+    let names = read(&app, "/api/plugins/names").await;
+    assert_eq!(names["names"][key], "Echo Plus");
+    assert_eq!(names["names"]["echo"], "Echo Plus");
+}
