@@ -465,6 +465,9 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   // The store-sync switch only changes what syncs with the visitor's own
   // demo store accounts, which hold no real store data.
   ["POST", "/api/portal/sources/{source}/connections/{account_id}/personal-sync", "allow"],
+  // Whether the visitor's own account is checked for new books: a stored
+  // setting that contacts no store.
+  ["POST", "/api/portal/sources/{source}/connections/{account_id}/scan", "allow"],
   ["POST", "/api/portal/login/integration", "deny"],
   ["POST", "/api/portal/logout", "deny"],
   ["POST", "/api/portal/redeem", "deny"],
