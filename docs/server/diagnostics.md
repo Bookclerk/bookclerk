@@ -88,6 +88,11 @@ bookclerk diagnostics reports
 
 The API is `GET /api/diagnostics/reports` (operator only), newest first.
 
+`bookclerk diagnostics upload` sends a report now and prints the ID the
+collector stored it under. When the collector refuses it, for example
+because it has reached its limit, or can't be reached, the command says why
+and exits with an error.
+
 ### Reading a report back
 
 The access code is the credential for one report. The ID alone opens
@@ -427,8 +432,8 @@ Reports are redacted before they leave the machine:
   week) and what people type to sign in (while the attempt runs, and a
   minute after).
 - A secret is also found percent-encoded, escaped as in JSON, in
-  hexadecimal, in base64 (alone or inside a longer value) and, when it has
-  several lines, line by line. Secrets shorter than 6 characters are not
+  hexadecimal and in base64 (alone or inside a longer value), and a PEM key
+  also line by line. Secrets shorter than 6 characters are not
   looked for: they would match ordinary words. For the same reason a
   database password that is such a word, or the same as the URL's user or
   database name, is redacted only inside a URL.

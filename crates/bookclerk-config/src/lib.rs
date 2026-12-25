@@ -80,8 +80,8 @@ pub use database::{
 };
 pub use desktop::graphical_session_available;
 pub use diagnostics::{
-    global as diagnostics_global, BufferedEvent, DiagnosticsHandle, ProcessRole, UploadPayload,
-    SLOW_TARGET,
+    global as diagnostics_global, BufferedEvent, DiagnosticsHandle, ProcessRole, UploadError,
+    UploadPayload, SLOW_TARGET,
 };
 pub use error::{ConfigError, Result};
 pub use events::EventsConfig;

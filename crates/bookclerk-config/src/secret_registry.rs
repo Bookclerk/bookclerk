@@ -494,8 +494,8 @@ pub fn register_temporary_secret(value: impl AsRef<str>) {
 }
 
 /// Registers the secrets of a credential handed to this process, as
-/// [`register_temporary_secret`] does. [`credential_values`] says which
-/// parts of a JSON credential count.
+/// [`register_temporary_secret`] does. In a JSON credential, the strings
+/// count that are under a secret's name or aren't plainly words.
 pub fn register_secret_bytes(value: &[u8]) {
     let values = credential_values(value);
     if values.is_empty() {
@@ -627,7 +627,7 @@ fn percent_decode(text: &str) -> String {
 /// # Arguments
 ///
 /// * `row` - What identifies the row in its table.
-/// * `plaintext` - The unsealed bytes; see [`credential_values`].
+/// * `plaintext` - The unsealed bytes, read as [`register_secret_bytes`] does.
 pub fn register_sealed_secret(row: &str, plaintext: &[u8]) {
     let mut hasher = DefaultHasher::new();
     hasher.write(plaintext);
@@ -882,8 +882,10 @@ fn encoded_forms(value: &str) -> BTreeSet<String> {
             }
         }
     }
-    // Sinks scrub line by line, so each line of a PEM key counts alone.
-    if value.contains('\n') {
+    // Sinks scrub line by line, so each line of a PEM key counts alone. Other
+    // text of several lines may be a settings file, whose section names and
+    // comments are no secrets.
+    if value.contains("-----BEGIN ") {
         forms.extend(
             value
                 .lines()

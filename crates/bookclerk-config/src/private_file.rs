@@ -164,7 +164,9 @@ fn keep_access(staged: &File, target: &Path) -> io::Result<()> {
         let same_owner =
             (uid, gid) == (None, None) || std::os::unix::fs::fchown(staged, uid, gid).is_ok();
         if same_owner {
-            staged.set_permissions(old.permissions())?;
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = old.permissions().mode() & 0o777;
+            staged.set_permissions(std::fs::Permissions::from_mode(mode))?;
         }
     }
     #[cfg(not(unix))]

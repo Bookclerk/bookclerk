@@ -159,29 +159,51 @@ pub fn export_native(opts: NativeExportOptions) -> Result<NativeExportSummary> {
                 .map_err(|source| err(format!("create {}: {source}", parent.display())))?;
         }
     }
-    // A pipe or a device is written as it is. A link to an archive stays one.
-    let target = std::fs::canonicalize(&dest).unwrap_or(dest);
-    if std::fs::metadata(&target).is_ok_and(|found| !found.is_file()) {
-        let file = File::options()
-            .write(true)
-            .open(&target)
-            .map_err(|source| err(format!("open {}: {source}", target.display())))?;
-        write_archive(&file, &opts, &files_root, entries, &mut summary)?;
+    if let Some(special) = open_special_file(&dest)? {
+        // A pipe or a device, such as `/dev/stdout`, is written as it is.
+        write_archive(&special, &opts, &files_root, entries, &mut summary)?;
         return Ok(summary);
     }
     // Half an archive is no backup, and must not cost an earlier one.
-    let folder = target.parent().unwrap_or(Path::new("."));
+    let folder = dest.parent().unwrap_or(Path::new("."));
     let staged = tempfile::Builder::new()
         .prefix(".bookclerk-export-")
         .tempfile_in(folder)
         .map_err(|source| err(format!("create a file in {}: {source}", folder.display())))?;
     write_archive(staged.as_file(), &opts, &files_root, entries, &mut summary)?;
     let staged = staged.into_temp_path();
-    bookclerk_config::replace_file(&staged, &target)
-        .map_err(|source| err(format!("write {}: {source}", target.display())))?;
+    bookclerk_config::replace_file(&staged, &dest)
+        .map_err(|source| err(format!("write {}: {source}", dest.display())))?;
     // Renamed: nothing is left at the staging path to remove.
     let _ = staged.keep();
     Ok(summary)
+}
+
+/// Opens `dest` when it is a pipe or a device, and gives `None` when it is a
+/// file, or a link to one, that a new archive takes the place of.
+///
+/// `dest` is opened by the name it was given and with `O_CREAT`, never by a
+/// path resolved first: only then does the kernel refuse a pipe or a link
+/// that another user planted in a shared folder such as `/tmp`
+/// (`fs.protected_fifos`, `fs.protected_symlinks`).
+///
+/// # Errors
+///
+/// Returns an error when it is a folder or can't be opened.
+fn open_special_file(dest: &Path) -> Result<Option<File>> {
+    let is_special = |found: &std::fs::Metadata| !found.is_file();
+    if !std::fs::metadata(dest).is_ok_and(|found| is_special(&found)) {
+        return Ok(None);
+    }
+    let fail = |source: std::io::Error| err(format!("open {}: {source}", dest.display()));
+    let file = File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dest)
+        .map_err(fail)?;
+    let special = is_special(&file.metadata().map_err(fail)?);
+    Ok(special.then_some(file))
 }
 
 /// Lists the files to package, by their names in the archive.
@@ -836,6 +858,26 @@ mod tests {
             .iter()
             .any(|p| p.starts_with("plugin-databases")));
         assert!(!summary.included.iter().any(|p| p.starts_with("plugins")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_the_archives_place_is_replaced_and_a_device_is_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let files = tmp.path().join("files");
+        put(files.join("config.toml"), "x = 1\n");
+        let elsewhere = tmp.path().join("elsewhere");
+        put(elsewhere.clone(), "kept");
+        let dest = tmp.path().join("backup.tar.gz");
+        std::os::unix::fs::symlink(&elsewhere, &dest).unwrap();
+        export_native(everything(&files, &dest)).unwrap();
+        assert_eq!(std::fs::read(&elsewhere).unwrap(), b"kept");
+        assert!(std::fs::symlink_metadata(&dest).unwrap().is_file());
+
+        let device = Path::new("/dev/null");
+        export_native(everything(&files, device)).unwrap();
+        assert!(!std::fs::metadata(device).unwrap().is_file());
+        export_native(everything(&files, tmp.path())).unwrap_err();
     }
 
     #[test]
