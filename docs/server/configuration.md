@@ -527,8 +527,8 @@ See [Managing plugins](plugins.md).
 ### Model downloads
 
 The `embedder` plugin turns text into vectors for Discover and search.
-It has no network, so each node downloads the chosen model for it (141 MB
-for the default) the first time the plugin starts, and checks every file
+It has no network, so each node downloads the chosen model for it (120 MB)
+the first time the plugin starts, and checks every file
 against digests pinned in the plugin package.
 
 ```toml

@@ -116,11 +116,11 @@ fn seeds() -> Vec<(&'static str, Vec<u8>)> {
         ),
         (
             "offers_id_climbs.json",
-            swapped("\"harrier-270m-q4\": {", "\"../harrier\": {"),
+            swapped("\"bekko-a8m\": {", "\"../bekko\": {"),
         ),
         (
             "offers_id_hidden.json",
-            swapped("\"harrier-270m-q4\": {", "\".incoming-bekko-a8m\": {"),
+            swapped("\"bekko-a8m\": {", "\".incoming-bekko-a8m\": {"),
         ),
         (
             "offers_default_missing.json",
@@ -133,8 +133,8 @@ fn seeds() -> Vec<(&'static str, Vec<u8>)> {
         (
             "offers_digest_short.json",
             swapped(
-                "f826a998307bf33fb41522eb8623e116e1a71c5e8384c68c07785cede5cef2eb",
-                "f826a998",
+                "4fe507f857f23f564702cb87f264884c32f1125239de708c32ce10c0fe25f0cd",
+                "4fe507f8",
             ),
         ),
         (

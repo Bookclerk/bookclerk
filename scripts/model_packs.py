@@ -24,8 +24,7 @@ Commands (each takes `--model <id>`; see `--help`):
 `fetch`, `pin` and `publish` use only the standard library. `build` and
 `check` need the packages in `scripts/model-packs/requirements.txt`, the
 upstream `spm_to_fb` tool (`scripts/model-packs/build-spm-to-fb.sh`) and, for
-`check`, the plugin's `embed` and `tokens` examples and the pinned ONNX
-Runtime library.
+`check`, the plugin's `embed` and `tokens` examples.
 """
 
 from __future__ import annotations
@@ -56,9 +55,12 @@ MODELS_FILE = Path(__file__).resolve().parent / "model-packs" / "models.json"
 CHECK_TEXTS_FILE = Path(__file__).resolve().parent / "model-packs" / "check-texts.json"
 
 #: Layout version written to `model.json` (`PACK_FORMAT` in bookclerk-model-pack).
-PACK_FORMAT = 1
+PACK_FORMAT = 2
 #: First bytes of a row pack (`ROWS_MAGIC` in bookclerk-model-pack).
-ROWS_MAGIC = b"BCROWS1\0"
+ROWS_MAGIC = b"BCROWS2\0"
+#: Most bytes one block of rows has, unless one row is longer (`BLOCK_BYTES`
+#: in bookclerk-model-pack).
+BLOCK_BYTES = 4096
 #: Names of the files in a model directory.
 MANIFEST_NAME = "model.json"
 GRAPH_NAME = "core.onnx"
@@ -75,10 +77,13 @@ OCI_FILE_TYPE = "application/vnd.bookclerk.model-pack.file.v1"
 #: The empty JSON object every artifact manifest names as its config.
 OCI_EMPTY_BLOB = b"{}"
 
-#: Largest difference allowed between a plugin vector and the published
-#: model's, in any number. Both run the same graph on the same rows, so the
-#: difference is float rounding in pooling (measured: under 4e-7).
-VECTOR_TOLERANCE = 1e-5
+#: Largest difference allowed between a plugin vector and the one ONNX
+#: Runtime gives from the same pack, in any number. The two round the same
+#: 8-bit arithmetic a little differently (measured: under 7e-3).
+VECTOR_TOLERANCE = 1e-2
+#: Least cosine similarity allowed between a plugin vector and the published
+#: 32-bit model's (measured on the check texts: 0.992 or more).
+LEAST_COSINE = 0.99
 #: Bytes read at a time when hashing or copying a file.
 CHUNK = 1 << 20
 
@@ -151,7 +156,6 @@ class ModelSpec:
             `@embedder/<model_id>`.
         license: SPDX expression of the published model's license.
         graph: The published ONNX graph.
-        graph_data: The graph's external tensor data, when it has any.
         tokenizer: The published `tokenizer.json`.
         dimensions: Numbers in one vector.
         max_tokens: Longest input in tokens, framing included.
@@ -162,6 +166,8 @@ class ModelSpec:
         document_prefix: Text put before a document.
         literal_pieces: `added` when the tokenizer's added tokens must be
             matched before tokenizing (a Metaspace tokenizer), else `none`.
+        full_precision: Graph nodes left in 32-bit floats when the layers
+            are rounded to 8 bits, because rounding them loses quality.
         model_json_sha256: Digest the built `model.json` must have.
         manifest_sha256: Digest the built OCI manifest must have.
     """
@@ -169,7 +175,6 @@ class ModelSpec:
     model_id: str
     license: str
     graph: SourcePin
-    graph_data: SourcePin | None
     tokenizer: SourcePin
     dimensions: int
     max_tokens: int
@@ -178,12 +183,13 @@ class ModelSpec:
     query_prefix: str
     document_prefix: str
     literal_pieces: str
+    full_precision: tuple[str, ...]
     model_json_sha256: str
     manifest_sha256: str
 
     def sources(self) -> list[SourcePin]:
         """Every upstream file the build reads."""
-        return [pin for pin in (self.graph, self.graph_data, self.tokenizer) if pin is not None]
+        return [self.graph, self.tokenizer]
 
     def sources_digest(self) -> str:
         """A SHA-256 over every upstream file's address and pin.
@@ -299,14 +305,13 @@ def parse_pins(text: str) -> Pins:
         for key in ("model_json_sha256", "manifest_sha256"):
             if not _is_hex(pack.get(key), 64):
                 raise PackError(f"{where}.pack.{key} must be 64 lowercase hexadecimal characters")
-        data = entry.get("graph_data")
-        if data is not None and not isinstance(data, dict):
-            raise PackError(f"{where}.graph_data must be an object or null")
+        kept = entry.get("full_precision")
+        if not isinstance(kept, list) or not all(isinstance(node, str) and node for node in kept):
+            raise PackError(f"{where}.full_precision must be a list of graph node names")
         models[model_id] = ModelSpec(
             model_id=model_id,
             license=entry["license"],
             graph=_source(entry["graph"], f"{where}.graph"),
-            graph_data=None if data is None else _source(data, f"{where}.graph_data"),
             tokenizer=_source(entry["tokenizer"], f"{where}.tokenizer"),
             dimensions=entry["dimensions"],
             max_tokens=entry["max_tokens"],
@@ -315,6 +320,7 @@ def parse_pins(text: str) -> Pins:
             query_prefix=entry["query_prefix"],
             document_prefix=entry["document_prefix"],
             literal_pieces=entry["literal_pieces"],
+            full_precision=tuple(kept),
             model_json_sha256=pack["model_json_sha256"],
             manifest_sha256=pack["manifest_sha256"],
         )
@@ -490,7 +496,12 @@ def fetch(
 # ---------------------------------------------------------------------------
 
 
-def encode_rows(ids: Sequence[int], rows: bytes, row_bytes: int) -> bytes:
+def rows_per_block(row_bytes: int) -> int:
+    """Rows in every block of a row pack but the last."""
+    return max(1, BLOCK_BYTES // row_bytes)
+
+
+def encode_rows(ids: Sequence[int], rows: bytes, row_bytes: int) -> tuple[bytes, bytes]:
     """Encodes one row pack.
 
     Args:
@@ -499,7 +510,9 @@ def encode_rows(ids: Sequence[int], rows: bytes, row_bytes: int) -> bytes:
         row_bytes: Length of one row.
 
     Returns:
-        The file: magic, count, row length, ids, rows (little-endian).
+        The file's head and its rows; the file is one after the other. The
+        head is the magic, the count, the row length, the ids and the SHA-256
+        of each block of rows (little-endian).
 
     Raises:
         PackError: The ids are not ascending or the lengths disagree.
@@ -509,7 +522,9 @@ def encode_rows(ids: Sequence[int], rows: bytes, row_bytes: int) -> bytes:
     if row_bytes <= 0 or len(rows) != row_bytes * len(ids):
         raise PackError("row pack rows do not match the id count")
     header = ROWS_MAGIC + struct.pack("<II", len(ids), row_bytes)
-    return header + struct.pack(f"<{len(ids)}I", *ids) + rows
+    block = rows_per_block(row_bytes) * row_bytes
+    digests = b"".join(hashlib.sha256(rows[at : at + block]).digest() for at in range(0, len(rows), block))
+    return header + struct.pack(f"<{len(ids)}I", *ids) + digests, rows
 
 
 def file_entry(name: str, pin: FilePin) -> dict[str, Any]:
@@ -552,6 +567,7 @@ class Framing:
 def pack_manifest(
     spec: ModelSpec,
     files: dict[str, FilePin],
+    rows_head_sha256: str,
     tables: Sequence[TableInfo],
     framing: Framing,
 ) -> bytes:
@@ -561,6 +577,7 @@ def pack_manifest(
         spec: The model.
         files: Size and digest of the graph, tokenizer and base rows, by
             file name.
+        rows_head_sha256: SHA-256 of the base rows' head.
         tables: The tables, in the order a row concatenates them.
         framing: The tokenizer's framing.
 
@@ -588,7 +605,7 @@ def pack_manifest(
             "query_prefix": spec.query_prefix,
         },
         "tables": [{"input": t.name, "element": t.element, "width": t.width} for t in tables],
-        "base_rows": file_entry(BASE_ROWS_NAME, files[BASE_ROWS_NAME]),
+        "base_rows": {"pack": file_entry(BASE_ROWS_NAME, files[BASE_ROWS_NAME]), "head_sha256": rows_head_sha256},
         "languages": {},
     }
     return (json.dumps(document, indent=2, ensure_ascii=False) + "\n").encode()
@@ -823,7 +840,7 @@ def cut_graph(source: Path, target: Path) -> tuple[list[TableInfo], bytes, int]:
     and numbers `input_ids` from 0.
 
     Args:
-        source: The published ONNX graph (external data beside it, if any).
+        source: The published ONNX graph.
         target: Where to write the cut graph, as one file.
 
     Returns:
@@ -852,7 +869,7 @@ def cut_graph(source: Path, target: Path) -> tuple[list[TableInfo], bytes, int]:
                 continue
             if any(table.name == name for table, _ in found):
                 continue
-            array = numpy_helper.to_array(tensor, base_dir=str(source.parent))
+            array = numpy_helper.to_array(tensor)
             element = ELEMENTS.get(str(array.dtype))
             if element is None:
                 raise PackError(f"table `{name}` has unsupported type {array.dtype}")
@@ -869,6 +886,42 @@ def cut_graph(source: Path, target: Path) -> tuple[list[TableInfo], bytes, int]:
     target.write_bytes(model.SerializeToString(deterministic=True))
     parts = [rows.view(np.uint8).reshape(vocabulary, -1) for _, rows in found]
     return [table for table, _ in found], np.concatenate(parts, axis=1).tobytes(), vocabulary
+
+
+def quantize_graph(cut: Path, target: Path, full_precision: Sequence[str]) -> None:
+    """Rounds the weights of a graph's layers from 32 bits to 8.
+
+    Every matrix product with a constant weight then runs in 8-bit integers,
+    which takes a quarter of the memory and less time. Weights use 7 of the 8
+    bits, so that processors without a dedicated instruction cannot overflow
+    the 16-bit sums they use.
+
+    Args:
+        cut: The cut graph.
+        target: Where to write the rounded graph.
+        full_precision: Names of the nodes to leave as they are.
+
+    Raises:
+        PackError: A name in `full_precision` is not a node of the graph.
+    """
+    import onnx
+    from onnxruntime.quantization import QuantType, quantize_dynamic
+
+    names = {node.name for node in onnx.load(str(cut)).graph.node}
+    for name in full_precision:
+        if name not in names:
+            raise PackError(f"the graph has no node `{name}` to leave in full precision")
+    quantize_dynamic(
+        str(cut),
+        str(target),
+        op_types_to_quantize=["MatMul"],
+        weight_type=QuantType.QInt8,
+        per_channel=True,
+        reduce_range=True,
+        nodes_to_exclude=list(full_precision),
+        extra_options={"MatMulConstBOnly": True},
+    )
+    target.write_bytes(onnx.load(str(target)).SerializeToString(deterministic=True))
 
 
 # ---------------------------------------------------------------------------
@@ -933,9 +986,13 @@ def build(spec: ModelSpec, source: str, work: Path, out: Path, spm_to_fb: Path) 
     directory = out / spec.model_id
     directory.mkdir(parents=True, exist_ok=True)
 
-    tables, rows, vocabulary = cut_graph(work / spec.graph.local_name, directory / GRAPH_NAME)
-    row_bytes = len(rows) // vocabulary
-    (directory / BASE_ROWS_NAME).write_bytes(encode_rows(range(vocabulary), rows, row_bytes))
+    cut = work / f"{spec.model_id}.cut.onnx"
+    tables, rows, vocabulary = cut_graph(work / spec.graph.local_name, cut)
+    quantize_graph(cut, directory / GRAPH_NAME, spec.full_precision)
+    head, rows = encode_rows(range(vocabulary), rows, len(rows) // vocabulary)
+    with (directory / BASE_ROWS_NAME).open("wb") as base_rows:
+        base_rows.write(head)
+        base_rows.write(rows)
 
     plan = tokenizer_plan(json.loads((work / spec.tokenizer.local_name).read_text(encoding="utf-8")), spec.literal_pieces)
     if len(plan.pieces) != vocabulary:
@@ -948,7 +1005,7 @@ def build(spec: ModelSpec, source: str, work: Path, out: Path, spm_to_fb: Path) 
     )
 
     measured = {name: sha256_file(directory / name) for name in (GRAPH_NAME, TOKENIZER_NAME, BASE_ROWS_NAME)}
-    model_json = pack_manifest(spec, measured, tables, plan.framing)
+    model_json = pack_manifest(spec, measured, sha256_bytes(head).sha256, tables, plan.framing)
     (directory / MANIFEST_NAME).write_bytes(model_json)
     files = ((MANIFEST_NAME, sha256_bytes(model_json)), *measured.items())
     manifest = oci_manifest(spec, source, files)
@@ -1074,6 +1131,24 @@ def largest_difference(expected: Sequence[Sequence[float]], found: Sequence[Sequ
     return max(differences, default=0.0)
 
 
+def least_cosine(expected: Sequence[Sequence[float]], found: Sequence[Sequence[float]]) -> float:
+    """The smallest cosine similarity between the pairs of two sets of vectors.
+
+    Args:
+        expected: Vectors from the published model, one per text, each of
+            length one.
+        found: Vectors from the plugin, each of length one.
+
+    Returns:
+        The smallest similarity; 1 for vectors that point the same way.
+
+    Raises:
+        PackError: The sets differ in shape, or a number is not finite.
+    """
+    largest_difference(expected, found)
+    return min((sum(x * y for x, y in zip(a, b)) for a, b in zip(expected, found)), default=1.0)
+
+
 def _run_example(command: Sequence[str], texts: Sequence[dict[str, Any]]) -> dict[str, Any]:
     """Runs one of the plugin's examples over the texts and parses its reply."""
     done = subprocess.run(list(command), input=json.dumps(texts).encode(), capture_output=True, check=False)
@@ -1085,12 +1160,41 @@ def _run_example(command: Sequence[str], texts: Sequence[dict[str, Any]]) -> dic
     return reply
 
 
-def check(spec: ModelSpec, work: Path, out: Path, examples: Path, library: Path) -> dict[str, Any]:
+def table_inputs(model_json: dict[str, Any], base_rows: bytes, ids: Sequence[int]) -> dict[str, Any]:
+    """Reads the table rows of some tokens from a pack that has every token.
+
+    Args:
+        model_json: The pack's `model.json`.
+        base_rows: The pack's base rows, one row per token of the vocabulary.
+        ids: The tokens.
+
+    Returns:
+        The graph's table inputs by name, one row per entry of `ids`.
+    """
+    import numpy as np
+
+    count, row_bytes = struct.unpack_from("<II", base_rows, len(ROWS_MAGIC))
+    rows = np.frombuffer(base_rows, np.uint8, count * row_bytes, len(base_rows) - count * row_bytes)
+    chosen = rows.reshape(count, row_bytes)[list(ids)]
+    types = {element: np.dtype(name).newbyteorder("<") for name, element in ELEMENTS.items()}
+    inputs, at = {}, 0
+    for table in model_json["tables"]:
+        end = at + table["width"] * types[table["element"]].itemsize
+        inputs[table["input"]] = np.ascontiguousarray(chosen[:, at:end]).view(types[table["element"]])
+        at = end
+    return inputs
+
+
+def check(spec: ModelSpec, work: Path, out: Path, examples: Path) -> dict[str, Any]:
     """Checks a built pack against the published model.
 
     Every check text is tokenized by the published `tokenizer.json` and by
-    the plugin's tokenizer from the pack, and embedded by the published ONNX
-    graph and by the plugin from the pack.
+    the plugin's tokenizer from the pack; the ids must be equal. It is then
+    embedded three times: by the plugin from the pack, by ONNX Runtime from
+    the same pack, and by ONNX Runtime from the published graph. The first
+    two must agree in every number, which checks the plugin's runtime. The
+    first and the last must point the same way, which checks that rounding
+    the layers to 8 bits kept the model's meaning.
 
     Args:
         spec: The model.
@@ -1098,15 +1202,16 @@ def check(spec: ModelSpec, work: Path, out: Path, examples: Path, library: Path)
         out: Directory `build` wrote under.
         examples: Directory holding the plugin's `embed` and `tokens`
             example executables.
-        library: The pinned ONNX Runtime shared library.
 
     Returns:
-        A summary: text count, largest vector difference, revision.
+        A summary: text count, largest vector difference, smallest
+        similarity, revision.
 
     Raises:
         PackError: An upstream file is not the pinned one, a token id
-            differs, a text fell back to single characters, or a vector
-            differs by more than `VECTOR_TOLERANCE`.
+            differs, a text fell back to single characters, a vector differs
+            from ONNX Runtime's by more than `VECTOR_TOLERANCE`, or one is
+            less similar to the published model's than `LEAST_COSINE`.
     """
     import numpy as np
     import onnxruntime
@@ -1127,24 +1232,40 @@ def check(spec: ModelSpec, work: Path, out: Path, examples: Path, library: Path)
 
     options = onnxruntime.SessionOptions()
     options.intra_op_num_threads = 1
-    session = onnxruntime.InferenceSession(str(work / spec.graph.local_name), options, providers=["CPUExecutionProvider"])
-    outputs = [output.name for output in session.get_outputs()]
-    expected: list[list[float]] = []
-    for ids in expected_ids:
-        feed = {"input_ids": np.array([ids], np.int64), "attention_mask": np.ones((1, len(ids)), np.int64)}
-        result = session.run([spec.output], feed)[0][0] if spec.output in outputs else None
-        if result is None:
-            raise PackError(f"the published graph has no output `{spec.output}`")
-        vector = result.mean(axis=0) if spec.pooling == "mean" else result
-        expected.append((vector / np.linalg.norm(vector)).astype(np.float32).tolist())
 
-    reply = _run_example([str(examples / "embed"), str(out), str(library), spec.model_id], texts)
+    def session(graph: Path) -> Any:
+        return onnxruntime.InferenceSession(str(graph), options, providers=["CPUExecutionProvider"])
+
+    def vector(graph: Any, ids: Sequence[int], tables: dict[str, Any]) -> list[float]:
+        feed = {"input_ids": np.array([ids], np.int64), "attention_mask": np.ones((1, len(ids)), np.int64), **tables}
+        result = graph.run([spec.output], feed)[0][0]
+        pooled = result.mean(axis=0) if spec.pooling == "mean" else result
+        normalized: list[float] = (pooled / np.linalg.norm(pooled)).astype(np.float32).tolist()
+        return normalized
+
+    directory = out / spec.model_id
+    model_json = json.loads((directory / MANIFEST_NAME).read_text(encoding="utf-8"))
+    base_rows = (directory / BASE_ROWS_NAME).read_bytes()
+    published, packed = session(work / spec.graph.local_name), session(directory / GRAPH_NAME)
+    reference = [vector(published, ids, {}) for ids in expected_ids]
+    expected = [vector(packed, range(len(ids)), table_inputs(model_json, base_rows, ids)) for ids in expected_ids]
+
+    reply = _run_example([str(examples / "embed"), str(out), spec.model_id], texts)
     if reply["fallbacks"]:
         raise PackError(f"texts {reply['fallbacks']} fell back to single characters; the pack lacks rows")
     difference = largest_difference(expected, reply["vectors"])
     if not difference <= VECTOR_TOLERANCE:
-        raise PackError(f"vectors differ from the published model by {difference:.3g} (allowed {VECTOR_TOLERANCE:g})")
-    return {"model": spec.model_id, "texts": len(texts), "largest_difference": difference, "revision": reply["revision"]}
+        raise PackError(f"vectors differ from ONNX Runtime's by {difference:.3g} (allowed {VECTOR_TOLERANCE:g})")
+    cosine = least_cosine(reference, reply["vectors"])
+    if not cosine >= LEAST_COSINE:
+        raise PackError(f"a vector has similarity {cosine:.4f} to the published model's (needed {LEAST_COSINE:g})")
+    return {
+        "model": spec.model_id,
+        "texts": len(texts),
+        "largest_difference": difference,
+        "least_cosine": cosine,
+        "revision": reply["revision"],
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1403,7 +1524,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, default=Path("target/model-packs/out"), help="directory for built packs")
     parser.add_argument("--spm-to-fb", type=Path, help="upstream SentencePiece Lite converter (build)")
     parser.add_argument("--examples", type=Path, help="directory of the plugin's example executables (check)")
-    parser.add_argument("--onnxruntime", type=Path, help="pinned ONNX Runtime shared library (check)")
     parser.add_argument("--write", action="store_true", help="pin: rewrite models.json with the built digests")
     parser.add_argument("--registry", help="publish: registry path to push under (default: models.json)")
     args = parser.parse_args(argv)
@@ -1429,9 +1549,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"{name}\t{pin.bytes}\t{pin.sha256}")
             _write_output({"model_json_sha256": built.model_json.sha256, "manifest_sha256": built.manifest.sha256})
         elif args.command == "check":
-            if args.examples is None or args.onnxruntime is None:
-                raise PackError("check needs --examples and --onnxruntime")
-            print(json.dumps(check(spec, work, args.out, args.examples, args.onnxruntime)))
+            if args.examples is None:
+                raise PackError("check needs --examples")
+            print(json.dumps(check(spec, work, args.out, args.examples)))
         elif args.command == "pin":
             built = read_built(spec, args.out)
             problems = pin_report(spec, built)

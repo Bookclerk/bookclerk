@@ -47,6 +47,7 @@ on:
       - "crates/bookclerk-discover/**"
       - "crates/bookclerk-search/**"
       - "crates/bookclerk-model-pack/**"
+      - "crates/bookclerk-sentencepiece/**"
       - "crates/bookclerk-plugin-catalog/**"
       - "crates/bookclerk-player-api/**"
       - "crates/bookclerk-observability/**"

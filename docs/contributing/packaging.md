@@ -86,24 +86,6 @@ python3 scripts/sync-workerd-pin.py --check
 
 #### The Pyodide bundle
 
-The `embedder` plugin loads the ONNX Runtime shared library from beside
-its own executable. The library is the upstream build, pinned by version
-and SHA-256 for each platform in
-`crates/bookclerk-onnxruntime/onnxruntime-pin.json`:
-
-- `cargo ensure-onnxruntime` downloads it into
-  `target/onnxruntime-<version>/` and checks the digest. Staging,
-  `cargo install-platform` and `cargo package-platform` do the same and
-  copy it into the plugin's folder, so platform packages carry it.
-  Several commands or tests may download it at once: a copy another one
-  finished is accepted when its digest matches.
-- Upstream publishes no build for Intel macOS. There the plugin is still
-  packaged, reports itself unhealthy and serves no model.
-- The library and the plugin need the C++ runtime (`libstdc++` on Linux),
-  which the Docker image and every supported distribution already have.
-
-See [Embedding model packs](../internals/model-packs.md).
-
 Python isolates load the Pyodide runtime bundle when they start. workerd
 would download it on its own connection, but the jail gives workerd no
 network, so the bundle is pinned too: `pyodide_bundle` in
@@ -239,7 +221,7 @@ embedding model and embeds the sample library with it, downloads the covers
 a new session shows first into the cover cache, then strips every
 per-container secret, so building the demo image needs outbound network
 (see [`tools/demo/README.md`](../../tools/demo/README.md)). The model
-ships as a layer of its own (`/opt/bookclerk/models`, 141 MB), which a
+ships as a layer of its own (`/opt/bookclerk/models`, 120 MB), which a
 seed refresh reuses, and the build fails when the model could not be
 installed, so a demo never ships without it.
 The hosted demo's deploy pulls the
@@ -362,25 +344,24 @@ models until it does (see
   again after 5, 20 and 60 seconds.
 - A pack `main` has already built, checked and found to be the pinned
   build is reused while the build recipe is unchanged, so the run skips
-  the converter and the build. The recipe is `models.json`, the builder
-  and its Python lock, the converter's build script and the SentencePiece
-  sources; a pull request that changes any of them gets a full build. The
-  check against the published model and the pin comparison run on a
+  the converter and the build. The recipe is `models.json`, the builder,
+  its Python lock and the converter's build script; a pull request that
+  changes any of them gets a full build. The check against the published model and the pin comparison run on a
   reused pack too, and on `main` the publish and attest jobs still run:
   publishing a pack the registry already holds uploads nothing.
 - A pull request that touches the builder, the pack layout, the tokenizer
-  or the plugin builds and checks both models, once it is ready for
+  or the plugin builds and checks the model, once it is ready for
   review. A push to `main` on the same paths, and a manual run from
   `main`, also publish and attest them.
 - The build job holds `contents: read`. The publish and attest jobs get
   `packages: write`: one uploads the pack, the other stores the
   attestation beside it in the registry. Only the attest job gets
   `id-token: write` and `attestations: write`.
-- The first publish creates the packages `models/bekko-a8m` and
-  `models/harrier-270m-q4` as private. An organization owner makes each
-  public once, as for the images
+- The first publish of a model creates its package, such as
+  `models/bekko-a8m`, as private. An organization owner makes it public
+  once, as for the images
   ([Making the packages public](#making-the-packages-public)); the
-  settings page of the first is
+  settings page of that one is
   `https://github.com/orgs/bookclerk/packages/container/models%2Fbekko-a8m/settings`.
 
 [Embedding model packs](../internals/model-packs.md) describes the build,

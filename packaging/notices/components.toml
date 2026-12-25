@@ -47,28 +47,11 @@ with = ["bookclerk-libav"]
 texts = ["packaging/notices/texts/lgpl-2.1.txt"]
 
 [[component]]
-name = "SentencePiece Lite"
+name = "SentencePiece Lite (its reader and encoder, ported to Rust)"
 license = "Apache-2.0"
 url = "https://github.com/google/sentencepiece"
 with = ["bookclerk-sentencepiece"]
-texts = ["third_party/sentencepiece-lite/lite/LICENSE"]
-
-[[component]]
-name = "FlatBuffers (C++ headers)"
-license = "Apache-2.0"
-url = "https://github.com/google/flatbuffers"
-with = ["bookclerk-sentencepiece"]
-texts = ["third_party/sentencepiece-lite/flatbuffers/LICENSE"]
-
-# A new pin needs the new release's texts: LICENSE and ThirdPartyNotices.txt
-# from its wheel, one after the other.
-[[component]]
-name = "ONNX Runtime"
-license = "MIT"
-url = "https://github.com/microsoft/onnxruntime"
-version = "1.32.0"
-with = ["bookclerk-plugin-ai-embedder"]
-texts = ["packaging/notices/texts/onnxruntime.txt"]
+texts = ["crates/bookclerk-sentencepiece/LICENSE"]
 
 [[component]]
 name = "Cloudflare workerd, with V8 and the other libraries built into it"

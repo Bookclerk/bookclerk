@@ -24,9 +24,10 @@ use std::path::{Path, PathBuf};
 
 use bookclerk_model_pack::{
     encode_rows, Element, GraphSpec, LanguageTag, PackFile, PackFileName, PackManifest, Pooling,
-    TableSpec, TokenizerSpec, MANIFEST_FILE, PACK_FORMAT,
+    RowPackSpec, TableSpec, TokenizerSpec, MANIFEST_FILE, PACK_FORMAT,
 };
 use bookclerk_sentencepiece::Tokenizer;
+pub use bookclerk_sentencepiece::WORD_BOUNDARY as BOUNDARY;
 
 /// The test graph.
 const GRAPH: &[u8] = include_bytes!("../fixtures/tiny.onnx");
@@ -37,8 +38,6 @@ const TOKENIZER: &[u8] =
 const VOCAB: u32 = 640;
 /// Numbers per vector, and signed bytes per table row.
 pub const WIDTH: usize = 8;
-/// The piece SentencePiece puts where a word starts.
-pub const BOUNDARY: &str = "\u{2581}";
 
 /// Table value of token `id` at column `column`.
 pub fn weight(id: u32, column: usize) -> i8 {
@@ -107,6 +106,11 @@ fn pack(ids: impl Iterator<Item = u32>) -> Vec<u8> {
     encode_rows(WIDTH + 4, &borrowed).unwrap()
 }
 
+/// The description of a row pack.
+fn rows(file: &str, pack: &[u8]) -> RowPackSpec {
+    RowPackSpec::describe(name(file), pack, WIDTH + 4).unwrap()
+}
+
 /// A model directory under `models_dir`.
 ///
 /// The `even` language pack holds every token with an even id that is not
@@ -169,10 +173,10 @@ pub fn write_model(
                 width: 1,
             },
         ],
-        base_rows: PackFile::describe(name("base.rows"), &base),
+        base_rows: rows("base.rows", &base),
         languages: BTreeMap::from([
-            (tag("even"), PackFile::describe(name("even.rows"), &even)),
-            (tag("odd"), PackFile::describe(name("odd.rows"), &odd)),
+            (tag("even"), rows("even.rows", &even)),
+            (tag("odd"), rows("odd.rows", &odd)),
         ]),
     };
     let dir = models_dir.join(model_id);
@@ -200,7 +204,7 @@ impl ModelDir {
 /// pieces around the tokenizer's own ids, cut at the model's 32 tokens.
 pub fn framed(text: &str) -> Vec<u32> {
     let mut ids = vec![2];
-    ids.extend(tokenizer().encode(text, 30).unwrap().ids);
+    ids.extend(tokenizer().encode(text, 30));
     ids.push(1);
     ids
 }

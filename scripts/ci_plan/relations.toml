@@ -46,11 +46,6 @@ paths = [
     "crates/bookclerk-plugin-abi/schema/plugin_host.capnp",
 ]
 
-# The vendored tokenizer sources the crate's build script compiles.
-[[embed]]
-package = "bookclerk-sentencepiece"
-paths = ["third_party/sentencepiece-lite/**"]
-
 # The packaging tests check the installed files and the commands against the
 # packages that carry them. Building and installing the packages is
 # desktop-packages.yml's.
@@ -607,6 +602,14 @@ paths = [
 ]
 
 [[test_input]]
+package = "bookclerk-sentencepiece"
+# The tokenizer oracle is shared with the replay test through `#[path]`.
+paths = [
+    "fuzz/corpus/sentencepiece_model/**",
+    "fuzz/oracles/sentencepiece_model.rs",
+]
+
+[[test_input]]
 package = "bookclerk-model-pack"
 # The model pack oracle is shared with the replay test through `#[path]`.
 paths = [
@@ -938,9 +941,8 @@ paths = [
     "ui/package-lock.json",
     "ui/vite.config.ts",
     "ui/public/fonts/OFL-*",
-    "third_party/sentencepiece-lite/**/LICENSE",
+    "crates/bookclerk-sentencepiece/LICENSE",
     "crates/bookclerk-workerd/workerd-pin.json",
-    "crates/bookclerk-onnxruntime/onnxruntime-pin.json",
 ]
 checks = ["license_notices"]
 
@@ -1217,8 +1219,3 @@ paths = [
 package = "bookclerk-config"
 reference = ".git"
 reason = "build.rs reads the checkout's commit for diagnostics reports (rerun-if-changed on .git/HEAD); no test reads it"
-
-[[reviewed]]
-package = "bookclerk-plugin-ai-embedder"
-reference = "target"
-reason = "the pinned ONNX Runtime library the tests load is downloaded under the target directory, not read from the repository"

@@ -73,7 +73,6 @@ def pins_document() -> dict[str, Any]:
             "tiny": {
                 "license": "MIT",
                 "graph": source(),
-                "graph_data": None,
                 "tokenizer": source("tokenizer.json"),
                 "dimensions": 4,
                 "max_tokens": 16,
@@ -82,6 +81,7 @@ def pins_document() -> dict[str, Any]:
                 "query_prefix": "Query: ",
                 "document_prefix": "",
                 "literal_pieces": "added",
+                "full_precision": ["/layers.0/MatMul"],
                 "pack": {"model_json_sha256": HEX_A, "manifest_sha256": HEX_B},
             }
         },
@@ -127,15 +127,12 @@ def tokenizer_json(pre_tokenizer: dict[str, Any] | None = None) -> dict[str, Any
 class PinsTest(unittest.TestCase):
     def test_the_committed_pins_parse(self) -> None:
         pins = mp.parse_pins(mp.MODELS_FILE.read_text(encoding="utf-8"))
-        self.assertEqual(sorted(pins.models), ["bekko-a8m", "harrier-270m-q4"])
+        self.assertEqual(sorted(pins.models), ["bekko-a8m"])
         self.assertEqual(pins.registry, pins.registry.lower())
         for spec in pins.models.values():
             self.assertEqual(spec.license, "MIT")
             for pin in spec.sources():
                 self.assertTrue(pin.url.startswith(f"https://huggingface.co/{pin.repository}/resolve/{pin.revision}/"))
-        harrier = pins.models["harrier-270m-q4"]
-        self.assertIsNotNone(harrier.graph_data)
-        self.assertEqual(len(harrier.sources()), 3)
         self.assertEqual(len(pins.models["bekko-a8m"].sources()), 2)
 
     def test_the_committed_pins_are_formatted_as_the_writer_formats_them(self) -> None:
@@ -194,8 +191,9 @@ class PinsTest(unittest.TestCase):
             broken(lambda d: model(d).update(literal_pieces="some")),
             broken(lambda d: model(d).update(pack=None)),
             broken(lambda d: model(d)["pack"].update(manifest_sha256="A" * 64)),
-            broken(lambda d: model(d).update(graph_data=3)),
-            broken(lambda d: model(d).update(graph_data=source("other/tokenizer.json"))),
+            broken(lambda d: model(d).update(full_precision="/layers.0/MatMul")),
+            broken(lambda d: model(d).update(full_precision=[""])),
+            broken(lambda d: model(d).update(graph=source("other/tokenizer.json"))),
             broken(lambda d: model(d)["graph"].update(repository="a/b/c")),
             broken(lambda d: model(d)["graph"].update(repository="../b")),
             broken(lambda d: model(d)["graph"].update(revision="main")),
@@ -359,13 +357,28 @@ class FetchTest(unittest.TestCase):
         self.assertFalse(mp.is_transient(mp.PackError("mismatch")))
 
 class LayoutTest(unittest.TestCase):
-    def test_a_row_pack_is_magic_count_width_ids_rows(self) -> None:
-        data = mp.encode_rows([2, 5, 9], bytes(range(12)), 4)
-        self.assertEqual(data[:8], b"BCROWS1\0")
-        self.assertEqual(struct.unpack_from("<II", data, 8), (3, 4))
-        self.assertEqual(struct.unpack_from("<3I", data, 16), (2, 5, 9))
-        self.assertEqual(data[28:], bytes(range(12)))
-        self.assertEqual(mp.encode_rows(range(2), b"ab", 1)[16:], struct.pack("<2I", 0, 1) + b"ab")
+    def test_a_row_pack_is_magic_count_width_ids_digests_rows(self) -> None:
+        content = bytes(range(12))
+        head, rows = mp.encode_rows([2, 5, 9], content, 4)
+        self.assertEqual(head[:8], b"BCROWS2\0")
+        self.assertEqual(struct.unpack_from("<II", head, 8), (3, 4))
+        self.assertEqual(struct.unpack_from("<3I", head, 16), (2, 5, 9))
+        self.assertEqual(head[28:], hashlib.sha256(content).digest())
+        self.assertEqual(rows, content)
+
+    def test_a_row_pack_lists_a_digest_for_each_block_of_whole_rows(self) -> None:
+        # Two rows of 1,500 bytes fit in a block of 4,096; a row of 5,000
+        # bytes is a block of its own.
+        for width, count, blocks in ((1500, 5, [3000, 3000, 1500]), (5000, 2, [5000, 5000]), (4096, 1, [4096]), (7, 0, [])):
+            content = random.Random(width).randbytes(width * count)
+            head, rows = mp.encode_rows(range(count), content, width)
+            digests, at = b"", 0
+            for size in blocks:
+                digests += hashlib.sha256(content[at : at + size]).digest()
+                at += size
+            with self.subTest(width=width):
+                self.assertEqual(head[16 + 4 * count :], digests)
+                self.assertEqual(rows, content)
 
     def test_row_packs_refuse_bad_input(self) -> None:
         for ids, rows, width in (([1, 1], b"abcd", 2), ([2, 1], b"abcd", 2), ([-1, 0], b"abcd", 2), ([1], b"abc", 2), ([1], b"", 0)):
@@ -374,7 +387,8 @@ class LayoutTest(unittest.TestCase):
 
     def fixture_pack(self) -> tuple[bytes, bytes]:
         """The model description and row pack the shared fixtures hold."""
-        rows = mp.encode_rows(range(6), bytes(range(6 * 6)), 6)
+        head, content = mp.encode_rows(range(6), bytes(range(6 * 6)), 6)
+        rows = head + content
         files = {
             mp.GRAPH_NAME: mp.sha256_bytes(b"graph"),
             mp.TOKENIZER_NAME: mp.sha256_bytes(b"tokenizer"),
@@ -382,7 +396,7 @@ class LayoutTest(unittest.TestCase):
         }
         tables = [mp.TableInfo("embeddings.weight", "i8", 2), mp.TableInfo("embeddings.scale", "f32", 1)]
         framing = mp.Framing(("\n", "<br>"), ("<bos>",), ("<eos>",))
-        return mp.pack_manifest(tiny_spec(), files, tables, framing), rows
+        return mp.pack_manifest(tiny_spec(), files, mp.sha256_bytes(head).sha256, tables, framing), rows
 
     def test_the_builder_writes_the_shared_fixtures(self) -> None:
         manifest, rows = self.fixture_pack()
@@ -398,12 +412,18 @@ class LayoutTest(unittest.TestCase):
     def test_the_model_description_lists_every_file(self) -> None:
         manifest, rows = self.fixture_pack()
         document = json.loads(manifest)
-        self.assertEqual(document["format"], 1)
+        self.assertEqual(document["format"], 2)
         self.assertEqual(document["model_id"], "tiny")
         self.assertEqual(document["languages"], {})
         self.assertEqual(document["tokenizer"]["query_prefix"], "Query: ")
         self.assertEqual(document["tokenizer"]["literal_pieces"], ["\n", "<br>"])
-        self.assertEqual(document["base_rows"], {"file": "base.rows", "bytes": len(rows), "sha256": hashlib.sha256(rows).hexdigest()})
+        self.assertEqual(
+            document["base_rows"],
+            {
+                "pack": {"file": "base.rows", "bytes": len(rows), "sha256": hashlib.sha256(rows).hexdigest()},
+                "head_sha256": hashlib.sha256(rows[:-36]).hexdigest(),
+            },
+        )
         self.assertEqual([table["width"] for table in document["tables"]], [2, 1])
         with self.assertRaises(mp.PackError):
             mp.file_entry("../escape", mp.sha256_bytes(b""))
@@ -551,6 +571,12 @@ class CheckHelpersTest(unittest.TestCase):
         for found in ([], [[0.0]]):
             with self.subTest(found=found), self.assertRaises(mp.PackError):
                 mp.largest_difference([[0.0, 1.0]], found)
+
+    def test_the_least_similar_pair_sets_the_similarity(self) -> None:
+        self.assertEqual(mp.least_cosine([[0.0, 1.0]], [[0.0, 1.0]]), 1.0)
+        self.assertAlmostEqual(mp.least_cosine([[0.0, 1.0], [1.0, 0.0]], [[0.0, 1.0], [0.6, 0.8]]), 0.6)
+        with self.assertRaises(mp.PackError):
+            mp.least_cosine([[0.0, 1.0]], [[0.0, float("nan")]])
 
     def test_a_number_that_is_not_finite_is_refused_wherever_it_is(self) -> None:
         for bad in (float("nan"), float("inf")):
@@ -888,13 +914,13 @@ class CommandLineTest(unittest.TestCase):
 
 
 class ConverterPinsTest(unittest.TestCase):
-    def test_the_converter_build_pins_the_vendored_commits(self) -> None:
-        vendor = (ROOT / "scripts" / "vendor-sentencepiece-lite.sh").read_text(encoding="utf-8")
+    def test_the_converter_build_pins_every_source_by_commit(self) -> None:
         build = (ROOT / "scripts" / "model-packs" / "build-spm-to-fb.sh").read_text(encoding="utf-8")
-        flatbuffers = vendor.split('FLATBUFFERS_COMMIT="', 1)[1].split('"', 1)[0]
-        self.assertIn(f'"flatbuffers https://github.com/google/flatbuffers {flatbuffers}"', build)
-        self.assertIn(f'flatbuffers_pinned="{flatbuffers}"', build)
-        self.assertIn("pin SENTENCEPIECE_COMMIT", build)
+        self.assertRegex(build, r'(?m)^SENTENCEPIECE_COMMIT="[0-9a-f]{40}"$')
+        pins = build.split("DEPENDENCIES=(", 1)[1].split("\n)", 1)[0].strip().splitlines()
+        self.assertEqual(len(pins), 4)
+        for pin in pins:
+            self.assertRegex(pin, r'^\s*"[a-z-]+ https://github\.com/[a-z/-]+ [0-9a-f]{40}"')
 
     def test_the_converter_build_fetches_nothing_while_configuring(self) -> None:
         build = (ROOT / "scripts" / "model-packs" / "build-spm-to-fb.sh").read_text(encoding="utf-8")

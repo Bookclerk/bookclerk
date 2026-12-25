@@ -227,10 +227,6 @@ fn every_hand_kept_component_has_its_texts() {
             "{} is there twice",
             item.name
         );
-        if item.name.starts_with("ONNX Runtime") {
-            // Its texts are copied from the pinned release.
-            assert_eq!(item.version, bookclerk_onnxruntime::pin().unwrap().version);
-        }
         if item.name.contains("workerd") {
             assert!(item.version.starts_with('v'), "{}", item.version);
         }

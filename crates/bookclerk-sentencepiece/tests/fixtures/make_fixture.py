@@ -14,8 +14,7 @@ Usage:
     python3 make_fixture.py /path/to/spm_to_fb
 
 Needs `pip install sentencepiece` and `spm_to_fb` built from the commit
-pinned in `third_party/sentencepiece-lite/README.md`
-(`scripts/model-packs/build-spm-to-fb.sh <directory>`).
+`scripts/model-packs/build-spm-to-fb.sh <directory>` pins.
 """
 
 from __future__ import annotations

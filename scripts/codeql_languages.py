@@ -61,7 +61,7 @@ RUST_INPUTS: tuple[str, ...] = (
     "*.capnp",
     "*.proto",
     # C and C++ a build script compiles into a crate (bookclerk-libav's
-    # FFmpeg shim, the SentencePiece tokenizer).
+    # FFmpeg shim).
     "*.c",
     "*.cc",
     "*.h",

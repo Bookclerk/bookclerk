@@ -22,8 +22,8 @@ may be used. The reasons behind these choices are in
 | Vendored code under `third_party/` and fonts under `ui/public/fonts/` | Their own licenses, next to them |
 | The Thema scheme and the BISAC to Thema mapping, in `crates/bookclerk-genres/vocab/editeur/` | [EDItEUR's licence](https://doi.org/10.4400/nwgj) |
 | FFmpeg, which `bookclerk-libav` downloads, builds and links statically into the media worker of release builds | LGPL-2.1-or-later |
-| The ONNX Runtime shared library that packages carry beside the `embedder` plugin (downloaded at build time, not in the repository) | MIT |
-| The embedding models published as model packs (built from upstream files by `scripts/model_packs.py`, not in the repository): bekko-a8m and Harrier 270m | MIT |
+| `bookclerk-sentencepiece`, ported from the SentencePiece Lite runtime | Apache-2.0 |
+| The embedding models published as model packs (built from upstream files by `scripts/model_packs.py`, not in the repository): bekko-a8m | MIT |
 
 The plugin SDKs and everything a third-party plugin built on them links
 are permissive so plugin authors can license their plugins however they
@@ -81,8 +81,8 @@ built, from what that package contains:
   gets the standard text of its license and a line with its authors.
 - **npm packages** in the web app, from the list Vite writes to
   `ui/dist/third-party-licenses.json`.
-- **Everything no lockfile names**, such as `workerd`, ONNX Runtime, FFmpeg
-  and the fonts, from
+- **Everything no lockfile names**, such as `workerd`, FFmpeg and the
+  fonts, from
   [`packaging/notices/components.toml`](../../packaging/notices/components.toml).
   Each entry names the workspace crates that bring the component into a
   package.
@@ -105,10 +105,6 @@ The second command needs the built web app (`npm run build` in `ui/`).
   check that the license can be combined with the AGPL.
 - **You add a downloaded library, a font or ported code.** Add an entry to
   `components.toml`.
-- **ONNX Runtime moves to another version.** Replace
-  `packaging/notices/texts/onnxruntime.txt` with the `LICENSE` and
-  `ThirdPartyNotices.txt` of that release, and set the entry's `version`. A
-  test fails until the version equals the pin.
 - **`workerd` moves to another version.** Its version follows the pin by
   itself. Its texts, in `workerd.txt`, change only when `workerd` takes on
   another library, so compare its dependencies from time to time.

@@ -6,16 +6,13 @@
 //! gives for a text are the published model's ids.
 
 use bookclerk_model_pack::TokenizerSpec;
-use bookclerk_sentencepiece::{SpecialPiece, Tokenizer, TokenizerError};
+use bookclerk_sentencepiece::{Tokenizer, TokenizerError, WORD_BOUNDARY};
 
-/// The piece SentencePiece puts where a word starts.
-const WORD_BOUNDARY: &str = "\u{2581}";
-
-/// Why a tokenizer could not be set up or a text not encoded.
+/// Why a tokenizer could not be set up.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum TextError {
-    /// The tokenizer file is not a SentencePiece Lite model, or the
-    /// runtime failed on a text.
+    /// The tokenizer file is not a SentencePiece Lite model this plugin
+    /// reads.
     #[error("tokenizer: {0}")]
     Tokenizer(#[from] TokenizerError),
     /// The model description names a piece the vocabulary does not have.
@@ -39,7 +36,7 @@ pub enum Role {
 /// A model's tokenizer with the framing its description asks for.
 #[derive(Debug)]
 pub struct TextEncoder {
-    /// The SentencePiece Lite runtime over the whole vocabulary.
+    /// The tokenizer over the whole vocabulary.
     tokenizer: Tokenizer,
     /// Literal pieces and their ids, longest first, so the first match at
     /// a position is the longest.
@@ -111,15 +108,12 @@ impl TextEncoder {
             .iter()
             .map(id_of)
             .collect::<Result<Vec<_>, _>>()?;
-        let unknown = tokenizer
-            .special_id(SpecialPiece::Unknown)
-            .ok_or(TextError::NoUnknownPiece)?;
+        let unknown = tokenizer.unknown_id().ok_or(TextError::NoUnknownPiece)?;
         let boundary = tokenizer.piece_to_id(WORD_BOUNDARY).unwrap_or(unknown);
         // The tokenizer model does not expose whether it puts a word
         // boundary before a text, so ask it with a one-letter text.
         let adds_boundary = tokenizer
-            .encode("a", 2)?
-            .ids
+            .encode("a", 2)
             .first()
             .and_then(|id| tokenizer.id_to_piece(*id))
             .is_some_and(|piece| piece.starts_with(WORD_BOUNDARY));
@@ -170,10 +164,10 @@ impl TextEncoder {
 
     /// Tokenizes one stretch of text between literal pieces onto `ids`,
     /// stopping at the body limit.
-    fn push_segment(&self, segment: &str, ids: &mut Vec<u32>) -> Result<(), TextError> {
+    fn push_segment(&self, segment: &str, ids: &mut Vec<u32>) {
         let room = self.body_limit.saturating_sub(ids.len());
         if segment.is_empty() || room == 0 {
-            return Ok(());
+            return;
         }
         // A published tokenizer that adds a word boundary before a segment
         // does so only when the segment does not already start with a
@@ -183,13 +177,12 @@ impl TextEncoder {
         let segment = match segment.strip_prefix(' ') {
             Some("") if self.adds_boundary => {
                 ids.push(self.boundary);
-                return Ok(());
+                return;
             }
             Some(rest) if self.adds_boundary => rest,
             Some(_) | None => segment,
         };
-        ids.extend(self.tokenizer.encode(segment, room)?.ids);
-        Ok(())
+        ids.extend(self.tokenizer.encode(segment, room));
     }
 
     /// The ids of a text, without the framing pieces.
@@ -202,11 +195,8 @@ impl TextEncoder {
     /// # Returns
     ///
     /// At most [`TextEncoder::body_limit`] ids; a longer text is cut off.
-    ///
-    /// # Errors
-    ///
-    /// When the tokenizer runtime fails on the text.
-    pub fn body_ids(&self, text: &str, role: Role) -> Result<Vec<u32>, TextError> {
+    #[must_use]
+    pub fn body_ids(&self, text: &str, role: Role) -> Vec<u32> {
         let prefix = match role {
             Role::Document => &self.document_prefix,
             Role::Query => &self.query_prefix,
@@ -224,7 +214,7 @@ impl TextEncoder {
         while position < text.len() && ids.len() < self.body_limit {
             let rest = &text[position..];
             if let Some((length, id)) = self.literal_at(rest) {
-                self.push_segment(&text[segment_start..position], &mut ids)?;
+                self.push_segment(&text[segment_start..position], &mut ids);
                 if ids.len() < self.body_limit {
                     ids.push(id);
                 }
@@ -234,9 +224,9 @@ impl TextEncoder {
                 position += rest.chars().next().map_or(1, char::len_utf8);
             }
         }
-        self.push_segment(&text[segment_start..], &mut ids)?;
+        self.push_segment(&text[segment_start..], &mut ids);
         ids.truncate(self.body_limit);
-        Ok(ids)
+        ids
     }
 
     /// Puts the framing pieces around a text's ids.
@@ -323,17 +313,13 @@ mod tests {
         Tokenizer::from_bytes(TINY_TOKENIZER.to_vec())
             .unwrap()
             .encode(text, 10_000)
-            .unwrap()
-            .ids
     }
 
     #[test]
     fn a_plain_text_gets_the_tokenizers_ids_inside_the_framing() {
         let encoder = encoder(&spec(), 64);
         assert_eq!(encoder.body_limit(), 62);
-        let body = encoder
-            .body_ids("A detective in Victorian London", Role::Document)
-            .unwrap();
+        let body = encoder.body_ids("A detective in Victorian London", Role::Document);
         assert_eq!(body, reference("A detective in Victorian London"));
         let framed = encoder.frame(body.clone());
         assert_eq!(framed.first(), Some(&2));
@@ -341,14 +327,14 @@ mod tests {
         assert_eq!(&framed[1..framed.len() - 1], body.as_slice());
         assert_eq!(encoder.unknown_id(), 3);
         assert!(encoder.required_ids().any(|id| id == 3));
-        assert!(encoder.body_ids("", Role::Query).unwrap().is_empty());
+        assert!(encoder.body_ids("", Role::Query).is_empty());
     }
 
     #[test]
     fn a_long_text_is_cut_at_the_token_limit_and_keeps_its_framing() {
         let encoder = encoder(&spec(), 10);
         let text = "Dragons guard a stolen ring beneath the northern mountains.";
-        let body = encoder.body_ids(text, Role::Document).unwrap();
+        let body = encoder.body_ids(text, Role::Document);
         assert_eq!(body, reference(text)[..8]);
         let framed = encoder.frame(body);
         assert_eq!(framed.len(), 10);
@@ -363,11 +349,11 @@ mod tests {
         spec.document_prefix = "Document: ".into();
         let encoder = encoder(&spec, 64);
         assert_eq!(
-            encoder.body_ids("a ring", Role::Query).unwrap(),
+            encoder.body_ids("a ring", Role::Query),
             reference("Query: a ring")
         );
         assert_eq!(
-            encoder.body_ids("a ring", Role::Document).unwrap(),
+            encoder.body_ids("a ring", Role::Document),
             reference("Document: a ring")
         );
     }
@@ -379,9 +365,7 @@ mod tests {
         // about the split, not about what the pieces mean.
         spec.literal_pieces = vec!["<pad>".into(), "</s>".into(), "<s>".into()];
         let encoder = encoder(&spec, 64);
-        let ids = encoder
-            .body_ids("a ring<s> stolen</s> <pad>é", Role::Document)
-            .unwrap();
+        let ids = encoder.body_ids("a ring<s> stolen</s> <pad>é", Role::Document);
         let mut expected = reference("a ring");
         expected.push(2);
         // The segment " stolen" loses its leading space.
@@ -394,15 +378,12 @@ mod tests {
         assert_eq!(ids, expected);
         // A literal at the very start and end, and two in a row.
         assert_eq!(
-            encoder.body_ids("<s><pad>x</s>", Role::Document).unwrap(),
+            encoder.body_ids("<s><pad>x</s>", Role::Document),
             [vec![2, 0], reference("x"), vec![1]].concat()
         );
         // The limit also stops literals.
         let tight = TextEncoder::new(TINY_TOKENIZER.to_vec(), &spec, 4).unwrap();
-        assert_eq!(
-            tight.body_ids("<s><s><s><s>", Role::Document).unwrap(),
-            [2, 2]
-        );
+        assert_eq!(tight.body_ids("<s><s><s><s>", Role::Document), [2, 2]);
     }
 
     #[test]
@@ -413,8 +394,6 @@ mod tests {
             Tokenizer::from_bytes(plain.to_vec())
                 .unwrap()
                 .encode(text, 10_000)
-                .unwrap()
-                .ids
         };
         let mut spec = spec();
         spec.literal_pieces = vec!["<pad>".into()];
@@ -422,13 +401,11 @@ mod tests {
         assert!(!encoder.adds_boundary);
         assert_ne!(plain_reference(" a ring"), plain_reference("a ring"));
         assert_eq!(
-            encoder.body_ids(" a ring", Role::Document).unwrap(),
+            encoder.body_ids(" a ring", Role::Document),
             plain_reference(" a ring")
         );
         assert_eq!(
-            encoder
-                .body_ids("ring<pad> <pad> stolen", Role::Document)
-                .unwrap(),
+            encoder.body_ids("ring<pad> <pad> stolen", Role::Document),
             [
                 plain_reference("ring"),
                 vec![0],
@@ -442,7 +419,7 @@ mod tests {
         let tiny = self::encoder(&self::spec(), 64);
         assert!(tiny.adds_boundary);
         assert_eq!(
-            tiny.body_ids(" a ring", Role::Document).unwrap(),
+            tiny.body_ids(" a ring", Role::Document),
             reference("a ring")
         );
     }

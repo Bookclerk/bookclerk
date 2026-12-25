@@ -3,8 +3,8 @@
 This page describes how a text-embedding model is stored on disk for the
 first-party `embedder` plugin, how the plugin runs it, and how the plugin
 was checked against the published models. The decision behind it is in
-[Models run in plugins](../adr/ai-models.md), and the choice of models in
-[Embedding model benchmarks](embedding-benchmarks.md).
+[Models run in plugins](../adr/ai-models.md) and
+[The embedder in Rust](../adr/rust-embedder.md).
 
 > [!NOTE]
 > The `embedder` plugin ships with Bookclerk and is on by default, and
@@ -16,7 +16,8 @@ was checked against the published models. The decision behind it is in
 
 Most of a multilingual embedding model is its token table: one row of
 numbers for each of about 256,000 tokens. bekko-a8m's published file is
-130 MB, of which the transformer is 31 MB.
+130 MB, of which the transformer is 31 MB, or 9 MB once its weights are
+rounded to 8 bits ([below](#8-bit-weights)).
 
 The table is taken out of the graph and stored as **row packs**, files of
 token rows that the plugin looks up itself. It reads a row from disk when
@@ -35,8 +36,7 @@ The layout and the plugin still read language packs.
 ## The cut graph
 
 The pack builder finds every vocabulary-sized table the graph reads with
-`input_ids` and turns it into a graph input. Nothing else in the graph
-changes. At run time the plugin:
+`input_ids` and turns it into a graph input. At run time the plugin:
 
 1. tokenizes the text with the full vocabulary, so token ids are the
    published model's own;
@@ -47,12 +47,21 @@ changes. At run time the plugin:
 4. pools the output as the description says and scales the vector to
    length 1.
 
-The same code serves both chosen models, with no model-specific Rust:
+One row of bekko-a8m is 384 signed bytes and one float scale, 388 bytes, and
+its output is one vector per token, averaged. None of this is written into
+the plugin's code: the model description says it.
 
-| Model | Lookup node | One row | Row bytes | Output |
-| --- | --- | --- | --- | --- |
-| bekko-a8m | `Gather` | 384 signed bytes and 1 float scale | 388 | one vector per token, averaged |
-| Harrier 270m (4-bit) | `GatherBlockQuantized` | 320 packed bytes, 20 float scales and 10 zero points | 410 | the text's vector |
+### 8-bit weights
+
+The builder then rounds the weights of the graph's matrix products from
+32-bit floats to 8-bit integers (ONNX Runtime's `quantize_dynamic`, per
+channel). That takes a quarter of the memory and about 60% of the time.
+
+- Weights use 7 of the 8 bits, so that processors without a dedicated
+  instruction cannot overflow the 16-bit sums they use.
+- `full_precision` in `scripts/model-packs/models.json` names the products
+  left in floats. bekko-a8m has one, the last product of layer 3: with it
+  rounded, the similarity to the published model's vectors fell to 0.974.
 
 ## A model directory
 
@@ -78,7 +87,8 @@ language it was given.
   before tokenizing, and the text put before a document or a query;
 - the tables, in the order a row concatenates them;
 - the name, size and SHA-256 of every other file, including each
-  language's row pack whether it is on disk or not.
+  language's row pack whether it is on disk or not;
+- the SHA-256 of each row pack's head.
 
 A file name is 1 to 64 lowercase letters, digits, `.`, `_` and `-`,
 starting with a letter or digit, so no name can leave the directory.
@@ -90,36 +100,40 @@ A row pack is one little-endian file:
 
 | Bytes | Field |
 | --- | --- |
-| 8 | the magic `BCROWS1` and a zero byte |
+| 8 | the magic `BCROWS2` and a zero byte |
 | 4 | `count`: rows in the pack |
 | 4 | `row_bytes`: bytes per row |
 | 4 × `count` | token ids, strictly ascending |
+| 32 × blocks | SHA-256 of each block of rows |
 | `row_bytes` × `count` | rows, in the order of the ids |
 
-One row is the token's row of every table, concatenated.
+One row is the token's row of every table, concatenated. A **block** is as
+many whole rows as fit in 4,096 bytes (10 for bekko-a8m), or one row when a
+row is longer. Everything before the rows is the pack's **head**.
 
 ### Rows stay on disk
 
 A text uses a few hundred of a pack's 256,000 rows. When the plugin loads
-a model it checks each row pack's SHA-256, reading the file in pieces, then
-its layout, and keeps only the token ids in memory (4 bytes a token). For
-each token of a text it finds the id by binary search and reads that one
-row from the file.
+a model it reads only each row pack's head, checks it against the digest in
+`model.json` and keeps it in memory (about 7 bytes a token). For each token
+of a text it finds the id by binary search, reads the block that holds the
+row and checks the block's SHA-256. Reading and hashing the whole 100 MB
+file took most of the time to load a model.
 
 - The file stays open while the model is loaded, and the rows come from
-  the file that was checked even when another takes its name. The host
+  the file that was opened even when another takes its name. The host
   replaces a model by moving a directory into place, never by writing
   into a file. Do the same when placing a model by hand: sleep or stop
   the plugin before changing a file in place.
-- A row that cannot be read fails the request. It never becomes a wrong
-  vector.
+- A row that cannot be read, or whose block was changed, fails the request.
+  It never becomes a wrong vector.
 - On Windows a directory with an open file cannot be moved. A new version
   of the model in use then waits: the host keeps the finished download and
   tries again after a minute, then less often, and succeeds once the plugin
   sleeps.
 
-[Measured below](#what-reading-rows-from-disk-saves), this saves 93 MiB for
-bekko-a8m and gives the same vectors.
+[Measured below](#what-reading-rows-from-disk-saves), this saved 93 MiB and
+gave the same vectors.
 
 ### Revision
 
@@ -133,13 +147,13 @@ are on disk. The host stores it with each vector.
 
 - **`models`** lists the directories whose `model.json` is valid. It
   reads only that file, so it is cheap.
-- **`run`** loads the model on first use: it checks every file against
-  the size and SHA-256 in `model.json`, then starts one ONNX Runtime
-  session with one thread. The graph and the tokenizer stay in memory
+- **`run`** loads the model on first use: it checks the graph, the
+  tokenizer and the head of each row pack against `model.json`, and
+  prepares the graph to run on one thread. The graph and the tokenizer stay in memory
   until the plugin sleeps, and are loaded again when the files on disk
   give another revision.
-- **`health`** reports whether the ONNX Runtime library is beside the
-  plugin, how many models are installed, and any directory it skipped.
+- **`health`** reports how many models are installed, and any directory it
+  skipped.
 
 ### A token with no row
 
@@ -152,26 +166,22 @@ embed the text again once the language is added.
 
 ### Spaces at the start of a text
 
-bekko's tokenizer puts a word boundary before a text and Gemma's
-(Harrier's) does not. The plugin asks the tokenizer which kind it is when
+bekko's tokenizer puts a word boundary before a text; others, such as
+Gemma's, do not. The plugin asks the tokenizer which kind it is when
 it loads, and drops a leading space only for the first kind, so both give
 the published tokenizer's ids for a text that starts with a space.
 
-## ONNX Runtime and the tokenizer
+## The runtime and the tokenizer
 
-- **ONNX Runtime** is the upstream build, pinned by version and SHA-256
-  in `crates/bookclerk-onnxruntime/onnxruntime-pin.json` for Linux
-  x86-64 and arm64, macOS arm64 and Windows x86-64. `cargo
-  ensure-onnxruntime` downloads it; staging and packaging put the shared
-  library beside the plugin's executable, and the plugin loads it from
-  there. There is no build for Intel macOS, so the plugin reports itself
-  unhealthy there and serves no model.
-- **SentencePiece Lite** is compiled from the sources vendored under
-  `third_party/sentencepiece-lite/`
-  (`scripts/vendor-sentencepiece-lite.sh` refreshes them).
+- **[`rten`](https://crates.io/crates/rten)** runs the graph. It is a Rust
+  crate, pinned to one exact version, because another version may round
+  differently and vectors are compared across nodes.
+- **`bookclerk-sentencepiece`** reads the tokenizer file and encodes texts.
+  It is a port of SentencePiece Lite to safe Rust, for byte-pair models with
+  byte fallback, and refuses any other kind.
 
-Both are C++ and run only inside the plugin's jail, which has no network
-grant. Neither is linked into a host process.
+Neither is linked into a host process: both run only inside the plugin's
+jail, which has no network grant.
 
 ## How packs are built
 
@@ -182,7 +192,6 @@ repository and commit, and the size and SHA-256 of each file.
 | Model id | Published model | License |
 | --- | --- | --- |
 | `bekko-a8m` | `hotchpotch/bekko-embedding-v1-a8m`, `onnx/model.onnx` | MIT |
-| `harrier-270m-q4` | `onnx-community/harrier-oss-v1-270m-ONNX`, `onnx/model_q4.onnx` (Microsoft's Harrier 270m, 4-bit) | MIT |
 
 A build has four steps:
 
@@ -192,26 +201,28 @@ A build has four steps:
    408, 429 or 5xx, a refused, reset or timed-out connection, a reply cut
    short) is tried again after 5, 20 and 60 seconds; one that arrives but
    does not match is never retried.
-2. **`build`** cuts the graph, writes every token's row to `base.rows`,
+2. **`build`** cuts the graph and rounds its weights, writes every token's row to `base.rows`,
    converts `tokenizer.json` to a SentencePiece model and then, with
    upstream's `spm_to_fb`, to the Lite file, and writes `model.json` and
    the OCI manifest.
-3. **`check`** tokenizes and embeds every text in
-   `scripts/model-packs/check-texts.json` twice: with the published
-   tokenizer and ONNX graph, and with the plugin's own code from the pack
-   (its `tokens` and `embed` examples). Token ids must be equal, no text
-   may fall back to single characters, and no number of any vector may
-   differ by more than 0.00001.
+3. **`check`** runs every text in `scripts/model-packs/check-texts.json`
+   through the plugin's own code from the pack (its `tokens` and `embed`
+   examples) and through the published tokenizer and models:
+   - token ids must equal the published tokenizer's, and no text may fall
+     back to single characters;
+   - no number of any vector may differ by more than 0.01 from what ONNX
+     Runtime gives for the same pack, which checks the plugin's runtime;
+   - every vector must have a cosine similarity of at least 0.99 to the
+     published 32-bit model's, which checks the rounding.
 4. **`pin`** compares the SHA-256 of the built `model.json` and of the
    OCI manifest with the ones in `models.json`, and fails when they
    differ.
 
 The build is reproducible: the same pinned inputs give the same bytes, so
 the digests in `models.json` are reviewed with the change that produces
-them. `spm_to_fb` is built from the google/sentencepiece commit the
-vendored runtime comes from, by `scripts/model-packs/build-spm-to-fb.sh`,
-which fetches every other source that build needs by a pinned commit
-itself and lets CMake fetch nothing.
+them. `spm_to_fb` is built from a pinned google/sentencepiece commit by
+`scripts/model-packs/build-spm-to-fb.sh`, which fetches every other source
+that build needs by a pinned commit itself and lets CMake fetch nothing.
 
 To build a pack on a development machine (Linux):
 
@@ -220,13 +231,11 @@ python3 -m venv target/model-packs/venv
 target/model-packs/venv/bin/pip install --require-hashes -r scripts/model-packs/requirements.txt
 scripts/model-packs/build-spm-to-fb.sh target/model-packs/tools
 cargo build --release -p bookclerk-plugin-ai-embedder --example embed --example tokens
-cargo ensure-onnxruntime
 
 py=target/model-packs/venv/bin/python
 $py scripts/model_packs.py fetch --model bekko-a8m
 $py scripts/model_packs.py build --model bekko-a8m --spm-to-fb target/model-packs/tools/spm_to_fb
-$py scripts/model_packs.py check --model bekko-a8m --examples target/release/examples \
-    --onnxruntime target/onnxruntime-1.32.0/libonnxruntime.so
+$py scripts/model_packs.py check --model bekko-a8m --examples target/release/examples
 $py scripts/model_packs.py pin --model bekko-a8m
 ```
 
@@ -244,10 +253,9 @@ vocabulary as a SentencePiece model:
   `<bos>`, `<eos>` and `<pad>` become control pieces, which text cannot
   spell;
 - the tokenizer's other added tokens (newlines, HTML tags) are matched
-  before anything else, as the published tokenizer does. For Harrier,
-  SentencePiece does that itself. bekko's tokenizer also puts a space
-  after each match, which SentencePiece cannot express, so the plugin
-  matches them (`literal_pieces` in `model.json`).
+  before anything else, as the published tokenizer does. bekko's tokenizer
+  also puts a space after each match, which SentencePiece cannot express,
+  so the plugin matches them (`literal_pieces` in `model.json`).
 
 ## Where packs are published
 
@@ -264,8 +272,7 @@ built.
 The built pack is cached too, by `main` only and only after `check` and
 `pin` pass, under a key that hashes every file that can change its bytes:
 `models.json`, `scripts/model_packs.py`, the builder's
-`requirements.txt`, `build-spm-to-fb.sh`, `vendor-sentencepiece-lite.sh`
-and `third_party/sentencepiece-lite/`. While none of them changes, a run
+`requirements.txt` and `build-spm-to-fb.sh`. While none of them changes, a run
 restores that pack and skips building the converter and the pack; `check`
 and `pin` run on it as on a fresh build. A change to any of those files
 misses the cache, so it is always built and compared with the pins before
@@ -312,11 +319,11 @@ The plugin package carries its own `models.json`
   "default": "bekko-a8m",
   "models": {
     "bekko-a8m": {
-      "label": "Bekko (fast)",
-      "summary": "Fast on any machine: about 30 ms per book description on one core.",
-      "model_json": { "bytes": 6330, "sha256": "f826a998…" },
-      "download_bytes": 140609206,
-      "memory_bytes": 136314880
+      "label": "Bekko",
+      "summary": "Fast on any machine: about 25 ms per book description on one core.",
+      "model_json": { "bytes": 6442, "sha256": "4fe507f8…" },
+      "download_bytes": 119884217,
+      "memory_bytes": 83886080
     }
   }
 }
@@ -326,8 +333,8 @@ The plugin package carries its own `models.json`
   file lists the size and SHA-256 of every other file, so one digest
   fixes the whole model.
 - `download_bytes` and `memory_bytes` are what the picker shows.
-  `memory_bytes` is the plugin's measured peak memory on the check texts
-  (124 MiB for bekko-a8m, 287 MiB for Harrier), rounded up.
+  `memory_bytes` is the plugin's measured peak memory (64 MiB on the check
+  texts, 72 MiB on a page of store results), rounded up.
 - A test holds this file to the builder's pins
   (`scripts/model-packs/models.json`) and to the values of the plugin's
   `model` setting, so the three cannot drift apart.
@@ -366,11 +373,12 @@ to an hour. The picker in Settings shows the state and the last error.
 ### Which model a library uses
 
 The plugin's `model` setting names the model (`bekko-a8m` by default).
-It is an instance setting like any other, so it is stored in the
+Bekko is the only model offered today. The setting is an instance setting
+like any other, so it is stored in the
 database and every node that runs the plugin follows it:
 
 ```bash
-bookclerk plugins config set embedder model harrier-270m-q4
+bookclerk plugins config set embedder model bekko-a8m
 ```
 
 **Settings → Plugins → Text embeddings** lists the models with their
@@ -392,7 +400,7 @@ With `download = false` an operator can still place a model by hand:
 copy the files into `plugin-state/<plugin fs-id>/data/models/<model id>/`
 and restart. The host accepts a directory only when its `model.json` is
 the pinned one and every listed file has the listed size, and the plugin
-checks every file's SHA-256 before it loads the model.
+checks what it reads of every file against its digests.
 
 The hosted demo's containers never download: a visitor's container lives
 for minutes. The demo image is built with the default model in it
@@ -401,20 +409,17 @@ as any host does, embeds the sample library with it, and ships the model
 under `/opt/bookclerk/models` and the vectors in the seeded library; a
 container copies the model into the plugin's data directory when it
 starts (`packaging/demo/bake-seed.sh` and `boot.sh`). Measured at a
-container's limits (a quarter of a CPU, 1 GiB), the plugin's code loads
-the model in about 1.4 s, and embeds a book description in about 0.25 s
-and a search query in about 0.1 s. It took 211 MiB at its peak then, with
-the rows in memory. The container was not measured again since the rows
-stay on disk; outside one, that
-[saves 93 MiB](#what-reading-rows-from-disk-saves).
+container's limits (a quarter of a CPU), a first page of 25 store results,
+model load included, takes about 0.3 to 0.4 s, and a page with the model
+loaded about 0.2 s.
 
-A model takes 141 to 217 MB of the plugin's data directory, whose
-budget is 512 MiB by default. While a library changes from one model to
+The model takes 120 MB of the plugin's data directory, whose budget is
+512 MiB by default. While a library changes from one model to
 the other, both are on disk.
 
 ## How it was checked
 
-### Against the published models
+### Against the published model
 
 Every build runs the `check` step. Its 64 texts are book descriptions and
 search queries written for it in English, German, French, Spanish,
@@ -422,23 +427,30 @@ Italian, Portuguese and Japanese, with Russian, Arabic, Korean and Greek
 sentences, and odd input: tabs and blank lines, HTML, emoji, a leading
 space, mixed scripts and a text longer than the token limit.
 
-| Model | Token ids equal | Largest difference in any number | Texts that fell back |
+| | bekko-a8m |
+| --- | --- |
+| Texts with the published token ids | 64 of 64 |
+| Texts that fell back | 0 |
+| Largest difference to ONNX Runtime on the same pack, in any number | 0.0063 |
+| Least cosine similarity to the published 32-bit model | 0.992 |
+
+The rounded model was also compared on 765 Open Library books: its vectors
+have a similarity of 0.998 on average to the published model's (0.996 at
+least), and of the 10 nearest books by vector 36% share a genre with either.
+
+What a node stores:
+
+| Cut graph | Tokenizer | Token rows | Total |
 | --- | --- | --- | --- |
-| bekko-a8m | 64 of 64 | 2.0e-7 | 0 |
-| Harrier 270m (4-bit) | 64 of 64 | 3.9e-7 | 0 |
-
-What a node stores for one model:
-
-| Model | Cut graph | Tokenizer | Token rows | Total |
-| --- | --- | --- | --- | --- |
-| bekko-a8m | 30.8 MB | 9.5 MB | 100.4 MB (256,000 tokens) | 140.6 MB |
-| Harrier 270m (4-bit) | 98.2 MB | 10.4 MB | 108.5 MB (262,144 tokens) | 217.2 MB |
+| 9.2 MB | 9.5 MB | 101.2 MB (256,000 tokens) | 119.9 MB |
 
 ### Why the published packs hold the whole vocabulary
 
 The first design gave each language its own row pack, so a library would
 store only its languages. It was measured on bekko-a8m before the packs
-were built.
+were built, with the layers in 32-bit floats and rows without block digests,
+so the sizes and times below are of that layout. The later measurement also
+covers Harrier 270m, a larger model that is no longer offered.
 
 Tokens were counted over 4,000 Wikipedia articles per language (the
 `wikimedia/wikipedia` dataset, November 2023), keeping a token for a
@@ -525,7 +537,8 @@ memory at most, for the token ids.
 ### What reading rows from disk saves
 
 Peak resident memory of the plugin's code (its `embed` example) for the
-200 descriptions, model load included, one thread:
+200 descriptions, model load included, one thread, measured with ONNX
+Runtime and 32-bit layers:
 
 | | Rows in memory | Rows read from disk |
 | --- | --- | --- |
@@ -552,7 +565,7 @@ the rows need no particular order.
   `bookclerk-model-pack`'s tests, so the builder and the plugin cannot
   drift apart.
 - The plugin's tests run a tiny model (a few kilobytes, the same inputs
-  as a real one) through the pinned ONNX Runtime and compare every
+  as a real one) through the real runtime and compare every
   vector with numbers worked out apart from the plugin. They cover
   language packs, fallbacks, long texts, changed files and reloads.
 - The tokenizer's tests compare token ids with ids the full

@@ -242,7 +242,7 @@ fn only_a_platform_plugin_has_its_models_installed() {
         ..Default::default()
     };
     let mut plugin = embedder_tree(root.path());
-    let request = spawn(&serde_json::json!({ "model": "harrier-270m-q4" }));
+    let request = spawn(&serde_json::json!({ "model": "another-model" }));
 
     // A development tree is not a platform plugin, whatever it is named.
     assert!(model_want(&plugin, &config, &request).is_none());
@@ -264,11 +264,12 @@ fn only_a_platform_plugin_has_its_models_installed() {
     assert_eq!(want.plugin_instance_id, "pi_1");
     assert_eq!(want.plugin_id, "embedder");
     assert_eq!(want.serves, [AiTask::TextEmbeddings]);
-    assert_eq!(want.chosen.as_deref(), Some("harrier-270m-q4"));
-    assert_eq!(want.model_id(), "harrier-270m-q4");
+    assert_eq!(want.chosen.as_deref(), Some("another-model"));
+    // The package offers no such model, so its default is installed.
+    assert_eq!(want.model_id(), "bekko-a8m");
     assert_eq!(want.offers.default_model(), "bekko-a8m");
     assert!(want.data_dir.starts_with(files.path()));
-    // The default jail ceiling, which both published models fit.
+    // The default jail ceiling, which every published model fits.
     assert_eq!(want.memory_ceiling_bytes, 512 << 20);
     for (_, offer) in want.offers.models() {
         assert!(offer.memory_bytes <= want.memory_ceiling_bytes);

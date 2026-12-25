@@ -5,7 +5,7 @@
 //!
 //! ```text
 //! cargo run -p bookclerk-plugin-ai-embedder --example embed -- \
-//!     <models directory> <ONNX Runtime library> <model id> < texts.json
+//!     <models directory> <model id> < texts.json
 //! ```
 //!
 //! Standard input is a JSON array of `{"text": "...", "query": false}`
@@ -36,18 +36,14 @@ struct Text {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
-    let (Some(models_dir), Some(library), Some(model)) = (args.next(), args.next(), args.next())
-    else {
-        return Err("usage: embed <models directory> <ONNX Runtime library> <model id>".into());
+    let (Some(models_dir), Some(model)) = (args.next(), args.next()) else {
+        return Err("usage: embed <models directory> <model id>".into());
     };
     let mut input = String::new();
     std::io::stdin().read_to_string(&mut input)?;
     let texts: Vec<Text> = serde_json::from_str(&input)?;
 
-    let root = EmbedderRoot::new(
-        Some(PathBuf::from(models_dir)),
-        Some(PathBuf::from(library)),
-    );
+    let root = EmbedderRoot::new(Some(PathBuf::from(models_dir)));
     let ai = root
         .open(
             Invocation::default(),

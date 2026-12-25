@@ -49,6 +49,7 @@ bookclerk-cover = { path = "../crates/bookclerk-cover" }
 bookclerk-tags = { path = "../crates/bookclerk-tags" }
 bookclerk-genres = { path = "../crates/bookclerk-genres" }
 bookclerk-model-pack = { path = "../crates/bookclerk-model-pack" }
+bookclerk-sentencepiece = { path = "../crates/bookclerk-sentencepiece" }
 bookclerk-plugin-catalog = { path = "../crates/bookclerk-plugin-catalog" }
 bookclerk-archive = { path = "../crates/bookclerk-archive" }
 # media_decode drives the media worker's demux and decode path.
@@ -1158,6 +1159,13 @@ bench = false
 [[bin]]
 name = "model_pack"
 path = "fuzz_targets/model_pack.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sentencepiece_model"
+path = "fuzz_targets/sentencepiece_model.rs"
 test = false
 doc = false
 bench = false

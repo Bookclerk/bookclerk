@@ -110,6 +110,9 @@ a later change supersedes one, its **Status** says so.
 - [Model plugins and the AI binding](ai-models.md): models run in jailed
   plugins behind an `ai` entrypoint, every caller reaches them through
   one `AI` binding, and the host loads no model.
+- [The embedder in Rust](rust-embedder.md): the embedder plugin runs one
+  8-bit model with a Rust runtime and a Rust tokenizer, without C or C++,
+  to use less time and memory.
 - [Genre vocabulary](genre-vocabulary.md): one curated vocabulary in four
   facets; plugins send store labels and ladders unchanged, and the host
   matches them.
