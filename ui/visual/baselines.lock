@@ -80,9 +80,9 @@ desktop/app--cancel-recovery-done--dark.png 98ba8b5dd2b8269cc10f285971cb8010fa37
 
 desktop/app--cancel-recovery-done--light.png 98ba8b5dd2b8269cc10f285971cb8010fa37e01a
 
-desktop/app--change-picture--dark.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+desktop/app--change-picture--dark.png 275c3c5a33b8ccea00609a92ab0f1e1c84bb38c9
 
-desktop/app--change-picture--light.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+desktop/app--change-picture--light.png 275c3c5a33b8ccea00609a92ab0f1e1c84bb38c9
 
 desktop/app--clerk-approve--dark.png 8ffd6fdf9c048b2aba4d888cba42a4bbcd8ce2da
 
@@ -260,21 +260,21 @@ desktop/app--series-page--sideways--light.png 20f2e77727ef0ecf0962a7e09f0646ce12
 
 desktop/app--series-page--wide--light.png 20f2e77727ef0ecf0962a7e09f0646ce126d06ae
 
-desktop/app--settings--dark.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+desktop/app--settings--dark.png 275c3c5a33b8ccea00609a92ab0f1e1c84bb38c9
 
-desktop/app--settings--light.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+desktop/app--settings--light.png 275c3c5a33b8ccea00609a92ab0f1e1c84bb38c9
 
-desktop/app--settings-account--dark.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+desktop/app--settings-account--dark.png 275c3c5a33b8ccea00609a92ab0f1e1c84bb38c9
 
-desktop/app--settings-account--light.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+desktop/app--settings-account--light.png 275c3c5a33b8ccea00609a92ab0f1e1c84bb38c9
 
 desktop/app--settings-account--sideways--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
 
-desktop/app--settings-account--wide--light.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+desktop/app--settings-account--wide--light.png 275c3c5a33b8ccea00609a92ab0f1e1c84bb38c9
 
-desktop/app--settings-account-elevated--dark.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+desktop/app--settings-account-elevated--dark.png 275c3c5a33b8ccea00609a92ab0f1e1c84bb38c9
 
-desktop/app--settings-account-elevated--light.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+desktop/app--settings-account-elevated--light.png 275c3c5a33b8ccea00609a92ab0f1e1c84bb38c9
 
 desktop/app--settings-branches--dark.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
 
@@ -288,9 +288,9 @@ desktop/app--settings-devices--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
 
 desktop/app--settings-devices--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
 
-desktop/app--settings-find--dark.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+desktop/app--settings-find--dark.png 275c3c5a33b8ccea00609a92ab0f1e1c84bb38c9
 
-desktop/app--settings-find--light.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+desktop/app--settings-find--light.png 275c3c5a33b8ccea00609a92ab0f1e1c84bb38c9
 
 desktop/app--settings-getting--dark.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
 
@@ -320,9 +320,9 @@ desktop/app--settings-patrons--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
 
 desktop/app--settings-patrons--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
 
-desktop/app--settings-plugin-brand--dark.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+desktop/app--settings-plugin-brand--dark.png 275c3c5a33b8ccea00609a92ab0f1e1c84bb38c9
 
-desktop/app--settings-plugin-brand--light.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+desktop/app--settings-plugin-brand--light.png 275c3c5a33b8ccea00609a92ab0f1e1c84bb38c9
 
 desktop/app--settings-plugin-detail--dark.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
 
@@ -336,9 +336,9 @@ desktop/app--settings-plugins--sideways--light.png 0cfc5891f67fa4574efbf6a3c36c2
 
 desktop/app--settings-plugins--wide--light.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
 
-desktop/app--settings-recovery-codes--dark.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+desktop/app--settings-recovery-codes--dark.png 275c3c5a33b8ccea00609a92ab0f1e1c84bb38c9
 
-desktop/app--settings-recovery-codes--light.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+desktop/app--settings-recovery-codes--light.png 275c3c5a33b8ccea00609a92ab0f1e1c84bb38c9
 
 desktop/app--settings-reports--dark.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
 
@@ -976,13 +976,13 @@ phone/app--cancel-recovery-done--dark.png 98ba8b5dd2b8269cc10f285971cb8010fa37e0
 
 phone/app--cancel-recovery-done--light.png 98ba8b5dd2b8269cc10f285971cb8010fa37e01a
 
-phone/app--change-picture--dark.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+phone/app--change-picture--dark.png 275c3c5a33b8ccea00609a92ab0f1e1c84bb38c9
 
-phone/app--change-picture--full--dark.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+phone/app--change-picture--full--dark.png 275c3c5a33b8ccea00609a92ab0f1e1c84bb38c9
 
-phone/app--change-picture--full--light.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+phone/app--change-picture--full--light.png 275c3c5a33b8ccea00609a92ab0f1e1c84bb38c9
 
-phone/app--change-picture--light.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+phone/app--change-picture--light.png 275c3c5a33b8ccea00609a92ab0f1e1c84bb38c9
 
 phone/app--clerk-approve--dark.png 8ffd6fdf9c048b2aba4d888cba42a4bbcd8ce2da
 
@@ -1200,19 +1200,19 @@ phone/app--settings--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
 
 phone/app--settings--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
 
-phone/app--settings-account--dark.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+phone/app--settings-account--dark.png 275c3c5a33b8ccea00609a92ab0f1e1c84bb38c9
 
-phone/app--settings-account--full--dark.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+phone/app--settings-account--full--dark.png 275c3c5a33b8ccea00609a92ab0f1e1c84bb38c9
 
-phone/app--settings-account--full--light.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+phone/app--settings-account--full--light.png 275c3c5a33b8ccea00609a92ab0f1e1c84bb38c9
 
-phone/app--settings-account--light.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+phone/app--settings-account--light.png 275c3c5a33b8ccea00609a92ab0f1e1c84bb38c9
 
 phone/app--settings-account-elevated--dark.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
 
-phone/app--settings-account-elevated--full--dark.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+phone/app--settings-account-elevated--full--dark.png 275c3c5a33b8ccea00609a92ab0f1e1c84bb38c9
 
-phone/app--settings-account-elevated--full--light.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+phone/app--settings-account-elevated--full--light.png 275c3c5a33b8ccea00609a92ab0f1e1c84bb38c9
 
 phone/app--settings-account-elevated--light.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
 
@@ -1298,17 +1298,17 @@ phone/app--settings-patrons--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
 
 phone/app--settings-plugin-brand--dark.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
 
-phone/app--settings-plugin-brand--full--dark.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+phone/app--settings-plugin-brand--full--dark.png 275c3c5a33b8ccea00609a92ab0f1e1c84bb38c9
 
-phone/app--settings-plugin-brand--full--light.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+phone/app--settings-plugin-brand--full--light.png 275c3c5a33b8ccea00609a92ab0f1e1c84bb38c9
 
 phone/app--settings-plugin-brand--light.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
 
 phone/app--settings-plugin-detail--dark.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
 
-phone/app--settings-plugin-detail--full--dark.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+phone/app--settings-plugin-detail--full--dark.png 275c3c5a33b8ccea00609a92ab0f1e1c84bb38c9
 
-phone/app--settings-plugin-detail--full--light.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+phone/app--settings-plugin-detail--full--light.png 275c3c5a33b8ccea00609a92ab0f1e1c84bb38c9
 
 phone/app--settings-plugin-detail--light.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
 
@@ -1320,13 +1320,13 @@ phone/app--settings-plugins--full--light.png 0cfc5891f67fa4574efbf6a3c36c273bf22
 
 phone/app--settings-plugins--light.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
 
-phone/app--settings-recovery-codes--dark.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+phone/app--settings-recovery-codes--dark.png 275c3c5a33b8ccea00609a92ab0f1e1c84bb38c9
 
-phone/app--settings-recovery-codes--full--dark.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+phone/app--settings-recovery-codes--full--dark.png 275c3c5a33b8ccea00609a92ab0f1e1c84bb38c9
 
-phone/app--settings-recovery-codes--full--light.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+phone/app--settings-recovery-codes--full--light.png 275c3c5a33b8ccea00609a92ab0f1e1c84bb38c9
 
-phone/app--settings-recovery-codes--light.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+phone/app--settings-recovery-codes--light.png 275c3c5a33b8ccea00609a92ab0f1e1c84bb38c9
 
 phone/app--settings-reports--dark.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
 
@@ -1338,9 +1338,9 @@ phone/app--settings-reports--light.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
 
 phone/app--settings-rules--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
 
-phone/app--settings-rules--full--dark.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+phone/app--settings-rules--full--dark.png 275c3c5a33b8ccea00609a92ab0f1e1c84bb38c9
 
-phone/app--settings-rules--full--light.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+phone/app--settings-rules--full--light.png 275c3c5a33b8ccea00609a92ab0f1e1c84bb38c9
 
 phone/app--settings-rules--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
 
