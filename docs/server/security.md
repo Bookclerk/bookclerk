@@ -19,6 +19,10 @@ store sign-ins, the operator token and plugin secrets.
   `BOOKCLERK_AUTH_PASSWORD_FILE` so it stays out of the environment; under
   systemd, as a `bookclerk-auth-password` credential (see
   [Docker](operations.md#run-it)).
+- On macOS, always use the file or the keychain rather than the variable: a
+  plugin can read the environment of your other processes there, Bookclerk's
+  included (see [The macOS profile](../internals/guest-jail.md#the-macos-profile)).
+  The same goes for `BOOKCLERK_OPERATOR_TOKEN`, so leave it unset.
 - To wrap a key that already exists, run
   `bookclerk config master-key wrap`.
 - On a machine with an OS keychain, keep the key there instead:

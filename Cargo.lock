@@ -2605,6 +2605,7 @@ version = "0.1.0"
 dependencies = [
  "landlock",
  "libc",
+ "notify",
  "rand 0.10.5",
  "rappct",
  "seccompiler",

@@ -1186,6 +1186,9 @@ fn build_spec_with_grant(
         inherit_handles: Vec::new(),
         cgroup_dir,
         unix_socket_dirs,
+        // The plugin that holds the output root watches it; no other one does.
+        file_events: role != JailRole::Gateway
+            && local_storage_write_root(plugin, local_output_root).is_some(),
     }
 }
 
@@ -1729,25 +1732,36 @@ entrypoints = ["{entrypoint}"]
     }
 
     fn sqlite_plugin_at(files: &Path) -> DiscoveredPlugin {
-        let key = bookclerk_plugin_catalog::PluginKey::platform(
+        platform_plugin_at(
+            files,
             "bookclerk-plugin-database-sqlite",
             "sqlite",
+            "databaseAdapter",
         )
-        .unwrap();
+    }
+
+    /// A native plugin installed under `files` with a platform receipt, so the
+    /// host treats it as the verified first-party artifact.
+    fn platform_plugin_at(
+        files: &Path,
+        package: &str,
+        id: &str,
+        entrypoint: &str,
+    ) -> DiscoveredPlugin {
+        let key = bookclerk_plugin_catalog::PluginKey::platform(package, id).unwrap();
         let root = files.join("plugins").join(key.fs_id());
         std::fs::create_dir_all(&root).expect("platform plugin dir");
-        let plugin =
-            plugin_with_entrypoint(&root, "sqlite", JailNetworkNeed::None, "databaseAdapter");
+        let plugin = plugin_with_entrypoint(&root, id, JailNetworkNeed::None, entrypoint);
         bookclerk_plugin_catalog::stamp_platform_receipt(
             &plugin.root,
             files,
-            "bookclerk-plugin-database-sqlite",
+            package,
             &plugin.manifest,
             "0.0.0",
         )
-        .expect("stamp platform sqlite");
+        .expect("stamp platform plugin");
         DiscoveredPlugin::try_new(plugin.manifest, plugin.root, plugin.command, Some(files))
-            .expect("stamped platform sqlite")
+            .expect("stamped platform plugin")
     }
 
     /// Diagnostic-transport plan: the jail execs the native command itself.
@@ -1935,6 +1949,52 @@ entrypoints = ["{entrypoint}"]
                 bookclerk_plugin_catalog::PluginProvenance::LocalDevelopment
             );
         }
+    }
+
+    /// The folder watcher needs a service that reports file names from the whole
+    /// disk, so only the guest that holds the output root gets it.
+    #[test]
+    fn only_the_guest_that_holds_the_output_root_gets_file_events() {
+        let files = tempfile::tempdir().expect("tempdir");
+        let install = tempfile::tempdir().expect("tempdir");
+        let helpers = tempfile::tempdir().expect("tempdir");
+        let session = tempfile::tempdir().expect("tempdir");
+        let config = config_at(files.path());
+        let output_root = files.path().join("books");
+        let local = platform_plugin_at(
+            files.path(),
+            "bookclerk-plugin-destination-local",
+            "local",
+            "storage",
+        );
+        let alias =
+            plugin_with_entrypoint(install.path(), "local", JailNetworkNeed::None, "storage");
+        let sqlite = sqlite_plugin_at(files.path());
+        let granted = |plugin: &DiscoveredPlugin, role: JailRole, root: Option<&Path>| {
+            let spec = build_spec_with_grant(
+                plugin,
+                &fronted(plugin, helpers.path()),
+                &config,
+                &plugin_data_dir(&config, plugin).unwrap(),
+                &plugin_scratch_dir(&config, plugin).unwrap(),
+                Some(session.path()),
+                role,
+                Enforcement::Required,
+                None,
+                None,
+                None,
+                root,
+            );
+            assert_eq!(spec.file_events, spec.writes.contains(&output_root));
+            spec.file_events
+        };
+        let root = Some(output_root.as_path());
+        assert!(granted(&local, JailRole::Guest, root));
+        assert!(granted(&local, JailRole::Combined, root));
+        assert!(!granted(&local, JailRole::Gateway, root));
+        assert!(!granted(&local, JailRole::Guest, None));
+        assert!(!granted(&alias, JailRole::Guest, root));
+        assert!(!granted(&sqlite, JailRole::Guest, root));
     }
 
     #[test]
