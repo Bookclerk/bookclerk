@@ -271,7 +271,7 @@ class WorkflowContractTests(unittest.TestCase):
     def test_full_suite_forced_on_main_and_merge_group(self) -> None:
         run = next(s["run"] for s in self.jobs["plan"]["steps"] if "ci-exec.py resolve" in s.get("run", ""))
         self.assertIn('"${{ github.event_name }}" = "merge_group"', run)
-        self.assertIn('"${{ github.ref }}" = "refs/heads/main"', run)
+        self.assertIn('"$GITHUB_REF" = "refs/heads/main"', run)
         self.assertIn("--force-full", run)
         triggers = self.wf.get("on", self.wf.get(True))
         self.assertIn("merge_group", triggers)
@@ -517,7 +517,7 @@ class WorkflowContractTests(unittest.TestCase):
 
     def test_build_only_is_limited_to_main_pushes(self) -> None:
         run = next(s["run"] for s in self.jobs["plan"]["steps"] if "ci-exec.py resolve" in s.get("run", ""))
-        guard = '"${{ github.event_name }}" = "push" ] && [ "${{ github.ref }}" = "refs/heads/main" ]'
+        guard = '"${{ github.event_name }}" = "push" ] && [ "$GITHUB_REF" = "refs/heads/main" ]'
         self.assertIn(guard, run)
         self.assertEqual(run.count("--build-only"), 1)
         self.assertLess(run.index(guard), run.index("--build-only"))
@@ -1077,7 +1077,7 @@ class WorkflowContractTests(unittest.TestCase):
         force = next(line for line in run.splitlines() if "--force-full" not in line and "merge_group\"" in line)
         self.assertEqual(
             force.strip(),
-            'if [ "${{ github.event_name }}" = "merge_group" ] || [ "${{ github.ref }}" = "refs/heads/main" ]'
+            'if [ "${{ github.event_name }}" = "merge_group" ] || [ "$GITHUB_REF" = "refs/heads/main" ]'
             ' || [ "${{ inputs.private-head }}" = "true" ]; then',
         )
         steps = self.jobs["plan"]["steps"]
@@ -1122,8 +1122,11 @@ class DraftDeferredWorkflowTests(unittest.TestCase):
                     self.assertIn("!github.event.pull_request.draft", wf["jobs"]["carry"]["if"])
                 else:
                     self.assertEqual(wf["jobs"][root]["if"], self.GATE)
-                # Every other job depends on the gated one, so none starts on a draft.
+                # Every other job depends on the gated one, so none starts on a draft
+                # (one that only the schedule starts never sees a pull request).
                 for job, body in wf["jobs"].items():
+                    if body.get("if", "").startswith("github.event_name == 'schedule' && "):
+                        continue
                     if job not in (root, "carry"):
                         needs = body.get("needs", [])
                         self.assertIn(root, [needs] if isinstance(needs, str) else needs, job)
@@ -1350,8 +1353,10 @@ class OsvRemediationWorkflowTest(unittest.TestCase):
         self.jobs = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
 
     def test_open_pull_request_stops_the_run(self) -> None:
-        self.assertEqual(self.jobs["bump"]["needs"], "pending")
-        self.assertEqual(self.jobs["bump"]["if"], "needs.pending.outputs.open == 'false'")
+        self.assertEqual(self.jobs["alerts"]["needs"], "pending")
+        self.assertEqual(self.jobs["alerts"]["if"], "needs.pending.outputs.open == 'false'")
+        self.assertEqual(self.jobs["bump"]["needs"], "alerts")
+        self.assertNotIn("if", self.jobs["bump"])
         # The branch `pending` looks for is the one `publish` creates.
         find = next(s["run"] for s in self.jobs["pending"]["steps"] if s.get("id") == "find")
         cpr = next(s for s in self.jobs["publish"]["steps"] if s.get("id") == "cpr")
@@ -1838,9 +1843,10 @@ class DiagnosticsReportKeyTests(unittest.TestCase):
 class DiagnosticsDashboardSecretTests(unittest.TestCase):
     """The dashboard's GitHub App credentials stay in the collector deploy.
 
-    The Worker receives the automation App's client secret and private key
-    for member sign-in; no Bookclerk build may name them, and only the
-    collector deploy may hand the client secret on.
+    The Worker receives a client secret and private key for member sign-in;
+    no Bookclerk build may name them, only the collector deploy may hand
+    them on, and they are never the automation App's, whose key can write to
+    the repository.
     """
 
     WORKER_NAMES = ("GITHUB_APP_CLIENT_SECRET", "GITHUB_APP_PRIVATE_KEY")
@@ -1855,15 +1861,171 @@ class DiagnosticsDashboardSecretTests(unittest.TestCase):
                 for name in self.WORKER_NAMES:
                     self.assertNotIn(name, text, f"{path} names {name}")
 
-    def test_only_the_collector_deploy_receives_the_client_secret(self) -> None:
+    def test_only_the_collector_deploy_receives_the_dashboard_app(self) -> None:
         workflows = REPO / ".github" / "workflows"
         for path in [*workflows.glob("*.yml"), *workflows.glob("*.yaml")]:
-            if path.name == "diagnostics-collector-deploy.yml":
-                continue
             text = path.read_text(encoding="utf-8")
             self.assertNotIn("AUTOMATION_APP_CLIENT_SECRET", text, path.name)
-            for name in self.WORKER_NAMES:
+            if path.name == "diagnostics-collector-deploy.yml":
+                continue
+            for name in (*self.WORKER_NAMES, "DASHBOARD_APP_"):
                 self.assertNotIn(name, text, path.name)
+
+
+class CiTrustTests(unittest.TestCase):
+    """What a job may touch follows from what it runs.
+
+    A run on main can write the cache every later run restores, and a job
+    that names the automation App's key has it in memory from its first
+    step. So writing the cache is a listed exception
+    (docs/contributing/ci.md#who-may-write-the-cache), and the App key is
+    only given to jobs that run this repository's own scripts
+    (docs/contributing/automation.md#where-the-app-key-may-be-used).
+    """
+
+    # Jobs that keep GitHub's default, which writes on main: they build what
+    # main holds and nothing they make is published or signed.
+    DEFAULT_CACHE = frozenset({
+        ("codeql.yml", "analyze"),
+        ("docs-publish.yml", "build"),
+        ("model-packs.yml", "build"),
+    })
+    DEFAULT_CACHE_WORKFLOWS = frozenset({"ci.yml", "mutation.yml"})
+    # Scheduled on main, and runs only apt.
+    WRITES_CACHE = frozenset({("images-publish.yml", "desktop-debs")})
+    # Third-party actions next to the App key: all pinned, none installs a tool.
+    APP_ACTIONS = frozenset({
+        "actions/checkout",
+        "actions/create-github-app-token",
+        "actions/download-artifact",
+        "actions/github-script",
+        "actions/upload-artifact",
+        "peter-evans/create-pull-request",
+        "./.github/actions/api-drift-report",
+        "./.github/actions/osv-remediation-head",
+    })
+    # Commands that fetch or run other people's code.
+    INSTALLERS = re.compile(
+        r"(?<![\w./-])(?:npm|npx|node|corepack|yarn|pnpm|pip3?|pipx|uvx?|venv|cargo|rustup|docker|podman"
+        r"|apt|apt-get|brew|make|wrangler|wget)(?=\s+[\w.-])|\bcurl\b[^\n]*\|"
+    )
+    # Expressions whose value is a commit id, a number or a fixed word, so
+    # pasting it into a script can't change the script.
+    SAFE_EXPRESSIONS = frozenset({
+        "github.event_name", "github.sha", "github.run_id", "github.repository", "runner.os", "runner.arch",
+        "inputs.private-head",
+        "github.event.pull_request.head.sha", "github.event.pull_request.base.sha",
+        "github.event.merge_group.base_sha",
+        "steps.shas.outputs.base", "steps.shas.outputs.head",
+    })
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.workflows = {
+            path.name: yaml.safe_load(path.read_text(encoding="utf-8"))
+            for path in sorted((REPO / ".github" / "workflows").glob("*.y*ml"))
+        }
+        cls.actions = {
+            str(path.parent.relative_to(REPO)): yaml.safe_load(path.read_text(encoding="utf-8"))
+            for root in (".github/actions", ".clusterfuzzlite/actions")
+            for path in sorted((REPO / root).glob("*/action.yml"))
+        }
+
+    def each_job(self) -> list[tuple[str, str, dict]]:
+        return [(name, job, body) for name, wf in self.workflows.items() for job, body in wf["jobs"].items()]
+
+    def each_script(self) -> list[tuple[str, str]]:
+        jobs = [(f"{name} {job}", body) for name, job, body in self.each_job()]
+        jobs += [(name, action["runs"]) for name, action in self.actions.items()]
+        return [(where, step["run"]) for where, body in jobs for step in body.get("steps", []) if "run" in step]
+
+    def test_writing_the_cache_is_a_listed_exception(self) -> None:
+        seen = set()
+        for name, job, body in self.each_job():
+            mode = body.get("cache-mode", self.workflows[name].get("cache-mode"))
+            with self.subTest(workflow=name, job=job):
+                if name in self.DEFAULT_CACHE_WORKFLOWS or (name, job) in self.DEFAULT_CACHE:
+                    self.assertIn(mode, (None, "none"))
+                    seen.add((name, job))
+                elif (name, job) in self.WRITES_CACHE:
+                    self.assertEqual(mode, "write")
+                    seen.add((name, job))
+                else:
+                    self.assertIn(mode, ("none", "read"))
+        self.assertLessEqual(self.DEFAULT_CACHE | self.WRITES_CACHE, seen)
+
+    def test_a_job_that_publishes_or_signs_restores_no_cache(self) -> None:
+        """A cache can hold a file for any path, so it decides what the job runs."""
+        for name, job, body in self.each_job():
+            if name == "ci.yml":
+                continue
+            granted = body.get("permissions", self.workflows[name].get("permissions")) or {}
+            self.assertIsInstance(granted, dict, f"{name} {job}")
+            writes = {scope for scope, level in granted.items() if level == "write"}
+            if (name, job) == ("osv-remediate.yml", "verify"):
+                writes.discard("actions")  # ci.yml's fail-fast cancels the run.
+            if (name, job) == ("codeql.yml", "analyze"):
+                writes.discard("security-events")  # Uploads its own findings.
+            text = yaml.safe_dump({k: v for k, v in body.items() if k != "secrets"})
+            secrets = set(re.findall(r"secrets\.(\w+)", text)) - {"GITHUB_TOKEN"}
+            if writes or secrets:
+                with self.subTest(workflow=name, job=job, writes=sorted(writes), secrets=sorted(secrets)):
+                    self.assertEqual(body.get("cache-mode", self.workflows[name].get("cache-mode")), "none")
+
+    def test_a_job_without_a_cache_does_not_ask_for_one(self) -> None:
+        """GitHub refuses the request with a warning on every run."""
+        for name, job, body in self.each_job():
+            if body.get("cache-mode", self.workflows[name].get("cache-mode")) != "none":
+                continue
+            for step in body.get("steps", []):
+                uses = str(step.get("uses", "")).split("@")[0]
+                with self.subTest(workflow=name, job=job, uses=uses):
+                    self.assertNotRegex(uses, r"^actions/cache|/cargo-cache|/install-capnproto$")
+                    if uses == APT_DEBS_ACTION:
+                        self.assertEqual(step["with"].get("cache"), "false")
+
+    def test_the_app_key_sits_next_to_our_own_scripts_only(self) -> None:
+        found = 0
+        for name, job, body in self.each_job():
+            if "AUTOMATION_APP_" not in yaml.safe_dump(body):
+                continue
+            found += 1
+            with self.subTest(workflow=name, job=job):
+                self.assertNotIn("container", body)
+                self.assertNotIn("services", body)
+                for step in body["steps"]:
+                    uses = str(step.get("uses", "")).split("@")[0]
+                    if uses:
+                        self.assertIn(uses, self.APP_ACTIONS)
+                    if uses == "actions/checkout":
+                        self.assertNotIn("pull_request", str(step["with"].get("ref", "")))
+                    for line in step.get("run", "").splitlines():
+                        if not line.lstrip().startswith("#"):
+                            self.assertNotRegex(line, self.INSTALLERS)
+        self.assertGreater(found, 10)
+        for action in ("api-drift-report", "osv-remediation-head"):
+            for step in self.actions[f".github/actions/{action}"]["runs"]["steps"]:
+                if "uses" in step:
+                    self.assertIn(step["uses"].split("@")[0], self.APP_ACTIONS)
+                self.assertNotRegex(step.get("run", ""), self.INSTALLERS)
+
+    def test_the_installer_pattern_sees_installers(self) -> None:
+        for line in ("npm ci", "  npx wrangler deploy", "python3 -m venv x", '"$V/bin/pip" install y; uv lock', "curl -s x | sh"):
+            self.assertRegex(line, self.INSTALLERS)
+        for line in ("python3 scripts/tool_versions.py npm-dirs x", "curl -fsS -X DELETE \\", "echo no-npm"):
+            self.assertNotRegex(line, self.INSTALLERS)
+
+    def test_scripts_take_values_from_the_environment(self) -> None:
+        """Text pasted into a script by an expression is run as part of it."""
+        for where, run in self.each_script():
+            for expression in re.findall(r"\$\{\{\s*(.*?)\s*\}\}", run, re.DOTALL):
+                self.assertIn(expression, self.SAFE_EXPRESSIONS, where)
+
+    def test_no_checkout_leaves_its_token_behind(self) -> None:
+        for name, job, body in self.each_job():
+            for step in body.get("steps", []):
+                if str(step.get("uses", "")).startswith("actions/checkout@"):
+                    self.assertIs((step.get("with") or {}).get("persist-credentials"), False, f"{name} {job}")
 
 
 class ScriptTestAnnotationTests(unittest.TestCase):

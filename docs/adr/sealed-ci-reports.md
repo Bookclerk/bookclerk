@@ -1,6 +1,6 @@
 # ADR: Private CI reports are kept by the diagnostics collector
 
-- **Status:** Accepted (decided with the maintainer on 2026-12-03); upload limits extended by [Diagnostics MCP server](diagnostics-mcp.md) (archives also unpack to at most 32 MiB and hold at most 1,000 files); which reports are kept, for how long, and the daily caps amended by [Sealed report lifetimes](sealed-report-lifetimes.md)
+- **Status:** Accepted (decided with the maintainer on 2026-12-03); upload limits extended by [Diagnostics MCP server](diagnostics-mcp.md) (archives also unpack to at most 32 MiB and hold at most 1,000 files); which reports are kept, for how long, and the daily caps amended by [Sealed report lifetimes](sealed-report-lifetimes.md); since 2026-12-25 the triage job hands its output to a separate `file` job, also as a `fuzz-crashes` report, and that job sends the `fuzz-triage` report and files the drafts, so the job that runs the fuzzers never holds the App key ([where the App key may be used](../contributing/automation.md#where-the-app-key-may-be-used))
 - **Date:** 2026-12-03
 - **Related:** [Security advisory automation](security-advisory-automation.md),
   [Untrusted-input fuzzing](untrusted-input-fuzzing.md),

@@ -29,9 +29,10 @@ it never checks out or runs pull request code
 - ``recheck-targets`` (the recheck run's first job, which runs no pull
   request code): picks those pull requests and their merge commits.
 - ``approve`` (``issue_comment`` ``edited``): when a user ticks that
-  checkbox, or replies ``@<app> approve-visuals`` (for someone without write
-  access), checks that they are a maintainer or in the ``visual-reviewers``
-  team and that the pull request is open, tags the set
+  checkbox, or replies ``@<app> approve-visuals <set>`` (for someone without
+  write access), checks that they are a maintainer or in the ``visual-reviewers``
+  team, that the pull request is open and that the set is the one
+  ``pending/pr-<number>`` holds, tags the set
   ``approved/<commit>`` so it is kept, and on the pull request's branch
   locks the screenshots the set changed to it, leaving every other lock
   entry alone so the approval merges with others (or, for a fork, tells the
@@ -102,6 +103,13 @@ RECHECK_TARGETS_FILE = "targets.json"
 #: A recheck run uploads each pull request's ``ui-visual`` artifact under
 #: this prefix followed by the pull request number.
 RECHECK_ARTIFACT_PREFIX = "ui-visual-"
+
+#: The recheck run's job and step that upload ``RECHECK_TARGETS``.
+RECHECK_TARGETS_JOB = ("Pick the pull requests to recheck", "Upload the targets")
+
+#: The recheck run's job (the pull request number follows) and step that
+#: upload a pull request's ``RECHECK_ARTIFACT_PREFIX`` artifact.
+RECHECK_SET_JOB = ("Recheck #", "Upload the visual results")
 
 #: The file the CI job writes once the recording run passed; a set from a
 #: run whose recording failed (an axe-core violation) is incomplete.
@@ -310,6 +318,23 @@ def is_approved(send: Transport, baselines: str, commit: str) -> bool:
         raise BotError(f"approved tag: HTTP {status}")
     target = vb._json_object(data, "tag ref").get("object")
     return isinstance(target, dict) and target.get("sha") == commit
+
+
+def pending_set(send: Transport, baselines: str, number: int) -> str | None:
+    """The set commit ``pending/pr-<number>`` holds, or ``None`` without one.
+
+    # Errors
+    ``BotError`` when GitHub answers neither the branch nor 404.
+    """
+    status, data = send(
+        "GET", f"repos/{baselines}/git/ref/heads/pending/pr-{number}", None
+    )
+    if status == 404:
+        return None
+    if status != 200:
+        raise BotError(f"pending branch: HTTP {status}")
+    target = vb._json_object(data, "branch ref").get("object")
+    return _sha_of(target)
 
 
 def file_at(send: Transport, repository: str, path: str, sha: str, what: str) -> bytes:
@@ -668,6 +693,16 @@ def propose_rechecked(
     base, targets = vb.parse_targets(raw[: vb.MAX_DOCUMENT_BYTES + 1])
     if base != run.get("head_sha"):
         raise BotError("recheck targets were planned for another commit")
+    run_id = run.get("id")
+    if type(run_id) is not int:
+        raise BotError("recheck run has no id")
+    # The run's jobs run several pull requests' code, and any of them can
+    # upload under any name: take only what the right job uploaded.
+    of_run = f"repos/{repository}/actions/runs/{run_id}"
+    jobs = call(send, "GET", f"{of_run}/jobs?per_page=100")
+    artifacts = call(send, "GET", f"{of_run}/artifacts?per_page=100")
+    if not vb.uploaded_by(jobs, artifacts, *RECHECK_TARGETS_JOB, RECHECK_TARGETS):
+        raise BotError("recheck targets were not uploaded by the job that picks them")
     done = []
     for target in targets:
         number = target.number
@@ -687,6 +722,10 @@ def propose_rechecked(
         recorded = artifact / f"{RECHECK_ARTIFACT_PREFIX}{number}"
         if not (recorded / RECORD_COMPLETE).is_file():
             done.append(f"#{number}: no complete recorded set")
+            continue
+        job, step = RECHECK_SET_JOB
+        if not vb.uploaded_by(jobs, artifacts, f"{job}{number}", step, recorded.name):
+            done.append(f"#{number}: its set was not uploaded by its own job")
             continue
         lock = approved_entries(
             send,
@@ -1123,13 +1162,13 @@ def approve(
     command = vb.parse_command(raw, bot_login)
     if command is None:
         return "not an approval"
-    number, sender = command
+    number, sender, named = command
     reply_id = vb._json_object(raw, "event")["comment"]["id"]  # type: ignore[index]
     # A reply is far from the bot's comment, so the outcome goes on the
     # reply too: a reaction now, and the outcome as a reply when done.
     react(write, repository, reply_id, "eyes")
     outcome = approve_by_reply(
-        env, send, write, baselines_write, number, sender, bot_login
+        env, send, write, baselines_write, number, sender, named, bot_login
     )
     call(
         write,
@@ -1167,9 +1206,13 @@ def approve_by_reply(
     baselines_write: Transport,
     number: int,
     sender: str,
+    named: str,
     bot_login: str,
 ) -> str:
     """Approves the set the bot's latest comment on ``number`` proposes.
+
+    ``named`` is the set the reply names; it must be that one, or the
+    comment changed after the sender looked at it.
 
     # Returns
     The outcome, for the log and the reply.
@@ -1185,6 +1228,16 @@ def approve_by_reply(
     match = vb.MARKER.match(body)
     if match is None or vb.checkbox(match.group(1), False) not in body:
         return "Not approved: no proposed set to approve."
+    if named != match.group(2)[: vb.SET_DIGITS]:
+        why = (
+            "the comment shows other screenshots than the reply names"
+            if named
+            else "the reply does not say which screenshots"
+        )
+        return (
+            f"Not approved: {why}. Check the comment, then reply "
+            f"`{vb.approve_command(bot_login, match.group(2))}`."
+        )
     approval = vb.Approval(number, comment_id, sender, match.group(1), match.group(2))
     return finish_approval(env, send, write, baselines_write, approval, body, body)
 
@@ -1236,6 +1289,13 @@ def finish_approval(
     # get a new comment and the rest stay approved.
     if pull.get("state") != "open" or not isinstance(pull_head, dict):
         return refuse("Not approved: the pull request is no longer open.")
+    # Anyone with write access can edit the bot's comment, and so point its
+    # marker at any commit: only what the bot last pushed for this pull
+    # request can be approved here.
+    if pending_set(baselines_write, baselines, approval.number) != approval.set_commit:
+        return refuse(
+            "Not approved: this is not the set last proposed for this pull request."
+        )
     call(
         baselines_write,
         "POST",

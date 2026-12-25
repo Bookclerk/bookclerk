@@ -82,6 +82,7 @@ jobs:
   # with `!cancelled()` or `always()` and checks its needs' results itself.
   carry:
     name: Look for a visual approval commit
+    cache-mode: none
     if: github.event_name == 'pull_request' && !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name != ''
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -312,6 +313,7 @@ jobs:
 
   publish:
     name: publish ${{ matrix.model }}
+    cache-mode: none
     needs: build
     # From main only, and only from the repository the pins name: a fork
     # builds and checks but has nowhere pinned to publish to.
@@ -370,6 +372,7 @@ jobs:
 
   attest:
     name: attest ${{ matrix.model }}
+    cache-mode: none
     needs: [build, publish]
     if: >-
       !cancelled() && needs.build.result == 'success' && needs.publish.result == 'success'
