@@ -98,9 +98,16 @@ export interface PlayerDeps {
    * @param editionId - The edition marked.
    * @param positionMs - The place, in milliseconds on its timeline.
    * @param title - The listener's note; may be empty.
+   * @param language - The language the place is measured in; `null` when
+   *   there is no choice of languages, or it is not known.
    * @returns The stored bookmark.
    */
-  addBookmark(editionId: string, positionMs: number, title: string): Promise<Bookmark>;
+  addBookmark(
+    editionId: string,
+    positionMs: number,
+    title: string,
+    language: string | null,
+  ): Promise<Bookmark>;
   /**
    * `DELETE /api/playback/bookmarks/{id}`.
    *
@@ -183,9 +190,11 @@ export interface PlayerDeps {
    *
    * @param id - The bookmark.
    * @param title - Its new note; may be empty.
+   * @param language - The language playing, on whose timeline the answer
+   *   places it.
    * @returns The stored bookmark.
    */
-  editBookmark(id: string, title: string): Promise<Bookmark>;
+  editBookmark(id: string, title: string, language: string | null): Promise<Bookmark>;
 }
 
 /** What is being played, as the caller knows it. */
@@ -1445,7 +1454,10 @@ export class Player {
     editionId = this.state.target?.editionId,
   ): Promise<void> {
     if (editionId === undefined) return;
-    const bookmark = await this.deps.addBookmark(editionId, positionMs, title);
+    // Each language has a timeline of its own, so the place goes with the
+    // one that plays. Which one another book played is not known here.
+    const language = this.state.target?.editionId === editionId ? this.state.language : null;
+    const bookmark = await this.deps.addBookmark(editionId, positionMs, title, language);
     this.bookmarkEdits += 1;
     if (this.state.target?.editionId !== editionId) return;
     const others = this.state.bookmarks.filter((known) => known.id !== bookmark.id);
@@ -1461,7 +1473,7 @@ export class Player {
    * @param title - The new note; may be empty.
    */
   async editBookmark(id: string, title: string): Promise<void> {
-    const stored = await this.deps.editBookmark(id, title);
+    const stored = await this.deps.editBookmark(id, title, this.state.language);
     this.bookmarkEdits += 1;
     this.set({
       bookmarks: this.state.bookmarks.map((known) => (known.id === id ? stored : known)),

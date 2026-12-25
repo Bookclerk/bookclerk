@@ -51092,6 +51092,16 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "language",
+            "in": "query",
+            "description": "The language to describe, one of the manifest's `languages`; one\nthe copy does not hold reads as left out.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "es"
           }
         ],
         "responses": {
@@ -51101,6 +51111,19 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/BookmarksJson"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The language is not 2 or 3 lowercase letters.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "language must be 2 or 3 lowercase letters"
                 }
               }
             }
@@ -51304,7 +51327,7 @@
             }
           },
           "400": {
-            "description": "The position is past sixty days, or the title is too long or has control characters. As `text/plain`, when the body is not syntactically valid JSON.",
+            "description": "The position is past sixty days, the title is too long or has control characters, or the language is not 2 or 3 lowercase letters. As `text/plain`, when the body is not syntactically valid JSON.",
             "content": {
               "application/json": {
                 "schema": {
@@ -51542,7 +51565,7 @@
         "tags": [
           "Playback"
         ],
-        "summary": "Changes one of the caller's bookmarks.",
+        "summary": "Changes one of the caller's bookmarks. The answer's place is on the\ntimeline of the language the caller plays, or where the bookmark was\nmade when it has no counterpart there.",
         "operationId": "put_bookmark",
         "parameters": [
           {
@@ -51577,7 +51600,7 @@
             }
           },
           "400": {
-            "description": "The position is past sixty days, or the title is too long or has control characters. As `text/plain`, when the body is not syntactically valid JSON.",
+            "description": "The position is past sixty days, the title is too long or has control characters, or the language is not 2 or 3 lowercase letters. As `text/plain`, when the body is not syntactically valid JSON.",
             "content": {
               "application/json": {
                 "schema": {
@@ -74493,6 +74516,14 @@
             ],
             "description": "The new note; an empty string clears it.",
             "example": "The storm breaks"
+          },
+          "language": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The language `position_ms` is measured in, and the answer's place is\nto be told in; left out, as for a new bookmark. It alone changes\nnothing.",
+            "example": "en"
           }
         },
         "additionalProperties": false
@@ -74521,9 +74552,17 @@
           "position_ms": {
             "type": "integer",
             "format": "int64",
-            "description": "The marked place, in milliseconds from the edition's start.",
+            "description": "The marked place, in milliseconds from the edition's start, on the\ntimeline of `language`: one made in another language is at the same\npoint of the same chapter.",
             "example": 754000,
             "minimum": 0
+          },
+          "language": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The language `position_ms` is measured in (`en`); null when the\nedition's copy has no choice of languages.",
+            "example": null
           },
           "title": {
             "type": "string",
@@ -74549,7 +74588,7 @@
             "items": {
               "$ref": "#/components/schemas/BookmarkJson"
             },
-            "description": "The caller's bookmarks in the edition, in timeline order."
+            "description": "The caller's bookmarks in the edition, in timeline order, less\nthose with no counterpart in the language listed."
           }
         }
       },
@@ -85712,6 +85751,14 @@
             "type": "string",
             "description": "A note for it, at most 200 bytes, no control characters; empty\nwhen left out.",
             "example": "The storm"
+          },
+          "language": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The language `position_ms` was measured in, one of the manifest's\n`languages`; left out, the one the caller's web player plays the\nedition in now, else the one a new session would play.",
+            "example": "en"
           }
         },
         "additionalProperties": false
@@ -90802,7 +90849,7 @@
             "items": {
               "$ref": "#/components/schemas/TrackJson"
             },
-            "description": "The tracks in play order; empty when not playable. A session's\nanswer adds the stream paths."
+            "description": "The tracks in play order, those of `language` when each language\nhas files of its own; empty when not playable. A session's answer\nadds the stream paths."
           },
           "progress": {
             "oneOf": [
@@ -90820,7 +90867,7 @@
             "items": {
               "$ref": "#/components/schemas/BookmarkJson"
             },
-            "description": "The caller's bookmarks, in timeline order."
+            "description": "The caller's bookmarks on the timeline of `language`, in timeline\norder. One made in another language is at the same point of the same\nchapter, and left out when the two languages' chapters do not match."
           },
           "chapters": {
             "type": "array",
@@ -90834,7 +90881,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The languages the caller can choose between (normalized codes,\n`en`), the files' default first: only when this node's copy holds\na stream per language; empty otherwise, and a player shows no\nchoice.",
+            "description": "The languages the caller can choose between (normalized codes,\n`en`), the files' default first: only when this node's copy holds\na stream per language or was written once per language; empty\notherwise, and a player shows no choice.",
             "example": [
               "en",
               "es"
@@ -97877,7 +97924,7 @@
               "string",
               "null"
             ],
-            "description": "The language the session plays, one of `languages`; null when the\nfiles hold one stream each. Read the manifest with this `language`\nfor the chapters it plays.",
+            "description": "The language the session plays, one of `languages`; null when there\nis no choice. Read the manifest with this `language`\nfor the chapters it plays.",
             "example": "es"
           },
           "languages": {

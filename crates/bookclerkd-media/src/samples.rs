@@ -243,10 +243,10 @@ pub(crate) async fn get_edition_sample(
         .edition_audio_files(&edition.edition_id)
         .await
         .map_err(failed)?;
-    // A copy with a stream per language is sampled in the language a
-    // player opens it in: the one the listener's position is in, else the
-    // edition's own, else the default stream's.
-    let languages = CopyLanguages::of(&files, &destination_id, &keys);
+    // A copy in several languages is sampled in the language a player
+    // opens it in: the one the listener's position is in, else the
+    // edition's own, else the default one's.
+    let languages = CopyLanguages::of_plan(&files, &plan, &destination_id);
     let progress = if languages.languages().is_empty() {
         None
     } else {
@@ -265,6 +265,14 @@ pub(crate) async fn get_edition_sample(
         &[],
         edition.language.as_deref(),
     );
+    // That language's own files, where the copy was written once per
+    // language.
+    let (tracks, digest) = plan
+        .playing_in(&destination_id, language.as_deref())
+        .ok_or_else(no_sample)?;
+    let digest = digest.to_owned();
+    let keys: Vec<String> = tracks.iter().map(|track| track.key.clone()).collect();
+    let track_key = keys.first().cloned().ok_or_else(no_sample)?;
     let copy = SampledCopy {
         library: &library,
         edition: &edition,
@@ -272,7 +280,6 @@ pub(crate) async fn get_edition_sample(
         keys: &keys,
         languages: &languages,
     };
-    let digest = plan.digest(&destination_id).unwrap_or_default().to_owned();
     // What the cut depends on names it in the cache.
     let cache_key = |start_ms: u64, track: Option<u32>| {
         format!(
@@ -332,7 +339,7 @@ pub(crate) async fn get_edition_sample(
         .iter()
         .find(|file| file.destination == destination_id && file.storage_key == track_key);
     let decoded = file.and_then(|file| worker_stream(&file.streams));
-    let playing = if languages.languages().is_empty() {
+    let playing = if languages.languages().is_empty() || languages.written_per_language() {
         language.as_deref()
     } else {
         decoded.and_then(|stream| stream.language.as_deref())

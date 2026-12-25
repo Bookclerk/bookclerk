@@ -193,10 +193,11 @@ function world(
   const audio = new FakeAudio();
   const clock = { now: 0 };
   const opened: string[] = [];
-  // The language each open and each manifest read asked for.
-  const asked: { open: (string | null)[]; manifest: (string | null)[] } = {
+  // The language each open, manifest read and bookmark edit named.
+  const asked: Record<"open" | "manifest" | "edit", (string | null)[]> = {
     open: [],
     manifest: [],
+    edit: [],
   };
   const synced: { id: string; report: PlaybackReport }[] = [];
   const closed: { id: string; report: PlaybackReport; keepalive: boolean }[] = [];
@@ -288,11 +289,12 @@ function world(
       if (failures.close) throw failures.close;
       return { progress: progress(report.position_ms), finished_now: false };
     },
-    addBookmark: async (editionId, positionMs, title) => {
+    addBookmark: async (editionId, positionMs, title, language) => {
       const bookmark: Bookmark = {
         id: `b${positionMs}`,
         edition_id: editionId,
         position_ms: positionMs,
+        language,
         title,
         created_at: "2026-11-19T10:00:00Z",
       };
@@ -319,7 +321,8 @@ function world(
     hasVolume: true,
     loadVolume: () => "0.5",
     saveVolume: (volume) => void volumes.push(volume),
-    editBookmark: async (id, title) => {
+    editBookmark: async (id, title, language) => {
+      asked.edit.push(language);
       const at = bookmarks.findIndex((bookmark) => bookmark.id === id);
       bookmarks[at] = { ...bookmarks[at], title };
       return bookmarks[at];
@@ -334,6 +337,7 @@ function world(
     clock,
     opened,
     asked,
+    bookmarks,
     synced,
     closed,
     finished,
@@ -973,6 +977,18 @@ describe("Player", () => {
       [5000, ""],
       [60_000, "The blue door"],
     ]);
+  });
+
+  it("sends the language that plays with a bookmark", async () => {
+    const w = world({ languages: ["en", "es"] });
+    await w.player.play(TARGET);
+    w.audio.ready(600);
+    await settle();
+    await w.player.addBookmark("La puerta", 60_000);
+    await w.player.addBookmark("Elsewhere", 7000, "ed0");
+    await w.player.editBookmark("b60000", "La puerta azul");
+    expect(w.bookmarks.map((mark) => mark.language)).toEqual([undefined, "en", null]);
+    expect(w.asked.edit).toEqual(["en"]);
   });
 
   it("changes speed, remembers it and applies it to the element", async () => {

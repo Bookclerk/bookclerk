@@ -1528,6 +1528,218 @@ async fn a_language_a_copy_does_not_hold_is_not_found_whatever_the_files_type() 
     }
 }
 
+/// An app plays the file of the patron's language where the copy has one
+/// per language, and sees each bookmark on the timeline it plays, by the
+/// time it was shown (#1969, #1976).
+#[tokio::test]
+async fn apps_play_a_language_s_own_file_and_place_bookmarks_in_it() {
+    use bookclerk_library::{AudioStream, ChapterLanguage, FileProbe};
+    const ES: &str = "Ann Author/First/First (es).mp3";
+    let world = world().await;
+    let spanish_bytes: Vec<u8> = audio().into_iter().rev().collect();
+    std::fs::write(world._out.path().join(ES), &spanish_bytes).unwrap();
+    let owner = world
+        .store
+        .edition_file("local", KEY)
+        .await
+        .unwrap()
+        .unwrap()
+        .owner;
+    let copy = bookclerk_config::OutputCopy::parse("mp3:64k").unwrap();
+    let writer = bookclerk_library::AcquireWriter::for_run();
+    for (key, role, language) in [(KEY, FileRole::Audio, "en"), (ES, FileRole::Part, "es")] {
+        world
+            .store
+            .record_run_edition_file(
+                "local",
+                key,
+                &owner,
+                role,
+                Some(&copy),
+                Some(language),
+                None,
+                &writer,
+            )
+            .await
+            .unwrap();
+        // The first file's record was there before this write took it over.
+        assert!(world
+            .store
+            .set_written_file_language("local", key, &owner, &writer, Some(language))
+            .await
+            .unwrap());
+        assert!(world
+            .store
+            .set_edition_file_probe(
+                "local",
+                key,
+                &owner,
+                &FileProbe {
+                    content_type: "audio/mpeg".into(),
+                    bitrate_kbps: None,
+                    lossless: false,
+                    source_store: None,
+                },
+                &[AudioStream {
+                    language: Some(language.into()),
+                    is_default: true,
+                    duration_ms: Some(36_000_000),
+                    ..AudioStream::default()
+                }],
+            )
+            .await
+            .unwrap());
+    }
+    for (titles, second_ms, language) in [
+        (["One", "Two"], 1_800_000, ChapterLanguage::Edition),
+        (["Uno", "Dos"], 900_000, ChapterLanguage::Other("es".into())),
+    ] {
+        let list = ChapterList::new(
+            titles
+                .into_iter()
+                .zip([0, second_ms])
+                .map(|(title, start_ms)| ChapterInput {
+                    title: title.into(),
+                    start_ms,
+                    depth: 0,
+                })
+                .collect(),
+            ChapterCheck::Strict,
+        )
+        .unwrap();
+        world
+            .store
+            .record_chapter_claim(
+                &world.item,
+                &ChapterClaimWrite {
+                    source: ChapterSource::Processed { input: None },
+                    list,
+                    runtime_ms: Some(36_000_000),
+                    language,
+                },
+            )
+            .await
+            .unwrap();
+    }
+    world
+        .store
+        .resolve_edition_chapters(&world.item)
+        .await
+        .unwrap();
+    let (access, _) = sign_in(&world).await;
+    let uri = format!("/player/api/me/item/{}/bookmark", world.item);
+    let file = format!("/player/api/items/{}/file/0", world.item);
+
+    // Nothing heard yet: the app plays English, and marks an English time.
+    let heard = send(&world, Method::GET, &file, As::Card(&access), None, &[]).await;
+    assert_eq!(heard.bytes, audio());
+    let added = send(
+        &world,
+        Method::POST,
+        &uri,
+        As::Card(&access),
+        Some(json!({ "time": 5220, "title": "The door" })),
+        &[],
+    )
+    .await;
+    assert_eq!(added.status, StatusCode::OK, "{:?}", added.json());
+
+    // Then the patron listens in Spanish on the web.
+    let opened = send(
+        &world,
+        Method::POST,
+        "/api/playback/sessions",
+        As::Cookie(&world.riley_cookie),
+        Some(json!({ "edition_id": world.item, "language": "es" })),
+        &[],
+    )
+    .await;
+    assert_eq!(opened.status, StatusCode::OK, "{:?}", opened.json());
+    let session = opened.json()["session_id"].as_str().unwrap().to_owned();
+    let closed = send(
+        &world,
+        Method::POST,
+        &format!("/api/playback/sessions/{session}/close"),
+        As::Cookie(&world.riley_cookie),
+        Some(json!({ "position_ms": 60_000, "listened_ms": 1_000 })),
+        &[],
+    )
+    .await;
+    assert_eq!(closed.status, StatusCode::OK, "{:?}", closed.json());
+    let heard = send(&world, Method::GET, &file, As::Card(&access), None, &[]).await;
+    assert_eq!(heard.status, StatusCode::OK);
+    assert_eq!(heard.bytes, spanish_bytes, "the Spanish file");
+    let play = send(
+        &world,
+        Method::POST,
+        &format!("/player/api/items/{}/play", world.item),
+        As::Card(&access),
+        Some(json!({})),
+        &[],
+    )
+    .await
+    .json();
+    assert_eq!(play["audioTracks"].as_array().unwrap().len(), 1);
+    let url = play["audioTracks"][0]["contentUrl"].as_str().unwrap();
+    let streamed = send(
+        &world,
+        Method::GET,
+        &format!("/player{url}"),
+        As::Card(&access),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(streamed.bytes, spanish_bytes);
+
+    // A tenth into "Two" is a tenth into "Dos", and the app names the
+    // bookmark by that time from here on.
+    let listed = send(
+        &world,
+        Method::GET,
+        "/player/api/me",
+        As::Card(&access),
+        None,
+        &[],
+    )
+    .await
+    .json();
+    assert_eq!(listed["bookmarks"][0]["time"], 4410.0, "{listed}");
+    let renamed = send(
+        &world,
+        Method::PATCH,
+        &uri,
+        As::Card(&access),
+        Some(json!({ "time": 4410, "title": "La puerta" })),
+        &[],
+    )
+    .await;
+    assert_eq!(renamed.status, StatusCode::OK, "{:?}", renamed.json());
+    assert_eq!(renamed.json()["time"], 4410.0);
+    assert_eq!(renamed.json()["title"], "La puerta");
+    let gone = send(
+        &world,
+        Method::DELETE,
+        &format!("{uri}/4410"),
+        As::Card(&access),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(gone.status, StatusCode::OK);
+    let listed = send(
+        &world,
+        Method::GET,
+        "/player/api/me",
+        As::Card(&access),
+        None,
+        &[],
+    )
+    .await
+    .json();
+    assert_eq!(listed["bookmarks"], json!([]));
+}
+
 #[tokio::test]
 async fn apps_hear_the_language_the_patron_last_listened_in() {
     use bookclerk_library::{AudioStream, ChapterLanguage, FileProbe};

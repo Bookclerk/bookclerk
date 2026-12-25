@@ -22,7 +22,7 @@ use bookclerk_control_plane::{
 };
 use bookclerk_library::ChangeOrigin;
 use bookclerk_library::{
-    Bookmark, ChapterSpan, EditionProgress, EditionProgressEdit, LibraryError, LibraryStore,
+    BookmarkPlace, ChapterSpan, EditionProgress, EditionProgressEdit, LibraryError, LibraryStore,
     NewPlaybackSession, OfflineListening, OutsideSession, PlaybackMs,
     PlaybackSession as StoredSession, PlaybackSync, PlayedCopy, PlayerItem, PlayerKind,
     ProgressEvent, StatsZone, WorkScope,
@@ -51,6 +51,7 @@ use super::catalog::{
 use super::sign_in::read_body;
 use super::{ok, Patron, PlayerError, PlayerResult};
 use crate::api::AppState;
+use crate::bookmark_places::{app_bookmarks, heard_here, PlacedBookmark};
 use crate::node_api::copies::serve_file;
 use crate::node_api::uploads::owner_destinations;
 use crate::playback::{playable_here, store_progress, track_content_type, STREAM_IDLE_SECS};
@@ -199,10 +200,13 @@ pub(crate) async fn plan_tracks(
         tracing::warn!(error = %err, route, "no output destination to play from");
         PlayerError::unavailable()
     })?;
-    let Some((destination, tracks)) = playable_here(&plan, &destinations) else {
+    let Some((destination, _)) = playable_here(&plan, &destinations) else {
         return Ok(None);
     };
-    let Some(digest) = plan.digest(&destination.id) else {
+    let app = app_language(patron, &plan, &destination.id, route).await?;
+    // The language's own files, where the copy was written once per
+    // language.
+    let Some((tracks, digest)) = plan.playing_in(&destination.id, app.language.as_deref()) else {
         return Ok(None);
     };
     let keys: Vec<String> = tracks.iter().map(|t| t.key.clone()).collect();
@@ -220,16 +224,11 @@ pub(crate) async fn plan_tracks(
         .collect();
     let runtime_ms = item.runtime_minutes.map(|m| m.saturating_mul(60_000));
     let mut durations = track_durations_ms(&sizes, runtime_ms);
-    // A file with a stream per language lasts as long as the stream the
-    // app hears.
-    let app = app_language(patron, &item.edition_id, &destination.id, &keys, route).await?;
+    // A file of a copy in several languages lasts as long as the stream
+    // the app hears.
     if let Some(language) = app.language.as_deref() {
         for (index, duration) in durations.iter_mut().enumerate() {
-            if let Some(ms) = app
-                .languages
-                .stream_for(index, Some(language))
-                .and_then(|stream| stream.duration_ms)
-            {
+            if let Some(ms) = app.languages.track_ms(index, language) {
                 *duration = ms;
             }
         }
@@ -393,12 +392,17 @@ pub(crate) fn progress_wire(user_id: i64, progress: EditionProgress) -> MediaPro
     }
 }
 
-/// A bookmark as apps read it.
-pub(crate) fn bookmark_wire(bookmark: Bookmark) -> BookmarkWire {
+/// A bookmark as apps read it, at its place on the timeline they play.
+pub(crate) fn bookmark_wire(placed: PlacedBookmark) -> BookmarkWire {
+    let PlacedBookmark {
+        bookmark,
+        position,
+        language: _,
+    } = placed;
     BookmarkWire {
         library_item_id: bookmark.edition_id,
         title: bookmark.title,
-        time: ms_to_secs(bookmark.position.get()),
+        time: ms_to_secs(position.get()),
         created_at: bookmark.created_at.timestamp_millis(),
     }
 }
@@ -584,11 +588,16 @@ async fn moved_start(
     else {
         return Ok(None);
     };
-    let stored = patron
-        .library
-        .edition_progress_on(patron.user_id(), edition_id, planned.played())
-        .await
-        .map_err(failed)?;
+    let stored = crate::playback::progress_in_copy(
+        &patron.library,
+        patron.user_id(),
+        edition_id,
+        planned.destination(),
+        planned.keys(),
+        &planned.app.languages,
+    )
+    .await
+    .map_err(failed)?;
     let moved = crate::playback::language_move(
         &patron.library,
         &edition,
@@ -615,7 +624,8 @@ pub(crate) struct AppLanguage {
     pub(crate) chapter_language: bookclerk_library::ChapterLanguage,
 }
 
-/// The language a player app plays of `planned`: apps have no language
+/// The language a player app plays of the copy `plan` lists on
+/// `destination`: apps have no language
 /// picker, so they hear the language the patron last listened in (on the
 /// web player, say), else the edition's own.
 ///
@@ -624,20 +634,16 @@ pub(crate) struct AppLanguage {
 /// A 500 when the library cannot be read.
 pub(crate) async fn app_language(
     patron: &Patron,
-    edition_id: &str,
+    plan: &PlaybackPlan,
     destination: &str,
-    keys: &[String],
     route: &str,
 ) -> PlayerResult<AppLanguage> {
+    let edition_id = plan.edition_id.as_str();
     let failed = |err: bookclerk_library::LibraryError| PlayerError::failed(route, &err);
-    let languages = crate::playback_languages::CopyLanguages::read(
-        &patron.library,
-        edition_id,
-        destination,
-        keys,
-    )
-    .await
-    .map_err(failed)?;
+    let languages =
+        crate::playback_languages::CopyLanguages::read_plan(&patron.library, plan, destination)
+            .await
+            .map_err(failed)?;
     if languages.languages().is_empty() {
         return Ok(AppLanguage {
             languages,
@@ -703,8 +709,54 @@ async fn stream(
         tracing::warn!(error = %err, route, "no output destination to play from");
         PlayerError::unavailable()
     })?;
-    let (destination, tracks) =
+    let (destination, default) =
         playable_here(&plan, &destinations).ok_or_else(PlayerError::not_found)?;
+    // A file that plays whole, in no language in particular, needs no look
+    // at what the copy holds: most requests are for one of those.
+    let several = asked.is_some()
+        || !plan.recordings_on(&destination.id).is_empty()
+        || (!whole
+            && default
+                .get(index)
+                .is_some_and(|track| track_content_type(track) == "audio/mp4"));
+    let languages = if several {
+        crate::playback_languages::CopyLanguages::read_plan(&patron.library, &plan, &destination.id)
+            .await
+            .map_err(|err| PlayerError::failed(route, &err))?
+    } else {
+        crate::playback_languages::CopyLanguages::default()
+    };
+    // The language the track path names: the one the app's session was
+    // planned for, whatever plays elsewhere since. One the copy does not
+    // offer is not there to play, whatever the file's type.
+    let language = match asked {
+        Some(asked) if languages.languages().iter().any(|held| held == asked) => {
+            Some(asked.to_owned())
+        }
+        Some(_) => return Err(PlayerError::not_found()),
+        None if languages.languages().is_empty() => None,
+        // A path without a language (from before tracks named one): the
+        // language of the app's newest open session, else the one the app
+        // would open in.
+        None => {
+            let open = patron
+                .library
+                .open_session_language(patron.user_id(), &item.edition_id, PlayerKind::App)
+                .await
+                .map_err(|err| PlayerError::failed(route, &err))?;
+            match open {
+                Some(language) => language,
+                None => {
+                    app_language(patron, &plan, &destination.id, route)
+                        .await?
+                        .language
+                }
+            }
+        }
+    };
+    let (tracks, digest) = plan
+        .playing_in(&destination.id, language.as_deref())
+        .ok_or_else(PlayerError::not_found)?;
     let track = tracks.get(index).ok_or_else(PlayerError::not_found)?;
     let filename = track
         .key
@@ -713,55 +765,9 @@ async fn stream(
         .unwrap_or(track.key.as_str())
         .to_owned();
     let content_type = track_content_type(track);
-    let keys: Vec<String> = tracks.iter().map(|t| t.key.clone()).collect();
-    let read_languages = || async {
-        crate::playback_languages::CopyLanguages::read(
-            &patron.library,
-            &item.edition_id,
-            &destination.id,
-            &keys,
-        )
-        .await
-        .map_err(|err| PlayerError::failed(route, &err))
-    };
-    // The language the track path names, whatever the file's type: one the
-    // copy does not offer is not there to play.
-    let asked = match asked {
-        Some(asked) => {
-            let languages = read_languages().await?;
-            if !languages.languages().iter().any(|held| held == asked) {
-                return Err(PlayerError::not_found());
-            }
-            Some((languages, asked))
-        }
-        None => None,
-    };
     if !whole && content_type == "audio/mp4" {
         // A file with a stream per language plays the patron's language
         // as a file of its own; a download keeps every stream.
-        let (languages, language) = if let Some((languages, asked)) = asked {
-            // The language the track path names: the one the app's session
-            // was planned for, whatever plays elsewhere since.
-            (languages, Some(asked.to_owned()))
-        } else {
-            // A path without a language (from before tracks named one):
-            // the language of the app's newest open session, else the one
-            // the app would open in.
-            let open = patron
-                .library
-                .open_session_language(patron.user_id(), &item.edition_id, PlayerKind::App)
-                .await
-                .map_err(|err| PlayerError::failed(route, &err))?;
-            match open {
-                Some(language) => (read_languages().await?, language),
-                None => {
-                    let app = app_language(patron, &item.edition_id, &destination.id, &keys, route)
-                        .await?;
-                    (app.languages, app.language)
-                }
-            }
-        };
-        let digest = plan.digest(&destination.id).unwrap_or_default();
         if let Some(stream) = languages.stream_for(index, language.as_deref()) {
             let files_dir = state.config.read().await.paths().files_dir.clone();
             let key = crate::stream_views::ViewKey {
@@ -1665,6 +1671,7 @@ pub(crate) async fn get_listening_stats(
     ),
 )]
 pub(crate) async fn post_bookmark(
+    State(state): State<Arc<AppState>>,
     Extension(patron): Extension<Patron>,
     AxumPath(id): AxumPath<String>,
     body: Body,
@@ -1673,39 +1680,86 @@ pub(crate) async fn post_bookmark(
     let body = read_body(body, MAX_BODY_BYTES).await?;
     let request = parse_bookmark_request(&body).map_err(|_| PlayerError::bad_request())?;
     let item = visible_item(&patron, &id, ROUTE).await?;
+    let position = timeline(request.position_ms)?;
+    let failed = |err: bookclerk_library::LibraryError| PlayerError::failed(ROUTE, &err);
+    let edition = patron
+        .library
+        .playback_edition(&item.edition_id)
+        .await
+        .map_err(failed)?
+        .ok_or_else(PlayerError::not_found)?;
+    let here = heard_here(
+        &state,
+        &patron.library,
+        patron.user_id(),
+        &edition,
+        None,
+        PlayerKind::App,
+        ROUTE,
+    )
+    .await
+    .map_err(failed)?;
+    let place = BookmarkPlace {
+        position,
+        language: here.language.as_deref(),
+    };
     let bookmark = patron
         .library
-        .add_bookmark(
-            patron.user_id(),
-            &item.edition_id,
-            timeline(request.position_ms)?,
-            &request.title,
-        )
+        .add_bookmark(patron.user_id(), &item.edition_id, place, &request.title)
         .await
         .map_err(|err| PlayerError::failed(ROUTE, &err))?
         .ok_or_else(|| PlayerError::new(StatusCode::CONFLICT, "Too many bookmarks"))?;
     crate::live::poke(LiveTopic::Playback);
-    Ok(Json(bookmark_wire(bookmark)))
+    Ok(Json(bookmark_wire(PlacedBookmark::as_made(bookmark))))
 }
 
-/// The patron's bookmark at `position_ms` in an item.
+/// The patron's bookmark an app names by its time, `position_ms`, in an
+/// item: the one listed at that time (`GET /player/api/me`), else the one
+/// made at it, which the app listed before the language it plays changed.
 ///
 /// # Errors
 ///
 /// A 404 when there is none, a 500 when the library cannot be read.
 async fn bookmark_at(
+    state: &AppState,
     patron: &Patron,
     item: &PlayerItem,
     position_ms: u64,
-    route: &str,
-) -> PlayerResult<Bookmark> {
-    patron
+    route: &'static str,
+) -> PlayerResult<PlacedBookmark> {
+    let failed = |err: bookclerk_library::LibraryError| PlayerError::failed(route, &err);
+    let user_id = patron.user_id();
+    let made = patron
         .library
-        .list_bookmarks(patron.user_id(), &item.edition_id)
+        .list_bookmarks(user_id, &item.edition_id)
         .await
-        .map_err(|err| PlayerError::failed(route, &err))?
+        .map_err(failed)?;
+    let played_last = patron
+        .library
+        .edition_progress(user_id, &item.edition_id)
+        .await
+        .map_err(failed)?
+        .and_then(|progress| Some((progress.edition_id, progress.language?)))
         .into_iter()
-        .find(|bookmark| bookmark.position.get() == position_ms)
+        .collect();
+    let listed = app_bookmarks(
+        state,
+        &patron.library,
+        user_id,
+        made.clone(),
+        &played_last,
+        route,
+    )
+    .await
+    .map_err(failed)?;
+    listed
+        .into_iter()
+        .find(|placed| placed.position.get() == position_ms)
+        .or_else(|| {
+            made.into_iter()
+                .find(|bookmark| bookmark.position.get() == position_ms)
+                .map(PlacedBookmark::as_made)
+        })
         .ok_or_else(PlayerError::not_found)
 }
 
@@ -1724,6 +1778,7 @@ async fn bookmark_at(
     ),
 )]
 pub(crate) async fn patch_bookmark(
+    State(state): State<Arc<AppState>>,
     Extension(patron): Extension<Patron>,
     AxumPath(id): AxumPath<String>,
     body: Body,
@@ -1732,15 +1787,24 @@ pub(crate) async fn patch_bookmark(
     let body = read_body(body, MAX_BODY_BYTES).await?;
     let request = parse_bookmark_request(&body).map_err(|_| PlayerError::bad_request())?;
     let item = visible_item(&patron, &id, ROUTE).await?;
-    let existing = bookmark_at(&patron, &item, request.position_ms, ROUTE).await?;
+    let existing = bookmark_at(&state, &patron, &item, request.position_ms, ROUTE).await?;
     let bookmark = patron
         .library
-        .edit_bookmark(patron.user_id(), &existing.id, None, Some(&request.title))
+        .edit_bookmark(
+            patron.user_id(),
+            &existing.bookmark.id,
+            None,
+            Some(&request.title),
+        )
         .await
         .map_err(|err| PlayerError::failed(ROUTE, &err))?
         .ok_or_else(PlayerError::not_found)?;
     crate::live::poke(LiveTopic::Playback);
-    Ok(Json(bookmark_wire(bookmark)))
+    // Still at the time the app knows it by.
+    Ok(Json(bookmark_wire(PlacedBookmark {
+        bookmark,
+        ..existing
+    })))
 }
 
 /// Removes the bookmark at a time in an item.
@@ -1759,16 +1823,17 @@ pub(crate) async fn patch_bookmark(
     ),
 )]
 pub(crate) async fn delete_bookmark(
+    State(state): State<Arc<AppState>>,
     Extension(patron): Extension<Patron>,
     AxumPath((id, time)): AxumPath<(String, String)>,
 ) -> PlayerResult<Response> {
     const ROUTE: &str = "DELETE /player/api/me/item/{id}/bookmark/{time}";
     let position_ms = parse_bookmark_time(&time).ok_or_else(PlayerError::not_found)?;
     let item = visible_item(&patron, &id, ROUTE).await?;
-    let existing = bookmark_at(&patron, &item, position_ms, ROUTE).await?;
+    let existing = bookmark_at(&state, &patron, &item, position_ms, ROUTE).await?;
     patron
         .library
-        .delete_bookmark(patron.user_id(), &existing.id)
+        .delete_bookmark(patron.user_id(), &existing.bookmark.id)
         .await
         .map_err(|err| PlayerError::failed(ROUTE, &err))?;
     crate::live::poke(LiveTopic::Playback);
