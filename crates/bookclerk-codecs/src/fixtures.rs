@@ -62,5 +62,10 @@ pub const EAC3_SWEEP_MP4: &[u8] = include_bytes!("../fixtures/sweep-eac3.m4a");
 /// A raw AC-3 stream in 5.1: 500 Hz front left, 1500 Hz front right, the
 /// other channels silent.
 pub const AC3_SURROUND: &[u8] = include_bytes!("../fixtures/tone-5.1.ac3");
+/// A raw AC-3 stream in 2/2 (a front and a side pair, no centre): 500 Hz side
+/// left, 1500 Hz side right, the front pair silent.
+pub const AC3_QUAD: &[u8] = include_bytes!("../fixtures/tone-2.2.ac3");
+/// The sound of [`AC3_QUAD`] as E-AC-3 in MP4.
+pub const EAC3_QUAD_MP4: &[u8] = include_bytes!("../fixtures/tone-2.2-eac3.m4a");
 /// Two AC-3 tracks in Matroska: 440 Hz, then 1760 Hz, which is the default.
 pub const AC3_TWO_TRACKS: &[u8] = include_bytes!("../fixtures/two-tracks-ac3.mka");

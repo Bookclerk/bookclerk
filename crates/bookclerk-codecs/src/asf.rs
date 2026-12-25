@@ -15,6 +15,8 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+use symphonia::core::audio::Position;
+
 /// Id of the header object every ASF file starts with.
 pub(crate) const HEADER_OBJECT: [u8; 16] = [
     0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11, 0xA6, 0xD9, 0x00, 0xAA, 0x00, 0x62, 0xCE, 0x6C,
@@ -161,6 +163,13 @@ fn first_start(packet: &[u8], stream: u8) -> Option<u32> {
     first
 }
 
+/// Format tags of the WMA versions that state their speakers: WMA
+/// Professional and WMA Lossless.
+const WITH_SPEAKERS: [[u8; 2]; 2] = [0x0162u16.to_le_bytes(), 0x0163u16.to_le_bytes()];
+/// The positions a WAVE channel mask can hold, which are the first of
+/// Symphonia's.
+const WAVE_POSITIONS: u32 = (1 << 18) - 1;
+
 /// The audio stream of an ASF file, from its Stream Properties.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct AudioStream {
@@ -168,6 +177,8 @@ struct AudioStream {
     number: u8,
     /// Samples per second; at least 1.
     rate: u32,
+    /// Where its speakers are, when it says.
+    speakers: Option<Position>,
 }
 
 impl AudioStream {
@@ -182,12 +193,30 @@ impl AudioStream {
         cursor.take(16 + 8 + 8)?;
         let number = cursor.take(1)?[0] & 0x7F;
         cursor.take(1 + 4)?;
-        cursor.take(2 + 2)?; // Format and channels.
+        let format = cursor.take(2)?;
+        cursor.take(2)?; // Channels.
         let rate = u32::from_le_bytes(*cursor.take(4)?.first_chunk()?);
+        let speakers = WITH_SPEAKERS
+            .iter()
+            .any(|tag| tag == format)
+            .then(|| Self::speakers(cursor))
+            .flatten();
         Some(Self {
             number,
             rate: rate.max(1),
+            speakers,
         })
+    }
+
+    /// The speakers stated in the rest of a WMA Professional or Lossless
+    /// format, or `None` when it states none, or some a WAVE file cannot.
+    fn speakers(mut format: Cursor<'_>) -> Option<Position> {
+        // The bytes per second, block size, sample size and length of the
+        // codec's own part, which starts with the sample size again.
+        format.take(4 + 2 + 2 + 2 + 2)?;
+        let mask = u32::from_le_bytes(*format.take(4)?.first_chunk()?);
+        (mask != 0 && mask & !WAVE_POSITIONS == 0)
+            .then(|| Position::from_bits_truncate(mask.into()))
     }
 
     /// As [`Self::parse`], from the contents of an Extended Stream Properties
@@ -370,6 +399,11 @@ impl AsfLayout {
             play_ms,
             stream,
         })
+    }
+
+    /// Where the speakers of the audio's channels are, when the header says.
+    pub(crate) fn speakers(&self) -> Option<Position> {
+        self.stream.speakers
     }
 
     /// Packets in the file, a cut last one included.

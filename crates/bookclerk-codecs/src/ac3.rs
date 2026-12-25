@@ -9,6 +9,8 @@
 
 use std::io::{self, Read, Seek, SeekFrom};
 
+use symphonia::core::audio::Position;
+
 /// Bytes of a frame that say everything [`Header`] holds.
 const HEADER_LEN: usize = 8;
 /// AC-3 bit rates in kbit/s, by half of `frmsizecod`.
@@ -113,6 +115,35 @@ impl Header {
     fn at(bytes: &[u8]) -> Option<Self> {
         Self::parse(bytes.first_chunk()?)
     }
+
+    /// Where the speakers of the frame's channels are (table 4.3).
+    fn speakers(&self) -> Position {
+        let pair = Position::FRONT_LEFT | Position::FRONT_RIGHT;
+        let sides = Position::SIDE_LEFT | Position::SIDE_RIGHT;
+        let full = match self.channels >> 1 {
+            1 => Position::FRONT_CENTER,
+            3 => pair | Position::FRONT_CENTER,
+            4 => pair | Position::REAR_CENTER,
+            5 => pair | Position::FRONT_CENTER | Position::REAR_CENTER,
+            6 => pair | sides,
+            7 => pair | Position::FRONT_CENTER | sides,
+            // Stereo, or two mono channels, which play as a pair.
+            _ => pair,
+        };
+        if self.channels & 1 == 0 {
+            full
+        } else {
+            full | Position::LFE1
+        }
+    }
+}
+
+/// Where the speakers of the channels in the frame `bytes` start with are, or
+/// `None` when they do not start with one.
+///
+/// Dependent frames may add channels that are not among them.
+pub(crate) fn speakers(bytes: &[u8]) -> Option<Position> {
+    Header::at(bytes).map(|header| header.speakers())
 }
 
 /// Whether karbon-audio recognises `bytes`, the start of a track, and starts
