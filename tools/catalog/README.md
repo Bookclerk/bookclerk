@@ -24,7 +24,7 @@ plugin. The design is in the
 | `b2-replies.ts` | Sans-IO checks of the B2 replies the bucket uses: session hosts and bucket id, listings, upload URLs |
 | `claims.ts` | Durable Object that records generation claims once (B2 has no conditional writes) |
 | `ids.ts`                     | Catalog ids: minting, text form, buckets                                                                  |
-| `identifiers.ts`             | Identifier normalization (ISBN, OCLC, LCCN, Open Library, ASIN) and index keys                            |
+| `identifiers.ts`             | Identifier normalization (ISBN, OCLC, LCCN, Open Library, ASIN, LibriVox) and index keys                            |
 | `names.ts`                   | Name normalization and the exact and phonetic keys of the name index                                      |
 | `name-request.ts`            | Sans-IO parser for autocomplete request bodies                                                            |
 | `name-runs.ts`               | Sorted name entries the import writes between steps, with sparse indexes                                  |
