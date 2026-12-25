@@ -760,6 +760,7 @@ export function canonicalManifest(manifest: Manifest, options: FormatOptions = {
             ["signals", strings(observability, "signals")],
             ["encoding", str(observability, "encoding", "otlp-json")],
             ["temporality", str(observability, "temporality", "cumulative")],
+            ["histograms", observability.histograms === "exponential" ? "exponential" : undefined],
             [
               "max_batch_bytes",
               int(observability, "max_batch_bytes", MAX_OBSERVABILITY_BATCH_BYTES),

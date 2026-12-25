@@ -308,6 +308,13 @@ input_from = "storage"
 side = "guest"
 artifacts = ["bookclerk"]
 
+[targets.exponential_histogram]
+crate = "bookclerk-observability"
+boundary = "The doubles, blobs and sampling weights of a plugin's data points as the host aggregates them into explicit and exponential histograms: bucket budgets, merges and weighted counts"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.observability_query_tables]
 crate = "bookclerk-observability"
 boundary = "The SQL an operator sends to an observability query, read to choose which store tables other replicas send their unwritten rows of"

@@ -1,14 +1,15 @@
 # Rebuild the email notifier's committed bundle on its Dependabot PRs.
 #
-# `modules/index.js` bundles React and React Email with esbuild. Dependabot
+# `modules/index.js` bundles React and React Email with esbuild, and
+# `third-party-licenses.json` lists the bundled packages. Dependabot
 # updates the lockfile but cannot run the build, so its pull request fails
 # the modules drift check (docs/contributing/automation.md#email-notifier-bundle).
 #
 # - `build` runs the updated packages' code, so it has a read-only token, no
-#   secrets and no install scripts. It hands over one file.
-# - `push` never runs pull request code. It commits that file to the pull
+#   secrets and no install scripts. It hands over those two files.
+# - `push` never runs pull request code. It commits the files to the pull
 #   request's branch with the App token, through the API, so the commit is
-#   signed and starts CI. CI rebuilds the bundle and compares, so a file that
+#   signed and starts CI. CI rebuilds them and compares, so a file that
 #   doesn't come from the sources fails there.
 # - `[dependabot skip]` in the commit message lets Dependabot rebase over the
 #   commit; the rebase starts this workflow again.
@@ -51,7 +52,7 @@ jobs:
     outputs:
       changed: ${{ steps.build.outputs.changed }}
     steps:
-      # The branch itself, not the merge with main: the file is committed there.
+      # The branch itself, not the merge with main: the files are committed there.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
@@ -71,15 +72,17 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           rm -rf modules
           npm run build
-          changes="$(git status --porcelain --untracked-files=all -- modules)"
+          changes="$(git status --porcelain --untracked-files=all -- modules third-party-licenses.json)"
+          other="$(grep -vxF -e " M $GUEST/modules/index.js" \
+            -e " M $GUEST/third-party-licenses.json" <<< "$changes" || true)"
           if [[ -z "$changes" ]]; then
             echo "The committed bundle is current."
             echo "changed=false" >> "$GITHUB_OUTPUT"
-          elif [[ "$changes" == " M $GUEST/modules/index.js" ]]; then
+          elif [[ -z "$other" ]]; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::error::the build changed more than modules/index.js; rebuild and commit it by hand"
-            printf '%s\n' "$changes"
+            echo "::error::the build changed more than the bundle and its license list; rebuild and commit it by hand"
+            printf '%s\n' "$other"
             exit 1
           fi
 
@@ -87,7 +90,10 @@ jobs:
         if: steps.build.outputs.changed == 'true'
         with:
           name: notifier-bundle
-          path: ${{ env.GUEST }}/modules/index.js
+          # Kept in the artifact by their paths under the guest's folder.
+          path: |
+            ${{ env.GUEST }}/modules/index.js
+            ${{ env.GUEST }}/third-party-licenses.json
           if-no-files-found: error
           retention-days: 1
 
@@ -119,17 +125,19 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          BUNDLE: ${{ runner.temp }}/bundle/index.js
+          BUNDLE: ${{ runner.temp }}/bundle
         run: |
           set -euo pipefail
-          base64 --wrap=0 "$BUNDLE" > "$RUNNER_TEMP/bundle.b64"
-          # The bundle is too long for an argument, so it is read from a file.
+          base64 --wrap=0 "$BUNDLE/modules/index.js" > "$RUNNER_TEMP/bundle.b64"
+          base64 --wrap=0 "$BUNDLE/third-party-licenses.json" > "$RUNNER_TEMP/licenses.b64"
+          # The files are too long for an argument, so they are read from disk.
           jq -n \
             --arg repo "$GITHUB_REPOSITORY" \
             --arg branch "$HEAD_REF" \
             --arg head "$HEAD_SHA" \
-            --arg path "$GUEST/modules/index.js" \
-            --rawfile contents "$RUNNER_TEMP/bundle.b64" \
+            --arg guest "$GUEST" \
+            --rawfile bundle "$RUNNER_TEMP/bundle.b64" \
+            --rawfile licenses "$RUNNER_TEMP/licenses.b64" \
             '{
               query: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }",
               variables: {input: {
@@ -139,7 +147,10 @@ jobs:
                   headline: "Rebuild the email notifier bundle",
                   body: "[dependabot skip]"
                 },
-                fileChanges: {additions: [{path: $path, contents: $contents}]}
+                fileChanges: {additions: [
+                  {path: ($guest + "/modules/index.js"), contents: $bundle},
+                  {path: ($guest + "/third-party-licenses.json"), contents: $licenses}
+                ]}
               }}
             }' > "$RUNNER_TEMP/commit.json"
           gh api graphql --input "$RUNNER_TEMP/commit.json" --jq '.data.createCommitOnBranch.commit.oid'

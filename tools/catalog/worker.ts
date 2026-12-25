@@ -313,14 +313,30 @@ async function records(request: Request, env: Env, deps: Deps): Promise<Response
   if (!parsed.ok) return json({ error: parsed.reason }, 400);
   const manifest = await liveManifest(deps.bucket, now);
   if (manifest === undefined) return reply("catalog not loaded\n", 503);
-  const results = await lookupRecords(parsed.request.prefixes, manifest, deps.readBlock, footers);
+  // Wikidata's own rows of the records, when its import has published any.
+  const wikidata = await liveFactManifest(deps.bucket, now);
+  const results = await lookupRecords(
+    parsed.request.prefixes,
+    manifest,
+    deps.readBlock,
+    footers,
+    wikidata === undefined ? [] : [wikidata.records],
+  );
   const out: Record<string, RecordAnswer[]> = {};
   const truncated: string[] = [];
   for (const [prefix, found] of results) {
     out[formatPrefix(prefix)] = found.records;
     if (found.truncated) truncated.push(formatPrefix(prefix));
   }
-  return json({ generation: manifest.generation, records: out, truncated }, 200);
+  return json(
+    {
+      generation: manifest.generation,
+      ...(wikidata === undefined ? {} : { sources: { wikidata: wikidata.generation } }),
+      records: out,
+      truncated,
+    },
+    200,
+  );
 }
 
 /**
@@ -484,8 +500,10 @@ async function mcp(request: Request, env: Env, deps: Deps): Promise<Response> {
       return json({ jsonrpc: "2.0", id: parsed.id, error: parsed.error }, parsed.status);
     case "call": {
       const manifest = await liveManifest(deps.bucket, now);
+      const wikidata = await liveFactManifest(deps.bucket, now);
       const answer = await answerMcp(parsed.id, parsed.method, parsed.tool, parsed.arguments, {
         manifest,
+        layers: wikidata === undefined ? [] : [wikidata.records],
         readBlock: deps.readBlock,
         footers,
       });

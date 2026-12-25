@@ -57,6 +57,8 @@ export interface WikidataEntity {
   readonly viaf: readonly string[];
   /** ISNIs (P213), as 16 characters without spaces. */
   readonly isni: readonly string[];
+  /** Names a person publishes under (P742 `pseudonym`), as written. */
+  readonly pseudonyms: readonly string[];
   /**
    * How an edition is published (P437 `distribution format`), when every
    * format it names that FORMATS knows agrees.
@@ -347,6 +349,7 @@ export function parseEntityLine(line: string): WikidataParse {
     ...(published === undefined ? {} : { published }),
     viaf: list(values("P214"), viafValue),
     isni: list(values("P213"), isniValue),
+    pseudonyms: list(values("P742"), text),
     ...(format === undefined ? {} : { format }),
     ...(pages === undefined ? {} : { pages }),
   };

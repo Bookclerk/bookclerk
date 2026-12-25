@@ -1,0 +1,1 @@
+4CREATE UNIQUE INDEX IF NOT EXISTS books_note ON books (note DESC, title ASC) WHERE note IS NOT NULL
