@@ -311,7 +311,7 @@ the source (`RECORD_SOURCES` in `records.ts`): the kinds above are Open
 Library's; Wikidata's facts about a work, an edition and a person, a
 series and a series' link to one of its works are Wikidata's; a work's or
 edition's plot is Wikipedia's. Three more codes are kept for vested
-contributed claims. Each source's import writes and replaces only its own
+contributed claims, and no record kind reuses a name kind's code. Each source's import writes and replaces only its own
 kinds, in files of its own, so a new Open Library dump or a new Wikidata
 pass never rewrites what another source said, and a statement keeps its
 source's terms. A record a reader sees is those statements joined on the
@@ -588,12 +588,24 @@ finds without parsing the line.
 their catalog ids from Open Library keys, so an entity that names an Open
 Library id joins the catalog without a lookup: `recordEntries` files a
 book's facts under the catalog id of each Open Library work and edition
-it names, a person's under each author id, the book's plot as an entry of
+it names (and, when the pack is given a catalog generation on disk, of
+each edition the identifier index holds for one of its ISBNs), a person's under each author id, the book's plot as an entry of
 its own, and a record and work links for each series the second pass
 labelled (see [Records](#records)). These record files sit under
 `wikidata/<generation>/records/` and the manifest lists them as
-`records`. An entity known only by ISBN is not filed there, since its
-catalog id is only in the identifier index.
+`records`. Without a catalog generation to join, an entity known only by
+ISBN is not filed there, since its catalog id is only in the identifier
+index.
+
+Wikidata often describes a book on an item that carries an ISBN or an
+edition id, while what it says (genres, series, authors, awards) holds
+for the work. So the pack also files those facts under each such
+edition's work, read from the edition's record, as a kind of their own:
+without the edition's date, format and page count, and naming the
+edition. A reader takes them only when the work has no facts stated
+about itself, and of several the one with the smallest Wikidata id. An
+ISBN the index lists on more than eight editions is joined to the first
+eight.
 
 `factEntries` also files each book's facts under the index key of every ISBN and Open
 Library edition and work id it carries, and each person's under their

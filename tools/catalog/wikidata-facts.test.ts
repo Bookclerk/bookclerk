@@ -20,6 +20,7 @@ import {
   personFacts,
   recordEntries,
   wikidataSeriesId,
+  type BookFacts,
 } from "./wikidata-facts.ts";
 
 /**
@@ -209,6 +210,62 @@ describe("Wikidata facts", () => {
     const isbnOnly = { ...book, identifiers: book.identifiers.filter((i) => i.scheme === "isbn") };
     assert.deepEqual(await recordEntries(isbnOnly, "book", linked), []);
     assert.deepEqual(await recordEntries(book, "person", linked), []);
+  });
+
+  it("joins a book's ISBN to the catalog's editions and carries the facts to their work", async () => {
+    const book = parseBookLine(seed("wikidata_line", "book.txt").trim());
+    assert.ok(book);
+    const isbnOnly = { ...book, identifiers: book.identifiers.filter((i) => i.scheme === "isbn") };
+    const edition = new Uint8Array(16).fill(7);
+    const work = new Uint8Array(16).fill(9);
+    const joins = {
+      editionsOf: (isbn: string) => (isbn === "9780618640157" ? [edition] : []),
+      workOf: (key: string) => (key === recordKey(edition) ? work : undefined),
+    };
+    const entries = await recordEntries(isbnOnly, "book", new Map(), new Map(), joins);
+    assert.deepEqual(
+      entries.map((e) => [e.key, e.kind]),
+      [
+        [recordKey(edition), RECORD_KINDS.editionFacts],
+        [recordKey(work), RECORD_KINDS.workEditionFacts],
+      ],
+    );
+    // The work's copy names the edition and leaves the edition's own date out.
+    const carried = JSON.parse(entries[1]?.name ?? "{}") as BookFacts;
+    assert.equal(carried.edition, formatId({ kind: "edition", bytes: edition }));
+    assert.equal(carried.published, undefined);
+    assert.equal((JSON.parse(entries[0]?.name ?? "{}") as BookFacts).published, "1954-07-29");
+    // A work the entity names itself is not given a second, carried copy.
+    const named = (await openLibraryWorkId("OL27448W")).bytes;
+    const both = await recordEntries(book, "book", new Map(), new Map(), {
+      ...joins,
+      workOf: () => named,
+    });
+    assert.deepEqual(
+      both.map((e) => e.kind),
+      [RECORD_KINDS.workFacts, RECORD_KINDS.editionFacts],
+    );
+    // A reader takes carried facts only where none are stated about the work,
+    // and of several the one with the smallest Wikidata id, in any order.
+    const key = recordKey(work);
+    const facts = (qid: string, extra: object = {}): string =>
+      JSON.stringify({
+        qid,
+        authors: [],
+        series: [],
+        genres: [{ qid: "Q1", label: qid }],
+        awards: [],
+        ...extra,
+      });
+    const carriedRows = [
+      { key, name: facts("Q30", { edition: "x" }), kind: RECORD_KINDS.workEditionFacts, cid: work },
+      { key, name: facts("Q4", { edition: "y" }), kind: RECORD_KINDS.workEditionFacts, cid: work },
+    ];
+    for (const rows of [carriedRows, [...carriedRows].reverse()])
+      assert.equal(recordAnswers(rows)[0]?.wikidata?.qid, "Q4");
+    const direct = { key, name: facts("Q99"), kind: RECORD_KINDS.workFacts, cid: work };
+    assert.equal(recordAnswers([...carriedRows, direct])[0]?.wikidata?.qid, "Q99");
+    assert.equal(recordAnswers([direct, ...carriedRows])[0]?.resolved?.genres?.[0]?.value, "Q99");
   });
 
   it("validates manifests", () => {

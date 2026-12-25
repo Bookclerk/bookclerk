@@ -63,7 +63,13 @@ export const RECORD_KINDS = {
   workPlot: 13,
   /** The plot of an edition's Wikipedia article, keyed by the edition. */
   editionPlot: 14,
-  // 15 to 17 are kept for the vested contributed claims about a work, an
+  /**
+   * Wikidata's facts about one of a work's editions, keyed by the work:
+   * what a reader takes when the work has no facts stated about itself.
+   */
+  workEditionFacts: 15,
+  // 16 to 21 are name kinds (names.ts), which no record kind reuses; 22
+  // to 24 are kept for the vested contributed claims about a work, an
   // edition and a person (docs/adr/global-catalog.md#records).
 } as const;
 
@@ -93,6 +99,7 @@ export const RECORD_SOURCES: Readonly<Record<RecordKindCode, RecordSource>> = {
   12: "wikidata",
   13: "wikipedia",
   14: "wikipedia",
+  15: "wikidata",
 };
 
 /**
@@ -383,6 +390,7 @@ export const RECORD_KIND_OF: Readonly<Record<RecordKindCode, CatalogKind>> = {
   12: "series",
   13: "work",
   14: "edition",
+  15: "work",
 };
 
 /** A series as its record holds it. */
@@ -569,6 +577,8 @@ export function recordAnswers(
     description?: DescriptionData;
     maybeSame: string[];
     wikidata?: BookFacts | PersonFacts;
+    /** Facts stated about one of the work's editions: the first in entry order. */
+    viaEdition?: BookFacts;
     plot?: PlotFact;
   }
   const drafts = new Map<string, Draft>();
@@ -611,6 +621,7 @@ export function recordAnswers(
       case RECORD_KINDS.personFacts:
       case RECORD_KINDS.workPlot:
       case RECORD_KINDS.editionPlot:
+      case RECORD_KINDS.workEditionFacts:
         break;
     }
     let data: unknown;
@@ -634,6 +645,18 @@ export function recordAnswers(
         if (typeof (data as { qid?: unknown }).qid === "string")
           draft(e.key, type).wikidata = data as BookFacts | PersonFacts;
         continue;
+      case RECORD_KINDS.workEditionFacts: {
+        const d = draft(e.key, type);
+        const facts = data as BookFacts;
+        // Several editions may lead here; the smallest Wikidata id is kept,
+        // so the choice does not depend on the order entries were read in.
+        if (
+          typeof facts.qid === "string" &&
+          (d.viaEdition === undefined || qidOrder(facts.qid, d.viaEdition.qid) < 0)
+        )
+          d.viaEdition = facts;
+        continue;
+      }
       case RECORD_KINDS.workPlot:
       case RECORD_KINDS.editionPlot: {
         const plot = parsePlotFact(data);
@@ -652,6 +675,7 @@ export function recordAnswers(
   }
   const out: RecordAnswer[] = [];
   for (const d of drafts.values()) {
+    if (d.wikidata === undefined && d.viaEdition !== undefined) d.wikidata = d.viaEdition;
     const resolved = resolveRecord(d);
     out.push({
       id: d.id,
@@ -672,13 +696,27 @@ export function recordAnswers(
 }
 
 /**
+ * Orders two Wikidata ids by their number, then as text.
+ *
+ * @param a - One id, such as `Q42`.
+ * @param b - The other.
+ * @returns Negative when `a` comes first, positive when `b` does, else 0.
+ */
+function qidOrder(a: string, b: string): number {
+  const byNumber = (Number(a.slice(1)) || 0) - (Number(b.slice(1)) || 0);
+  return byNumber !== 0 ? byNumber : a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
  * Whether a kind code is a record kind.
  *
  * @param kind - The code.
  * @returns True for a RECORD_KINDS code.
  */
 export function isRecordKind(kind: number): kind is RecordKindCode {
-  return kind >= RECORD_KINDS.edition && kind <= RECORD_KINDS.editionPlot && Number.isInteger(kind);
+  return (
+    kind >= RECORD_KINDS.edition && kind <= RECORD_KINDS.workEditionFacts && Number.isInteger(kind)
+  );
 }
 
 /**

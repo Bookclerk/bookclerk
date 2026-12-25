@@ -1,27 +1,43 @@
 // Packs filter-wikidata.ts's output into Wikidata facts files and writes
 // their manifest (docs/adr/global-catalog.md#wikidata-import).
 //
-// Usage: node scripts/pack-wikidata.ts <books.jsonl> <linked.jsonl> <out folder> <generation> [plots.jsonl]
+// Usage: node scripts/pack-wikidata.ts <books.jsonl> <linked.jsonl> <out folder> <generation> [plots.jsonl] [catalog folder] [catalog generation]
 //
 // Each book is filed under its ISBNs and Open Library edition and work
 // ids, with the labels of its authors, series, genres and awards from
 // linked.jsonl and, when fetch-plots.ts found one, its article's plot; each linked person with an Open Library author id is
 // filed under it. A second set holds Wikidata's rows of the catalog's
 // records, keyed by catalog id (wikidata-facts.ts recordEntries), under
-// <out folder>/wikidata/<generation>/records/. Entries are sorted in runs of RUN_ENTITIES entities,
+// <out folder>/wikidata/<generation>/records/. Given a catalog folder laid
+// out like the bucket (index/<catalog generation>/, records/<catalog
+// generation>/), a book's ISBNs are joined to the catalog's editions
+// through the identifier index, and each edition's facts are carried to
+// its work, read from the edition's record. Entries are sorted in runs of RUN_ENTITIES entities,
 // spilled to <out folder>/runs/, then merged into files under
 // <out folder>/wikidata/<generation>/; the manifest goes to
 // <out folder>/wikidata/manifest.json. Copy wikidata/ to the bucket,
 // generation files first and the manifest last.
 
-import { createReadStream, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  createReadStream,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { open } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 
+import { parquetReadObjects, type AsyncBuffer } from "hyparquet";
+
+import { indexKey, SCHEMES } from "../identifiers.ts";
+import { openLibraryEditionId, parseId } from "../ids.ts";
 import { RECORD_LAYOUT, streamNameFiles, type NameFile } from "../name-files.ts";
 import { buildNameRun, mergeNameStreams, type NameEntry, type RunPieces } from "../name-runs.ts";
-import { capLinks } from "../records.ts";
+import { capLinks, RECORD_KINDS, recordKey } from "../records.ts";
 import type { WikidataEntity } from "../wikidata-dump.ts";
 import {
   FACTS_GENERATION_PATTERN,
@@ -30,16 +46,21 @@ import {
   factFilePath,
   factRecordPath,
   recordEntries,
+  type CatalogJoins,
 } from "../wikidata-facts.ts";
 import { parsePlotFact, type PlotFact } from "../wikipedia-plot.ts";
 
 /** Entities sorted together before a run is spilled to disk. */
 const RUN_ENTITIES = 200_000;
 
+/** Most catalog editions one ISBN is joined to. */
+const MAX_ISBN_EDITIONS = 8;
+
 /** Bytes read from a spilled run at a time while merging. */
 const PIECE = 1024 * 1024;
 
-const [books, linkedPath, outFolder, generation, plotsPath] = process.argv.slice(2);
+const [books, linkedPath, outFolder, generation, plotsPath, catalog, catalogGeneration] =
+  process.argv.slice(2);
 if (
   books === undefined ||
   linkedPath === undefined ||
@@ -78,6 +99,91 @@ if (plotsPath !== undefined && existsSync(plotsPath))
     const fact = parsePlotFact(plot);
     if (typeof title === "string" && fact !== undefined) plots.set(title, fact);
   }
+
+/**
+ * A local file read whole, as hyparquet reads it.
+ *
+ * @param path - The file.
+ * @returns The file.
+ */
+function wholeFile(path: string): AsyncBuffer {
+  const bytes = readFileSync(path);
+  const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+  return { byteLength: buffer.byteLength, slice: (start, end) => buffer.slice(start, end) };
+}
+
+/**
+ * The Parquet files of a folder, in name order.
+ *
+ * @param folder - The folder.
+ * @returns Their paths.
+ */
+function parquetFiles(folder: string): string[] {
+  return readdirSync(folder)
+    .filter((name) => name.endsWith(".parquet"))
+    .sort()
+    .map((name) => join(folder, name));
+}
+
+/**
+ * Reads what the pack joins from a catalog generation on disk: the
+ * editions each of the books' ISBNs belongs to, from the identifier
+ * index, and the work of each edition the books reach, from its record.
+ *
+ * @param folder - A folder laid out like the bucket.
+ * @param of - The catalog generation.
+ * @returns The lookups recordEntries takes.
+ */
+async function catalogJoins(folder: string, of: string): Promise<CatalogJoins> {
+  // Index keys of the books' ISBNs, in hex, to the ISBN.
+  const wanted = new Map<string, string>();
+  const reach = new Set<string>();
+  for await (const book of entities(books as string))
+    for (const id of book.identifiers) {
+      if (id.scheme === "isbn") wanted.set(recordKey(await indexKey(id)), id.value);
+      else if (id.scheme === "olid" && id.value.endsWith("M"))
+        reach.add(recordKey((await openLibraryEditionId(id.value)).bytes));
+    }
+  const editions = new Map<string, Uint8Array[]>();
+  for (const path of parquetFiles(join(folder, "index", of))) {
+    const file = wholeFile(path);
+    for (const row of await parquetReadObjects({ file, utf8: false })) {
+      const { key, scheme, cid } = row;
+      if (scheme !== SCHEMES.isbn || !(key instanceof Uint8Array) || !(cid instanceof Uint8Array))
+        continue;
+      const isbn = wanted.get(recordKey(key));
+      if (isbn === undefined || cid.length !== 16) continue;
+      const list = editions.get(isbn);
+      // An ISBN on a great many editions says nothing about any one of them.
+      if (list === undefined) editions.set(isbn, [cid]);
+      else if (list.length < MAX_ISBN_EDITIONS) list.push(cid);
+      reach.add(recordKey(cid));
+    }
+  }
+  const works = new Map<string, Uint8Array>();
+  for (const path of parquetFiles(join(folder, "records", of))) {
+    const file = wholeFile(path);
+    for (const row of await parquetReadObjects({ file, utf8: false })) {
+      const { key, name, kind } = row;
+      if (kind !== RECORD_KINDS.edition || typeof key !== "string" || !reach.has(key)) continue;
+      if (typeof name !== "string") continue;
+      const named = (JSON.parse(name) as { work?: unknown }).work;
+      const work = typeof named === "string" ? parseId(named) : undefined;
+      if (work?.kind === "work") works.set(key, work.bytes);
+    }
+  }
+  console.log(
+    `${wanted.size} ISBNs, ${editions.size} in the catalog, ${reach.size} editions, ${works.size} with a work`,
+  );
+  return { editionsOf: (isbn) => editions.get(isbn) ?? [], workOf: (key) => works.get(key) };
+}
+
+if (catalog !== undefined && catalogGeneration === undefined)
+  throw new Error("a catalog folder needs its generation");
+const joins =
+  catalog === undefined || catalogGeneration === undefined
+    ? {}
+    : await catalogJoins(catalog, catalogGeneration);
 
 const runFolder = join(outFolder, "runs");
 mkdirSync(runFolder, { recursive: true });
@@ -120,7 +226,7 @@ function spill(set: Packing): void {
  */
 async function add(entity: WikidataEntity, role: "book" | "person"): Promise<void> {
   for (const e of await factEntries(entity, role, linked, plots)) byIdentifier.pending.push(e);
-  for (const e of await recordEntries(entity, role, linked, plots)) byId.pending.push(e);
+  for (const e of await recordEntries(entity, role, linked, plots, joins)) byId.pending.push(e);
   if (++count % RUN_ENTITIES === 0) {
     spill(byIdentifier);
     spill(byId);

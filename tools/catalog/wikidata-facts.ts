@@ -109,6 +109,12 @@ export interface BookFacts {
    * title and revision, under CC BY-SA 4.0 (wikipedia-plot.ts).
    */
   readonly plot?: PlotFact;
+  /**
+   * The catalog id of the edition these facts were stated about, when
+   * they are filed under that edition's work (recordEntries); such facts
+   * carry no date, format or page count, which are the edition's own.
+   */
+  readonly edition?: string;
 }
 
 /** What the catalog keeps of a person from Wikidata. */
@@ -282,6 +288,21 @@ export function wikidataSeriesId(qid: string): Promise<CatalogId> {
   return derivedId("series", `wd:${qid}`);
 }
 
+/** What recordEntries may look up in the catalog a Wikidata pack joins. */
+export interface CatalogJoins {
+  /**
+   * The catalog ids of the editions an ISBN belongs to, from the
+   * identifier index; none when the catalog does not know the ISBN.
+   */
+  readonly editionsOf?: (isbn: string) => readonly Uint8Array[];
+  /**
+   * The id of an edition's work, from its record.
+   *
+   * @param edition - The edition's record key (recordKey).
+   */
+  readonly workOf?: (edition: string) => Uint8Array | undefined;
+}
+
 /**
  * The record entries of one entity: Wikidata's own rows of the catalog's
  * records, keyed by catalog id.
@@ -289,8 +310,18 @@ export function wikidataSeriesId(qid: string): Promise<CatalogId> {
  * Catalog ids of imported records are derived from Open Library keys, so
  * an entity that names an Open Library id is filed without a lookup: a
  * book under each Open Library work and edition id, a person under each
- * author id. An entity known only by ISBN is not filed here; its facts
- * stay in the identifier-keyed files (factEntries).
+ * author id. A book's ISBNs are filed under the editions the catalog
+ * holds for them when `joins` can say which; without it a book known
+ * only by ISBN is not filed here, and its facts stay in the
+ * identifier-keyed files (factEntries).
+ *
+ * Wikidata often describes a book on an item with an ISBN or an edition
+ * id, while what it says (genres, series, authors, awards) holds for the
+ * work. So each edition's work, when `joins` knows it and the entity does
+ * not name that work itself, gets the facts as an entry of its own kind,
+ * without the edition's date, format and page count and with the
+ * edition's id; a reader takes them only when the work has no facts
+ * stated about itself (records.ts, recordAnswers).
  *
  * A book's plot is an entry of its own, so it keeps its own licence. Each
  * series a book names and the second pass labelled gets a record under an
@@ -300,6 +331,7 @@ export function wikidataSeriesId(qid: string): Promise<CatalogId> {
  * @param role - Whether the entity is filed as a book or as a person.
  * @param linked - Entities of the second pass, by id.
  * @param plots - Plots of Wikipedia articles, by article title.
+ * @param joins - Lookups in the catalog the pack joins; none by default.
  * @returns The entries; duplicates across entities fold when runs merge.
  */
 export async function recordEntries(
@@ -307,6 +339,7 @@ export async function recordEntries(
   role: "book" | "person",
   linked: ReadonlyMap<string, WikidataEntity>,
   plots: ReadonlyMap<string, PlotFact> = new Map(),
+  joins: CatalogJoins = {},
 ): Promise<NameEntry[]> {
   const out: NameEntry[] = [];
   const olids = entity.identifiers.filter((id) => id.scheme === "olid");
@@ -319,51 +352,71 @@ export async function recordEntries(
     }
     return out;
   }
-  const books = olids.filter((id) => !id.value.endsWith("A"));
-  if (books.length === 0) return out;
+  // The works the entity names, and the editions it names or its ISBNs belong to.
+  const works = new Map<string, Uint8Array>();
+  const editions = new Map<string, Uint8Array>();
+  for (const id of entity.identifiers) {
+    if (id.scheme === "isbn") {
+      for (const cid of joins.editionsOf?.(id.value) ?? []) editions.set(recordKey(cid), cid);
+    } else if (id.scheme === "olid" && id.value.endsWith("W")) {
+      const cid = (await openLibraryWorkId(id.value)).bytes;
+      works.set(recordKey(cid), cid);
+    } else if (id.scheme === "olid" && id.value.endsWith("M")) {
+      const cid = (await openLibraryEditionId(id.value)).bytes;
+      editions.set(recordKey(cid), cid);
+    }
+  }
+  if (works.size === 0 && editions.size === 0) return out;
   const series: { id: CatalogId; qid: string; name: string }[] = [];
   for (const s of entity.series) {
     const name = linked.get(s.qid)?.label;
     if (name !== undefined) series.push({ id: await wikidataSeriesId(s.qid), qid: s.qid, name });
   }
   const ids = new Map(series.map((s) => [s.qid, formatId(s.id)]));
-  const facts = bookFacts(entity, linked);
-  const json = factJson({
-    ...facts,
-    series: facts.series.map((s) => {
+  const plain = bookFacts(entity, linked);
+  const facts: BookFacts = {
+    ...plain,
+    series: plain.series.map((s) => {
       const id = ids.get(s.qid);
       return id === undefined ? s : { ...s, id };
     }),
-  });
+  };
+  const json = factJson(facts);
   const plot = entity.wikipedia === undefined ? undefined : plots.get(entity.wikipedia);
-  const plotJson = plot === undefined ? undefined : JSON.stringify(plot);
-  for (const id of books) {
-    const work = id.value.endsWith("W");
-    const cid = (await (work ? openLibraryWorkId : openLibraryEditionId)(id.value)).bytes;
-    const key = recordKey(cid);
+  const plotText = plot === undefined ? undefined : JSON.stringify(plot);
+  const plotJson =
+    plotText !== undefined && new TextEncoder().encode(plotText).length <= RECORD_BYTES
+      ? plotText
+      : undefined;
+  for (const [key, cid] of works) {
+    out.push({ key, name: json, kind: RECORD_KINDS.workFacts, cid });
+    if (plotJson !== undefined) out.push({ key, name: plotJson, kind: RECORD_KINDS.workPlot, cid });
+  }
+  // Works reached only through an edition, with the edition that led there.
+  const reached = new Map<string, { cid: Uint8Array; edition: Uint8Array }>();
+  for (const [key, cid] of editions) {
+    out.push({ key, name: json, kind: RECORD_KINDS.editionFacts, cid });
+    if (plotJson !== undefined)
+      out.push({ key, name: plotJson, kind: RECORD_KINDS.editionPlot, cid });
+    const work = joins.workOf?.(key);
+    if (work === undefined || work.length !== 16) continue;
+    const workKey = recordKey(work);
+    if (!works.has(workKey) && !reached.has(workKey))
+      reached.set(workKey, { cid: work, edition: cid });
+  }
+  for (const [key, { cid, edition }] of reached) {
+    const { published: _published, format: _format, pages: _pages, ...kept } = facts;
     out.push({
       key,
-      name: json,
-      kind: work ? RECORD_KINDS.workFacts : RECORD_KINDS.editionFacts,
+      name: factJson({ ...kept, edition: formatId({ kind: "edition", bytes: edition }) }),
+      kind: RECORD_KINDS.workEditionFacts,
       cid,
     });
-    if (plotJson !== undefined && new TextEncoder().encode(plotJson).length <= RECORD_BYTES)
-      out.push({
-        key,
-        name: plotJson,
-        kind: work ? RECORD_KINDS.workPlot : RECORD_KINDS.editionPlot,
-        cid,
-      });
-    if (!work) continue;
-    for (const s of series)
-      out.push({
-        key: recordKey(s.id.bytes),
-        name: LINK_NAME,
-        kind: RECORD_KINDS.seriesWork,
-        cid,
-      });
+    if (plotJson !== undefined) out.push({ key, name: plotJson, kind: RECORD_KINDS.workPlot, cid });
   }
   for (const s of series) {
+    for (const cid of [...works.values(), ...[...reached.values()].map((w) => w.cid)])
+      out.push({ key: recordKey(s.id.bytes), name: LINK_NAME, kind: RECORD_KINDS.seriesWork, cid });
     const data: SeriesData = { name: s.name.slice(0, 500), qid: s.qid };
     out.push({
       key: recordKey(s.id.bytes),

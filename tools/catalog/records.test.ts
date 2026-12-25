@@ -106,7 +106,7 @@ describe("records", () => {
   it("keys records by id hex and tells record kinds from name kinds", () => {
     assert.equal(recordKey(Uint8Array.of(0, 15, 255)), "000fff");
     for (const code of Object.values(RECORD_KINDS)) assert.ok(isRecordKind(code));
-    for (const code of [0, 15, 1.5, ...Object.values(NAME_KINDS).filter((c) => c > 14)])
+    for (const code of [0, 16, 22, 1.5, ...Object.values(NAME_KINDS).flatMap((c) => [c, c + 1])])
       assert.equal(isRecordKind(code), false, String(code));
   });
 
