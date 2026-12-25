@@ -22,7 +22,7 @@ use bookclerk_plugin_abi::{
     ObservabilitySignal, PluginError, OBSERVABILITY_CALL_DEADLINE_MS,
 };
 use bookclerk_plugin_manifest::{
-    ObservabilityEncodingKind, ObservabilitySignalKind, TemporalityKind,
+    HistogramKind, ObservabilityEncodingKind, ObservabilitySignalKind, TemporalityKind,
 };
 use opentelemetry_proto::tonic::collector::metrics::v1::ExportMetricsServiceRequest;
 use opentelemetry_proto::tonic::resource::v1::Resource;
@@ -120,6 +120,8 @@ struct LaneConfig {
     encoding: ObservabilityEncodingKind,
     /// Temporality of metrics batches.
     temporality: TemporalityKind,
+    /// Buckets of the histograms in metrics batches.
+    histograms: HistogramKind,
     /// Largest batch body.
     max_batch_bytes: usize,
     /// Most records in a batch.
@@ -142,6 +144,7 @@ impl LaneConfig {
             name: destination.name.clone(),
             encoding: manifest.encoding,
             temporality: destination.metrics.unwrap_or(manifest.temporality),
+            histograms: manifest.histograms,
             max_batch_bytes: usize::try_from(manifest.max_batch_bytes).unwrap_or(usize::MAX),
             max_batch_records: manifest.max_batch_records.max(1),
             max_record_bytes: usize::try_from(manifest.max_record_bytes).unwrap_or(usize::MAX),
@@ -508,6 +511,18 @@ impl Pipeline {
             // Nothing will take what is held.
             self.inner.tail.clear();
         }
+        let exponential: Vec<TemporalityKind> = plan
+            .destinations
+            .iter()
+            .filter(|d| d.manifest.histograms == HistogramKind::Exponential)
+            .filter_map(|d| d.metrics)
+            .collect();
+        if !exponential.is_empty() {
+            self.inner.metrics.keep_exponential();
+        }
+        self.inner
+            .datasets
+            .keep_exponential(|temporality| exponential.contains(&temporality));
         *self
             .inner
             .plan
@@ -589,8 +604,10 @@ impl Pipeline {
                 return;
             }
             let lanes = self.lanes_for(ObservabilitySignalKind::Metrics);
-            let mut collected: HashMap<TemporalityKind, Option<ExportMetricsServiceRequest>> =
-                HashMap::new();
+            let mut collected: HashMap<
+                (TemporalityKind, HistogramKind),
+                Option<ExportMetricsServiceRequest>,
+            > = HashMap::new();
             // Both temporalities are taken every interval, wanted or not,
             // so the delta series start afresh and the largest-value
             // doubles cover one interval.
@@ -610,14 +627,18 @@ impl Pipeline {
             for lane in lanes {
                 let config = lane.config();
                 let built_in = collected
-                    .entry(config.temporality)
-                    .or_insert_with(|| self.inner.metrics.collect(config.temporality))
+                    .entry((config.temporality, config.histograms))
+                    .or_insert_with(|| {
+                        self.inner
+                            .metrics
+                            .collect(config.temporality, config.histograms)
+                    })
                     .clone()
                     .filter(|_| built_in_metrics);
                 let datasets = snapshots
                     .get(&config.temporality)
                     .filter(|_| dataset_metrics)
-                    .and_then(|snapshot| snapshot.request(config.redaction));
+                    .and_then(|snapshot| snapshot.request(config.redaction, config.histograms));
                 let Some(request) = merge_requests(built_in, datasets) else {
                     continue;
                 };

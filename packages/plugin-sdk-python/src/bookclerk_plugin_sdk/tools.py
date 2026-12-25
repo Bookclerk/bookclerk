@@ -1433,6 +1433,7 @@ _OBSERVABILITY_KEYS = (
     "signals",
     "encoding",
     "temporality",
+    "histograms",
     "max_batch_bytes",
     "max_batch_records",
     "max_record_bytes",
@@ -1524,6 +1525,10 @@ def _validate_observability(m: dict[str, Any]) -> None:
     if table.get("temporality") not in (None, "cumulative", "delta"):
         raise ValueError(
             'plugin.toml: `[observability].temporality` must be "cumulative" or "delta"'
+        )
+    if table.get("histograms") not in (None, "explicit", "exponential"):
+        raise ValueError(
+            'plugin.toml: `[observability].histograms` must be "explicit" or "exponential"'
         )
     batch_bytes = _observability_number(table, "max_batch_bytes", _MAX_OBSERVABILITY_BATCH_BYTES)
     if not 65536 <= batch_bytes <= _MAX_OBSERVABILITY_BATCH_BYTES:

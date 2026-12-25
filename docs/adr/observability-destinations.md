@@ -47,7 +47,7 @@ Wrangler file says what is recorded, and named destinations receive it.
    declares an `[observability]` table: the signals it carries, the
    encoding it wants (`otlp-json` or `otlp-protobuf`, or `records` for
    a logs-only platform that does not speak OTLP), its metrics
-   temporality and its batch limits. The entrypoint has one handler per
+   temporality, its kind of histogram and its batch limits. The entrypoint has one handler per
    signal, `logs(batch)`, `traces(batch)` and `metrics(batch)`, and each
    answers `ok`, `partial` (some records refused, never retried), `retry`
    (with an optional wait) or `failed`. The word "exporter" is not used:

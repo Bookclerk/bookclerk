@@ -1163,6 +1163,7 @@ const OBSERVABILITY_KEYS = new Set([
   "signals",
   "encoding",
   "temporality",
+  "histograms",
   "max_batch_bytes",
   "max_batch_records",
   "max_record_bytes",
@@ -1266,6 +1267,15 @@ function validateObservability(m: Manifest): void {
     table.temporality !== "delta"
   ) {
     throw new Error('plugin.toml: `[observability].temporality` must be "cumulative" or "delta"');
+  }
+  if (
+    table.histograms != null &&
+    table.histograms !== "explicit" &&
+    table.histograms !== "exponential"
+  ) {
+    throw new Error(
+      'plugin.toml: `[observability].histograms` must be "explicit" or "exponential"',
+    );
   }
   const batchBytes = observabilityNumber(table, "max_batch_bytes", MAX_OBSERVABILITY_BATCH_BYTES);
   if (batchBytes < 65536 || batchBytes > MAX_OBSERVABILITY_BATCH_BYTES) {
