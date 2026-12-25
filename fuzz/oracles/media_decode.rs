@@ -1,4 +1,4 @@
-//! Shared oracle for the `media_decode` fuzz target and the `bookclerk-media`
+//! Shared oracle for the `media_decode` fuzz target and the `bookclerk-codecs`
 //! corpus replay test (`docs/adr/untrusted-input-fuzzing.md`).
 //!
 //! The input is a whole audio file from a store download, a library's copy
@@ -18,7 +18,8 @@
 //!   runs exactly to the end) decodes to exactly the samples it holds, as
 //!   read by the independent parser [`plain_wav`].
 
-use bookclerk_media::{decode_pcm_bytes, OutChannels, PcmFormat, MAX_SAMPLE_RATE_HZ};
+use bookclerk_codecs::{decode_pcm_bytes, OutChannels, PcmFormat};
+use bookclerk_media::MAX_SAMPLE_RATE_HZ;
 
 /// Largest input worth checking.
 pub const MAX_INPUT_BYTES: usize = 128 * 1024;

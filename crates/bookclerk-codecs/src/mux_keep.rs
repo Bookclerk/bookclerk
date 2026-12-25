@@ -19,8 +19,8 @@ use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 
-use crate::error::{MediaError, Result};
 use crate::mux_aac::{audio_sample_entry, wrap_box, AacM4bWriter};
+use bookclerk_media::{MediaError, Result};
 
 /// Sample entry types copied from another MP4 as they are.
 const COPIED_ENTRIES: [&[u8; 4]; 5] = [b"alac", b"fLaC", b"Opus", b"ec-3", b"ac-4"];

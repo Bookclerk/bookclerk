@@ -35,12 +35,10 @@ pub enum MediaError {
         detail: String,
     },
 
-    /// Isolation is required but unavailable, so the job was refused rather
-    /// than run unconfined. Separate from [`MediaError::Worker`] because
+    /// The worker is missing or can't be confined as required, so the job was
+    /// refused. Separate from [`MediaError::Worker`] because
     /// nothing went wrong at runtime — the host is misconfigured.
-    #[error(
-        "refusing to run {job} unconfined: media isolation is required but unavailable ({detail})"
-    )]
+    #[error("refusing to run {job}: the media worker is missing or cannot be confined ({detail})")]
     NotIsolated {
         /// Which operation was refused.
         job: &'static str,

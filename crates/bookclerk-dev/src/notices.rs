@@ -66,11 +66,24 @@ const SHIPPED_TARGETS: [&str; 4] = [
     "x86_64-pc-windows-msvc",
 ];
 
+/// The exception for [`FDK_CRATE`], which every package carries.
+const FDK_EXCEPTION: &str = include_str!("../../../packaging/notices/texts/fdk-aac-exception.txt");
+
 /// The desktop app's crate.
 const DESKTOP_CRATE: &str = "bookclerk-desktop";
 
 /// The hosted demo's seeding tool, which only the demo's image carries.
 const DEMO_CRATE: &str = "bookclerk-demo-seed";
+
+/// The crate that carries Fraunhofer's FDK AAC library.
+///
+/// Its license adds terms the GPL and AGPL don't allow. Bookclerk's own code
+/// carries an exception for it ([`FDK_EXCEPTION`]); code ported from
+/// other projects under the GPL can't.
+const FDK_CRATE: &str = "fdk-aac-sys";
+
+/// The license the exception for [`FDK_CRATE`] is granted under.
+const OWN_LICENSE: &str = "AGPL-3.0-or-later";
 
 /// The crates one package is built from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -209,7 +222,8 @@ pub fn require_license_files(dir: &Path) -> Result<()> {
 
 /// Checks, without building anything, that the notices of every package can
 /// be written for every target Bookclerk ships: each crate and component has
-/// a license text, and no hand-kept component is left over.
+/// a license text, and no hand-kept component is left over. Checks too that
+/// no program links FDK AAC with GPL code that has no exception for it.
 ///
 /// The web app's npm packages are checked only once it is built.
 ///
@@ -219,8 +233,8 @@ pub fn require_license_files(dir: &Path) -> Result<()> {
 ///
 /// # Errors
 ///
-/// Returns an error naming what has no license text, or a component no
-/// package contains.
+/// Returns an error naming what has no license text, a component no package
+/// contains, or a program that mixes FDK AAC with code under the GPL alone.
 pub fn check_notices(root: &Path) -> Result<()> {
     let metadata = read_metadata(root)?;
     let mut demo = vec![DEMO_CRATE.to_owned()];
@@ -233,7 +247,62 @@ pub fn check_notices(root: &Path) -> Result<()> {
         Contents::desktop(root)?,
         Contents::platform(root, &cargo_packages(&metadata, demo))?,
     ];
+    let programs: BTreeSet<&str> = shipped
+        .iter()
+        .flat_map(|contents| contents.packages.iter().map(String::as_str))
+        .collect();
+    check_fdk(root, &programs, &metadata)?;
     check_contents(root, &shipped, &metadata)
+}
+
+/// Checks that each of `programs` that links [`FDK_CRATE`] links no crate
+/// [`needs_exception`] names, with every feature on and on every system.
+///
+/// # Errors
+///
+/// Returns an error naming the program and the crate, or when Cargo fails.
+fn check_fdk(root: &Path, programs: &BTreeSet<&str>, metadata: &Metadata) -> Result<()> {
+    for program in programs {
+        let mut args = vec!["tree", "--locked", "--edges", "normal", "--prefix", "none"];
+        args.extend(["--format", "{p}", "--target", "all", "--all-features"]);
+        args.extend(["-p", program]);
+        let linked = parse_tree(&run_cargo(root, &args)?)?;
+        if !linked.iter().any(|(name, _)| name == FDK_CRATE) {
+            continue;
+        }
+        let mixed = metadata.packages.iter().find(|krate| {
+            linked.contains(&(krate.name.clone(), krate.version.clone()))
+                && needs_exception(krate, metadata)
+        });
+        if let Some(krate) = mixed {
+            bail!(
+                "{program} links {FDK_CRATE} and {}, whose license ({}) does not allow that; \
+                 see docs/contributing/licensing.md",
+                krate.name,
+                krate.license.as_deref().unwrap_or_default()
+            );
+        }
+        eprintln!("{program}: links {FDK_CRATE}, and no code under the GPL alone");
+    }
+    Ok(())
+}
+
+/// Whether some of a crate's code can only be had under the GPL or AGPL,
+/// without Bookclerk's own exception for FDK AAC.
+///
+/// The LGPL is not counted: it lets a program link anything beside the
+/// library.
+fn needs_exception(krate: &CratePackage, metadata: &Metadata) -> bool {
+    let own = metadata.workspace_members.contains(&krate.id);
+    let license = krate.license.as_deref().unwrap_or_default();
+    license.split(" AND ").any(|part| {
+        part.split(" OR ")
+            .flat_map(|choice| choice.split('/'))
+            .map(|id| id.trim_matches(|c: char| c.is_whitespace() || "()".contains(c)))
+            .all(|id| {
+                (id.starts_with("GPL-") || id.starts_with("AGPL-")) && !(own && id == OWN_LICENSE)
+            })
+    })
 }
 
 /// Does [`check_notices`] for packages built from `shipped`.
@@ -866,6 +935,7 @@ fn render(items: &[Item], version: &str, commit: Option<&str>) -> String {
          License, version 3 or later: see {LICENSE_FILE}, and {TRADEMARK_FILE} for its name\n\
          and logo. Its source is at\n\
          {source}\n\n\
+         {FDK_EXCEPTION}\n\
          It contains the third-party software listed here, each under its own\n\
          license. The full license texts follow the list. The source of each\n\
          component is at the address below its name. Where a component offers a\n\

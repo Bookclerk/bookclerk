@@ -256,7 +256,7 @@ async fn a_member_hears_a_sample_that_is_not_listening() {
     // Which sample the details may offer: the held edition's own, for a
     // caller who may hear it, and nothing for an edition this node holds no
     // audio of (no store here offers one either).
-    let isolated = bookclerk_media::pool().is_isolated();
+    let isolated = bookclerk_media::pool().has_worker();
     assert_eq!(
         title_sample(&world, riley, &held).await,
         if isolated {
@@ -280,7 +280,7 @@ async fn a_member_hears_a_sample_that_is_not_listening() {
         "the operator has no library user to hear it"
     );
 
-    if bookclerk_media::pool().is_isolated() {
+    if bookclerk_media::pool().has_worker() {
         let formats = [
             ("", "audio/mpeg", &[0xff_u8][..]),
             ("?format=mp3", "audio/mpeg", &[0xff][..]),
@@ -389,7 +389,7 @@ async fn a_member_hears_a_sample_that_is_not_listening() {
 fn two_languages() -> Vec<u8> {
     let dir = tempfile::tempdir().unwrap();
     let one = dir.path().join("one.m4b");
-    bookclerk_media::package_m4b_from_pcm(&vec![0i16; 44_100 * 2 * 2], 44_100, 2, &one, &[])
+    bookclerk_codecs::package_m4b_from_pcm(&vec![0i16; 44_100 * 2 * 2], 44_100, 2, &one, &[])
         .unwrap();
     let bytes = std::fs::read(&one).unwrap();
     let samples: Vec<Vec<u8>> = bookclerk_mp4::parse_mp4(&one)
@@ -422,7 +422,7 @@ fn two_languages() -> Vec<u8> {
 async fn a_sample_is_cut_from_the_stream_a_player_plays() {
     use bookclerk_library::{AudioStream, FileProbe};
     use bookclerk_tags::{AudioCodec, StreamRole};
-    if !bookclerk_media::pool().is_isolated() {
+    if !bookclerk_media::pool().has_worker() {
         assert!(
             std::env::var_os("BOOKCLERK_REQUIRE_TEST_GUESTS").is_none(),
             "the media worker is not built"

@@ -20,11 +20,10 @@ use lofty::ogg::{OggPictureStorage, OpusFile, VorbisFile};
 use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::tag::TagExt;
 
-use crate::error::{MediaError, Result};
 use crate::metadata::{
     album_title, genres_for_abs, grouping_for_abs, guess_img_fmt, read_tag_record, tool_string,
-    FixupRequest,
 };
+use bookclerk_media::{FixupRequest, MediaError, Result};
 use mp4ameta::ImgFmt;
 
 /// Most chapters written: the three digits of `CHAPTERnnn` allow 999.
@@ -378,7 +377,7 @@ mod tests {
         crate::encode_to_opus_native(
             &corpus.join("tone_2ch.flac"),
             &opus,
-            crate::OpusEncodeOptions {
+            bookclerk_media::OpusEncodeOptions {
                 bitrate_kbps: 24,
                 mono: false,
             },

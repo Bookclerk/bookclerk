@@ -4,7 +4,7 @@
 //! The file may live on any destination, so the worker opens nothing. Its
 //! demuxer reads through [`HostRanges`], which asks the host for each block
 //! it needs with a `Need` frame and waits for the `Data` answer (see
-//! [`crate::pcm_wire`]). Decoding goes through the decode front
+//! [`bookclerk_media::pcm_wire`]). Decoding goes through the decode front
 //! ([`crate::decode`]), so the player reads every format the media worker
 //! reads, folded to at most stereo. Samples go out in `Pcm` frames as they
 //! are decoded; the pipe's own backpressure paces the worker to the
@@ -24,12 +24,13 @@ use symphonia::core::io::MediaSource;
 use symphonia::core::units::Time;
 
 use crate::decode::{open_audio, OutChannels, Primed};
-use crate::error::{MediaError, Result};
-use crate::pcm_wire::{
+use crate::sample_enc::SampleEncoder;
+use bookclerk_media::pcm_wire::{
     body_len, decode_request, encode_reply, PcmHeader, PcmReply, PcmRequest, MAX_ENCODED_BYTES,
     MAX_NEED_BYTES, MAX_PCM_SAMPLES, MAX_POSITION_MS, MAX_REQUEST_BODY, MAX_SAMPLE_MS,
 };
-use crate::sample_enc::{source_bitrate, SampleCodec, SampleEncoder, SampleEncoding, SampleLayout};
+use bookclerk_media::{source_bitrate, SampleCodec, SampleEncoding, SampleLayout};
+use bookclerk_media::{MediaError, Result};
 
 /// Bytes asked for at a time: large enough that a sequential read costs
 /// few round trips, small enough that a seek wastes little.
@@ -411,7 +412,7 @@ fn send<R: Read, W: Write>(pipes: &Shared<R, W>, reply: &PcmReply) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pcm_wire;
+    use bookclerk_media::pcm_wire;
     use std::io::Cursor;
     use std::sync::mpsc;
 

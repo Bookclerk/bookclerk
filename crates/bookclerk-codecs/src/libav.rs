@@ -40,8 +40,9 @@ use symphonia::core::meta::{Metadata, MetadataLog};
 use symphonia::core::packet::{Packet, PacketRef};
 use symphonia::core::units::{Duration, TimeBase, Timestamp};
 
-use crate::decode::{open_reader, probe, Opened, OpenedAudio, MAX_SAMPLE_RATE_HZ};
-use crate::error::MediaError;
+use crate::decode::{open_reader, probe, Opened, OpenedAudio};
+use bookclerk_media::MediaError;
+use bookclerk_media::MAX_SAMPLE_RATE_HZ;
 
 /// The private codec id of tracks [`LibavReader`] reads; their extra data
 /// is a [`Blob`].
@@ -555,7 +556,7 @@ impl FormatReader for LibavReader {
 pub(crate) fn open_audio(
     source: Box<dyn MediaSource>,
     seek_index: bool,
-) -> crate::error::Result<OpenedAudio> {
+) -> bookclerk_media::Result<OpenedAudio> {
     let mut source = source;
     if sniffed(&mut source)? {
         let reader = LibavReader::open(source)
@@ -579,7 +580,7 @@ pub(crate) fn open_audio(
 }
 
 /// The opened stream, or the reason there is no decoder for it.
-fn ready(opened: Opened) -> crate::error::Result<OpenedAudio> {
+fn ready(opened: Opened) -> bookclerk_media::Result<OpenedAudio> {
     match opened {
         Opened::Ready(opened) => Ok(opened),
         Opened::NoDecoder(reason) => Err(MediaError::Native(reason)),
@@ -592,7 +593,7 @@ fn ready(opened: Opened) -> crate::error::Result<OpenedAudio> {
 /// # Errors
 ///
 /// An I/O error from reading or rewinding the source.
-fn sniffed(source: &mut Box<dyn MediaSource>) -> crate::error::Result<bool> {
+fn sniffed(source: &mut Box<dyn MediaSource>) -> bookclerk_media::Result<bool> {
     let mut head = [0u8; bookclerk_libav::SNIFF_LEN];
     let mut filled = 0;
     while filled < head.len() {

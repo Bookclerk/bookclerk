@@ -10,7 +10,7 @@ use std::fs::File;
 use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
 
-use crate::error::{MediaError, Result};
+use bookclerk_media::{MediaError, Result};
 
 /// Buffer for the access-unit copy. An AU is a few hundred bytes and an
 /// audiobook has a couple of million of them, so an unbuffered handle would

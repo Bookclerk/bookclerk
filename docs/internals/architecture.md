@@ -84,7 +84,8 @@ or PostgreSQL 16+
 | Store adapters (plugins) | `bookclerk-plugins/optional/source-audible` (lib + guest bin; links only the SDK, `bookclerk-storefront`, `bookclerk-audible-catalog` and `bookclerk-mp4`); `source-chirp`, `source-libro` and `source-graphicaudio` are TypeScript workerd guests on the SDK's storefront helpers, HTML reader and `ScanDelta` |
 | Scan deltas for stores with no change feed (plugins) | `bookclerk-scan-delta` (fingerprints in the plugin's own `SCAN_STATE` database, read through a keyed reader; links only the SDK) |
 | ABS integration (plugin) | `bookclerk-plugins/optional/integration-audiobookshelf` (TypeScript workerd guest, no Cargo package; user watch and listening memory in its own `LISTENING_STATE` database) |
-| Clear-media packaging | `bookclerk-media` (remux / fixup / MP3; no DRM) |
+| Media jobs (host side) | `bookclerk-media` (job types, the worker pool and its frames, `capabilities`; no codecs) |
+| Codecs and media files | `bookclerk-codecs` (decode, encode, remux, tag and chapter writing; no DRM; linked only by `bookclerk-media-worker`) |
 | FFmpeg decoders (WMA, AC-3/E-AC-3, AMR) | `bookclerk-libav` (pinned FFmpeg built decoders-only from source, behind a C shim; linked by the media worker in release builds) |
 | MP4 container plumbing | `bookclerk-mp4` (shared with store plugins, plus the Audible brand-trim helpers; no cryptography) |
 | Process confinement | `bookclerk-sandbox` (Landlock+seccomp / Seatbelt / AppContainer) |

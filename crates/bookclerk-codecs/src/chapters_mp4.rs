@@ -17,7 +17,7 @@ use std::fs::File;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
 
-use crate::error::{MediaError, Result};
+use bookclerk_media::{MediaError, Result};
 
 /// Media timescale for the QuickTime chapter text track (ffmpeg / AVFoundation).
 const CHAPTER_TIMESCALE: u32 = 1000;
@@ -1056,8 +1056,9 @@ fn upsert_nero_chpl(moov: &mut Vec<u8>, chapters: &[(String, u64)]) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::metadata::{fixup_audiobook, FixupRequest};
+
     use crate::package_m4b::package_m4b_from_pcm;
+    use bookclerk_media::{fixup_audiobook, FixupRequest};
 
     fn chapter_track_info(path: &Path) -> (u32, u32, u32, usize) {
         let data = std::fs::read(path).unwrap();
@@ -1128,7 +1129,7 @@ mod tests {
         // This exercises the chapter muxer, not the jail, and unit tests have
         // no worker binary to spawn. Without this the default pool refuses the
         // job, which is the behaviour production wants.
-        crate::init_pool(crate::MediaPool::in_process()).ok();
+        bookclerk_media::init_pool(crate::in_process_pool()).ok();
 
         let sample_rate = 16_000u32;
         let pcm = vec![0i16; sample_rate as usize * 2];
@@ -1465,7 +1466,7 @@ mod tests {
     /// writes the book's chapters without being told to replace any.
     #[tokio::test]
     async fn tagging_fills_the_main_list_beside_a_dubs() {
-        crate::init_pool(crate::MediaPool::in_process()).ok();
+        bookclerk_media::init_pool(crate::in_process_pool()).ok();
         let dir = tempfile::tempdir().unwrap();
         let book = dir.path().join("book.m4b");
         two_streams(&book, &[(&[1], &[("Anfang", 1000)])]);

@@ -15,14 +15,8 @@ use std::ffi::{c_int, c_void};
 
 use fdk_aac_sys as sys;
 
-use crate::error::{MediaError, Result};
-
-/// Samples per channel in one AAC-LC frame.
-pub(crate) const AAC_FRAME_SAMPLES: u64 = 1024;
-
-/// Samples per channel FDK-AAC holds back before the first frame that
-/// carries audio (its codec delay for AAC-LC).
-pub(crate) const AAC_ENCODER_DELAY: u64 = 2048;
+use bookclerk_media::sample::AAC_FRAME_SAMPLES;
+use bookclerk_media::{MediaError, Result};
 
 /// `AACENC_AOT` value for MPEG-4 AAC-LC.
 const AOT_AAC_LC: u32 = 2;
