@@ -1058,6 +1058,23 @@ async fn acquires_are_trusted_and_planned_per_item(owner_db: LibraryStore, host_
             .await
             .unwrap();
         assert_eq!(shape(plan), vec![(None, None)]);
+        // A fill keeps one job per title unless an account is named: a
+        // branch may share the only stored edition the id names.
+        let ids = titles(&["B0RILEY", "B0BOTH", "B0NONE"]);
+        let plan = plan_fill(&host_db, requester, None, &ids).await.unwrap();
+        assert!(plan.iter().all(|payload| payload.copies_only));
+        assert_eq!(
+            shape(plan),
+            vec![
+                (None, s("B0RILEY")),
+                (None, s("B0BOTH")),
+                (None, s("B0NONE")),
+            ]
+        );
+        let plan = plan_fill(&host_db, requester, Some("a1"), &ids[..1])
+            .await
+            .unwrap();
+        assert_eq!(shape(plan), vec![(s("a1"), s("B0RILEY"))]);
     }
     // Two ids that reach one account (here a label equal to the other id,
     // ignoring case) would acquire the title twice: it stays unsplit.

@@ -51,7 +51,7 @@ impl StorageIndex {
     /// Restricts matching to this title's recorded and planned keys. A miss
     /// never enumerates unrelated objects, even with multiple destinations.
     #[must_use]
-    pub(crate) fn for_named_acquire() -> Self {
+    pub fn for_named_acquire() -> Self {
         Self {
             named_keys: Some(HashMap::new()),
             ..Self::default()

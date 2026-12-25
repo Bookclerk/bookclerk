@@ -334,8 +334,8 @@ async fn a_fill_goes_on_where_it_stopped() {
     let mut ctx = ctx_of(&job);
     ctx.checkpoint.clone_from(&row.payload.checkpoint);
     let walk = FillWalk::resume(Some(&ctx));
-    assert_eq!(walk.counts.filled, u64::from(FILL_TURN_TITLES));
-    let after = walk.after.clone().expect("a place in the walk");
+    assert_eq!(walk.filled, u64::from(FILL_TURN_TITLES));
+    let after = walk.place.after.clone().expect("a place in the walk");
     assert_eq!(
         store
             .stored_titles_page(None, Some(&after), 64)
@@ -490,6 +490,137 @@ async fn a_destination_deployed_meanwhile_is_filled_too() {
         copy_on(&store, &own, "third").await,
         Some(CopyState::Stored)
     );
+}
+
+/// Makes `destination` take only copies in `format`.
+async fn takes_only(store: &LibraryStore, destination: &str, format: &str) {
+    let filter = DestinationFilter {
+        rules: vec![bookclerk_config::FilterRule {
+            field: bookclerk_config::FilterField::Format,
+            value: format.into(),
+            effect: bookclerk_config::FilterEffect::Include,
+        }],
+    };
+    bookclerk_control_plane::set_destination_filter(
+        store,
+        &bookclerk_control_plane::ConfigActor::Operator {
+            id: "operator:test".into(),
+        },
+        destination,
+        filter,
+    )
+    .await
+    .unwrap();
+}
+
+/// A destination whose filter takes none of the copies the library makes
+/// lacks nothing, and neither does one whose failed copy is of a kind the
+/// library no longer makes.
+#[tokio::test]
+async fn copies_the_library_does_not_make_are_passed_over() {
+    let files = tempfile::tempdir().unwrap();
+    let (state, store) = crate::test_support::test_state(&files).await;
+    let root = files.path();
+    let own = stored(&store, root, "B00OWN", true).await;
+    takes_only(&store, "phone", "mp3").await;
+    let done = fill(&state, root, &["local", "phone"], None, None, None)
+        .await
+        .unwrap();
+    assert_eq!(done, "filled=0 failed=0");
+
+    // `second` once received an MP3 copy too, which failed for good.
+    let dropped = bookclerk_config::OutputCopy::parse("mp3:96k").unwrap();
+    for _ in 0..bookclerk_library::MAX_COPY_ATTEMPTS {
+        store
+            .set_copy_pending(
+                &own.edition_id,
+                "second",
+                &CopyLabel::new(Some(dropped.clone()), None),
+                "refused",
+                Utc::now(),
+            )
+            .await
+            .unwrap();
+    }
+    let done = fill(&state, root, BOTH, None, None, None).await.unwrap();
+    assert_eq!(done, "filled=1 failed=0", "it lacks the main copy");
+    let again = fill(&state, root, BOTH, None, None, None).await.unwrap();
+    assert_eq!(again, "filled=0 failed=0");
+}
+
+/// A fill whose write fails leaves the copy's retry as it was. A file under
+/// a name the library did not give it is not looked for.
+#[tokio::test]
+async fn a_failed_write_keeps_the_retry() {
+    let files = tempfile::tempdir().unwrap();
+    let (state, store) = crate::test_support::test_state(&files).await;
+    let root = files.path();
+    let own = stored(&store, root, "B00OWN", true).await;
+    let stray = root.join("third/elsewhere/B00OWN.m4b");
+    std::fs::create_dir_all(stray.parent().unwrap()).unwrap();
+    std::fs::write(&stray, b"stray").unwrap();
+    fill(&state, root, &["local", "third"], None, None, None)
+        .await
+        .unwrap();
+    let key = store
+        .copies_of_editions(std::slice::from_ref(&own.edition_id))
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|copy| copy.destination == "third")
+        .and_then(|copy| copy.storage_key)
+        .expect("a copy on the third destination");
+    assert_ne!(key, "elsewhere/B00OWN.m4b");
+
+    store
+        .set_copy_pending(
+            &own.edition_id,
+            "second",
+            &CopyLabel::default(),
+            "offline",
+            Utc::now(),
+        )
+        .await
+        .unwrap();
+    // A file where the book's folder goes refuses the write.
+    let folder = key.split('/').next().unwrap();
+    std::fs::create_dir_all(root.join("second")).unwrap();
+    std::fs::write(root.join("second").join(folder), b"in the way").unwrap();
+    let err = fill(&state, root, BOTH, None, None, None)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().starts_with("filled=0 failed=1"), "{err}");
+    assert_eq!(
+        copy_on(&store, &own, "second").await,
+        Some(CopyState::Pending),
+        "the background retry still knows of the copy"
+    );
+}
+
+/// Nodes with different destinations that take turns at one fill each go
+/// on from their own place, so the walk always gets further.
+#[test]
+fn each_set_of_destinations_keeps_its_place() {
+    let set = |id: &str| vec!["shared".to_owned(), id.to_owned()];
+    let mut walk = FillWalk::default();
+    for turn in 1..=3u64 {
+        for node in ["a", "b"] {
+            walk.go_on_with(set(node));
+            let before = (turn > 1).then(|| format!("{node}{}", turn - 1));
+            assert_eq!(walk.place.after, before);
+            assert_eq!(walk.place.failed, turn - 1);
+            walk.place.after = Some(format!("{node}{turn}"));
+            walk.add(FillOutcome {
+                filled: true,
+                failed: true,
+            });
+        }
+    }
+    assert_eq!((walk.filled, walk.others.len()), (6, 1));
+    for n in 0..2 * MAX_OTHER_PLACES {
+        walk.go_on_with(set(&n.to_string()));
+    }
+    assert_eq!(walk.others.len(), MAX_OTHER_PLACES);
 }
 
 /// A cancelled fill stops before its next title.

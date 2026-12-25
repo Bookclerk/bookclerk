@@ -976,6 +976,11 @@ pub(super) async fn record_acquired(
 /// ([`superseded`]), so a copy the library no longer makes is not retried
 /// for good.
 ///
+/// A run that only fills destinations records the copies it stored and no
+/// failure ([`AcquireRequest::filling`]). It forgets rows only on a
+/// destination where it stored something and nothing failed, so a copy that
+/// waited for its retry before the run still does after a failed one.
+///
 /// # Arguments
 ///
 /// * `copies` - The acquire's copies, limited to what it wrote.
@@ -1010,8 +1015,19 @@ pub(super) async fn record_outcomes(
     } else {
         record_copies(library, edition, outcomes).await?;
     }
+    let settled = |destination: &str| {
+        let mut here = outcomes
+            .iter()
+            .filter(|outcome| outcome.destination.as_str() == destination)
+            .peekable();
+        here.peek().is_some()
+            && here.all(|outcome| matches!(outcome.result, CopyResult::Stored { .. }))
+    };
     let main = main_copy(req);
     for row in library.copies_of_editions(&[edition.to_owned()]).await? {
+        if req.filling.is_some() && !settled(&row.destination) {
+            continue;
+        }
         if superseded(&row, req, stored, copies, main.as_ref(), outcomes, made) {
             library.forget_copy(&row).await?;
         }

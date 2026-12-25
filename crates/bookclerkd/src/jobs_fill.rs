@@ -19,7 +19,8 @@
 //! - **Resumable.** Its place is checkpointed after each visited title, so
 //!   a restart goes on from there, and each title is visited once per job.
 //!   Starting over is harmless too: a filled destination no longer lacks
-//!   the title.
+//!   the title. A node with other destinations that takes the job for a
+//!   turn keeps a place of its own in it.
 //! - **Never a download.** A title stays acquired while it is filled and
 //!   when it cannot be, and a copy that could not be made is recorded
 //!   nowhere ([`bookclerk_acquire::Filling`]): a title that failed, and the
@@ -49,6 +50,11 @@ const FILL_TURN_TITLES: u32 = 32;
 /// otherwise.
 const FILL_TURN_PAUSE: chrono::Duration = chrono::Duration::seconds(2);
 
+/// Places a walk keeps for destination sets other than the current one; the
+/// oldest is dropped beyond that. Each node that shares the library brings
+/// at most its own set.
+const MAX_OTHER_PLACES: usize = 32;
+
 /// Version of [`FillWalk`] as a job checkpoint.
 const FILL_WALK_VERSION: u32 = 1;
 
@@ -62,33 +68,30 @@ type Deployed<'a> = dyn Fn() -> BoxFuture<'a, anyhow::Result<bookclerk_acquire::
 /// How far a fill of the whole library got: its checkpoint.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct FillWalk {
-    /// The destinations deployed when the walk began. One deployed since
-    /// lacks the titles already passed too, so the walk starts over.
+    /// Titles that got a copy on a destination that lacked one.
+    filled: u64,
+    /// Where the walk stands for the destinations deployed here now.
+    place: FillPlace,
+    /// Where it stood for other destinations, oldest first: ones deployed
+    /// here before, or on another node that shares the library and had the
+    /// job for a turn. Going back to them goes on from there, so nodes that
+    /// take turns each get through the library.
+    others: Vec<FillPlace>,
+}
+
+/// How far a fill got for one set of destinations.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct FillPlace {
+    /// The destinations filled. One deployed since lacks the titles already
+    /// passed too, so the set with it starts from the first title.
     destinations: Vec<String>,
     /// Id of the last holding dealt with; `None` before the first.
     after: Option<String>,
-    /// What the walk did so far.
-    counts: FillCounts,
+    /// Titles one of the destinations still lacks.
+    failed: u64,
     /// Destinations that did not answer in some turn, and so were not
     /// filled in it.
     unreachable: BTreeSet<String>,
-}
-
-/// What a fill did with the titles it visited.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-struct FillCounts {
-    /// Titles that got a copy on a destination that lacked one.
-    filled: u64,
-    /// Titles a destination still lacks.
-    failed: u64,
-}
-
-impl FillCounts {
-    /// Adds what happened to one title.
-    fn add(&mut self, outcome: FillOutcome) {
-        self.filled += u64::from(outcome.filled);
-        self.failed += u64::from(outcome.failed);
-    }
 }
 
 /// What one visit to a title did. A title with several destinations to fill
@@ -111,19 +114,34 @@ impl FillWalk {
     }
 
     /// Goes on with the destinations `deployed` now: from where the walk
-    /// stands when they are the ones it began with, else from the start,
-    /// keeping only how many titles were filled.
+    /// stood for exactly those, else from the first title.
     fn go_on_with(&mut self, deployed: Vec<String>) {
-        if self.destinations != deployed {
-            *self = Self {
-                destinations: deployed,
-                counts: FillCounts {
-                    filled: self.counts.filled,
-                    failed: 0,
-                },
-                ..Self::default()
-            };
+        if self.place.destinations == deployed {
+            return;
         }
+        let known = self
+            .others
+            .iter()
+            .position(|place| place.destinations == deployed);
+        let next = match known {
+            Some(at) => self.others.remove(at),
+            None => FillPlace {
+                destinations: deployed,
+                ..FillPlace::default()
+            },
+        };
+        let last = std::mem::replace(&mut self.place, next);
+        if !last.destinations.is_empty() {
+            self.others.push(last);
+        }
+        let excess = self.others.len().saturating_sub(MAX_OTHER_PLACES);
+        self.others.drain(..excess);
+    }
+
+    /// Adds what happened to one title.
+    fn add(&mut self, outcome: FillOutcome) {
+        self.filled += u64::from(outcome.filled);
+        self.place.failed += u64::from(outcome.failed);
     }
 
     /// Saves the walk under the job's fence. Without a job it does nothing.
@@ -166,14 +184,16 @@ impl FillWalk {
     /// Returns [`JobFailedForGood`] when a destination still lacks a title:
     /// running the same walk again at once would meet the same trouble.
     fn finish(self) -> anyhow::Result<String> {
-        let mut detail = format!(
-            "filled={} failed={}",
-            self.counts.filled, self.counts.failed
-        );
-        if !self.unreachable.is_empty() {
-            let ids: Vec<String> = self.unreachable.into_iter().collect();
+        let FillPlace {
+            failed,
+            unreachable,
+            ..
+        } = self.place;
+        let mut detail = format!("filled={} failed={failed}", self.filled);
+        if !unreachable.is_empty() {
+            let ids: Vec<String> = unreachable.into_iter().collect();
             detail.push_str(&format!("; did not answer: {}", ids.join(", ")));
-        } else if self.counts.failed == 0 {
+        } else if failed == 0 {
             return Ok(detail);
         }
         Err(JobFailedForGood(format!("{detail}; fill again to try what is left")).into())
@@ -263,7 +283,7 @@ async fn fill_destinations(
                 &walk,
             )
             .await?;
-            walk.counts.add(outcome);
+            walk.add(outcome);
         }
         return walk.finish();
     }
@@ -273,7 +293,7 @@ async fn fill_destinations(
         let mut destinations = answering(&now, &mut walk).await?;
         if !fill_turn(state, &library, &mut destinations, account, ctx, &mut walk).await? {
             // One deployed during the last turn starts the walk over.
-            if ids_of(&deployed().await?) == walk.destinations {
+            if ids_of(&deployed().await?) == walk.place.destinations {
                 return walk.finish();
             }
             continue;
@@ -291,7 +311,7 @@ async fn fill_destinations(
                 return Ok(format!(
                     "{JOB_SUSPENDED_DETAIL_PREFIX}{} (filled {} so far, other jobs take a turn)",
                     wake.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-                    walk.counts.filled
+                    walk.filled
                 ));
             }
         }
@@ -311,7 +331,7 @@ async fn answering(
     let (destinations, unreachable) = deployed.reachable().await?;
     for (id, error) in unreachable {
         warn!(destination = %id, %error, "fill: destination unreachable, left out for now");
-        walk.unreachable.insert(id.as_str().to_owned());
+        walk.place.unreachable.insert(id.as_str().to_owned());
     }
     Ok(destinations)
 }
@@ -338,7 +358,7 @@ async fn fill_turn(
     loop {
         stop_when_cancelled(library, ctx).await?;
         let page = library
-            .stored_titles_page(account, walk.after.as_deref(), FILL_PAGE)
+            .stored_titles_page(account, walk.place.after.as_deref(), FILL_PAGE)
             .await?;
         read_filters(library, destinations).await?;
         let lacking = lacking_copies(state, destinations, Filling::Failed).await;
@@ -347,8 +367,8 @@ async fn fill_turn(
             stop_when_cancelled(library, ctx).await?;
             let outcome =
                 fill_title(state, destinations, &book, Filling::Failed, ctx, walk).await?;
-            walk.counts.add(outcome);
-            walk.after = Some(book.holding_id);
+            walk.add(outcome);
+            walk.place.after = Some(book.holding_id);
             walk.save(library, ctx).await?;
             visited += 1;
             if visited >= FILL_TURN_TITLES {
@@ -356,7 +376,7 @@ async fn fill_turn(
             }
         }
         match page.next {
-            Some(next) => walk.after = Some(next),
+            Some(next) => walk.place.after = Some(next),
             None => return Ok(false),
         }
     }
@@ -451,7 +471,7 @@ async fn fill_title(
         return Ok(FillOutcome::default());
     }
     if let Some(ctx) = ctx {
-        let progress = format!("filled {}; copying {}", walk.counts.filled, book.title);
+        let progress = format!("filled {}; copying {}", walk.filled, book.title);
         if !library
             .set_job_progress(&ctx.fence, &progress)
             .await
@@ -478,7 +498,10 @@ async fn fill_title(
     let source = NoStoreFetch {
         plugin_key: book.plugin_key.clone(),
     };
-    let result = acquire_book_indexed(&library, destinations, req, None, &source).await;
+    // Only the title's recorded and planned names are looked at: a listing of
+    // the whole destination for every book would grow with each one copied.
+    let mut names = bookclerk_acquire::StorageIndex::for_named_acquire();
+    let result = acquire_book_indexed(&library, destinations, req, Some(&mut names), &source).await;
     let after = library.copies_of_editions(edition).await?;
     let filled = after.iter().any(|copy| {
         copy.state == bookclerk_library::CopyState::Stored

@@ -2087,6 +2087,24 @@ pub(crate) struct LackingCopies<'a> {
     pub(crate) revisit: Revisit,
 }
 
+impl LackingCopies<'_> {
+    /// Whether a fill passes over `copy` on `dest`: it would make it again,
+    /// but the library no longer makes that copy for the destination, so no
+    /// run can. An acquire visits such a pending copy, and forgets it.
+    fn is_obsolete(
+        &self,
+        dest: &bookclerk_acquire::AcquireDestination,
+        copy: &bookclerk_library::EditionCopy,
+    ) -> bool {
+        match self.revisit {
+            Revisit::Due | Revisit::Pending => false,
+            Revisit::Fill(filling) => {
+                filling.remakes(copy.state) && !self.destinations.receives(dest, copy.label.copy())
+            }
+        }
+    }
+}
+
 /// Which of an edition's copies that are not stored a run writes, beside
 /// the ones on a destination with no copy at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2150,7 +2168,9 @@ async fn select_candidates(
 /// copy of its edition at all (it was deployed, or its filter changed,
 /// after the acquire) (#1155), or where one of the output copies is one the
 /// run writes again ([`LackingCopies::revisit`]), whatever became of the
-/// others there.
+/// others there. A fill leaves out what no run would write there: a
+/// destination whose copy rules take none of the copies the library makes,
+/// and a copy the library no longer makes for it.
 ///
 /// Copies are read once for the whole page; placement facts only for a
 /// title some destination lacks.
@@ -2194,10 +2214,18 @@ async fn titles_lacking_copies(
                 let mut here = copies
                     .iter()
                     .filter(|copy| {
-                        copy.edition_id == title.edition_id && copy.destination == dest.id.as_str()
+                        copy.edition_id == title.edition_id
+                            && copy.destination == dest.id.as_str()
+                            && !lacking.is_obsolete(dest, copy)
                     })
                     .peekable();
-                here.peek().is_none() || here.any(|copy| lacking.revisit.wants(copy, lacking.now))
+                match here.peek() {
+                    Some(_) => here.any(|copy| lacking.revisit.wants(copy, lacking.now)),
+                    None => match lacking.revisit {
+                        Revisit::Due | Revisit::Pending => true,
+                        Revisit::Fill(_) => lacking.destinations.receives(dest, None),
+                    },
+                }
             })
             .collect();
         if missing.is_empty() {

@@ -24,7 +24,7 @@ use std::time::Duration;
 use bookclerk_config::Config;
 use bookclerk_control_plane::{
     default_instance_for_key, list_all_plugin_instances, live_node_ids, load_plugin_instance,
-    plan_acquire, plan_scan, PluginInstanceId, ScanRequester,
+    plan_acquire, plan_fill, plan_scan, PluginInstanceId, ScanRequester,
 };
 use bookclerk_library::{
     EnqueueJobSpec, EnqueueOutcome, JobKind, JobPayload, JobRecord, JobState, JobTrigger,
@@ -500,17 +500,13 @@ pub(crate) async fn fill(
         Some(needle) => Some(resolve_account(store, needle, None).await?),
         None => None,
     };
-    let mut plan = plan_acquire(
+    let plan = plan_fill(
         store,
         ScanRequester::Operator,
         account.as_deref(),
         args.titles,
-        None,
     )
     .await?;
-    for payload in &mut plan {
-        payload.copies_only = true;
-    }
     let mut node_bound = node_bound_output_keys(config)?;
     node_bound.extend(local_output_keys_from_instances(store).await?);
     let queued = admit(store, config, JobKind::Acquire, plan, &node_bound).await?;

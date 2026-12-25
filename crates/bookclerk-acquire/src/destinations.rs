@@ -228,6 +228,27 @@ impl AcquireDestinations {
         ))
     }
 
+    /// Whether `dest`, one of these, receives `copy` when an acquire writes
+    /// there, or any copy at all when `None`: its filter's copy rules take
+    /// it, and the library makes it now. The `original` copy counts as made
+    /// whatever `output.copies` says, since an acquire keeps it for a
+    /// delivery with several audio streams; it is not enough for `None`.
+    #[must_use]
+    pub fn receives(&self, dest: &AcquireDestination, copy: Option<&OutputCopy>) -> bool {
+        if self.items.is_empty() {
+            return false;
+        }
+        let made = self.primary_destination().options.copies_to_make();
+        match copy {
+            None => made.iter().any(|copy| dest.filter.accepts_copy(copy)),
+            Some(copy) => {
+                let kept_as_delivered =
+                    copy.format == bookclerk_config::CopyFormat::Original && !made.is_empty();
+                (made.contains(copy) || kept_as_delivered) && dest.filter.accepts_copy(copy)
+            }
+        }
+    }
+
     /// The copies of each book this acquire makes and the destinations
     /// that receive each, in order: the main output's copy first, then
     /// `output.copies` (see [`bookclerk_source::DownloadOptions::copies_to_make`],

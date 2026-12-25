@@ -207,8 +207,11 @@ stateDiagram-v2
   through the acquire with every store call refused. It holds the node's
   work lock for one title at a time and saves the last holding dealt with
   as its checkpoint. After 32 titles it reads the deployed destinations
-  again and, when another job is active, suspends itself for 2 s. A walk
-  that finds other destinations deployed starts over. While it fills a title
+  again and, when another job is active, suspends itself for 2 s. The
+  checkpoint keeps a place for each set of destinations, so a destination
+  deployed meanwhile gets the titles already passed, and nodes with
+  different destinations that take turns at the job each go on from their
+  own place. While it fills a title
   (`AcquireRequest::filling`) the title stays acquired, and a copy it cannot
   make is recorded nowhere: a failed title and a pending copy are both taken
   up by an ordinary acquire, which may download. It runs only on nodes that hold the

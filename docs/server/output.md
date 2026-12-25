@@ -1112,11 +1112,18 @@ The fill runs as one job on a host that has the library's destinations:
 - It also makes copies again that failed for good or wait for a retry. A
   copy whose file [went missing](#noticing-changes-made-outside-bookclerk)
   is left as `output.missing_files` left it, unless you name the book.
+- It gives a destination only copies the library makes now and its filter
+  takes. A failed copy in a format since dropped from `output.copies` is
+  passed over.
+- It looks for a book on a destination by its recorded and planned names,
+  without listing the destination. A file someone else put there under
+  another name is not noticed, and the book is copied beside it.
 - A book it could not copy is left as it was: it stays downloaded where it
   is, and nothing retries the copy with a download. The job ends as failed
   with how many there are. Run the fill again to try them again. A
   destination that did not answer is named the same way.
-- A destination you add while it runs is filled too.
+- A destination you add while it runs is filled too, when the host running
+  the fill has it.
 
 An acquire run gives a destination the books it lacks too, so with
 `library.auto_acquire` on, the library's own books get there without a

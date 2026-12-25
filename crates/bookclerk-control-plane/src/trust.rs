@@ -986,6 +986,39 @@ pub async fn plan_connected_scan(
     .await
 }
 
+/// Plans the jobs that give each destination the stored books it lacks (an
+/// administrator's fill): acquire jobs carrying
+/// [`JobPayload::copies_only`].
+///
+/// They are planned as [`plan_acquire`] plans an acquire, except that with
+/// operator authority a title named without an account stays one job: it is
+/// filled from whichever stored edition its id names, a branch's too, and
+/// only nodes that hold the library run a fill, so no Host needs an account
+/// named.
+///
+/// # Errors
+///
+/// As [`plan_acquire`].
+pub async fn plan_fill(
+    store: &LibraryStore,
+    requester: ScanRequester,
+    account: Option<&str>,
+    titles: &[String],
+) -> Result<Vec<JobPayload>> {
+    let mut plan = plan_acquire(store, requester, account, titles, None).await?;
+    if account.is_none() && requester_scope(store, requester).await?.is_none() {
+        for payload in &mut plan {
+            payload.account = None;
+        }
+        // One title's jobs, one per account, are next to each other.
+        plan.dedup_by(|a, b| a.title == b.title);
+    }
+    for payload in &mut plan {
+        payload.copies_only = true;
+    }
+    Ok(plan)
+}
+
 /// Plans the acquire jobs one request admits.
 ///
 /// `titles` are title ids (uuid, ASIN, ISBN, product id); each becomes its
