@@ -163,9 +163,13 @@ Decided 2026-12-25:
 The runs here train on Open Library titles and descriptions only. No plots,
 transcripts or contributed data are in them.
 
-## On hold
+## Transcript pilot
 
-The owned-library test set and audiobook transcripts wait for the
-transcription design. Nothing of a library has been read. Whisper
-large-v3-turbo (int8) ran at about 100 times real time on an RTX 4060, on one
-short public recording repeated to 24 minutes; real audiobooks are not measured.
+Approved by the owner on 25 December: 16 two-minute windows of every audiobook
+in their library (546 books, all English, all with a description), with Whisper
+large-v3-turbo. The text stays on the machine that makes it.
+
+- Reading only the exact bytes of each window took 34 MB and 19 downloads a
+  book (6 books); letting ffmpeg seek through the file took 168 MB and 40.
+- 129 books an hour on an RTX 4060 with the seeking version (9 books).
+- One file in the library is cut off and cannot be sampled.
