@@ -346,7 +346,7 @@ export function genreMenu(values: FacetValue[]): FacetOption[] {
     }
   }
   for (const v of values) {
-    if (!v.id) out.push({ value: v.value, label: v.store ?? v.value, works: v.works });
+    if (!v.id) out.push({ value: v.value, label: v.value, works: v.works });
   }
   return out;
 }
@@ -381,7 +381,11 @@ export async function readFacetValues(
     const works = new Map(values.map((v) => [v.value, v.works]));
     return named.map((option) => ({ ...option, works: works.get(option.value) ?? 0 }));
   }
-  const options = values.map((v) => ({ value: v.value, label: v.value, works: v.works }));
+  const options = values.map((v) => ({
+    value: v.value,
+    label: v.store ?? v.value,
+    works: v.works,
+  }));
   return facet === "series" ? [{ value: "", label: "No series" }, ...options] : options;
 }
 

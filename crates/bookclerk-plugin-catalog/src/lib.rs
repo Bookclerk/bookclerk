@@ -43,7 +43,9 @@ pub use bundled::{
 pub use catalog::{CatalogHit, SearchQuery, CATALOG_DTO_SCHEMA_VERSION};
 pub use coordinate::{PackageCoordinate, RegistrySource};
 pub use error::{CatalogError, Result};
-pub use evaluate::{evaluate_install, evaluate_install_in, stamp_platform_receipt};
+pub use evaluate::{
+    evaluate_install, evaluate_install_in, stamp_platform_receipt, unverified_plugin_key,
+};
 pub use extract::{
     detect_archive_format, extract_archive, require_mutable_child, require_under, safe_join,
     sha256_bytes, sha256_file, MAX_ARCHIVE_BYTES, MAX_EXTRACTED_BYTES,

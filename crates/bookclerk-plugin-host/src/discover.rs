@@ -12,7 +12,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use bookclerk_config::{Config, DatabasePluginKind};
 use bookclerk_library::BOOKCLERK_SCHEMA_NAMESPACE;
 use bookclerk_plugin_abi::PRODUCT_API_VERSION;
-use bookclerk_plugin_catalog::{evaluate_install_in, PluginInstallIdentity, PluginKey};
+use bookclerk_plugin_catalog::{
+    evaluate_install_in, unverified_plugin_key, PluginInstallIdentity, PluginKey,
+};
 
 use crate::manifest::{PluginFamily, PluginManifest};
 use crate::{PluginError, Result};
@@ -379,8 +381,11 @@ pub struct PluginNaming {
 
 /// What the installed plugins call themselves.
 ///
-/// Reads their manifests only: unlike [`discover_plugins`] it hashes no
-/// package, so a page may ask for names whenever it opens.
+/// Reads their manifests and receipts only: unlike [`discover_plugins`] it
+/// hashes no package, so a page may ask for names whenever it opens. The keys
+/// are the ones records are stored under, but unverified: they are for naming
+/// a plugin and grant nothing. A package whose receipt cannot be read is
+/// logged and left out.
 ///
 /// # Arguments
 ///
@@ -393,14 +398,25 @@ pub struct PluginNaming {
 pub fn installed_plugin_names(config: &Config) -> Result<Vec<PluginNaming>> {
     Ok(discover_occupancy_plugins(config)?
         .into_iter()
-        .map(|plugin| PluginNaming {
-            plugin_key: plugin.plugin_key().canonical().to_owned(),
-            name: plugin
+        .filter_map(|plugin| {
+            let plugin_key = match unverified_plugin_key(&plugin.root, &plugin.manifest) {
+                Ok(key) => key.canonical().to_owned(),
+                Err(err) => {
+                    tracing::warn!(plugin = %plugin.manifest.id, error = %err, "plugin key could not be read");
+                    return None;
+                }
+            };
+            let id = plugin.manifest.id;
+            let name = plugin
                 .manifest
                 .name
                 .filter(|name| !name.trim().is_empty())
-                .unwrap_or_else(|| plugin.manifest.id.clone()),
-            id: plugin.manifest.id,
+                .unwrap_or_else(|| id.clone());
+            Some(PluginNaming {
+                plugin_key,
+                id,
+                name,
+            })
         })
         .collect())
 }
@@ -1292,6 +1308,73 @@ binding = "DB"
         let aliases: Vec<_> = occ.iter().map(|p| p.alias().to_string()).collect();
         assert!(aliases.iter().any(|a| a == "sqlite"), "{aliases:?}");
         assert!(aliases.iter().any(|a| a == "echo"), "{aliases:?}");
+    }
+
+    #[test]
+    fn installed_names_come_from_the_manifest_or_the_id() {
+        let tmp = tempfile::tempdir().unwrap();
+        let plugins = tmp.path().join("plugins");
+        for (id, name) in [("named", "Echo Books"), ("blank", " "), ("bare", "")] {
+            let dir = plugins.join(id);
+            write_plugin(&dir, id, "cli");
+            if !name.is_empty() {
+                let file = dir.join("plugin.toml");
+                let manifest = fs::read_to_string(&file).unwrap();
+                let id_line = format!("id = \"{id}\"");
+                let named = format!("{id_line}\nname = \"{name}\"");
+                fs::write(&file, manifest.replace(&id_line, &named)).unwrap();
+            }
+        }
+        let cfg = Config {
+            paths: Some(bookclerk_config::Paths::from_files_dir(
+                tmp.path().to_path_buf(),
+            )),
+            ..Config::default()
+        };
+        // One with a receipt, whose key is not its folder's address.
+        let installed = plugins.join("sqlite");
+        write_plugin(&installed, "sqlite", "cli");
+        let text = fs::read_to_string(installed.join("plugin.toml")).unwrap();
+        bookclerk_plugin_catalog::stamp_platform_receipt(
+            &installed,
+            tmp.path(),
+            "bookclerk-plugin-database-sqlite",
+            &PluginManifest::parse(&text).unwrap(),
+            "1.0.0",
+        )
+        .unwrap();
+        // The keys are the ones rows are stored under.
+        let expected: Vec<_> = discover_plugins(&cfg)
+            .unwrap()
+            .iter()
+            .map(|plugin| {
+                let id = plugin.manifest.id.clone();
+                PluginNaming {
+                    plugin_key: plugin.plugin_key().canonical().to_owned(),
+                    name: if id == "named" {
+                        "Echo Books".into()
+                    } else {
+                        id.clone()
+                    },
+                    id,
+                }
+            })
+            .collect();
+        assert_eq!(expected.len(), 4);
+        assert!(expected
+            .iter()
+            .any(|plugin| plugin.id == "sqlite" && plugin.plugin_key.starts_with("platform:")));
+        let found = installed_plugin_names(&cfg).unwrap();
+        assert_eq!(found.len(), 4);
+        for plugin in &expected {
+            assert!(found.contains(plugin), "{plugin:?} in {found:?}");
+        }
+
+        // A receipt that cannot be read costs only its own package its name.
+        fs::write(installed.join("receipt.json"), b"{not-json").unwrap();
+        let found = installed_plugin_names(&cfg).unwrap();
+        assert_eq!(found.len(), 3);
+        assert!(found.iter().all(|plugin| plugin.id != "sqlite"));
     }
 
     #[test]
