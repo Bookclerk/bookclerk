@@ -18,9 +18,11 @@ use landlock::{
     path_beneath_rules, Access, AccessFs, AccessNet, CompatLevel, Compatible, RestrictionStatus,
     Ruleset, RulesetAttr, RulesetCreatedAttr, RulesetStatus, Scope, ABI,
 };
+#[cfg(target_arch = "x86_64")]
+use seccompiler::sock_filter;
 use seccompiler::{
-    sock_filter, BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition,
-    SeccompFilter, SeccompRule, TargetArch,
+    BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
+    SeccompRule, TargetArch,
 };
 
 use crate::{Capabilities, LayerStatus, NetPolicy, Policy, Report, SandboxError};
@@ -930,7 +932,7 @@ fn apply_landlock(
 /// `EPERM` rather than killing the process, so a library probing for a feature
 /// degrades instead of crashing.
 fn denied_syscalls() -> Vec<i64> {
-    let mut denied = vec![
+    vec![
         libc::SYS_ptrace,
         libc::SYS_process_vm_readv,
         libc::SYS_process_vm_writev,
@@ -969,15 +971,15 @@ fn denied_syscalls() -> Vec<i64> {
         libc::SYS_io_uring_setup,
         libc::SYS_io_uring_enter,
         libc::SYS_io_uring_register,
-    ];
-    #[cfg(target_arch = "x86_64")]
-    {
-        denied.push(libc::SYS_kexec_file_load);
-        denied.push(libc::SYS_ioperm);
-        denied.push(libc::SYS_iopl);
-        denied.push(libc::SYS_modify_ldt);
-    }
-    denied
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_kexec_file_load,
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_ioperm,
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_iopl,
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_modify_ldt,
+    ]
 }
 
 /// Socket types a jail may create in the Unix family.
@@ -1107,13 +1109,12 @@ fn truncation_rules() -> Result<SyscallRules, seccompiler::BackendError> {
             })
             .collect::<Result<Vec<_>, _>>()
     };
-    let mut rules = SyscallRules::from([
+    Ok(SyscallRules::from([
         (libc::SYS_truncate, Vec::new()),
         (libc::SYS_openat, truncates_without_write(2)?),
-    ]);
-    #[cfg(target_arch = "x86_64")]
-    rules.insert(libc::SYS_open, truncates_without_write(1)?);
-    Ok(rules)
+        #[cfg(target_arch = "x86_64")]
+        (libc::SYS_open, truncates_without_write(1)?),
+    ]))
 }
 
 /// Everything the main filter answers with `EPERM`.
