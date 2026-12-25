@@ -171,6 +171,14 @@ pub fn check(data: &[u8]) {
                         "bookmark runtime accepted"
                     );
                     assert!(
+                        state.language.as_ref().is_none_or(|code| {
+                            matches!(code.len(), 2 | 3)
+                                && code.chars().all(|c| c.is_ascii_lowercase())
+                        }),
+                        "bookmark language {:?} accepted",
+                        state.language
+                    );
+                    assert!(
                         state.title.len() <= MAX_BOOKMARK_TITLE_BYTES
                             && !state.title.chars().any(char::is_control),
                         "bookmark title accepted"

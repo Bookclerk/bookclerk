@@ -458,11 +458,18 @@ pub struct BookmarkState {
     /// The person's note, at most [`MAX_BOOKMARK_TITLE_BYTES`].
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub title: String,
-    /// The runtime of the recording the position is on, in milliseconds,
-    /// when the sender knows it. A receiver whose edition runs longer or
-    /// shorter (beyond the progress tolerance) does not carry the bookmark.
+    /// The edition's runtime as the sender's catalog states it, in
+    /// milliseconds, when it does; `language` may name a recording that
+    /// runs longer or shorter. A receiver whose edition runs longer or
+    /// shorter than this (beyond the progress tolerance) does not carry the
+    /// bookmark.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_ms: Option<u64>,
+    /// The language of the recording it was marked in
+    /// ([`is_language_code`]), for a copy with a choice of languages;
+    /// `None` otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
 }
 
 /// Where the person is with a work.
@@ -846,6 +853,8 @@ impl PersonState {
                             Some("bad_position")
                         } else if !is_text(&state.title, MAX_BOOKMARK_TITLE_BYTES, true) {
                             Some("bad_title")
+                        } else if !state.language.as_deref().is_none_or(is_language_code) {
+                            Some("bad_language")
                         } else {
                             None
                         }
@@ -1339,6 +1348,7 @@ mod tests {
                     position_ms,
                     title: title.into(),
                     runtime_ms: None,
+                    language: None,
                 }),
             })
         };
@@ -1354,6 +1364,16 @@ mod tests {
             person_records_problem(&bookmark("bm-1", MAX_PERSON_MS + 1, "Ch 1"), 1),
             Some("bad_position")
         );
+        for (language, problem) in [("es", None), ("Spanish", Some("bad_language"))] {
+            let mut records = bookmark("bm-1", 5, "Ch 1");
+            if let PersonState::Bookmark {
+                state: Some(state), ..
+            } = &mut records[0].record
+            {
+                state.language = Some(language.into());
+            }
+            assert_eq!(person_records_problem(&records, 1), problem, "{language}");
+        }
         let long = "x".repeat(MAX_BOOKMARK_TITLE_BYTES + 1);
         assert_eq!(
             person_records_problem(&bookmark("bm-1", 5, &long), 1),

@@ -183,7 +183,8 @@ pub use connections_request::{
 pub use copies::{
     authorize_copy, authorize_playback, open_copy, plan_copy, plan_playback, stored_copy_files,
     stored_copy_files_in, CopyDownload, CopyHolder, CopyListing, CopyPlan, CopyPlanFile,
-    CopyPlanned, OpenedCopy, PlaybackPlan, PlaybackTrack, StoredCopyFile, COPY_TOKEN_TTL_SECS,
+    CopyPlanned, OpenedCopy, PlaybackPlan, PlaybackRecording, PlaybackTrack, StoredCopyFile,
+    COPY_TOKEN_TTL_SECS,
 };
 pub use cron_fires::{
     claim_cron_fire, ensure_cron_cursor, load_cron_cursor, CronCursor, CronFireClaim,
