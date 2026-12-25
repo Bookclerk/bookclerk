@@ -262,7 +262,7 @@ Bookclerk asks every deployed metadata provider, in turn, when it:
 - fills gaps (subjects, description, cover, language) on owned books with
   `bookclerk discover enrich-metadata`, or during `discover recommend`;
 - reads the biographies and pictures on author and narrator pages
-  (`audnexus` and [`wikipedia`](#wikipedia)).
+  (`audnexus`, [`wikipedia`](#wikipedia) and [`catalog`](#bookclerk-catalog)).
 
 With no provider deployed, ASIN matching, the acquire overlay and gap
 filling find nothing and leave your library as it is; Bookclerk has no
@@ -430,6 +430,56 @@ themselves, so set a contact address:
 bookclerk plugins approve wikipedia --yes
 bookclerk plugins config set wikipedia contact_email you@example.com
 bookclerk plugins deploy wikipedia
+```
+
+## Bookclerk catalog
+
+The optional `catalog` metadata provider looks books and people up in
+Bookclerk's own shared catalog, which joins Open Library's records with
+Wikidata's facts and Wikipedia's texts. One plugin then answers what
+otherwise takes three.
+
+> [!IMPORTANT]
+> The catalog service is not open yet, so there is nothing to turn on:
+> every lookup fails as unavailable until it is.
+
+| Plugin | Answers | Reaches |
+| --- | --- | --- |
+| `catalog` | Lookups by ISBN, ASIN or Open Library edition or work id; English plot summaries; English biographies of authors | `api.bookclerk.app` |
+
+It never tells the catalog which book you asked about:
+
+- It sends only the first 20 bits of a hash of the identifier. The
+  catalog answers with every book whose hash starts that way, about a
+  hundred, and the plugin picks yours on your machine.
+- What a book links to (its work, its authors) is read together with the
+  links of at least three of those neighbours, so the steps after the
+  first one do not give the book away either.
+- It signs in with a key it makes for the occasion and forgets, about
+  once an hour, so one hour's lookups are not tied to the next hour's.
+  There is no account and nothing to set up.
+
+Most store identifiers of audiobooks are not in Open Library, so for now
+expect the catalog to know few books by ASIN and more by their print or
+ebook ISBN.
+
+What the catalog can still see is your server's IP address, when it
+asked, and which group of books each request was about. It keeps none of
+these. The plugin sends no titles, no names and nothing about your
+patrons, and it contributes nothing to the catalog.
+
+Signing in takes about a second of processor time, which keeps one
+machine from posing as thousands. Each install may make 30 requests a
+minute, and a lookup takes up to four; past that, lookups wait a minute.
+Plot summaries and biographies are Wikipedia's, licensed
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), and are
+shown with the article they come from.
+
+Once the service is open:
+
+```sh
+bookclerk plugins approve catalog --yes
+bookclerk plugins deploy catalog
 ```
 
 ## Cover images and samples

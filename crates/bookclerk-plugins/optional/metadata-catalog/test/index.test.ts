@@ -1,0 +1,125 @@
+/**
+ * Unit tests for the entrypoint glue, with the SDK's isolate module replaced
+ * by stand-ins (the real one imports `cloudflare:workers`, which only exists
+ * inside workerd).
+ */
+
+import assert from "node:assert/strict";
+import { mock, test } from "node:test";
+
+import { lookupParams } from "./support/service.ts";
+
+/** Stand-in for the SDK's `PluginError`. */
+class PluginError extends Error {
+  /** Wire code. */
+  readonly code: string;
+
+  /** `details` JSON text as passed (empty when none). */
+  readonly details: string;
+
+  /**
+   * Creates an error.
+   *
+   * @param code - Wire code.
+   * @param message - Message.
+   * @param details - `details` JSON text.
+   */
+  constructor(code: string, message: string, details: string) {
+    super(message);
+    this.code = code;
+    this.details = details;
+  }
+
+  /**
+   * Builds an error from its wire form, as the SDK does.
+   *
+   * @param code - Wire code.
+   * @param message - Message.
+   * @param details - `details` JSON text (empty when none).
+   * @returns The error.
+   */
+  static fromWire(code: string, message: string, details = ""): PluginError {
+    return new PluginError(code, message, details);
+  }
+}
+
+/** Stand-in for the SDK's entrypoint base classes. */
+class Entrypoint {}
+
+mock.module("@bookclerk/plugin-sdk/workerd", {
+  namedExports: { BookclerkEntrypoint: Entrypoint, MetadataEntrypoint: Entrypoint, PluginError },
+});
+const { Metadata, default: Plugin } = await import("../src/index.ts");
+
+// Every sign-in here finds its proof at the first try: the real work takes
+// seconds in Node, and client.test.ts checks it.
+mock.method(crypto.subtle, "digest", () => Promise.resolve(new ArrayBuffer(32)));
+
+/** Milliseconds the mocked clock starts at. */
+const START = 1_796_800_000_000;
+mock.timers.enable({ apis: ["Date"], now: START });
+
+/** URLs the stubbed global `fetch` saw. */
+const seen: string[] = [];
+
+/** What the stubbed global `fetch` answers next. */
+let reply: () => Response = () => new Response("", { status: 503 });
+globalThis.fetch = (input: string | URL | Request) => {
+  seen.push(String(input));
+  return Promise.resolve().then(reply);
+};
+
+/** Bindings: the plugin reads none. */
+const ENV = { CONFIG: {} } as never;
+
+const metadata = new Metadata({} as never, ENV);
+
+/**
+ * Asserts that a call fails with a wire error.
+ *
+ * @param call - The call.
+ * @param code - Expected code.
+ * @param details - Expected details text.
+ */
+async function rejects(call: Promise<unknown>, code: string, details: string): Promise<void> {
+  await assert.rejects(call, (err: unknown) => {
+    assert.ok(err instanceof PluginError);
+    assert.equal(err.code, code);
+    assert.equal(err.details, details);
+    return true;
+  });
+}
+
+test("describe names the plugin and health asks nothing", async () => {
+  assert.deepEqual(await new Plugin({} as never, ENV).describe(), {
+    displayName: "Bookclerk catalog",
+  });
+  assert.deepEqual(await metadata.health(), { ok: true, detail: "" });
+  assert.equal(seen.length, 0);
+});
+
+test("calls sign in through global fetch and report failures as PluginErrors", async () => {
+  const identifiers = [{ scheme: "openLibraryWork", value: "OL1W" } as const];
+  await rejects(metadata.passages({ identifiers, languages: [] }), "unavailable", "");
+  assert.deepEqual(seen, ["https://api.bookclerk.app/catalog/v1/session"]);
+  mock.timers.setTime(START + 60_000);
+  reply = () => new Response("", { status: 429, headers: { "retry-after": "60" } });
+  await rejects(
+    metadata.lookup(lookupParams(identifiers)),
+    "rate_limited",
+    '{"retryAfterMs":60000}',
+  );
+  await rejects(
+    metadata.passages({ identifiers, languages: [] }),
+    "rate_limited",
+    '{"retryAfterMs":60000}',
+  );
+  assert.equal(seen.length, 2, "a failed sign-in answers for the next minute");
+  const nobody = { name: "x", roles: [], ids: [], workIdentifiers: [], languages: ["en"] };
+  assert.deepEqual(await metadata.person(nobody), { biographies: [], pictures: [] });
+});
+
+test("an unexpected error passes through unchanged", async () => {
+  const identifiers = null as never;
+  await assert.rejects(metadata.lookup(lookupParams(identifiers)), TypeError);
+});

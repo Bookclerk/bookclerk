@@ -183,6 +183,37 @@ Alternatives considered:
   month as query usage, about $40 a month for one model at 10 million
   works, against cents for files.
 
+### Sign-in
+
+A plugin gets its token from `POST /catalog/v1/session`, the one POST route
+that takes none. There is no account, no email and no CAPTCHA:
+
+```json
+{"v": 1, "key": "<Ed25519 public key>", "at": 1796800000, "nonce": 81234, "sig": "<signature>"}
+```
+
+- The plugin signs the text
+  `bookclerk-catalog-session:v1:<route address>:<key>:<at>:<nonce>`. The
+  address in it keeps one catalog from using a sign-in made for another.
+- The SHA-256 of that text must start with 18 zero bits, about 260,000
+  tries or a second of work in `workerd`. The work covers the time, so it
+  cannot be done ahead and hoarded; the Worker accepts a time within five
+  minutes of its own.
+- The answer is a `basic` token for an hour,
+  `{"token", "tier", "expires_in"}`. Its key id is the SHA-256 of the
+  public key. A malformed body answers 400, and a stale time, missing work
+  or bad signature answers 403, each with an `error` naming which.
+- The Worker stores nothing. The same body sent again gets a token for the
+  same key id and so shares its rate limit.
+
+Reading needs no standing, so the plugin makes a new key pair for every
+sign-in and keeps neither key: the Worker cannot link one hour's reads to
+the next hour's, and the library holds no secret for them. A second of
+work is a brake on minting keys, not proof of a separate person. The
+per-IP rule above stays the defence against a flood, and contributing
+will need a lasting key registered with more work (see
+[Contributions, trust and access](#contributions-trust-and-access)).
+
 ### Identifier index
 
 Identifiers are normalized to one spelling before anything else touches
@@ -204,6 +235,20 @@ holds each row group's key range, so a reader:
 Nodes send the first 20 bits of each key, never the key or the
 identifier. The Worker answers with every row under that prefix (about 100) and the node keeps the one that matches, so the Worker learns a set
 of about 100 identifiers, not which one a library holds.
+
+One prefix hides a book; several prefixes about the same book would not,
+because the Worker holds the links between them. The edition whose key is
+in one bucket and whose work is in another is usually the only such
+edition. So the `catalog` plugin follows two rules:
+
+- It asks by one identifier of a book at a time, and by another only when
+  the first is unknown.
+- Before it reads the record behind a row, it cuts the answered rows into
+  fixed runs of at least four, in key order, and reads the records, works
+  and authors of the whole run. Every row of a run leads to the same
+  requests, so repeated lookups do not narrow it down. Across one book's
+  steps the Worker can tell the run, not the book in it. A bucket with
+  fewer than four rows is read whole, so there the cover is smaller.
 
 ### Name index
 
@@ -738,8 +783,10 @@ accounts corroborate it, and a node's weight ramps up over 30 days and is
 cut when its claims are contradicted. Access tiers follow vested facts
 over 90 days, with no penalty for taking more than giving: the Open
 Library base and a baseline allowance are free to every install, and
-credit raises limits. The catalog plugin has its own Ed25519 key, not the
-node's identity. No IP addresses are stored.
+credit raises limits. A plugin that contributes has its own lasting
+Ed25519 key, not the node's identity, sealed in the library and used only
+to contribute; reads keep the passing keys of [Sign-in](#sign-in). No IP
+addresses are stored.
 
 ### Data and licensing
 
@@ -780,6 +827,16 @@ Nodes reach the catalog through a first-party `catalog` plugin: a
 metadata provider that looks identifiers up and subscribes to edition
 events to contribute what the node has resolved. Its ABI additions land
 in the plugin contract and all three SDKs together.
+
+The read side is built
+(`crates/bookclerk-plugins/optional/metadata-catalog`): `lookup` by ISBN,
+ASIN and Open Library id, `passages` from the plots and `person` from the
+bios. It answers no `editions` yet, because a group must name its work and
+the contract has no scheme for a catalog id; those schemes, and vectors
+taken from the catalog, come next. It answers no `search`, since the names
+route would see the title. The plugin ships its own copy of the
+normalization, id and sign-in rules, and
+`tools/catalog/plugin-contract.test.ts` holds the two sides together.
 
 ## Consequences
 

@@ -1,0 +1,346 @@
+/**
+ * Finds books and people in the catalog and turns their records into the
+ * answers `MetadataProvider` gives.
+ *
+ * A book is asked for by one identifier at a time, never by several of its
+ * identifiers together: two identifiers of one book meet in the same record,
+ * which would tell the catalog which book was meant. For the same reason
+ * each step reads the links of a whole run of neighbours ({@link coverOf}).
+ */
+import { ARTICLE_LICENCE, SCHEMES, catalogId, catalogIdHex, coverOf, indexKey, normalizeAsin, normalizeIsbn, normalizeOlid, openLibraryCatalogId, } from "./protocol.js";
+/** Most identifiers of one call that are tried, each on its own. */
+export const MAX_TRIES = 2;
+/** Most authors read of one book. */
+export const MAX_AUTHORS = 6;
+/** Language of the catalog's plots and biographies. */
+const ARTICLE_LANGUAGE = "en";
+/**
+ * The asks a call's identifiers allow: editions' identifiers first, since
+ * they say more, then works, at most {@link MAX_TRIES}.
+ *
+ * @param identifiers - Identifiers from the host.
+ * @returns Distinct asks, in the host's order within each kind.
+ */
+export function asksOf(identifiers) {
+    const editions = new Map();
+    const works = new Map();
+    for (const { scheme, value } of identifiers) {
+        let id;
+        if (scheme === "isbn") {
+            const isbn = normalizeIsbn(value);
+            id = isbn === undefined ? undefined : { scheme: "isbn", value: isbn };
+        }
+        else if (scheme === "asin") {
+            const asin = normalizeAsin(value);
+            id = asin === undefined ? undefined : { scheme: "asin", value: asin };
+        }
+        else if (scheme === "openLibraryEdition") {
+            const olid = normalizeOlid(value, "M");
+            id = olid === undefined ? undefined : { scheme: "olid", value: olid };
+        }
+        else if (scheme === "openLibraryWork") {
+            const olid = normalizeOlid(value, "W");
+            if (olid !== undefined)
+                works.set(olid, { kind: "work", olid });
+        }
+        if (id !== undefined)
+            editions.set(`${id.scheme}:${id.value}`, { kind: "edition", id });
+    }
+    return [...editions.values(), ...works.values()].slice(0, MAX_TRIES);
+}
+/**
+ * The first authors of a book, by its edition and then its work.
+ *
+ * @param edition - The edition, if any.
+ * @param work - The work, if any.
+ * @returns Catalog ids, at most {@link MAX_AUTHORS}.
+ */
+function authorIds(edition, work) {
+    const ids = edition !== undefined && edition.authors.length > 0 ? edition.authors : work?.authors;
+    return (ids ?? []).slice(0, MAX_AUTHORS);
+}
+/**
+ * Finds the book one ask names, with a lookup and up to three record reads.
+ *
+ * @param client - The catalog connection.
+ * @param ask - What to ask for.
+ * @param people - Whether to read the authors' records.
+ * @returns The book, or `undefined` when the catalog does not have it.
+ * @throws {ProviderFailure} When a request fails.
+ */
+export async function findBook(client, ask, people) {
+    // Each pair is a book of the run: the wanted one and its cover.
+    let run;
+    let wanted;
+    let works;
+    if (ask.kind === "edition") {
+        const key = await indexKey(ask.id);
+        const rows = await client.rows(key);
+        const at = rows.findIndex((r) => r.key === key && r.scheme === SCHEMES[ask.id.scheme]);
+        const row = rows[at];
+        if (row === undefined)
+            return undefined;
+        const ids = coverOf(rows, at).map((r) => catalogId("E", r.cid));
+        const editions = await client.records(ids, "E");
+        wanted = ids.indexOf(catalogId("E", row.cid));
+        if (editions.get(ids[wanted] ?? "") === undefined)
+            return undefined;
+        run = ids.map((id) => {
+            const edition = editions.get(id);
+            return edition === undefined ? { workId: undefined } : { edition, workId: edition.work };
+        });
+        works = await client.records(run.flatMap((b) => b.workId ?? []), "W");
+    }
+    else {
+        const id = await openLibraryCatalogId("W", ask.olid);
+        works = await client.records([id], "W");
+        const ids = [...works.values()].filter((r) => r.letter === "W").map((r) => r.id);
+        const at = ids.indexOf(id);
+        if (at < 0)
+            return undefined;
+        const cover = coverOf(ids, at);
+        wanted = cover.indexOf(id);
+        run = cover.map((workId) => ({ workId }));
+    }
+    const books = run.map(({ edition, workId }) => {
+        const work = workId === undefined ? undefined : works.get(workId);
+        return { edition, work, authorIds: authorIds(edition, work) };
+    });
+    const book = books[wanted];
+    if (book === undefined)
+        return undefined;
+    const records = people === "authors"
+        ? await client.records(books.flatMap((b) => b.authorIds), "P")
+        : new Map();
+    return {
+        ...(book.edition === undefined ? {} : { edition: book.edition }),
+        ...(book.work === undefined ? {} : { work: book.work }),
+        authors: book.authorIds.flatMap((id) => records.get(id) ?? []),
+    };
+}
+/**
+ * The host's identifiers of an edition.
+ *
+ * @param ids - The edition's normalized identifiers.
+ * @returns The same identifiers in the host's schemes.
+ */
+function hostIdentifiers(ids) {
+    return ids.map(({ scheme, value }) => ({
+        scheme: scheme === "olid" ? "openLibraryEdition" : scheme,
+        value,
+    }));
+}
+/**
+ * Maps a book to a metadata record. The edition's own statements come
+ * first; the work stands in for a description, and leads for genres and
+ * series, which describe the work.
+ *
+ * @param book - The book.
+ * @param ask - What it was asked by.
+ * @returns The record, or `undefined` when the catalog has no title for it.
+ */
+export function recordOf(book, ask) {
+    const { edition, work } = book;
+    const title = edition?.name ?? work?.name;
+    if (title === undefined)
+        return undefined;
+    const media = edition?.media ?? "print";
+    const identifiers = hostIdentifiers(edition?.identifiers ?? []);
+    const asked = ask.kind === "work"
+        ? { scheme: "openLibraryWork", value: ask.olid }
+        : hostIdentifiers([ask.id])[0];
+    if (!identifiers.some((i) => i.scheme === asked.scheme && i.value === asked.value))
+        identifiers.unshift(asked);
+    const genres = work !== undefined && work.genres.length > 0 ? work.genres : edition?.genres;
+    const series = work !== undefined && work.series.length > 0 ? work.series : edition?.series;
+    const record = {
+        title,
+        abridgement: "unknown",
+        workKind: "book",
+        expressionKind: media === "audio" ? "narration" : "text",
+        mediaKind: media,
+        identifiers,
+        credits: book.authors.flatMap((a) => a.name === undefined
+            ? []
+            : [{ name: a.name, role: "author", level: "roleDefault", storeContributorId: a.id }]),
+        seriesEntries: (series ?? []).map((s) => s.place === undefined ? { name: s.name } : { name: s.name, position: s.place }),
+        genres: (genres ?? []).map((name) => ({ path: [{ name }] })),
+    };
+    if (edition?.subtitle !== undefined)
+        record.subtitle = edition.subtitle;
+    const description = edition?.description ?? work?.description;
+    if (description !== undefined)
+        record.description = description;
+    const cover = edition?.covers[0];
+    if (cover !== undefined)
+        record.coverUrl = `https://covers.openlibrary.org/b/id/${cover}-L.jpg`;
+    const publisher = edition?.publishers[0];
+    if (publisher !== undefined)
+        record.publisher = publisher;
+    const published = edition === undefined ? work?.published : edition.published;
+    if (published !== undefined)
+        record.publishedAt = published;
+    const language = edition?.languages[0];
+    if (language !== undefined)
+        record.language = language;
+    return record;
+}
+/**
+ * Whether an English text answers a call.
+ *
+ * @param languages - Wanted language tags; none means any.
+ * @returns True when English was asked for or anything will do.
+ */
+function wantsEnglish(languages) {
+    return (languages.length === 0 ||
+        languages.some((l) => l.trim().split(/[-_]/)[0]?.toLowerCase() === ARTICLE_LANGUAGE));
+}
+/**
+ * The permanent address of the article revision a text was read from.
+ *
+ * @param article - The text and its credit.
+ * @returns The address the credit links to.
+ */
+function articleUrl(article) {
+    const query = new URLSearchParams([
+        ["title", article.article.replaceAll(" ", "_")],
+        ["oldid", article.revision],
+    ]);
+    return `https://en.wikipedia.org/w/index.php?${query.toString()}`;
+}
+/**
+ * Answers `MetadataProvider.lookup`.
+ *
+ * @param client - The catalog connection.
+ * @param params - Lookup params from the host.
+ * @returns The record of the first identifier the catalog knows; empty when
+ *   it knows none of those tried.
+ * @throws {ProviderFailure} When a request fails.
+ */
+export async function lookup(client, params) {
+    for (const ask of asksOf(params.identifiers)) {
+        const book = await findBook(client, ask, "authors");
+        const record = book === undefined ? undefined : recordOf(book, ask);
+        if (record !== undefined)
+            return [record];
+    }
+    return [];
+}
+/**
+ * Answers `MetadataProvider.passages` with the plot section the catalog
+ * keeps of the work's English Wikipedia article.
+ *
+ * @param client - The catalog connection.
+ * @param params - One work's identifiers and the wanted languages.
+ * @returns At most one plot; none, without a request, when English is not wanted.
+ * @throws {ProviderFailure} When a request fails.
+ */
+export async function passages(client, params) {
+    if (!wantsEnglish(params.languages))
+        return { passages: [] };
+    // One read finds a work by its Open Library id, so that goes first here.
+    const works = asksOf(params.identifiers.filter((i) => i.scheme === "openLibraryWork"));
+    for (const ask of works.length > 0 ? works : asksOf(params.identifiers)) {
+        const book = await findBook(client, ask, "none");
+        if (book === undefined)
+            continue;
+        const plot = book.work?.plot ?? book.edition?.plot;
+        if (plot === undefined)
+            return { passages: [] };
+        return {
+            passages: [
+                {
+                    kind: "plot",
+                    language: ARTICLE_LANGUAGE,
+                    text: plot.text,
+                    sourceUrl: articleUrl(plot),
+                    revision: plot.revision,
+                    licence: ARTICLE_LICENCE,
+                    title: plot.article,
+                },
+            ],
+        };
+    }
+    return { passages: [] };
+}
+/**
+ * A name reduced to its letters and digits, so `Tolkien, J. R. R.`,
+ * `J.R.R. Tolkien` and `JRR Tolkien` compare equal.
+ *
+ * @param name - A person's name.
+ * @returns The reduced name; empty when it has no letter or digit.
+ */
+export function foldName(name) {
+    const parts = name.split(",");
+    const ordered = parts.length === 2 ? `${parts[1] ?? ""} ${parts[0] ?? ""}` : name;
+    return ordered
+        .normalize("NFKD")
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}]+/gu, "");
+}
+/**
+ * The answer for one person's record.
+ *
+ * @param person - The record, if the person was found.
+ * @returns Their biography when the catalog keeps one.
+ */
+function personAnswer(person) {
+    const bio = person?.bio;
+    if (bio === undefined)
+        return { biographies: [], pictures: [] };
+    return {
+        biographies: [
+            {
+                language: ARTICLE_LANGUAGE,
+                text: bio.text,
+                sourceName: "Wikipedia",
+                sourceUrl: articleUrl(bio),
+                revision: bio.revision,
+                licence: ARTICLE_LICENCE,
+            },
+        ],
+        pictures: [],
+    };
+}
+/**
+ * Answers `MetadataProvider.person` with the introduction of the person's
+ * English Wikipedia article.
+ *
+ * The person is found by the catalog's own id (a lookup's credits carry
+ * it), else by their Open Library id, else, for an author, as the author
+ * of that name of one of their books. A name alone finds nobody.
+ *
+ * @param client - The catalog connection.
+ * @param params - The person's name, roles, ids and books, and the wanted languages.
+ * @returns At most one biography; no pictures.
+ * @throws {ProviderFailure} When a request fails.
+ */
+export async function person(client, params) {
+    if (!wantsEnglish(params.languages))
+        return personAnswer(undefined);
+    let id = params.ids.find((i) => i.source === "catalog" && catalogIdHex(i.value, "P") !== undefined)?.value;
+    if (id === undefined) {
+        for (const { source, value } of params.ids) {
+            const olid = source === "openlibrary" ? normalizeOlid(value, "A") : undefined;
+            if (olid === undefined)
+                continue;
+            id = await openLibraryCatalogId("P", olid);
+            break;
+        }
+    }
+    if (id !== undefined) {
+        const found = (await client.records([id], "P")).get(id);
+        if (found !== undefined)
+            return personAnswer(found);
+    }
+    const name = foldName(params.name);
+    if (name === "" || !params.roles.includes("author"))
+        return personAnswer(undefined);
+    for (const ask of asksOf(params.workIdentifiers)) {
+        const book = await findBook(client, ask, "authors");
+        const same = (book?.authors ?? []).filter((a) => [a.name, ...a.otherNames].some((n) => n !== undefined && foldName(n) === name));
+        if (same.length === 1)
+            return personAnswer(same[0]);
+    }
+    return personAnswer(undefined);
+}
