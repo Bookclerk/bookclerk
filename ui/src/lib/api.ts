@@ -7464,7 +7464,7 @@ export interface Collaborator extends EntityLink {
 export interface PersonCredit {
   /** Plugin key of the store or metadata provider that gave it. */
   provider: string;
-  /** Who publishes it, such as `Wikipedia`; absent for a store's own. */
+  /** Who publishes it, such as `Wikipedia` or the store; absent for a store no longer here. */
   name?: string;
   /** The page it is from; absent for a patron who may not see store links. */
   url?: string;

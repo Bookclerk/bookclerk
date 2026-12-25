@@ -514,7 +514,7 @@ async fn writes_the_store_record_when_there_is_one() {
         .await
         .unwrap()
         .iter()
-        .filter(|e| e.title != "Project Hail Mary" && e.title != "Circe")
+        .filter(|e| !["Project Hail Mary", "Circe", "James"].contains(&e.title.as_str()))
         .all(|e| e.cover_url.is_none()));
 
     let sam = store
@@ -694,6 +694,10 @@ fn reads_each_mode_and_refuses_anything_else() {
         Mode::QueueVisitorFetch
     );
     assert_eq!(
+        parse_mode(args(&["--fill-pages"])).unwrap(),
+        Mode::FillPages
+    );
+    assert_eq!(
         parse_mode(args(&["--list-covers", "covers.txt"])).unwrap(),
         Mode::ListCovers(std::path::PathBuf::from("covers.txt"))
     );
@@ -717,6 +721,7 @@ fn reads_each_mode_and_refuses_anything_else() {
         &["--write-records", "out.json", "extra"][..],
         &["--bake-finish", "extra"][..],
         &["--queue-visitor-fetch", "extra"][..],
+        &["--fill-pages", "extra"][..],
         &["--seed"][..],
     ] {
         assert!(parse_mode(args(bad)).is_err(), "{bad:?}");
