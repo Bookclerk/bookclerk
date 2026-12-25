@@ -119,7 +119,7 @@ syntax:
 
 ```markdown
 > [!WARNING]
-> Leave **Auto acquire** off until a scan looks right.
+> Leave **Acquire new books on its own** off until a scan looks right.
 ```
 
 The kinds are `NOTE`, `TIP`, `IMPORTANT`, `WARNING` and `CAUTION`. Use

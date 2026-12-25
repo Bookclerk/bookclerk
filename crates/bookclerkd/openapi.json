@@ -46717,6 +46717,620 @@
         "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
       }
     },
+    "/api/library/editions/{id}/history": {
+      "get": {
+        "tags": [
+          "Library"
+        ],
+        "summary": "Reads where the caller stopped each time they listened to an edition, to\nfind a lost place again.",
+        "description": "A place heard in another language, or on a copy cut differently, is\nmoved to the timeline that plays now; one that has no counterpart there\nis left out.",
+        "operationId": "get_edition_history",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Edition id (an `id` in a work's `editions`).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "language",
+            "in": "query",
+            "description": "The language that plays, 2 or 3 lowercase letters, when the copy\noffers a choice; the places are then on that language's timeline.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "en"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The places, the latest first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HeardPlacesJson"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The language is not 2 or 3 lowercase letters.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "language must be 2 or 3 lowercase letters"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The session ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in again"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The session has no library user. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A library card sent over plain HTTP from another machine gets `transport_insecure`. A library card sent where the node API is not mounted gets `clerk_sign_in_unavailable`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/ErrorMessage"
+                            },
+                            {
+                              "$ref": "#/components/schemas/ErrorJson"
+                            }
+                          ]
+                        },
+                        {
+                          "$ref": "#/components/schemas/ErrorJson"
+                        }
+                      ]
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "clerk_sign_in_unavailable": {
+                    "summary": "A library card on a listener without the node API",
+                    "value": {
+                      "error": "clerk_sign_in_unavailable",
+                      "message": "This library does not accept clerks on this address.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "route": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "error": "this session has no library user to keep listening state for"
+                    }
+                  },
+                  "transport_insecure": {
+                    "summary": "A library card over plain HTTP from another machine",
+                    "value": {
+                      "error": "transport_insecure",
+                      "message": "A library card is only accepted over HTTPS, or on this machine.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such edition.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "edition 5d2c8e1a-7b3f-4a6e-9c0d-1e2f3a4b5c6d not found"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be read"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          },
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
+      }
+    },
+    "/api/playback/queue": {
+      "get": {
+        "tags": [
+          "Playback"
+        ],
+        "summary": "Reads the books the caller put up next in the player.",
+        "operationId": "get_queue",
+        "responses": {
+          "200": {
+            "description": "The books, the next one first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlaybackQueueJson"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The session ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in again"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The session has no library user. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A library card sent over plain HTTP from another machine gets `transport_insecure`. A library card sent where the node API is not mounted gets `clerk_sign_in_unavailable`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/ErrorMessage"
+                            },
+                            {
+                              "$ref": "#/components/schemas/ErrorJson"
+                            }
+                          ]
+                        },
+                        {
+                          "$ref": "#/components/schemas/ErrorJson"
+                        }
+                      ]
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "clerk_sign_in_unavailable": {
+                    "summary": "A library card on a listener without the node API",
+                    "value": {
+                      "error": "clerk_sign_in_unavailable",
+                      "message": "This library does not accept clerks on this address.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "route": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "error": "this session has no library user to keep listening state for"
+                    }
+                  },
+                  "transport_insecure": {
+                    "summary": "A library card over plain HTTP from another machine",
+                    "value": {
+                      "error": "transport_insecure",
+                      "message": "A library card is only accepted over HTTPS, or on this machine.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be read"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          },
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
+      },
+      "put": {
+        "tags": [
+          "Playback"
+        ],
+        "summary": "Replaces the books the caller put up next: adding, moving and taking one\nout all send the whole list. Books the library does not hold, or the\ncaller may not see, are left out of the stored list and the answer.",
+        "operationId": "put_queue",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlaybackQueueBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The books after the change, the next one first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlaybackQueueJson"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The list has over 50 books, names one twice, or has an id that is empty or too long. As `text/plain`, when the body is not syntactically valid JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "a book can be up next only once"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to parse the request body as JSON: expected value at line 1 column 1"
+              }
+            }
+          },
+          "401": {
+            "description": "The session ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in again"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The session has no library user. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A library card sent over plain HTTP from another machine gets `transport_insecure`. A library card sent where the node API is not mounted gets `clerk_sign_in_unavailable`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/ErrorMessage"
+                            },
+                            {
+                              "$ref": "#/components/schemas/ErrorJson"
+                            }
+                          ]
+                        },
+                        {
+                          "$ref": "#/components/schemas/ErrorJson"
+                        }
+                      ]
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "clerk_sign_in_unavailable": {
+                    "summary": "A library card on a listener without the node API",
+                    "value": {
+                      "error": "clerk_sign_in_unavailable",
+                      "message": "This library does not accept clerks on this address.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "route": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "error": "this session has no library user to keep listening state for"
+                    }
+                  },
+                  "transport_insecure": {
+                    "summary": "A library card over plain HTTP from another machine",
+                    "value": {
+                      "error": "transport_insecure",
+                      "message": "A library card is only accepted over HTTPS, or on this machine.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is over 4096 bytes. As `text/plain`, when the body is larger than 2 MB.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the body is at most 4096 bytes"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to buffer the request body: length limit exceeded"
+              }
+            }
+          },
+          "415": {
+            "description": "The request did not declare a JSON body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Expected request with `Content-Type: application/json`"
+              }
+            }
+          },
+          "422": {
+            "description": "The JSON does not fit the body: a missing field, a wrong type or an unknown shape.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize the JSON body into the target type: missing field `works` at line 1 column 2"
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read or written.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the listening state could not be written"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          },
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
+      }
+    },
     "/api/stats/me": {
       "get": {
         "tags": [
@@ -79267,6 +79881,70 @@
           }
         }
       },
+      "HeardOnJson": {
+        "type": "string",
+        "description": "What a play session was heard on.",
+        "enum": [
+          "web",
+          "desktop",
+          "app"
+        ]
+      },
+      "HeardPlaceJson": {
+        "type": "object",
+        "description": "A place the caller stopped at.",
+        "required": [
+          "session_id",
+          "position_ms",
+          "at",
+          "player",
+          "player_name"
+        ],
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "description": "The play session that ended there.",
+            "example": "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+          },
+          "position_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The place, in milliseconds on the timeline that plays now.",
+            "example": 754000,
+            "minimum": 0
+          },
+          "at": {
+            "type": "string",
+            "description": "RFC 3339 time they were last heard there.",
+            "example": "2026-11-19T09:02:41+00:00"
+          },
+          "player": {
+            "$ref": "#/components/schemas/HeardOnJson",
+            "description": "The kind of player."
+          },
+          "player_name": {
+            "type": "string",
+            "description": "The player's own name for itself; may be empty.",
+            "example": "Firefox"
+          }
+        }
+      },
+      "HeardPlacesJson": {
+        "type": "object",
+        "description": "`GET /api/library/editions/{id}/history` answer.",
+        "required": [
+          "places"
+        ],
+        "properties": {
+          "places": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HeardPlaceJson"
+            },
+            "description": "The places, the latest first, at most 30."
+          }
+        }
+      },
       "HeldName": {
         "type": "object",
         "description": "Something the library holds a number of books of.",
@@ -86046,6 +86724,33 @@
           }
         }
       },
+      "OutputExample": {
+        "type": "object",
+        "description": "Where a sample book would be saved: the folders inside a storage\ndestination, then the file.",
+        "required": [
+          "folders",
+          "file"
+        ],
+        "properties": {
+          "folders": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The folders, outermost first. Empty when the naming writes none.",
+            "example": [
+              "Jules Verne",
+              "Extraordinary Voyages",
+              "6 - Twenty Thousand Leagues Under the Seas"
+            ]
+          },
+          "file": {
+            "type": "string",
+            "description": "The audio file's name; the first chapter's for a file per chapter.",
+            "example": "Twenty Thousand Leagues Under the Seas [7Q2MZ4] (en).m4b"
+          }
+        }
+      },
       "OutputFormat": {
         "type": "string",
         "description": "Post-download output formatting. Default is enriched M4B (tags + chapters).\n`split_mp3_by_size` parses but is not implemented yet: the acquire\npipeline rejects a job that selects it before downloading.",
@@ -88832,6 +89537,42 @@
           }
         }
       },
+      "PlaybackQueueBody": {
+        "type": "object",
+        "description": "`PUT /api/playback/queue` body: the whole list of what is up next.",
+        "required": [
+          "works"
+        ],
+        "properties": {
+          "works": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The ids of the works, the next one first: at most 50, each once and\nat most 128 bytes. An empty list clears the queue.",
+            "example": [
+              "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "PlaybackQueueJson": {
+        "type": "object",
+        "description": "The books up next.",
+        "required": [
+          "works"
+        ],
+        "properties": {
+          "works": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkSummaryJson"
+            },
+            "description": "The books, the next one first. One the caller may no longer see is\nleft out."
+          }
+        }
+      },
       "PlaybackSession": {
         "type": "object",
         "description": "A playback session, as `POST /api/items/{id}/play` answers.",
@@ -91097,6 +91838,32 @@
             ],
             "description": "What the plugin is for, as its installed manifest says; absent when\nthe manifest has no description or the plugin is not on this node.",
             "example": "Buys and downloads audiobooks from your Libro.fm account."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The plugin's own name, as its installed manifest says; absent when\nthe manifest names none or the plugin is not on this node.",
+            "example": "Libro.fm"
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The installed version; absent when the plugin is not on this node.",
+            "example": "0.2.0"
+          },
+          "entrypoints": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What the plugin provides, as the wire names of its entrypoints\n(`storefront`, `metadata`, `notifier`, and similar). Left out when the\nplugin is not on this node.",
+            "example": [
+              "storefront"
+            ]
           },
           "settings": {
             "type": "array",
@@ -96098,6 +96865,17 @@
             "format": "int64",
             "description": "Revision of the `core.output` document the `output.*` values in\n`settings` were read from; send it back as `expected_output_revision`.\n`effective[\"output.revision\"]` is the revision this host has applied,\nwhich lags the document until the host's next wakeup.",
             "example": 7
+          },
+          "output_example": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OutputExample",
+                "description": "Where a sample book would be saved under the `output.*` values in\n`settings`; absent when `core.output` could not be read."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },

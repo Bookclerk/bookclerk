@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
+import { Actions, Group, PageMessages, Row } from "@/components/settings/rows";
 import { Button } from "@/components/ui/button";
 import {
   checkNotifierDeliverability,
@@ -41,35 +42,29 @@ interface DeliverabilityReportViewProps {
  */
 export function DeliverabilityReportView({ report }: DeliverabilityReportViewProps) {
   return (
-    <div className="mt-2 grid gap-3">
+    <div className="grid gap-4">
       {report.advice.length ? (
         <section aria-label="Recommendations">
-          <p className="text-xs font-medium text-ink/70">Recommendations</p>
+          <p className="font-semibold text-ink">Recommendations</p>
           <ul className="mt-1 grid gap-2">
             {report.advice.map((item, at) => (
-              <li
-                key={`${at}-${item.title}`}
-                className="rounded-md border border-ink/10 bg-card-strong p-2"
-              >
+              <li key={`${at}-${item.title}`} className="rounded-lg bg-ink/5 p-3.5">
                 <div className="flex flex-wrap items-center gap-2">
                   <OutcomeChip outcome={item.outcome} />
-                  <span className="text-sm font-medium text-ink">{item.title}</span>
+                  <span className="font-semibold text-ink">{item.title}</span>
                 </div>
-                <p className="mt-1 text-xs text-ink/70">{item.detail}</p>
-                <p className="mt-1 text-[11px] text-ink/70">From {item.sources.join(", ")}</p>
+                <p className="mt-1 text-ink/70">{item.detail}</p>
+                <p className="mt-1 text-sm text-ink/70">From {item.sources.join(", ")}</p>
               </li>
             ))}
           </ul>
         </section>
       ) : null}
       <section aria-label="Checks">
-        <p className="text-xs font-medium text-ink/70">Checks</p>
+        <p className="font-semibold text-ink">Checks</p>
         <ul className="mt-1 grid gap-1">
           {report.checks.map((check, at) => (
-            <li
-              key={`${at}-${check.service}`}
-              className="flex flex-wrap items-baseline gap-2 text-xs"
-            >
+            <li key={`${at}-${check.service}`} className="flex flex-wrap items-baseline gap-2">
               <OutcomeChip outcome={check.outcome} />
               <span className="font-medium text-ink">{check.service}</span>
               <span className="text-ink/70">{check.summary}</span>
@@ -130,25 +125,21 @@ export function DeliverabilityPanel({ plugin, onSessionExpired }: Deliverability
   }
 
   return (
-    <div className="mt-3 border-t border-ink/10 pt-3">
-      <p className="text-xs font-medium text-ink/70">Deliverability</p>
-      <p className="mt-1 text-xs text-ink/70">
-        Checks whether mail from this notifier is likely to reach inboxes: the message itself, the
-        sending domain&apos;s DNS records and, when set up, a test delivery. Uses the saved settings
-        and can take up to two minutes, while sends wait. Each checker&apos;s host needs approval in
-        the plugin&apos;s network settings.
-      </p>
-      <div className="mt-2">
-        <Button type="button" variant="secondary" disabled={busy} onClick={() => void run()}>
-          {busy ? "Checking…" : "Check deliverability"}
-        </Button>
-      </div>
-      {error ? (
-        <p role="alert" className="mt-2 text-xs text-brick-text">
-          {error}
+    <Group title="Does the mail arrive">
+      <Row label="Check that mail is delivered" id="deliverability">
+        <p className="max-w-[70ch] text-ink/70">
+          Looks at the message itself, the sending domain&apos;s DNS records and, when set up, a
+          test delivery, with the settings as saved. It can take up to two minutes, and other mail
+          waits meanwhile. Each service it asks has to be allowed under Permission.
         </p>
-      ) : null}
-      {report ? <DeliverabilityReportView report={report} /> : null}
-    </div>
+        <Actions>
+          <Button type="button" variant="secondary" disabled={busy} onClick={() => void run()}>
+            {busy ? "Checking…" : "Check now"}
+          </Button>
+        </Actions>
+        <PageMessages error={error} />
+        {report ? <DeliverabilityReportView report={report} /> : null}
+      </Row>
+    </Group>
   );
 }

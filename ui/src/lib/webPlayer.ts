@@ -20,19 +20,52 @@ import {
   addBookmark,
   closePlaybackSession,
   deleteBookmark,
+  editBookmark,
   fetchPlaybackManifest,
   fetchPlaybackProgress,
   openPlaybackSession,
   putPlaybackProgress,
   syncPlaybackSession,
 } from "@/lib/playback";
-import { Player, type PlayerState } from "@/lib/player";
+import { Player, type PlayTarget, type PlayerState } from "@/lib/player";
 import { audioEditions, playableEdition, targetFor } from "@/lib/playTarget";
 import { pauseBookFor } from "@/lib/sample";
 import { SamplePlayer, type SampleState } from "@/lib/samplePlayer";
+import { upNext } from "@/lib/upNext";
 
 /** Where the chosen speed is kept between visits. */
 const SPEED_KEY = "bookclerk.player.speed";
+
+/** Where the chosen loudness is kept between visits. */
+const VOLUME_KEY = "bookclerk.player.volume";
+
+/**
+ * Reads a value kept in this browser.
+ *
+ * @param key - Its name.
+ * @returns The text; `null` when there is none or storage is off.
+ */
+function kept(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Keeps a value in this browser. With storage off it lasts for this visit.
+ *
+ * @param key - Its name.
+ * @param value - The value.
+ */
+function keep(key: string, value: number): void {
+  try {
+    window.localStorage.setItem(key, String(value));
+  } catch {
+    // The player still has it.
+  }
+}
 
 /**
  * A short name for this browser, shown in a listener's play history.
@@ -114,6 +147,19 @@ export function coverArtwork(coverPath: string | null): MediaDescription["artwor
 /** The page's player, made on first use. */
 let shared: Player | null = null;
 
+/** Told when a book played to its end; see {@link whenBookEnds}. */
+let endedListener: ((target: PlayTarget) => void) | null = null;
+
+/**
+ * Sets who is told when a book played to its end by itself: what plays the
+ * next book in Up next.
+ *
+ * @param listener - The one to tell; replaces the one before.
+ */
+export function whenBookEnds(listener: (target: PlayTarget) => void): void {
+  endedListener = listener;
+}
+
 /**
  * The page's player. The first call makes it and binds the browser's
  * Media Session and the page's departure to it.
@@ -143,24 +189,19 @@ export function webPlayer(): Player {
     close: closePlaybackSession,
     addBookmark,
     deleteBookmark,
+    editBookmark,
     setProgress: putPlaybackProgress,
     probe: native ? (path) => nativeProbe(native, path) : probe,
     now: () => performance.now(),
     wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-    loadSpeed: () => {
-      try {
-        return window.localStorage.getItem(SPEED_KEY);
-      } catch {
-        return null;
-      }
-    },
-    saveSpeed: (speed) => {
-      try {
-        window.localStorage.setItem(SPEED_KEY, String(speed));
-      } catch {
-        // Storage is off: the speed lasts for this visit.
-      }
-    },
+    today: () => Date.now(),
+    ended: (target) => endedListener?.(target),
+    // The window's own player leaves the loudness to the system.
+    hasVolume: native === null,
+    loadSpeed: () => kept(SPEED_KEY),
+    saveSpeed: (speed) => keep(SPEED_KEY, speed),
+    loadVolume: () => kept(VOLUME_KEY),
+    saveVolume: (volume) => keep(VOLUME_KEY, volume),
   });
   const sample = new SamplePlayer({
     audio: () => {
@@ -198,9 +239,14 @@ export function webPlayer(): Player {
   beforeSignOut(
     () => {
       sample.stop();
+      upNext.forget();
       return player.retire();
     },
-    () => player.readmit(),
+    () => {
+      // Whatever was pressed while the identity changed.
+      upNext.forget();
+      player.readmit();
+    },
   );
   shared = player;
   sharedSample = sample;
@@ -302,6 +348,15 @@ export function usePlayerState(): PlayerState {
   return useSyncExternalStore(player.subscribe, () => player.state);
 }
 
+/** How a request to play a work ended. */
+export type StartedWork =
+  /** Playback was asked for. */
+  | { outcome: "started" }
+  /** The listener chose something else meanwhile. */
+  | { outcome: "overtaken" }
+  /** The work has no audio on this server; `words` say so. */
+  | { outcome: "refused"; words: string };
+
 /**
  * Which edition the player holds, re-rendering the caller only when that
  * changes, not as the position moves.
@@ -319,12 +374,35 @@ export function useLoadedEdition(): string | null {
  *
  * @param workId - The work.
  * @param known - The work's detail, when the caller already read it.
- * @returns `null` once playback was asked for; words for the listener
- *   when the work has no audio on this server.
+ * @returns `null` once playback was asked for, or when the listener chose
+ *   something else meanwhile; words for the listener when the work has no
+ *   audio on this server.
  */
 export async function playWork(workId: string, known?: WorkDetail | null): Promise<string | null> {
+  const latest = webPlayer().claim();
+  try {
+    const started = await startWork(workId, latest, known);
+    return started.outcome === "refused" ? started.words : null;
+  } finally {
+    // Started or overtaken, the claim is no longer the latest.
+    webPlayer().drop(latest);
+  }
+}
+
+/**
+ * As {@link playWork}, under a claim the caller took earlier.
+ *
+ * @param workId - The work.
+ * @param latest - What {@link Player.claim} returned.
+ * @param known - The work's detail, when the caller already read it.
+ * @returns How it ended.
+ */
+export async function startWork(
+  workId: string,
+  latest: () => boolean,
+  known?: WorkDetail | null,
+): Promise<StartedWork> {
   const player = webPlayer();
-  const latest = player.claim();
   // Only a preference between editions, read alongside the work: a read
   // that fails or is slow means the first edition.
   const history = fetchPlaybackProgress({ limit: 50, includeFinished: true })
@@ -335,7 +413,7 @@ export async function playWork(workId: string, known?: WorkDetail | null): Promi
     work = known ?? (await fetchWork(workId));
   } catch (err) {
     // A failure of a choice the listener has since replaced is not shown.
-    if (!latest()) return null;
+    if (!latest()) return { outcome: "overtaken" };
     throw err;
   }
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -351,9 +429,11 @@ export async function playWork(workId: string, known?: WorkDetail | null): Promi
   clearTimeout(timer);
   // The listener chose, started or stopped another book while this one
   // was being read: that later choice stands, and nothing is said of this.
-  if (!latest()) return null;
+  if (!latest()) return { outcome: "overtaken" };
   const edition = playableEdition(work, recent);
-  if (!edition) return `No audio of “${work.title}” is on this server yet.`;
+  if (!edition) {
+    return { outcome: "refused", words: `No audio of “${work.title}” is on this server yet.` };
+  }
   void player.play(targetFor(work, edition));
-  return null;
+  return { outcome: "started" };
 }

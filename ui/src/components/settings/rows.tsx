@@ -27,6 +27,37 @@ const focusClass =
 const selectClass =
   "min-h-10 rounded-md border border-ink/15 bg-card-strong px-2.5 text-base text-ink outline-none focus:border-teal focus:ring-2 focus:ring-teal/30 disabled:opacity-60";
 
+/** Where a page inside another leads back to. */
+export interface BackTarget {
+  /** The outer page's name. */
+  label: string;
+  /** Its address. */
+  href: string;
+  /** Opens it in the app. */
+  onOpen: () => void;
+}
+
+/**
+ * The way back to the page this one is inside.
+ *
+ * @param props - See {@link BackTarget}.
+ */
+export function BackLink({ label, href, onOpen }: BackTarget) {
+  return (
+    <a
+      href={href}
+      onClick={inAppClick(onOpen)}
+      className={cn(
+        focusClass,
+        "-ml-1 inline-flex min-h-10 items-center gap-1 pr-3 text-base font-semibold text-ink hover:text-teal-text",
+      )}
+    >
+      <ChevronLeft className="h-5 w-5" aria-hidden />
+      {label}
+    </a>
+  );
+}
+
 /**
  * A Settings page: its name, a line about it, its actions and, for a page
  * inside another, the way back.
@@ -41,25 +72,13 @@ export function SettingsTitle({
   children,
 }: {
   title: ReactNode;
-  back?: { label: string; href: string; onOpen: () => void };
+  back?: BackTarget;
   actions?: ReactNode;
   children?: ReactNode;
 }) {
   return (
     <div className="space-y-0.5">
-      {back ? (
-        <a
-          href={back.href}
-          onClick={inAppClick(back.onOpen)}
-          className={cn(
-            focusClass,
-            "-ml-1 inline-flex min-h-10 items-center gap-1 pr-3 text-base font-semibold text-ink hover:text-teal-text",
-          )}
-        >
-          <ChevronLeft className="h-5 w-5" aria-hidden />
-          {back.label}
-        </a>
-      ) : null}
+      {back ? <BackLink {...back} /> : null}
       <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
         <h1 className="min-w-0 font-display text-[1.625rem]/8.5 font-bold text-ink [overflow-wrap:anywhere] md:text-[2rem]/10.5">
           {title}
@@ -223,6 +242,37 @@ export function Row({
 }
 
 /**
+ * The switch itself, for a line that has more in it than {@link SwitchRow}.
+ *
+ * @param props - Names it with `aria-label` or `aria-labelledby`.
+ */
+export function Switch({
+  checked,
+  disabled,
+  onChange,
+  ...named
+}: Pick<
+  InputHTMLAttributes<HTMLInputElement>,
+  "aria-label" | "aria-labelledby" | "aria-describedby" | "title"
+> & {
+  checked: boolean;
+  disabled?: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  return (
+    <input
+      type="checkbox"
+      role="switch"
+      checked={checked}
+      disabled={disabled}
+      onChange={(e) => onChange(e.target.checked)}
+      className="relative h-7 w-11.5 shrink-0 cursor-[inherit] appearance-none rounded-full border-2 border-ink/60 bg-transparent transition-colors after:absolute after:left-0.75 after:top-0.75 after:h-4.5 after:w-4.5 after:rounded-full after:bg-ink/60 after:transition-transform checked:border-teal checked:bg-teal checked:after:translate-x-4.5 checked:after:bg-card focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal disabled:opacity-50 motion-reduce:transition-none motion-reduce:after:transition-none"
+      {...named}
+    />
+  );
+}
+
+/**
  * A setting that is on or off, saved as soon as it changes.
  *
  * @param props - `sub` explains it; `disabled` while it saves or may not be
@@ -254,15 +304,12 @@ export function SwitchRow({
           </span>
         ) : null}
       </span>
-      <input
-        type="checkbox"
-        role="switch"
+      <Switch
         aria-labelledby={`${id}-name`}
         aria-describedby={sub ? `${id}-sub` : undefined}
         checked={checked}
         disabled={disabled}
-        onChange={(e) => onChange(e.target.checked)}
-        className="relative h-7 w-11.5 shrink-0 cursor-[inherit] appearance-none rounded-full border-2 border-ink/60 bg-transparent transition-colors after:absolute after:left-0.75 after:top-0.75 after:h-4.5 after:w-4.5 after:rounded-full after:bg-ink/60 after:transition-transform checked:border-teal checked:bg-teal checked:after:translate-x-4.5 checked:after:bg-card focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal disabled:opacity-50 motion-reduce:transition-none motion-reduce:after:transition-none"
+        onChange={onChange}
       />
     </label>
   );
@@ -286,19 +333,17 @@ export function PickRow({
 }) {
   const id = useId();
   return (
-    // With a line under the name, the choice drops below it where both do not
-    // fit, so neither is cut short.
+    // The choice drops below the name where both do not fit, so neither is
+    // cut short.
     <div className={cn(lineClass, "flex-wrap gap-y-1.5")}>
-      <label htmlFor={id} className={cn("flex min-w-0 flex-1 flex-col", sub && "basis-60")}>
+      <label
+        htmlFor={id}
+        className={cn("flex min-w-0 flex-1 flex-col", sub ? "basis-60" : "basis-32")}
+      >
         <span className="font-semibold text-ink">{label}</span>
         {sub ? <span className="max-w-[60ch] text-ink/70">{sub}</span> : null}
       </label>
-      <select
-        id={id}
-        name={name}
-        className={cn(selectClass, sub ? "max-w-full" : "max-w-[60%]")}
-        {...select}
-      >
+      <select id={id} name={name} className={cn(selectClass, "max-w-full")} {...select}>
         {children}
       </select>
     </div>

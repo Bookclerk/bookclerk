@@ -907,6 +907,10 @@ checks each request again.
 
 - **Profile**: display name, email and picture. The role is shown;
   numeric user ids are not.
+- **What other patrons see**: whether you show your place in books, and
+  your listening. Hiding yours hides the others' from you too (see
+  [Other patrons' places](playback.md#other-patrons-places) and
+  [Listening stats](stats.md#who-sees-what)).
 - **How you sign in**: password, named passkeys, authenticator app,
   [recovery codes](#recovery-codes) and linked identity providers.
 - **Operator access** (Owners): elevation to the operator.
@@ -989,7 +993,8 @@ Each row shows presence:
 The library's defaults: [member
 controls](../guide/sharing.md#limit-what-a-patron-may-do), [Administrator
 switches](../guide/sharing.md#limit-what-an-administrator-may-do) (Owners
-only), what members see, and collections.
+only), what patrons see of each other (**Between patrons**), what members
+see, and collections.
 
 ### Settings → Signing in
 
@@ -1035,37 +1040,47 @@ tab on the sign-in screen stays there until it is reloaded.
 
 ### Settings → the operator's pages
 
-For the operator, or an elevated Owner. **Getting books** has auto-acquire
-and quality upgrades; **Files and names** the output settings; **Address and
-safety** the listen addresses, operator sign-in, isolation and jail limits;
-**Problem reports** what is shared; and **Plugins** turns plugins on.
-**Save settings** saves what you changed on Getting books, Address and
-safety, Problem reports and Plugins together.
+For the operator, or an elevated Owner:
+
+- **Getting books**: auto-acquire and quality upgrades.
+- **Files and names**: the output settings, with an example of where a
+  book would be saved.
+- **Address and safety**: the listen addresses, operator sign-in, isolation
+  and the limits of each plugin.
+- **Problem reports**: what is shared, and the reports already sent.
+- **Plugins**: every plugin, on or off, each with a page of its own.
+
+A switch or a choice is saved as soon as you make it. A text has its own
+**Save**.
 
 Turning on a plugin shows a branded consent dialog. You can widen or
 narrow its grants, within the host's workerd and disk caps and its domain
-allowlists.
+allowlists. The shield beside a plugin, and **Review or change** on its
+page, open the same dialog again at any time; a change applies once you
+save it.
 
 ### Settings → Branches
 
-The servers that run the library's work, with their budgets, come first.
-Then, for the operator or an elevated Owner, the libraries this server is a
-branch of:
+One card for each branch, this server first: what running plugins have set
+aside, what the machine uses now, the books it brings, its name and owner,
+the most plugins may use, its labels, **Take no new work**, and, for a
+[shared branch](branches.md#listing-and-removing) that has stopped, **Remove
+it**. Then, for the operator or an elevated Owner, the libraries this server
+is a branch of:
 
 - **Join a library**: the address, the fingerprint for a self-signed
   library, then a sign-in on that library. Or choose **I have an invite**.
-- **Leave library**.
+- **Leave this library**, or **Use a library card instead**.
 - Each library plugin that asks to run here, with a deny checkbox for each
   domain and binding, a switch to deny network, **Approve** (for the
   request shown, archive included) and **Revoke**. A refused approval
   shows the daemon's reason.
 
 For the operator and Owners, the page also has **Let new branches join**,
-the address to join, the fingerprint a joining operator checks, and the
-[shared branches](branches.md#listing-and-removing).
+the address to join and the fingerprint a joining operator checks.
 
-- Branch invites come from **Add a branch** on a patron's page (and in each
-  user's own menu), and are shown once.
+- Branch invites come from **Add a branch** on this page for your own, and
+  on a patron's page for theirs, and are shown once.
 - On a fresh install, the operator first sees a welcome screen: **Start a
   new library** or **Join a library**. The desktop app first asks
   whether the computer is a clerk, which opens **Sign in to your library**
