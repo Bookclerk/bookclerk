@@ -24,7 +24,7 @@ plugin. The design is in the
 | `b2-replies.ts` | Sans-IO checks of the B2 replies the bucket uses: session hosts and bucket id, listings, upload URLs |
 | `claims.ts` | Durable Object that records generation claims once (B2 has no conditional writes) |
 | `ids.ts`                     | Catalog ids: minting, text form, buckets                                                                  |
-| `identifiers.ts`             | Identifier normalization (ISBN, OCLC, LCCN, Open Library, ASIN) and index keys                            |
+| `identifiers.ts`             | Identifier normalization (ISBN, OCLC, LCCN, Open Library, ASIN, LibriVox) and index keys                            |
 | `names.ts`                   | Name normalization and the exact and phonetic keys of the name index                                      |
 | `name-request.ts`            | Sans-IO parser for autocomplete request bodies                                                            |
 | `name-runs.ts`               | Sorted name entries the import writes between steps, with sparse indexes                                  |
@@ -40,14 +40,15 @@ plugin. The design is in the
 | `mcp-server.ts`              | Answers MCP discovery, the tool list and tool calls over the catalog files                                |
 | `ol-dump.ts`                 | Sans-IO parser for Open Library dump lines                                                                |
 | `wikidata-dump.ts`           | Sans-IO parser and text filters for Wikidata dump lines                                                   |
-| `wikidata-facts.ts`          | Wikidata facts filed under identifier index keys, their files, manifest and answers                       |
+| `wikidata-facts.ts`          | Wikidata facts filed under identifier index keys and catalog ids, their files, manifest and answers                       |
 | `inflate.ts`                 | Resumable gzip decoder that stops at DEFLATE block boundaries                                             |
 | `parquet-index.ts`           | The identifier index as Parquet files: writing and lookups by row group                                   |
 | `index-runs.ts`              | Packed, sorted index rows the import writes between steps                                                 |
 | `ol-import.ts`               | The Open Library import's steps: decode (editions, then authors and works), merge, partition, publish     |
 | `import-workflow.ts`         | The import as a Workflow, over the bucket and HTTP range reads                                            |
 | `scripts/measure-dump.ts`    | Measures decoding, parsing and the index on a dump sample                                                 |
-| `scripts/export-texts.ts`    | Writes each work's embedding text from a generation's record files                                        |
+| `scripts/import-local.ts`     | Runs the Open Library import on a workstation, from downloaded dumps into a folder laid out like the bucket |
+| `scripts/export-texts.ts`    | Writes each work's embedding text from the joined record files                                            |
 | `scripts/pack-vectors.ts`    | Packs an embedding job's vectors into files and prints the manifest entry                                 |
 | `scripts/filter-wikidata.ts` | Filters a Wikidata dump to books and the people, series, genres and awards they link to                   |
 | `wikidata-job-protocol.ts` | What the Wikidata import object and job say to each other, and the object's steps |
@@ -56,7 +57,7 @@ plugin. The design is in the
 | `scripts/wikidata-job.ts` | The Wikidata import job inside its Container: runs the filter, the plot fetch and the pack, serves the files |
 | `wikipedia-plot.ts` | Sans-IO reader for Wikipedia article replies and the plot sections kept in book facts |
 | `scripts/fetch-plots.ts` | Reads the plot section of each kept book's English Wikipedia article |
-| `scripts/pack-wikidata.ts`   | Packs the filtered Wikidata entities into facts files and their manifest                                  |
+| `scripts/pack-wikidata.ts`   | Packs the filtered Wikidata entities into facts files, record files and their manifest                                  |
 
 ## Develop
 
@@ -84,6 +85,21 @@ npx wrangler secret put B2_APPLICATION_KEY
 Give the bucket a lifecycle rule that keeps only the last version of each
 file: manifests are rewritten in place, and B2 otherwise keeps every
 version.
+
+The first generation is built on a workstation and copied to the bucket;
+later ones come from the Workflow. Put the editions, authors and works
+dumps of one date in a folder and run:
+
+```bash
+node scripts/import-local.ts ol-2026-11-30 <dump folder> <out folder>
+```
+
+It runs the Workflow's own steps and goes on where it stopped when run
+again. Upload `index/`, `names/`, `records/` and `claims/`, then
+`manifest.json` last, so readers never see a manifest whose files are
+missing. The November 2026 dumps need about 140 GB of free disk: 18 GB of
+dumps, 70 GB of scratch files and 50 GB of output (scaled up from a
+sample run).
 
 To measure a dump sample, download an editions dump (or its first tens of
 megabytes) from Open Library and run:

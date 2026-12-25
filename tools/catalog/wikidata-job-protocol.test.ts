@@ -127,6 +127,7 @@ describe("Wikidata import steps", () => {
     assert.deepEqual(parseFactManifest(JSON.parse(new TextDecoder().decode(published))), {
       generation: "wd-1",
       files,
+      records: [],
     });
     // A final state stays put.
     assert.equal(await importTick(final, deps), final);
@@ -169,7 +170,7 @@ describe("Wikidata import steps", () => {
     const copying: ImportState = {
       phase: "copying",
       generation: "wd-1",
-      manifest: { generation: "wd-1", files },
+      manifest: { generation: "wd-1", files, records: [] },
       next: 0,
     };
     assert.equal((await importTick(copying, gone)).phase, "failed");
@@ -229,6 +230,7 @@ describe("Wikidata import steps", () => {
       manifest: {
         generation: "wd-1",
         files: [{ path: factFilePath("wd-1", 0), first: "0", size: MAX_FILE_BYTES + 1 }],
+        records: [],
       },
       next: 0,
     };

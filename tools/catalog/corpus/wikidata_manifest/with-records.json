@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "generation": "wd-2026-12",
+  "files": [{ "path": "wikidata/wd-2026-12/000-000.parquet", "first": "00ab", "size": 1200 }],
+  "records": [
+    { "path": "wikidata/wd-2026-12/records/000-000.parquet", "first": "00ab", "size": 700 },
+    { "path": "wikidata/wd-2026-12/records/000-001.parquet", "first": "9c10", "size": 650 }
+  ]
+}

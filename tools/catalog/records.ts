@@ -18,6 +18,11 @@
 // editions cannot crowd the other records of its prefix out of a bounded
 // read.
 //
+// An entry is one source's statement about one record, and its kind names
+// the source (RECORD_SOURCES). Each source writes its own kinds in files of
+// its own; recordAnswers joins them on the id and resolveRecord folds them
+// into single values, the same way for every reader.
+//
 // Fields are capped, and recordJson then holds the whole JSON under
 // RECORD_BYTES by shortening its lists, so an entry stays far under
 // MAX_ENTRY_TEXT whatever the dump holds. Sans-IO.
@@ -25,6 +30,8 @@
 import { formatId, type CatalogId, type CatalogKind } from "./ids.ts";
 import { kindName, seriesPart, type SeriesPart } from "./names.ts";
 import type { AuthorRecord, EditionRecord, MediaKind, WorkRecord } from "./ol-dump.ts";
+import type { BookFacts, PersonFacts } from "./wikidata-facts.ts";
+import { parseBioFact, parsePlotFact, type PlotFact } from "./wikipedia-plot.ts";
 
 /** Kind codes of record entries; disjoint from the name kinds' scheme codes. */
 export const RECORD_KINDS = {
@@ -42,10 +49,65 @@ export const RECORD_KINDS = {
    * possibly a copy of the same book, never merged on that alone.
    */
   maybeSame: 7,
+  /** Wikidata's facts about a work, keyed by the work. */
+  workFacts: 8,
+  /** Wikidata's facts about an edition, keyed by the edition. */
+  editionFacts: 9,
+  /** Wikidata's facts about a person, keyed by the person. */
+  personFacts: 10,
+  /** A series, keyed by its own id. */
+  series: 11,
+  /** A series' link to one of its works, keyed by the series. */
+  seriesWork: 12,
+  /** The plot of a work's Wikipedia article, keyed by the work. */
+  workPlot: 13,
+  /** The plot of an edition's Wikipedia article, keyed by the edition. */
+  editionPlot: 14,
+  /**
+   * Wikidata's facts about one of a work's editions, keyed by the work:
+   * what a reader takes when the work has no facts stated about itself.
+   */
+  workEditionFacts: 15,
+  // 16 to 21 are name kinds (names.ts), which no record kind reuses; 22
+  // to 24 are kept for the vested contributed claims about a work, an
+  // edition and a person (docs/adr/global-catalog.md#records).
+  /** The introduction of a person's Wikipedia article, keyed by the person. */
+  personBio: 25,
+  // 26 to 29 are kept for what audio fingerprints show: two editions
+  // holding the same recording (26), the map of positions between them
+  // (27), a segment that recurs across recordings (28) and a partial
+  // overlap that is never merge evidence (29).
 } as const;
 
 /** A record entry's kind code. */
 export type RecordKindCode = (typeof RECORD_KINDS)[keyof typeof RECORD_KINDS];
+
+/** Where a record entry's statement comes from. */
+export type RecordSource = "openlibrary" | "wikidata" | "wikipedia";
+
+/**
+ * The source of each kind of entry. An entry is one source's statement
+ * about one record, so a source's import writes and replaces only its own
+ * kinds.
+ */
+export const RECORD_SOURCES: Readonly<Record<RecordKindCode, RecordSource>> = {
+  1: "openlibrary",
+  2: "openlibrary",
+  3: "openlibrary",
+  4: "openlibrary",
+  5: "openlibrary",
+  6: "openlibrary",
+  7: "openlibrary",
+  8: "wikidata",
+  9: "wikidata",
+  10: "wikidata",
+  11: "wikidata",
+  12: "wikidata",
+  13: "wikipedia",
+  14: "wikipedia",
+  15: "wikidata",
+  25: "wikipedia",
+};
 
 /**
  * Name column of a link entry: "~" sorts after the "{" every record's JSON
@@ -53,7 +115,7 @@ export type RecordKindCode = (typeof RECORD_KINDS)[keyof typeof RECORD_KINDS];
  */
 export const LINK_NAME = "~";
 
-/** Most link entries (editions) the import keeps for one work. */
+/** Most link entries (editions of a work, works of a series) kept under one key. */
 export const RECORD_LINKS = 64;
 
 /** Most UTF-8 bytes of one record's JSON. */
@@ -295,7 +357,7 @@ export async function* capLinks<T extends { readonly key: string; readonly kind:
   let key = "";
   let links = 0;
   for await (const entry of entries) {
-    if (entry.kind === RECORD_KINDS.editionOf) {
+    if (entry.kind === RECORD_KINDS.editionOf || entry.kind === RECORD_KINDS.seriesWork) {
       if (entry.key !== key) {
         key = entry.key;
         links = 0;
@@ -328,18 +390,73 @@ export const RECORD_KIND_OF: Readonly<Record<RecordKindCode, CatalogKind>> = {
   5: "work",
   6: "edition",
   7: "work",
+  8: "work",
+  9: "edition",
+  10: "person",
+  11: "series",
+  12: "series",
+  13: "work",
+  14: "edition",
+  15: "work",
+  25: "person",
 };
+
+/** A series as its record holds it. */
+export interface SeriesData {
+  /** The series' name. */
+  readonly name: string;
+  /** Its Wikidata id. */
+  readonly qid: string;
+}
+
+/** A value of a resolved record and the source that gave it. */
+export interface Sourced<T> {
+  /** The value. */
+  readonly value: T;
+  /** The source whose statement it is. */
+  readonly source: RecordSource;
+}
+
+/** A work's place in a series, resolved. */
+export interface ResolvedSeries {
+  /** The series' catalog id, when the catalog holds the series. */
+  readonly id?: string;
+  /** The series' name. */
+  readonly name: string;
+  /** The place as written, such as `3` or `2.5`. */
+  readonly place?: string;
+}
+
+/**
+ * One record's sources folded into single values (resolveRecord). Each
+ * value names its source, so a reader can still rank sources its own way
+ * from the statements beside it.
+ */
+export interface Resolved {
+  /** Genres and subjects, the preferred source's first, without repeats. */
+  readonly genres?: Sourced<string>[];
+  /** Series the record belongs to. */
+  readonly series?: Sourced<ResolvedSeries>[];
+  /** A work's first publication date, or an edition's own. */
+  readonly published?: Sourced<string>;
+  /** Print, ebook or audio. */
+  readonly media?: Sourced<MediaKind>;
+  /** Page count. */
+  readonly pages?: Sourced<number>;
+}
 
 /** One record as the records route answers it. */
 export interface RecordAnswer {
   /** The record's catalog id. */
   readonly id: string;
   /** What it is. */
-  readonly type: "edition" | "work" | "person";
+  readonly type: "edition" | "work" | "person" | "series";
   /** Its data; absent for a work known only from its editions. */
-  readonly data?: EditionData | WorkData | PersonData;
+  readonly data?: EditionData | WorkData | PersonData | SeriesData;
   /** A work's editions' ids, when it has any. */
   readonly editions?: string[];
+  /** A series' works' ids, when it has any. */
+  readonly works?: string[];
   /** Its description, when the import kept one. */
   readonly description?: DescriptionData;
   /**
@@ -347,19 +464,126 @@ export interface RecordAnswer {
    * book, until an identifier or a node's contribution shows it is.
    */
   readonly maybeSame?: string[];
+  /** Wikidata's statement about it, as the Wikidata import filed it. */
+  readonly wikidata?: BookFacts | PersonFacts;
+  /** The plot of its Wikipedia article, under the article's own licence. */
+  readonly plot?: PlotFact;
+  /** A person's bio: their Wikipedia article's introduction, under its licence. */
+  readonly bio?: PlotFact;
+  /** Its sources folded into single values, when they give any. */
+  readonly resolved?: Resolved;
+}
+
+/** What resolveRecord folds: one record's statements, by source. */
+export interface RecordStatements {
+  /** What the record is. */
+  readonly type: RecordAnswer["type"];
+  /** Open Library's record. */
+  readonly data?: EditionData | WorkData | PersonData | SeriesData;
+  /** Wikidata's facts. */
+  readonly wikidata?: BookFacts | PersonFacts;
+}
+
+/**
+ * Folds one record's statements into single values. A pure function of
+ * the statements, so the order sources were imported in cannot change the
+ * result, and the Worker, the embedding texts and any other reader agree.
+ *
+ * Wikidata leads for what it curates per book: genres, series and their
+ * order, the first publication date, and an edition's format (Open
+ * Library sometimes lists an ebook's ISBN on a print edition). Open
+ * Library's subjects follow Wikidata's genres; its series statements and
+ * dates are used where Wikidata has none.
+ *
+ * @param statements - The record's statements.
+ * @returns The resolved values, or undefined when no source gives any.
+ */
+export function resolveRecord(statements: RecordStatements): Resolved | undefined {
+  const { type, data, wikidata } = statements;
+  if (type !== "work" && type !== "edition") return undefined;
+  const book = wikidata !== undefined && "genres" in wikidata ? wikidata : undefined;
+  const genres: Sourced<string>[] = [];
+  const seen = new Set<string>();
+  const addGenre = (value: string, source: RecordSource): void => {
+    const name = value.trim();
+    const fold = name.toLowerCase();
+    if (name === "" || seen.has(fold) || genres.length >= 2 * RECORD_ITEMS) return;
+    seen.add(fold);
+    genres.push({ value: name, source });
+  };
+  for (const genre of book?.genres ?? [])
+    if (genre.label !== undefined) addGenre(genre.label, "wikidata");
+  if (type === "work" && data !== undefined && "subjects" in data)
+    for (const subject of data.subjects) addGenre(subject, "openlibrary");
+  const series: Sourced<ResolvedSeries>[] = [];
+  for (const s of book?.series ?? [])
+    if (s.label !== undefined)
+      series.push({
+        value: {
+          ...(s.id === undefined ? {} : { id: s.id }),
+          name: s.label,
+          ...(s.ordinal === undefined ? {} : { place: s.ordinal }),
+        },
+        source: "wikidata",
+      });
+  const edition = type === "edition" && data !== undefined && "inSeries" in data ? data : undefined;
+  if (series.length === 0)
+    for (const s of edition?.inSeries ?? [])
+      series.push({
+        value: { name: s.name, ...(s.position === undefined ? {} : { place: s.position }) },
+        source: "openlibrary",
+      });
+  let published: Sourced<string> | undefined;
+  if (book?.published !== undefined) published = { value: book.published, source: "wikidata" };
+  else if (edition?.published !== undefined)
+    published = { value: edition.published, source: "openlibrary" };
+  let media: Sourced<MediaKind> | undefined;
+  if (type === "edition" && book?.format !== undefined)
+    media = { value: book.format, source: "wikidata" };
+  else if (edition?.media !== undefined) media = { value: edition.media, source: "openlibrary" };
+  let pages: Sourced<number> | undefined;
+  if (edition?.pages !== undefined) pages = { value: edition.pages, source: "openlibrary" };
+  else if (type === "edition" && book?.pages !== undefined)
+    pages = { value: book.pages, source: "wikidata" };
+  const resolved: Resolved = {
+    ...(genres.length === 0 ? {} : { genres }),
+    ...(series.length === 0 ? {} : { series }),
+    ...(published === undefined ? {} : { published }),
+    ...(media === undefined ? {} : { media }),
+    ...(pages === undefined ? {} : { pages }),
+  };
+  return Object.keys(resolved).length === 0 ? undefined : resolved;
+}
+
+/**
+ * Orders two plots by article title, then revision, so the one a record
+ * shows does not depend on the order its entries were read in.
+ *
+ * @param a - One plot.
+ * @param b - Another.
+ * @returns Negative when a comes first, positive when b does, else 0.
+ */
+function plotOrder(a: PlotFact, b: PlotFact): number {
+  if (a.article !== b.article) return a.article < b.article ? -1 : 1;
+  return a.revision === b.revision ? 0 : a.revision < b.revision ? -1 : 1;
 }
 
 /**
  * Turns record entries read from the files into answers: each record
- * entry becomes one answer, and the link and description entries under a
- * key join the answer for that key, or one made for it when the import
- * had no record there (a work known only from its editions):
+ * entry becomes one answer, and the other entries under a key join the
+ * answer for that key, or one made for it when no source filed a record
+ * there (a work known only from its editions):
  *
- * - a work's link entries become its `editions`;
+ * - a work's link entries become its `editions`, a series' its `works`;
  * - a description entry becomes `description`;
- * - look-alike links become `maybeSame`.
+ * - look-alike links become `maybeSame`;
+ * - Wikidata's facts become `wikidata`, a Wikipedia plot `plot`;
+ * - `resolved` folds the sources' statements (resolveRecord).
  *
- * @param entries - Entries in key order: id bytes, kind code and payload.
+ * Entries may come from several sets of files (Open Library's base and
+ * each other source's own files) in any order.
+ *
+ * @param entries - Entries: id bytes, kind code and payload.
  * @returns The answers, in id order; entries whose payload is not valid
  *   JSON or whose kind is not a record kind are left out.
  */
@@ -370,17 +594,31 @@ export function recordAnswers(
   interface Draft {
     id: string;
     type: RecordAnswer["type"];
-    data?: EditionData | WorkData | PersonData;
+    data?: EditionData | WorkData | PersonData | SeriesData;
     editions: string[];
+    works: string[];
     description?: DescriptionData;
     maybeSame: string[];
+    wikidata?: BookFacts | PersonFacts;
+    /** Facts stated about one of the work's editions: the first in entry order. */
+    viaEdition?: BookFacts;
+    plot?: PlotFact;
+    /** The plot of an article about one of the work's editions. */
+    viaPlot?: PlotFact;
+    bio?: PlotFact;
   }
   const drafts = new Map<string, Draft>();
   const draft = (key: string, type: RecordAnswer["type"]): Draft => {
     const slot = `${type}:${key}`;
     let d = drafts.get(slot);
     if (d === undefined) {
-      d = { id: formatId({ kind: type, bytes: keyBytes(key) }), type, editions: [], maybeSame: [] };
+      d = {
+        id: formatId({ kind: type, bytes: keyBytes(key) }),
+        type,
+        editions: [],
+        works: [],
+        maybeSame: [],
+      };
       drafts.set(slot, d);
     }
     return d;
@@ -392,14 +630,25 @@ export function recordAnswers(
       case RECORD_KINDS.editionOf:
         draft(e.key, type).editions.push(formatId({ kind: "edition", bytes: e.cid }));
         continue;
+      case RECORD_KINDS.seriesWork:
+        draft(e.key, type).works.push(formatId({ kind: "work", bytes: e.cid }));
+        continue;
       case RECORD_KINDS.maybeSame:
         draft(e.key, type).maybeSame.push(formatId({ kind: "work", bytes: e.cid }));
         continue;
       case RECORD_KINDS.edition:
       case RECORD_KINDS.work:
       case RECORD_KINDS.person:
+      case RECORD_KINDS.series:
       case RECORD_KINDS.workDescription:
       case RECORD_KINDS.editionDescription:
+      case RECORD_KINDS.workFacts:
+      case RECORD_KINDS.editionFacts:
+      case RECORD_KINDS.personFacts:
+      case RECORD_KINDS.workPlot:
+      case RECORD_KINDS.editionPlot:
+      case RECORD_KINDS.workEditionFacts:
+      case RECORD_KINDS.personBio:
         break;
     }
     let data: unknown;
@@ -409,29 +658,101 @@ export function recordAnswers(
       continue;
     }
     if (typeof data !== "object" || data === null || Array.isArray(data)) continue;
-    if (e.kind === RECORD_KINDS.workDescription || e.kind === RECORD_KINDS.editionDescription) {
-      const { text, source } = data as Partial<DescriptionData>;
-      if (typeof text === "string" && source === "openlibrary")
-        draft(e.key, type).description = { text, source };
-      continue;
+    switch (e.kind) {
+      case RECORD_KINDS.workDescription:
+      case RECORD_KINDS.editionDescription: {
+        const { text, source } = data as Partial<DescriptionData>;
+        if (typeof text === "string" && source === "openlibrary")
+          draft(e.key, type).description = { text, source };
+        continue;
+      }
+      case RECORD_KINDS.workFacts:
+      case RECORD_KINDS.editionFacts:
+      case RECORD_KINDS.personFacts:
+        if (typeof (data as { qid?: unknown }).qid === "string")
+          draft(e.key, type).wikidata = data as BookFacts | PersonFacts;
+        continue;
+      case RECORD_KINDS.workEditionFacts: {
+        const d = draft(e.key, type);
+        const facts = data as BookFacts;
+        // Several editions may lead here; the smallest Wikidata id is kept,
+        // so the choice does not depend on the order entries were read in.
+        if (
+          typeof facts.qid === "string" &&
+          (d.viaEdition === undefined || qidOrder(facts.qid, d.viaEdition.qid) < 0)
+        )
+          d.viaEdition = facts;
+        continue;
+      }
+      case RECORD_KINDS.personBio: {
+        const bio = parseBioFact(data);
+        if (bio !== undefined) draft(e.key, type).bio = bio;
+        continue;
+      }
+      case RECORD_KINDS.workPlot:
+      case RECORD_KINDS.editionPlot: {
+        const plot = parsePlotFact(data);
+        if (plot === undefined) continue;
+        const d = draft(e.key, type);
+        // A plot carried from an edition's article stands in only when the
+        // record's own article has none; among several, the first by
+        // article title and revision, whatever order the entries came in.
+        const carried =
+          typeof data === "object" &&
+          data !== null &&
+          (data as { via?: unknown }).via === "edition";
+        const slot = carried ? "viaPlot" : "plot";
+        const held = d[slot];
+        if (held === undefined || plotOrder(plot, held) < 0) d[slot] = plot;
+        continue;
+      }
+      case RECORD_KINDS.edition:
+      case RECORD_KINDS.work:
+      case RECORD_KINDS.person:
+      case RECORD_KINDS.series:
+        break;
     }
     const d = draft(e.key, type);
     d.id = formatId({ kind: type, bytes: e.cid });
-    d.data = data as EditionData | WorkData | PersonData;
+    d.data = data as EditionData | WorkData | PersonData | SeriesData;
   }
   const out: RecordAnswer[] = [];
-  for (const d of drafts.values())
+  for (const d of drafts.values()) {
+    if (d.wikidata === undefined && d.viaEdition !== undefined) d.wikidata = d.viaEdition;
+    const resolved = resolveRecord(d);
     out.push({
       id: d.id,
       type: d.type,
       ...(d.data === undefined ? {} : { data: d.data }),
       ...(d.editions.length === 0 ? {} : { editions: d.editions }),
+      ...(d.works.length === 0 ? {} : { works: d.works }),
       ...(d.description === undefined ? {} : { description: d.description }),
       ...(d.maybeSame.length === 0 ? {} : { maybeSame: d.maybeSame }),
+      ...(d.wikidata === undefined ? {} : { wikidata: d.wikidata }),
+      ...(d.plot === undefined
+        ? d.viaPlot === undefined
+          ? {}
+          : { plot: d.viaPlot }
+        : { plot: d.plot }),
+      ...(d.bio === undefined ? {} : { bio: d.bio }),
+      ...(resolved === undefined ? {} : { resolved }),
     });
+  }
   return out.sort((a, b) =>
     a.id.slice(1) < b.id.slice(1) ? -1 : a.id.slice(1) > b.id.slice(1) ? 1 : 0,
   );
+}
+
+/**
+ * Orders two Wikidata ids by their number, then as text.
+ *
+ * @param a - One id, such as `Q42`.
+ * @param b - The other.
+ * @returns Negative when `a` comes first, positive when `b` does, else 0.
+ */
+function qidOrder(a: string, b: string): number {
+  const byNumber = (Number(a.slice(1)) || 0) - (Number(b.slice(1)) || 0);
+  return byNumber !== 0 ? byNumber : a < b ? -1 : a > b ? 1 : 0;
 }
 
 /**
@@ -441,7 +762,11 @@ export function recordAnswers(
  * @returns True for a RECORD_KINDS code.
  */
 export function isRecordKind(kind: number): kind is RecordKindCode {
-  return kind >= RECORD_KINDS.edition && kind <= RECORD_KINDS.maybeSame && Number.isInteger(kind);
+  return (
+    Number.isInteger(kind) &&
+    ((kind >= RECORD_KINDS.edition && kind <= RECORD_KINDS.workEditionFacts) ||
+      kind === RECORD_KINDS.personBio)
+  );
 }
 
 /**
