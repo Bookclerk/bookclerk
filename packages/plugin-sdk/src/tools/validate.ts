@@ -3231,7 +3231,8 @@ function validateScopeReason(field: string, row: IdentityRequestToml): void {
  * @param value - The row.
  * @throws {Error} Naming the first bad field.
  */
-function validateBindingRow({ area, writable, identity }: BindingPart, value: unknown): void {
+function validateBindingRow(part: BindingPart, value: unknown): void {
+  const { area, writable, identity } = part;
   const field = `plugin.toml: bindings.${area}`;
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new Error(`${field} must be a table`);
