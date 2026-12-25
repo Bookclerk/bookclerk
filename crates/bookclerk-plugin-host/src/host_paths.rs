@@ -28,8 +28,8 @@
 use std::path::{Component, Path, PathBuf};
 
 use bookclerk_plugin_manifest::{
-    HostPath, HostPathRoot, PROTECTED_HOME_PATHS, PROTECTED_UNIX_PATHS, PROTECTED_WINDOWS_PATHS,
-    UNPROTECTED_UNIX_HOLES,
+    protected_in, HostPath, HostPathRoot, PROTECTED_HOME_PATHS, PROTECTED_UNIX_PATHS,
+    PROTECTED_WINDOWS_PATHS, UNPROTECTED_UNIX_HOLES,
 };
 
 /// Entries of the files directory no plugin may read or be handed.
@@ -176,6 +176,21 @@ impl ProtectedPaths {
         if let Some(home) = home {
             for entry in PROTECTED_HOME_PATHS {
                 always.push(join_parts(home, entry));
+            }
+        }
+        // The same programs' keys where the user moved those folders
+        // (`XDG_CONFIG_HOME`).
+        for root in [
+            HostPathRoot::XdgConfig,
+            HostPathRoot::XdgData,
+            HostPathRoot::XdgCache,
+        ] {
+            let folder = HostPath {
+                root,
+                parts: Vec::new(),
+            };
+            if let Some(folder) = resolve_host_path(&folder, home) {
+                always.extend(protected_in(root).map(|rest| join_parts(&folder, rest)));
             }
         }
         // A relative files directory (`--bookclerk-files ./data`) is judged
@@ -503,6 +518,24 @@ mod tests {
         assert!(protected
             .check_read(&files.path().join("Audiobooks"))
             .is_ok());
+    }
+
+    /// Keys other programs keep under a moved `XDG_CONFIG_HOME` count too.
+    #[test]
+    fn moved_user_folders_keep_their_protected_names() {
+        let files = tempfile::tempdir().expect("files");
+        let home = tempfile::tempdir().expect("home");
+        let p = protected(files.path(), home.path());
+        for (path, held) in [
+            ("xdg-config/gh/hosts.yml", true),
+            ("xdg-data/keyrings/login.keyring", true),
+            ("xdg-config/rclone/rclone.conf", false),
+        ] {
+            let path = HostPath::parse(path).expect("path");
+            // Where this host has those folders, not under the test's home.
+            let real = resolve_host_path(&path, None).expect("user folder");
+            assert_eq!(p.check_read(&real).is_err(), held, "{}", real.display());
+        }
     }
 
     #[test]

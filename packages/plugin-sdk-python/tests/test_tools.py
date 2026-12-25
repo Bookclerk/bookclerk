@@ -2568,3 +2568,12 @@ def test_an_account_value_is_an_account_id_without_control_characters():
     for bad in ("line\nbreak", "x" * 5000):
         err = _setting_value_error(entry, bad)
         assert err is not None and "must name an account" in err
+
+
+def test_protected_names_stay_protected_in_moved_user_folders():
+    from bookclerk_plugin_sdk.tools import is_valid_host_file_path
+
+    for path in ("xdg-config/gh/hosts.yml", "xdg-data/keyrings", "xdg-cache/Google/Chrome/x"):
+        assert not is_valid_host_file_path(path), path
+    for path in ("xdg-config", "xdg-config/rclone", "xdg-data/gh", "xdg-documents/gh"):
+        assert is_valid_host_file_path(path), path

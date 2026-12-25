@@ -320,19 +320,27 @@ const SCRATCH_WALK: WalkLimits = WalkLimits {
     depth: 64,
 };
 
+/// How much of a guest's scratch the host lists to remove what a stopped
+/// fetch left there: well past [`SCRATCH_WALK`], because a fetch stopped for
+/// having written too much is the one whose files most need to go.
+const CLEANUP_WALK: WalkLimits = WalkLimits {
+    entries: 1_000_000,
+    depth: 128,
+};
+
 /// Every path under `dir`, relative to it, folders included; symbolic
 /// links are listed, not followed.
 ///
 /// # Errors
 ///
 /// Returns the error of any folder that cannot be listed whole, and
-/// [`WalkError::TooLarge`] past [`SCRATCH_WALK`].
+/// [`WalkError::TooLarge`] past [`CLEANUP_WALK`].
 async fn dir_paths(
     dir: &std::path::Path,
 ) -> std::result::Result<std::collections::BTreeSet<PathBuf>, WalkError> {
     walk_scratch(dir, |dir| {
         let mut paths = std::collections::BTreeSet::new();
-        walk(dir, SCRATCH_WALK, Unreadable::Fails, |path, _| {
+        walk(dir, CLEANUP_WALK, Unreadable::Fails, |path, _| {
             paths.insert(path.to_path_buf());
         })?;
         Ok(paths)
@@ -4051,6 +4059,9 @@ mod tests {
         std::fs::create_dir_all(deep).unwrap();
         let err = dir_bytes(dir.path()).await.unwrap_err();
         assert!(matches!(err, WalkError::TooLarge), "{err}");
+        // What is too much to measure is still listed, so it is removed.
+        let paths = dir_paths(dir.path()).await.unwrap();
+        assert_eq!(paths.len(), SCRATCH_WALK.depth + 2);
     }
 
     /// A guest fetch stops once the acquire is cancelled, and once the

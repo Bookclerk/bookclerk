@@ -180,7 +180,7 @@ fn fuzz_corpus_archive_report_holds_invariants() {
 
 #[test]
 fn seeds_reach_the_refusals_they_were_built_for() {
-    use bookclerk_archive::{extract, MemorySink, RefusalReason};
+    use bookclerk_archive::{extract, MemorySink, RefusalReason, StopReason};
     let walk = |name: &str| {
         let bytes = std::fs::read(corpus_dir("archive_extract").join(name)).expect("seed");
         let mut sink = MemorySink::new();
@@ -205,5 +205,8 @@ fn seeds_reach_the_refusals_they_were_built_for() {
     has("nested.zip", RefusalReason::NestedArchive);
     has("hostile.zip", RefusalReason::Link);
     has("book.tar.gz", RefusalReason::Special);
-    has("lying_size.tar.gz", RefusalReason::RatioExceeded);
+    // Inside a gzip stream the ratio bounds the whole walk, not one entry.
+    let lying = walk("lying_size.tar.gz");
+    assert_eq!(lying.stopped, Some(StopReason::TotalExceeded));
+    assert!(lying.written.is_empty(), "{:?}", lying.written);
 }

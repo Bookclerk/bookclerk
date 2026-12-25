@@ -263,9 +263,49 @@ impl HostPath {
             | HostPathRoot::XdgCache
             | HostPathRoot::XdgDocuments
             | HostPathRoot::XdgDownload
-            | HostPathRoot::XdgMusic => false,
+            | HostPathRoot::XdgMusic => {
+                protected_in(self.root).any(|rest| starts_with_parts(&self.parts, rest, false))
+            }
         }
     }
+}
+
+/// The [`PROTECTED_HOME_PATHS`] that `root` also reaches, as paths inside it.
+///
+/// The user may have moved the folder elsewhere (`XDG_CONFIG_HOME`), and the
+/// programs that keep keys there moved with it, so these are protected
+/// wherever the folder is, not only at its usual place in the home folder.
+/// The names of every operating system count, as they do for a `~/` path.
+///
+/// # Arguments
+///
+/// * `root` - The folder a path starts from.
+///
+/// # Returns
+///
+/// The `/`-separated paths, relative to `root`; none for a root that is not
+/// a `xdg-config`, `xdg-data` or `xdg-cache` folder.
+pub fn protected_in(root: HostPathRoot) -> impl Iterator<Item = &'static str> {
+    let usual: &[&str] = match root {
+        HostPathRoot::XdgConfig => &[".config", "Library/Application Support", "AppData/Roaming"],
+        HostPathRoot::XdgData => &[
+            ".local/share",
+            "Library/Application Support",
+            "AppData/Roaming",
+        ],
+        HostPathRoot::XdgCache => &[".cache", "Library/Caches", "AppData/Local"],
+        HostPathRoot::Home
+        | HostPathRoot::UnixRoot
+        | HostPathRoot::Drive(_)
+        | HostPathRoot::XdgDocuments
+        | HostPathRoot::XdgDownload
+        | HostPathRoot::XdgMusic => &[],
+    };
+    PROTECTED_HOME_PATHS.iter().filter_map(|protected| {
+        usual
+            .iter()
+            .find_map(|folder| protected.strip_prefix(folder)?.strip_prefix('/'))
+    })
 }
 
 /// `C:/rest` split into the upper-cased drive letter and `rest`.
@@ -379,6 +419,11 @@ mod tests {
             "~/.ssh/id_ed25519",
             "~/.gnupg",
             "~/Library/Keychains/login.keychain-db",
+            "xdg-config/gh/hosts.yml",
+            "xdg-config/gcloud",
+            "xdg-data/keyrings/login.keyring",
+            "xdg-config/Mozilla/x",
+            "xdg-cache/Google/Chrome/x",
         ] {
             assert!(parse(protected).is_protected(), "{protected}");
         }
@@ -394,6 +439,9 @@ mod tests {
             "~/.aws",
             "~/.sshkeys",
             "xdg-config/rclone",
+            "xdg-config",
+            "xdg-data/gh",
+            "xdg-documents/gh",
         ] {
             assert!(!parse(open).is_protected(), "{open}");
         }

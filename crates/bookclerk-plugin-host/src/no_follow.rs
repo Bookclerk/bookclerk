@@ -139,6 +139,12 @@ pub(crate) enum WalkError {
 
 /// Visits every entry under `root`, following no link.
 ///
+/// The folders it holds open keep nobody from renaming or removing them, so
+/// a guest works on undisturbed while the host looks. On Windows, which
+/// opens entries by path, a folder a guest swaps meanwhile can therefore
+/// change what is listed or how much is counted, and nothing else: the walk
+/// reads no file and removes nothing.
+///
 /// # Arguments
 ///
 /// * `root` - the folder to walk; opened as given, so it must be the host's
@@ -160,7 +166,7 @@ pub(crate) fn walk(
     mut visit: impl FnMut(&Path, EntryStat),
 ) -> Result<(), WalkError> {
     let mut left = limits.entries;
-    let top = Folder::open_root(root)?;
+    let top = Folder::open_root_to_look(root)?;
     let names = list(&top, &mut left)?;
     // One frame for each folder on the way down: the folder, the names in
     // it still to visit, and its path from `root`.
@@ -266,6 +272,16 @@ mod imp {
         /// The open error (`ELOOP` or `ENOTDIR` for a link).
         pub(crate) fn open_root(path: &Path) -> io::Result<Self> {
             Ok(Self(rustix::fs::open(path, FOLDER, Mode::empty())?))
+        }
+
+        /// [`Self::open_root`] for a walk that only looks: here an open
+        /// folder never keeps anyone from renaming or removing it.
+        ///
+        /// # Errors
+        ///
+        /// As [`Self::open_root`].
+        pub(crate) fn open_root_to_look(path: &Path) -> io::Result<Self> {
+            Self::open_root(path)
         }
 
         /// Opens the folder `name` inside this one.
@@ -388,8 +404,9 @@ mod imp {
 
     /// A folder held open together with those it was reached through.
     ///
-    /// They are opened without `FILE_SHARE_DELETE`, so none can be renamed
-    /// or replaced while this value lives and its path keeps naming it.
+    /// Unless opened only to look, they are opened without
+    /// `FILE_SHARE_DELETE`, so none can be renamed or replaced while this
+    /// value lives and its path keeps naming it.
     #[derive(Debug)]
     pub(crate) struct Folder {
         /// Where the folder is.
@@ -397,6 +414,9 @@ mod imp {
         /// The folder and those above it, back to the one opened as the
         /// root.
         pinned: Vec<Arc<File>>,
+        /// What others may do to the folders while they are open, also for
+        /// those opened through this one.
+        share: u32,
     }
 
     impl Folder {
@@ -408,9 +428,30 @@ mod imp {
         /// The open error, or [`io::ErrorKind::Other`] for a reparse point
         /// or a file.
         pub(crate) fn open_root(path: &Path) -> io::Result<Self> {
+            Self::open_sharing(path, FILE_SHARE_READ | FILE_SHARE_WRITE)
+        }
+
+        /// [`Self::open_root`] for a walk that only looks: this folder and
+        /// those opened through it can be renamed or removed meanwhile, so
+        /// a guest's own work on them does not fail.
+        ///
+        /// # Errors
+        ///
+        /// As [`Self::open_root`].
+        pub(crate) fn open_root_to_look(path: &Path) -> io::Result<Self> {
+            Self::open_sharing(path, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        }
+
+        /// Opens the folder at `path` as a root, with the given share mode.
+        ///
+        /// # Errors
+        ///
+        /// As [`Self::open_root`].
+        fn open_sharing(path: &Path, share: u32) -> io::Result<Self> {
             Ok(Self {
                 path: path.to_path_buf(),
-                pinned: vec![Arc::new(pin(path)?)],
+                pinned: vec![Arc::new(pin(path, share)?)],
+                share,
             })
         }
 
@@ -423,8 +464,12 @@ mod imp {
         pub(crate) fn open_folder(&self, name: &OsStr) -> io::Result<Self> {
             let path = self.path.join(name);
             let mut pinned = self.pinned.clone();
-            pinned.push(Arc::new(pin(&path)?));
-            Ok(Self { path, pinned })
+            pinned.push(Arc::new(pin(&path, self.share)?));
+            Ok(Self {
+                path,
+                pinned,
+                share: self.share,
+            })
         }
 
         /// Opens the regular file `name` inside this folder for reading.
@@ -510,16 +555,17 @@ mod imp {
     }
 
     /// Opens the folder at `path` itself (not what a reparse point names)
-    /// and refuses it unless it is a plain folder.
+    /// and refuses it unless it is a plain folder. `share` is what others
+    /// may do to it meanwhile.
     ///
     /// # Errors
     ///
     /// The open error, or [`io::ErrorKind::Other`] for a reparse point or a
     /// file.
-    fn pin(path: &Path) -> io::Result<File> {
+    fn pin(path: &Path, share: u32) -> io::Result<File> {
         let folder = OpenOptions::new()
             .read(true)
-            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .share_mode(share)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)?;
         match kind_of(&folder.metadata()?) {
@@ -588,6 +634,22 @@ mod tests {
             let err = visited(root.path(), limits).unwrap_err();
             assert!(matches!(err, WalkError::TooLarge), "{err}");
         }
+    }
+
+    /// A guest renames and removes its folders while the host looks at them.
+    #[test]
+    fn a_walk_keeps_nobody_from_moving_what_it_holds_open() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("a")).unwrap();
+        std::fs::write(root.path().join("a/file"), b"x").unwrap();
+        walk(root.path(), LIMITS, Unreadable::Skipped, |path, _| {
+            if path.ends_with("file") {
+                std::fs::remove_file(root.path().join("a/file")).unwrap();
+                std::fs::rename(root.path().join("a"), root.path().join("b")).unwrap();
+            }
+        })
+        .unwrap();
+        assert!(root.path().join("b").exists());
     }
 
     #[cfg(unix)]

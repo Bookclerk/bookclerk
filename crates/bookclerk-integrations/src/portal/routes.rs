@@ -806,11 +806,11 @@ async fn source_oauth_start(
     Path(id): Path<String>,
 ) -> Result<Json<OAuthStartUrl>, PortalError> {
     let identity = require_identity(&state, &headers).await?;
+    let open = std::time::Duration::from_secs(SIGN_IN_TIMEOUT_SECS);
     let url = match (state.sign_in_browser)().await {
         SignInBrowser::Here => {
             let started =
                 start_browser_sign_in(&state, identity.id, &id, StartedFrom::Browser, None).await?;
-            let open = std::time::Duration::from_secs(SIGN_IN_TIMEOUT_SECS);
             state
                 .sign_ins
                 .hand_off(started, HandOffUse::WhileOpen(open))
@@ -823,7 +823,7 @@ async fn source_oauth_start(
             // on the browser's command line.
             format!(
                 "{origin}{}",
-                state.sign_ins.hand_off(started, HandOffUse::Once)
+                state.sign_ins.hand_off(started, HandOffUse::Once(open))
             )
         }
         SignInBrowser::Unreachable => return Err(PortalError::unavailable(NO_LOCAL_ADDRESS)),
@@ -945,7 +945,7 @@ async fn audible_start(
 }
 
 /// How long a browser sign-in may take before the store gives up, in seconds.
-const SIGN_IN_TIMEOUT_SECS: u64 = 300;
+pub(super) const SIGN_IN_TIMEOUT_SECS: u64 = 300;
 
 /// Start interactive OAuth via [`ContentSource::login_with_oauth_progress`].
 ///

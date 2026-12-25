@@ -21,9 +21,9 @@
 //! whose [`introduction_page`] names the plugin that serves what follows and
 //! says what never to type there: the plugin's pages stand on the library's
 //! address, and nothing else tells them from the library's. For a clerk or
-//! the desktop app the path works once: a system starts its browser with the
-//! address on a command line, so that address must be worth nothing once
-//! the browser has used it.
+//! the desktop app the path works once and sends the browser on to a fresh one:
+//! a system starts its browser with the address on a command line, so that
+//! address must be worth nothing once the browser has used it.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 use axum::body::Body;
 use axum::extract::{OriginalUri, Path, Request, State};
 use axum::http::{header, HeaderName, HeaderValue, Method, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 use bookclerk_plugin_abi::sign_in::{
     check_sign_in_response, check_sign_in_target, forwarded_request_headers,
     SIGN_IN_SECURITY_HEADERS,
@@ -94,8 +94,10 @@ pub(crate) struct StartedSignIn {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HandOffUse {
     /// To the first visit, within [`HAND_OFF_TTL`]: the address may be read
-    /// off a command line.
-    Once,
+    /// off a command line. That visit is sent on to a fresh path that works
+    /// [while the sign-in may still finish](Self::WhileOpen), for this long,
+    /// so the browser can go back to the page or reload it.
+    Once(Duration),
     /// While the sign-in may still finish: the web app opens it in a tab of
     /// the same browser, where the person may go back or reload.
     WhileOpen(Duration),
@@ -105,10 +107,20 @@ pub(crate) enum HandOffUse {
 struct HandOff {
     /// The sign-in it leads to.
     started: StartedSignIn,
-    /// Whether the first visit spends it.
-    once: bool,
+    /// For a one-use path, how long the path its first visit is sent on to
+    /// works.
+    once: Option<Duration>,
     /// When the path stops answering.
     expires_at: Instant,
+}
+
+/// What a visit to a hand-off's path answers.
+#[derive(Debug)]
+enum HandOffVisit {
+    /// The page that introduces the sign-in.
+    Introduce(StartedSignIn),
+    /// A redirect to this path, for the one visit of a one-use path.
+    SendOn(String),
 }
 
 /// A live sign-in, as one request needs it.
@@ -220,8 +232,8 @@ impl SignInRoutes {
         let token = fresh_token();
         let path = format!("{SIGN_IN_MOUNT}/{token}");
         let (once, ttl) = match works {
-            HandOffUse::Once => (true, HAND_OFF_TTL),
-            HandOffUse::WhileOpen(ttl) => (false, ttl),
+            HandOffUse::Once(then) => (Some(then), HAND_OFF_TTL),
+            HandOffUse::WhileOpen(ttl) => (None, ttl),
         };
         if let Ok(mut map) = self.hand_offs.lock() {
             let now = Instant::now();
@@ -238,16 +250,22 @@ impl SignInRoutes {
         path
     }
 
-    /// Visits the hand-off `token`, which spends a one-use one: the sign-in
-    /// it leads to, or `None` when it is unknown, already used or too old.
-    fn visit_hand_off(&self, token: &str) -> Option<StartedSignIn> {
-        let mut map = self.hand_offs.lock().ok()?;
-        let waiting = map.get(token)?;
-        let started = (waiting.expires_at > Instant::now()).then(|| waiting.started.clone());
-        if waiting.once || started.is_none() {
-            map.remove(token);
-        }
-        started
+    /// Visits the hand-off `token`, which spends a one-use one: what to
+    /// answer, or `None` when it is unknown, already used or too old.
+    fn visit_hand_off(&self, token: &str) -> Option<HandOffVisit> {
+        let (started, then) = {
+            let mut map = self.hand_offs.lock().ok()?;
+            let waiting = map.get(token)?;
+            let live = waiting.expires_at > Instant::now();
+            if live && waiting.once.is_none() {
+                return Some(HandOffVisit::Introduce(waiting.started.clone()));
+            }
+            let spent = map.remove(token)?;
+            (spent.started, spent.once.filter(|_| live)?)
+        };
+        Some(HandOffVisit::SendOn(
+            self.hand_off(started, HandOffUse::WhileOpen(then)),
+        ))
     }
 
     /// Records the storefront's session id for `token`.
@@ -556,8 +574,9 @@ pub(crate) async fn forward(
     path = "/sign-in/{token}",
     params(("token" = String, Path, description = "The sign-in's token, 32 hexadecimal digits.")),
     responses(
-        (status = 200, description = "The library's own page that names the plugin and leads to its sign-in, for the path a started sign-in was handed out under (a second request gets 404 where that path works once), or a page of the store's sign-in, in a sandbox with no access to the library.", content_type = "text/html"),
+        (status = 200, description = "The library's own page that names the plugin and leads to its sign-in, for the path a started sign-in was handed out under, or a page of the store's sign-in, in a sandbox with no access to the library.", content_type = "text/html"),
         (status = 302, description = "A redirect within the sign-in, or to the store's own `https://` page."),
+        (status = 303, description = "The path was handed out for one use: the browser is sent on to the library's own page, and a second request gets 404."),
         (status = 400, description = "The address is not part of the sign-in.", content_type = "text/html"),
         (status = 404, description = "No sign-in has this token, or it has ended.", content_type = "text/html"),
         (status = 502, description = "The store failed to answer, or answered something the library does not serve.", content_type = "text/html"),
@@ -572,8 +591,12 @@ pub(crate) async fn sign_in_page(
 ) -> Response {
     // A HEAD request is routed here too; only a real visit counts.
     if request.method() == Method::GET {
-        if let Some(started) = state.sign_ins.visit_hand_off(&token) {
-            return introduction_page(&started);
+        match state.sign_ins.visit_hand_off(&token) {
+            Some(HandOffVisit::Introduce(started)) => return introduction_page(&started),
+            Some(HandOffVisit::SendOn(path)) => {
+                return secure(Redirect::to(&path).into_response());
+            }
+            None => {}
         }
     }
     forward(&state, &token, &uri, request).await

@@ -129,8 +129,8 @@ When a present deployment needs the active version, the node:
 4. Renames the tree to `plugins/.versions/<digest>`.
 
 A partial extract never reaches the final path. A tree that is already
-there is hashed again before it is used, and one that changed since is
-replaced from the artifact. Digests no deployment on the node references are swept after
+there is hashed again before a deployment starts from it, and one that
+changed since is replaced from the artifact. Digests no deployment on the node references are swept after
 an hour.
 
 The host recomputes an installed tree's payload-root digest each time it

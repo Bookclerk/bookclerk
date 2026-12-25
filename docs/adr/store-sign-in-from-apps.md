@@ -40,9 +40,11 @@ We considered three ways for an app to sign in to a store:
 3. **The address handed over works once.** An operating system may start the
    browser with the address on a command line, which other accounts on the
    computer can read. So the library answers a separate path that its first
-   visit spends, within two minutes, and that visit leads on to the
-   sign-in's own address, through the page of point 7. The clerk joins the path to the origin its card is
-   for, and takes no other address from the library.
+   visit spends, within two minutes. That visit is redirected to the page of
+   point 7 under a fresh path, which keeps working while the sign-in may
+   still finish, so the browser can go back to it. The clerk joins the path
+   to the origin its card is for, and takes no other address from the
+   library.
 4. **`bookclerk://` only brings the app forward.** The packages register the
    scheme. The sign-in's last page, which the library serves itself, links to
    `bookclerk://open` when an app started it. Any page can open such a link,

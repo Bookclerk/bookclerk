@@ -384,6 +384,9 @@ reason = "Shared AWS credentials and profiles."
     `~/.azure`, but not `~/.aws`, which the S3 destination asks for;
   - browser profiles there: Firefox, Chrome, Chromium, Brave, Edge and
     Safari, where each operating system keeps them;
+  - the same names under `xdg-config`, `xdg-data` and `xdg-cache`
+    (`xdg-config/gh`, `xdg-data/keyrings`), wherever the user moved those
+    folders;
   - Bookclerk's download scratch: `cache` in the files directory and the
     `output.in_progress` folder. Only host files are kept out of it: an
     output root may still hold it;

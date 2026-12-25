@@ -21,7 +21,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::routes::{
     connect_with_password, read_json_body, start_browser_sign_in, PortalError, PortalErrorBody,
-    PortalState,
+    PortalState, SIGN_IN_TIMEOUT_SECS,
 };
 use super::sign_in::{HandOffUse, StartedFrom};
 
@@ -178,8 +178,9 @@ async fn clerk_store_sign_in(
         StartedFrom::Browser
     };
     let started = start_browser_sign_in(&state, identity_id, &body.store, from, None).await?;
+    let open = std::time::Duration::from_secs(SIGN_IN_TIMEOUT_SECS);
     Ok(Json(ClerkSignInPage {
-        path: state.sign_ins.hand_off(started, HandOffUse::Once),
+        path: state.sign_ins.hand_off(started, HandOffUse::Once(open)),
     }))
 }
 

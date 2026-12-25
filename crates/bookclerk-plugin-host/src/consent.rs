@@ -3438,15 +3438,17 @@ pub fn grant_has_binding(grant: &PluginGrant, name: &str) -> bool {
 
 /// Maps a `describe()` env binding name onto the persisted grant token.
 ///
-/// Host bindings (`CONFIG`, `[secrets]`, `[work_fs]`, `[oauth]`, `[sockets]`, KV) are
-/// authorized through [`PluginGrant::bindings`]. `WEBHOOKS` serves every
+/// Host bindings (`CONFIG`, `[secrets]`, `[work_fs]`, `[oauth]`, `[sockets]`)
+/// are authorized through [`PluginGrant::bindings`]. A `[[kv_namespaces]]`
+/// binding needs no token to start: one the operator did not approve
+/// ([`PluginGrant::allows_kv`]) is left out of the guest's `env`. `WEBHOOKS` serves every
 /// `[[webhooks]]` row, so it needs one of them approved ([`require_webhooks`])
 /// rather than one token. Producer `EVENTS` names are
 /// authorized through [`PluginGrant::scopes`] instead.
-fn grant_binding_for_described(manifest: &PluginManifest, env_name: &str) -> Option<String> {
+fn grant_binding_for_described(manifest: &PluginManifest, env_name: &str) -> Option<&'static str> {
     use bookclerk_plugin_manifest::{
-        CONFIG_BINDING, DEFAULT_KV_BINDING, DEFAULT_OAUTH_BINDING, DEFAULT_SECRETS_BINDING,
-        DEFAULT_SOCKETS_BINDING, DEFAULT_WORK_FS_BINDING,
+        CONFIG_BINDING, DEFAULT_OAUTH_BINDING, DEFAULT_SECRETS_BINDING, DEFAULT_SOCKETS_BINDING,
+        DEFAULT_WORK_FS_BINDING,
     };
     // Queue producer bindings are checked by `validate_described_capabilities`
     // through `queue_producers`; the env name itself needs no grant token here.
@@ -3459,41 +3461,37 @@ fn grant_binding_for_described(manifest: &PluginManifest, env_name: &str) -> Opt
         return None;
     }
     if env_name == CONFIG_BINDING {
-        return Some("config".into());
+        return Some("config");
     }
     if manifest
         .secrets
         .as_ref()
         .is_some_and(|binding| env_name == binding.name_or(DEFAULT_SECRETS_BINDING))
     {
-        return Some("secrets".into());
+        return Some("secrets");
     }
     if manifest
         .work_fs
         .as_ref()
         .is_some_and(|binding| env_name == binding.name_or(DEFAULT_WORK_FS_BINDING))
     {
-        return Some("work_fs".into());
+        return Some("work_fs");
     }
     if manifest
         .oauth
         .as_ref()
         .is_some_and(|binding| env_name == binding.name_or(DEFAULT_OAUTH_BINDING))
     {
-        return Some("oauth".into());
+        return Some("oauth");
     }
     if manifest
         .sockets
         .as_ref()
         .is_some_and(|binding| env_name == binding.name_or(DEFAULT_SOCKETS_BINDING))
     {
-        return Some("sockets".into());
+        return Some("sockets");
     }
-    manifest
-        .kv_namespaces
-        .iter()
-        .any(|kv| env_name == kv.name_or(DEFAULT_KV_BINDING))
-        .then(|| kv_grant(env_name))
+    None
 }
 
 /// Fails closed when a guest expects `WEBHOOKS` and the grant approves none
@@ -4079,7 +4077,7 @@ pub fn validate_described_capabilities(
             )));
         }
         if let Some(grant_name) = grant_binding_for_described(manifest, binding) {
-            require_binding(grant, &grant_name)?;
+            require_binding(grant, grant_name)?;
         }
         if binding == bookclerk_plugin_manifest::WEBHOOKS_BINDING {
             require_webhooks(manifest, grant)?;
@@ -4837,6 +4835,14 @@ audience = "patron"
             .collect();
         assert_eq!(names, ["heard"]);
         require_webhooks(&manifest, &effective).unwrap();
+        // It starts without the namespace and the webhook nobody approved.
+        validate_described_capabilities(
+            &manifest,
+            &effective,
+            &manifest.capabilities(),
+            PortalAuthMode::Unspecified,
+        )
+        .unwrap();
         approved.bindings.remove("webhook:heard");
         assert!(require_webhooks(&manifest, &approved).is_err());
 
