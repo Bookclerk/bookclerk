@@ -52,7 +52,7 @@ export function ResultsTable({
 }) {
   if (!answer.rows.length) {
     return (
-      <p className="rounded-lg border border-ink/10 bg-card px-4 py-6 text-center text-sm text-ink/70">
+      <p className="rounded-xl bg-card px-4 py-8 text-center text-ink/70 shadow-sm ring-1 ring-ink/5">
         {answer.truncated
           ? "Records matched, but not even one fit in the answer's size limit. Choose fewer or smaller columns."
           : "No records match."}
@@ -63,17 +63,17 @@ export function ResultsTable({
     <div className="space-y-2">
       {/* The table scrolls on narrow screens, so keyboards can reach it too. */}
       <div
-        className="max-h-[32rem] overflow-auto rounded-lg border border-ink/10 bg-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40"
+        className="max-h-[min(36rem,85dvh)] overflow-auto rounded-xl bg-card shadow-sm ring-1 ring-ink/5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal"
         tabIndex={0}
         role="region"
         aria-label={caption}
       >
-        <table className="w-full text-left text-xs text-ink">
+        <table className="w-full text-left text-[0.9375rem]/5.5 text-ink">
           <caption className="sr-only">{caption}</caption>
-          <thead className="sticky top-0 bg-paper">
+          <thead className="sticky top-0 bg-card shadow-[0_1px_0] shadow-ink/10">
             <tr>
               {answer.columns.map((column, c) => (
-                <th key={c} scope="col" className="whitespace-nowrap px-3 py-2 font-semibold">
+                <th key={c} scope="col" className="whitespace-nowrap px-3.5 py-2.5 font-semibold">
                   {column}
                 </th>
               ))}
@@ -88,10 +88,10 @@ export function ResultsTable({
                     <td
                       key={c}
                       className={cn(
-                        "px-3 py-1.5",
+                        "px-3.5 py-2",
                         typeof value === "number" && "tabular-nums",
                         column === "body" || column === "attributes"
-                          ? "min-w-[16rem] break-words"
+                          ? "min-w-[18rem] [overflow-wrap:anywhere]"
                           : "whitespace-nowrap",
                       )}
                     >
@@ -118,7 +118,7 @@ export function ResultsTable({
         </table>
       </div>
       {answer.truncated ? (
-        <p className="text-xs text-ink/70">
+        <p className="text-ink/70">
           More records matched than are shown. Narrow the range or add filters.
         </p>
       ) : null}

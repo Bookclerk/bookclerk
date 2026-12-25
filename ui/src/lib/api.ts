@@ -597,6 +597,8 @@ export interface JobInfo {
   title_id?: string | null;
   /** The library's book it is about, when it names exactly one. */
   book?: { work_id: string; title: string } | null;
+  /** The branch (node) running it; none while it does not run. */
+  node_id?: string | null;
   /** The plugin it runs or fills from. */
   plugin?: string | null;
   /** The copy it makes from the stored book (`mp3:128k`) instead of downloading. */

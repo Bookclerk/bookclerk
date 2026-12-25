@@ -216,25 +216,29 @@ desktop/app--now-playing-patrons--dark.png 2af6a51d1ca3af218009aa06e1f3bb1a869a3
 
 desktop/app--now-playing-patrons--light.png 2af6a51d1ca3af218009aa06e1f3bb1a869a3b1f
 
-desktop/app--observability--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--observability--dark.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
 
-desktop/app--observability--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--observability--light.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
 
-desktop/app--observability--sideways--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--observability--sideways--light.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
 
-desktop/app--observability--wide--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--observability--wide--light.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
 
-desktop/app--observability-dashboards--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--observability-dashboards--dark.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
 
-desktop/app--observability-dashboards--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--observability-dashboards--light.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
 
-desktop/app--observability-data-points--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--observability-data-points--dark.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
 
-desktop/app--observability-data-points--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--observability-data-points--light.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
 
-desktop/app--observability-trace--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--observability-sql--dark.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
 
-desktop/app--observability-trace--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--observability-sql--light.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
+
+desktop/app--observability-trace--dark.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
+
+desktop/app--observability-trace--light.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
 
 desktop/app--patron-link-approve--dark.png 8ffd6fdf9c048b2aba4d888cba42a4bbcd8ce2da
 
@@ -316,9 +320,9 @@ desktop/app--settings-branches--dark.png 0cfc5891f67fa4574efbf6a3c36c273bf223be0
 
 desktop/app--settings-branches--light.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
 
-desktop/app--settings-branches-operator--dark.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+desktop/app--settings-branches-operator--dark.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
 
-desktop/app--settings-branches-operator--light.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+desktop/app--settings-branches-operator--light.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
 
 desktop/app--settings-connected-services--dark.png 41dfbe6665c1a16f5e4ece88e3265ce23f555d15
 
@@ -416,13 +420,13 @@ desktop/app--sign-in-sso--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
 desktop/app--sign-in-sso--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-desktop/app--status--dark.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+desktop/app--status--dark.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
 
-desktop/app--status--light.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+desktop/app--status--light.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
 
-desktop/app--status--sideways--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+desktop/app--status--sideways--light.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
 
-desktop/app--status--wide--light.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+desktop/app--status--wide--light.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
 
 desktop/app--store-book-page--dark.png 112abdef26d6edf666254d2cb875c54a081753a2
 
@@ -1248,37 +1252,45 @@ phone/app--now-playing-patrons--full--light.png 2af6a51d1ca3af218009aa06e1f3bb1a
 
 phone/app--now-playing-patrons--light.png 2af6a51d1ca3af218009aa06e1f3bb1a869a3b1f
 
-phone/app--observability--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--observability--dark.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
 
-phone/app--observability--full--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--observability--full--dark.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
 
-phone/app--observability--full--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--observability--full--light.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
 
-phone/app--observability--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--observability--light.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
 
-phone/app--observability-dashboards--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--observability-dashboards--dark.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
 
-phone/app--observability-dashboards--full--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--observability-dashboards--full--dark.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
 
-phone/app--observability-dashboards--full--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--observability-dashboards--full--light.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
 
-phone/app--observability-dashboards--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--observability-dashboards--light.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
 
-phone/app--observability-data-points--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--observability-data-points--dark.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
 
-phone/app--observability-data-points--full--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--observability-data-points--full--dark.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
 
-phone/app--observability-data-points--full--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--observability-data-points--full--light.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
 
-phone/app--observability-data-points--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--observability-data-points--light.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
 
-phone/app--observability-trace--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--observability-sql--dark.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
 
-phone/app--observability-trace--full--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--observability-sql--full--dark.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
 
-phone/app--observability-trace--full--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--observability-sql--full--light.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
 
-phone/app--observability-trace--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--observability-sql--light.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
+
+phone/app--observability-trace--dark.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
+
+phone/app--observability-trace--full--dark.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
+
+phone/app--observability-trace--full--light.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
+
+phone/app--observability-trace--light.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
 
 phone/app--patron-link-approve--dark.png 8ffd6fdf9c048b2aba4d888cba42a4bbcd8ce2da
 
@@ -1372,13 +1384,13 @@ phone/app--settings-branches--full--light.png 0cfc5891f67fa4574efbf6a3c36c273bf2
 
 phone/app--settings-branches--light.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
 
-phone/app--settings-branches-operator--dark.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+phone/app--settings-branches-operator--dark.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
 
-phone/app--settings-branches-operator--full--dark.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+phone/app--settings-branches-operator--full--dark.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
 
-phone/app--settings-branches-operator--full--light.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+phone/app--settings-branches-operator--full--light.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
 
-phone/app--settings-branches-operator--light.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+phone/app--settings-branches-operator--light.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
 
 phone/app--settings-connected-services--dark.png 41dfbe6665c1a16f5e4ece88e3265ce23f555d15
 
@@ -1548,13 +1560,13 @@ phone/app--sign-in-sso--full--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
 phone/app--sign-in-sso--light.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
-phone/app--status--dark.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--status--dark.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
 
-phone/app--status--full--dark.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+phone/app--status--full--dark.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
 
-phone/app--status--full--light.png 0cfc5891f67fa4574efbf6a3c36c273bf223be09
+phone/app--status--full--light.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
 
-phone/app--status--light.png bfa09bde4ac9f9d0965b1e761b7e323f44f2207e
+phone/app--status--light.png 6e6aecb630fdb560fe480662d1da9e7fa808b9db
 
 phone/app--store-book-page--dark.png 112abdef26d6edf666254d2cb875c54a081753a2
 

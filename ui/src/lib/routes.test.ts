@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { LIBRARY_PARAMS } from "./libraryAddress";
 import {
+  OBSERVABILITY_PARAMS,
   bookHomeView,
   invitationAddress,
   entityFromPath,
@@ -12,6 +14,7 @@ import {
   viewFromPath,
   keepsAddressAcrossSignIn,
 } from "./routes";
+import { STORE_SEARCH_PARAMS } from "./storeSearchAddress";
 
 describe("syncUrlToView", () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -56,6 +59,13 @@ describe("syncUrlToView", () => {
     expect(syncFrom("/discover", searched, "library")).toBe("/library");
     expect(syncFrom("/discover", searched, "taste")).toBe("/taste");
     expect(syncFrom("/", searched, "discover")).toBe(`/discover${searched}`);
+  });
+
+  it("names nothing on two pages, so each keeps all of its own address", () => {
+    const searched = [...LIBRARY_PARAMS, ...STORE_SEARCH_PARAMS];
+    expect(OBSERVABILITY_PARAMS.filter((name) => searched.includes(name))).toEqual([]);
+    expect(syncFrom("/", "?show=all", "library")).toBe("/library?show=all");
+    expect(syncFrom("/", "?signal=spans", "observability")).toBe("/observability?signal=spans");
   });
 });
 

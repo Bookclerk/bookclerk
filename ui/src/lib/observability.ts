@@ -124,7 +124,7 @@ export const FIELDS: Record<ObservabilitySignal, Field[]> = {
 const SHARED: Field[] = [
   { name: "service", label: "Service", type: "text" },
   { name: "plugin", label: "Plugin", type: "text" },
-  { name: "node", label: "Node", type: "text" },
+  { name: "node", label: "Branch", type: "text" },
   { name: "scope", label: "Scope", type: "text" },
 ];
 
@@ -999,4 +999,33 @@ export function formatValue(value: number, unit: PanelUnit | "value"): string {
       : value.toLocaleString("en-US", { maximumSignificantDigits: 2 });
   }
   return value.toLocaleString("en-US", { maximumFractionDigits: digits });
+}
+
+/**
+ * A span's other attributes, one per line.
+ *
+ * @param text - The JSON object the store keeps.
+ * @returns Each key with its value as text; one line without a key when the
+ *   store sent something else, so nothing it said is lost.
+ */
+export function attributeRows(text: string): [key: string, value: string][] {
+  if (!text) return [];
+  try {
+    const value: unknown = JSON.parse(text, (_, one: unknown) => {
+      // Read as a number it would lose digits, and an id must not.
+      if (typeof one === "number" && Number.isInteger(one) && !Number.isSafeInteger(one)) {
+        throw new RangeError("an integer too large to read");
+      }
+      return one;
+    });
+    if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+      return Object.entries(value).map(([key, one]) => [
+        key,
+        typeof one === "string" ? one : JSON.stringify(one),
+      ]);
+    }
+  } catch {
+    // Not JSON, or not safely read: shown as it is.
+  }
+  return [["", text]];
 }
