@@ -87,11 +87,16 @@ pub fn book_summary(row: LibraryWorkRow) -> BookSummary {
 fn plain_text(blurb: &str) -> String {
     let mut text = String::with_capacity(blurb.len());
     let mut rest = blurb;
+    // No tag closes after the last `>`, so nothing past it is searched for one.
+    let last_close = blurb.rfind('>').map_or(0, |at| blurb.len() - at);
     while let Some(at) = rest.find('<') {
+        if rest.len() - at <= last_close || last_close == 0 {
+            break;
+        }
         text.push_str(&rest[..at]);
         let inside = &rest[at + 1..];
         let opens = inside.starts_with(|c: char| c.is_ascii_alphabetic() || c == '/' || c == '!');
-        match inside.find('>').filter(|_| opens) {
+        match opens.then(|| inside.find('>')).flatten() {
             Some(end) => {
                 let name: String = inside[..end]
                     .trim_start_matches('/')
@@ -340,26 +345,36 @@ impl LibraryStore {
         scope: Option<&WorkScope>,
     ) -> Answer<LibraryBook> {
         let found = self.plugin_book(name, caller_key, scope).await?;
-        self.book_detail(&found.work_id)
+        let work_id = self
+            .podcast_of(&found.work_id)
+            .await
+            .map_err(refusal)?
+            .unwrap_or_else(|| found.work_id.clone());
+        // Naming an episode shows no more of its podcast than naming that.
+        if work_id != found.work_id
+            && !self
+                .work_visible_in(&work_id, scope)
+                .await
+                .map_err(refusal)?
+        {
+            return Err(unknown_book());
+        }
+        self.book_detail(&work_id)
             .await
             .map_err(refusal)?
             .ok_or_else(unknown_book)
     }
 
-    /// Everything a plugin learns of a work, or of the podcast it is an
-    /// episode of.
+    /// Everything a plugin learns of a work.
     async fn book_detail(&self, work_id: &str) -> Result<Option<LibraryBook>> {
-        let parent = works::Entity::find_by_id(work_id.to_owned())
-            .one(self.db())
-            .await
-            .map_err(LibraryError::Orm)?
-            .and_then(|work| work.parent_work_id);
-        let work_id = parent.unwrap_or_else(|| work_id.to_owned());
-        let Some(work) = self.library_work_detail(&work_id).await? else {
+        let Some(work) = self.library_work_detail(work_id).await? else {
             return Ok(None);
         };
         let names = self.names_of_work(&work).await?;
-        let held = !self.held_works_among(&[work_id], None).await?.is_empty();
+        let held = !self
+            .held_works_among(&[work_id.to_owned()], None)
+            .await?
+            .is_empty();
         Ok(Some(LibraryBook {
             work_id: work.id,
             kind: work_kind(work.kind),
@@ -579,7 +594,7 @@ impl LibraryStore {
                 "looking up one patron needs the scope that says who",
             ));
         }
-        let from = Position::parse(query.page.cursor, 1)?;
+        let from = Position::parse(query.page.cursor, 3)?;
         self.holdings_from(query, &from, identity)
             .await
             .map_err(refusal)
@@ -643,12 +658,14 @@ impl LibraryStore {
             .patron_activity_rows(
                 select,
                 PageOrder {
-                    keys: [C::ListingId],
-                    ties: vec![C::CreatedAt, C::Id],
+                    // A holding's id is random, so the cursor still says
+                    // nothing about whose it is.
+                    keys: [C::ListingId, C::CreatedAt, C::Id],
+                    ties: Vec::new(),
                 },
                 from,
                 query.page.limit,
-                |row| [row.listing_id.clone()],
+                |row| [row.listing_id.clone(), row.created_at.clone(), row.id.clone()],
             )
             .await?;
         let listing_ids: Vec<String> = rows
@@ -745,6 +762,7 @@ mod tests {
             ("Tom &amp;lt; Jerry<br/>end", "Tom &lt; Jerry\nend"),
             ("<!-- note -->plain", "plain"),
             ("cut <b", "cut <b"),
+            ("<i>one</i> <b <b", "one <b <b"),
             ("<p> </p>", ""),
         ] {
             assert_eq!(plain_text(blurb), text, "{blurb}");

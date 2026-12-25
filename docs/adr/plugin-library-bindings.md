@@ -45,8 +45,9 @@ there before.
 7. **The running library answers what needs it.** The plugin host reads the
    library's tables itself. Searching by words, queueing a download,
    searching the stores and reading shelves go through one hook the daemon
-   installs. A process without it, such as the command line, answers
-   `unavailable`.
+   installs. A session without it answers `unavailable`. The sessions the
+   command line opens for a health check or a test call have no library
+   attached, so they get neither binding, like `EVENTS` and `ACTIVITY`.
 8. **Calls are limited** to 120 a minute for `LIBRARY`, and to 20 for
    `DISCOVER`, since one search asks every store.
 

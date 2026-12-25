@@ -113,6 +113,15 @@
       "warnings": []
     },
     {
+      "name": "another plugin's event does not ask for the library, whatever its name",
+      "tables": "[[events.consumers]]\ntype = \"book_recommended\"\n",
+      "js": "env.LIBRARY.downloads.list();",
+      "py": "env.LIBRARY.downloads.list()",
+      "warnings": [
+        "warning: the plugin calls env.LIBRARY.downloads, which needs `[bindings.library.downloads]` with `access = [\"read\"]` in plugin.toml; without it the call is refused."
+      ]
+    },
+    {
       "name": "a library row no call needs",
       "tables": "[bindings.library.downloads]\naccess = [\"read\", \"write\"]\n",
       "js": "env.LIBRARY.downloads.request(b);",

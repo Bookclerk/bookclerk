@@ -279,6 +279,22 @@ impl LibraryServices for DaemonLibrary {
             }
             Err(err) => return Err(failed("request a download", &err)),
         };
+        // Recorded first: a download nobody can trace to the plugin must not
+        // start.
+        let detail = serde_json::json!({
+            "edition_id": plan.edition_id,
+            "work_id": ask.book.work_id,
+            "user_id": ask.patron,
+        })
+        .to_string();
+        library
+            .insert_security_audit_event(
+                &format!("plugin:{}", ask.plugin_key),
+                "plugin_download_requested",
+                Some(&detail),
+            )
+            .await
+            .map_err(|err| failed("record a download request", &err))?;
         // The library's own download, paced like any other it starts for
         // someone.
         let admitted = enqueue_acquire(
@@ -293,28 +309,11 @@ impl LibraryServices for DaemonLibrary {
         )
         .await
         .map_err(|err| failed("request a download", &err))?;
-        let job_id = match admitted.into_iter().next() {
-            Some(AdmitJob::Created(job_id)) => job_id,
-            Some(AdmitJob::Duplicate(_)) | None => return Ok(DownloadAskOutcome::Unchanged),
-            Some(AdmitJob::QueueFull) => {
-                return Err(PluginError::unavailable("the job queue is full"))
-            }
-        };
-        let detail = serde_json::json!({
-            "job_id": job_id,
-            "edition_id": plan.edition_id,
-            "work_id": ask.book.work_id,
-            "user_id": ask.patron,
-        })
-        .to_string();
-        let actor = format!("plugin:{}", ask.plugin_key);
-        if let Err(err) = library
-            .insert_security_audit_event(&actor, "download_request_queued", Some(&detail))
-            .await
-        {
-            tracing::warn!(error = %err, "a plugin's download was not recorded");
+        match admitted.into_iter().next() {
+            Some(AdmitJob::Created(_)) => Ok(DownloadAskOutcome::Queued),
+            Some(AdmitJob::Duplicate(_)) | None => Ok(DownloadAskOutcome::Unchanged),
+            Some(AdmitJob::QueueFull) => Err(PluginError::unavailable("the job queue is full")),
         }
-        Ok(DownloadAskOutcome::Queued)
     }
 
     async fn search_stores(
@@ -338,13 +337,12 @@ impl LibraryServices for DaemonLibrary {
             filters: CatalogSearchFilters::default(),
         };
         // The search would start over, and the plugin read it all again.
-        if !bookclerk_discover::catalog_search_continues(&opts) {
-            return Err(unknown_cursor());
-        }
+        let start = bookclerk_discover::catalog_search_start(&opts).ok_or_else(unknown_cursor)?;
         let search = async {
             let sources = state.sources.read().await;
             let found =
-                bookclerk_discover::catalog_search_page(&sources, Some(library), opts).await?;
+                bookclerk_discover::catalog_search_page_from(&sources, Some(library), opts, start)
+                    .await?;
             let ids = found
                 .items
                 .iter()

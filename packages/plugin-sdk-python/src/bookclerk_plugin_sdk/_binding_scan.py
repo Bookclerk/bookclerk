@@ -107,7 +107,7 @@ def binding_warnings(m: dict[str, Any], sources: Iterable[tuple[str, str]]) -> l
         One warning for each scope a call needs and no row asks for, then one
         for each a row asks for and no call needs.
     """
-    from .tools import binding_scopes
+    from .tools import HOST_EVENT_TYPES, binding_scopes
 
     found: set[str] = set()
     opaque = False
@@ -127,6 +127,9 @@ def binding_warnings(m: dict[str, Any], sources: Iterable[tuple[str, str]]) -> l
     rows = binding_scopes(m)
     asked = set(rows)
     for row in (m.get("events") or {}).get("consumers") or []:
+        # Another plugin's event asks for that plugin's scope, whatever its name.
+        if row["type"] not in HOST_EVENT_TYPES:
+            continue
         asked.update(
             f"{area}:read" for prefix, area in _EVENT_AREAS if row["type"].startswith(prefix)
         )

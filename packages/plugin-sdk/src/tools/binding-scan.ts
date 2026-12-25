@@ -6,7 +6,7 @@
  * @module
  */
 
-import { bindingScopes, type Manifest } from "./validate.js";
+import { bindingScopes, HOST_EVENT_TYPES, type Manifest } from "./validate.js";
 
 /** Language of a plugin module. */
 export type SourceLanguage = "js" | "python";
@@ -95,7 +95,9 @@ function eventReadScopes(m: Manifest): string[] {
     ["rating_", "activity.ratings"],
     ["review_", "activity.reviews"],
   ];
-  return (m.events?.consumers ?? []).flatMap((row) =>
+  // Another plugin's event asks for that plugin's scope, whatever its name.
+  const rows = (m.events?.consumers ?? []).filter((row) => HOST_EVENT_TYPES.has(row.type));
+  return rows.flatMap((row) =>
     areas.filter(([prefix]) => row.type.startsWith(prefix)).map(([, area]) => `${area}:read`),
   );
 }

@@ -258,6 +258,15 @@ async fn a_download_is_queued_once_and_recorded() {
         .await
         .unwrap();
     assert_eq!(queued, DownloadAskOutcome::Queued);
+    let recorded = fixture
+        .library
+        .list_security_audit_events(10)
+        .await
+        .unwrap();
+    assert!(recorded
+        .iter()
+        .any(|event| event.actor.starts_with("plugin:")
+            && event.action == "plugin_download_requested"));
     let again = services
         .request_download(&fixture.library, fixture.ask(None, None))
         .await
@@ -273,6 +282,26 @@ async fn a_download_is_queued_once_and_recorded() {
         .collect();
     assert_eq!(jobs.len(), 1);
     assert!(jobs[0].payload.paced, "it waits for the account's pace");
+}
+
+#[tokio::test]
+async fn a_download_that_cannot_be_recorded_does_not_start() {
+    use sea_orm::ConnectionTrait as _;
+
+    let fixture = Fixture::new().await;
+    fixture
+        .library
+        .db()
+        .execute_unprepared("DROP TABLE security_audit_events")
+        .await
+        .unwrap();
+    let refused = fixture
+        .services()
+        .request_download(&fixture.library, fixture.ask(None, None))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, PluginErrorCode::Unavailable);
+    assert!(fixture.library.list_jobs(10).await.unwrap().is_empty());
 }
 
 #[tokio::test]

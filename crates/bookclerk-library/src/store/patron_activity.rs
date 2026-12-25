@@ -670,6 +670,19 @@ impl LibraryStore {
         }))
     }
 
+    /// The podcast `work_id` is an episode of, if it is one.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub(super) async fn podcast_of(&self, work_id: &str) -> Result<Option<String>> {
+        Ok(works::Entity::find_by_id(work_id.to_owned())
+            .one(self.db())
+            .await
+            .map_err(LibraryError::Orm)?
+            .and_then(|work| work.parent_work_id))
+    }
+
     /// Whether a patron limited to `scope` may see a work: a book the
     /// library holds when the scope admits it, and any other when the scope
     /// admits every store's listing of it, as Discover judges books the
@@ -686,6 +699,16 @@ impl LibraryStore {
         let one = [work_id.to_owned()];
         if !self.held_works_among(&one, None).await?.is_empty() {
             return self.work_in_scope(work_id, scope).await;
+        }
+        // The Library lists a podcast, never its episodes, so what hides the
+        // podcast hides them.
+        if let Some(podcast) = self.podcast_of(work_id).await? {
+            let podcast = [podcast];
+            if !self.held_works_among(&podcast, None).await?.is_empty()
+                && !self.work_in_scope(&podcast[0], scope).await?
+            {
+                return Ok(false);
+            }
         }
         let listings: Vec<String> = self
             .pool_listings_of_works(&one)

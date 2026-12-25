@@ -9,7 +9,7 @@ use bookclerk_plugin_abi::{
 use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait as _, ActiveValue::Set, ColumnTrait as _, ConnectionTrait as _,
-    EntityTrait as _, IntoActiveModel as _, QueryFilter as _,
+    EntityTrait as _, IntoActiveModel as _, QueryFilter as _, QueryOrder as _,
 };
 
 use crate::entities::{edition_acquisitions, holdings, works};
@@ -471,6 +471,107 @@ async fn holdings_say_who_only_with_identity_under_every_profile() {
             }
         }
         assert_eq!(seen, 4, "{name}");
+    }
+}
+
+/// An episode shows no more of its podcast than the podcast does itself.
+#[tokio::test]
+async fn an_episode_does_not_show_a_hidden_podcast_under_every_profile() {
+    for profile in Profile::ALL {
+        let shelf = Shelf::new(profile, 1).await;
+        let name = profile.name();
+        // An episode the stores list and nobody holds, of a held podcast.
+        let mut listed = NewBook::minimal("B0EPISODE1", "acct", "us", "Episode");
+        listed.authors = Some("Zed Host".into());
+        let record = shelf.store.upsert_book(&listed).await.unwrap();
+        let episode = shelf
+            .store
+            .work_of_holding(&record.holding_id)
+            .await
+            .unwrap()
+            .unwrap();
+        holdings::Entity::delete_by_id(&record.holding_id)
+            .exec(shelf.store.db())
+            .await
+            .unwrap();
+        let podcast = shelf.works[0].clone();
+        let shown = |scope: Option<WorkScope>| {
+            let (store, episode) = (shelf.store.clone(), episode.clone());
+            async move {
+                store
+                    .plugin_book_detail(BookName::Work(&episode), PLUGIN, scope.as_ref())
+                    .await
+            }
+        };
+        hide_the_author(&shelf.store).await;
+        let scope = shelf.store.plugin_view(Some(shelf.sam)).await.unwrap();
+        assert!(scope.is_some(), "{name}");
+        // On its own the episode is a listed book Sam may see.
+        assert_eq!(shown(scope.clone()).await.unwrap().work_id, episode);
+
+        works::ActiveModel {
+            id: Set(episode.clone()),
+            parent_work_id: Set(Some(podcast.clone())),
+            ..Default::default()
+        }
+        .update(shelf.store.db())
+        .await
+        .unwrap();
+        shelf
+            .store
+            .refresh_library_works(&[episode.clone(), podcast.clone()])
+            .await
+            .unwrap();
+        assert_eq!(shown(None).await.unwrap().work_id, podcast, "{name}");
+        let hidden = shown(scope.clone()).await.unwrap_err();
+        assert_eq!(hidden.code, PluginErrorCode::NotFound, "{name}");
+        // Neither can it be named for a download or a rating.
+        let named = shelf
+            .store
+            .plugin_book(BookName::Work(&episode), PLUGIN, scope.as_ref())
+            .await;
+        assert!(named.is_err(), "{name}");
+    }
+}
+
+/// A holding that goes away between two pages takes no other with it.
+#[tokio::test]
+async fn a_holding_that_ends_hides_no_other_under_every_profile() {
+    for profile in Profile::ALL {
+        let shelf = Shelf::new(profile, 1).await;
+        let name = profile.name();
+        let read = |cursor: Option<String>, limit| {
+            let store = shelf.store.clone();
+            async move {
+                store
+                    .plugin_holdings(
+                        &CheckedHoldingQuery {
+                            work_id: None,
+                            patron: None,
+                            page: page(cursor.as_deref(), limit),
+                        },
+                        false,
+                    )
+                    .await
+                    .unwrap()
+            }
+        };
+        let all = read(None, 10).await.holdings;
+        let first = read(None, 1).await;
+        assert!(first.cursor.as_ref().unwrap().len() <= 512, "{name}");
+        let gone = holdings::Entity::find()
+            .order_by_asc(holdings::Column::ListingId)
+            .order_by_asc(holdings::Column::CreatedAt)
+            .one(shelf.store.db())
+            .await
+            .unwrap()
+            .unwrap();
+        holdings::Entity::delete_by_id(gone.id)
+            .exec(shelf.store.db())
+            .await
+            .unwrap();
+        let rest = read(first.cursor, 10).await.holdings;
+        assert_eq!(rest, all[1..], "{name}");
     }
 }
 

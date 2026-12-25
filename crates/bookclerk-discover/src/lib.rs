@@ -72,8 +72,9 @@ pub use catalog_fill::{
     RELATED_MAX_AGE,
 };
 pub use catalog_search::{
-    catalog_search, catalog_search_continues, catalog_search_page, catalog_search_with_field,
-    CatalogSearchFilters, CatalogSearchHit, CatalogSearchPage, CatalogSearchPageOpts,
+    catalog_search, catalog_search_page, catalog_search_page_from, catalog_search_start,
+    catalog_search_with_field, CatalogSearchFilters, CatalogSearchHit, CatalogSearchPage,
+    CatalogSearchPageOpts,
 };
 pub use edition_lookups::{isbn13, look_up_due_editions, LookupBatch};
 pub use embed::{

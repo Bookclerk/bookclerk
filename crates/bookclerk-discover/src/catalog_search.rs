@@ -312,6 +312,19 @@ struct SearchCursorV1 {
     pending: Vec<PendingSearchRow>,
 }
 
+impl SearchCursorV1 {
+    /// The first page of the search with fingerprint `fp`.
+    fn beginning(fp: String) -> Self {
+        Self {
+            v: 1,
+            fp,
+            pages: HashMap::new(),
+            exhausted: HashSet::new(),
+            pending: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 /// Ranked leftover candidate held between "load more" requests.
 struct PendingSearchRow {
@@ -398,26 +411,35 @@ pub async fn catalog_search_with_field(
     Ok(page.items)
 }
 
-/// Whether `opts.cursor` still continues the search `opts` describes.
+/// Where a page of a catalog search starts: at the beginning, or after the
+/// page whose cursor named it.
+#[derive(Debug)]
+pub struct CatalogSearchStart(SearchCursorV1);
+
+/// Looks up where a search goes on, for [`catalog_search_page_from`].
 ///
 /// [`catalog_search_page`] starts over for a cursor it does not know, which
-/// suits a page a person scrolls; a caller that walks pages asks first.
+/// suits a page a person scrolls; a caller that walks pages asks first. The
+/// answer holds the position itself, so a cursor that expires meanwhile
+/// changes nothing.
 ///
 /// # Arguments
 ///
-/// * `opts` - The search, as [`catalog_search_page`] will be given it.
+/// * `opts` - The search, as [`catalog_search_page_from`] will be given it.
 ///
 /// # Returns
 ///
-/// True without a cursor, and for one [`catalog_search_page`] handed out for
-/// this same search that has not expired.
+/// The beginning without a cursor, and `None` for a cursor that was not
+/// handed out for this same search or has expired.
 #[must_use]
-pub fn catalog_search_continues(opts: &CatalogSearchPageOpts<'_>) -> bool {
+pub fn catalog_search_start(opts: &CatalogSearchPageOpts<'_>) -> Option<CatalogSearchStart> {
+    let fp = search_identity(opts).2;
     let Some(raw) = opts.cursor else {
-        return true;
+        return Some(CatalogSearchStart(SearchCursorV1::beginning(fp)));
     };
-    raw.starts_with(CURSOR_TOKEN_PREFIX)
-        && decode_cursor(raw).is_some_and(|c| c.v == 1 && c.fp == search_identity(opts).2)
+    decode_cursor(raw)
+        .filter(|c| raw.starts_with(CURSOR_TOKEN_PREFIX) && c.v == 1 && c.fp == fp)
+        .map(CatalogSearchStart)
 }
 
 /// What makes a search this search and no other.
@@ -482,6 +504,33 @@ pub async fn catalog_search_page(
     pool: Option<&bookclerk_library::LibraryStore>,
     opts: CatalogSearchPageOpts<'_>,
 ) -> Result<CatalogSearchPage> {
+    let fp = search_identity(&opts).2;
+    let start = opts
+        .cursor
+        .and_then(decode_cursor)
+        .filter(|c| c.v == 1 && c.fp == fp)
+        .unwrap_or_else(|| SearchCursorV1::beginning(fp));
+    catalog_search_page_from(registry, pool, opts, CatalogSearchStart(start)).await
+}
+
+/// [`catalog_search_page`] from a known position.
+///
+/// # Arguments
+///
+/// * `registry` - As [`catalog_search_page`].
+/// * `pool` - As [`catalog_search_page`].
+/// * `opts` - The search; its cursor is not read again.
+/// * `start` - From [`catalog_search_start`], for the same search.
+///
+/// # Errors
+///
+/// As [`catalog_search_page`].
+pub async fn catalog_search_page_from(
+    registry: &SourceRegistry,
+    pool: Option<&bookclerk_library::LibraryStore>,
+    opts: CatalogSearchPageOpts<'_>,
+    start: CatalogSearchStart,
+) -> Result<CatalogSearchPage> {
     let q = opts.query.trim();
     // API defaults to 24 (12–48); typeahead may pass a smaller limit (e.g. 10).
     let page_size = opts.page_size.clamp(1, 48);
@@ -504,27 +553,8 @@ pub async fn catalog_search_page(
     } else {
         region
     };
-    let (preferred, filters, fp) = search_identity(&opts);
-
-    let mut cursor = match opts.cursor {
-        Some(raw) => match decode_cursor(raw) {
-            Some(c) if c.v == 1 && c.fp == fp => c,
-            _ => SearchCursorV1 {
-                v: 1,
-                fp: fp.clone(),
-                pages: HashMap::new(),
-                exhausted: HashSet::new(),
-                pending: Vec::new(),
-            },
-        },
-        None => SearchCursorV1 {
-            v: 1,
-            fp: fp.clone(),
-            pages: HashMap::new(),
-            exhausted: HashSet::new(),
-            pending: Vec::new(),
-        },
-    };
+    let (preferred, filters, _) = search_identity(&opts);
+    let CatalogSearchStart(mut cursor) = start;
 
     let source_ids: Vec<String> = registry.all().iter().map(|s| s.id().to_string()).collect();
     for id in &source_ids {
@@ -2007,6 +2037,49 @@ pub(crate) mod tests {
                 .collect(),
             ..CatalogHit::default()
         }
+    }
+
+    /// A walk goes on from where its cursor pointed when it was looked up,
+    /// also when the cursor expires before the stores are asked.
+    #[tokio::test]
+    async fn a_search_goes_on_from_the_position_looked_up() {
+        use bookclerk_source::records::ExpressionKind;
+
+        let mut registry = SourceRegistry::new();
+        let mut second = sunlit("b", ExpressionKind::Dramatisation, None);
+        second.title = "Sunlit Shores".into();
+        registry.register(search_store(
+            "walked",
+            vec![sunlit("a", ExpressionKind::Narration, None), second],
+        ));
+        let opts = |cursor| CatalogSearchPageOpts {
+            query: "sunlit",
+            region: "us",
+            page_size: 1,
+            cursor,
+            sort: CatalogSearchSort::Relevance,
+            sort_dir: CatalogSortDir::Desc,
+            field: None,
+            language: Some("en"),
+            all_languages: false,
+            filters: CatalogSearchFilters::default(),
+        };
+        let start = catalog_search_start(&opts(None)).unwrap();
+        let first = catalog_search_page_from(&registry, None, opts(None), start)
+            .await
+            .unwrap();
+        let cursor = first.next_cursor.unwrap();
+        assert!(catalog_search_start(&opts(Some("s1:unknown"))).is_none());
+        let start = catalog_search_start(&opts(Some(&cursor))).unwrap();
+        // Another search's position under this name: the cursor is gone.
+        let id = cursor.strip_prefix(CURSOR_TOKEN_PREFIX).unwrap();
+        cursor_cache().insert(id.to_owned(), SearchCursorV1::beginning("other".into()));
+        assert!(catalog_search_start(&opts(Some(&cursor))).is_none());
+        let rest = catalog_search_page_from(&registry, None, opts(Some(&cursor)), start)
+            .await
+            .unwrap();
+        assert_eq!(rest.items.len(), 1);
+        assert_ne!(rest.items[0].title, first.items[0].title);
     }
 
     /// The rows a search for "sunlit" returns, each as its sorted
