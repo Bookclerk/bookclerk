@@ -680,7 +680,8 @@ Store credentials and other runtime secrets are stored in the
 `encrypted_secrets` table, not in files:
 
 - store credentials for Audible, Libro.fm, Chirp and GraphicAudio;
-- Widevine CDMs;
+- the Widevine device file of an Audible account, inside its store
+  credentials;
 - S3 destination keys, which are `secret` settings of the `s3` plugin
   instance. With none set, the guest uses the AWS credentials the operator
   shares with it (see
@@ -1697,7 +1698,7 @@ replaced the old file-based `Accounts/*.auth` files:
 ```sql
 CREATE TABLE encrypted_secrets (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  kind TEXT NOT NULL,        -- 'source_auth' | 's3' | 'widevine' | 'totp' | …
+  kind TEXT NOT NULL,        -- 'source_auth' | 's3' | 'totp' | …
   provider TEXT,             -- 'audible' | 'libro' | 'chirp' | 'graphicaudio' | 'local' | null
   account_type TEXT NOT NULL DEFAULT 'integration',  -- 'integration' | 'operator' | 'user'
   account_id TEXT,           -- per-provider account stem or null
@@ -1721,7 +1722,7 @@ CREATE TABLE encrypted_secrets (
 **integration** (store account) secrets:
 
 - `integration`: store or portal account credentials (Audible, Libro.fm,
-  Chirp, GraphicAudio, Widevine CDMs). `delete_secrets_for_account`
+  Chirp, GraphicAudio). `delete_secrets_for_account`
   purges these when a store account is revoked. They use an `account_id`
   matching the store account stem.
 - `operator`: destination and control-plane secrets (S3 keys). These

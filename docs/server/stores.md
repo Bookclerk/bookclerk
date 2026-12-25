@@ -286,7 +286,7 @@ MP3 or Opus.
 | Path | When it is used |
 | --- | --- |
 | **Adrm aaxc** | The default, while `output.widevine = false` |
-| **Widevine DASH fMP4/CENC** | With `output.widevine = true`, or automatically after Audible error `000307` when a CDM is available |
+| **Widevine DASH fMP4/CENC** | With `output.widevine = true`, or automatically after Audible error `000307` |
 | **MP3** | With `output.format = "single_mp3"` (Symphonia and LAME) |
 | **Opus** | With `output.format = "opus"` (Symphonia and kodecs-opus) |
 | **xHE-AAC** | With `output.xhe_aac = true`, on the Widevine path |
@@ -312,13 +312,34 @@ skipped.
 
 ### The Widevine CDM
 
-On the first Widevine acquire, Bookclerk provisions an L3 `.wvd` through
-classic Libation's AudibleCdm. It caches it in the `encrypted_secrets`
-table (kind `widevine`). Sign-in registers as an Android device.
+A Widevine download needs an L3 device file (`.wvd`). On an account's
+first one, the Audible plugin gets a file from classic Libation's AudibleCdm
+service. The library seals it with the account's sign-in in the
+`encrypted_secrets` table, and later downloads use that copy. Signing in
+again registers a new Android device and gets a new file.
 
-- To use your own CDM, set `output.widevine_cdm`.
-- To require your own and never provision one, set
-  `output.widevine_cdm_provider = "off"`.
+> [!NOTE]
+> AudibleCdm is a third-party service. To prove the account is real, the
+> plugin sends it one signed request for the account's information, which
+> the service passes on to Audible. The request carries the device token
+> that names this sign-in, and the service can read Audible's answer. It
+> never gets your password, your access or refresh token, or the signing
+> key, so it can't make other requests as you.
+
+- To never ask the service, set `output.widevine_cdm_provider = "off"`. A
+  file already kept with an account stays in use. An account without one
+  can't use the Widevine path.
+- To ask another service of the same kind, set
+  `output.widevine_cdm_provider` to its URL. The Audible plugin must be
+  allowed to reach its host.
+- `output.widevine_cdm` names a file of your own. The service is then never
+  asked, and a download fails if the plugin can't read the file. The plugin
+  runs confined and can't read the files directory, so a path there does
+  not work yet ([#2125](https://github.com/Bookclerk/bookclerk/issues/2125)).
+
+When a [branch keeps](branches.md#one-refresh-keeper) an account's
+sign-in, a download that the library runs itself has nowhere to keep a new
+file. The plugin then remembers the file only while it runs.
 
 ### Other Audible options
 
