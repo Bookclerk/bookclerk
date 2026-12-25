@@ -90068,7 +90068,7 @@
                   },
                   "name": {
                     "type": "string",
-                    "description": "Who wrote or publishes it, as the provider names them; absent for a\nstore's own text, which goes by the store's name.",
+                    "description": "Who wrote or publishes it, as the provider names them; for a store's\nown text, the store's name. Absent when that store is no longer\nregistered here.",
                     "example": "Wikipedia",
                     "nullable": true
                   },
@@ -90158,7 +90158,7 @@
               },
               "name": {
                 "type": "string",
-                "description": "Who wrote or publishes it, as the provider names them; absent for a\nstore's own text, which goes by the store's name.",
+                "description": "Who wrote or publishes it, as the provider names them; for a store's\nown text, the store's name. Absent when that store is no longer\nregistered here.",
                 "example": "Wikipedia",
                 "nullable": true
               },
@@ -90199,7 +90199,7 @@
           },
           "name": {
             "type": "string",
-            "description": "Who wrote or publishes it, as the provider names them; absent for a\nstore's own text, which goes by the store's name.",
+            "description": "Who wrote or publishes it, as the provider names them; for a store's\nown text, the store's name. Absent when that store is no longer\nregistered here.",
             "example": "Wikipedia",
             "nullable": true
           },
@@ -101325,7 +101325,7 @@
           },
           "source": {
             "type": "string",
-            "description": "PluginKey of the store the text and the page are from; absent when no\nstore has said anything yet.",
+            "description": "Storefront id of the store the text and the page are from, as a store\ncard's `source` names it, or its PluginKey when that store is no\nlonger registered here; absent when no store has said anything yet.",
             "example": "audible",
             "nullable": true
           },

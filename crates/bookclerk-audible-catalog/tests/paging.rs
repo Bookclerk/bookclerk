@@ -4,8 +4,8 @@
 #![allow(clippy::missing_panics_doc)]
 
 use bookclerk_audible_catalog::{
-    fetch_audible_catalog_reviews_page_at, public_http_client, search_catalog_products_paged_at,
-    CatalogReviewsSort,
+    fetch_audible_catalog_reviews_page, fetch_audible_catalog_reviews_page_at, public_http_client,
+    search_catalog_products_paged, search_catalog_products_paged_at, CatalogReviewsSort,
 };
 use serde_json::json;
 use wiremock::matchers::{method, path, query_param};
@@ -99,4 +99,37 @@ async fn review_pages_follow_each_other_without_a_gap() {
         ["Review 0", "Review 1", "Review 2", "Review 3", "Review 4"]
     );
     assert_eq!(more, [true, false]);
+}
+
+/// A search with no terms and a review page of no title are answered empty
+/// without asking Audible, whose answer would be titles nobody searched for.
+#[tokio::test]
+#[allow(clippy::expect_used)]
+async fn nothing_to_look_up_asks_audible_nothing() {
+    let http = public_http_client().expect("client");
+    let found = search_catalog_products_paged(
+        &http,
+        "us",
+        " ",
+        Some(" "),
+        None,
+        None,
+        None,
+        None,
+        1,
+        "Relevance",
+        false,
+        50,
+        false,
+    )
+    .await
+    .expect("no request");
+    assert!(found.is_empty());
+    let page =
+        fetch_audible_catalog_reviews_page(&http, "us", " ", 0, 3, CatalogReviewsSort::MostHelpful)
+            .await
+            .expect("no request");
+    assert!(page.reviews.is_empty());
+    assert!(!page.has_more);
+    assert_eq!(page.page, 1, "page 0 reads as the first");
 }
