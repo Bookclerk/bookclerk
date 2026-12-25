@@ -183,6 +183,7 @@ const factBook: WikidataEntity = {
   awards: [],
   viaf: [],
   isni: [],
+  pseudonyms: [],
 };
 const factPerson: WikidataEntity = {
   qid: "Q892",
@@ -195,6 +196,7 @@ const factPerson: WikidataEntity = {
   awards: [],
   viaf: ["95218067"],
   isni: [],
+  pseudonyms: [],
 };
 const factLinked = new Map([["Q892", factPerson]]);
 const factRun = buildNameRun([
