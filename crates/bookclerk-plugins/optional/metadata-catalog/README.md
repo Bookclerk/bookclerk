@@ -1,0 +1,68 @@
+# Global catalog provider
+
+A `metadata` plugin (id `catalog`) that reads Bookclerk's global catalog,
+the `bookclerk-catalog` Worker in [`tools/catalog`](../../../../tools/catalog/README.md).
+It runs in `workerd` and reaches only `api.bookclerk.app`. The design is in
+the [global catalog ADR](../../../../docs/adr/global-catalog.md).
+
+> [!NOTE]
+> The service is not deployed yet, so calls fail as unavailable. The
+> plugin is tested against the Worker's own code.
+
+## What it answers
+
+- `lookup`: one record by ISBN, ASIN, or Open Library or catalog id of an
+  edition or work,
+  with its authors, series, genres, description and cover address. A
+  credit's `storeContributorId` is the person's catalog id.
+- `editions`: the work each of up to 50 identifiers belongs to, by its
+  catalog id, with that work's audio editions. All of them share each
+  step's requests. The host asks this about the entries of public lists.
+- `search`: works by title and author. The title's hash is looked up in the
+  same index, the author is compared here, and the records name no
+  identifier and no person id: a likeness fills gaps and never joins two
+  works or two people.
+- `passages`: the plot section of the work's English Wikipedia article.
+- `person`: the introduction of the person's English Wikipedia article. An
+  author is found through one of their books, by catalog id, Open Library id
+  or name; anyone else by one of those ids.
+- `health` answers without a request. `chapters` is not served.
+
+## What the catalog learns
+
+- A request carries only 20-bit prefixes of hashed identifiers and of
+  catalog ids, never the identifiers, a title or a name.
+- One identifier of a book is asked at a time, and another only when the
+  first is unknown. A call for a plot or an author repeats the requests of
+  the book's lookup, since reading that one record alone would name it.
+- The records behind a row are read for a fixed run of at least four
+  neighbours (`coverOf` in `src/protocol.ts`), so the chain from edition to
+  work to authors does not single a book out.
+- Each sign-in uses a new Ed25519 key pair that is never stored. It hashes
+  about 260,000 short texts, about a second, once an hour while the plugin
+  is awake and again after the host has put it to sleep. A failed sign-in is
+  not tried again for a minute.
+- Requests go six at once at most, then one every 2.5 seconds, which stays
+  under the 30 a minute the service allows.
+
+## Develop
+
+`src/` is the source and `modules/` is what ships; `npm run build`
+regenerates `modules/`, and CI fails when the committed copy differs.
+
+```sh
+cd packages/plugin-sdk && npm ci && npm run build
+cd ../../crates/bookclerk-plugins/optional/metadata-catalog
+npm ci
+npx bookclerk-plugin types .   # after editing plugin.toml
+npm run typecheck
+npm run build
+npm test
+```
+
+`protocol.ts` and `client.ts` name no SDK type, because the service's
+`plugin-contract.test.ts` imports them. That test also checks that
+`test/fixtures/` holds what the service answers; when the service's answers
+change, update the fixtures with it.
+
+See [Dynamic plugins](../../../../docs/plugins/README.md#first-party-plugins).

@@ -3639,20 +3639,24 @@ a work of the book model and its audio editions:
    feed first names it. A sweep every 10 minutes queues the job when a
    row is due, so a new feed entry is looked up within about 10 minutes.
 2. Each batch asks the metadata providers' `editions` method (see
-   [Metadata providers](../plugins/abi.md#metadata-providers)) for 50
+   [Metadata providers](../plugins/abi.md#metadata-providers)) for 20
    due ISBNs with the audio media kind, at most 20 batches per job with
-   a 2-second pause between them. The job stops early when a whole batch
+   a 2-second pause between them. A batch is smaller than the contract
+   allows, so a provider that spaces its requests to a rate limit still
+   answers within the call timeout. The job stops early when a whole batch
    fails, such as when every provider is rate limited.
 3. An answer that places the ISBN in an edition group with work
    identifiers creates or finds the catalog work the same way a wished
    listing does (by strong identifiers, never by title), records the
-   provider's work ids in `work_identifiers`, and stores up to 16 audio
-   ISBNs of the group. The row becomes `placed` and is looked up again
+   providers' work ids in `work_identifiers` (at most 11), and stores up
+   to 16 audio ISBNs. When several providers know the ISBN their answers
+   are added together, and a group without work identifiers (Hardcover)
+   still adds its audio ISBNs. The row becomes `placed` and is looked up again
    after 30 days.
-4. A clean answer without a group is a miss, and a failed answer is
-   retried. Both back off from one minute, doubling per attempt, up to
-   one hour. A failed refresh of a placed row keeps its work and audio
-   ISBNs.
+4. A clean answer that names no work is a miss, asked again after 30
+   days. A failed answer is retried after one minute, doubling per
+   attempt, up to one hour. A refresh of a placed row that fails or
+   misses keeps its work and audio ISBNs.
 
 The `discover recommend` CLI path, which ranks without the stored pool,
 reads the same feeds straight from each store that answers them and

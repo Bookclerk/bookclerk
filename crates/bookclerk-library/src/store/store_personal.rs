@@ -1763,6 +1763,8 @@ fn abi_identifier(
         Stored::OpenLibraryWork => Abi::OpenLibraryWork,
         Stored::HardcoverBook => Abi::HardcoverBook,
         Stored::HardcoverEdition => Abi::HardcoverEdition,
+        Stored::CatalogEdition => Abi::CatalogEdition,
+        Stored::CatalogWork => Abi::CatalogWork,
     };
     Some(bookclerk_plugin_abi::Identifier {
         scheme,
@@ -1777,9 +1779,39 @@ fn abi_identifier(
 fn identifier_rank(scheme: bookclerk_plugin_abi::IdentifierScheme) -> u8 {
     use bookclerk_plugin_abi::IdentifierScheme as Abi;
     match scheme {
-        Abi::HardcoverBook | Abi::OpenLibraryWork => 0,
-        Abi::HardcoverEdition | Abi::OpenLibraryEdition => 1,
+        Abi::HardcoverBook | Abi::OpenLibraryWork | Abi::CatalogWork => 0,
+        Abi::HardcoverEdition | Abi::OpenLibraryEdition | Abi::CatalogEdition => 1,
         Abi::Isbn => 2,
         Abi::Asin => 3,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bookclerk_resolve::IdentifierScheme as Stored;
+
+    #[test]
+    fn every_stored_scheme_reaches_a_store_in_rank_order() {
+        // Work ids, then edition ids, then ISBNs, then the rest.
+        let ranks = [
+            (Stored::OpenLibraryWork, 0),
+            (Stored::HardcoverBook, 0),
+            (Stored::CatalogWork, 0),
+            (Stored::OpenLibraryEdition, 1),
+            (Stored::HardcoverEdition, 1),
+            (Stored::CatalogEdition, 1),
+            (Stored::Isbn, 2),
+            (Stored::Asin, 3),
+        ];
+        for (stored, rank) in ranks {
+            let id = abi_identifier(stored.as_str(), "value".into(), String::new())
+                .unwrap_or_else(|| panic!("{stored:?} has a contract scheme"));
+            // The scheme comes back as the one it was stored under.
+            assert_eq!(super::super::wanted_titles::stored_scheme(id.scheme), stored);
+            assert_eq!(identifier_rank(id.scheme), rank, "{stored:?}");
+            assert_eq!(id.marketplace, None);
+        }
+        assert!(abi_identifier("unknown", "value".into(), String::new()).is_none());
     }
 }

@@ -125,6 +125,10 @@ stored_enum! {
         HardcoverBook => "hardcover_book",
         /// Hardcover edition id (decimal); a strong edition identifier.
         HardcoverEdition => "hardcover_edition",
+        /// Global catalog id of an edition (`E…`); a strong edition identifier.
+        CatalogEdition => "catalog_edition",
+        /// Global catalog id of a work (`W…`); names a work.
+        CatalogWork => "catalog_work",
     }
 }
 
@@ -212,10 +216,12 @@ impl IdentifierScheme {
     #[must_use]
     pub const fn level(self) -> Level {
         match self {
-            Self::Isbn | Self::Asin | Self::OpenLibraryEdition | Self::HardcoverEdition => {
-                Level::Edition
-            }
-            Self::OpenLibraryWork | Self::HardcoverBook => Level::Work,
+            Self::Isbn
+            | Self::Asin
+            | Self::OpenLibraryEdition
+            | Self::HardcoverEdition
+            | Self::CatalogEdition => Level::Edition,
+            Self::OpenLibraryWork | Self::HardcoverBook | Self::CatalogWork => Level::Work,
         }
     }
 
@@ -230,7 +236,9 @@ impl IdentifierScheme {
             | Self::OpenLibraryEdition
             | Self::OpenLibraryWork
             | Self::HardcoverBook
-            | Self::HardcoverEdition => Strength::Strong,
+            | Self::HardcoverEdition
+            | Self::CatalogEdition
+            | Self::CatalogWork => Strength::Strong,
         }
     }
 
@@ -243,7 +251,9 @@ impl IdentifierScheme {
             | Self::OpenLibraryEdition
             | Self::OpenLibraryWork
             | Self::HardcoverBook
-            | Self::HardcoverEdition => false,
+            | Self::HardcoverEdition
+            | Self::CatalogEdition
+            | Self::CatalogWork => false,
         }
     }
 }
@@ -323,6 +333,8 @@ mod tests {
         assert_eq!(IdentifierScheme::Asin.strength(), Strength::Strong);
         assert!(IdentifierScheme::Asin.marketplace_scoped());
         assert!(!IdentifierScheme::Isbn.marketplace_scoped());
+        assert_eq!(IdentifierScheme::CatalogWork.level(), Level::Work);
+        assert_eq!(IdentifierScheme::CatalogEdition.level(), Level::Edition);
         assert_eq!(IdentifierScheme::OpenLibraryWork.level(), Level::Work);
         assert_eq!(IdentifierScheme::OpenLibraryEdition.level(), Level::Edition);
     }
