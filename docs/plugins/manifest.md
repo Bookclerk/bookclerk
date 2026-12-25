@@ -503,6 +503,7 @@ entrypoints = ["observabilityDestination"]
 signals = ["logs", "traces", "metrics"]
 encoding = "otlp-protobuf"      # "otlp-json" (the default) or "records"
 temporality = "cumulative"      # or "delta": metrics sums and histograms
+histograms = "explicit"         # or "exponential": the histograms' buckets
 max_batch_bytes = 491520        # 64 KiB to 480 KiB (the default)
 max_batch_records = 10000       # 1 to 100000; default 10000
 max_record_bytes = 262144       # 1 KiB to max_batch_bytes; default 256 KiB
@@ -523,6 +524,13 @@ store = false                   # true: a local store (see below)
   only: its `signals` must be `["logs"]`, and a store may not use it.
 - `temporality`: what the plugin's platform expects for metrics, when the
   observability settings do not choose for a destination.
+- `histograms`: the buckets of the histograms in a metrics batch.
+  `explicit` (the default) sends OTLP histograms with fixed bucket
+  bounds. `exponential` sends OTLP exponential histograms, whose bounds
+  follow the values (at most 160 buckets for the positive values and 160
+  for the negative ones), for a platform that reads those. It covers the built-in metrics
+  and [custom metrics](abi.md#metrics-datasets), and changes nothing for
+  counters and gauges.
 - `max_batch_bytes`, `max_batch_records`: the platform's request limits;
   the host never sends a larger batch.
 - `max_record_bytes`: a larger record (a log record, a span or one metric

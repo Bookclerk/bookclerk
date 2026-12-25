@@ -21,7 +21,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { checkPlugin, syncEmbed } from "./tools/check.js";
 import { formatManifest } from "./tools/format.js";
-import { packagePlugin } from "./tools/package.js";
+import { licenseFiles, packagePlugin } from "./tools/package.js";
 import { readManifestText } from "./tools/toml-exact.js";
 import { generateTypes } from "./tools/types.js";
 import { validateManifest } from "./tools/validate.js";
@@ -131,6 +131,12 @@ async function main(argv: string[]): Promise<number> {
         if (!out) throw new Error("package requires --out <dir>");
         const archive = packagePlugin(path.resolve(dir), path.resolve(out));
         console.log(`packed ${archive}`);
+        if (licenseFiles(path.resolve(dir)).length === 0) {
+          console.error(
+            "note: the plugin has no LICENSE file; add one, and THIRD-PARTY-NOTICES.txt when " +
+              "it bundles other software, before you publish the archive",
+          );
+        }
         return 0;
       }
       case "smoke": {

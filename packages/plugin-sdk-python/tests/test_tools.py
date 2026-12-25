@@ -13,6 +13,7 @@ from bookclerk_plugin_sdk.tools import (
     fmt_plugin_toml,
     format_manifest,
     generate_types,
+    license_files,
     package_plugin,
     sync_embed,
     validate_plugin_id,
@@ -582,6 +583,39 @@ def test_package_python_vendors_sdk_package(tmp_path: Path):
         names = tar.getnames()
     assert any(n.endswith("bookclerk_plugin_sdk/workerd.py") for n in names)
     assert any(n.endswith("modules/plugin.py") for n in names)
+
+
+def test_package_carries_the_plugins_license_files(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import shutil
+    import tarfile
+
+    from bookclerk_plugin_sdk import cli
+
+    plugin = tmp_path / "plugin"
+    shutil.copytree(ECHO_PY, plugin)
+    for name in license_files(plugin):
+        (plugin / name).unlink()
+    out = tmp_path / "dist"
+    assert cli.main(["package", "--out", str(out), str(plugin)]) == 0
+    assert "has no LICENSE file" in capsys.readouterr().err
+
+    names = ["LICENSE-MIT", "THIRD-PARTY-NOTICES.txt", "license.rst"]
+    for name in [*names, "license.key", "LICENSE_KEY", "licenses.md", "noticeboard"]:
+        (plugin / name).write_text(name, encoding="utf-8")
+    (plugin / "notice").mkdir()
+    assert license_files(plugin) == names
+    with tarfile.open(package_plugin(plugin, out), "r:gz") as tar:
+        packed = {name.removeprefix("./") for name in tar.getnames()}
+    assert packed.issuperset(names)
+    assert not packed & {"license.key", "LICENSE_KEY", "licenses.md", "noticeboard", "notice"}
+    assert cli.main(["package", "--out", str(out), str(plugin)]) == 0
+    assert "has no LICENSE file" not in capsys.readouterr().err
+
+    (plugin / "COPYING").symlink_to("LICENSE-MIT")
+    with pytest.raises(ValueError, match="symlink"):
+        package_plugin(plugin, out)
 
 
 def test_package_refuses_module_symlink_without_outside_bytes(tmp_path: Path):
@@ -2058,6 +2092,26 @@ def test_package_python_workerd_replaces_an_authored_sdk_folder(tmp_path: Path) 
     )
     members = _members(package_plugin(plugin, tmp_path / "dist"))
     assert members["./modules/bookclerk_plugin_sdk/__init__.py"][1].startswith(b'"""Bookclerk')
+
+
+def test_package_never_replaces_a_license_file_with_the_binary(tmp_path: Path) -> None:
+    plugin = _native_plugin(tmp_path)
+    manifest = plugin / "plugin.toml"
+    toml = manifest.read_text(encoding="utf-8")
+    command = next(line for line in toml.splitlines() if line.startswith("command = "))
+    (plugin / "NOTICE").write_text("terms", encoding="utf-8")
+    (plugin / "NOTICE").chmod(0o644)
+    (plugin / "bin").mkdir(exist_ok=True)
+    (plugin / "bin" / "NOTICE").write_text("#!/bin/sh\n", encoding="utf-8")
+    manifest.write_text(toml.replace(command, 'command = "bin/NOTICE"'), encoding="utf-8")
+    with pytest.raises(ValueError, match="rename the binary"):
+        package_plugin(plugin, tmp_path / "dist")
+
+    # One file that is both is packed once, and stays executable.
+    manifest.write_text(toml.replace(command, 'command = "./NOTICE"'), encoding="utf-8")
+    members = _members(package_plugin(plugin, tmp_path / "dist"))
+    assert set(members) == {"./plugin.toml", "./NOTICE"}
+    assert members["./NOTICE"][0] & 0o111 == 0o111
 
 
 def test_package_treats_a_manifest_without_runtime_as_native(tmp_path: Path) -> None:
