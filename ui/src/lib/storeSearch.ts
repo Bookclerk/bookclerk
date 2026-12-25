@@ -222,6 +222,18 @@ export function showsTitle(title: CatalogTitle, state: StoreSearchAddress): bool
 }
 
 /**
+ * Whether a title has a customer rating of at least so many stars. One the
+ * stores give no rating passes, as it does on the server.
+ *
+ * @param title - The title.
+ * @param stars - The least rating.
+ * @returns Whether a search for that rating shows the title.
+ */
+export function hasStars(title: CatalogTitle, stars: number): boolean {
+  return title.rating_overall == null || title.rating_overall >= stars;
+}
+
+/**
  * Whether a title passes every filter but one part's own, for the counts
  * beside that part's choices.
  *
@@ -250,7 +262,7 @@ export function passesOtherParts(
     if ((title.taste_match ?? -1) < Number(leastMatch(state))) return false;
   }
   if (except !== "ratings" && state.ratings.length > 0) {
-    if ((title.rating_overall ?? 0) < Math.min(...state.ratings)) return false;
+    if (!hasStars(title, Math.min(...state.ratings))) return false;
   }
   if (except !== "runtimes" && !inRuntimes(title, state)) return false;
   return NAME_FILTERS.every(
@@ -400,7 +412,8 @@ export type StorePrice =
   | { kind: "absent" };
 
 /**
- * What a store asks for a title.
+ * What a store asks the viewer for a title: its member price only where
+ * they have an account.
  *
  * @param title - The title.
  * @param store - The store's id.
@@ -412,11 +425,14 @@ export type StorePrice =
 export function storePrice(title: CatalogTitle, store: string, prices: TitlePrices): StorePrice {
   const id = store.toLowerCase();
   const own = prices.hints.filter((hint) => hint.source.toLowerCase() === id);
+  const member = prices.member_stores?.includes(id) ?? false;
   const priced = own.find((hint) => formatShelfBestPrice(hint) !== null);
   if (priced) {
+    // A member price is no offer to someone without an account there.
+    const list = member ? null : priced.list_price_label?.trim();
     return {
       kind: "price",
-      label: formatShelfBestPrice(priced) ?? "",
+      label: list || (formatShelfBestPrice(priced) ?? ""),
       url: priced.url,
       best: prices.best?.source.toLowerCase() === id,
     };
@@ -547,9 +563,14 @@ export type TitlePrices = {
   hints: PurchaseHint[];
   /** The best offer; null when no store has one. */
   best: PurchaseHint | null;
+  /** The stores among them the viewer has an account at. */
+  member_stores?: string[];
   /** Whether more may still come in. */
   loading: boolean;
 };
+
+/** What a price lookup answers. */
+export type PriceAnswer = Omit<TitlePrices, "loading">;
 
 /**
  * Joins a new answer to what a title already shows. An unfinished answer
@@ -562,16 +583,19 @@ export type TitlePrices = {
  * @returns What to show.
  */
 export function mergePrices(
-  prev: Pick<TitlePrices, "hints" | "best">,
-  next: Pick<TitlePrices, "hints" | "best">,
+  prev: PriceAnswer,
+  next: PriceAnswer,
   incomplete: boolean,
-): Pick<TitlePrices, "hints" | "best"> {
-  if (!incomplete) return { hints: next.hints, best: next.best };
+): PriceAnswer {
+  if (!incomplete) {
+    return { hints: next.hints, best: next.best, member_stores: next.member_stores };
+  }
   const keepHints = prev.hints.some((h) => h.price_cents != null) || next.hints.length === 0;
   const keepBest = prev.best?.price_cents != null || next.best == null;
   return {
     hints: keepHints ? prev.hints : next.hints,
     best: keepBest ? prev.best : next.best,
+    member_stores: next.member_stores ?? prev.member_stores,
   };
 }
 

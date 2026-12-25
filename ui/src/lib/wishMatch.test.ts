@@ -58,6 +58,18 @@ describe("the wish behind a search row", () => {
     expect(wishMatchesHit(wish({ title: "Kidnapped", ...named }), row({}))).toBe(false);
   });
 
+  it("tells books of one title apart by their authors", () => {
+    const home = (authors: string | null) => wish({ title: "Home", authors });
+    const by = (authors: string | null) => row({ title: "Home", authors });
+    expect(wishMatchesHit(home("Toni Morrison"), by("Marilynne Robinson"))).toBe(false);
+    expect(wishMatchesHit(home("Toni Morrison"), by("Morrison, Toni"))).toBe(true);
+    expect(wishMatchesHit(home("J.R.R. Tolkien"), by("J. R. R. Tolkien, A. Editor"))).toBe(true);
+    expect(wishMatchesHit(home(null), by("Marilynne Robinson"))).toBe(true);
+    const list = [home("Toni Morrison")];
+    const other = card({ title: "Home", authors: "Marilynne Robinson" });
+    expect(wishlistUuidForRec(list, other)).toBeNull();
+  });
+
   it("is an open one", () => {
     const closed = wish({ title: "Kidnapped", status: "done" as TitleRequest["status"] });
     expect(wishlistUuidForHit([closed], row({}))).toBeNull();

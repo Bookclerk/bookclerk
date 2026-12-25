@@ -94622,6 +94622,16 @@
             },
             "nullable": true
           },
+          "member_stores": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Stores among `hints` the caller has an account at, in lower case: a\nmember price is theirs only there, and elsewhere the list price is.\nOmitted when there are none.",
+            "example": [
+              "libro"
+            ]
+          },
           "incomplete": {
             "type": "boolean",
             "description": "True when the batch deadline cut this lookup short (the hints are the\nquery's trusted seeds alone), or when the hints could not be checked\nagainst the card's recording in time: a client should not keep the\nanswer and asks again later. Omitted (false) for a finished lookup.",

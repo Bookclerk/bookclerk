@@ -53,6 +53,7 @@ import { pricesVisible } from "@/lib/pricesVisible";
 import { USUAL_SEARCH_DEFAULTS, type StoreSearchDefaults } from "@/lib/storeSearch";
 import {
   MIN_SEARCH_LENGTH,
+  queryText,
   readStoreSearchAddress,
   searchForText,
   storeSearchFromHandoff,
@@ -348,12 +349,15 @@ export function DiscoverPage({
   }
 
   // On the results page the results follow the text once typing pauses.
-  const typed = searchText.trim();
+  const typed = queryText(searchText);
   const follows = search !== null && typed.length >= MIN_SEARCH_LENGTH && typed !== search.q;
   const searchTypedRef = useLatest(searchTyped);
   useEffect(() => {
     if (!follows) return;
-    const timer = window.setTimeout(() => searchTypedRef.current(), TYPING_PAUSE_MS);
+    const timer = window.setTimeout(() => {
+      // The address may be a book's by now, reached with Forward.
+      if (!bookFromPath(window.location.pathname)) searchTypedRef.current();
+    }, TYPING_PAUSE_MS);
     return () => window.clearTimeout(timer);
   }, [follows, typed, searchTypedRef]);
 

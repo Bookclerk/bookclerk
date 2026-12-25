@@ -142,6 +142,7 @@ export function useStoreResults(
         // The results stand without the mark.
         return;
       }
+      if (at !== generation.current) return;
       const known = answer.matches;
       setMatches((prev) => {
         const joined = { ...prev };

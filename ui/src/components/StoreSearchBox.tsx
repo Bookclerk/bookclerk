@@ -9,7 +9,7 @@ import { inLibraryLabel, searchCatalog, type CatalogSearchHit, type TitleRequest
 import { catalogTitleFromHit, formatShelfBestPrice, type CatalogTitle } from "@/lib/catalogTitle";
 import { useKeyChanged } from "@/lib/hooks";
 import { storeSearchRequest, type StoreSearchDefaults } from "@/lib/storeSearch";
-import { MIN_SEARCH_LENGTH, newStoreSearch } from "@/lib/storeSearchAddress";
+import { MIN_SEARCH_LENGTH, newStoreSearch, queryText } from "@/lib/storeSearchAddress";
 import { wishlistUuidForHit } from "@/lib/wishMatch";
 
 /** How many books the quick results show. */
@@ -127,7 +127,7 @@ export function StoreSearchBox({
   const input = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
   const [found, setFound] = useState<{ q: string; hits: CatalogSearchHit[] } | null>(null);
-  const q = text.trim();
+  const q = queryText(text);
   const defaults = quick?.defaults ?? null;
   const asks = quick !== null && open && q.length >= MIN_SEARCH_LENGTH;
 
@@ -268,7 +268,11 @@ export function StoreSearchBox({
           role="dialog"
           aria-label="Quick results"
           className="absolute inset-x-0 z-20 mt-1.5 max-h-128 min-h-36 overflow-y-auto rounded-xl border border-ink/10 bg-card-strong p-2 shadow-xl"
-          style={room === null ? undefined : { maxHeight: `min(32rem, ${room}px)` }}
+          style={
+            room === null
+              ? undefined
+              : { maxHeight: `min(32rem, ${room}px)`, minHeight: `min(9rem, ${room}px)` }
+          }
         >
           <p className="sr-only" role="status">
             {found?.q === q

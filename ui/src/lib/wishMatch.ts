@@ -62,6 +62,41 @@ function sameEdition(
 }
 
 /**
+ * The last names in a list of authors, in small letters without marks, so
+ * `J.R.R. Tolkien` and `J. R. R. Tolkien` compare.
+ *
+ * @param authors - The authors, as a store lists them.
+ * @returns The names; none when no author is known.
+ */
+function lastNames(authors: string | null | undefined): string[] {
+  return (authors ?? "")
+    .split(/[,;&]/)
+    .map((name) => name.trim().split(/\s+/).at(-1) ?? "")
+    .map((name) =>
+      name
+        .normalize("NFD")
+        .replace(/[^\p{L}]/gu, "")
+        .toLowerCase(),
+    )
+    .filter((name) => name !== "");
+}
+
+/**
+ * Whether a wish and a card have the same title, and no authors that say
+ * they are different books: two books may share a title, and pressing the
+ * heart of one must not take the other off the wishlist.
+ *
+ * @param req - One of the viewer's wishes.
+ * @param card - The card's title and authors.
+ * @returns Whether they may be one book.
+ */
+function sameTitle(req: TitleRequest, card: { title: string; authors: string | null }): boolean {
+  if (req.title.trim().toLowerCase() !== card.title.trim().toLowerCase()) return false;
+  const [wished, shown] = [lastNames(req.authors), lastNames(card.authors)];
+  return !wished.length || !shown.length || wished.some((name) => shown.includes(name));
+}
+
+/**
  * Whether the viewer's wish is behind a Discover card. A card from a
  * request-queue entry matches as the entry does ({@link myWishFor}): a wish
  * for another recording of the work is not behind it. A store card matches
@@ -87,7 +122,7 @@ export function wishMatchesRec(req: TitleRequest, rec: Recommendation): boolean 
   if (req.recording) return false;
   if (req.work_id && rec.work_id && req.work_id === rec.work_id) return true;
   if (req.work_key && rec.work_key && req.work_key === rec.work_key) return true;
-  return req.title.trim().toLowerCase() === rec.title.trim().toLowerCase();
+  return sameTitle(req, rec);
 }
 
 /**
@@ -104,7 +139,7 @@ export function wishMatchesHit(req: TitleRequest, hit: CatalogSearchHit): boolea
   if (sameEdition(req, hit)) return true;
   if (req.recording) return false;
   if (req.work_key && hit.work_key && req.work_key === hit.work_key) return true;
-  return req.title.trim().toLowerCase() === hit.title.trim().toLowerCase();
+  return sameTitle(req, hit);
 }
 
 /**

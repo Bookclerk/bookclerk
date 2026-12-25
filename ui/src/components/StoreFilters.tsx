@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { RUNTIME_BUCKET_OPTIONS, storeLabel, type CatalogTitle } from "@/lib/catalogTitle";
 import {
   countChoice,
+  hasStars,
   inRuntime,
   nameChoices,
   storeFilterCount,
@@ -226,7 +227,7 @@ export function StoreFilters({ search, onChange, pool, stores }: StoreFiltersPro
             key={stars}
             on={search.ratings.includes(stars)}
             onToggle={() => onChange({ ...search, ratings: toggled(search.ratings, stars) })}
-            works={countChoice(pool, search, "ratings", (t) => (t.rating_overall ?? 0) >= stars)}
+            works={countChoice(pool, search, "ratings", (t) => hasStars(t, stars))}
           >
             <span className="min-w-0 flex-1">{stars} stars and up</span>
           </Choice>

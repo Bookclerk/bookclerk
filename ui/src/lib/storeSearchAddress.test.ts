@@ -85,6 +85,14 @@ describe("a search for other text", () => {
     });
   });
 
+  it("cuts text to what the server takes, the same before and after a reload", () => {
+    const long = newStoreSearch("a".repeat(300));
+    expect(long.q).toHaveLength(256);
+    expect(readStoreSearchAddress(writeStoreSearchAddress("", long))?.q).toBe(long.q);
+    // Three bytes a character.
+    expect(newStoreSearch("\u6d77".repeat(100)).q).toHaveLength(85);
+  });
+
   it("is the same search for the same text", () => {
     expect(searchForText(FULL, `${FULL.q} `)).toBe(FULL);
     expect(searchForText(null, "sea")).toEqual(newStoreSearch("sea"));

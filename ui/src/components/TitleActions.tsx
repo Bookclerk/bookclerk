@@ -72,6 +72,8 @@ function useSampleButton(title: CatalogTitle): SampleButton {
     if (status === "none" || status === "looking") return;
     const player = webSamplePlayer();
     if (mine) {
+      // Going on with this one stands over a sample still being looked up.
+      if (status !== "playing") webPlayer().claim();
       player.toggle();
       return;
     }

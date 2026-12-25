@@ -221,6 +221,24 @@ describe("the book in front of Discover", () => {
     ]);
     expect(shelvesUnder(shelves, null)).toEqual(shelves);
   });
+
+  it("does not move up a book another shelf opens with", () => {
+    const a = covered("a", 9);
+    const b = covered("b", 3);
+    const shared = b.items[0]!;
+    const shelves = [{ ...a, items: a.items.map((item, i) => (i === 6 ? shared : item)) }, b];
+    const [first] = shelvesUnder(shelves, spotlightPick(shelves));
+    expect(first!.items.map((item) => item.title)).toEqual([
+      "a-1",
+      "a-2",
+      "a-3",
+      "a-4",
+      "a-5",
+      "a-7",
+      "b-0",
+      "a-8",
+    ]);
+  });
 });
 
 describe("the order of a See all view", () => {

@@ -196,7 +196,7 @@ export function StoreSearch({
                   dir: choices.dir === "asc" ? "desc" : "asc",
                 })
               }
-              aria-label={choices.dir === "asc" ? "Sort ascending" : "Sort descending"}
+              aria-label={choices.dir === "asc" ? "Sort descending" : "Sort ascending"}
               title={
                 choices.dir === "asc"
                   ? "Ascending; press for descending"

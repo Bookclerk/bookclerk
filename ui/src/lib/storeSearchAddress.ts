@@ -9,6 +9,7 @@
  */
 import type { CatalogSearchField, CatalogSortKey, RuntimeBucket } from "@/lib/catalogTitle";
 import type { DiscoverSearchHandoff } from "@/lib/routes";
+import { utf8Start } from "@/lib/utf8";
 
 /** Fewest characters the stores are searched for. */
 export const MIN_SEARCH_LENGTH = 2;
@@ -101,8 +102,11 @@ const RUNTIMES: Record<RuntimeChoice, true> = {
 /** Most values of one filter that are read from an address. */
 const MAX_VALUES = 40;
 
-/** Longest search text or filter value an address may carry, in characters. */
+/** Longest filter value an address may carry, in characters. */
 const MAX_VALUE_LENGTH = 200;
+
+/** Longest search text the server takes, in bytes of UTF-8. */
+const MAX_QUERY_BYTES = 256;
 
 /** The address parameters a store search owns. */
 export const STORE_SEARCH_PARAMS: readonly string[] = [
@@ -146,6 +150,16 @@ function readValues(params: URLSearchParams, name: string): string[] {
 }
 
 /**
+ * Text as the stores are searched for it, wherever it comes from.
+ *
+ * @param text - What was typed, or what an address carries.
+ * @returns The text, trimmed and cut to the length the server takes.
+ */
+export function queryText(text: string): string {
+  return utf8Start(text.trim(), MAX_QUERY_BYTES).trimEnd();
+}
+
+/**
  * A search with nothing chosen but its text.
  *
  * @param q - The search text.
@@ -153,7 +167,7 @@ function readValues(params: URLSearchParams, name: string): string[] {
  */
 export function newStoreSearch(q: string): StoreSearchAddress {
   return {
-    q: q.trim(),
+    q: queryText(q),
     stores: [],
     matches: [],
     ratings: [],
@@ -176,7 +190,7 @@ export function newStoreSearch(q: string): StoreSearchAddress {
  */
 export function readStoreSearchAddress(search: string): StoreSearchAddress | null {
   const params = new URLSearchParams(search);
-  const q = (params.get("q") ?? "").trim().slice(0, MAX_VALUE_LENGTH);
+  const q = queryText(params.get("q") ?? "");
   if (q.length < MIN_SEARCH_LENGTH) return null;
   const dir = params.get("dir");
   const language = params.get("lang")?.trim() ?? "";

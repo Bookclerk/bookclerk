@@ -5632,6 +5632,11 @@ export interface PurchaseHintsResponse {
   hints: PurchaseHint[];
   best: PurchaseHint | null;
   /**
+   * Stores among the hints the caller has an account at, in lower case: a
+   * member price is theirs only there. Absent when there are none.
+   */
+  member_stores?: string[];
+  /**
    * True when the server's batch deadline cut the lookup short: the hints are
    * links without prices, so the answer is not cached and should be asked
    * for again later.

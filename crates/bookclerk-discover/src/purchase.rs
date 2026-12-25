@@ -187,6 +187,12 @@ pub struct PurchaseHintsResponse {
     pub hints: Vec<PurchaseHint>,
     /// Lowest-priced hint (or first catalog hit when no prices resolved).
     pub best: Option<PurchaseHint>,
+    /// Stores among `hints` the caller has an account at, in lower case: a
+    /// member price is theirs only there, and elsewhere the list price is.
+    /// Omitted when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schema(example = json!(["libro"]))]
+    pub member_stores: Vec<String>,
     /// True when the batch deadline cut this lookup short (the hints are the
     /// query's trusted seeds alone), or when the hints could not be checked
     /// against the card's recording in time: a client should not keep the
@@ -609,6 +615,20 @@ fn source_is_preferred(source: &str, preferred: &std::collections::HashSet<Strin
     !preferred.is_empty() && preferred.contains(&source.to_ascii_lowercase())
 }
 
+/// The stores of `hints` the caller has an account at, each once, in lower
+/// case and in alphabetical order.
+fn member_stores(
+    hints: &[PurchaseHint],
+    preferred: &std::collections::HashSet<String>,
+) -> Vec<String> {
+    let stores: std::collections::BTreeSet<String> = hints
+        .iter()
+        .filter(|hint| source_is_preferred(&hint.source, preferred))
+        .map(|hint| hint.source.to_ascii_lowercase())
+        .collect();
+    stores.into_iter().collect()
+}
+
 /// Price used when ranking `best` for a caller.
 ///
 /// - Linked (member): member → primary → list
@@ -868,9 +888,11 @@ pub async fn resolve_purchase_hints_batch(
         sort_hints_for_display(&mut found, &preferred);
         let best = best_purchase_hint_preferring(&found, &preferred)
             .map(|h| best_hint_for_caller(h, &preferred));
+        let member_stores = member_stores(&found, &preferred);
         let response = PurchaseHintsResponse {
             hints: found,
             best,
+            member_stores,
             incomplete: !answered[i] || unplaced[i],
         };
         if answered[i] && !unplaced[i] {
@@ -2229,6 +2251,7 @@ mod tests {
                 priced("chirp", "unlisted", 1_800),
             ],
             best: Some(priced("chirp", "G1", 1_499)),
+            member_stores: Vec::new(),
             incomplete: false,
         };
         retain_card_recording(&library, &registry, &query, &mut response)
@@ -2255,6 +2278,7 @@ mod tests {
         let mut all = PurchaseHintsResponse {
             hints: vec![priced("chirp", "G1", 1_499), priced("libro", "L1", 2_000)],
             best: None,
+            member_stores: Vec::new(),
             incomplete: false,
         };
         retain_card_recording(&library, &registry, &unknown, &mut all)
@@ -2272,6 +2296,7 @@ mod tests {
         let mut priced_both = PurchaseHintsResponse {
             hints: vec![priced("libro", "L1", 2_000), priced("chirp", "G1", 1_499)],
             best: None,
+            member_stores: Vec::new(),
             incomplete: false,
         };
         retain_card_recording(&library, &registry, &by_asin, &mut priced_both)
@@ -2295,16 +2320,19 @@ mod tests {
                     priced("chirp", "unlisted", 1_800),
                 ],
                 best: None,
+                member_stores: Vec::new(),
                 incomplete: false,
             },
             PurchaseHintsResponse {
                 hints: vec![priced("chirp", "G1", 1_499), priced("libro", "L1", 2_000)],
                 best: None,
+                member_stores: Vec::new(),
                 incomplete: false,
             },
             PurchaseHintsResponse {
                 hints: vec![priced("libro", "L1", 2_000), priced("chirp", "G1", 1_499)],
                 best: None,
+                member_stores: Vec::new(),
                 incomplete: false,
             },
         ];
@@ -2817,6 +2845,18 @@ mod tests {
         assert_eq!(display.price_cents, Some(999));
         assert_eq!(display.price_label.as_deref(), Some("$9.99"));
         assert!(display.member_price_cents.is_none());
+    }
+
+    #[test]
+    fn an_answer_names_the_stores_the_caller_is_a_member_of() {
+        let hints = vec![
+            PurchaseHint::link("Libro", "L", None, None),
+            PurchaseHint::link("audible", "A", None, None),
+            PurchaseHint::link("libro", "L2", None, None),
+        ];
+        let linked = preferred_source_set(&[String::from("LIBRO"), String::from("chirp")]);
+        assert_eq!(member_stores(&hints, &linked), vec!["libro"]);
+        assert!(member_stores(&hints, &preferred_source_set(&[])).is_empty());
     }
 
     #[test]

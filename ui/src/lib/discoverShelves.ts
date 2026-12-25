@@ -308,8 +308,19 @@ export function spotlightPick(shelves: readonly DiscoverShelf[]): SpotlightPick 
 }
 
 /**
+ * What tells a suggestion apart from the others, whichever shelf it is on.
+ *
+ * @param rec - The suggestion.
+ * @returns Its work, or its title and authors.
+ */
+function bookKey(rec: Recommendation): string {
+  return rec.work_id || rec.work_key || `${rec.title}\n${rec.authors ?? ""}`.toLowerCase();
+}
+
+/**
  * The shelves under the book in front, without that book at the head of
- * its own shelf.
+ * its own shelf. The book that moves up into the shelf's first screen is
+ * the next one no other shelf opens with.
  *
  * @param shelves - The shelves, in order.
  * @param pick - The book in front, if any.
@@ -322,6 +333,14 @@ export function shelvesUnder(
   return shelves.flatMap((shelf) => {
     if (shelf !== pick?.shelf) return [shelf];
     const items = shelf.items.filter((rec) => rec !== pick.rec);
+    const openings = new Set(
+      shelves
+        .filter((other) => other !== shelf)
+        .flatMap((other) => other.items.slice(0, FIRST_SCREEN).map(bookKey)),
+    );
+    const last = FIRST_SCREEN - 1;
+    const free = items.findIndex((rec, i) => i >= last && !openings.has(bookKey(rec)));
+    if (free > last) items.splice(last, 0, ...items.splice(free, 1));
     return items.length > 0 || shelfHasMore(shelf) ? [{ ...shelf, items }] : [];
   });
 }

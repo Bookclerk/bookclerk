@@ -10,12 +10,13 @@ import {
   type CatalogSearchHit,
   type TasteRadarQuery,
 } from "@/lib/api";
+import { utf8Length, utf8Start } from "@/lib/utf8";
 
 /** Most books one request asks about; the server refuses more. */
 const MATCHES_AT_ONCE = 48;
 
-/** Most characters of a description sent for a match; the daemon reads fewer. */
-const DESCRIPTION_CHARS = 2000;
+/** Most bytes a book's title, authors, series, genres and description may take together. */
+const BOOK_BYTES = 16 * 1024;
 
 /** How long a match request may take, in milliseconds. */
 const MATCHES_TIMEOUT_MS = 10_000;
@@ -29,30 +30,24 @@ export interface TasteMatches {
 }
 
 /**
- * The start of a description, never ending in half of a character: the
- * server refuses the whole request over one.
- *
- * @param text - The description.
- * @returns At most {@link DESCRIPTION_CHARS} of it.
- */
-function descriptionStart(text: string): string {
-  return text.slice(0, DESCRIPTION_CHARS).replace(/[\uD800-\uDBFF]$/, "");
-}
-
-/**
- * What a store result is asked about by: its library work, or its text.
+ * What a store result is asked about by: its library work, or its text,
+ * whole where the server takes it so that it is measured as the server's own
+ * ordering measures it. Only the description of a book over
+ * {@link BOOK_BYTES} is cut.
  *
  * @param hit - The result.
  * @returns The book, as the taste radar names one.
  */
 export function matchQuery(hit: CatalogSearchHit): TasteRadarQuery {
+  const rest = [hit.title, hit.authors, hit.series, hit.genres];
+  const room = BOOK_BYTES - rest.reduce((sum, text) => sum + utf8Length(text), 0);
   return {
     work_id: hit.library_work_id ?? null,
     title: hit.title,
     authors: hit.authors ?? null,
     series: hit.series ?? null,
     genres: hit.genres ?? null,
-    description: hit.description ? descriptionStart(hit.description) : null,
+    description: hit.description ? utf8Start(hit.description, room) : null,
   };
 }
 

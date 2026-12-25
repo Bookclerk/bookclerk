@@ -3,6 +3,7 @@ import type { CatalogSearchHit, PurchaseHint } from "@/lib/api";
 import { catalogTitleFromHit, type CatalogTitle } from "@/lib/catalogTitle";
 import {
   countChoice,
+  hasStars,
   heldWorks,
   inRuntime,
   joinHits,
@@ -247,6 +248,12 @@ describe("the choices of the filters", () => {
 });
 
 describe("the words over the results", () => {
+  it("counts a book without a rating wherever it is shown", () => {
+    const unrated = [title({ rating_overall: null, authors: "Ann Author" })];
+    expect(countChoice(unrated, search({ ratings: [4] }), "authors", () => true)).toBe(1);
+    expect(hasStars(title({ rating_overall: 3.9 }), 4)).toBe(false);
+  });
+
   it("counts results and stores", () => {
     expect(resultCountText(POOL, false)).toBe("3 results at 3 stores");
     expect(resultCountText(POOL.slice(2), false)).toBe("1 result at 1 store");
@@ -273,6 +280,18 @@ describe("the price table", () => {
   it("marks the best price", () => {
     expect(storePrice(POOL[0]!, "libro", prices)).toMatchObject({ label: "$10.99", best: false });
     expect(storePrice(POOL[0]!, "Chirp", prices)).toMatchObject({ label: "$3.99", best: true });
+  });
+
+  it("shows a member price only to someone with an account at the store", () => {
+    const dual = {
+      ...hint("libro", 2000),
+      member_price_label: "$10.00",
+      list_price_label: "$20.00",
+    };
+    const offers = { ...prices, hints: [dual] };
+    expect(storePrice(POOL[0]!, "libro", offers)).toMatchObject({ label: "$20.00" });
+    const joined = { ...offers, member_stores: ["libro"] };
+    expect(storePrice(POOL[0]!, "libro", joined)).toMatchObject({ label: "$10.00" });
   });
 
   it("tells unpriced, awaited and unsold apart", () => {

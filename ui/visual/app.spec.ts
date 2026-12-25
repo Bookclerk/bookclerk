@@ -3323,17 +3323,38 @@ test("text typed just before a result is pressed is searched for behind its page
   await expect(box).toHaveValue("sea stories");
 });
 
+test("text typed before Forward leaves the book's address alone", async ({ page }) => {
+  await serveSamples(page, "owner");
+  await page.goto(APP_ORIGIN + "/discover?q=stevenson");
+  const box = page.getByRole("combobox", { name: "Search store catalogs" });
+  await page.getByRole("button", { name: "Kidnapped", exact: true }).click();
+  await expect(page).toHaveURL(/\/books\//);
+  const book = page.url();
+  await page.goBack();
+  await expect(box).toHaveValue("stevenson");
+  await page.clock.install();
+  await box.fill("sea stories");
+  await page.goForward();
+  await expect(page).toHaveURL(book);
+  await page.clock.runFor(2_000);
+  await expect(page).toHaveURL(book);
+});
+
 test("a click in the search box keeps the quick results coming", async ({ page }) => {
   await serveSamples(page, "owner");
   let release = () => {};
   const held = new Promise<void>((resolve) => (release = resolve));
+  let begin = () => {};
+  const started = new Promise<void>((resolve) => (begin = resolve));
   await page.route("**/api/discover/search?*", async (route) => {
+    begin();
     await held;
     await route.fallback();
   });
   await page.goto(APP_ORIGIN + "/discover");
   const box = page.getByRole("combobox", { name: "Search store catalogs" });
   await box.fill("stevenson");
+  await started;
   await box.click();
   release();
   const quick = page.getByRole("dialog", { name: "Quick results" });

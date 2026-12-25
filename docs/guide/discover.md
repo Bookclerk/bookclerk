@@ -280,7 +280,9 @@ device.
 - **List**: one line per book with its narrator, description, genres,
   length, rating, match with your taste and best price.
 - **Prices**: what each store asks for each book, side by side, with the
-  best price marked. It is missing when your account does not show prices.
+  best price marked. A store's member price shows only when you have connected
+  an account there. The layout is missing when your account does not show
+  prices.
 
 Books in your library offer **Play** in the list and the price table, and
 other books a sample and the wishlist. Select the wishlist button again to
@@ -292,8 +294,9 @@ you point at a cover; on a touch screen, open the book for them.
 1. Select **Filters**. On a wide screen the filters are open beside the
    results already.
 2. Tick what you want: stores, match with your taste, customer reviews,
-   runtime, genre, author, narrator or series. Two ticks in one group show books that match either;
-   ticks in different groups must all match.
+   runtime, genre, author, narrator or series. Two ticks in one group show
+   books that match either; ticks in different groups must all match. Books
+   the stores give no rating stay whatever rating you pick.
 3. Under **Show**, tick **Hide books I have** to leave out books in your
    library. **Hide Virtual Voice**, which leaves out books read by a
    computer voice, is ticked to begin with.

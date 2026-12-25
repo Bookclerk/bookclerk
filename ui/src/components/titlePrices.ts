@@ -11,7 +11,7 @@ const PRICING_RETRY_MS = 15_000;
 
 /** The prices of one lookup, kept with what they were asked for. */
 type Lookup = TitlePrices & {
-  /** The query, as JSON. */
+  /** The query and the hints that came with the title, as JSON. */
   key: string;
   /** How often it was asked again. */
   attempt: number;
@@ -33,7 +33,9 @@ export function useTitlePrices(
   seeds: readonly PurchaseHint[],
   active: boolean,
 ): TitlePrices {
-  const key = query ? JSON.stringify(query) : "";
+  const asked = query ? JSON.stringify(query) : "";
+  // Fresh hints for the same title, as after a refresh, are looked up anew.
+  const key = asked && `${asked}\n${JSON.stringify(seeds)}`;
   const fresh = (): Lookup => ({
     key,
     attempt: 0,
@@ -54,7 +56,7 @@ export function useTitlePrices(
     const update = (change: (prev: Lookup) => Partial<Lookup>) => {
       if (!cancelled) setState((prev) => (prev.key === key ? { ...prev, ...change(prev) } : prev));
     };
-    fetchPurchaseHints(JSON.parse(key) as PurchaseHintsQuery)
+    fetchPurchaseHints(JSON.parse(asked) as PurchaseHintsQuery)
       .then((answer) => {
         const incomplete = answer.incomplete === true;
         const again = incomplete && attempt < PRICING_RETRIES;
@@ -69,7 +71,7 @@ export function useTitlePrices(
       cancelled = true;
       if (retry) clearTimeout(retry);
     };
-  }, [active, key, attempt]);
+  }, [active, asked, key, attempt]);
 
   return current;
 }
