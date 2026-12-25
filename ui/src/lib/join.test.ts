@@ -64,6 +64,12 @@ describe("join pages", () => {
     expect(isConsentPage("player-approve")).toBe(true);
   });
 
+  it("include the page that confirms an outside account", () => {
+    expect(isAppPath("/connected-services/approve")).toBe(true);
+    expect(joinPage("/connected-services/approve/")).toBe("connect-account");
+    expect(isConsentPage("connect-account")).toBe(true);
+  });
+
   it("include this install's library card callback", () => {
     expect(isAppPath("/clerk/callback")).toBe(true);
     expect(joinPage("/clerk/callback/")).toBe("clerk-callback");
@@ -96,6 +102,12 @@ describe("approve return", () => {
     expect(takeApproveReturn()).toBe("/clerk/approve/?client_id=bookclerk-clerk");
     rememberApproveReturn("/linked-libraries/callback?code=c&state=s");
     expect(takeApproveReturn()).toBe("/linked-libraries/callback?code=c&state=s");
+    rememberApproveReturn("/apps/approve?client_id=player");
+    expect(takeApproveReturn()).toBe("/apps/approve?client_id=player");
+    rememberApproveReturn("/connected-services/approve#token");
+    expect(takeApproveReturn()).toBe("/connected-services/approve#token");
+    rememberApproveReturn("/connected-services/approve?x=1");
+    expect(takeApproveReturn()).toBeNull();
     rememberApproveReturn("/linked-libraries/callbacks?code=c");
     expect(takeApproveReturn()).toBeNull();
     rememberApproveReturn("/clerk/approver?client_id=bookclerk-clerk");

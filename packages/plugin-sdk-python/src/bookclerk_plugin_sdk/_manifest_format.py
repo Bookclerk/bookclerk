@@ -478,6 +478,57 @@ def _workerd(src: Table | None) -> Any:
     )
 
 
+def _consent_identity(src: Table) -> Table:
+    """Project an ``identity`` table, kept even when empty.
+
+    Args:
+        src: Parsed table.
+
+    Returns:
+        The canonical table.
+    """
+    return _table([("required", _true_only(src, "required")), ("reason", _opt_str(src, "reason"))])
+
+
+def _bindings(src: Table) -> Any:
+    """Return the canonical ``[bindings]`` table.
+
+    Args:
+        src: Parsed table (empty when absent).
+
+    Returns:
+        The table, or ``_SKIP`` when it has no rows.
+    """
+
+    def row(parent: Table, key: str) -> Any:
+        """Project one row, or ``_SKIP`` when it is absent."""
+        found = _table_at(parent, key)
+        if found is None:
+            return _SKIP
+        return _table(
+            [
+                ("access", _strings(found, "access")),
+                ("required", _true_only(found, "required")),
+                ("reason", _opt_str(found, "reason")),
+                (
+                    "identity",
+                    _consent_identity(found["identity"]) if "identity" in found else _SKIP,
+                ),
+            ]
+        )
+
+    activity = _table_at(src, "activity") or {}
+    parts = ("wishlist", "follows", "progress", "ratings", "reviews")
+    return _non_empty_table(
+        _table(
+            [
+                ("activity", _non_empty_table(_table([(p, row(activity, p)) for p in parts]))),
+                ("patrons", row(src, "patrons")),
+            ]
+        )
+    )
+
+
 def _events(src: Table) -> Any:
     """Return the canonical ``[events]`` table.
 
@@ -501,15 +552,11 @@ def _events(src: Table) -> Any:
                 ("max_retries", _opt_int(c, "max_retries")),
                 ("message_retention_period", _opt_int(c, "message_retention_period")),
                 ("required", _true_only(c, "required")),
-                ("identity", identity(c["identity"]) if "identity" in c else _SKIP),
+                ("identity", _consent_identity(c["identity"]) if "identity" in c else _SKIP),
                 ("reason", _opt_str(c, "reason")),
                 ("from", _non_empty_strings(c, "from")),
             ]
         )
-
-    def identity(i: Table) -> Table:
-        """Project a consumer's ``identity`` table, kept even when empty."""
-        return _table([("required", _true_only(i, "required")), ("reason", _opt_str(i, "reason"))])
 
     def producer(p: Table) -> Table:
         """Project one ``[[events.producers]]`` row; an empty ``binding`` is left out."""
@@ -890,6 +937,7 @@ def canonical_manifest(m: Table) -> Table:
                 ),
             ),
             ("events", _events(_table_at(m, "events") or {})),
+            ("bindings", _bindings(_table_at(m, "bindings") or {})),
             (
                 "databases",
                 _non_empty_tables(m, "databases", lambda d: {"binding": _str(d, "binding")}),

@@ -559,6 +559,38 @@ fn fuzz_corpus_password_reset_request_replays() {
     );
 }
 
+/// The `connected_services_request` oracle, shared with the fuzz target: a
+/// link address's token and a link's removal are accepted exactly when they
+/// have the documented shape.
+#[path = "../../../fuzz/oracles/connected_services_request.rs"]
+mod connected_services_request_oracle;
+
+#[test]
+// A missing or unreadable seed is the test failing.
+#[allow(clippy::expect_used)]
+fn fuzz_corpus_connected_services_request_replays() {
+    let (mut accepted, mut refused) = (0, 0);
+    for path in corpus_files("connected_services_request") {
+        let ok = connected_services_request_oracle::check(&std::fs::read(&path).expect("read"));
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        // Seeds say which side they are on in their name.
+        assert_eq!(ok, name.starts_with("accepted"), "seed {name}");
+        if ok {
+            accepted += 1;
+        } else {
+            refused += 1;
+        }
+    }
+    assert!(
+        accepted > 0,
+        "no connected_services_request seed was accepted"
+    );
+    assert!(
+        refused > 0,
+        "every connected_services_request seed was accepted"
+    );
+}
+
 /// The `entity_browse_cursor` oracle, shared with the fuzz target: a browse cursor
 /// is accepted exactly when it is short unpadded base64url of a JSON object
 /// with `id` and optionally `name_key` as strings of at most 1024 bytes.

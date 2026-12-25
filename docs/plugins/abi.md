@@ -1529,14 +1529,17 @@ over a wish for one.
 `origin` and `originPlugin` say who made the change, as on the
 [reading events](#reading-events): `store` is a patron's want-to-read list
 there. Wishes have one more origin, `host`: Bookclerk made the wish from a
-follow, looked it up in the stores, or removed it with its user.
+follow, looked it up in the stores, or removed it with its user. `plugin`
+is a plugin that wished for the patron through
+[`env.ACTIVITY`](#what-patrons-do-envactivity).
 
 - `follow_added`, `follow_updated` and `follow_removed` when someone
   follows a series, author or narrator, changes how they follow it, or
   stops.
 
 Their payload is `subjectKey` (`operator`, `user:{id}` or `portal:{id}`),
-`entityKind` (`series`, `author` or `narrator`), `entityId` and `name`.
+`entityKind` (`series`, `author` or `narrator`), `entityId`, `name`,
+`origin` and `originPlugin`.
 
 ##### Reading events
 
@@ -1560,6 +1563,9 @@ Every reading event has `userId`, `workId`, `origin` and `originPlugin`.
 - `store`: a [store sync](../server/stores.md#store-sync) read it from the
   patron's store account, and `originPlugin` is that store's plugin key;
 - `library`: a library the patron is linked to sent it;
+- `plugin`: a plugin made it for the patron through
+  [`env.ACTIVITY`](#what-patrons-do-envactivity), and `originPlugin` is that
+  plugin's key;
 - `import`: an import of another program's library, or the command line.
 
 A plugin that also writes reading state reads `origin` and `originPlugin`
@@ -2932,6 +2938,116 @@ Native guests receive the binding as `Bindings.notify`.
 The binding is handed to the instance's entrypoint calls (not to
 stream copies). A plugin may raise at most 30 notifications a minute per
 session (one per store account the instance works for).
+
+### What patrons do (`env.ACTIVITY`)
+
+A plugin with [`[bindings.activity.*]`](manifest.md#bindings-what-patrons-do)
+rows can look up what patrons did with books and change it for one of them.
+It is for a plugin that learns of a change by itself, such as a chat bot. A
+store keeps using [`personalState`](#personal-state), which the host calls
+when it syncs.
+
+```ts
+const outcome = await env.ACTIVITY?.wishlist?.add({
+  patronId,
+  book: { asin: "B0WISHED01" },
+  title: "The Tide Clock",
+});
+// "saved", "unchanged" or "outdated"
+```
+
+| Part | Look up (`:read`) | Change (`:write`) |
+| --- | --- | --- |
+| `wishlist` | `list` | `add`, `remove` |
+| `follows` | `list` | `add`, `remove` |
+| `progress` | `list`, `listStatuses` | `setPosition`, `setFinished`, `setStatus` |
+| `ratings` | `list` | `save`, `remove` |
+| `reviews` | `list`, without the text | `save`, `remove` |
+
+**What is there.** `ACTIVITY` is missing when no part was approved, and a
+part is missing when neither access to it was. A call to the other access
+answers `forbidden`. Reading an area is also approved by an event row of that
+area, since it is the same scope.
+
+**Books.** `book` names one book in exactly one way: `workId` or `editionId`
+as events carry them, `asin`, `isbn`, or a store's `productId` with the
+store's `pluginKey` (left out for your own plugin). There is no lookup by
+title. A book the library doesn't know, or this patron may not see, is
+`not_found`. The exception is `wishlist.add`: the host looks the book up in
+the stores, and shows your `title` and `authors` until one answers.
+
+**Patrons.** `patronId` is the patron's id in decimal, as events and
+[`env.PATRONS`](#patrons-and-their-outside-accounts-envpatrons) give it. A
+disabled patron is `forbidden`. You decide who a call is for, so never take
+the id from something a stranger can type.
+
+**Outcomes.** Every change is safe to repeat.
+
+- `saved`: the library stored it and published its
+  [event](#wishlist-and-follow-events), whose `origin` is `plugin` and
+  `originPlugin` your key. Skip your own if you listen to them.
+- `unchanged`: the library held that value already. Nothing is published.
+- `outdated`: you sent a `changedAtUnixMs` older than what the library holds,
+  which stays. Leave the time out for a change made now.
+
+A saved change is like the patron's own: it goes to their stores and linked
+libraries. A review is the exception: it is never posted to a store, even
+when it replaces one the patron chose to post.
+
+**Lookups.** `list` takes `patronId`, `workId` (not for `follows`), `cursor`
+and `limit` (at most 200, the default) and answers `{ entries, cursor }`.
+Entries carry `patronId` only when the row's `identity` was approved, and
+without it a `patronId` filter is `forbidden`. They are
+ordered by what they are about, which says nothing about whose they are.
+
+**Limits.** 120 calls a minute per plugin session, lookups and changes
+together, then `rate_limited`.
+
+Python has the same parts with snake-case names
+(`env.ACTIVITY.progress.set_position(...)`). Native guests receive the
+`Activity` capability as `Bindings.activity`, with `list` and `change`.
+
+### Patrons and their outside accounts (`env.PATRONS`)
+
+A plugin that serves people elsewhere knows their account there, not which
+patron they are. With `patrons:write` the host links the two, and the patron
+confirms it:
+
+```ts
+const patronId = await env.PATRONS.linked(chatUser.id);
+if (!patronId) {
+  const { url } = await env.PATRONS.linkUrl({
+    externalId: chatUser.id,          // the account's own id, never its name
+    label: `@${chatUser.name}`,       // what the patron knows it by
+  });
+  await reply(chatUser, `Link your library account: ${url}`); // to them alone
+}
+```
+
+1. `linkUrl` answers an address that works once, for 15 minutes. A newer one
+   for the same account replaces it.
+2. The person opens it and signs in to the library. The page names your
+   plugin and the `label`, and says what linking means.
+3. They confirm, and `linked(externalId)` answers their patron id from then
+   on. An account linked to someone else before moves to them.
+
+> [!WARNING]
+> Send the address only to the account it is for, in a private message.
+> Whoever opens it links *their* patron account to that outside account.
+
+- `linkUrl` is `unavailable` while the library has no public address.
+- `unlink(externalId)` ends a link. The patron can too, under **Settings →
+  Devices and apps → Connected services**, so ask `linked` each time rather than keep
+  the answer.
+- Links belong to your plugin: you see and end only your own.
+- `list({ cursor, limit })` answers the active patrons as `{ patronId, name
+  }`. It needs `patrons:read`.
+- `label` is at most 128 bytes, without control, invisible or
+  text-direction characters.
+- 60 calls a minute per plugin session, then `rate_limited`.
+
+Using links is up to you. A plugin that can tell its patrons apart in
+another way can call `env.ACTIVITY` with their ids directly.
 
 ### Public addresses (`ingress`)
 

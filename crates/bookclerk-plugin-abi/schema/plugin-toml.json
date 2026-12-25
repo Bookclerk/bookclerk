@@ -218,6 +218,7 @@
     },
     "triggers": { "$ref": "#/$defs/Triggers" },
     "events": { "$ref": "#/$defs/Events" },
+    "bindings": { "$ref": "#/$defs/Bindings" },
     "databases": {
       "type": "array",
       "description": "Named plugin-owned database bindings (Workers-style).",
@@ -651,6 +652,69 @@
           "minLength": 1,
           "maxLength": 300,
           "description": "Why the plugin publishes the event, shown on the consent screen (one line)."
+        }
+      }
+    },
+    "Bindings": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "What the plugin looks up and changes for patrons through `env.ACTIVITY` and `env.PATRONS`. Each row asks an Administrator for the consent scope of the same name.",
+      "properties": {
+        "activity": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "wishlist": { "$ref": "#/$defs/ActivityBinding" },
+            "follows": { "$ref": "#/$defs/ActivityBinding" },
+            "progress": { "$ref": "#/$defs/ActivityBinding" },
+            "ratings": { "$ref": "#/$defs/ActivityBinding" },
+            "reviews": { "$ref": "#/$defs/ActivityBinding" }
+          }
+        },
+        "patrons": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["access"],
+          "properties": {
+            "access": { "$ref": "#/$defs/BindingAccess" },
+            "required": { "type": "boolean", "default": false },
+            "reason": { "type": "string", "minLength": 1, "maxLength": 300 }
+          }
+        }
+      }
+    },
+    "BindingAccess": {
+      "type": "array",
+      "items": { "enum": ["read", "write"] },
+      "minItems": 1,
+      "uniqueItems": true,
+      "description": "`read` looks things up, `write` changes them."
+    },
+    "ActivityBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["access"],
+      "properties": {
+        "access": { "$ref": "#/$defs/BindingAccess" },
+        "required": {
+          "type": "boolean",
+          "default": false,
+          "description": "True when the plugin cannot run without all of `access`; needs a reason."
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300,
+          "description": "Why the plugin asks, shown on the consent screen (one line)."
+        },
+        "identity": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Ask to learn which patron each looked-up entry belongs to; only with `read`.",
+          "properties": {
+            "required": { "type": "boolean", "default": false },
+            "reason": { "type": "string", "minLength": 1, "maxLength": 300 }
+          }
         }
       }
     },
