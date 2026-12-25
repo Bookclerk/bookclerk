@@ -65,7 +65,8 @@ off for scans.
 ### Nothing downloads
 
 Downloads happen only when someone chooses **Acquire pending**, or when
-**Auto acquire** is on. Check [Activity](web-app.md#see-what-the-library-is-doing) for errors.
+**Acquire new books on its own** is on in **Settings → Getting books**. Check
+[Activity](web-app.md#see-what-the-library-is-doing) for errors.
 
 ### Downloads fail straight away
 
@@ -77,6 +78,10 @@ If you built Bookclerk yourself, make sure that helper sits next to
 [Media worker](../server/media.md).
 
 ### A store plugin will not start
+
+**Settings → Plugins** says **Not working** beside it, with the reason under
+its name. **Waiting for you** means that it asks for something the operator
+has not allowed yet: press the shield to see what.
 
 Plugins run in their own locked-down process through `bookclerk-jail` and
 `bookclerk-workerd`. Both must also sit next to `bookclerkd`. See

@@ -218,6 +218,7 @@ POST /api/library/editions/{id}/chapters/realign OperatorOrUser require_operator
 GET /api/library/editions/{id}/cover OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/library/editions/{id}/evidence OperatorOrUser require_operator_or_user_auth
 POST /api/library/editions/{id}/evidence/reviewed OperatorOrUser require_operator_or_user_auth
+GET /api/library/editions/{id}/history OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/library/editions/{id}/patrons OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/library/editions/{id}/playback OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/library/editions/{id}/sample OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
@@ -282,6 +283,8 @@ PUT /api/playback/bookmarks/{id} OperatorOrPortal admit_clerk_token > require_op
 GET /api/playback/progress OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 DELETE /api/playback/progress/{edition_id} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 PUT /api/playback/progress/{edition_id} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/playback/queue OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+PUT /api/playback/queue OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 POST /api/playback/sessions OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 POST /api/playback/sessions/{id}/close OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 POST /api/playback/sessions/{id}/sync OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth

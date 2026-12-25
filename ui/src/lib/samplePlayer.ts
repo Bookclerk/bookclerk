@@ -52,6 +52,22 @@ export interface SampleDeps {
   pauseBook(): void;
 }
 
+/** What a sampled title the library lacks can be had for. */
+export interface SampleOffer {
+  /** Who reads it, when known. */
+  narrators: string | null;
+  /** The best price as written, and the store page that has it. */
+  price: { label: string; url: string } | null;
+  /** Whether it is already on the listener's wishlist. */
+  wished: boolean;
+  /**
+   * Puts it on the wishlist; `null` where that is not offered.
+   *
+   * @returns Resolves once stored.
+   */
+  wish: (() => Promise<void>) | null;
+}
+
 /** A sample to play, and the title it previews. */
 export interface SampleTarget {
   /**
@@ -65,6 +81,8 @@ export interface SampleTarget {
   authors: string | null;
   /** Same-origin cover path (`cover_path`), when known. */
   coverPath: string | null;
+  /** What the full player offers beside the sample. */
+  offer?: SampleOffer;
   /** The audio to play first. */
   sample: FoundSample;
   /**

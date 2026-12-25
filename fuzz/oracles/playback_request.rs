@@ -54,6 +54,11 @@
 //!   allowed for both, `null` for `e` only) that, trimmed, is at most 200
 //!   bytes and has no control character. An accepted body yields the
 //!   position and the trimmed title.
+//! - `u`: the rest is the body of `PUT /api/playback/queue`, read by
+//!   [`parse_playback_queue_request`]. Accepted exactly when it is at most
+//!   4096 bytes and one JSON object with the one key `works`, written once,
+//!   an array of at most 50 different strings of 1 to 128 bytes. An
+//!   accepted body yields those strings in order.
 //!
 //! - `q`: the rest is the `cursor` query value of
 //!   `GET /api/playback/progress`, read by [`parse_progress_cursor`]. The
@@ -72,8 +77,8 @@
 
 use bookclerk_library::{
     parse_bookmark_edit_request, parse_new_bookmark_request, parse_open_session_request,
-    parse_playback_sync_request, parse_progress_cursor, parse_progress_edit_request,
-    parse_track_path, progress_cursor_token, LibraryError, PlayerKind,
+    parse_playback_queue_request, parse_playback_sync_request, parse_progress_cursor,
+    parse_progress_edit_request, parse_track_path, progress_cursor_token, LibraryError, PlayerKind,
 };
 use serde::de::{Deserializer as _, IgnoredAny, MapAccess, Visitor};
 use serde_json::Value;
@@ -93,6 +98,9 @@ const DOCUMENTED_MAX_PREFERRED_LANGUAGES: usize = 8;
 
 /// Longest preferred language tag a session body may list, in bytes.
 const DOCUMENTED_MAX_LANGUAGE_TAG_BYTES: usize = 35;
+
+/// Most books the routes document for a queue.
+const DOCUMENTED_MAX_QUEUED: usize = 50;
 
 /// Longest stored player name the routes document, in bytes.
 const DOCUMENTED_MAX_PLAYER_NAME_BYTES: usize = 64;
@@ -148,6 +156,11 @@ pub fn check(data: &[u8]) -> bool {
         Some((b'p', body)) => check_progress(body),
         Some((b'b', body)) => check_bookmark(body, false),
         Some((b'e', body)) => check_bookmark(body, true),
+        Some((b'u', body)) => agree(
+            body,
+            parse_playback_queue_request(body),
+            expected_queue(body),
+        ),
         Some((b'q', token)) => check_cursor(token),
         Some(_) | None => false,
     }
@@ -426,6 +439,27 @@ fn expected_bookmark(body: &[u8], edit: bool) -> Option<(Option<u64>, Option<Str
         Some(value) => Some(documented_title(value.as_str()?)?),
     };
     Some((position, title))
+}
+
+/// Applies the documented queue-body rules; `None` is a refusal.
+fn expected_queue(body: &[u8]) -> Option<Vec<String>> {
+    let fields = object_with(body, &["works"])?;
+    let works: Vec<String> = fields
+        .get("works")?
+        .as_array()?
+        .iter()
+        .map(|id| id.as_str().map(str::to_owned))
+        .collect::<Option<_>>()?;
+    let distinct = works
+        .iter()
+        .enumerate()
+        .all(|(at, id)| !works[..at].contains(id));
+    (works.len() <= DOCUMENTED_MAX_QUEUED
+        && distinct
+        && works
+            .iter()
+            .all(|id| (1..=DOCUMENTED_MAX_EDITION_ID_BYTES).contains(&id.len())))
+    .then_some(works)
 }
 
 /// Checks one progress cursor against [`expected_cursor`].
