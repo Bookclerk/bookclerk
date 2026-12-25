@@ -9,13 +9,22 @@
  * and every call about a book goes through the same steps, so a later call
  * for its plot or its author sends what the lookup sent and adds nothing.
  */
-import { ARTICLE_LICENCE, SCHEMES, catalogId, catalogIdHex, coverOf, indexKey, normalizeAsin, normalizeIsbn, normalizeOlid, openLibraryCatalogId, } from "./protocol.js";
+import { ARTICLE_LICENCE, MAX_PREFIXES, SCHEMES, TITLE_SCHEME, catalogId, catalogIdHex, coverOf, indexKey, normalizeAsin, normalizeIsbn, normalizeOlid, openLibraryCatalogId, titleKey, } from "./protocol.js";
 /** Most identifiers of editions one call tries, each on its own. */
 export const MAX_EDITION_TRIES = 2;
 /** Edition identifiers in the order they are tried: the likeliest known first. */
 const TRY_ORDER = ["olid", "isbn", "asin"];
 /** Most authors read of one book. */
 export const MAX_AUTHORS = 6;
+/**
+ * Most works one search reads, over all the titles of its run: three
+ * requests' worth.
+ */
+export const MAX_SEARCH_WORKS = 3 * MAX_PREFIXES;
+/** Most authors one search reads, over all the works of its run. */
+export const MAX_SEARCH_AUTHORS = 3 * MAX_PREFIXES;
+/** Records a search returns when the host names no cap. */
+const DEFAULT_SEARCH_LIMIT = 5;
 /** Language of the catalog's plots and biographies. */
 const ARTICLE_LANGUAGE = "en";
 /**
@@ -146,7 +155,8 @@ function hostIdentifiers(ids) {
  * series, which describe the work.
  *
  * @param book - The book.
- * @param ask - What it was asked by.
+ * @param ask - The identifier it was asked by; none for a book found by its
+ *   title, whose record then names no identifier.
  * @returns The record, or `undefined` when the catalog has no title for it.
  */
 export function recordOf(book, ask) {
@@ -156,10 +166,13 @@ export function recordOf(book, ask) {
         return undefined;
     const media = edition?.media ?? "print";
     const identifiers = hostIdentifiers(edition?.identifiers ?? []);
-    const asked = ask.kind === "work"
-        ? { scheme: "openLibraryWork", value: ask.olid }
-        : hostIdentifiers([ask.id])[0];
-    if (!identifiers.some((i) => i.scheme === asked.scheme && i.value === asked.value))
+    const [asked] = ask === undefined
+        ? []
+        : ask.kind === "work"
+            ? [{ scheme: "openLibraryWork", value: ask.olid }]
+            : hostIdentifiers([ask.id]);
+    if (asked !== undefined &&
+        !identifiers.some((i) => i.scheme === asked.scheme && i.value === asked.value))
         identifiers.unshift(asked);
     const genres = work !== undefined && work.genres.length > 0 ? work.genres : edition?.genres;
     const series = work !== undefined && work.series.length > 0 ? work.series : edition?.series;
@@ -238,6 +251,99 @@ export async function lookup(client, params) {
     return [];
 }
 /**
+ * Reads any number of records, as many requests as that takes.
+ *
+ * @param client - The catalog connection.
+ * @param ids - Catalog ids of one kind.
+ * @param letter - What the ids name.
+ * @param needed - The ids the answer depends on.
+ * @returns The records by id.
+ * @throws {ProviderFailure} When a request fails.
+ */
+async function readAll(client, ids, letter, needed) {
+    const all = new Map();
+    const sorted = [...new Set(ids)].sort();
+    for (let at = 0; at < sorted.length; at += MAX_PREFIXES) {
+        const part = sorted.slice(at, at + MAX_PREFIXES);
+        const wanted = part.filter((id) => needed.has(id));
+        for (const [id, record] of await client.records(part, letter, wanted))
+            all.set(id, record);
+    }
+    return all;
+}
+/**
+ * How much a work's record tells, to put the fuller of two records of one
+ * book first.
+ *
+ * @param work - The work.
+ * @returns A count of the texts and lists it has.
+ */
+function fullness(work) {
+    return [
+        work.description !== undefined,
+        work.plot !== undefined,
+        work.genres.length > 0,
+        work.series.length > 0,
+    ].filter(Boolean).length;
+}
+/**
+ * Answers `MetadataProvider.search`: the works that carry the title and
+ * have an author of the name.
+ *
+ * The title is looked up by the hash of its normalized spelling, so the
+ * catalog sees 20 bits of a hash and never the title or the name. The works
+ * behind it are read together with those of at least three other titles, a
+ * fixed run as in {@link findBook}, and the author is compared here.
+ *
+ * A title alone names no book, so nothing is asked without an author. What
+ * is found is a likeness, not an identity: the records carry no identifier.
+ *
+ * @param client - The catalog connection.
+ * @param params - Title, author and result cap.
+ * @returns The matching works, the fullest record first.
+ * @throws {ProviderFailure} When a request fails.
+ */
+export async function search(client, params) {
+    const name = foldName(params.author ?? "");
+    const key = name === "" ? undefined : await titleKey(params.title);
+    if (key === undefined)
+        return [];
+    const titles = new Map();
+    for (const row of await client.rows(key)) {
+        if (row.scheme !== TITLE_SCHEME)
+            continue;
+        const ids = titles.get(row.key) ?? [];
+        ids.push(catalogId("W", row.cid));
+        titles.set(row.key, ids);
+    }
+    const keys = [...titles.keys()];
+    const at = keys.indexOf(key);
+    if (at < 0)
+        return [];
+    const run = coverOf(keys, at);
+    const each = Math.floor(MAX_SEARCH_WORKS / run.length);
+    const worksOf = (title) => (titles.get(title) ?? []).slice(0, each);
+    const wanted = new Set(worksOf(key));
+    const works = await readAll(client, run.flatMap(worksOf), "W", wanted);
+    const candidates = [...wanted].flatMap((id) => works.get(id) ?? []);
+    // Every work's first author before any second one, so a cut costs least.
+    const read = run.flatMap(worksOf).flatMap((id) => works.get(id) ?? []);
+    const authors = [];
+    for (let place = 0; place < MAX_AUTHORS; place++)
+        for (const work of read)
+            authors.push(...work.authors.slice(place, place + 1));
+    const people = await readAll(client, [...new Set(authors)].slice(0, MAX_SEARCH_AUTHORS), "P", new Set(candidates.flatMap((work) => authorIds(undefined, work))));
+    return candidates
+        .map((work) => ({
+        work,
+        authors: authorIds(undefined, work).flatMap((id) => people.get(id) ?? []),
+    }))
+        .filter((book) => book.authors.some((author) => isCalled(author, name)))
+        .sort((a, b) => fullness(b.work) - fullness(a.work))
+        .flatMap((book) => recordOf(book) ?? [])
+        .slice(0, params.limit ?? DEFAULT_SEARCH_LIMIT);
+}
+/**
  * Answers `MetadataProvider.passages` with the plot section the catalog
  * keeps of the work's English Wikipedia article.
  *
@@ -286,6 +392,16 @@ export function foldName(name) {
         .normalize("NFKD")
         .toLowerCase()
         .replace(/[^\p{L}\p{N}]+/gu, "");
+}
+/**
+ * Whether a person goes by a name.
+ *
+ * @param person - The person's record.
+ * @param name - A name from {@link foldName}.
+ * @returns True when one of their names folds to it.
+ */
+function isCalled(person, name) {
+    return [person.name, ...person.otherNames].some((n) => n !== undefined && foldName(n) === name);
 }
 /**
  * The answer for one person's record.
@@ -349,8 +465,8 @@ export async function person(client, params) {
             const known = book.authors.find((a) => a.id === id);
             if (known !== undefined)
                 return personAnswer(known);
-            const same = book.authors.filter((a) => [a.name, ...a.otherNames].some((n) => n !== undefined && foldName(n) === name));
-            if (name !== "" && same.length === 1)
+            const same = name === "" ? [] : book.authors.filter((a) => isCalled(a, name));
+            if (same.length === 1)
                 return personAnswer(same[0]);
             break;
         }

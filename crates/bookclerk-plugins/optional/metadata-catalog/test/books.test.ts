@@ -5,8 +5,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { asksOf, foldName, lookup, passages, person } from "../src/books.ts";
-import { PATHS, catalogId, coverOf, normalizeIsbn, parseRows } from "../src/protocol.ts";
+import { asksOf, foldName, lookup, passages, person, search } from "../src/books.ts";
+import {
+  PATHS,
+  TITLE_SCHEME,
+  catalogId,
+  coverOf,
+  normalizeIsbn,
+  normalizeTitle,
+  parseRows,
+  titleKey,
+} from "../src/protocol.ts";
 import { fixture, lookupParams, service } from "./support/service.ts";
 
 /** The ISBN of the book the fixtures are about. */
@@ -153,6 +162,91 @@ test("asks are distinct, editions first, and capped", () => {
   assert.equal(normalizeIsbn("0593135202"), ISBN);
 });
 
+/**
+ * Search params as the host sends them to a provider without an account.
+ *
+ * @param title - The title.
+ * @param author - The author's name, if known.
+ * @returns The params.
+ */
+function searchParams(title: string, author?: string): Parameters<typeof search>[1] {
+  const { credential } = lookupParams([]);
+  return { title, ...(author === undefined ? {} : { author }), credential };
+}
+
+test("search finds a work by title and author without sending either", async () => {
+  const { client, seen } = service();
+  const found = await search(client, searchParams("Project Hail Mary!", "Weir, Andy"));
+  assert.equal(found.length, 1);
+  assert.equal(found[0]?.title, "Project Hail Mary");
+  assert.equal(found[0]?.description, "Description 5.");
+  assert.deepEqual(found[0]?.identifiers, [], "a likeness is not an identity");
+  assert.equal(found[0]?.credits[0]?.name, "Andy Weir");
+  assert.deepEqual(
+    seen.map((s) => s.path),
+    [PATHS.session, PATHS.lookup, PATHS.records, PATHS.records],
+  );
+  const prefix = Object.keys(fixture("titles").rows as object)[0];
+  assert.deepEqual(seen[1]?.prefixes, [prefix]);
+  // The wanted title's work and author go out among those of its run.
+  assert.ok((seen[2]?.prefixes.length ?? 0) >= 4);
+  assert.equal(seen[3]?.prefixes.length, seen[2]?.prefixes.length);
+  for (const request of seen)
+    for (const sent of request.prefixes) assert.match(sent, /^[0-9a-f]{5}$/);
+});
+
+test("search answers nothing without the right author", async () => {
+  const { client, seen } = service();
+  assert.deepEqual(await search(client, searchParams("Project Hail Mary")), []);
+  assert.deepEqual(await search(client, searchParams("--", "Andy Weir")), []);
+  assert.equal(seen.length, 0, "a title alone names no book");
+  assert.deepEqual(await search(client, searchParams("Project Hail Mary", "Ann Leckie")), []);
+  const before = seen.length;
+  assert.deepEqual(await search(client, searchParams("No Such Title", "Andy Weir")), []);
+  assert.equal(seen.length, before + 1);
+});
+
+test("search reads a common title's works in parts and puts the fullest first", async () => {
+  const cid = (i: number): string => i.toString(16).padStart(5, "0").padEnd(32, "0");
+  const key = (await titleKey("Poems")) ?? "";
+  const prefix = key.slice(0, 5);
+  const { client, seen } = service((s) => {
+    if (s.path === PATHS.lookup)
+      return Response.json({
+        rows: { [prefix]: Array.from({ length: 200 }, (_, i) => [key, TITLE_SCHEME, cid(i + 1)]) },
+      });
+    if (s.path !== PATHS.records) return undefined;
+    const author = catalogId("P", cid(0xfffff));
+    return Response.json({
+      records: Object.fromEntries(
+        s.prefixes.map((p) => [
+          p,
+          p === "fffff"
+            ? [{ id: author, type: "person", data: { name: "A. Poet" }, resolved: {} }]
+            : [
+                {
+                  id: catalogId("W", p.padEnd(32, "0")),
+                  type: "work",
+                  data: {
+                    title: "Poems",
+                    authors: [author],
+                    ...(p === "00063" ? { subjects: ["Verse"] } : {}),
+                  },
+                },
+              ],
+        ]),
+      ),
+    });
+  });
+  const found = await search(client, { ...searchParams("Poems", "A Poet"), limit: 2 });
+  assert.equal(found.length, 2);
+  assert.deepEqual(found[0]?.genres, [{ path: [{ name: "Verse" }] }]);
+  assert.deepEqual(
+    seen.slice(2).map((s) => s.prefixes.length),
+    [50, 50, 50, 1],
+  );
+});
+
 test("passages answers the work's plot with its credit", async () => {
   const { client, seen } = service();
   const answer = await passages(client, {
@@ -274,6 +368,16 @@ test("a wanted record in a part cut short is a failure to try again", async () =
       `request ${step}`,
     );
   }
+});
+
+test("titles fold to the index's spelling", () => {
+  assert.equal(normalizeTitle("The Café & Æther"), "cafe and aether");
+  assert.equal(normalizeTitle("The"), "the");
+  assert.equal(normalizeTitle("!?"), undefined);
+  // A long title is cut at a word, and never inside a character.
+  assert.equal(normalizeTitle(`${"x".repeat(498)} yz`), "x".repeat(498));
+  assert.equal(normalizeTitle(`x${"𝕏".repeat(1500)}`)?.length, 500);
+  assert.equal(normalizeTitle(`x${"𠀀".repeat(1500)}`)?.length, 499);
 });
 
 test("names compare by their letters", () => {

@@ -144,6 +144,103 @@ async function hash128(text) {
 export function indexKey(id) {
     return hash128(`${id.scheme}:${id.value}`);
 }
+/** Scheme code of the exact key of a title, in the same index. */
+export const TITLE_SCHEME = 16;
+/** Longest normalized title, in UTF-16 code units; longer ones are cut at a word. */
+const MAX_NAME = 500;
+/** Longest text read before normalizing; the rest is ignored. */
+const MAX_INPUT = 4 * MAX_NAME;
+/** Letters that NFKD leaves whole, spelled out. */
+const FOLDS = {
+    ß: "ss",
+    æ: "ae",
+    œ: "oe",
+    ø: "o",
+    đ: "d",
+    ð: "d",
+    ł: "l",
+    þ: "th",
+    ı: "i",
+    ς: "σ",
+};
+/**
+ * Leading articles dropped while more words follow. Dropping one by mistake
+ * only adds candidates, which the caller checks against the full record.
+ */
+const ARTICLES = new Set([
+    "the",
+    "a",
+    "an",
+    "le",
+    "la",
+    "les",
+    "l",
+    "el",
+    "los",
+    "las",
+    "der",
+    "die",
+    "das",
+]);
+/**
+ * Cuts text to at most `max` code units without splitting a surrogate pair.
+ *
+ * @param text - Any string.
+ * @param max - Most code units.
+ * @returns The cut string.
+ */
+function cap(text, max) {
+    if (text.length <= max)
+        return text;
+    const code = text.charCodeAt(max - 1);
+    return text.slice(0, code >= 0xd800 && code <= 0xdbff ? max - 1 : max);
+}
+/**
+ * A title in the one spelling the catalog's index hashes: accents, case and
+ * punctuation folded away, `&` read as "and", leading articles dropped.
+ *
+ * @param text - A title.
+ * @returns Lowercase words separated by single spaces, or `undefined` when
+ *   nothing is left.
+ */
+export function normalizeTitle(text) {
+    let s = cap(text, MAX_INPUT)
+        .normalize("NFKD")
+        .replace(/\p{M}+/gu, "")
+        .toLowerCase();
+    s = s.replace(/[ßæœøđðłþıς]/g, (c) => FOLDS[c] ?? c);
+    // Folding can leave combining marks or new decompositions behind.
+    s = s
+        .normalize("NFKD")
+        .replace(/\p{M}+/gu, "")
+        .replace(/&/g, " and ")
+        .replace(/[^\p{L}\p{N}]+/gu, " ")
+        .trim();
+    if (s.length > MAX_NAME) {
+        s = cap(s, MAX_NAME);
+        const space = s.lastIndexOf(" ");
+        if (space > 0)
+            s = s.slice(0, space);
+    }
+    if (s === "")
+        return undefined;
+    const words = s.split(" ");
+    while (words.length > 1 && ARTICLES.has(words[0] ?? ""))
+        words.shift();
+    return words.join(" ");
+}
+/**
+ * The index key of a title. Only its prefix is ever sent, so the catalog
+ * does not see the title.
+ *
+ * @param title - A title.
+ * @returns 32 lowercase hex digits, or `undefined` when the title has no
+ *   letter or digit.
+ */
+export async function titleKey(title) {
+    const normalized = normalizeTitle(title);
+    return normalized === undefined ? undefined : hash128(`name:title:${normalized}`);
+}
 /** Crockford base32 alphabet of catalog ids (no I, L, O, U). */
 const ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 /**

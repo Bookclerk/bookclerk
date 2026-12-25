@@ -252,6 +252,9 @@ edition. So the `catalog` plugin follows two rules:
   steps the Worker can tell the run, not the book in it. A bucket with
   fewer than four rows is read whole, so there the cover is smaller.
 
+A person whom no known book leads to is the exception: their record is
+read alone, by the id an earlier answer gave.
+
 The rules hide a book from what one book's requests say. They do not hide
 a pattern across books: a Worker that kept requests and compared them, by
 key within an hour or by IP address for longer, could notice that two
@@ -842,8 +845,11 @@ The read side is built
 ASIN and Open Library id, `passages` from the plots and `person` from the
 bios. It answers no `editions` yet, because a group must name its work and
 the contract has no scheme for a catalog id; those schemes, and vectors
-taken from the catalog, come next. It answers no `search`, since the names
-route would see the title. The plugin ships its own copy of the
+taken from the catalog, come next. `search` answers a title and author through the title's exact key in the
+lookup route, not the names route, which would see the title: the plugin
+reads the works of a run of at least four titles, compares the author
+itself, and returns records without identifiers, so a match fills gaps and
+never decides that two works are one. The plugin ships its own copy of the
 normalization, id and sign-in rules, and
 `tools/catalog/plugin-contract.test.ts` holds the two sides together.
 

@@ -47,7 +47,10 @@ export function service(
   change: (seen: Seen, count: number) => Response | undefined = () => undefined,
   options: Partial<ClientOptions> = {},
 ): { client: CatalogClient; seen: Seen[] } {
-  const rows = fixture("lookup").rows as Record<string, unknown>;
+  const rows = Object.assign(
+    {},
+    ...["lookup", "titles"].map((name) => fixture(name).rows),
+  ) as Record<string, unknown>;
   const records = Object.assign(
     {},
     ...["editions", "works", "people"].map((name) => fixture(name).records),

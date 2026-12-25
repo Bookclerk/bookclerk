@@ -17,10 +17,11 @@ import {
   type MetadataPerson,
   type MetadataPersonParams,
   type MetadataRecord,
+  type MetadataSearchParams,
   type PluginDescribe,
 } from "@bookclerk/plugin-sdk/workerd";
 import type { Env } from "../bookclerk-configuration.js";
-import { lookup, passages, person } from "./books.ts";
+import { lookup, passages, person, search } from "./books.ts";
 import { CatalogClient } from "./client.ts";
 import { ProviderFailure } from "./protocol.ts";
 
@@ -67,6 +68,17 @@ export class Metadata extends MetadataEntrypoint<Env> {
    */
   override lookup(params: MetadataLookupParams): Promise<MetadataRecord[]> {
     return guarded(() => lookup(client, params));
+  }
+
+  /**
+   * The works that carry a title and have an author of the given name.
+   *
+   * @param params - Title, author and result cap; the language and
+   *   marketplace change nothing.
+   * @returns Matching records without identifiers; none when no author is given.
+   */
+  override search(params: MetadataSearchParams): Promise<MetadataRecord[]> {
+    return guarded(() => search(client, params));
   }
 
   /**

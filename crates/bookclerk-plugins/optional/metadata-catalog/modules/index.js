@@ -6,7 +6,7 @@
  * connection and adapts typed failures to `PluginError`.
  */
 import { BookclerkEntrypoint, MetadataEntrypoint, PluginError, } from "@bookclerk/plugin-sdk/workerd";
-import { lookup, passages, person } from "./books.js";
+import { lookup, passages, person, search } from "./books.js";
 import { CatalogClient } from "./client.js";
 import { ProviderFailure } from "./protocol.js";
 /** The isolate's connection, so its calls share one sign-in. */
@@ -49,6 +49,16 @@ export class Metadata extends MetadataEntrypoint {
      */
     lookup(params) {
         return guarded(() => lookup(client, params));
+    }
+    /**
+     * The works that carry a title and have an author of the given name.
+     *
+     * @param params - Title, author and result cap; the language and
+     *   marketplace change nothing.
+     * @returns Matching records without identifiers; none when no author is given.
+     */
+    search(params) {
+        return guarded(() => search(client, params));
     }
     /**
      * The work's plot summary in English.

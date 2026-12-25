@@ -445,12 +445,12 @@ otherwise takes three.
 
 | Plugin | Answers | Reaches |
 | --- | --- | --- |
-| `catalog` | Lookups by ISBN, ASIN or Open Library edition or work id; English plot summaries; English biographies of authors | `api.bookclerk.app` |
+| `catalog` | Lookups by ISBN, ASIN or Open Library edition or work id; searches by title and author; English plot summaries; English biographies of authors | `api.bookclerk.app` |
 
 It is built so that looking a book up does not tell the catalog which
 book it is:
 
-- It sends only the first 20 bits of a hash of the identifier. The
+- It sends only the first 20 bits of a hash of the identifier or title. The
   catalog answers with every book whose hash starts that way, about a
   hundred, and the plugin picks yours on your machine.
 - What a book links to (its work, its authors) is read together with the
@@ -463,7 +463,9 @@ book it is:
 
 Most store identifiers of audiobooks are not in Open Library, so for now
 expect the catalog to know few books by ASIN and more by their print or
-ebook ISBN.
+ebook ISBN. A book without an ISBN is searched by its title and author
+instead, and what is found only fills in missing details: it never decides
+that two books are the same.
 
 What the catalog can still see is your server's IP address, when it
 asked, and which group of books each request was about. It keeps none of

@@ -3902,7 +3902,9 @@ only throw the guest's own `ProviderFailure`.
   rules, restated.
 
 `tools/catalog/plugin-contract.test.ts` also drives the guest's client
-against the Worker's code and pins the answers these tests replay.
+against the Worker's code, pins the answers these tests replay and checks
+the guest's title normalization against the Worker's on mutated seeds of
+`corpus/names/`.
 
 ### Audiobookshelf guest
 

@@ -14,6 +14,7 @@ import * as plugin from "../../crates/bookclerk-plugins/optional/metadata-catalo
 import fixtureEditions from "../../crates/bookclerk-plugins/optional/metadata-catalog/test/fixtures/editions.json" with { type: "json" };
 import fixtureLookup from "../../crates/bookclerk-plugins/optional/metadata-catalog/test/fixtures/lookup.json" with { type: "json" };
 import fixturePeople from "../../crates/bookclerk-plugins/optional/metadata-catalog/test/fixtures/people.json" with { type: "json" };
+import fixtureTitles from "../../crates/bookclerk-plugins/optional/metadata-catalog/test/fixtures/titles.json" with { type: "json" };
 import fixtureWorks from "../../crates/bookclerk-plugins/optional/metadata-catalog/test/fixtures/works.json" with { type: "json" };
 import { importSecret, verifyToken } from "./access.ts";
 import {
@@ -28,12 +29,13 @@ import { formatId, openLibraryPersonId, openLibraryWorkId, parseId } from "./ids
 import { MAX_LOOKUPS } from "./lookup-request.ts";
 import { nameFiles, RECORD_LAYOUT, type NameFile } from "./name-files.ts";
 import { nameFilePath } from "./name-import.ts";
+import { NAME_KINDS, nameKeys, normalizeName } from "./names.ts";
 import { buildNameRun, type EntryKind, type NameEntry } from "./name-runs.ts";
 import { writeIndexFile, type IndexRow } from "./parquet-index.ts";
 import { LINK_NAME, RECORD_KINDS, recordKey } from "./records.ts";
 import { SESSION_SECONDS, SESSION_WORK_BITS, sessionKeyId, sessionText } from "./session.ts";
 import { BLOCK, indexPath, MANIFEST_KEY } from "./storage.ts";
-import { rng } from "./test-support/fuzz.ts";
+import { mutate, rng, seeds } from "./test-support/fuzz.ts";
 import { memoryBucket } from "./test-support/memory-bucket.ts";
 import { FACTS_MANIFEST_KEY } from "./wikidata-facts.ts";
 import {
@@ -60,6 +62,9 @@ const FACTS_GENERATION = "wd-2026-12-02";
 
 /** The wanted book's ISBN. */
 const ISBN = "9780593135204";
+
+/** The wanted book's title. */
+const TITLE = "Project Hail Mary";
 
 /** How many editions share the wanted ISBN's prefix. */
 const NEIGHBOURS = 9;
@@ -97,31 +102,46 @@ function articleText(what: string, i: number): string {
 }
 
 /**
- * Publishes nine books whose ISBN keys share one prefix.
+ * Publishes nine books whose ISBN keys share one prefix and whose title
+ * keys share another.
  *
  * @returns The catalog.
  */
 async function publish(): Promise<Published> {
   const rand = rng(11);
-  const random16 = (): Uint8Array =>
-    Uint8Array.from({ length: 16 }, () => Math.floor(rand() * 256));
+  const titleRand = rng(12);
+  const random16 = (from = rand): Uint8Array =>
+    Uint8Array.from({ length: 16 }, () => Math.floor(from() * 256));
   const wantedKey = await indexKey({ scheme: "isbn", value: ISBN });
+  const [titleKey] = await nameKeys("title", TITLE);
+  assert.ok(titleKey !== undefined);
+  /** Another key under the prefix of `like`. */
+  const beside = (like: Uint8Array, from: () => number): Uint8Array => {
+    const key = random16(from);
+    key.set(like.subarray(0, 2));
+    key[2] = ((like[2] ?? 0) & 0xf0) | ((key[2] ?? 0) & 0x0f);
+    return key;
+  };
   const books: MadeBook[] = [];
   const rows: IndexRow[] = [];
+  const titleRows: IndexRow[] = [];
   const entries: NameEntry[] = [];
   const facts: NameEntry[] = [];
   for (let i = 0; i < NEIGHBOURS; i++) {
     const wanted = i === WANTED;
     const book = { edition: random16(), work: `OL${100 + i}W`, author: `OL${200 + i}A` };
     books.push(book);
-    let key = wantedKey;
-    if (!wanted) {
-      key = random16();
-      key.set(wantedKey.subarray(0, 2));
-      key[2] = ((wantedKey[2] ?? 0) & 0xf0) | ((key[2] ?? 0) & 0x0f);
-    }
-    rows.push({ key, scheme: SCHEMES.isbn, cid: book.edition });
+    rows.push({
+      key: wanted ? wantedKey : beside(wantedKey, rand),
+      scheme: SCHEMES.isbn,
+      cid: book.edition,
+    });
     const work = await openLibraryWorkId(book.work);
+    titleRows.push({
+      key: wanted ? titleKey.key : beside(titleKey.key, titleRand),
+      scheme: NAME_KINDS.title,
+      cid: work.bytes,
+    });
     const author = await openLibraryPersonId(book.author);
     const entry = (id: Uint8Array, kind: EntryKind, data: unknown): NameEntry => ({
       key: recordKey(id),
@@ -131,7 +151,7 @@ async function publish(): Promise<Published> {
     });
     entries.push(
       entry(book.edition, RECORD_KINDS.edition, {
-        title: wanted ? "Project Hail Mary" : `Neighbour ${i}`,
+        title: wanted ? TITLE : `Neighbour ${i}`,
         ...(wanted ? { subtitle: "A Novel" } : {}),
         publishers: ["Ballantine Books"],
         published: "May 4, 2021",
@@ -150,7 +170,7 @@ async function publish(): Promise<Published> {
         ],
       }),
       entry(work.bytes, RECORD_KINDS.work, {
-        title: wanted ? "Project Hail Mary" : `Neighbour ${i}`,
+        title: wanted ? TITLE : `Neighbour ${i}`,
         authors: [formatId(author)],
         subjects: ["Astronauts"],
       }),
@@ -178,11 +198,19 @@ async function publish(): Promise<Published> {
       entry(author.bytes, RECORD_KINDS.personBio, { text: articleText("Biography", i), ...credit }),
     );
   }
-  rows.sort((a, b) => compareBytes(a.key, b.key));
   const objects = new Map<string, Uint8Array>();
-  const shard = indexShard(wantedKey);
-  const index = new Uint8Array(writeIndexFile(rows, 500));
-  objects.set(indexPath(GENERATION, shard), index);
+  const indexSizes = Array.from({ length: INDEX_SHARDS }, () => 0);
+  for (const [key, list] of [
+    [wantedKey, rows],
+    [titleKey.key, titleRows],
+  ] as const) {
+    const shard = indexShard(key);
+    assert.equal(indexSizes[shard], 0, "the two prefixes fall in different files");
+    list.sort((a, b) => compareBytes(a.key, b.key));
+    const index = new Uint8Array(writeIndexFile(list, 500));
+    objects.set(indexPath(GENERATION, shard), index);
+    indexSizes[shard] = index.length;
+  }
   const recordFiles = (list: NameEntry[], pathOf: (part: number) => string): NameFile[] =>
     [...nameFiles(buildNameRun(list), 1000, undefined, RECORD_LAYOUT)].map(
       ({ first, bytes }, i) => {
@@ -197,7 +225,7 @@ async function publish(): Promise<Published> {
     json({
       version: 1,
       generation: GENERATION,
-      indexSizes: Array.from({ length: INDEX_SHARDS }, (_, i) => (i === shard ? index.length : 0)),
+      indexSizes,
       names: { names: [], sounds: [] },
       records: recordFiles(entries, (part) => nameFilePath(GENERATION, "records", 0, part)),
     }),
@@ -305,6 +333,22 @@ describe("the catalog plugin's client", () => {
     );
   });
 
+  it("normalizes and hashes titles as the import does", async () => {
+    assert.equal(plugin.TITLE_SCHEME, NAME_KINDS.title);
+    const rand = rng(23);
+    const corpus = seeds("names").map(([, text]) => text);
+    const samples = [...corpus, "The A", "&", "", "x".repeat(499) + " yz", "😀".repeat(1200)];
+    for (let i = 0; i < 2000; i++) {
+      const raw = samples[i % samples.length] ?? "";
+      const text =
+        i < samples.length ? raw : mutate(rand, raw, [" ", "&", "The ", "ß", "́", "\ud83d"]);
+      assert.equal(plugin.normalizeTitle(text), normalizeName(text), JSON.stringify(text));
+      if (i >= 200) continue;
+      const [theirs] = await nameKeys("title", text);
+      assert.equal(await plugin.titleKey(text), theirs && recordKey(theirs.key));
+    }
+  });
+
   it("signs in and reads what its unit tests replay", async () => {
     const { deps, books } = await publish();
     const seen: string[] = [];
@@ -365,8 +409,23 @@ describe("the catalog plugin's client", () => {
     assert.equal(author?.name, "Andy Weir");
     assert.equal(author?.bio?.text, articleText("Biography", WANTED));
 
+    const titleKey = await plugin.titleKey(TITLE);
+    assert.ok(titleKey !== undefined);
+    const titled = await client.rows(titleKey);
+    assert.equal(titled.length, NEIGHBOURS);
+    assert.equal(
+      titled.find((r) => r.key === titleKey && r.scheme === plugin.TITLE_SCHEME)?.cid,
+      plugin.catalogIdHex(work?.id ?? "", "W"),
+    );
+
     // One sign-in, and every read counted against its key.
-    assert.deepEqual(seen, [key, key, key, key]);
-    assert.deepEqual(bodies, [fixtureLookup, fixtureEditions, fixtureWorks, fixturePeople]);
+    assert.deepEqual(seen, [key, key, key, key, key]);
+    assert.deepEqual(bodies, [
+      fixtureLookup,
+      fixtureEditions,
+      fixtureWorks,
+      fixturePeople,
+      fixtureTitles,
+    ]);
   });
 });
