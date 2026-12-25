@@ -2813,6 +2813,13 @@ The tests and corpora live in `tools/diagnostics-collector/`.
   - Oracle: exactly the string `fileId`s of the entries whose `fileName`
     is the object's key, in order, and more to read exactly when
     `nextFileName` is that key and `nextFileId` a string.
+- **Sender's network** (`clientNetwork` in `client-network.ts`). The
+  address in `CF-Connecting-IP` picks the per-minute limit a request to an
+  open route counts against.
+  - Test and corpus: `client-network.fuzz.test.ts`, `corpus/client_network/`.
+  - Oracle: a reader that splits the address by hand names the same network,
+    everything it can't read is `unknown`, and every spelling of one IPv6
+    address gets one key.
 - **Hosted demo run event** (`parseDemoRunEvent` in `demo-runs.ts`). It is
   the value the demo Worker passes to the collector's `DemoRuns`
   entrypoint over its service binding (no public route), and decides what
@@ -3380,9 +3387,12 @@ inputs live in `tools/demo/src/routes.ts`, `src/inputs.ts`,
   `cookie/`. Oracle: the session cookie is found exactly when a separate
   walk finds a well-formed `__Host-demo`, and no `__Host-` or `__Secure-`
   cookie is forwarded.
-- **Sign-in page routing** (`signInPageToken`, `routedSession`). A store's
-  sign-in page sends its requests without the demo's cookies, so its path's
-  token picks the session. Corpus `sign_in_path/`. Oracle: the token is
+- **Sign-in page routing** (`signInPageToken`, `loadsDocument`,
+  `routedSession`). A store's sign-in page sends its requests without the
+  demo's cookies, so its path's token picks the session, and the
+  `Sec-Fetch-*` headers say whether a document may load. Corpora
+  `sign_in_path/` and `sign_in_fetch/`. Oracle: a request is a page's part
+  only with exactly one mode that parts use and no document destination; the token is
   exactly a separate walk's 32-lowercase-hex first segment after the
   mount, and over random request sequences (paths, cookies, times) a
   request without a cookie reaches only the session whose cookie request

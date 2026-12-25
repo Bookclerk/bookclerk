@@ -17,6 +17,9 @@ import type { RateLimiter } from "./env.ts";
  */
 export const BURST_SHARE = 0.25;
 
+/** A dotted IPv4 address: four numbers up to 255, without leading zeros. */
+const IPV4 = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?!$)|$)){4}$/;
+
 /** How many 16-bit groups of an IPv6 address name a network: a /48, the size one site is given. */
 const NETWORK_GROUPS = 3;
 
@@ -31,7 +34,7 @@ const NETWORK_GROUPS = 3;
  */
 export function clientNetwork(address: string | null): string {
   if (address === null) return "unknown";
-  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(address)) return address;
+  if (IPV4.test(address)) return address;
   if (!/^[0-9a-f:.]{2,45}$/i.test(address) || !address.includes(":")) return "unknown";
   let host: string;
   try {
