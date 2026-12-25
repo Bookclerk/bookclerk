@@ -146,6 +146,8 @@ export type Manifest = {
     encoding?: string;
     /** Default metrics temporality: `cumulative` (default) or `delta`. */
     temporality?: string;
+    /** Buckets of the histograms it receives: `explicit` (default) or `exponential`. */
+    histograms?: string;
     /** Largest batch body in bytes (65536 to 491520; default 491520). */
     max_batch_bytes?: number;
     /** Most records in one batch (1 to 100000; default 10000). */
@@ -1163,6 +1165,7 @@ const OBSERVABILITY_KEYS = new Set([
   "signals",
   "encoding",
   "temporality",
+  "histograms",
   "max_batch_bytes",
   "max_batch_records",
   "max_record_bytes",
@@ -1266,6 +1269,15 @@ function validateObservability(m: Manifest): void {
     table.temporality !== "delta"
   ) {
     throw new Error('plugin.toml: `[observability].temporality` must be "cumulative" or "delta"');
+  }
+  if (
+    table.histograms != null &&
+    table.histograms !== "explicit" &&
+    table.histograms !== "exponential"
+  ) {
+    throw new Error(
+      'plugin.toml: `[observability].histograms` must be "explicit" or "exponential"',
+    );
   }
   const batchBytes = observabilityNumber(table, "max_batch_bytes", MAX_OBSERVABILITY_BATCH_BYTES);
   if (batchBytes < 65536 || batchBytes > MAX_OBSERVABILITY_BATCH_BYTES) {

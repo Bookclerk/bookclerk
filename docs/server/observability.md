@@ -295,9 +295,8 @@ endpoint, metrics to its metrics ingestion endpoint.
 
 Logs go to the `Microsoft-OTLP-Logs` stream and spans to
 `Microsoft-OTLP-Traces`. Metrics are sent as deltas, which Application
-Insights requires. Duration histograms keep explicit buckets: they
-reach the rule's tables, but Application Insights' prebuilt dashboards
-read exponential histograms only. A signal whose endpoint is not set
+Insights requires, and histograms as exponential histograms, the only
+kind its prebuilt dashboards read. A signal whose endpoint is not set
 fails its batches, so leave the destination out of that signal's list;
 the plugin's health check names the signals it sends.
 
