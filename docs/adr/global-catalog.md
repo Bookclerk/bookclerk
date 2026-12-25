@@ -245,15 +245,18 @@ edition. So the `catalog` plugin follows two rules:
 - It asks by one identifier of a book at a time, and by another only when
   the first is unknown. Later calls for the same book's plot or author
   repeat the lookup's requests instead of reading that one record alone.
-- Before it reads the record behind a row, it cuts the answered rows into
+- Before it reads the record behind a row, it cuts the answered rows of
+  the same kind (identifiers of editions, or titles) into
   fixed runs of at least four, in key order, and reads the records, works
   and authors of the whole run. Every row of a run leads to the same
   requests, so repeated lookups do not narrow it down. Across one book's
   steps the Worker can tell the run, not the book in it. A bucket with
   fewer than four rows is read whole, so there the cover is smaller.
 
-A person whom no known book leads to is the exception: their record is
-read alone, by the id an earlier answer gave.
+Two cases stay weaker. A person whom no known book leads to is read alone,
+by the id an earlier answer gave. And a book searched by its title because
+it had no ISBN, then asked for by an ASIN the catalog does know, goes out
+in two different runs that share only that book.
 
 The rules hide a book from what one book's requests say. They do not hide
 a pattern across books: a Worker that kept requests and compared them, by
@@ -848,8 +851,8 @@ the contract has no scheme for a catalog id; those schemes, and vectors
 taken from the catalog, come next. `search` answers a title and author through the title's exact key in the
 lookup route, not the names route, which would see the title: the plugin
 reads the works of a run of at least four titles, compares the author
-itself, and returns records without identifiers, so a match fills gaps and
-never decides that two works are one. The plugin ships its own copy of the
+itself, and returns records without identifiers or person ids, so a match fills
+gaps and never decides that two works, or two people, are one. The plugin ships its own copy of the
 normalization, id and sign-in rules, and
 `tools/catalog/plugin-contract.test.ts` holds the two sides together.
 

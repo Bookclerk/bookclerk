@@ -5,7 +5,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { asksOf, foldName, lookup, passages, person, search } from "../src/books.ts";
+import {
+  MAX_SEARCH_WORKS,
+  worksEach,
+  asksOf,
+  foldName,
+  lookup,
+  passages,
+  person,
+  search,
+} from "../src/books.ts";
 import {
   PATHS,
   TITLE_SCHEME,
@@ -178,10 +187,12 @@ test("search finds a work by title and author without sending either", async () 
   const { client, seen } = service();
   const found = await search(client, searchParams("Project Hail Mary!", "Weir, Andy"));
   assert.equal(found.length, 1);
-  assert.equal(found[0]?.title, "Project Hail Mary");
+  assert.equal(found[0]?.title, "Project Hail Mary!", "the title the index has for it");
   assert.equal(found[0]?.description, "Description 5.");
   assert.deepEqual(found[0]?.identifiers, [], "a likeness is not an identity");
-  assert.equal(found[0]?.credits[0]?.name, "Andy Weir");
+  assert.deepEqual(found[0]?.credits, [
+    { name: "Andy Weir", role: "author", level: "roleDefault" },
+  ]);
   assert.deepEqual(
     seen.map((s) => s.path),
     [PATHS.session, PATHS.lookup, PATHS.records, PATHS.records],
@@ -230,7 +241,7 @@ test("search reads a common title's works in parts and puts the fullest first", 
                   data: {
                     title: "Poems",
                     authors: [author],
-                    ...(p === "00063" ? { subjects: ["Verse"] } : {}),
+                    ...(p === "00055" ? { subjects: ["Verse"] } : {}),
                   },
                 },
               ],
@@ -243,8 +254,11 @@ test("search reads a common title's works in parts and puts the fullest first", 
   assert.deepEqual(found[0]?.genres, [{ path: [{ name: "Verse" }] }]);
   assert.deepEqual(
     seen.slice(2).map((s) => s.prefixes.length),
-    [50, 50, 50, 1],
+    [50, 50, 1],
   );
+  assert.equal(worksEach([200, 1, 1, 1]), 97);
+  assert.equal(worksEach([200, 300, 1, 1]), 49);
+  assert.equal(worksEach([1, 1, 1, 1]), MAX_SEARCH_WORKS);
 });
 
 test("passages answers the work's plot with its credit", async () => {
@@ -330,6 +344,25 @@ test("an author is found through a book, a narrator is not", async () => {
   assert.equal(seen.length, before);
 });
 
+test("rows of names under the prefix are no cover for an edition", async () => {
+  const answer = fixture("lookup");
+  const [prefix, rows] = Object.entries(answer.rows as Record<string, unknown[]>)[0] ?? ["", []];
+  const names = Array.from({ length: 9 }, (_, i) => [
+    prefix.padEnd(31, "7") + String(i),
+    TITLE_SCHEME + (i % 6),
+    String(i).repeat(32),
+  ]);
+  const plain = service();
+  const mixed = service((s) =>
+    s.path === PATHS.lookup
+      ? Response.json({ rows: { [prefix]: [...names, ...rows] } })
+      : undefined,
+  );
+  const params = lookupParams([{ scheme: "isbn", value: ISBN }]);
+  assert.deepEqual(await lookup(mixed.client, params), await lookup(plain.client, params));
+  assert.deepEqual(mixed.seen, plain.seen);
+});
+
 test("later calls about a book send what its lookup sent", async () => {
   const { client, seen } = service();
   const identifiers = [
@@ -384,6 +417,7 @@ test("names compare by their letters", () => {
   assert.equal(foldName("Tolkien, J. R. R."), foldName("J.R.R. Tolkien"));
   assert.equal(foldName("Émile Zola"), foldName("Emile Zola"));
   assert.notEqual(foldName("Andy Weir"), foldName("Andrew Weir"));
+  assert.equal(foldName("Jo Nesbø"), foldName("Jo Nesbo"));
   assert.equal(foldName(" - "), "");
 });
 

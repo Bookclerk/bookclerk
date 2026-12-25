@@ -16,7 +16,8 @@ the [global catalog ADR](../../../../docs/adr/global-catalog.md).
   credit's `storeContributorId` is the person's catalog id.
 - `search`: works by title and author. The title's hash is looked up in the
   same index, the author is compared here, and the records name no
-  identifier: a likeness fills gaps and never joins two works.
+  identifier and no person id: a likeness fills gaps and never joins two
+  works or two people.
 - `passages`: the plot section of the work's English Wikipedia article.
 - `person`: the introduction of the person's English Wikipedia article. An
   author is found through one of their books, by catalog id, Open Library id

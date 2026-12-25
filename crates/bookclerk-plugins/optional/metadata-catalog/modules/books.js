@@ -9,7 +9,7 @@
  * and every call about a book goes through the same steps, so a later call
  * for its plot or its author sends what the lookup sent and adds nothing.
  */
-import { ARTICLE_LICENCE, MAX_PREFIXES, SCHEMES, TITLE_SCHEME, catalogId, catalogIdHex, coverOf, indexKey, normalizeAsin, normalizeIsbn, normalizeOlid, openLibraryCatalogId, titleKey, } from "./protocol.js";
+import { ARTICLE_LICENCE, FIRST_NAME_SCHEME, MAX_PREFIXES, SCHEMES, TITLE_SCHEME, catalogId, catalogIdHex, coverOf, foldLetters, indexKey, normalizeAsin, normalizeIsbn, normalizeOlid, openLibraryCatalogId, titleKey, } from "./protocol.js";
 /** Most identifiers of editions one call tries, each on its own. */
 export const MAX_EDITION_TRIES = 2;
 /** Edition identifiers in the order they are tried: the likeliest known first. */
@@ -17,12 +17,13 @@ const TRY_ORDER = ["olid", "isbn", "asin"];
 /** Most authors read of one book. */
 export const MAX_AUTHORS = 6;
 /**
- * Most works one search reads, over all the titles of its run: three
- * requests' worth.
+ * Most works one search reads, over all the titles of its run: two
+ * requests' worth, so a whole search takes at most five requests and ends
+ * well before the host stops waiting.
  */
-export const MAX_SEARCH_WORKS = 3 * MAX_PREFIXES;
+export const MAX_SEARCH_WORKS = 2 * MAX_PREFIXES;
 /** Most authors one search reads, over all the works of its run. */
-export const MAX_SEARCH_AUTHORS = 3 * MAX_PREFIXES;
+export const MAX_SEARCH_AUTHORS = 2 * MAX_PREFIXES;
 /** Records a search returns when the host names no cap. */
 const DEFAULT_SEARCH_LIMIT = 5;
 /** Language of the catalog's plots and biographies. */
@@ -92,7 +93,8 @@ export async function findBook(client, ask, people) {
     let works;
     if (ask.kind === "edition") {
         const key = await indexKey(ask.id);
-        const rows = await client.rows(key);
+        // Rows of names share the prefixes; one of them would be no cover here.
+        const rows = (await client.rows(key)).filter((r) => r.scheme < FIRST_NAME_SCHEME);
         const at = rows.findIndex((r) => r.key === key && r.scheme === SCHEMES[ask.id.scheme]);
         const row = rows[at];
         if (row === undefined)
@@ -156,7 +158,8 @@ function hostIdentifiers(ids) {
  *
  * @param book - The book.
  * @param ask - The identifier it was asked by; none for a book found by its
- *   title, whose record then names no identifier.
+ *   title. That is a likeness, so its record then names no identifier and
+ *   its credits no person id: the host joins people who share one.
  * @returns The record, or `undefined` when the catalog has no title for it.
  */
 export function recordOf(book, ask) {
@@ -185,7 +188,14 @@ export function recordOf(book, ask) {
         identifiers,
         credits: book.authors.flatMap((a) => a.name === undefined
             ? []
-            : [{ name: a.name, role: "author", level: "roleDefault", storeContributorId: a.id }]),
+            : [
+                {
+                    name: a.name,
+                    role: "author",
+                    level: "roleDefault",
+                    ...(ask === undefined ? {} : { storeContributorId: a.id }),
+                },
+            ]),
         seriesEntries: (series ?? []).map((s) => s.place === undefined ? { name: s.name } : { name: s.name, position: s.place }),
         genres: (genres ?? []).map((name) => ({ path: [{ name }] })),
     };
@@ -287,6 +297,25 @@ function fullness(work) {
     ].filter(Boolean).length;
 }
 /**
+ * How many works of each title a search reads, so that together they stay
+ * within {@link MAX_SEARCH_WORKS}: what titles with few works leave unused
+ * goes to those with many.
+ *
+ * @param counts - Works of each title of a run.
+ * @returns The most works to read of one title.
+ */
+export function worksEach(counts) {
+    let left = MAX_SEARCH_WORKS;
+    const ascending = [...counts].sort((a, b) => a - b);
+    for (const [i, count] of ascending.entries()) {
+        const share = Math.floor(left / (ascending.length - i));
+        if (count > share)
+            return share;
+        left -= count;
+    }
+    return MAX_SEARCH_WORKS;
+}
+/**
  * Answers `MetadataProvider.search`: the works that carry the title and
  * have an author of the name.
  *
@@ -296,7 +325,9 @@ function fullness(work) {
  * fixed run as in {@link findBook}, and the author is compared here.
  *
  * A title alone names no book, so nothing is asked without an author. What
- * is found is a likeness, not an identity: the records carry no identifier.
+ * is found is a likeness, not an identity: the records carry no identifier
+ * and no person id. Each bears the asked title, since that is the title its
+ * key says an edition of the work has; the work's own may lack a subtitle.
  *
  * @param client - The catalog connection.
  * @param params - Title, author and result cap.
@@ -321,7 +352,7 @@ export async function search(client, params) {
     if (at < 0)
         return [];
     const run = coverOf(keys, at);
-    const each = Math.floor(MAX_SEARCH_WORKS / run.length);
+    const each = worksEach(run.map((title) => titles.get(title)?.length ?? 0));
     const worksOf = (title) => (titles.get(title) ?? []).slice(0, each);
     const wanted = new Set(worksOf(key));
     const works = await readAll(client, run.flatMap(worksOf), "W", wanted);
@@ -341,6 +372,7 @@ export async function search(client, params) {
         .filter((book) => book.authors.some((author) => isCalled(author, name)))
         .sort((a, b) => fullness(b.work) - fullness(a.work))
         .flatMap((book) => recordOf(book) ?? [])
+        .map((record) => ({ ...record, title: params.title.trim() }))
         .slice(0, params.limit ?? DEFAULT_SEARCH_LIMIT);
 }
 /**
@@ -388,10 +420,7 @@ export async function passages(client, params) {
 export function foldName(name) {
     const parts = name.split(",");
     const ordered = parts.length === 2 ? `${parts[1] ?? ""} ${parts[0] ?? ""}` : name;
-    return ordered
-        .normalize("NFKD")
-        .toLowerCase()
-        .replace(/[^\p{L}\p{N}]+/gu, "");
+    return foldLetters(ordered).replace(/[^\p{L}\p{N}]+/gu, "");
 }
 /**
  * Whether a person goes by a name.

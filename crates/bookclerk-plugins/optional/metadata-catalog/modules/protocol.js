@@ -144,6 +144,8 @@ async function hash128(text) {
 export function indexKey(id) {
     return hash128(`${id.scheme}:${id.value}`);
 }
+/** Lowest scheme code of a name's key; the codes below name editions. */
+export const FIRST_NAME_SCHEME = 16;
 /** Scheme code of the exact key of a title, in the same index. */
 export const TITLE_SCHEME = 16;
 /** Longest normalized title, in UTF-16 code units; longer ones are cut at a word. */
@@ -196,6 +198,23 @@ function cap(text, max) {
     return text.slice(0, code >= 0xd800 && code <= 0xdbff ? max - 1 : max);
 }
 /**
+ * Lowercases text, drops its accents and spells out letters such as ß.
+ *
+ * @param text - Any text.
+ * @returns The folded text; its other characters are kept.
+ */
+export function foldLetters(text) {
+    const s = text
+        .normalize("NFKD")
+        .replace(/\p{M}+/gu, "")
+        .toLowerCase();
+    // Folding can leave combining marks or new decompositions behind.
+    return s
+        .replace(/[ßæœøđðłþıς]/g, (c) => FOLDS[c] ?? c)
+        .normalize("NFKD")
+        .replace(/\p{M}+/gu, "");
+}
+/**
  * A title in the one spelling the catalog's index hashes: accents, case and
  * punctuation folded away, `&` read as "and", leading articles dropped.
  *
@@ -204,15 +223,7 @@ function cap(text, max) {
  *   nothing is left.
  */
 export function normalizeTitle(text) {
-    let s = cap(text, MAX_INPUT)
-        .normalize("NFKD")
-        .replace(/\p{M}+/gu, "")
-        .toLowerCase();
-    s = s.replace(/[ßæœøđðłþıς]/g, (c) => FOLDS[c] ?? c);
-    // Folding can leave combining marks or new decompositions behind.
-    s = s
-        .normalize("NFKD")
-        .replace(/\p{M}+/gu, "")
+    let s = foldLetters(cap(text, MAX_INPUT))
         .replace(/&/g, " and ")
         .replace(/[^\p{L}\p{N}]+/gu, " ")
         .trim();
