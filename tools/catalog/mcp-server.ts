@@ -8,6 +8,7 @@ import { formatId, type CatalogId } from "./ids.ts";
 import { MCP_ERRORS, MCP_VERSION, META_SERVER, type McpError, type McpId } from "./mcp-request.ts";
 import { checkToolCall, TOOLS, type ToolCall } from "./mcp-tools.ts";
 import { NAME_KINDS } from "./names.ts";
+import type { NameFile } from "./name-files.ts";
 import { keyPrefix } from "./parquet-index.ts";
 import type { RecordAnswer } from "./records.ts";
 import {
@@ -29,6 +30,8 @@ const LIST_TTL_MS = 3_600_000;
 export interface McpContext {
   /** The live manifest, or undefined when the catalog is not loaded. */
   readonly manifest: Manifest | undefined;
+  /** Other sources' record files (storage.ts lookupRecords); none when omitted. */
+  readonly layers?: readonly (readonly NameFile[])[];
   /** Reads file blocks. */
   readonly readBlock: BlockReader;
   /** Footer cache. */
@@ -89,7 +92,7 @@ async function recordsFor(
 ): Promise<{ records: RecordAnswer[]; incomplete: string[] }> {
   const wanted = new Set(ids.map(formatId));
   const prefixes = [...new Set(ids.map((id) => keyPrefix(id.bytes)))];
-  const found = await lookupRecords(prefixes, manifest, ctx.readBlock, ctx.footers);
+  const found = await lookupRecords(prefixes, manifest, ctx.readBlock, ctx.footers, ctx.layers);
   const records: RecordAnswer[] = [];
   const cut = new Set<number>();
   for (const [prefix, { records: rows, truncated }] of found) {
