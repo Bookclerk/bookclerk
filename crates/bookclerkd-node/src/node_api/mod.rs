@@ -77,6 +77,7 @@ use bookclerk_control_plane::{
     NodeCredential, RedeemRequest,
 };
 use bookclerk_library::LibraryError;
+use bookclerk_node_proto::PostNodeInvite;
 use serde::{Deserialize, Serialize};
 
 pub(crate) use bookclerkd_core::node_gate::check_transport;
@@ -224,29 +225,6 @@ pub struct EnrolledNodeView {
     /// The node id minted for it.
     #[schema(example = "7d2b9e4c-1f3a-4b8d-9c6e-2a5f8b1d4e7c")]
     pub node_id: String,
-}
-
-/// `POST /api/config/node-invites` body.
-#[derive(Debug, Default, Deserialize, utoipa::ToSchema)]
-#[serde(deny_unknown_fields)]
-#[doc(hidden)]
-pub struct PostNodeInvite {
-    /// User who will own the node. Defaults to the caller; the operator
-    /// must name one.
-    #[serde(default)]
-    #[schema(example = 7)]
-    user_id: Option<i64>,
-    /// Link lifetime in seconds (default 24 h, 5 min to 7 days).
-    #[serde(default)]
-    #[schema(example = 86400)]
-    ttl_secs: Option<u64>,
-    /// Label shown in listings.
-    #[serde(default)]
-    #[schema(example = "Study Mac mini")]
-    label: String,
-    /// The fresh second factor an Owner or Administrator confirms with.
-    #[serde(default)]
-    step_up: Option<branch::StepUp>,
 }
 
 /// `POST /api/config/node-invites`: mint an enrollment link. Any user may

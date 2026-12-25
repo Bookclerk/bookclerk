@@ -73,7 +73,7 @@ use bookclerk_node_proto::{
     canonical_origin, is_branch_name, pkce_challenge, seal_account_bundle,
     seal_shared_branch_bootstrap, AccountBundle, ConnectionType, OAuthEnrollAnswer,
     OAuthEnrollRequest, OwnerInfo, SecretValue, SharedBranchBootstrap, SharedBranchDatabase,
-    ACCOUNT_BUNDLE_VERSION, BRANCH_CLIENT_ID, BRANCH_CODE_TTL_SECS,
+    StepUp, ACCOUNT_BUNDLE_VERSION, BRANCH_CLIENT_ID, BRANCH_CODE_TTL_SECS,
     SHARED_BRANCH_BOOTSTRAP_VERSION,
 };
 use bookclerk_plugin_host::CredentialSharing;
@@ -1369,40 +1369,6 @@ async fn connection_view(
         shared_branch_reason: reason,
         step_up: methods,
     }))
-}
-
-/// The fresh proof that confirms a consent. `Debug` prints no code.
-#[derive(Deserialize, utoipa::ToSchema)]
-#[serde(tag = "method", rename_all = "lowercase")]
-pub enum StepUp {
-    /// A current authenticator code.
-    Totp {
-        /// Six digits.
-        #[schema(example = "492817")]
-        code: String,
-    },
-    /// A user-verified passkey assertion for a challenge from
-    /// `POST /api/auth/branch-consent/step-up`.
-    Passkey {
-        /// The challenge id.
-        #[schema(example = "6d2f0c1e-8a4b-4f3d-9e7c-5b1a2c3d4e5f")]
-        challenge_id: String,
-        /// The browser's `PublicKeyCredential` JSON.
-        #[schema(schema_with = crate::passkeys::credential_schema)]
-        credential: serde_json::Value,
-    },
-}
-
-impl std::fmt::Debug for StepUp {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Totp { .. } => f.write_str("StepUp::Totp"),
-            Self::Passkey { challenge_id, .. } => f
-                .debug_struct("StepUp::Passkey")
-                .field("challenge_id", challenge_id)
-                .finish_non_exhaustive(),
-        }
-    }
 }
 
 /// The store connections `user_id` has here, each marked with whether it

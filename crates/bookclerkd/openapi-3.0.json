@@ -102485,7 +102485,7 @@
             }
           }
         ],
-        "description": "The fresh proof that confirms a consent. `Debug` prints no code."
+        "description": "The fresh proof that confirms a branch. `Debug` prints no code."
       },
       "StepUpMethod": {
         "type": "string",
