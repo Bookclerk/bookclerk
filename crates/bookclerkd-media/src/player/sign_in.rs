@@ -230,10 +230,6 @@ pub(crate) async fn user_wire(
     )
     .await
     .map_err(|err| PlayerError::failed(ROUTE, &err))?;
-    let played_last = progress
-        .iter()
-        .filter_map(|p| Some((p.edition_id.clone(), p.language.clone()?)))
-        .collect();
     let bookmarks = crate::bookmark_places::app_bookmarks(
         state,
         library,
@@ -242,7 +238,6 @@ pub(crate) async fn user_wire(
             .into_iter()
             .filter(|b| shown.contains(&b.edition_id))
             .collect(),
-        &played_last,
         ROUTE,
     )
     .await

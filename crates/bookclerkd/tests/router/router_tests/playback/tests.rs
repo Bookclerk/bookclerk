@@ -1400,6 +1400,30 @@ async fn a_copy_written_once_per_language_plays_the_file_asked_for() {
             assert_eq!(places(listed.json()), expected, "{uri} {language}");
         }
     }
+    // One that names no language stays at the same time in both.
+    world
+        .store
+        .add_bookmark(
+            world.riley_id,
+            &id,
+            bookclerk_library::BookmarkPlace {
+                position: bookclerk_library::PlaybackMs::new(30_000).unwrap(),
+                language: None,
+            },
+            "Older",
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    for language in ["en", "es"] {
+        let uri = format!("{bookmarks}?language={language}");
+        let listed = places(get(&world, &uri, Some(riley)).await.json());
+        assert_eq!(listed.len(), 3, "{listed:?}");
+        assert!(
+            listed.contains(&(language.to_owned(), 30_000)),
+            "{listed:?}"
+        );
+    }
     // Renaming one answers its place in the language named, and leaves
     // the stored place alone.
     let one = format!("/api/playback/bookmarks/{}", made["id"].as_str().unwrap());

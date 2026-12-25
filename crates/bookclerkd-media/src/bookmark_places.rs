@@ -6,6 +6,8 @@
 //! moves to the same point of the same chapter, as a listening position
 //! does ([`crate::patron_places::places_here`]); one with no counterpart
 //! there is left out of that language's list, and shows again in its own.
+//! One that names no language stays at the same time in every language:
+//! its copy had one when it was made, or nothing recorded which.
 
 use std::collections::HashMap;
 
@@ -41,7 +43,8 @@ impl PlacedBookmark {
 }
 
 /// Puts one edition's `bookmarks` on the timeline `here` plays, in timeline
-/// order; those with no counterpart there are left out.
+/// order; those with no counterpart there are left out, and those that name
+/// no language stay where they are.
 ///
 /// # Errors
 ///
@@ -60,7 +63,14 @@ pub(crate) async fn bookmarks_here(
             cut: None,
         })
         .collect();
-    let positions = places_here(library, edition, here, places).await?;
+    let mut positions = places_here(library, edition, here, places).await?;
+    // Unlike a listening position with no language, such a bookmark is not
+    // taken to be on the default stream's timeline.
+    for (bookmark, position) in bookmarks.iter().zip(&mut positions) {
+        if bookmark.language.is_none() {
+            *position = Some(bookmark.position);
+        }
+    }
     let mut placed: Vec<PlacedBookmark> = bookmarks
         .into_iter()
         .zip(positions)
@@ -137,12 +147,10 @@ pub(crate) fn language_to_store<'a>(
 /// each on the timeline the app plays its edition on.
 ///
 /// A bookmark that names no language stays where it is, so an edition is
-/// only looked at when its copy offered a choice when one was made, and not
-/// even then while the app plays the language all of them were made in.
-///
-/// # Arguments
-///
-/// * `played_last` - By edition, the language the person's position is in.
+/// only looked at when its copy offered a choice when one was made. What the
+/// app plays is what the copy here holds, which may lack the language the
+/// person listened in elsewhere. Where nothing plays here, each bookmark
+/// stays as it was made.
 ///
 /// # Returns
 ///
@@ -157,7 +165,6 @@ pub(crate) async fn app_bookmarks(
     library: &LibraryStore,
     user_id: i64,
     bookmarks: Vec<Bookmark>,
-    played_last: &HashMap<String, String>,
     route: &'static str,
 ) -> Result<Vec<PlacedBookmark>, LibraryError> {
     let mut moving: HashMap<String, Vec<Bookmark>> = HashMap::new();
@@ -174,14 +181,13 @@ pub(crate) async fn app_bookmarks(
             .open_session_language(user_id, &edition_id, PlayerKind::App)
             .await?
             .flatten();
-        let playing = open.as_ref().or_else(|| played_last.get(&edition_id));
-        if playing.is_some() && marks.iter().all(|mark| mark.language.as_ref() == playing) {
-            continue;
-        }
         let Some(edition) = library.playback_edition(&edition_id).await? else {
             continue;
         };
         let here = played_in(state, library, user_id, &edition, open.as_deref(), route).await?;
+        if here.copy.is_none() {
+            continue;
+        }
         moved.extend(marks.iter().map(|mark| (mark.id.clone(), None)));
         for placed in bookmarks_here(library, &edition, &here, marks).await? {
             moved.insert(placed.bookmark.id.clone(), Some(placed));

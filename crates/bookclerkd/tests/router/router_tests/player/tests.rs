@@ -1738,6 +1738,37 @@ async fn apps_play_a_language_s_own_file_and_place_bookmarks_in_it() {
     .await
     .json();
     assert_eq!(listed["bookmarks"], json!([]));
+
+    // Marked in Spanish, then the Spanish file is gone: the app plays
+    // English again, so the bookmark is at its English time.
+    let added = send(
+        &world,
+        Method::POST,
+        &uri,
+        As::Card(&access),
+        Some(json!({ "time": 4410, "title": "La puerta" })),
+        &[],
+    )
+    .await;
+    assert_eq!(added.status, StatusCode::OK, "{:?}", added.json());
+    assert!(world
+        .store
+        .release_run_edition_file("local", ES, &writer)
+        .await
+        .unwrap());
+    let heard = send(&world, Method::GET, &file, As::Card(&access), None, &[]).await;
+    assert_eq!(heard.bytes, audio(), "the English file");
+    let listed = send(
+        &world,
+        Method::GET,
+        "/player/api/me",
+        As::Card(&access),
+        None,
+        &[],
+    )
+    .await
+    .json();
+    assert_eq!(listed["bookmarks"][0]["time"], 5220.0, "{listed}");
 }
 
 #[tokio::test]

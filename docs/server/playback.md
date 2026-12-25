@@ -172,7 +172,9 @@ picker: `/player` plays the language the patron last listened in, else
 the edition's own, with that language's files, track lengths and chapters, and
 starts from the same chapter when the position was measured in another.
 Apps name a bookmark by its time, so each is listed at its time in the
-language the app plays, and is changed or removed by that time.
+language the app plays, and is changed or removed by that time. That is
+a language the copy on this server holds, which may not be the one the
+patron last listened in elsewhere.
 Each track's `contentUrl` names that language
 (`/api/items/{id}/file/{ino}/{language}`), so every range an app asks
 for comes from the stream its session was planned for, even when the

@@ -1734,24 +1734,9 @@ async fn bookmark_at(
         .list_bookmarks(user_id, &item.edition_id)
         .await
         .map_err(failed)?;
-    let played_last = patron
-        .library
-        .edition_progress(user_id, &item.edition_id)
+    let listed = app_bookmarks(state, &patron.library, user_id, made.clone(), route)
         .await
-        .map_err(failed)?
-        .and_then(|progress| Some((progress.edition_id, progress.language?)))
-        .into_iter()
-        .collect();
-    let listed = app_bookmarks(
-        state,
-        &patron.library,
-        user_id,
-        made.clone(),
-        &played_last,
-        route,
-    )
-    .await
-    .map_err(failed)?;
+        .map_err(failed)?;
     listed
         .into_iter()
         .find(|placed| placed.position.get() == position_ms)
