@@ -13,8 +13,7 @@
 //! 2. [`model`] reads each token's table rows from the row packs on disk
 //!    ([`rows`], `bookclerk-model-pack`) and spells a token whose row is missing with
 //!    smaller pieces.
-//! 3. [`engine`] runs the cut ONNX graph on those rows with the pinned ONNX
-//!    Runtime shared library that sits beside the plugin's executable.
+//! 3. [`engine`] runs the cut ONNX graph on those rows with `rten`.
 //!
 //! The layout of a model directory is described in
 //! `docs/internals/model-packs.md`.
@@ -31,13 +30,3 @@ pub const ID: &str = "embedder";
 /// Directory under the plugin's data directory that holds one directory
 /// per model.
 pub const MODELS_DIR: &str = "models";
-
-/// Name of the ONNX Runtime shared library beside the plugin executable on
-/// this platform (the same name `bookclerk-onnxruntime` installs).
-pub const RUNTIME_LIBRARY: &str = if cfg!(target_os = "windows") {
-    "onnxruntime.dll"
-} else if cfg!(target_os = "macos") {
-    "libonnxruntime.dylib"
-} else {
-    "libonnxruntime.so"
-};

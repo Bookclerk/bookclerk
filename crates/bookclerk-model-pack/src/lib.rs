@@ -8,17 +8,15 @@
 //! | File | What it is |
 //! | --- | --- |
 //! | `model.json` | The [`PackManifest`]: what the model is and the size and SHA-256 of every other file. |
-//! | graph (`core.onnx`) | The published ONNX graph with its token tables turned into graph inputs. |
+//! | graph (`core.onnx`) | The ONNX graph with its token tables turned into graph inputs and its layers' weights rounded to 8 bits. |
 //! | tokenizer (`tokenizer.spm.fb`) | The whole vocabulary as a SentencePiece Lite model. |
 //! | base rows (`base.rows`) | Table rows every text needs: special tokens, single characters, bytes. |
 //! | language rows (`<tag>.rows`) | The other rows the texts of one language use. |
 //!
 //! The model plugin tokenizes with the whole vocabulary, looks each token's
-//! row up in the row packs it has, reads only those rows from disk and
-//! passes them to the graph. Token ids for a text are therefore the
-//! published model's own ids whichever packs are present, and the output
-//! for a text whose rows are all present is bit-identical to the published
-//! model's.
+//! row up in the row packs it has, reads and checks only the blocks those
+//! rows are in and passes the rows to the graph. Token ids for a text are
+//! therefore the published model's own ids whichever packs are present.
 //!
 //! Everything here is sans-IO: functions take bytes and return validated
 //! values, so the plugin, the pack builder's tests and the fuzzers run the
@@ -29,10 +27,13 @@ mod rows;
 
 pub use manifest::{
     file_matches, reader_matches, Element, GraphSpec, LanguageTag, PackFile, PackFileName,
-    PackManifest, Pooling, Sha256Hex, TableSpec, TokenizerSpec, MANIFEST_FILE, MAX_LANGUAGES,
-    MAX_LITERAL_PIECES, MAX_MANIFEST_BYTES, MAX_TABLES, PACK_FORMAT,
+    PackManifest, Pooling, RowPackSpec, Sha256Hex, TableSpec, TokenizerSpec, MANIFEST_FILE,
+    MAX_LANGUAGES, MAX_LITERAL_PIECES, MAX_MANIFEST_BYTES, MAX_TABLES, PACK_FORMAT,
 };
-pub use rows::{encode_rows, RowIndex, MAX_ROWS, MAX_ROW_BYTES, ROWS_HEADER_BYTES, ROWS_MAGIC};
+pub use rows::{
+    encode_rows, RowIndex, RowPlace, BLOCK_BYTES, MAX_ROWS, MAX_ROW_BYTES, ROWS_HEADER_BYTES,
+    ROWS_MAGIC,
+};
 
 /// Why a model directory's file was refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -77,6 +78,12 @@ pub enum PackError {
     /// A row pack's length differs from what its header implies.
     #[error("row pack length does not match its header")]
     RowsLength,
+    /// A row pack's head is not the one the model description lists.
+    #[error("the head of row pack `{0}` does not match the model description")]
+    RowsHead(String),
+    /// The numbered block of a row pack is not what the pack's head lists.
+    #[error("block {0} of the row pack does not match its digest")]
+    RowsBlock(usize),
     /// A row pack's token ids are not strictly ascending.
     #[error("row pack token ids are not in ascending order")]
     RowsOrder,

@@ -1,7 +1,7 @@
 //! The plugin's `ai` entrypoint over the model directories on disk.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -15,7 +15,7 @@ use bookclerk_plugin_sdk::{
 
 use crate::model::{inspect, load, Listing, LoadedModel, ModelError};
 use crate::text::Role;
-use crate::{engine, ID, MODELS_DIR, RUNTIME_LIBRARY};
+use crate::{ID, MODELS_DIR};
 
 /// Result alias matching the ABI crate.
 type Result<T> = std::result::Result<T, PluginError>;
@@ -27,9 +27,6 @@ struct Shared {
     /// `models/` in the plugin's data directory; `None` when the plugin
     /// was started without one.
     models_dir: Option<PathBuf>,
-    /// The ONNX Runtime shared library; `None` when the plugin's own
-    /// location is unknown.
-    library: Option<PathBuf>,
     /// Loaded models by model id. A model is loaded on its first run and
     /// loaded again when the files on disk give another revision.
     loaded: Mutex<BTreeMap<String, Arc<LoadedModel>>>,
@@ -43,34 +40,30 @@ pub struct EmbedderRoot {
 }
 
 impl EmbedderRoot {
-    /// A plugin over explicit locations.
+    /// A plugin over the models in a directory.
     ///
     /// # Arguments
     ///
-    /// * `models_dir` - Directory with one directory per model.
-    /// * `library` - The ONNX Runtime shared library.
+    /// * `models_dir` - Directory with one directory per model; `None` for a
+    ///   plugin without any.
     #[must_use]
-    pub fn new(models_dir: Option<PathBuf>, library: Option<PathBuf>) -> Self {
+    pub fn new(models_dir: Option<PathBuf>) -> Self {
         Self {
             shared: Arc::new(Shared {
                 models_dir,
-                library,
                 loaded: Mutex::new(BTreeMap::new()),
             }),
         }
     }
 
     /// The plugin as the host starts it: models under `models/` in its
-    /// data directory (its `HOME`), ONNX Runtime beside its executable.
+    /// data directory (its `HOME`).
     #[must_use]
     pub fn from_environment() -> Self {
         let models_dir = std::env::var_os("HOME")
             .filter(|home| !home.is_empty())
             .map(|home| PathBuf::from(home).join(MODELS_DIR));
-        let library = std::env::current_exe()
-            .ok()
-            .and_then(|exe| exe.parent().map(|dir| dir.join(RUNTIME_LIBRARY)));
-        Self::new(models_dir, library)
+        Self::new(models_dir)
     }
 }
 
@@ -121,12 +114,7 @@ impl Shared {
         }
         // Drop the old model first so two copies are never held at once.
         loaded.remove(model);
-        let library = self
-            .library
-            .as_deref()
-            .ok_or_else(|| PluginError::unavailable("ONNX Runtime library location unknown"))?;
-        let environment = engine::runtime(library).map_err(unavailable)?;
-        let fresh = Arc::new(load(listing, environment).map_err(unavailable)?);
+        let fresh = Arc::new(load(listing).map_err(unavailable)?);
         loaded.insert(model.to_owned(), Arc::clone(&fresh));
         Ok(fresh)
     }
@@ -155,7 +143,7 @@ impl Shared {
                 AiTextRole::Document => Role::Document,
                 AiTextRole::Query => Role::Query,
             };
-            let embedding = model.embed(&text.text, role).map_err(internal)?;
+            let embedding = model.embed(&text.text, role).map_err(failed)?;
             if embedding.fallback {
                 fallbacks.push(
                     u32::try_from(index)
@@ -183,9 +171,18 @@ fn unavailable(err: impl std::fmt::Display) -> PluginError {
     PluginError::unavailable(err.to_string())
 }
 
-/// A loaded model that failed on a text.
-fn internal(err: ModelError) -> PluginError {
-    PluginError::internal(err.to_string())
+/// A loaded model that failed on a text: its files are gone or changed, or
+/// it could not run.
+fn failed(err: ModelError) -> PluginError {
+    match err {
+        ModelError::Io { .. } | ModelError::Pack(_) | ModelError::Damaged(_) => unavailable(err),
+        ModelError::Name { .. }
+        | ModelError::Incomplete(_)
+        | ModelError::Text(_)
+        | ModelError::Engine(_)
+        | ModelError::BaseRow(_)
+        | ModelError::NotFinite => PluginError::internal(err.to_string()),
+    }
 }
 
 /// The `ai` entrypoint of one invocation.
@@ -199,20 +196,12 @@ struct Embedder {
 impl AiModels for Embedder {
     async fn health(&self) -> Result<HealthOk> {
         let found = self.shared.found();
-        let library_present = self.shared.library.as_deref().is_some_and(Path::is_file);
-        let mut detail = if library_present {
-            format!("{} model(s) installed", found.listings.len())
-        } else {
-            "the ONNX Runtime library is missing beside the plugin".to_owned()
-        };
+        let mut detail = format!("{} model(s) installed", found.listings.len());
         for problem in &found.problems {
             detail.push_str("; ");
             detail.push_str(problem);
         }
-        Ok(HealthOk {
-            ok: library_present,
-            detail,
-        })
+        Ok(HealthOk { ok: true, detail })
     }
 
     async fn models(&self) -> Result<AiModelList> {

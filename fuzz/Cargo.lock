@@ -1136,6 +1136,7 @@ dependencies = [
  "bookclerk-plugin-source-audible",
  "bookclerk-resolve",
  "bookclerk-search",
+ "bookclerk-sentencepiece",
  "bookclerk-storefront",
  "bookclerk-tags",
  "bookclerk-tray",
@@ -1622,6 +1623,13 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "zeroize",
+]
+
+[[package]]
+name = "bookclerk-sentencepiece"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
 ]
 
 [[package]]

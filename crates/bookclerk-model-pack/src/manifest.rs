@@ -4,11 +4,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::rows::MAX_ROW_BYTES;
+use crate::rows::{RowIndex, MAX_ROW_BYTES, ROWS_HEADER_BYTES};
 use crate::PackError;
 
 /// Layout version this crate reads and writes (`format` in `model.json`).
-pub const PACK_FORMAT: u32 = 1;
+pub const PACK_FORMAT: u32 = 2;
 
 /// Name of the model description inside a model directory.
 pub const MANIFEST_FILE: &str = "model.json";
@@ -16,7 +16,7 @@ pub const MANIFEST_FILE: &str = "model.json";
 /// Most bytes of `model.json` that are read.
 pub const MAX_MANIFEST_BYTES: usize = 256 * 1024;
 
-/// Most token tables one model has (bekko-a8m has two, Harrier three).
+/// Most token tables one model has (bekko-a8m has two).
 pub const MAX_TABLES: usize = 8;
 
 /// Most language packs one model lists.
@@ -228,6 +228,65 @@ impl PackFile {
     }
 }
 
+/// One row pack of a model directory (see [`RowIndex`] for its layout).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RowPackSpec {
+    /// The whole file. Its digest is what a download is checked against.
+    pub pack: PackFile,
+    /// SHA-256 of the pack's head: everything before the rows. The head
+    /// lists a digest of every block of rows, so a reader that checks it
+    /// can check single blocks later and need not hash the whole file.
+    pub head_sha256: Sha256Hex,
+}
+
+impl RowPackSpec {
+    /// Describes a row pack under the name `file`.
+    ///
+    /// # Arguments
+    ///
+    /// * `file` - Its name in the model directory.
+    /// * `content` - The whole pack.
+    /// * `row_bytes` - Bytes per row the model's tables add up to.
+    ///
+    /// # Errors
+    ///
+    /// When `content` is not a row pack of `row_bytes`-byte rows.
+    pub fn describe(
+        file: PackFileName,
+        content: &[u8],
+        row_bytes: usize,
+    ) -> Result<Self, PackError> {
+        let pack = PackFile::describe(file, content);
+        let head_bytes = RowIndex::head_bytes(content, pack.bytes, row_bytes)?;
+        let head = content.get(..head_bytes).ok_or(PackError::RowsTruncated)?;
+        RowIndex::parse(head, pack.bytes, row_bytes)?;
+        Ok(Self {
+            head_sha256: Sha256Hex::of(head),
+            pack,
+        })
+    }
+
+    /// Checks a pack's head against this entry and reads its index.
+    ///
+    /// # Arguments
+    ///
+    /// * `head` - The start of the file, exactly
+    ///   [`RowIndex::head_bytes`] long.
+    /// * `row_bytes` - Bytes per row the model's tables add up to.
+    ///
+    /// # Errors
+    ///
+    /// [`PackError::RowsHead`] when it is not the head listed, or the first
+    /// rule of the layout it breaks.
+    pub fn index(&self, head: &[u8], row_bytes: usize) -> Result<RowIndex, PackError> {
+        if head.len() < ROWS_HEADER_BYTES || Sha256Hex::of(head) != self.head_sha256 {
+            return Err(PackError::RowsHead(self.pack.file.as_str().to_owned()));
+        }
+        RowIndex::parse(head, self.pack.bytes, row_bytes)
+    }
+}
+
 /// Whether a file on disk has a given length and SHA-256, read in pieces
 /// so its size never matters to memory.
 ///
@@ -401,10 +460,10 @@ pub struct PackManifest {
     /// pack.
     pub tables: Vec<TableSpec>,
     /// Rows every text needs.
-    pub base_rows: PackFile,
+    pub base_rows: RowPackSpec,
     /// The row pack of each language, present on disk or not.
     #[serde(default)]
-    pub languages: BTreeMap<LanguageTag, PackFile>,
+    pub languages: BTreeMap<LanguageTag, RowPackSpec>,
 }
 
 /// The one field read before the rest, to tell an unknown layout version
@@ -472,9 +531,13 @@ impl PackManifest {
     ///
     /// The files, each name once for a checked description.
     pub fn files(&self) -> impl Iterator<Item = &PackFile> {
-        [&self.graph.model, &self.tokenizer.model, &self.base_rows]
-            .into_iter()
-            .chain(self.languages.values())
+        [
+            &self.graph.model,
+            &self.tokenizer.model,
+            &self.base_rows.pack,
+        ]
+        .into_iter()
+        .chain(self.languages.values().map(|rows| &rows.pack))
     }
 
     /// Bytes of one row of a row pack: every table's row, concatenated.
@@ -588,6 +651,7 @@ impl PackManifest {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::encode_rows;
 
     /// A file entry for tests.
     fn file(name: &str) -> PackFile {
@@ -595,6 +659,16 @@ mod tests {
             PackFileName::try_from(name.to_owned()).expect("name"),
             name.as_bytes(),
         )
+    }
+
+    /// A row pack entry for tests: an empty pack of 388-byte rows.
+    fn rows(name: &str) -> RowPackSpec {
+        RowPackSpec::describe(
+            PackFileName::try_from(name.to_owned()).expect("name"),
+            &encode_rows(388, &[]).expect("pack"),
+            388,
+        )
+        .expect("describes")
     }
 
     /// A description shaped like bekko-a8m's.
@@ -631,10 +705,10 @@ mod tests {
                     width: 1,
                 },
             ],
-            base_rows: file("base.rows"),
+            base_rows: rows("base.rows"),
             languages: BTreeMap::from([(
                 LanguageTag::try_from("en".to_owned()).expect("tag"),
-                file("en.rows"),
+                rows("en.rows"),
             )]),
         }
     }
@@ -666,11 +740,11 @@ mod tests {
             Err(PackError::ManifestSyntax(_))
         ));
         assert_eq!(
-            PackManifest::parse(br#"{"format": 2, "anything": true}"#),
-            Err(PackError::UnsupportedFormat(2))
+            PackManifest::parse(br#"{"format": 1, "anything": true}"#),
+            Err(PackError::UnsupportedFormat(1))
         );
         assert!(matches!(
-            PackManifest::parse(br#"{"format": 1}"#),
+            PackManifest::parse(br#"{"format": 2}"#),
             Err(PackError::ManifestSyntax(_))
         ));
         assert_eq!(
@@ -751,6 +825,27 @@ mod tests {
     }
 
     #[test]
+    fn a_row_packs_head_is_checked_before_it_is_read() {
+        let name = || PackFileName::try_from("base.rows".to_owned()).expect("name");
+        let pack = encode_rows(2, &[(3, &[30, 31][..]), (7, &[70, 71][..])]).expect("pack");
+        let listed = RowPackSpec::describe(name(), &pack, 2).expect("describes");
+        let head = &pack[..pack.len() - 4];
+        assert_eq!(listed.index(head, 2).expect("reads").ids(), [3, 7]);
+        let mut changed = head.to_vec();
+        changed[16] = 4;
+        for wrong in [&changed[..], &head[..head.len() - 1], &pack, &[]] {
+            assert_eq!(
+                listed.index(wrong, 2),
+                Err(PackError::RowsHead("base.rows".into()))
+            );
+        }
+        assert_eq!(
+            RowPackSpec::describe(name(), b"not a row pack at all", 2),
+            Err(PackError::RowsMagic)
+        );
+    }
+
+    #[test]
     fn every_field_rule_is_enforced() {
         let broken = |change: fn(&mut PackManifest)| {
             let mut manifest = sample();
@@ -788,15 +883,14 @@ mod tests {
             "tokenizer text prefix"
         );
         assert_eq!(
-            broken(|m| m.base_rows.file = m.graph.model.file.clone()),
+            broken(|m| m.base_rows.pack.file = m.graph.model.file.clone()),
             "file"
         );
         assert_eq!(
             broken(|m| {
                 for index in 0..=MAX_LANGUAGES {
                     let tag = LanguageTag::try_from(format!("l{index}")).expect("tag");
-                    let name = PackFileName::try_from(format!("l{index}.rows")).expect("name");
-                    m.languages.insert(tag, PackFile::describe(name, b""));
+                    m.languages.insert(tag, rows(&format!("l{index}.rows")));
                 }
             }),
             "languages"
@@ -811,19 +905,11 @@ mod tests {
         assert_eq!(Element::I8.size(), 1);
         assert_eq!(Element::U8.size(), 1);
         assert_eq!(Element::F32.size(), 4);
-        let harrier = [(Element::U8, 320), (Element::F32, 20), (Element::U8, 10)];
-        let bytes: usize = harrier
-            .iter()
-            .map(|(element, width)| {
-                TableSpec {
-                    input: "t".into(),
-                    element: *element,
-                    width: *width,
-                }
-                .row_bytes()
-                .expect("fits")
-            })
-            .sum();
-        assert_eq!(bytes, 410);
+        let table = TableSpec {
+            input: "t".into(),
+            element: Element::F32,
+            width: 20,
+        };
+        assert_eq!(table.row_bytes(), Some(80));
     }
 }
