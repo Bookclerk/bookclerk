@@ -23,6 +23,7 @@
     clippy::expect_used
 )]
 
+pub(crate) mod bookmark_places;
 pub mod chapter_align;
 pub mod destinations;
 pub mod file_probes;
