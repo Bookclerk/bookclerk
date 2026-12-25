@@ -189,7 +189,7 @@ fn to_i16(sample: f32) -> i16 {
 }
 
 /// The codec registry the decode front uses: Symphonia's enabled decoders,
-/// with FDK preferred for AAC and libopus for Opus.
+/// with FDK preferred for AAC and kodecs-opus for Opus.
 fn codecs() -> &'static CodecRegistry {
     static REGISTRY: OnceLock<CodecRegistry> = OnceLock::new();
     REGISTRY.get_or_init(|| {

@@ -1541,6 +1541,7 @@ dependencies = [
  "fdk-aac-rs",
  "id3",
  "karbon-audio",
+ "kodecs-opus",
  "lofty",
  "mp3lame-encoder",
  "mp4ameta",
@@ -7486,6 +7487,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "281c851dbae0de36d405299dd463126df4826dc32665c1314e931696b8cdee77"
 dependencies = [
  "log",
+]
+
+[[package]]
+name = "kodecs-opus"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "435a750bb39092a508ef452063edfec49ffb2e5ec62440b1a08d6e8a94917b56"
+dependencies = [
+ "thiserror 2.0.21",
 ]
 
 [[package]]

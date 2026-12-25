@@ -12,9 +12,9 @@ Every decode, encode and packaging step runs in a short-lived
 On Linux and macOS the worker confines itself; on Windows `bookclerk-jail`
 confines it at spawn.
 
-Acquire feeds audio from outside sources through C libraries, LAME
-(`mp3lame-sys`) and libopus (`opusic-sys`), and through decoders in Rust. Before the pool, those parsers ran on tokio's blocking
-threads, inside the process that holds the master encryption key and an
+Acquire feeds audio from outside sources through decoders in Rust, and
+what they decode through LAME (`mp3lame-sys`), a C library, for MP3.
+Before the pool, those parsers ran on tokio's blocking threads, inside the process that holds the master encryption key and an
 open `library.db`. A parser bug there would have disclosed the key, not
 just failed a book.
 
@@ -62,7 +62,8 @@ It reads these files:
 Every AAC profile decodes through FDK AAC: AAC-LC, HE-AAC, HE-AAC v2 and
 xHE-AAC (USAC). The library is `fdk-aac-rs`, a port of Fraunhofer's to Rust. An HE-AAC book is reported and converted at the rate it
 plays at, not the half rate an MP4 header states for it. Opus decodes
-through libopus at 48 kHz, mono or stereo; a surround Opus stream (more
+through [`kodecs-opus`](https://crates.io/crates/kodecs-opus), a port of
+libopus to Rust, at 48 kHz, mono or stereo; a surround Opus stream (more
 than one stream in the file) fails to open. AC-4 isn't read by any build.
 A Matroska or WebM file with several audio tracks decodes its default
 track, as a player without a track picker would.
@@ -262,7 +263,10 @@ Every format is encoded at a constant bit rate where each frame or packet
 has the same length, so when the file states its duration the sample's
 size is known before it is encoded. MP3 opens with an Info frame stating
 the frame count; Opus pages carry a fixed number of packets; an AAC
-sample starts with about 46 ms of encoder silence. The worker sends
+sample starts with about 46 ms of encoder silence. The Opus encoder
+writes packets of varying size, so the worker caps each at the fixed size
+and pads the ones that come out shorter. From 64 kbit/s up none do; below
+that, about a tenth of the sample is padding. The worker sends
 exactly the frames its layout names: it pads a short end with silence and
 drops what runs past. The host computes the same size from the worker's
 format reply, refuses a worker that sends more or fewer bytes, and

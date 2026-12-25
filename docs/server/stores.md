@@ -288,7 +288,7 @@ MP3 or Opus.
 | **Adrm aaxc** | The default, while `output.widevine = false` |
 | **Widevine DASH fMP4/CENC** | With `output.widevine = true`, or automatically after Audible error `000307` when a CDM is available |
 | **MP3** | With `output.format = "single_mp3"` (Symphonia and LAME) |
-| **Opus** | With `output.format = "opus"` (Symphonia and libopus) |
+| **Opus** | With `output.format = "opus"` (Symphonia and kodecs-opus) |
 | **xHE-AAC** | With `output.xhe_aac = true`, on the Widevine path |
 
 Widevine **L3** (software) covers stereo and xHE-AAC. Spatial audio and

@@ -41,6 +41,8 @@ mod mp3;
 mod mux_aac;
 mod mux_keep;
 mod native;
+#[cfg(all(test, target_os = "linux"))]
+mod opus_comparison;
 mod opus_dec;
 mod opus_enc;
 mod package_m4b;

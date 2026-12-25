@@ -308,3 +308,42 @@ fn every_format_decodes_to_its_running_time() {
         }
     }
 }
+
+#[test]
+fn a_padded_opus_packet_decodes_as_it_did() {
+    let mut encoder = kodecs_opus::Encoder::new(48_000, 1, Application::Audio).unwrap();
+    encoder.set_bitrate(24_000).unwrap();
+    let tone: Vec<f32> = (0..960_u16)
+        .map(|at| (f32::from(at) * 0.05).sin() * 0.5)
+        .collect();
+    let mut packet = vec![0; 1_275];
+    let len = encoder.encode_float(&tone, &mut packet).unwrap();
+    packet.truncate(len);
+    let decode = |packet: &[u8]| {
+        let mapping = kodecs_opus::Mapping::family0(1).unwrap();
+        let mut decoder = kodecs_opus::Decoder::new(48_000, &mapping).unwrap();
+        let mut pcm = vec![0.0_f32; 960];
+        assert_eq!(decoder.decode_float(packet, &mut pcm).unwrap(), 960);
+        pcm
+    };
+    let plain = decode(&packet);
+    // Past every length that takes one more byte to state.
+    for missing in 0..=800 {
+        let padded = pad_packet(&packet, len + missing).unwrap();
+        assert_eq!(padded.len(), len + missing);
+        assert_eq!(
+            kodecs_opus::packet::frame_sizes(&padded).unwrap(),
+            [len - 1],
+            "{missing} bytes missing"
+        );
+        assert_eq!(decode(&padded), plain, "{missing} bytes missing");
+    }
+}
+
+#[test]
+fn opus_packets_that_cannot_be_padded_are_refused() {
+    assert!(pad_packet(&[], 10).is_err());
+    assert!(pad_packet(&[0x78; 11], 10).is_err());
+    // Two frames of one size (code 1).
+    assert!(pad_packet(&[0x79, 1, 1], 10).is_err());
+}
