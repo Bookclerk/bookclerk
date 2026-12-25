@@ -329,6 +329,23 @@ describe("the price table", () => {
     expect(mergePrices(links, shown, true)).toEqual(shown);
     expect(mergePrices(links, { hints: [], best: null }, true)).toEqual(links);
   });
+
+  it("keeps the member price of a store an unfinished answer leaves out", () => {
+    const libro = {
+      ...hint("libro", 1499),
+      list_price_label: "$20.00",
+      member_price_label: "$14.99",
+    };
+    const shown = { hints: [libro], best: libro, member_stores: ["libro"] };
+    const late = {
+      hints: [hint("chirp", 399)],
+      best: hint("chirp", 399),
+      member_stores: ["chirp"],
+    };
+    const merged = { ...mergePrices(shown, late, true), loading: false };
+    expect(storePrice(POOL[0]!, "libro", merged)).toMatchObject({ label: "$14.99" });
+    expect(mergePrices(shown, late, false).member_stores).toEqual(["chirp"]);
+  });
 });
 
 describe("the pages the results lead to", () => {

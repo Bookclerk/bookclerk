@@ -43,6 +43,12 @@ describe("a store search's address", () => {
     expect(readStoreSearchAddress(writeStoreSearchAddress("", FULL))).toEqual(FULL);
   });
 
+  it("gives back however many names were picked", () => {
+    const authors = Array.from({ length: 60 }, (_, i) => `Author ${i}`);
+    const many = { ...FULL, authors };
+    expect(readStoreSearchAddress(writeStoreSearchAddress("", many))?.authors).toEqual(authors);
+  });
+
   it("is no search without two characters to look for", () => {
     expect(readStoreSearchAddress("")).toBeNull();
     expect(readStoreSearchAddress("?q=+a+&sort=price")).toBeNull();

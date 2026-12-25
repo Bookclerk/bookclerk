@@ -26,12 +26,14 @@
 //!
 //! A patron who may not see a held book is told nothing of it: for a caller
 //! with a scope, a hit whose work the scope hides, or whose work cannot be
-//! told, is marked as one the library does not have.
+//! told, is marked as one the library does not have. A hit that joins
+//! editions of several works is told by the first held one the caller may
+//! see.
 //!
 //! The mark is filled when a search page is read, never stored, so a book
 //! the library gains or loses shows on the next search.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use bookclerk_control_plane::works_of_listings;
 use bookclerk_library::{LibraryStore, TitleQuery, WorkScope};
@@ -154,17 +156,18 @@ pub async fn join_search_library_copies(
     } else {
         works_of_listings(library, &listings).await?
     };
-    let mut work_of_hit: Vec<Option<String>> = Vec::with_capacity(hits.len());
+    let mut works_of_hit: Vec<Vec<String>> = Vec::with_capacity(hits.len());
     for hit in hits.iter() {
-        let pooled = hit
-            .store_editions
-            .iter()
-            .filter_map(|e| keyed(&e.source, &e.product_id))
-            .find_map(|key| work_of_listing.get(&key).cloned());
-        let work = match pooled {
-            Some(work) => Some(work),
-            None if hit.title.trim().is_empty() => None,
-            None => {
+        let mut of_hit: Vec<String> = Vec::new();
+        for edition in &hit.store_editions {
+            let work =
+                keyed(&edition.source, &edition.product_id).and_then(|k| work_of_listing.get(&k));
+            if let Some(work) = work.filter(|w| !of_hit.contains(w)) {
+                of_hit.push(work.clone());
+            }
+        }
+        if of_hit.is_empty() && !hit.title.trim().is_empty() {
+            of_hit.extend(
                 library
                     .work_for(&TitleQuery {
                         title: &hit.title,
@@ -174,12 +177,12 @@ pub async fn join_search_library_copies(
                         series: hit.series.as_deref(),
                         series_index: hit.series_index.as_deref(),
                     })
-                    .await?
-            }
-        };
-        work_of_hit.push(work);
+                    .await?,
+            );
+        }
+        works_of_hit.push(of_hit);
     }
-    let works: Vec<String> = work_of_hit
+    let works: Vec<String> = works_of_hit
         .iter()
         .flatten()
         .cloned()
@@ -187,15 +190,20 @@ pub async fn join_search_library_copies(
         .into_iter()
         .collect();
     let mut held_works = library.held_work_languages(&works).await?;
-    if let Some(scope) = scope {
-        let hidden = library
-            .works_hidden_by(scope, held_works.keys().cloned().collect::<Vec<_>>())
-            .await?;
-        held_works.retain(|work, _| !hidden.contains(work));
-    }
-    for ((hit, c), work) in hits.iter_mut().zip(copy.iter_mut()).zip(work_of_hit) {
-        let held = work.filter(|w| held_works.contains_key(w));
-        if c.is_none() && held.is_some() {
+    let hidden: HashSet<String> = match scope {
+        Some(scope) => {
+            library
+                .works_hidden_by(scope, held_works.keys().cloned().collect::<Vec<_>>())
+                .await?
+        }
+        None => HashSet::new(),
+    };
+    held_works.retain(|work, _| !hidden.contains(work));
+    for ((hit, c), works) in hits.iter_mut().zip(copy.iter_mut()).zip(works_of_hit) {
+        let hides_one = works.iter().any(|w| hidden.contains(w));
+        let held = works.into_iter().find(|w| held_works.contains_key(w));
+        // With one of its works hidden, the edition held may be that one's.
+        if held.is_some() && (c.is_none() || hides_one) {
             *c = Some(LibraryCopy::OtherEdition);
         }
         // Held by its identifiers, but not by a work the caller may see.
@@ -388,6 +396,78 @@ mod tests {
         join_search_library_copies(&store, None, &mut none, plugin_key)
             .await
             .unwrap();
+    }
+
+    /// A hit that joins an edition of a book nobody holds with one the
+    /// library holds is told by the held one, whichever comes first, and a
+    /// scope that hides the held book leaves nothing.
+    #[tokio::test]
+    async fn a_hit_of_several_works_is_told_by_the_held_one() {
+        let store = bookclerk_db_testkit_store::sqlite::open_store_memory()
+            .await
+            .unwrap();
+        store
+            .upsert_account("audible", "acct", "us", Some("Main"), true, "audible")
+            .await
+            .unwrap();
+        let mut ids = Vec::new();
+        for (asin, title) in [("B002V1OF70", "Dune"), ("B002V1OF71", "Emma")] {
+            let mut book = bookclerk_library::NewBook::minimal(asin, "acct", "us", title);
+            book.asin = Some(asin.into());
+            store.upsert_book(&book).await.unwrap();
+            let edition = store
+                .edition_of_listing("audible", "us", asin)
+                .await
+                .unwrap()
+                .unwrap();
+            ids.push(store.work_of_edition(&edition).await.unwrap().unwrap());
+        }
+        for (work, tag) in ids.iter().zip(["First", "Second"]) {
+            store.set_work_tags(work, &[tag.to_string()]).await.unwrap();
+        }
+        let hides = |tag: &str| WorkScope {
+            exclude: vec![(
+                bookclerk_library::WorkFacet::Tag,
+                bookclerk_library::facet_key(tag),
+            )],
+            ..WorkScope::default()
+        };
+        let joined = || {
+            let mut h = hit("audible", "B002V1OF70", "Dune and Emma");
+            h.store_editions.push(
+                serde_json::from_value(serde_json::json!({
+                    "source": "audible", "product_id": "B002V1OF71",
+                }))
+                .unwrap(),
+            );
+            vec![h]
+        };
+        let plugin_key = |id: &str| Some(id.to_string());
+        for (scope, copy, work) in [
+            (None, Some(LibraryCopy::ThisEdition), Some(&ids[0])),
+            (
+                Some(hides("Third")),
+                Some(LibraryCopy::ThisEdition),
+                Some(&ids[0]),
+            ),
+            (
+                Some(hides("First")),
+                Some(LibraryCopy::OtherEdition),
+                Some(&ids[1]),
+            ),
+            (
+                Some(hides("Second")),
+                Some(LibraryCopy::OtherEdition),
+                Some(&ids[0]),
+            ),
+        ] {
+            let mut hits = joined();
+            join_search_library_copies(&store, scope.as_ref(), &mut hits, plugin_key)
+                .await
+                .unwrap();
+            assert_eq!(hits[0].in_library, copy);
+            assert_eq!(hits[0].library_work_id.as_ref(), work);
+        }
     }
 
     /// The mark is on the wire as a snake-case word, and absent when the

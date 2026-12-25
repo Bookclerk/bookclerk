@@ -426,6 +426,8 @@ export function DiscoverPage({
     setError(null);
     try {
       await removeWishlistItem(title.wishlist_uuid);
+      // Gone at once, so its button does not ask again when the read fails.
+      setWishlist((wishes) => wishes.filter((wish) => wish.uuid !== title.wishlist_uuid));
       await rereadWishes();
     } catch (err) {
       setError(userFacingApiError(err, "Couldn't remove that title from your wishlist."));

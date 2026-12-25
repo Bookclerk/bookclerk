@@ -3840,6 +3840,37 @@ test("Back twice from a book returns to the Library as it was searched", async (
   await read;
 });
 
+test("a wish taken back on Discover stays gone when the wishlist cannot be read again", async ({
+  page,
+}) => {
+  await serveSamples(page, "owner");
+  const mine = answer("owner", "GET", "/api/wishlist")!.json as object[];
+  const uuid = "00000000-0000-4000-8000-000000000199";
+  const wish = {
+    ...mine[0],
+    uuid,
+    title: "Middlemarch",
+    work_key: "s0",
+    work_id: "w-s0",
+    store_editions: [{ source: "echo", product_id: "p-s0" }],
+  };
+  let removed = 0;
+  await page.route("**/api/wishlist", (route) =>
+    removed > 0
+      ? route.fulfill({ status: 503, json: { error: "try again" } })
+      : route.fulfill({ json: [...mine, wish] }),
+  );
+  await page.route(`**/api/wishlist/${uuid}`, (route) => {
+    removed += 1;
+    return route.fulfill({ json: { ...wish, status: "cancelled" } });
+  });
+  await page.goto(APP_ORIGIN + "/discover");
+  const spotlight = page.getByRole("main");
+  await spotlight.getByRole("button", { name: "On your wishlist", exact: true }).click();
+  await expect(spotlight.getByRole("button", { name: "Wishlist", exact: true })).toBeVisible();
+  expect(removed).toBe(1);
+});
+
 test("a wish made on a book's page shows on the page behind it", async ({ page }) => {
   await serveSamples(page, "owner");
   const mine = answer("owner", "GET", "/api/wishlist")!.json as object[];

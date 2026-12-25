@@ -99,9 +99,6 @@ const RUNTIMES: Record<RuntimeChoice, true> = {
   over20: true,
 };
 
-/** Most values of one filter that are read from an address. */
-const MAX_VALUES = 40;
-
 /** Longest filter value an address may carry, in characters. */
 const MAX_VALUE_LENGTH = 200;
 
@@ -144,9 +141,7 @@ function knownKey<K extends string>(known: Record<K, true>, value: string | null
  */
 function readValues(params: URLSearchParams, name: string): string[] {
   const values = params.getAll(name).map((value) => value.trim());
-  return [...new Set(values)]
-    .filter((value) => value !== "" && value.length <= MAX_VALUE_LENGTH)
-    .slice(0, MAX_VALUES);
+  return [...new Set(values)].filter((value) => value !== "" && value.length <= MAX_VALUE_LENGTH);
 }
 
 /**

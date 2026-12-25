@@ -514,6 +514,7 @@ pub async fn retain_card_recordings(
         let preferred = preferred_source_set(&query.preferred_sources);
         response.best = best_purchase_hint_preferring(&response.hints, &preferred)
             .map(|h| best_hint_for_caller(h, &preferred));
+        response.member_stores = member_stores(&response.hints, &preferred);
     }
     Ok(())
 }
@@ -2311,7 +2312,9 @@ mod tests {
 
         // The batch form checks all three cards with one pool read and
         // keeps exactly what the one-card checks kept.
-        let queries = vec![query.clone(), unknown.clone(), by_asin.clone()];
+        let mut linked = by_asin.clone();
+        linked.preferred_sources = vec!["libro".into(), "chirp".into()];
+        let queries = vec![query.clone(), unknown.clone(), linked];
         let mut batch = vec![
             PurchaseHintsResponse {
                 hints: vec![
@@ -2332,7 +2335,7 @@ mod tests {
             PurchaseHintsResponse {
                 hints: vec![priced("libro", "L1", 2_000), priced("chirp", "G1", 1_499)],
                 best: None,
-                member_stores: Vec::new(),
+                member_stores: vec!["chirp".into(), "libro".into()],
                 incomplete: false,
             },
         ];
@@ -2345,6 +2348,8 @@ mod tests {
         assert_eq!(products(&batch[0]), products(&response));
         assert_eq!(products(&batch[1]), products(&all));
         assert_eq!(products(&batch[2]), products(&priced_both));
+        // No store has a hint left, so none is named among the caller's.
+        assert!(batch[2].member_stores.is_empty());
     }
 
     /// A Sunlit Man listing `product` of `kind`, credited like the

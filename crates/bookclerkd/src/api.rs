@@ -8150,9 +8150,12 @@ async fn discover_catalog_search(
         })
         .collect();
     drop(sources);
-    bookclerk_discover::join_search_branch_availability(&library, &mut page.items, |id| {
-        plugin_keys.get(id).cloned()
-    })
+    bookclerk_discover::join_search_branch_availability(
+        &library,
+        scope.as_ref(),
+        &mut page.items,
+        |id| plugin_keys.get(id).cloned(),
+    )
     .await
     .map_err(internal_err)?;
     bookclerk_discover::join_search_library_copies(

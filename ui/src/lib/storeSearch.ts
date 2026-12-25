@@ -588,7 +588,8 @@ export type PriceAnswer = Omit<TitlePrices, "loading">;
 /**
  * Joins a new answer to what a title already shows. An unfinished answer
  * never replaces prices or links the title has: it keeps them when they are
- * priced or when the answer brings nothing in their place.
+ * priced or when the answer brings nothing in their place. Each answer names
+ * the viewer's accounts only among its own stores, so both lists count.
  *
  * @param prev - What is shown.
  * @param next - The answer.
@@ -605,10 +606,11 @@ export function mergePrices(
   }
   const keepHints = prev.hints.some((h) => h.price_cents != null) || next.hints.length === 0;
   const keepBest = prev.best?.price_cents != null || next.best == null;
+  const members = new Set([...(prev.member_stores ?? []), ...(next.member_stores ?? [])]);
   return {
     hints: keepHints ? prev.hints : next.hints,
     best: keepBest ? prev.best : next.best,
-    member_stores: next.member_stores ?? prev.member_stores,
+    member_stores: members.size > 0 ? [...members] : undefined,
   };
 }
 
