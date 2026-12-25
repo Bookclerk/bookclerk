@@ -119,14 +119,20 @@ pub struct Spec {
     /// overwrite them with a per-process budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cgroup_dir: Option<PathBuf>,
-    /// macOS Seatbelt pathname Unix-socket directories.
+    /// Directories the process may use for pathname Unix sockets.
     ///
-    /// `None` (default, omitted on the wire) keeps the historical rule: bind
-    /// and connect under every writable path. `Some(dirs)` allows UDS only in
-    /// those directories (`Some([])` grants none). The native-behind-workerd
-    /// gateway sets the host-chosen session directory. `build_spec_with_grant`
-    /// starts the Deny guest at `Some([])`; the host then replaces that with
-    /// the guest's private IPC directory.
+    /// macOS confines sockets to them: `Some(dirs)` allows binding and
+    /// connecting only there, `Some([])` nowhere, and `None` (default, omitted
+    /// on the wire) under every writable path.
+    ///
+    /// Linux has no such rule before kernel 7.1, so what counts is whether
+    /// there is a directory at all: without one (`None` or `Some([])`) a
+    /// `Deny` or `Outbound` jail cannot create a Unix socket, apart from a
+    /// connected pair.
+    ///
+    /// The native-behind-workerd gateway sets the host-chosen session
+    /// directory. `build_spec_with_grant` starts the Deny guest at `Some([])`;
+    /// the host then names a private directory for a guest that needs one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unix_socket_dirs: Option<Vec<PathBuf>>,
 }

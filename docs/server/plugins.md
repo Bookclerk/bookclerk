@@ -823,9 +823,20 @@ jail is handled. Confirm what is in effect with
 
 | Platform | Backend | File system | Syscalls | Network | Memory, CPU, PIDs |
 | --- | --- | --- | --- | --- | --- |
-| Linux | Landlock and seccomp-bpf | Allowlist, ABI-probed | Deny list | Per policy | cgroup v2 best-effort (`memory.max`, `cpu.max`, `pids.max`) when the spec sets limits |
+| Linux | Landlock and seccomp-bpf | Allowlist | Deny list | Allow-list of socket families, per policy | cgroup v2 best-effort (`memory.max`, `cpu.max`, `pids.max`) when the spec sets limits |
 | macOS | Seatbelt (`sandbox_init`) | Deny-default SBPL profile | Not applicable | Per policy | Not supported (file system and network only; no fake enforcement) |
 | Windows | AppContainer | ACL allowlist at spawn | Not applicable | Capability SIDs | Job Object (spec fields override label heuristics) |
+
+### Kernel version on Linux
+
+Plugins need Linux 5.13 or later. Use 6.12 or later where you can (Debian
+13 ships it): older kernels can't stop a plugin from sending signals to
+other programs that run as Bookclerk's user. Whatever the kernel, give
+Bookclerk a user of its own.
+
+`bookclerk plugins doctor` shows the backend and what your kernel can't
+refuse on its `jail=` line. The full list is in
+[What each kernel enforces](../internals/guest-jail.md#what-each-kernel-enforces).
 
 ### Session cgroups on Linux
 

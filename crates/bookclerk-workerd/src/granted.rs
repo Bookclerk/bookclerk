@@ -2022,6 +2022,14 @@ impl GrantedListener for tokio::net::UnixListener {
     }
 }
 
+#[cfg(unix)]
+impl GrantedListener for crate::workerd_peer::WorkerdListener {
+    type Stream = tokio::net::UnixStream;
+    async fn accept(&self) -> Result<Self::Stream> {
+        Ok(self.accept().await?)
+    }
+}
+
 impl GrantedListener for tokio::net::TcpListener {
     type Stream = tokio::net::TcpStream;
     async fn accept(&self) -> Result<Self::Stream> {

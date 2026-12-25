@@ -415,6 +415,33 @@ impl Drop for SessionCgroup {
     }
 }
 
+/// Describes the confinement this machine offers plugins, for diagnostics.
+///
+/// # Returns
+///
+/// The backend and, in parentheses, what it does and does not cover here.
+#[must_use]
+pub fn host_confinement() -> String {
+    let caps = bookclerk_sandbox::capabilities();
+    format!("{} ({})", caps.backend, caps.detail)
+}
+
+/// Whether `plugin`'s native guest gets a directory for pathname sockets.
+///
+/// macOS confines the guest to that directory, so every guest has one. Linux
+/// cannot before kernel 7.1: a guest that may create a Unix socket at all can
+/// connect to any its user can reach, such as the session D-Bus. There only a
+/// networked database adapter gets one, because its driver dials the server
+/// through a socket of its own (see the `postgres` plugin), and only when that
+/// is all the plugin does and `grant` leaves its network on.
+#[cfg(unix)]
+fn guest_needs_ipc_dir(plugin: &DiscoveredPlugin, grant: Option<&PluginGrant>) -> bool {
+    !cfg!(target_os = "linux")
+        || (plugin.manifest.entrypoints == [crate::Entrypoint::DatabaseAdapter]
+            && plugin.manifest.jail_network_need() == JailNetworkNeed::Outbound
+            && !network_denied(grant))
+}
+
 /// Mode `0700` directory the guest may use for pathname sockets.
 #[cfg(unix)]
 #[derive(Debug)]
@@ -592,7 +619,7 @@ impl GuestJail {
         #[cfg(not(target_os = "linux"))]
         let cgroup_dir = None;
         #[cfg(unix)]
-        let guest_ipc = if siblings {
+        let guest_ipc = if siblings && guest_needs_ipc_dir(plugin, grant.as_ref()) {
             match bookclerk_sandbox::create_guest_ipc_dir() {
                 Ok(path) => Some(GuestIpcDir::new(path)),
                 Err(err) => {
@@ -1272,6 +1299,11 @@ fn apply_global_jail_resource_overrides(
     }
 }
 
+/// Whether the operator turned the plugin's network off.
+fn network_denied(grant: Option<&PluginGrant>) -> bool {
+    grant.is_some_and(|g| g.network_mode.eq_ignore_ascii_case("deny"))
+}
+
 /// Maps manifest network need and a deny grant onto Landlock/AppContainer `NetPolicy` (workerd-fronted guests get `LocalIpc`).
 fn jail_net_policy(
     plugin: &DiscoveredPlugin,
@@ -1289,11 +1321,10 @@ fn jail_net_policy(
         // loopback bridge there.
         return NetPolicy::LocalIpc;
     }
-    let denied = grant.is_some_and(|g| g.network_mode.eq_ignore_ascii_case("deny"));
     match plugin.manifest.jail_network_need() {
         JailNetworkNeed::None => NetPolicy::Deny,
         JailNetworkNeed::Outbound => {
-            if denied {
+            if network_denied(grant) {
                 NetPolicy::Deny
             } else {
                 NetPolicy::Outbound
@@ -2110,6 +2141,63 @@ entrypoints = ["{entrypoint}"]
         assert!(!gateway.reads.contains(&helpers.path().to_path_buf()));
     }
 
+    /// On Linux a guest that may create Unix sockets reaches the host's, so
+    /// only a plugin that is nothing but a networked database adapter may.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_a_networked_database_adapter_may_create_unix_sockets() {
+        let files = tempfile::tempdir().expect("tempdir");
+        let helpers = tempfile::tempdir().expect("tempdir");
+        let mut config = config_at(files.path());
+        config.plugins.isolation = Isolation::Required;
+        config.plugins.jail_bin = Some(helpers.path().join("bookclerk-jail"));
+
+        for (id, network, entrypoints, granted) in [
+            ("store", JailNetworkNeed::Outbound, "storefront", false),
+            ("file_db", JailNetworkNeed::None, "databaseAdapter", false),
+            (
+                "both",
+                JailNetworkNeed::Outbound,
+                r#"databaseAdapter", "storage"#,
+                false,
+            ),
+            ("net_db", JailNetworkNeed::Outbound, "databaseAdapter", true),
+        ] {
+            let install = tempfile::tempdir().expect("tempdir");
+            let plugin = plugin_with_entrypoint(install.path(), id, network, entrypoints);
+            let plan = fronted(&plugin, helpers.path());
+            let jail = GuestJail::plan(&config, &plugin, &plan).expect("plan");
+            let Start::Confined { spec, .. } = jail.guest_start.as_ref().expect("guest start")
+            else {
+                panic!("{id} must be confined under required isolation");
+            };
+            assert_eq!(jail.guest_ipc.is_some(), granted, "{id}");
+            assert_eq!(
+                spec.unix_socket_dirs.as_ref().map(Vec::is_empty),
+                Some(!granted),
+                "{id}: {:?}",
+                spec.unix_socket_dirs
+            );
+        }
+
+        let install = tempfile::tempdir().expect("tempdir");
+        let plugin = plugin_with_entrypoint(
+            install.path(),
+            "net_db",
+            JailNetworkNeed::Outbound,
+            "databaseAdapter",
+        );
+        let grant = |mode: &str| PluginGrant {
+            network_mode: mode.into(),
+            ..PluginGrant::empty()
+        };
+        assert!(guest_needs_ipc_dir(&plugin, Some(&grant("outbound"))));
+        assert!(
+            !guest_needs_ipc_dir(&plugin, Some(&grant("deny"))),
+            "an operator who denied the network also denied its sockets"
+        );
+    }
+
     /// Production confined guests receive one short IPC directory, not `/tmp`
     /// and not the gateway session directory.
     #[cfg(unix)]
@@ -2120,7 +2208,12 @@ entrypoints = ["{entrypoint}"]
         let helpers = tempfile::tempdir().expect("tempdir");
         let mut config = config_at(files.path());
         config.plugins.isolation = Isolation::Required;
-        let plugin = plugin_at(install.path(), "sqlite", JailNetworkNeed::None);
+        let plugin = plugin_with_entrypoint(
+            install.path(),
+            "postgres",
+            JailNetworkNeed::Outbound,
+            "databaseAdapter",
+        );
         let plan = fronted(&plugin, helpers.path());
         config.plugins.jail_bin = Some(helpers.path().join("bookclerk-jail"));
 
