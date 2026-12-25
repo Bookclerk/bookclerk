@@ -320,7 +320,8 @@ function bookKey(rec: Recommendation): string {
 /**
  * The shelves under the book in front, without that book at the head of
  * its own shelf. The book that moves up into the shelf's first screen is
- * the next one no other shelf opens with.
+ * the next one no other shelf opens with; where the shelf holds no such
+ * book, its next one, as leaving a book out would be worse.
  *
  * @param shelves - The shelves, in order.
  * @param pick - The book in front, if any.

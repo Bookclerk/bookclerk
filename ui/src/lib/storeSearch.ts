@@ -412,6 +412,24 @@ export type StorePrice =
   | { kind: "absent" };
 
 /**
+ * What a hint's store asks a viewer.
+ *
+ * @param hint - The store's price labels for a title.
+ * @param member - Whether the viewer has an account there.
+ * @returns The price, or `null` when the store names none they could pay:
+ *   a member price is no offer to anyone else.
+ */
+function priceFor(hint: PurchaseHint, member: boolean): string | null {
+  if (member) return formatShelfBestPrice(hint);
+  const usual = hint.price_label?.trim();
+  return (
+    hint.list_price_label?.trim() ||
+    (usual === hint.member_price_label?.trim() ? null : usual) ||
+    null
+  );
+}
+
+/**
  * What a store asks the viewer for a title: its member price only where
  * they have an account.
  *
@@ -426,16 +444,11 @@ export function storePrice(title: CatalogTitle, store: string, prices: TitlePric
   const id = store.toLowerCase();
   const own = prices.hints.filter((hint) => hint.source.toLowerCase() === id);
   const member = prices.member_stores?.includes(id) ?? false;
-  const priced = own.find((hint) => formatShelfBestPrice(hint) !== null);
-  if (priced) {
-    // A member price is no offer to someone without an account there.
-    const list = member ? null : priced.list_price_label?.trim();
-    return {
-      kind: "price",
-      label: list || (formatShelfBestPrice(priced) ?? ""),
-      url: priced.url,
-      best: prices.best?.source.toLowerCase() === id,
-    };
+  for (const hint of own) {
+    const label = priceFor(hint, member);
+    if (label === null) continue;
+    const best = prices.best?.source.toLowerCase() === id;
+    return { kind: "price", label, url: hint.url, best };
   }
   if (prices.loading) return { kind: "waiting" };
   if (own.length > 0 || titleStores(title).includes(id)) {

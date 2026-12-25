@@ -292,6 +292,16 @@ describe("the price table", () => {
     expect(storePrice(POOL[0]!, "libro", offers)).toMatchObject({ label: "$20.00" });
     const joined = { ...offers, member_stores: ["libro"] };
     expect(storePrice(POOL[0]!, "libro", joined)).toMatchObject({ label: "$10.00" });
+
+    const only = { ...dual, price_label: "$10.00", list_price_label: null };
+    expect(storePrice(POOL[0]!, "libro", { ...offers, hints: [only] }).kind).toBe("listed");
+    expect(storePrice(POOL[0]!, "libro", { ...joined, hints: [only] })).toMatchObject({
+      label: "$10.00",
+    });
+    const usual = { ...only, price_label: "$15.00" };
+    expect(storePrice(POOL[0]!, "libro", { ...offers, hints: [usual] })).toMatchObject({
+      label: "$15.00",
+    });
   });
 
   it("tells unpriced, awaited and unsold apart", () => {

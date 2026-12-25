@@ -239,6 +239,21 @@ describe("the book in front of Discover", () => {
       "a-8",
     ]);
   });
+
+  it("keeps every book of a shelf that has no other to move up", () => {
+    const a = covered("a", 7);
+    const b = covered("b", 3);
+    const shelves = [{ ...a, items: a.items.map((item, i) => (i === 6 ? b.items[0]! : item)) }, b];
+    const [first] = shelvesUnder(shelves, spotlightPick(shelves));
+    expect(first!.items.map((item) => item.title)).toEqual([
+      "a-1",
+      "a-2",
+      "a-3",
+      "a-4",
+      "a-5",
+      "b-0",
+    ]);
+  });
 });
 
 describe("the order of a See all view", () => {
