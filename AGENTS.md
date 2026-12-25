@@ -189,7 +189,7 @@ See [`docs/contributing/licensing.md`](docs/contributing/licensing.md).
 `bookclerk-jail`, `bookclerk-sandbox`, `bookclerk-workerd`,
 `bookclerk-plugin-host`, `bookclerk-plugin-abi` (`plugin.capnp`),
 `bookclerk-db-exec`, `docs/plugins/sql-contract/`, `bookclerk-media-worker`, `bookclerk-codecs`,
-`bookclerk-mp4`, `bookclerk-libav`, `bookclerk-keystore`, `bookclerk-secrets`, secrets / `master.key` / operator-token code, and
+`bookclerk-mp4`, `bookclerk-keystore`, `bookclerk-secrets`, secrets / `master.key` / operator-token code, and
 `.github/workflows/`.
 
 ## Review guidelines
@@ -472,11 +472,12 @@ When exercising real store credentials in this cloud environment:
   always return Plain). Packaging is `bookclerk-codecs` (MP3 via
   Symphonia+LAME, AAC via FDK AAC, metadata fix-up, chapter remux), which
   only `bookclerk-media-worker` links: a host that linked it would mix FDK
-  AAC with code under the GPL alone (`docs/contributing/licensing.md`). No installed `ffmpeg`
-  or `aaxclean-cli` is required; release builds and test builds
-  compile a pinned, decoders-only FFmpeg from source for WMA, AC-3/E-AC-3
-  and AMR (`bookclerk-libav`, needs `curl`, `tar`, `make`; on Windows,
-  MSVC plus MSYS2 with `make`). Widevine L3
+  AAC with code under the GPL alone (`docs/contributing/licensing.md`). WMA, AC-3/E-AC-3
+  and AMR decode in Rust (`karbon-audio`). No installed `ffmpeg`
+  or `aaxclean-cli` is required; test builds on Linux compile a pinned,
+  decoders-only FFmpeg from source to compare those decoders with
+  (`bookclerk-libav`, needs `curl`, `tar`, `make`), and no package holds
+  it. Widevine L3
   CDMs auto-provision via classic Libation AudibleCdm (Accounts connect
   registers as Android); optional BYO `.wvd` still works. Spatial/Atmos (L1) is not available. Neither a CDM nor
   an installed ffmpeg is required to build, test, or run non-acquire

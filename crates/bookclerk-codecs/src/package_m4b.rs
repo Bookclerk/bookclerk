@@ -944,10 +944,9 @@ mod tests {
         assert!(id.is_some());
         assert_eq!(track_of(&m4b, false), id);
 
-        // Reopened through the FFmpeg demuxer.
-        #[cfg(feature = "libav")]
+        // Opened again through karbon-audio.
         {
-            let mut bytes = bookclerk_libav::fixtures::AMR_WB_3GP.to_vec();
+            let mut bytes = crate::fixtures::AMR_WB_3GP.to_vec();
             let tkhd = bytes.windows(4).position(|w| w == b"tkhd").unwrap();
             bytes[tkhd + 16..tkhd + 20].copy_from_slice(&7u32.to_be_bytes());
             let phone = dir.path().join("one.3gp");

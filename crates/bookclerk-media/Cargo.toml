@@ -8,12 +8,6 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
-[features]
-# What `capabilities` reports for a worker built with the FFmpeg decoders
-# (`bookclerk-codecs/libav`, which turns this on). The decoders themselves are
-# never in this crate.
-libav = []
-
 [dependencies]
 anyhow.workspace = true
 bookclerk-config.workspace = true

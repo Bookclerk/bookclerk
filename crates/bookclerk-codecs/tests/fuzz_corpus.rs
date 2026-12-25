@@ -4,8 +4,8 @@
 //!
 //! The generated seeds come from `decode::tests::generate_fuzz_seeds`
 //! (`UPDATE_FUZZ_SEEDS=1 cargo test -p bookclerk-codecs generate_fuzz_seeds`).
-//! The `libav_*` seeds are `bookclerk-libav`'s sample files (WMA, AC-3,
-//! E-AC-3, AMR, AMR in 3GP), which only the `libav` feature decodes.
+//! The `karbon_*` seeds are the crate's sample files for karbon-audio (WMA,
+//! AC-3, E-AC-3, AMR, AMR in 3GP, AC-3 in Matroska).
 // Test code: a failed assertion or a missing corpus file is the test failing.
 #![allow(clippy::missing_panics_doc, clippy::expect_used, clippy::unwrap_used)]
 
@@ -46,20 +46,18 @@ fn fuzz_corpus_media_decode_holds_invariants() {
     assert!(accepted >= 4, "only {accepted} seeds decoded");
 }
 
-/// With the FFmpeg decoders (every Unix and Windows test build), each
-/// `libav_*` seed decodes.
-#[cfg(any(unix, all(windows, target_env = "msvc")))]
+/// Every `karbon_*` seed decodes.
 #[test]
-fn fuzz_corpus_media_decode_libav_seeds_decode() {
+fn fuzz_corpus_media_decode_karbon_seeds_decode() {
     let seeds: Vec<PathBuf> = corpus_files()
         .into_iter()
         .filter(|path| {
             path.file_name()
                 .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with("libav_"))
+                .is_some_and(|name| name.starts_with("karbon_"))
         })
         .collect();
-    assert!(seeds.len() >= 8, "only {} libav seeds", seeds.len());
+    assert!(seeds.len() >= 11, "only {} karbon seeds", seeds.len());
     for path in seeds {
         let data = std::fs::read(&path).expect("read");
         decode_pcm_bytes(data, OutChannels::Mono, |_, _| Ok(()))

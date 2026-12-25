@@ -882,7 +882,7 @@ impl LibraryWorkRow {
 /// How far along the acquire pipeline a status is, for picking a work's
 /// furthest state: acquired beats downloading beats queued beats a failure
 /// beats never tried.
-fn acquire_rank(status: AcquireStatus) -> u8 {
+pub(super) fn acquire_rank(status: AcquireStatus) -> u8 {
     match status {
         AcquireStatus::NotAcquired => 0,
         AcquireStatus::Error => 1,
