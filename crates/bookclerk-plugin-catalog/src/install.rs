@@ -1477,7 +1477,12 @@ impl ArtifactSource {
     pub fn of(source: &RegistrySource) -> Self {
         match source {
             RegistrySource::LocalArchive => Self::LocalFiles,
-            RegistrySource::Static { index_url } if !index_url.contains("://") => Self::LocalFiles,
+            // `https:host/index.json` is an address too, slashes or not.
+            RegistrySource::Static { index_url }
+                if !index_url.contains("://") && check_remote_url(index_url).is_err() =>
+            {
+                Self::LocalFiles
+            }
             RegistrySource::Static { index_url } if index_url.starts_with("file://") => {
                 Self::LocalFiles
             }
@@ -3012,6 +3017,10 @@ mod tests {
             ),
             (
                 "registry:https://example.com/index.json#a@1.0.0",
+                ArtifactSource::Registry,
+            ),
+            (
+                "registry:https:example.com/index.json#a@1.0.0",
                 ArtifactSource::Registry,
             ),
             ("cargo:a@1.0.0", ArtifactSource::Registry),

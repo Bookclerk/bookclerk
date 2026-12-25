@@ -534,7 +534,10 @@ mod tests {
             let path = HostPath::parse(path).expect("path");
             // Where this host has those folders, not under the test's home.
             let real = resolve_host_path(&path, None).expect("user folder");
-            assert_eq!(p.check_read(&real).is_err(), held, "{}", real.display());
+            // Not `check_read`: root's home is a system folder of its own.
+            let key = comparable(&real);
+            let found = p.always.iter().any(|entry| key.starts_with(entry));
+            assert_eq!(found, held, "{}", real.display());
         }
     }
 
