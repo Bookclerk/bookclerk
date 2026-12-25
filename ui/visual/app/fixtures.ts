@@ -1663,9 +1663,7 @@ function observabilityTrace(): Answer {
         ],
         truncated: false,
       },
-      partial: [
-        { node: "6f1c2d3e-4b5a-6978-8a9b-0c1d2e3f4a5b", reason: "did not answer within 8 s" },
-      ],
+      partial: [{ node: "node-kit", reason: "did not answer within 8 s" }],
     },
   };
 }
@@ -1945,6 +1943,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
           id: "job-3",
           kind: "acquire",
           status: "running",
+          node_id: "node-main",
           detail: "62%",
           progress: "62%",
           attempt_count: 1,
@@ -2102,7 +2101,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
     "GET /api/library-status": () => ({
       json: {
         library: {
-          nodes: 2,
+          nodes: 3,
           live: 2,
           drained: 0,
           branch_nodes: 1,
