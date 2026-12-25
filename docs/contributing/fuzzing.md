@@ -2340,10 +2340,13 @@ for a copy restored from the workflow's cache as for a download.
   fields with their JSON types, a 64-digit lowercase hex signature, a plain
   target name, and a reproducer named after that signature, so a finding
   can't name another file to attach.
-  - Test and cases: `ParseFindingsTests` in
-    `scripts/tests/test_fuzz_crash_triage.py`, one case for each rule.
-  - Oracle: what `reproduce` writes reads back unchanged, and a case that
-    breaks one rule is refused.
+  - Test and corpus: `ParseFindingsTests` in
+    `scripts/tests/test_fuzz_crash_triage.py`,
+    `scripts/tests/fuzz_findings_corpus/` (files named `ok__<case>` or
+    `bad__<case>`), with 20,000 mutations of them.
+  - Oracle: a second reading of the format, with the field types written
+    out by hand and the signature and target checked character by
+    character, accepts the same files and reads the same findings.
 
 ### CodeQL language chooser (Python)
 
