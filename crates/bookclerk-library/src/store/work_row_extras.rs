@@ -38,6 +38,10 @@ pub struct WorkListening {
     /// Whether they have played any of it, here or in an app a listening
     /// sync reads.
     pub is_started: bool,
+    /// Whether they have a position in one of its editions here, held or
+    /// not. Without one, `is_started` is all from other players or marks,
+    /// which name no recording.
+    pub played_here: bool,
     /// Where they are in the edition they last played, unless they reached
     /// its end or marked the work finished since.
     pub position: Option<PlaybackMs>,
@@ -229,6 +233,7 @@ impl LibraryStore {
             let heard_at = row.position_changed_at.as_ref().unwrap_or(&row.updated_at);
             let ended = row.is_finished == 0 && finished_since(&work_id, heard_at, false);
             let entry = state.entry(work_id).or_default();
+            entry.played_here = true;
             if ended {
                 continue;
             }

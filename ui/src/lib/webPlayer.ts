@@ -354,7 +354,7 @@ export type StartedWork =
   | { outcome: "started" }
   /** The listener chose something else meanwhile. */
   | { outcome: "overtaken" }
-  /** The work has no audio on this server; `words` say so. */
+  /** The work or the edition asked for has no audio here; `words` say so. */
   | { outcome: "refused"; words: string };
 
 /**
@@ -374,14 +374,20 @@ export function useLoadedEdition(): string | null {
  *
  * @param workId - The work.
  * @param known - The work's detail, when the caller already read it.
+ * @param editionId - The only edition to play, for a listener who asked for
+ *   one recording; no other is played in its place.
  * @returns `null` once playback was asked for, or when the listener chose
- *   something else meanwhile; words for the listener when the work has no
- *   audio on this server.
+ *   something else meanwhile; words for the listener when the work, or the
+ *   edition asked for, has no audio on this server.
  */
-export async function playWork(workId: string, known?: WorkDetail | null): Promise<string | null> {
+export async function playWork(
+  workId: string,
+  known?: WorkDetail | null,
+  editionId?: string | null,
+): Promise<string | null> {
   const latest = webPlayer().claim();
   try {
-    const started = await startWork(workId, latest, known);
+    const started = await startWork(workId, latest, known, editionId);
     return started.outcome === "refused" ? started.words : null;
   } finally {
     // Started or overtaken, the claim is no longer the latest.
@@ -395,12 +401,15 @@ export async function playWork(workId: string, known?: WorkDetail | null): Promi
  * @param workId - The work.
  * @param latest - What {@link Player.claim} returned.
  * @param known - The work's detail, when the caller already read it.
+ * @param editionId - The only edition to play, for a listener who asked for
+ *   one recording; no other is played in its place.
  * @returns How it ended.
  */
 export async function startWork(
   workId: string,
   latest: () => boolean,
   known?: WorkDetail | null,
+  editionId?: string | null,
 ): Promise<StartedWork> {
   const player = webPlayer();
   // Only a preference between editions, read alongside the work: a read
@@ -418,7 +427,7 @@ export async function startWork(
   }
   let timer: ReturnType<typeof setTimeout> | undefined;
   const recent =
-    audioEditions(work).length > 1
+    !editionId && audioEditions(work).length > 1
       ? await Promise.race([
           history,
           new Promise<[]>((resolve) => {
@@ -430,9 +439,14 @@ export async function startWork(
   // The listener chose, started or stopped another book while this one
   // was being read: that later choice stands, and nothing is said of this.
   if (!latest()) return { outcome: "overtaken" };
-  const edition = playableEdition(work, recent);
+  const edition = editionId
+    ? audioEditions(work).find(({ id }) => id === editionId)
+    : playableEdition(work, recent);
   if (!edition) {
-    return { outcome: "refused", words: `No audio of “${work.title}” is on this server yet.` };
+    const words = editionId
+      ? `This recording of “${work.title}” is no longer on this server.`
+      : `No audio of “${work.title}” is on this server yet.`;
+    return { outcome: "refused", words };
   }
   void player.play(targetFor(work, edition));
   return { outcome: "started" };
