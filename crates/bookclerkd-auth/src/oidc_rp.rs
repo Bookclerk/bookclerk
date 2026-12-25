@@ -1227,7 +1227,7 @@ pub async fn login_start(
 }
 
 /// Starts an Owner re-auth elevate flow against a linked IdP (`prompt=login`, `max_age=0`).
-/// The callback elevates only when the ID token's `auth_time` shows a sign-in within the last 11 minutes.
+/// The callback elevates only when the ID token's `auth_time` shows a sign-in made for this request, give or take a minute.
 #[utoipa::path(
     get,
     path = "/api/auth/oidc/elevate",

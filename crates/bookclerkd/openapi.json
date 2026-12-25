@@ -5075,7 +5075,7 @@
         },
         "responses": {
           "200": {
-            "description": "The scan jobs were accepted; see `POST /api/library/scan` for the other answers.",
+            "description": "The scan jobs were accepted; see `POST /api/library/scan` for what each answer means.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5146,6 +5146,39 @@
               }
             }
           },
+          "409": {
+            "description": "A scan is already pending or running, or no node can run it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanConflict"
+                },
+                "examples": {
+                  "duplicate": {
+                    "summary": "Every planned job is already pending or running",
+                    "value": {
+                      "error": "conflict",
+                      "job_id": "scan-7d0c1e2f-3a4b-4c5d-8e6f-9a0b1c2d3e4f",
+                      "job_ids": [
+                        "scan-7d0c1e2f-3a4b-4c5d-8e6f-9a0b1c2d3e4f"
+                      ],
+                      "message": "scan already pending or running",
+                      "ok": false
+                    }
+                  },
+                  "unroutable": {
+                    "summary": "No node runs every plugin instance the job requires",
+                    "value": {
+                      "error": "unroutable",
+                      "job_id": "",
+                      "message": "no node runs all of the plugin instances this scan job requires (3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b, 8c1d2e3f-4a5b-4c6d-9e7f-0a1b2c3d4e5f); deploy them to a common node",
+                      "ok": false
+                    }
+                  }
+                }
+              }
+            }
+          },
           "413": {
             "description": "The body is larger than 2 MB.",
             "content": {
@@ -5176,6 +5209,39 @@
                   "type": "string"
                 },
                 "example": "Failed to deserialize the JSON body into the target type: account: invalid type: integer `1`, expected a string at line 1 column 12"
+              }
+            }
+          },
+          "429": {
+            "description": "The job queue is full.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScanPlanResponse"
+                },
+                "example": {
+                  "error": "queue_full",
+                  "job_id": "",
+                  "job_ids": [],
+                  "message": "job queue is full",
+                  "ok": false
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The jobs could not be queued.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                },
+                "example": {
+                  "error": "internal_error",
+                  "job_id": "",
+                  "message": "ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection",
+                  "ok": false
+                }
               }
             }
           },
@@ -5250,7 +5316,7 @@
         },
         "responses": {
           "200": {
-            "description": "The acquire jobs were accepted; see `POST /api/library/acquire` for the other answers.",
+            "description": "The acquire jobs were accepted; see `POST /api/library/acquire` for what each answer means.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5318,6 +5384,39 @@
               }
             }
           },
+          "409": {
+            "description": "The same acquire is already pending or running, or no node can run it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanConflict"
+                },
+                "examples": {
+                  "duplicate": {
+                    "summary": "Every planned job is already pending or running",
+                    "value": {
+                      "error": "conflict",
+                      "job_id": "acquire-7d0c1e2f-3a4b-4c5d-8e6f-9a0b1c2d3e4f",
+                      "job_ids": [
+                        "acquire-7d0c1e2f-3a4b-4c5d-8e6f-9a0b1c2d3e4f"
+                      ],
+                      "message": "acquire already pending or running",
+                      "ok": false
+                    }
+                  },
+                  "unroutable": {
+                    "summary": "No node runs every plugin instance the job requires",
+                    "value": {
+                      "error": "unroutable",
+                      "job_id": "",
+                      "message": "no node runs all of the plugin instances this acquire job requires (3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b, 8c1d2e3f-4a5b-4c6d-9e7f-0a1b2c3d4e5f); deploy them to a common node",
+                      "ok": false
+                    }
+                  }
+                }
+              }
+            }
+          },
           "413": {
             "description": "The body is larger than 2 MB.",
             "content": {
@@ -5348,6 +5447,39 @@
                   "type": "string"
                 },
                 "example": "Failed to deserialize the JSON body into the target type: asin: invalid type: integer `1`, expected a string at line 1 column 9"
+              }
+            }
+          },
+          "429": {
+            "description": "The job queue is full.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScanPlanResponse"
+                },
+                "example": {
+                  "error": "queue_full",
+                  "job_id": "",
+                  "job_ids": [],
+                  "message": "job queue is full",
+                  "ok": false
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The jobs could not be queued.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                },
+                "example": {
+                  "error": "internal_error",
+                  "job_id": "",
+                  "message": "ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection",
+                  "ok": false
+                }
               }
             }
           },
@@ -56264,7 +56396,7 @@
         "tags": [
           "Auth"
         ],
-        "summary": "Starts an Owner re-auth elevate flow against a linked IdP (`prompt=login`, `max_age=0`).\nThe callback elevates only when the ID token's `auth_time` shows a sign-in within the last 11 minutes.",
+        "summary": "Starts an Owner re-auth elevate flow against a linked IdP (`prompt=login`, `max_age=0`).\nThe callback elevates only when the ID token's `auth_time` shows a sign-in made for this request, give or take a minute.",
         "operationId": "elevate_start",
         "parameters": [
           {
