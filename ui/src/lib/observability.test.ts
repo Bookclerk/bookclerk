@@ -38,8 +38,8 @@ describe("Query Builder SQL", () => {
     expect(filterSql("logs", { field: "body", op: "contains", value: "o'k" })).toBe(
       "strpos(body, 'o''k') > 0",
     );
-    expect(filterSql("logs", { field: "plugin", op: "is not", value: "audible" })).toBe(
-      "(plugin IS NULL OR plugin <> 'audible')",
+    expect(filterSql("logs", { field: "service", op: "is not", value: "audible" })).toBe(
+      "(service IS NULL OR service <> 'audible')",
     );
     expect(filterSql("spans", { field: "duration_ns", op: "at least", value: "1.5" })).toBe(
       "duration_ns >= 1500000",
@@ -172,14 +172,35 @@ describe("a filter on a plugin", () => {
     filterSql("logs", { field: "plugin", op, value }, names);
 
   it("finds by its name what is stored by its key", () => {
-    expect(sql("is", "GraphicAudio")).toBe(`plugin IN ('GraphicAudio', '${key}', '6e1d2c3b')`);
-    expect(sql("is not", "graphicaudio")).toBe(
-      `(plugin IS NULL OR plugin NOT IN ('graphicaudio', '${key}', '6e1d2c3b'))`,
+    expect(sql("is", "GraphicAudio")).toContain(
+      `(plugin IN ('GraphicAudio', '${key}', '6e1d2c3b') OR `,
+    );
+    expect(sql("is not", "graphicaudio")).toContain(
+      `(plugin IS NULL OR NOT (plugin IN ('graphicaudio', '${key}', '6e1d2c3b') OR `,
     );
     expect(sql("contains", "Graphic")).toBe(
-      `(strpos(plugin, 'Graphic') > 0 OR plugin IN ('Graphic', '${key}', '6e1d2c3b'))`,
+      `(strpos(plugin, 'Graphic') > 0 OR plugin IN ('${key}', '6e1d2c3b'))`,
     );
-    expect(sql("is", "libro")).toBe("plugin = 'libro'");
+    expect(sql("contains", "libro")).toBe("strpos(plugin, 'libro') > 0");
+    expect(sql("at least", "libro")).toBeNull();
+    expect(sql("is", " ")).toBe("plugin = ''");
+  });
+
+  it("finds a plugin the server gives no name for by its short name", () => {
+    const ends = "ends_with(lower(plugin), '#echo') OR ends_with(lower(plugin), '/echo')";
+    expect(sql("is", "Echo")).toBe(`(plugin IN ('Echo') OR ${ends})`);
+    expect(sql("is not", "Echo")).toBe(`(plugin IS NULL OR NOT (plugin IN ('Echo') OR ${ends}))`);
+    expect(sql("is", "My Echo")).toContain("ends_with(lower(plugin), '/my%20echo')");
+  });
+
+  it("leaves out a plugin whose folder has that name but goes by another", () => {
+    const copy = "path:file:///opt/plugins/vendor-copy";
+    const found = filterSql(
+      "logs",
+      { field: "plugin", op: "is", value: "vendor-copy" },
+      new Map([[copy, "GraphicAudio"]]),
+    );
+    expect(found).toContain(`AND NOT plugin IN ('${copy}'))`);
   });
 
   it("reaches the chart and the list, and only the plugin column", () => {

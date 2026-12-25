@@ -662,7 +662,8 @@ before.
 The page calls each plugin by its name. The store keeps the plugin's key
 instead, the identity it has across upgrades, which for a plugin loaded
 from a folder is the path to that folder. A **Plugin** filter in Explore
-takes either; SQL reads what is stored, so filter there on a part of the
+takes either, and a plugin that was removed goes by the last part of its
+key; SQL reads what is stored, so filter there on a part of the
 key, such as `strpos(plugin, 'audible') > 0`. Other destinations receive
 the key.
 

@@ -7,7 +7,12 @@
 
 import type { ObservabilityAnswer, ObservabilityCell } from "@/lib/api";
 import dashboards from "@/lib/observability-dashboards.json";
-import { NO_PLUGIN_NAMES, pluginsNamed, type PluginNames } from "@/lib/pluginNames";
+import {
+  NO_PLUGIN_NAMES,
+  pluginsNamed,
+  shortNameEndings,
+  type PluginNames,
+} from "@/lib/pluginNames";
 
 /** One of the store's tables. */
 export type ObservabilitySignal = "logs" | "spans" | "metrics" | "data_points";
@@ -228,6 +233,41 @@ function storedNumber(field: string, value: number): number {
 }
 
 /**
+ * A filter on the plugin as an SQL condition: it finds the records whose
+ * plugin the page shows by that name, whatever they refer to it by.
+ *
+ * @param column - The plugin column.
+ * @param op - How it compares.
+ * @param raw - The name, or what the store keeps; not empty.
+ * @param names - The plugins' names.
+ * @returns The condition, or `null` for a comparison of numbers.
+ */
+function pluginSql(column: string, op: FilterOp, raw: string, names: PluginNames): string | null {
+  const listed = (references: string[]) =>
+    `${column} IN (${[...new Set(references)].map(sqlLiteral).join(", ")})`;
+  const named = pluginsNamed(raw, names, op !== "contains");
+  switch (op) {
+    case "is":
+    case "is not": {
+      const { endings, except } = shortNameEndings(raw, names);
+      const ends = endings
+        .map((ending) => `ends_with(lower(${column}), ${sqlLiteral(ending)})`)
+        .join(" OR ");
+      const unnamed = except.length ? `((${ends}) AND NOT ${listed(except)})` : ends;
+      const found = `(${listed([raw, ...named])} OR ${unnamed})`;
+      return op === "is" ? found : `(${column} IS NULL OR NOT ${found})`;
+    }
+    case "contains": {
+      const part = `strpos(${column}, ${sqlLiteral(raw)}) > 0`;
+      return named.length ? `(${part} OR ${listed(named)})` : part;
+    }
+    case "at least":
+    case "at most":
+      return null;
+  }
+}
+
+/**
  * One filter as an SQL condition. The store keeps a plugin's key where the
  * page shows its name, so a filter on the plugin finds either.
  *
@@ -264,19 +304,14 @@ export function filterSql(
     }
   }
   if (raw === "" && filter.op === "contains") return null;
-  const named = filter.field === "plugin" ? pluginsNamed(raw, names, filter.op !== "contains") : [];
-  const list = [...new Set([raw, ...named])].map(sqlLiteral).join(", ");
+  if (filter.field === "plugin" && raw !== "") return pluginSql(column, filter.op, raw, names);
   switch (filter.op) {
     case "is":
-      return named.length ? `${column} IN (${list})` : `${column} = ${sqlLiteral(raw)}`;
+      return `${column} = ${sqlLiteral(raw)}`;
     case "is not":
-      return named.length
-        ? `(${column} IS NULL OR ${column} NOT IN (${list}))`
-        : `(${column} IS NULL OR ${column} <> ${sqlLiteral(raw)})`;
-    case "contains": {
-      const part = `strpos(${column}, ${sqlLiteral(raw)}) > 0`;
-      return named.length ? `(${part} OR ${column} IN (${list}))` : part;
-    }
+      return `(${column} IS NULL OR ${column} <> ${sqlLiteral(raw)})`;
+    case "contains":
+      return `strpos(${column}, ${sqlLiteral(raw)}) > 0`;
     case "at least":
     case "at most":
       return null;

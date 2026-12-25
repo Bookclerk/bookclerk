@@ -102,6 +102,33 @@ export function pluginsNamed(typed: string, names: PluginNames, whole: boolean):
     .map(([reference]) => reference);
 }
 
+/**
+ * How a key ends whose plugin goes by a short name, for the keys the server
+ * gives no name for: a plugin that was removed, or is only on another node.
+ *
+ * @param typed - The whole short name someone typed, in any letter case.
+ * @param names - The names the server gave.
+ * @returns The endings, in lower case, and the keys that end so but go by
+ *   another name.
+ */
+export function shortNameEndings(
+  typed: string,
+  names: PluginNames,
+): { endings: string[]; except: string[] } {
+  const wanted = typed.trim().toLowerCase();
+  if (!wanted) return { endings: [], except: [] };
+  // A package follows its registry; a folder is the last part of an address,
+  // which has its spaces and the like encoded.
+  const endings = [...new Set([`#${wanted}`, `/${wanted}`, `/${encodeURI(wanted).toLowerCase()}`])];
+  const except = [...names]
+    .filter(([reference, name]) => {
+      const lower = reference.toLowerCase();
+      return name.toLowerCase() !== wanted && endings.some((ending) => lower.endsWith(ending));
+    })
+    .map(([reference]) => reference);
+  return { endings, except };
+}
+
 /** What each registry's packages are called. */
 const REGISTRY_NAMES: Record<string, string> = {
   cargo: "The Cargo package",
