@@ -1,0 +1,1 @@
+4CREATE TABLE IF NOT EXISTS cues (book INTEGER, part INTEGER, FOREIGN KEY (book, part) REFERENCES spans (book, part))

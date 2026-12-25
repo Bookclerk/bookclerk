@@ -829,3 +829,235 @@ async fn the_job_list_names_the_book_its_error_and_how_to_try_again() {
     assert_eq!(status, axum::http::StatusCode::OK);
     assert_eq!(open, serde_json::json!([]));
 }
+
+/// Pools a listing of "All Systems Red" as a `kind` recording and returns
+/// its work and edition.
+async fn pool_recording(
+    library: &bookclerk_library::LibraryStore,
+    product: &str,
+    kind: bookclerk_resolve::ExpressionKind,
+) -> bookclerk_library::WishWork {
+    use bookclerk_resolve as resolve;
+    library
+        .record_catalog_listings(&[bookclerk_library::CatalogListing {
+            draft: resolve::ListingDraft {
+                plugin_key: "audible".into(),
+                marketplace: Some("us".into()),
+                product_id: product.into(),
+                work_kind: Some(resolve::WorkKind::Book),
+                expression_kind: Some(kind),
+                media_kind: Some(resolve::MediaKind::Audio),
+                language: Some("en".into()),
+                title: "All Systems Red".into(),
+                credits: vec![("Martha Wells".into(), resolve::CreditRole::Author, None)],
+                ..resolve::ListingDraft::default()
+            },
+            detail: bookclerk_library::ListingDetail::default(),
+            offers: Vec::new(),
+        }])
+        .await
+        .unwrap();
+    let product = bookclerk_library::ListedProduct::new("audible", "us", product);
+    let record = library
+        .pooled_products(std::slice::from_ref(&product))
+        .await
+        .unwrap()
+        .remove(&product)
+        .expect("pooled");
+    bookclerk_library::WishWork {
+        work_id: record.work_id.expect("a work"),
+        edition_id: Some(record.edition_id),
+    }
+}
+
+/// Saves the wish a follow makes for `patron`: a work and an edition, with
+/// no ASIN, ISBN or store edition.
+async fn follow_made_wish(
+    library: &bookclerk_library::LibraryStore,
+    patron: &str,
+    work: &bookclerk_library::WishWork,
+) {
+    let identity = library
+        .upsert_portal_identity("test", patron, Some(patron))
+        .await
+        .unwrap();
+    library
+        .create_title_request_for(
+            &bookclerk_library::NewTitleRequest {
+                uuid: None,
+                identity_id: Some(identity.id),
+                title: "All Systems Red".into(),
+                authors: Some("Martha Wells".into()),
+                asin: None,
+                isbn: None,
+                notes: None,
+                status: bookclerk_library::RequestStatus::Open,
+                resolved_edition_id: None,
+                cover_url: None,
+            },
+            Some(work),
+            bookclerk_library::ChangeOrigin::Patron,
+        )
+        .await
+        .unwrap();
+}
+
+/// The open wish an accepted `POST /api/wishlist` answer names, as stored.
+async fn stored_wish(
+    library: &bookclerk_library::LibraryStore,
+    answer: &serde_json::Value,
+) -> bookclerk_library::TitleRequestRecord {
+    library
+        .get_title_request_by_uuid(answer["uuid"].as_str().expect("uuid"))
+        .await
+        .unwrap()
+        .expect("wish kept")
+}
+
+/// Joining a queue entry wishes for its very recording, though the card
+/// has no identifier to find it by, and the drain leaves the wish there.
+/// The entry of a wish for any recording stays apart from both.
+#[tokio::test]
+async fn joining_a_queue_entry_keeps_its_recording() {
+    use bookclerk_resolve::ExpressionKind;
+    let files = tempfile::tempdir().unwrap();
+    let (state, library) = crate::node_api::tests::test_state(&files).await;
+    state
+        .sources
+        .write()
+        .await
+        .register(std::sync::Arc::new(EditionStore::default()));
+    let narrated = pool_recording(&library, "B0NARRATED", ExpressionKind::Narration).await;
+    let dramatised = pool_recording(&library, "B0DRAMATIC", ExpressionKind::Dramatisation).await;
+    assert_eq!(narrated.work_id, dramatised.work_id, "one work");
+    follow_made_wish(&library, "ada", &narrated).await;
+    follow_made_wish(&library, "ben", &dramatised).await;
+    let anything = bookclerk_library::WishWork {
+        work_id: narrated.work_id.clone(),
+        edition_id: None,
+    };
+    follow_made_wish(&library, "cleo", &anything).await;
+
+    let app = crate::api::router(std::sync::Arc::clone(&state), None);
+    let queue = library.list_global_request_queue().await.unwrap();
+    assert_eq!(queue.len(), 3, "{queue:?}");
+    for entry in &queue {
+        let (status, wish) = post_json(
+            &app,
+            "/api/wishlist",
+            serde_json::json!({
+                "title": entry.title,
+                "authors": entry.authors,
+                // A store edition of another book the card also carried.
+                "store_editions": [{ "source": "edstore", "product_id": "ED-NAMED" }],
+                "queue_entry": { "work_id": entry.work_id, "recording": entry.recording },
+            }),
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::ACCEPTED, "{wish}");
+        let saved = stored_wish(&library, &wish).await;
+        assert_eq!(saved.work_id, entry.work_id);
+        assert_eq!(saved.edition_id, entry.edition_id, "{entry:?}");
+        assert_eq!(saved.recording, entry.recording);
+
+        crate::wish_intake::run_intake_drain(&state, None)
+            .await
+            .unwrap();
+        let drained = stored_wish(&library, &wish).await;
+        assert_eq!(drained.status, bookclerk_library::RequestStatus::Open);
+        assert_eq!(drained.work_id, entry.work_id);
+        assert_eq!(drained.edition_id, entry.edition_id, "{entry:?}");
+        // Its own wish out of the way, the next entry is joined afresh.
+        library
+            .update_title_request_status(
+                &drained.uuid,
+                bookclerk_library::RequestStatus::Cancelled,
+                None,
+                bookclerk_library::ChangeOrigin::Patron,
+            )
+            .await
+            .unwrap();
+    }
+}
+
+/// A named entry the queue does not show is not joined: the wish is placed
+/// from its card, as one naming no entry is. An entry sent out of shape is
+/// refused.
+#[tokio::test]
+async fn an_entry_the_queue_does_not_show_is_not_joined() {
+    use bookclerk_resolve::ExpressionKind;
+    let files = tempfile::tempdir().unwrap();
+    let (state, library) = crate::node_api::tests::test_state(&files).await;
+    let dramatised = pool_recording(&library, "B0DRAMATIC", ExpressionKind::Dramatisation).await;
+    let app = crate::api::router(std::sync::Arc::clone(&state), None);
+    let named = serde_json::json!({
+        "work_id": dramatised.work_id,
+        "recording": { "kind": "dramatisation", "abridged": false, "language": "en" },
+    });
+    let join = |entry: serde_json::Value| serde_json::json!({ "title": "Artificial Condition", "queue_entry": entry });
+
+    // Nobody wishes for it, although the library knows the work.
+    let (status, wish) = post_json(&app, "/api/wishlist", join(named.clone())).await;
+    assert_eq!(status, axum::http::StatusCode::ACCEPTED, "{wish}");
+    assert_ne!(
+        stored_wish(&library, &wish).await.work_id,
+        dramatised.work_id
+    );
+
+    // Wished for, but the ranking found it in the library: hidden.
+    follow_made_wish(&library, "ada", &dramatised).await;
+    let key = library
+        .request_queue_for_works(std::slice::from_ref(&dramatised.work_id))
+        .await
+        .unwrap()[0]
+        .entry_key();
+    let rank = |owned| bookclerk_library::QueueRank {
+        entry_key: key.clone(),
+        owned,
+        taste_score: 0.0,
+        reasons: Vec::new(),
+    };
+    library
+        .replace_request_queue_ranks(&[rank(true)])
+        .await
+        .unwrap();
+    let (_, wish) = post_json(&app, "/api/wishlist", join(named.clone())).await;
+    assert_ne!(
+        stored_wish(&library, &wish).await.work_id,
+        dramatised.work_id
+    );
+
+    // Another recording than the one wished for.
+    library
+        .replace_request_queue_ranks(&[rank(false)])
+        .await
+        .unwrap();
+    let mut narration = named.clone();
+    narration["recording"]["kind"] = "narration".into();
+    let (_, wish) = post_json(&app, "/api/wishlist", join(narration)).await;
+    assert_ne!(
+        stored_wish(&library, &wish).await.work_id,
+        dramatised.work_id
+    );
+
+    // Shown: joined.
+    let (_, wish) = post_json(&app, "/api/wishlist", join(named)).await;
+    let saved = stored_wish(&library, &wish).await;
+    assert_eq!(saved.work_id, dramatised.work_id);
+    assert_eq!(saved.edition_id, dramatised.edition_id);
+
+    for refused in [
+        serde_json::json!({ "work_id": " " }),
+        serde_json::json!({ "work_id": "w\u{0}" }),
+        serde_json::json!({ "work_id": "w".repeat(257) }),
+        serde_json::json!({ "work_id": "w", "edition_id": "e" }),
+        serde_json::json!(["w"]),
+    ] {
+        let (status, _) = post_json(&app, "/api/wishlist", join(refused.clone())).await;
+        assert_eq!(
+            status,
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+            "{refused}"
+        );
+    }
+}

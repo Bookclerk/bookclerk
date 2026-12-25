@@ -5,6 +5,7 @@ import type {
   WorkState,
   BranchAvailability,
   PurchaseHint,
+  QueueEntryRef,
   QueueWisher,
   StoreEdition,
   StoreGenres,
@@ -49,6 +50,8 @@ export type TitleDetail = {
    * dialog's names to their series and person pages.
    */
   catalog_work_id?: string | null;
+  /** The request-queue entry a wish for this title joins ({@link CatalogTitle.queue_entry}). */
+  queue_entry?: QueueEntryRef | null;
   /** The caller's own state for the library work, when they recorded one. */
   user_state?: WorkState | null;
   /** Whether the caller can keep their own state for the library work. */
@@ -149,6 +152,7 @@ export function titleDetailFromCatalog(
     wish_work_id: title.wish_work_id,
     held_work_id: title.library_work_id ?? null,
     catalog_work_id: title.catalog_work_id ?? null,
+    queue_entry: title.queue_entry ?? null,
     store_editions: title.store_editions,
     sources: title.sources,
     purchase_hints: title.purchase_hints,

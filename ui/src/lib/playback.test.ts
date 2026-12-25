@@ -4,6 +4,7 @@ import {
   addBookmark,
   closePlaybackSession,
   deleteBookmark,
+  editBookmark,
   deletePlaybackProgress,
   fetchPlaybackManifest,
   fetchPlaybackProgress,
@@ -46,6 +47,8 @@ describe("playback routes", () => {
     await fetchPlaybackProgress({ limit: 6, cursor: "c 1", includeFinished: true });
     await putPlaybackProgress("ed1", { is_finished: true });
     await addBookmark("ed1", 1234.6, "here");
+    await addBookmark("ed1", 5, "aquí", "es");
+    await editBookmark("b1", "aquí", "es");
     expect(calls.map((call) => `${call.init.method} ${call.url}`)).toEqual([
       "GET /api/library/editions/ed%2F1/playback",
       "POST /api/playback/sessions",
@@ -55,6 +58,8 @@ describe("playback routes", () => {
       "GET /api/playback/progress?limit=6&cursor=c+1&include_finished=true",
       "PUT /api/playback/progress/ed1",
       "POST /api/library/editions/ed1/bookmarks",
+      "POST /api/library/editions/ed1/bookmarks",
+      "PUT /api/playback/bookmarks/b1",
     ]);
     expect(JSON.parse(String(calls[1].init.body))).toEqual({
       edition_id: "ed1",
@@ -66,6 +71,12 @@ describe("playback routes", () => {
     expect(calls[2].init.keepalive).toBe(false);
     expect(calls[3].init.keepalive).toBe(true);
     expect(JSON.parse(String(calls[7].init.body))).toEqual({ position_ms: 1235, title: "here" });
+    expect(JSON.parse(String(calls[8].init.body))).toEqual({
+      position_ms: 5,
+      title: "aquí",
+      language: "es",
+    });
+    expect(JSON.parse(String(calls[9].init.body))).toEqual({ title: "aquí", language: "es" });
     expect(calls.every((call) => call.init.credentials === "include")).toBe(true);
   });
 

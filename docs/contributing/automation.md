@@ -149,17 +149,18 @@ uv lock
 
 `.github/workflows/dependabot-notifier-bundle.yml` runs when Dependabot
 opens or updates the `notifier-email-bundle` pull request. It rebuilds
-`modules/index.js` from the updated packages and commits the file to that
-pull request, so the modules drift check passes and auto-merge can land it.
+`modules/index.js`, and `third-party-licenses.json`, which lists the packages
+in it, from the updated packages and commits both to that pull request, so the
+modules drift check passes and auto-merge can land it.
 
 - The job that installs and runs the updated packages has a read-only token
   and no secrets. A second job, which runs none of that code, commits the
-  file with the App token and the same two Dependabot secrets as auto-merge.
+  files with the App token and the same two Dependabot secrets as auto-merge.
 - CI rebuilds the bundle again and compares it, so the pull request can't
   merge a bundle that its sources don't produce.
 - The commit message carries `[dependabot skip]`, which lets Dependabot
   rebase over the commit. The rebase then starts a new rebuild.
-- If the build fails, or changes more than `modules/index.js`, the workflow
+- If the build fails, or changes more than those two files, the workflow
   fails and commits nothing. Fix the update by hand on the pull request.
 
 ### Which updates merge
@@ -224,7 +225,7 @@ GitHub App as [Dependabot auto-merge](#dependabot-auto-merge), not
 | `graphicaudio-api-probe.yml` | An `api-drift` issue; the `api-drift/graphicaudio` branch and pull request |
 | `chirp-api-probe.yml` | An `api-drift` issue; the `api-drift/chirp` branch and pull request |
 | `editeur-files.yml` | An `api-drift` issue when EDItEUR replaces a file the genre vocabulary bundles ([Thema files](licensing.md#editeurs-thema-files)) |
-| `dependabot-notifier-bundle.yml` | The rebuilt `modules/index.js` on the email notifier's Dependabot branch ([bundle](#email-notifier-bundle)) |
+| `dependabot-notifier-bundle.yml` | The rebuilt `modules/index.js` and `third-party-licenses.json` on the email notifier's Dependabot branch ([bundle](#email-notifier-bundle)) |
 | `osv-remediate.yml` | Reads OSV code-scanning alerts; the `deps/osv-remediation` branch, pull request and auto-merge |
 | `cflite-batch.yml` | Draft security advisories for crashes, oracle failures included ([triage](fuzzing.md#fuzz-crash-triage)) |
 | `osv-advisories.yml` | Reads OSV code-scanning and Dependabot alerts; draft security advisories ([verdicts](#osv-advisories)) |

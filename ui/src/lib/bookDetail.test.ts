@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import type { TitleMeta, TitleRequest, WorkDetail } from "@/lib/api";
+import type { GlobalQueueEntry, TitleMeta, TitleRequest, WorkDetail } from "@/lib/api";
 import {
   bookDetail,
   canAcquireMore,
@@ -7,6 +7,7 @@ import {
   FALLBACK_COVER,
   freshen,
   isHeld,
+  joinedQueueEntry,
   librarySearchFor,
   storeLinksOf,
   storeOffers,
@@ -270,4 +271,24 @@ it("offers acquire while something is left to acquire", () => {
   expect(canAcquireMore({ title: "E", acquirable_editions: 0 })).toBe(false);
   expect(canAcquireMore({ title: "E", acquire_status: "error" })).toBe(true);
   expect(canAcquireMore({ title: "E" })).toBe(false);
+});
+
+it("joins the queue entry the page was opened from, else the work's only one", () => {
+  const recording = { kind: "dramatisation", abridged: false } as const;
+  const opened = { work_id: "w1", recording };
+  const seed = title({ queue_entry: opened });
+  // The stores' fresher card says nothing of the entry; the seed's stays.
+  expect(joinedQueueEntry(freshen(seed, title({ queue_entry: null })), [], null)).toEqual(opened);
+
+  const entry = (work_id: string, more = {}) => ({ work_id, ...more }) as GlobalQueueEntry;
+  const bare = title({ store_editions: [], sources: [] });
+  const queue = [entry("w1", { recording }), entry("w2"), entry("w2", { recording })];
+  expect(joinedQueueEntry(bare, queue, "w1")).toEqual(opened);
+  // Two recordings are wished for: the address does not say which.
+  expect(joinedQueueEntry(bare, queue, "w2")).toBeNull();
+  expect(joinedQueueEntry(bare, queue, "w3")).toBeNull();
+  // A title with an edition of its own is wished for as shown.
+  expect(joinedQueueEntry(title(), queue, "w1")).toBeNull();
+  expect(joinedQueueEntry({ ...bare, isbn: "978" }, queue, "w1")).toBeNull();
+  expect(joinedQueueEntry(bare, queue, null)).toBeNull();
 });

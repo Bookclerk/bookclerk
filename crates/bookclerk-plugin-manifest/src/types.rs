@@ -708,6 +708,28 @@ impl TemporalityKind {
     }
 }
 
+/// Buckets a destination wants its metric histograms in
+/// (`[observability].histograms`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistogramKind {
+    /// Buckets with fixed bounds the host chooses per metric (the default,
+    /// which every OTLP backend reads).
+    #[default]
+    Explicit,
+    /// OpenTelemetry's base-2 exponential buckets, whose resolution follows
+    /// the values.
+    Exponential,
+}
+
+impl HistogramKind {
+    /// True for the default, which serialized manifests leave out.
+    #[must_use]
+    pub fn is_explicit(&self) -> bool {
+        matches!(self, Self::Explicit)
+    }
+}
+
 /// Default `[observability].max_batch_bytes`: the ABI's cap, 480 KiB.
 fn default_observability_batch_bytes() -> u32 {
     bookclerk_plugin_abi::MAX_OBSERVABILITY_BATCH_BYTES
@@ -746,6 +768,9 @@ pub struct ObservabilityManifest {
     /// settings document may choose another per destination.
     #[serde(default)]
     pub temporality: TemporalityKind,
+    /// The buckets the plugin wants metric histograms in.
+    #[serde(default, skip_serializing_if = "HistogramKind::is_explicit")]
+    pub histograms: HistogramKind,
     /// Largest batch body, in bytes: between
     /// [`MIN_OBSERVABILITY_BATCH_BYTES`] and the ABI's 480 KiB cap.
     #[serde(default = "default_observability_batch_bytes")]

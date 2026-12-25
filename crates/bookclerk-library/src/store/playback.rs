@@ -316,14 +316,27 @@ pub struct Bookmark {
     pub user_id: i64,
     /// The edition it is in.
     pub edition_id: String,
-    /// The marked place.
+    /// The marked place, on `language`'s timeline.
     pub position: PlaybackMs,
+    /// The language of the recording it was marked in (normalized, `en`);
+    /// `None` when the edition's copy had no choice of languages.
+    pub language: Option<String>,
     /// The person's note; may be empty.
     pub title: String,
     /// When it was made.
     pub created_at: DateTime<Utc>,
     /// When it last changed.
     pub updated_at: DateTime<Utc>,
+}
+
+/// Where a bookmark marks its edition: a place on one language's timeline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BookmarkPlace<'a> {
+    /// The place.
+    pub position: PlaybackMs,
+    /// The language of the recording it is measured in (normalized, `en`);
+    /// `None` when the edition's copy has no choice of languages.
+    pub language: Option<&'a str>,
 }
 
 /// What the player needs to know of an edition before it plays
@@ -496,6 +509,7 @@ pub(super) fn map_bookmark(m: bookmarks::Model) -> Bookmark {
         user_id: m.user_id,
         edition_id: m.edition_id,
         position: PlaybackMs::from_stored(m.position_ms),
+        language: Some(m.language).filter(|language| !language.is_empty()),
         title: m.title,
         created_at: parse_dt(&m.created_at),
         updated_at: parse_dt(&m.updated_at),
@@ -2637,7 +2651,7 @@ impl LibraryStore {
     ///
     /// * `user_id` - The person.
     /// * `edition_id` - The edition.
-    /// * `position` - The place to mark.
+    /// * `place` - The place to mark.
     /// * `title` - Their note; at most [`MAX_BOOKMARK_TITLE_BYTES`] bytes
     ///   are kept.
     ///
@@ -2653,7 +2667,7 @@ impl LibraryStore {
         &self,
         user_id: i64,
         edition_id: &str,
-        position: PlaybackMs,
+        place: BookmarkPlace<'_>,
         title: &str,
     ) -> Result<Option<Bookmark>> {
         let id = uuid::Uuid::new_v4().to_string();
@@ -2666,14 +2680,16 @@ impl LibraryStore {
             bump(LiveTopic::Playback),
             batch::exec(
                 "INSERT INTO bookmarks \
-                 (id, user_id, edition_id, position_ms, title, created_at, updated_at) \
-                 SELECT ?, ?, ?, ?, ?, ?, ? WHERE \
+                 (id, user_id, edition_id, position_ms, language, title, created_at, \
+                  updated_at) \
+                 SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE \
                  (SELECT COUNT(*) FROM bookmarks WHERE user_id = ? AND edition_id = ?) < ?",
                 vec![
                     batch::text(&id),
                     batch::int(user_id),
                     batch::text(edition_id),
-                    batch::int(position.stored()),
+                    batch::int(place.position.stored()),
+                    batch::text(place.language.unwrap_or_default()),
                     batch::text(truncated(title.trim(), MAX_BOOKMARK_TITLE_BYTES)),
                     batch::text(&now),
                     batch::text(&now),
@@ -2701,7 +2717,7 @@ impl LibraryStore {
     ///
     /// * `user_id` - The person; another person's bookmark is not found.
     /// * `id` - The bookmark.
-    /// * `position` - The new place; `None` keeps it.
+    /// * `place` - The new place, with its language; `None` keeps both.
     /// * `title` - The new note; `None` keeps it.
     ///
     /// # Returns
@@ -2716,7 +2732,7 @@ impl LibraryStore {
         &self,
         user_id: i64,
         id: &str,
-        position: Option<PlaybackMs>,
+        place: Option<BookmarkPlace<'_>>,
         title: Option<&str>,
     ) -> Result<Option<Bookmark>> {
         let now = now_str();
@@ -2724,9 +2740,14 @@ impl LibraryStore {
         let mut statements = vec![
             batch::exec(
                 "UPDATE bookmarks SET position_ms = COALESCE(?, position_ms), \
-                 title = COALESCE(?, title), updated_at = ? WHERE id = ? AND user_id = ?",
+                 language = COALESCE(?, language), title = COALESCE(?, title), \
+                 updated_at = ? WHERE id = ? AND user_id = ?",
                 vec![
-                    ms_opt(position),
+                    ms_opt(place.map(|place| place.position)),
+                    match place {
+                        Some(place) => batch::text(place.language.unwrap_or_default()),
+                        None => DbValue::Null(DbType::Text),
+                    },
                     match title {
                         Some(title) => batch::text(title),
                         None => DbValue::Null(DbType::Text),

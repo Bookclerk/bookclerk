@@ -37,7 +37,9 @@ no Audiobookshelf server is involved. The decisions are in the
 - Search all visible acquired books by author, narrator, or series. Library
   statistics count the full visible collection and its known runtime.
 - Stream any book you can see, and keep your place, finished books and
-  bookmarks in step with the web app.
+  bookmarks in step with the web app. A book in several languages plays in
+  the one you last listened in, and your bookmarks move to the matching
+  place in it.
 - See a book's chapters and skip between them.
 - Save books for offline listening when the **Download** member control is
   on for you.

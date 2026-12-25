@@ -192,6 +192,7 @@ impl NewTokens {
 ///
 /// # Arguments
 ///
+/// * `state` - Tells what this node plays, which the bookmarks are timed by.
 /// * `library` - The library handle to read from.
 /// * `user` - The patron.
 /// * `identity_has_sso` - Whether the card came from the browser sign-in.
@@ -202,6 +203,7 @@ impl NewTokens {
 ///
 /// A 500 when the library cannot be read.
 pub(crate) async fn user_wire(
+    state: &AppState,
     library: &LibraryStore,
     user: &UserRecord,
     token: &str,
@@ -231,6 +233,18 @@ pub(crate) async fn user_wire(
     )
     .await
     .map_err(|err| PlayerError::failed(ROUTE, &err))?;
+    let bookmarks = crate::bookmark_places::app_bookmarks(
+        state,
+        library,
+        user.id,
+        bookmarks
+            .into_iter()
+            .filter(|b| shown.contains(&b.edition_id))
+            .collect(),
+        ROUTE,
+    )
+    .await
+    .map_err(|err| PlayerError::failed(ROUTE, &err))?;
     let download = bookclerk_control_plane::user_may(
         library,
         user.id,
@@ -255,7 +269,6 @@ pub(crate) async fn user_wire(
         series_hide_from_continue_listening: Vec::new(),
         bookmarks: bookmarks
             .into_iter()
-            .filter(|b| shown.contains(&b.edition_id))
             .map(super::listening::bookmark_wire)
             .collect(),
         is_active: true,
@@ -285,13 +298,14 @@ pub(crate) async fn user_wire(
 ///
 /// A 500 when the library cannot be read.
 async fn login_response(
+    state: &AppState,
     library: &LibraryStore,
     user: &UserRecord,
     token: &str,
     tokens: Option<&NewTokens>,
 ) -> PlayerResult<LoginResponse> {
     Ok(LoginResponse {
-        user: user_wire(library, user, token, tokens).await?,
+        user: user_wire(state, library, user, token, tokens).await?,
         user_default_library_id: bookclerk_player_api::ids::WHOLE_LIBRARY_ID.to_owned(),
         server_settings: server_settings(),
         ereader_devices: Vec::new(),
@@ -336,6 +350,7 @@ async fn signing_in_user(
 /// A 401 when the password the card names was removed meanwhile, a 500
 /// when the library cannot be written.
 async fn issue_card(
+    state: &AppState,
     library: &LibraryStore,
     user: &UserRecord,
     password_id: Option<&str>,
@@ -379,7 +394,7 @@ async fn issue_card(
             Some(&detail),
         )
         .await;
-    let answer = login_response(library, user, &tokens.access, Some(&tokens)).await?;
+    let answer = login_response(state, library, user, &tokens.access, Some(&tokens)).await?;
     Ok(no_store(Json(answer).into_response()))
 }
 
@@ -464,7 +479,15 @@ async fn login_counted(
         audit_refusal(&library, &format!("user:{}", user.id), "username_mismatch").await;
         return Err(PlayerError::unauthorized());
     }
-    issue_card(&library, &user, Some(&found.id), &found.label, headers).await
+    issue_card(
+        state,
+        &library,
+        &user,
+        Some(&found.id),
+        &found.label,
+        headers,
+    )
+    .await
 }
 
 /// Trades a refresh token for a new access and refresh token.
@@ -509,7 +532,7 @@ pub(crate) async fn post_refresh(
         .user_id
         .ok_or_else(PlayerError::unauthorized)?;
     let user = signing_in_user(&state, &library, user_id).await?;
-    let answer = login_response(&library, &user, &tokens.access, Some(&tokens)).await?;
+    let answer = login_response(&state, &library, &user, &tokens.access, Some(&tokens)).await?;
     Ok(no_store(Json(answer).into_response()))
 }
 
@@ -554,10 +577,18 @@ pub(crate) async fn post_logout(
     ),
 )]
 pub(crate) async fn post_authorize(
+    State(state): State<Arc<AppState>>,
     Extension(patron): Extension<Patron>,
 ) -> Result<Json<LoginResponse>, PlayerError> {
     Ok(Json(
-        login_response(&patron.library, &patron.user, patron.token.as_str(), None).await?,
+        login_response(
+            &state,
+            &patron.library,
+            &patron.user,
+            patron.token.as_str(),
+            None,
+        )
+        .await?,
     ))
 }
 
@@ -571,10 +602,18 @@ pub(crate) async fn post_authorize(
     ),
 )]
 pub(crate) async fn get_me(
+    State(state): State<Arc<AppState>>,
     Extension(patron): Extension<Patron>,
 ) -> Result<Json<User>, PlayerError> {
     Ok(Json(
-        user_wire(&patron.library, &patron.user, patron.token.as_str(), None).await?,
+        user_wire(
+            &state,
+            &patron.library,
+            &patron.user,
+            patron.token.as_str(),
+            None,
+        )
+        .await?,
     ))
 }
 
@@ -726,7 +765,7 @@ pub(crate) async fn get_openid_callback(
     bookclerk_config::register_secret(&exchange.code_verifier);
     let user = signing_in_user(&state, &library, user_id).await?;
     let label = app.strip_prefix("the ").unwrap_or(app);
-    issue_card(&library, &user, None, label, &headers).await
+    issue_card(&state, &library, &user, None, label, &headers).await
 }
 
 /// A player password as Account settings lists it.
