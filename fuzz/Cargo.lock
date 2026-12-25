@@ -1152,6 +1152,7 @@ dependencies = [
  "http",
  "httparse",
  "libfuzzer-sys",
+ "opentelemetry-proto",
  "regex",
  "rquickjs",
  "rusqlite",

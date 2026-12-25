@@ -5,7 +5,8 @@
 //! The crates come from Cargo's own dependency graph, for the packages and
 //! features the build used, and their texts from the crates' sources. The npm
 //! packages in the web app come from its build
-//! (`WEB_LICENSES`). What no lockfile names is listed by hand in
+//! (`WEB_LICENSES`), and those in a plugin from the plugin's build
+//! (`PLUGIN_LICENSES`). What no lockfile names is listed by hand in
 //! `packaging/notices/components.toml`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -19,7 +20,7 @@ use serde::Deserialize;
 use walkdir::WalkDir;
 
 use crate::package::{host_target_triple, set_mode};
-use crate::plugins::{self, BuildSelection};
+use crate::plugins::{self, BuildSelection, DiscoveredGuest};
 
 /// The project's own license, at the workspace root and in every package.
 const LICENSE_FILE: &str = "LICENSE";
@@ -36,6 +37,11 @@ const NOTICES_TITLE: &str = "THIRD-PARTY NOTICES";
 /// The npm packages in the web app, which its build writes into `ui/dist`
 /// (`build.license` in `ui/vite.config.ts`).
 pub(crate) const WEB_LICENSES: &str = "third-party-licenses.json";
+
+/// The npm packages in a plugin's bundled modules, which the plugin's build
+/// writes into its folder in the shape of [`WEB_LICENSES`]
+/// (`scripts/licenses.ts` of the email notifier).
+const PLUGIN_LICENSES: &str = "third-party-licenses.json";
 
 /// Hand-kept list of the software no lockfile names.
 const COMPONENTS_FILE: &str = "packaging/notices/components.toml";
@@ -157,11 +163,44 @@ pub fn write_license_files(
     contents: &Contents,
     version: &str,
 ) -> Result<()> {
-    let notices = render(
-        &third_party(root, contents, host_target_triple(), &read_metadata(root)?)?,
-        version,
-        build_commit(root).as_deref(),
-    );
+    let items = third_party(root, contents, host_target_triple(), &read_metadata(root)?)?;
+    write_files(root, dir, &items, version)
+}
+
+/// Writes the license files of one plugin's archive into `dir`, replacing
+/// earlier ones: the notices list the crates or npm packages of that plugin
+/// only.
+///
+/// # Arguments
+///
+/// * `root` - Cargo workspace root directory.
+/// * `dir` - The plugin's staged folder.
+/// * `guest` - The plugin.
+/// * `version` - The package's version, named in the notices.
+///
+/// # Errors
+///
+/// As [`write_license_files`], and when the plugin's list of npm packages
+/// is missing or out of date.
+pub fn write_plugin_license_files(
+    root: &Path,
+    dir: &Path,
+    guest: &DiscoveredGuest,
+    version: &str,
+) -> Result<()> {
+    let mut items = plugin_items(root, guest, host_target_triple(), &read_metadata(root)?)?;
+    sort_items(&mut items);
+    write_files(root, dir, &items, version)
+}
+
+/// Writes the project's license files and the notices for `items` into
+/// `dir`.
+///
+/// # Errors
+///
+/// Returns an error when `dir` is `root` itself or a file can't be written.
+fn write_files(root: &Path, dir: &Path, items: &[Item], version: &str) -> Result<()> {
+    let notices = render(items, version, build_commit(root).as_deref());
     fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
     // Copying a file onto itself would empty it.
     let real =
@@ -222,7 +261,8 @@ pub fn require_license_files(dir: &Path) -> Result<()> {
 
 /// Checks, without building anything, that the notices of every package can
 /// be written for every target Bookclerk ships: each crate and component has
-/// a license text, and no hand-kept component is left over. Checks too that
+/// a license text, and no hand-kept component is left over. The packages
+/// include each plugin's archive (`cargo package-plugins`). Checks too that
 /// no program links FDK AAC with GPL code that has no exception for it.
 ///
 /// The web app's npm packages are checked only once it is built.
@@ -237,12 +277,9 @@ pub fn require_license_files(dir: &Path) -> Result<()> {
 /// contains, or a program that mixes FDK AAC with code under the GPL alone.
 pub fn check_notices(root: &Path) -> Result<()> {
     let metadata = read_metadata(root)?;
+    let optional = plugins::discover_optional(root)?;
     let mut demo = vec![DEMO_CRATE.to_owned()];
-    demo.extend(
-        plugins::discover_optional(root)?
-            .into_iter()
-            .filter_map(|guest| guest.package),
-    );
+    demo.extend(optional.iter().filter_map(|guest| guest.package.clone()));
     let shipped = [
         Contents::desktop(root)?,
         Contents::platform(root, &cargo_packages(&metadata, demo))?,
@@ -252,7 +289,7 @@ pub fn check_notices(root: &Path) -> Result<()> {
         .flat_map(|contents| contents.packages.iter().map(String::as_str))
         .collect();
     check_fdk(root, &programs, &metadata)?;
-    check_contents(root, &shipped, &metadata)
+    check_contents(root, &shipped, &optional, &metadata)
 }
 
 /// Checks that each of `programs` that links one of [`FDK_CRATES`] links no crate
@@ -308,12 +345,18 @@ fn needs_exception(krate: &CratePackage, metadata: &Metadata) -> bool {
     })
 }
 
-/// Does [`check_notices`] for packages built from `shipped`.
+/// Does [`check_notices`] for packages built from `shipped` and the archives
+/// of `guests`.
 ///
 /// # Errors
 ///
 /// As [`check_notices`].
-fn check_contents(root: &Path, shipped: &[Contents], metadata: &Metadata) -> Result<()> {
+fn check_contents(
+    root: &Path,
+    shipped: &[Contents],
+    guests: &[DiscoveredGuest],
+    metadata: &Metadata,
+) -> Result<()> {
     let web_built = root.join("ui/dist").join(WEB_LICENSES).is_file();
     if !web_built {
         eprintln!("ui/dist is not built: skipping the web app's npm packages");
@@ -332,6 +375,20 @@ fn check_contents(root: &Path, shipped: &[Contents], metadata: &Metadata) -> Res
                 "{target}: {} third-party components in {}",
                 items.len(),
                 contents.packages.join(", ")
+            );
+        }
+    }
+    for guest in guests {
+        for target in SHIPPED_TARGETS {
+            let items = plugin_items(root, guest, target, metadata)
+                .with_context(|| format!("the notices of plugin `{}`", guest.id))?;
+            for item in &items {
+                unused.remove(&item.name);
+            }
+            eprintln!(
+                "{target}: {} third-party components in plugin {}",
+                items.len(),
+                guest.id
             );
         }
     }
@@ -381,8 +438,132 @@ fn third_party(
 ) -> Result<Vec<Item>> {
     let mut items = cargo_items(root, contents, target, metadata)?;
     items.extend(web_items(root)?);
-    items.sort_by_key(|item| (item.name.to_lowercase(), item.version.clone()));
+    sort_items(&mut items);
     Ok(items)
+}
+
+/// Puts `items` in the order the notices list them: by name, then version.
+fn sort_items(items: &mut [Item]) {
+    items.sort_by_key(|item| (item.name.to_lowercase(), item.version.clone()));
+}
+
+/// Everything third-party in one plugin's archive for `target`: the crates a
+/// native plugin links, or the npm packages in a workerd plugin's modules,
+/// and the hand-kept components that come with either.
+///
+/// # Errors
+///
+/// Returns an error when Cargo fails, something has no license text, or the
+/// plugin's list of npm packages is missing or out of date.
+fn plugin_items(
+    root: &Path,
+    guest: &DiscoveredGuest,
+    target: &str,
+    metadata: &Metadata,
+) -> Result<Vec<Item>> {
+    if guest.runtime != "workerd" {
+        let package = guest
+            .package
+            .clone()
+            .with_context(|| format!("native plugin `{}` has no Cargo package", guest.id))?;
+        let contents = Contents {
+            packages: vec![package],
+            features: Vec::new(),
+        };
+        return cargo_items(root, &contents, target, metadata);
+    }
+    let mut items = bundled_items(root, &guest.dir)?;
+    let name = plugins::read_npm_package(&guest.dir)?.unwrap_or_default();
+    let names = BTreeSet::from([name.as_str()]);
+    for component in read_components(root)? {
+        // Components without `with` are in every package of compiled Rust.
+        if !component.with.is_empty() && component.is_in(&names, target) {
+            items.push(component.into_item(root)?);
+        }
+    }
+    Ok(items)
+}
+
+/// The npm packages in the modules of the workerd plugin in `dir`, from the
+/// list its build writes ([`PLUGIN_LICENSES`]).
+///
+/// # Errors
+///
+/// Returns an error when the plugin has npm dependencies and no list, when
+/// the list names a version the plugin's lockfile doesn't have, or when a
+/// package has no license text.
+fn bundled_items(root: &Path, dir: &Path) -> Result<Vec<Item>> {
+    let locked = npm_dependencies(dir)?;
+    let path = dir.join(PLUGIN_LICENSES);
+    if !path.is_file() {
+        if let Some((name, _)) = locked.first() {
+            bail!(
+                "{} is missing, and the plugin depends on the npm package {name}: its build \
+                 must write the packages it bundles there; see docs/contributing/licensing.md",
+                path.display()
+            );
+        }
+        return Ok(Vec::new());
+    }
+    let packages = read_npm_list(&path)?;
+    for package in &packages {
+        if !locked.contains(&(package.name.clone(), package.version.clone())) {
+            bail!(
+                "{} lists {} {}, which the plugin's package-lock.json does not have: \
+                 build the plugin again (`npm run build`)",
+                path.display(),
+                package.name,
+                package.version
+            );
+        }
+    }
+    packages
+        .into_iter()
+        .map(|package| web_item(root, package))
+        .collect()
+}
+
+/// The one field of a `package-lock.json` this module reads.
+#[derive(Debug, Deserialize)]
+struct NpmLock {
+    /// Every installed package, by its folder; the project itself is `""`.
+    packages: BTreeMap<String, NpmLocked>,
+}
+
+/// One package in a [`NpmLock`].
+#[derive(Debug, Deserialize)]
+struct NpmLocked {
+    /// Its version; a linked folder has none.
+    version: Option<String>,
+    /// Whether only the project's development needs it.
+    #[serde(default)]
+    dev: bool,
+}
+
+/// The npm packages, as `(name, version)`, that the project in `dir` depends
+/// on outside development. The repository's own packages, which it links as
+/// folders, are left out.
+///
+/// # Errors
+///
+/// Returns an error when `package-lock.json` exists but can't be read.
+fn npm_dependencies(dir: &Path) -> Result<BTreeSet<(String, String)>> {
+    let path = dir.join("package-lock.json");
+    if !path.is_file() {
+        return Ok(BTreeSet::new());
+    }
+    let text = fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+    let lock: NpmLock =
+        serde_json::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
+    Ok(lock
+        .packages
+        .into_iter()
+        .filter(|(_, package)| !package.dev)
+        .filter_map(|(folder, package)| {
+            let (_, name) = folder.rsplit_once("node_modules/")?;
+            Some((name.to_owned(), package.version?))
+        })
+        .collect())
 }
 
 /// The third-party crates in a package, and the hand-kept components that
@@ -848,7 +1029,8 @@ fn read_components(root: &Path) -> Result<Vec<Component>> {
     Ok(file.component)
 }
 
-/// One npm package in [`WEB_LICENSES`], as Vite writes it.
+/// One npm package in [`WEB_LICENSES`], as Vite writes it, or in
+/// [`PLUGIN_LICENSES`].
 #[derive(Debug, Deserialize)]
 struct WebPackage {
     /// Its npm name.
@@ -869,24 +1051,29 @@ struct WebPackage {
 /// license text.
 fn web_items(root: &Path) -> Result<Vec<Item>> {
     let path = root.join("ui/dist").join(WEB_LICENSES);
-    let text = fs::read_to_string(&path).with_context(|| {
-        format!(
-            "read {}: build the web app again (`npm run build` in ui/)",
-            path.display()
-        )
-    })?;
-    let packages: Vec<WebPackage> =
-        serde_json::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
-    if packages.is_empty() {
-        bail!("{} lists no packages", path.display());
-    }
-    packages
+    read_npm_list(&path)
+        .context("build the web app again (`npm run build` in ui/)")?
         .into_iter()
         .map(|package| web_item(root, package))
         .collect()
 }
 
-/// The notice of an npm package in the web app.
+/// Reads a build's list of the npm packages it bundled.
+///
+/// # Errors
+///
+/// Returns an error when the file is missing, malformed or lists nothing.
+fn read_npm_list(path: &Path) -> Result<Vec<WebPackage>> {
+    let text = fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+    let packages: Vec<WebPackage> =
+        serde_json::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
+    if packages.is_empty() {
+        bail!("{} lists no packages", path.display());
+    }
+    Ok(packages)
+}
+
+/// The notice of an npm package in the web app or a plugin.
 ///
 /// # Errors
 ///
@@ -938,12 +1125,18 @@ fn render(items: &[Item], version: &str, commit: Option<&str>) -> String {
          License, version 3 or later: see {LICENSE_FILE}, and {TRADEMARK_FILE} for its name\n\
          and logo. Its source is at\n\
          {source}\n\n\
-         {FDK_EXCEPTION}\n\
-         It contains the third-party software listed here, each under its own\n\
+         {FDK_EXCEPTION}\n"
+    );
+    if items.is_empty() {
+        out.push_str("It contains no third-party software.\n");
+        return out;
+    }
+    out.push_str(
+        "It contains the third-party software listed here, each under its own\n\
          license. The full license texts follow the list. The source of each\n\
          component is at the address below its name. Where a component offers a\n\
          choice of licenses, Bookclerk uses it under one whose text is included.\n\n\n\
-         COMPONENTS\n\n"
+         COMPONENTS\n\n",
     );
     let mut texts: Vec<&str> = Vec::new();
     let mut users: BTreeMap<String, (usize, Vec<String>)> = BTreeMap::new();
