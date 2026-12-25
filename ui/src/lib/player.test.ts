@@ -842,6 +842,29 @@ describe("Player", () => {
     }
   });
 
+  it("goes on once what was asked for while the book ended comes to nothing", async () => {
+    for (const [outcome, ended] of [
+      ["nothing", ["ed1"]],
+      ["sample", []],
+      ["replaced", []],
+      ["resumed", []],
+    ] as const) {
+      const w = world();
+      await w.player.play(TARGET);
+      w.audio.ready(100);
+      const latest = w.player.claim();
+      w.audio.emit("ended");
+      await settle();
+      expect(w.ended).toEqual([]);
+      if (outcome === "replaced") w.player.drop(w.player.claim());
+      if (outcome === "resumed") w.player.resume();
+      w.player.drop(latest, outcome === "sample");
+      // A second drop has nothing left to go on from.
+      w.player.drop(latest);
+      expect(w.ended).toEqual(ended);
+    }
+  });
+
   it("counts playing or moving in the ended book as the listener's latest choice", async () => {
     for (const press of ["resume", "seek"] as const) {
       const w = world();

@@ -78573,6 +78573,14 @@
           }
         }
       },
+      "DiscoverLayout": {
+        "type": "string",
+        "description": "How a person's Discover page shows its shelves.",
+        "enum": [
+          "spotlight",
+          "shelves"
+        ]
+      },
       "DiscoverShelf": {
         "type": "object",
         "description": "One horizontal Discover row (series to finish, more by author, …).",
@@ -89110,6 +89118,28 @@
               }
             ]
           },
+          "store_search_layout": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StoreSearchLayout",
+                "description": "Replacement store search layout when set."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "discover_layout": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DiscoverLayout",
+                "description": "Replacement Discover layout when set."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "show_taste_match": {
             "type": [
               "boolean",
@@ -93525,6 +93555,8 @@
           "theme",
           "taste_chart",
           "library_layout",
+          "store_search_layout",
+          "discover_layout",
           "show_taste_match"
         ],
         "properties": {
@@ -93584,6 +93616,14 @@
           "library_layout": {
             "$ref": "#/components/schemas/LibraryLayout",
             "description": "How the Library shows its titles."
+          },
+          "store_search_layout": {
+            "$ref": "#/components/schemas/StoreSearchLayout",
+            "description": "How store search shows its results."
+          },
+          "discover_layout": {
+            "$ref": "#/components/schemas/DiscoverLayout",
+            "description": "How Discover shows its shelves."
           },
           "show_taste_match": {
             "type": "boolean",
@@ -94195,6 +94235,16 @@
               {
                 "type": "null"
               }
+            ]
+          },
+          "member_stores": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Stores among `hints` the caller has an account at, in lower case: a\nmember price is theirs only there, and elsewhere the list price is.\nOmitted when there are none.",
+            "example": [
+              "libro"
             ]
           },
           "incomplete": {
@@ -99411,6 +99461,15 @@
             ]
           }
         }
+      },
+      "StoreSearchLayout": {
+        "type": "string",
+        "description": "How a person's store search shows its results.",
+        "enum": [
+          "covers",
+          "list",
+          "prices"
+        ]
       },
       "StoreTextJson": {
         "type": "object",

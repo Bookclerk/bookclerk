@@ -2,6 +2,7 @@ import type { AppView, EntityKind } from "@/lib/api";
 import { UPKEEP_PARAM } from "@/lib/activity";
 import { LIBRARY_PARAMS } from "@/lib/libraryAddress";
 import { pathForSettings, settingsFromPath, type SettingsRoute } from "@/lib/settingsPages";
+import { STORE_SEARCH_PARAMS } from "@/lib/storeSearchAddress";
 
 /** The library's consent page for a branch's sign-in. */
 export const JOIN_APPROVE_PATH = "/join/approve";
@@ -423,6 +424,8 @@ export function invitationAddress(pasted: string): string | null {
  * `from`, which only a book's or a person's page has,
  * and `trace` on any page but Observability, so an opened trace stays with its
  * own history entry instead of reopening from the next Observability link.
+ * The Library's and a store search's own parameters stay only while their
+ * page does: both have a `q`, which must not follow from one to the other.
  *
  * @param view - View to reflect in the path.
  * @param mode - History `push` (default) or `replace`.
@@ -442,11 +445,15 @@ export function syncUrlToView(
   params.delete("ticket");
   params.delete("sso_error");
   params.delete("from");
-  if (view !== "observability") {
-    for (const name of OBSERVABILITY_PARAMS) params.delete(name);
+  const from = viewFromPath(window.location.pathname);
+  const drop = (names: readonly string[]) => names.forEach((name) => params.delete(name));
+  if (view !== "observability") drop(OBSERVABILITY_PARAMS);
+  const searchable = view === "library" || view === "discover";
+  if (!searchable || ((from === "library" || from === "discover") && from !== view)) {
+    drop(LIBRARY_PARAMS);
+    drop(STORE_SEARCH_PARAMS);
   }
   if (view !== "activity") params.delete(UPKEEP_PARAM);
-  if (view !== "library") for (const name of LIBRARY_PARAMS) params.delete(name);
   const search = params.toString();
   const url = `${next}${search ? `?${search}` : ""}${window.location.hash}`;
   const current = `${normalizePathname(window.location.pathname)}${window.location.search}${window.location.hash}`;

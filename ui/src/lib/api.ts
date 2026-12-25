@@ -980,7 +980,17 @@ export async function fetchRetryingBusy(
   return res;
 }
 
-async function fetchWithTimeout(
+/**
+ * Sends a request that gives up after a while.
+ *
+ * @param input - The address.
+ * @param init - The request's options; its own signal is not used.
+ * @param ms - How long to wait for the answer's headers, in milliseconds.
+ * @param label - What was asked for, to say in the error.
+ * @returns The answer, whatever its status.
+ * @throws ApiError With status 504 when the time is up.
+ */
+export async function fetchWithTimeout(
   input: RequestInfo | URL,
   init: RequestInit | undefined,
   ms: number,
@@ -2540,6 +2550,10 @@ export interface UserPreferences {
   show_taste_match: boolean;
   /** How the Library shows its titles. */
   library_layout: LibraryLayout;
+  /** How a store search shows its results. */
+  store_search_layout: StoreSearchLayout;
+  /** How Discover shows its suggestions. */
+  discover_layout: DiscoverLayout;
 }
 
 /**
@@ -2559,6 +2573,41 @@ export const LIBRARY_LAYOUTS: readonly LibraryLayout[] = ["shelves", "covers", "
  */
 export function normalizeLibraryLayout(raw: unknown): LibraryLayout {
   return LIBRARY_LAYOUTS.find((layout) => layout === raw) ?? "shelves";
+}
+
+/**
+ * How a store search shows its results: covers, rows that say more about
+ * each book, or a table of what each store asks for it.
+ */
+export type StoreSearchLayout = "covers" | "list" | "prices";
+
+/** The store search layouts, in the order the switcher lists them. */
+export const STORE_SEARCH_LAYOUTS: readonly StoreSearchLayout[] = ["covers", "list", "prices"];
+
+/**
+ * The store search layout a stored or sent value names.
+ *
+ * @param raw - The value as the server sent it.
+ * @returns The layout, covers for anything unknown.
+ */
+export function normalizeStoreSearchLayout(raw: unknown): StoreSearchLayout {
+  return STORE_SEARCH_LAYOUTS.find((layout) => layout === raw) ?? "covers";
+}
+
+/** How Discover shows its suggestions: one book in front of the shelves, or shelves alone. */
+export type DiscoverLayout = "spotlight" | "shelves";
+
+/** Every Discover layout, the usual one first. */
+export const DISCOVER_LAYOUTS: readonly DiscoverLayout[] = ["spotlight", "shelves"];
+
+/**
+ * Reads a stored Discover layout.
+ *
+ * @param raw - The value the server sent.
+ * @returns The layout; the usual one for a value this app does not know.
+ */
+export function normalizeDiscoverLayout(raw: unknown): DiscoverLayout {
+  return DISCOVER_LAYOUTS.find((layout) => layout === raw) ?? "spotlight";
 }
 
 /** A chart My Taste can draw a taste as. */
@@ -3195,6 +3244,8 @@ function parsePreferencesBody(body: {
   taste_chart?: string;
   show_taste_match?: boolean;
   library_layout?: string;
+  store_search_layout?: string;
+  discover_layout?: string;
 }): UserPreferences {
   return {
     default_view: normalizeView(body.default_view),
@@ -3214,6 +3265,8 @@ function parsePreferencesBody(body: {
     taste_chart: normalizeTasteChart(body.taste_chart),
     show_taste_match: body.show_taste_match !== false,
     library_layout: normalizeLibraryLayout(body.library_layout),
+    store_search_layout: normalizeStoreSearchLayout(body.store_search_layout),
+    discover_layout: normalizeDiscoverLayout(body.discover_layout),
   };
 }
 
@@ -3250,6 +3303,9 @@ export async function patchPreferences(body: {
   taste_chart?: TasteChart;
   show_taste_match?: boolean;
   library_layout?: LibraryLayout;
+  store_search_layout?: StoreSearchLayout;
+  /** New Discover layout. */
+  discover_layout?: DiscoverLayout;
 }): Promise<UserPreferences> {
   const res = await fetchWithTimeout(
     "/api/preferences",
@@ -5631,6 +5687,11 @@ export interface PurchaseHintsResponse {
   hints: PurchaseHint[];
   best: PurchaseHint | null;
   /**
+   * Stores among the hints the caller has an account at, in lower case: a
+   * member price is theirs only there. Absent when there are none.
+   */
+  member_stores?: string[];
+  /**
    * True when the server's batch deadline cut the lookup short: the hints are
    * links without prices, so the answer is not cached and should be asked
    * for again later.
@@ -6174,6 +6235,8 @@ export type CatalogSortDir = "asc" | "desc";
  * Server-side include/exclude filters for catalog search.
  */
 export type CatalogSearchFilters = {
+  /** Least match with the viewer's taste, a percentage. */
+  min_match?: "80" | "60";
   authors?: string[];
   narrators?: string[];
   series?: string[];
@@ -6776,7 +6839,8 @@ export async function searchCatalog(
     /** @deprecated use page_size */
     limit?: number;
     cursor?: string | null;
-    sort?: CatalogSearchSort;
+    /** `for_you` puts each page in the order of the viewer's taste. */
+    sort?: CatalogSearchSort | "for_you";
     sort_dir?: CatalogSortDir;
     field?: "author" | "narrator" | "series" | "genre";
     lang?: string;
@@ -6836,6 +6900,7 @@ export async function searchCatalog(
   if (f?.max_length_minutes != null && f.max_length_minutes > 0) {
     sp.set("max_length_minutes", String(f.max_length_minutes));
   }
+  if (f?.min_match) sp.set("min_match", f.min_match);
   const res = await fetchWithTimeout(
     `/api/discover/search?${sp}`,
     { credentials: "include" },

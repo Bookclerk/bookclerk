@@ -14,6 +14,7 @@ import {
   viewFromPath,
   keepsAddressAcrossSignIn,
 } from "./routes";
+import { STORE_SEARCH_PARAMS } from "./storeSearchAddress";
 
 describe("syncUrlToView", () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -53,8 +54,16 @@ describe("syncUrlToView", () => {
     expect(syncFrom("/", filtered, "library")).toBe(`/library${filtered}`);
   });
 
+  it("leaves a store search behind on another page", () => {
+    const searched = "?q=voyage&sort=price&store=chirp&owned=hide";
+    expect(syncFrom("/discover", searched, "library")).toBe("/library");
+    expect(syncFrom("/discover", searched, "taste")).toBe("/taste");
+    expect(syncFrom("/", searched, "discover")).toBe(`/discover${searched}`);
+  });
+
   it("names nothing on two pages, so each keeps all of its own address", () => {
-    expect(OBSERVABILITY_PARAMS.filter((name) => LIBRARY_PARAMS.includes(name))).toEqual([]);
+    const searched = [...LIBRARY_PARAMS, ...STORE_SEARCH_PARAMS];
+    expect(OBSERVABILITY_PARAMS.filter((name) => searched.includes(name))).toEqual([]);
     expect(syncFrom("/", "?show=all", "library")).toBe("/library?show=all");
     expect(syncFrom("/", "?signal=spans", "observability")).toBe("/observability?signal=spans");
   });

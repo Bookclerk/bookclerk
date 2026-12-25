@@ -79023,6 +79023,14 @@
           }
         }
       },
+      "DiscoverLayout": {
+        "type": "string",
+        "description": "How a person's Discover page shows its shelves.",
+        "enum": [
+          "spotlight",
+          "shelves"
+        ]
+      },
       "DiscoverShelf": {
         "type": "object",
         "description": "One horizontal Discover row (series to finish, more by author, …).",
@@ -90103,6 +90111,27 @@
             ],
             "nullable": true
           },
+          "store_search_layout": {
+            "description": "Replacement store search layout when set.",
+            "type": "string",
+            "enum": [
+              "covers",
+              "list",
+              "prices",
+              null
+            ],
+            "nullable": true
+          },
+          "discover_layout": {
+            "description": "Replacement Discover layout when set.",
+            "type": "string",
+            "enum": [
+              "spotlight",
+              "shelves",
+              null
+            ],
+            "nullable": true
+          },
           "show_taste_match": {
             "type": "boolean",
             "description": "Whether books show how well they match the caller's taste, when\nset.",
@@ -95769,6 +95798,8 @@
           "theme",
           "taste_chart",
           "library_layout",
+          "store_search_layout",
+          "discover_layout",
           "show_taste_match"
         ],
         "properties": {
@@ -95834,6 +95865,22 @@
               }
             ],
             "description": "How the Library shows its titles."
+          },
+          "store_search_layout": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/StoreSearchLayout"
+              }
+            ],
+            "description": "How store search shows its results."
+          },
+          "discover_layout": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DiscoverLayout"
+              }
+            ],
+            "description": "How Discover shows its shelves."
           },
           "show_taste_match": {
             "type": "boolean",
@@ -96454,6 +96501,16 @@
               }
             },
             "nullable": true
+          },
+          "member_stores": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Stores among `hints` the caller has an account at, in lower case: a\nmember price is theirs only there, and elsewhere the list price is.\nOmitted when there are none.",
+            "example": [
+              "libro"
+            ]
           },
           "incomplete": {
             "type": "boolean",
@@ -102209,6 +102266,15 @@
             ]
           }
         }
+      },
+      "StoreSearchLayout": {
+        "type": "string",
+        "description": "How a person's store search shows its results.",
+        "enum": [
+          "covers",
+          "list",
+          "prices"
+        ]
       },
       "StoreTextJson": {
         "type": "object",

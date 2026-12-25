@@ -873,7 +873,7 @@ export default function App() {
       />
     );
   } else if (view === "discover") {
-    page = <DiscoverPage onLogout={onLogout} nav={nav} />;
+    page = <DiscoverPage onLogout={onLogout} nav={nav} library={library} />;
   } else if (view === "status" && showStatusNav(role, session.administers_nodes)) {
     page = (
       <StatusPage

@@ -1611,6 +1611,10 @@ pub struct UserPreferences {
     pub taste_chart: TasteChart,
     /// How the Library shows its titles.
     pub library_layout: LibraryLayout,
+    /// How store search shows its results.
+    pub store_search_layout: StoreSearchLayout,
+    /// How Discover shows its shelves.
+    pub discover_layout: DiscoverLayout,
     /// Whether books show how well they match the person's taste.
     pub show_taste_match: bool,
     /// RFC 3339 timestamp when the row was last modified.
@@ -1634,6 +1638,8 @@ impl UserPreferences {
             theme: String::from("system"),
             taste_chart: TasteChart::default(),
             library_layout: LibraryLayout::default(),
+            store_search_layout: StoreSearchLayout::default(),
+            discover_layout: DiscoverLayout::default(),
             show_taste_match: true,
             updated_at: Utc::now(),
         }
@@ -1662,6 +1668,10 @@ pub struct UserPreferencesEdit {
     pub taste_chart: Option<TasteChart>,
     /// New way for the Library to show its titles.
     pub library_layout: Option<LibraryLayout>,
+    /// New way for store search to show its results.
+    pub store_search_layout: Option<StoreSearchLayout>,
+    /// New way for Discover to show its shelves.
+    pub discover_layout: Option<DiscoverLayout>,
     /// New choice of whether books show how well they match the taste.
     pub show_taste_match: Option<bool>,
 }
@@ -1752,6 +1762,74 @@ impl LibraryLayout {
             "covers" => Self::Covers,
             "list" => Self::List,
             _ => Self::Shelves,
+        }
+    }
+}
+
+/// How a person's Discover page shows its shelves.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DiscoverLayout {
+    /// One suggestion large at the top, with the shelves under it.
+    #[default]
+    Spotlight,
+    /// Only the shelves.
+    Shelves,
+}
+
+impl DiscoverLayout {
+    /// The stored and wire name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Spotlight => "spotlight",
+            Self::Shelves => "shelves",
+        }
+    }
+
+    /// The layout a stored name names; an unknown name is the default
+    /// spotlight.
+    #[must_use]
+    pub fn from_stored(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "shelves" => Self::Shelves,
+            _ => Self::Spotlight,
+        }
+    }
+}
+
+/// How a person's store search shows its results.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StoreSearchLayout {
+    /// A grid of covers, each with its best price.
+    #[default]
+    Covers,
+    /// A row per title, with what it is about.
+    List,
+    /// A table with a column of prices for each store.
+    Prices,
+}
+
+impl StoreSearchLayout {
+    /// The stored and wire name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Covers => "covers",
+            Self::List => "list",
+            Self::Prices => "prices",
+        }
+    }
+
+    /// The layout a stored name names; an unknown name is the default
+    /// covers.
+    #[must_use]
+    pub fn from_stored(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "list" => Self::List,
+            "prices" => Self::Prices,
+            _ => Self::Covers,
         }
     }
 }
