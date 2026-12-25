@@ -1522,12 +1522,12 @@ Options:
 Copy library.db to PostgreSQL
 
 ```text
-bookclerk export postgres [OPTIONS] --connection <CONNECTION>
+bookclerk export postgres [OPTIONS]
 ```
 
 Options:
 
-- `-c, --connection <CONNECTION>`: PostgreSQL connection string (required)
+- `--url-file <PATH>`: File holding the PostgreSQL connection URL (`postgres://user:password@host/db`). Without it the URL is read from stdin, or asked for on a terminal
 - `--source <SOURCE>`: Source SQLite path (default: `{files_dir}/library.db`)
 - `--format <FORMAT>`: Output schema format (one of `classic`, `flat`; default `classic`)
 

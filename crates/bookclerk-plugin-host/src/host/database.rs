@@ -251,8 +251,10 @@ fn postgres_target(config: &Config) -> PluginResult<bookclerk_config::ConnectedP
     if let Some(url) = &config.connected_postgres_url {
         return Ok(url.clone());
     }
-    let url = resolve_postgres_url(config).map_err(|_| {
-        PluginError::message("the configured PostgreSQL connection could not be read")
+    let url = resolve_postgres_url(config).map_err(|err| {
+        PluginError::message(format!(
+            "the configured PostgreSQL connection could not be read: {err}"
+        ))
     })?;
     bookclerk_config::register_secret(url.as_str());
     Ok(bookclerk_config::ConnectedPostgresUrl::new(url))
@@ -4264,9 +4266,11 @@ mod tests {
             .await
             .err()
             .expect("no credential, no guest");
-        assert_eq!(
-            err.to_string(),
-            "the configured PostgreSQL connection could not be read"
+        let err = err.to_string();
+        assert!(
+            err.starts_with("the configured PostgreSQL connection could not be read: ")
+                && err.contains("database.url"),
+            "{err}"
         );
 
         let original = "postgres://one:first-secret@127.0.0.1:1/library";

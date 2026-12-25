@@ -966,6 +966,7 @@ dependencies = [
  "tracing-log",
  "tracing-opentelemetry",
  "tracing-subscriber",
+ "url",
  "utoipa",
  "windows-sys 0.101.0",
  "zeroize",
@@ -1032,6 +1033,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "url",
  "uuid",
 ]
 

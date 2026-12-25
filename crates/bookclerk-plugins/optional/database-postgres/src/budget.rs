@@ -22,11 +22,14 @@
 //! deadline when that comes first) and fail with
 //! [`DbErr::ConnectionAcquire`].
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
+use bookclerk_db_exec::pg_transport::{PgTls, PgTransport};
 use bookclerk_db_guest::ConnectionLanes;
 use bookclerk_plugin_abi::{PostgresConnectionBudget, MIN_POOL_CONNECTIONS};
+use sea_orm::sqlx::{self, PgConnection, Row};
 use sea_orm::{ConnAcquireErr, ConnectOptions, Database, DatabaseConnection, DbErr};
 use tokio::sync::{Notify, OwnedRwLockReadGuard, OwnedSemaphorePermit, RwLock, Semaphore};
 use tokio::time::Instant;
@@ -130,12 +133,63 @@ impl ConnectionBudget {
         Instant::now() + wait
     }
 
-    /// Pool options for a pool of `max` connections at the mediated `url`.
-    fn options(&self, url: String, max: u32) -> ConnectOptions {
-        let names_itself = url::Url::parse(&url)
+    /// Opens a pool of up to `max` connections at `url`. Every connection
+    /// the guest makes goes through here.
+    ///
+    /// The transport follows [`PgTransport`] (TLS except to loopback) and
+    /// the socket gateway when the guest runs behind one. Each connection
+    /// gets its [`SessionSettings`] before anything runs on it.
+    ///
+    /// # Arguments
+    ///
+    /// * `url` - Server URL as configured.
+    /// * `max` - Most connections the pool holds.
+    /// * `session` - Settings for each connection.
+    /// * `keep_idle` - Never close an idle connection.
+    ///
+    /// # Errors
+    ///
+    /// Returns when the URL is refused or cannot be mediated, or the first
+    /// connection fails.
+    async fn connect(
+        &self,
+        url: &str,
+        max: u32,
+        session: SessionSettings,
+        keep_idle: bool,
+    ) -> Result<DatabaseConnection, DbErr> {
+        let transport = PgTransport::from_url(url)?;
+        let socket_dir = crate::socket_mediate::mediated_socket_dir(&transport).await?;
+        let mut options = self.options(&transport, socket_dir, max);
+        if keep_idle {
+            options.idle_timeout(None);
+        }
+        options.map_sqlx_postgres_pool_opts(move |pool| {
+            let session = session.clone();
+            pool.after_connect(move |conn, _| {
+                let session = session.clone();
+                Box::pin(async move { session.apply(conn).await })
+            })
+        });
+        Database::connect(options)
+            .await
+            .map_err(|err| transport.explain(err))
+    }
+
+    /// Pool options for a pool of `max` connections over `transport`,
+    /// through the local socket in `socket_dir` when there is one.
+    fn options(
+        &self,
+        transport: &PgTransport,
+        socket_dir: Option<PathBuf>,
+        max: u32,
+    ) -> ConnectOptions {
+        let names_itself = url::Url::parse(transport.url())
             .map(|u| u.query_pairs().any(|(k, _)| k == "application_name"))
             .unwrap_or(false);
-        let mut options = ConnectOptions::new(url);
+        let mut options = ConnectOptions::new(transport.url());
+        let transport = transport.clone();
+        options.map_sqlx_postgres_opts(move |pg| transport.apply(pg, socket_dir.as_deref()));
         options
             .max_connections(max)
             .min_connections(0)
@@ -155,10 +209,23 @@ impl ConnectionBudget {
     ///
     /// # Errors
     ///
-    /// Returns when the URL cannot be mediated or the first connection fails.
+    /// Returns when the URL is refused or cannot be mediated, or the first
+    /// connection fails.
     pub async fn connect_library(&self, url: &str) -> Result<DatabaseConnection, DbErr> {
-        let url = crate::socket_mediate::mediated_connect_url(url).await?;
-        Database::connect(self.options(url, self.settings.library)).await
+        if PgTransport::from_url(url)?.tls() == PgTls::Unverified {
+            tracing::warn!(
+                plugin = "postgres",
+                "sslmode=require encrypts the PostgreSQL connection but accepts any certificate; \
+                 use sslmode=verify-full, with sslrootcert for a private authority"
+            );
+        }
+        self.connect(
+            url,
+            self.settings.library,
+            SessionSettings::default(),
+            false,
+        )
+        .await
     }
 
     /// Opens a maintenance pool of `size` connections at `url`, held until
@@ -170,8 +237,9 @@ impl ConnectionBudget {
     ///
     /// # Arguments
     ///
-    /// * `url` - Server URL (mediated here).
-    /// * `search_path` - Schema search path for the connection, if any.
+    /// * `url` - Server URL as configured.
+    /// * `schema` - The one schema the connection resolves unqualified
+    ///   names in, if not the role's own search path.
     /// * `size` - Connections the pool may hold: 1 for one statement at a
     ///   time, [`MIN_POOL_CONNECTIONS`] for a pool that runs batches.
     ///
@@ -183,19 +251,16 @@ impl ConnectionBudget {
     pub async fn maintenance(
         self: &Arc<Self>,
         url: &str,
-        search_path: Option<String>,
+        schema: Option<String>,
         size: u32,
     ) -> Result<MaintenanceConnection, DbErr> {
         let deadline = Instant::now() + self.acquire_timeout();
         let permit = self
             .acquire(size, size, Some(&self.maintenance), deadline, "maintenance")
             .await?;
-        let url = crate::socket_mediate::mediated_connect_url(url).await?;
-        let mut options = self.options(url, size);
-        if let Some(path) = search_path {
-            options.set_schema_search_path(path);
-        }
-        let conn = Database::connect(options).await?;
+        let conn = self
+            .connect(url, size, SessionSettings { schema }, false)
+            .await?;
         Ok(MaintenanceConnection {
             conn,
             _permit: permit,
@@ -224,12 +289,11 @@ impl ConnectionBudget {
         let Some(permit) = self.try_listener_slot() else {
             return Err(DbErr::ConnectionAcquire(ConnAcquireErr::Timeout));
         };
-        let url = crate::socket_mediate::mediated_connect_url(url).await?;
-        let mut options = self.options(url, 1);
         // The listener holds its connection checked out for good; an idle
         // timeout would only close it between reconnects.
-        options.idle_timeout(None);
-        let conn = Database::connect(options).await?;
+        let conn = self
+            .connect(url, 1, SessionSettings::default(), true)
+            .await?;
         Ok(ListenerConnection {
             conn,
             _permit: permit,
@@ -557,8 +621,9 @@ impl BindingPool {
             )
             .await?;
         let size = u32::try_from(permit.num_permits()).unwrap_or(1);
-        let url = crate::socket_mediate::mediated_connect_url(&self.slot.url).await?;
-        let conn = Database::connect(budget.options(url, size)).await?;
+        let conn = budget
+            .connect(&self.slot.url, size, SessionSettings::default(), false)
+            .await?;
         conn.ping().await?;
         crate::postgres::require_postgres_readiness(&conn).await?;
         let lanes = ConnectionLanes::for_connection(&conn);
@@ -594,6 +659,49 @@ impl std::ops::Deref for BindingLease {
 impl Drop for BindingLease {
     fn drop(&mut self) {
         self.budget.released.notify_waiters();
+    }
+}
+
+/// What every connection of a pool is set to before it runs anything.
+#[derive(Debug, Clone, Default)]
+struct SessionSettings {
+    /// The one schema unqualified names resolve in; `None` keeps the role's
+    /// own search path.
+    schema: Option<String>,
+}
+
+impl SessionSettings {
+    /// Applies the settings to a new connection.
+    ///
+    /// `standard_conforming_strings` is always turned on. A server, database
+    /// or role can turn it off, and PostgreSQL then reads `\'` inside a
+    /// string literal as an escaped quote. The host's SQL gate reads a
+    /// backslash as an ordinary character, so a plugin could hide SQL from
+    /// the gate inside what it takes for one literal.
+    ///
+    /// # Errors
+    ///
+    /// Returns when a setting cannot be made or does not take effect; the
+    /// connection is then closed unused.
+    async fn apply(&self, conn: &mut PgConnection) -> Result<(), sqlx::Error> {
+        let strings: String = sqlx::raw_sql(
+            "SELECT pg_catalog.set_config('standard_conforming_strings', 'on', false)",
+        )
+        .fetch_one(&mut *conn)
+        .await?
+        .try_get(0)?;
+        if strings != "on" {
+            return Err(sqlx::Error::Configuration(
+                "the PostgreSQL server did not turn standard_conforming_strings on".into(),
+            ));
+        }
+        if let Some(schema) = &self.schema {
+            sqlx::query("SELECT pg_catalog.set_config('search_path', $1, false)")
+                .bind(schema)
+                .execute(conn)
+                .await?;
+        }
+        Ok(())
     }
 }
 
@@ -807,10 +915,19 @@ mod tests {
         ));
     }
 
+    /// The transport of a test URL.
+    fn transport(url: &str) -> PgTransport {
+        PgTransport::from_url(url).expect("test URL")
+    }
+
     #[test]
     fn pool_options_name_the_connection_unless_the_url_does() {
         let b = budget(PostgresConnectionBudget::default());
-        let named = b.options("postgres://u@h/db?application_name=mine".into(), 3);
+        let named = b.options(
+            &transport("postgres://u@h/db?application_name=mine"),
+            None,
+            3,
+        );
         assert_eq!(named.get_max_connections(), Some(3));
         assert_eq!(named.get_min_connections(), Some(0));
         assert_eq!(
@@ -822,7 +939,7 @@ mod tests {
             idle_timeout_secs: 0,
             ..PostgresConnectionBudget::default()
         })
-        .options("postgres://u@h/db".into(), 1);
+        .options(&transport("postgres://u@h/db"), None, 1);
         assert_eq!(keep.get_idle_timeout(), Some(None));
     }
 
@@ -838,7 +955,7 @@ mod tests {
             .acquire(2, 2, None, far, "test")
             .await
             .expect("room for the pool");
-        let mut options = pool.budget.options(UNREACHABLE.into(), 2);
+        let mut options = pool.budget.options(&transport(UNREACHABLE), None, 2);
         options.connect_lazy(true);
         let conn = Database::connect(options).await.expect("lazy pool");
         let lanes = ConnectionLanes::for_connection(&conn);

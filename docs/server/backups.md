@@ -237,8 +237,19 @@ details.
 ## Export to Postgres
 
 ```sh
-bookclerk export postgres …
+bookclerk export postgres --url-file /run/secrets/export_url
 ```
+
+The file holds the target's connection URL
+(`postgres://user:password@host:5432/dbname`). Without `--url-file` the
+command asks for the URL, or reads it from standard input when that isn't
+a terminal. It never takes the URL as an argument, because other users of
+the machine can read a running command's arguments.
+
+The [TLS rule](database.md#tls) of the library database applies here too:
+a target on another machine needs TLS, and its certificate is checked unless
+the URL says `sslmode=require`.
+A relative `sslrootcert` path starts at the current folder.
 
 `bookclerk copydb` is a hidden alias. The default layout matches classic
 Libation's EF Postgres schema; `--format flat` picks Bookclerk's flat
