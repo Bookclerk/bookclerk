@@ -39,6 +39,7 @@ import {
   routedSession,
   SIGN_IN_PAGE_SECONDS,
   signInPageToken,
+  signInTokenHash,
   type SignInPageStore,
 } from "../src/sign-in-pages.ts";
 import {
@@ -328,7 +329,7 @@ describe("demo input boundaries", () => {
     );
   });
 
-  it("a cookieless sign-in page request reaches only the session that first opened it", async () => {
+  it("a cookieless sign-in page request reaches only the session that first opened it, and loads only in its browser", async () => {
     const paths = seeds("sign_in_path").map(([, text]) => text);
     const rand = rng(0x5191);
     const fragments = ["/", "a", "0", "f", "?", "/api/portal/sign-in/"];
@@ -342,7 +343,22 @@ describe("demo input boundaries", () => {
         now += Math.floor(rand() * 200);
         const path = pool[Math.floor(rand() * pool.length)]!;
         const cookie = [null, null, "s1", "s2"][Math.floor(rand() * 4)] ?? null;
-        const got = await routedSession(store, path, cookie, now);
+        const document = rand() < 0.5;
+        // The page cookies a browser may hold: none, or one session's.
+        const holder = [null, "s1", "s2"][Math.floor(rand() * 3)] ?? null;
+        const prove = (hash: string, id: string) => Promise.resolve(`${id}:${hash}`);
+        const held = oracleSignInToken(path);
+        const proofs =
+          holder === null || held === null ? [] : [`${holder}:${await signInTokenHash(held)}`];
+        const routed = await routedSession(store, {
+          path,
+          id: cookie,
+          document,
+          proofs,
+          now,
+          prove,
+        });
+        const got = routed?.id ?? null;
         const token = oracleSignInToken(path);
         let want: string | null;
         if (cookie !== null) {
@@ -353,7 +369,14 @@ describe("demo input boundaries", () => {
         } else {
           const first = opened.get(token);
           want = first !== undefined && now < first.at + SIGN_IN_PAGE_SECONDS ? first.id : null;
+          // A document opens only in the browser that holds the opener's cookie.
+          if (document && want !== holder) want = null;
         }
+        // Only opening a sign-in page with a session hands out its cookie.
+        assert.equal(
+          routed?.cookie?.includes(`=${cookie}:`) ?? false,
+          cookie !== null && token !== null,
+        );
         assert.equal(
           got,
           want,

@@ -60,7 +60,7 @@ With reports turned on, when Bookclerk crashes, a command or job fails, or many 
 - totals of the work Bookclerk did in the 15 minutes before the report, such as how many requests each page of the app answered and how long they took, which store plugin was called and whether it failed (the kind of work, the app's route or the plugin's name, never a book, a folder or an account);
 - the time it was made, and the name and version of the program that sent it.
 
-Before a report leaves your computer, Bookclerk removes passwords, sign-in tokens and keys it knows about, and anything that looks like one. It also hides book titles, folder paths and account IDs, and partly masks email addresses. The collector refuses reports that still look like they contain a secret, and it does not store the IP address a report came from.
+Before a report leaves your computer, Bookclerk removes passwords, sign-in tokens and keys it knows about, and anything that looks like one. It also hides book titles, folder paths and account IDs, and partly masks email addresses. The collector refuses reports that still look like they contain a secret, and it does not store the IP address a report came from. To stop floods, Cloudflare counts how many reports arrive from one network, and forgets that count within a minute.
 
 Reports are stored with [Backblaze B2](https://www.backblaze.com/company/policy/privacy), a storage service, and read by project members to find and fix bugs, sometimes through an AI agent a member connects (see the dashboard section below). Once a day a job on GitHub Actions collects new reports and asks an AI model on Cloudflare (Workers AI) to group them by problem. For each problem we open an issue on our public GitHub tracker. The issue describes the problem and may quote short parts of the log, with links and anything that looks like a secret removed, and it lists the reports' IDs. The full reports are never published.
 
@@ -80,7 +80,7 @@ To get a rough idea of how many people use Bookclerk, the app can check in with 
 - the Bookclerk version, your operating system and its processor type;
 - whether it is the background service or the desktop app.
 
-The collector does not keep that ID. It keeps a scrambled form of it (a hash) made with a secret that changes every month and is then deleted, so we can count how many copies checked in this week or this month, but cannot follow one copy from month to month. Check-ins are deleted after 35 days, and the collector does not store the IP address a check-in came from.
+The collector does not keep that ID. It keeps a scrambled form of it (a hash) made with a secret that changes every month and is then deleted, so we can count how many copies checked in this week or this month, but cannot follow one copy from month to month. Check-ins are deleted after 35 days, and the collector does not store the IP address a check-in came from. The same one-minute count per network applies.
 
 With check-ins turned on, problem reports carry the same ID, and the collector swaps it for the same monthly scrambled form before storing the report. That lets us see how many copies a problem affects. With check-ins off, reports carry no ID at all.
 

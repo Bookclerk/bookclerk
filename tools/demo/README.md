@@ -177,7 +177,15 @@ every content signal to `no` (`use=immediate`).
      cookies. The first request, the visitor's tab opening the page, carries
      them, and the Worker records which session opened that token (a
      SHA-256 of it, in D1, for six minutes); later requests without a
-     cookie are routed by the token. bookclerkd admits the page by its
+     session cookie are routed by the token. That first answer also sets
+     `__Secure-demo-sign-in`, a cookie for that one page's path (an HMAC of
+     the token's hash and the session, `SameSite=None` so the sandboxed page's
+     form posts carry it). Loading a page without a session cookie needs it,
+     so a sign-in link sent to somebody else opens the demo's front page
+     rather than linking their store account to the sender's copy. Only
+     requests the browser marks as a page's parts (`Sec-Fetch-Mode` `cors`,
+     `no-cors` or `same-origin`) go by the token alone, because some browsers
+     withhold the cookie from them. bookclerkd admits the page by its
      token alone and never hands the library's cookies to the store. The
      Worker leaves COEP and the banner off these pages and sends them with
      `Referrer-Policy: no-referrer`;

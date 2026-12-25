@@ -204,6 +204,32 @@ jobs:
             echo "commits=${commits}"
           } >> "$GITHUB_OUTPUT"
 
+      # Every commit reachable from the docs commits above: the only ones the
+      # Worker serves a snapshot (/docs/v/<commit>/) at, since GitHub also
+      # answers for commits that were only pushed to a fork. Commits alone
+      # (no trees or files) are fetched. Without docs commits (a fork that
+      # never published) the list is empty and no snapshot is served.
+      - name: List the published docs commits
+        env:
+          DOCS_REPO: ${{ github.repository_owner }}/bookclerk-docs
+          COMMITS: ${{ steps.release.outputs.commits }}
+          HISTORY: ${{ runner.temp }}/docs-history.txt
+        run: |
+          set -euo pipefail
+          shas=()
+          for pair in $COMMITS; do
+            shas+=("${pair#*=}")
+          done
+          : > "$HISTORY"
+          if [ "${#shas[@]}" -gt 0 ]; then
+            repo=$(mktemp -d)
+            git init --quiet --bare "$repo"
+            git -C "$repo" fetch --quiet --no-tags --filter=tree:0 \
+              "https://github.com/${DOCS_REPO}.git" "${shas[@]}"
+            git -C "$repo" rev-list "${shas[@]}" > "$HISTORY"
+          fi
+          echo "Published docs commits: $(wc -l < "$HISTORY")"
+
       # Once a release's docs are published the sidebar, sitemap and llms.txt
       # come from its tag's docs, whatever commit the site is built from.
       - name: Use the release's docs
@@ -231,6 +257,7 @@ jobs:
           SITE_RELEASE_DATE: ${{ steps.release.outputs.date }}
           SITE_DOCS_VERSIONS: ${{ steps.release.outputs.tags }}
           SITE_DOCS_COMMITS: ${{ steps.release.outputs.commits }}
+          SITE_DOCS_HISTORY_FILE: ${{ runner.temp }}/docs-history.txt
           SITE_ORIGIN: https://${{ vars.DOMAIN || 'bookclerk.app' }}
           SITE_INDEXNOW_KEY: ${{ vars.INDEXNOW_KEY }}
           DOMAIN: ${{ vars.DOMAIN }}

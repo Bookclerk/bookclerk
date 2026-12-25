@@ -3289,7 +3289,9 @@ fuzzing in `npm test`.
   only a version's own `search-index.json` path names its search index.
   A `/docs/v/<name>/` path selects the listed version of that name, else a
   snapshot when the name is 7 to 40 lowercase hex digits, and nothing
-  else; a snapshot's pages stay under its own prefix. The render address
+  else; a snapshot's pages stay under its own prefix. The snapshot is
+  served only at the one published commit its name starts
+  (`publishedCommit`), checked against a plain prefix count. The render address
   the gateway builds for a page (`renderAddress`) reads back to the same
   path and format (`renderFormat`).
 - **Code-block highlighter** (`highlight` in `tools/site/highlight.ts`)
@@ -3384,7 +3386,8 @@ inputs live in `tools/demo/src/routes.ts`, `src/inputs.ts`,
   exactly a separate walk's 32-lowercase-hex first segment after the
   mount, and over random request sequences (paths, cookies, times) a
   request without a cookie reaches only the session whose cookie request
-  first opened that token's page, and only for six minutes; the store
+  first opened that token's page, only for six minutes, and, when it may
+  load a document, only with the page cookie that session was given; the store
   holds token hashes, never tokens.
 - **Container `Set-Cookie` lines** (`rewriteSetCookie`,
   `portalSessionFrom`). Corpus `set_cookie/`. Oracle: a rewritten

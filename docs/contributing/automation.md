@@ -749,7 +749,10 @@ before it; the deploy that follows the publish corrects that. If
 `site-deploy` fails, the site keeps serving the docs commit of its last
 deploy until one succeeds.
 
-Any docs commit can also be read by its id, at `/docs/v/<commit>/<path>`.
+Any commit the docs repository published (reachable from its `main` or a
+release tag) can also be read by its id, at `/docs/v/<commit>/<path>`.
+`site-deploy` bakes the list of those commits too, since GitHub also serves
+commits that were only pushed to a fork.
 
 ### The tree
 
