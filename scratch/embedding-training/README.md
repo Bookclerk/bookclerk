@@ -19,6 +19,19 @@ any pull request.
   (needs Wikipedia access; writes `wiki_ml.json`).
 - `results.log`: the cloud trial (6,000 books, teacher Harrier 270m, CPU).
 
+GPU phase (results in `RESULTS.md`, raw numbers in `results/`):
+
+- `run.sh`: runs one step at low priority and waits while something else
+  uses the GPU. `gpu.py`: loading, embedding and scoring on CUDA.
+- `wiki_fill.py`: completes `wiki_ml.json` and adds authors. The file holds
+  Wikipedia text, so it is not committed: run `fetch_wiki.py wiki`, then this.
+- `bakeoff.py`, `bakeoff.sh`, `bakeoff-b.sh`, `combine.py`, `judge.py`,
+  `judge.sh`: the teacher comparison and the judge trial.
+- `export.py`: counts and training export from the catalog's record files.
+- `encode.py`, `encode.sh`: teacher vectors, resumable.
+- `train_gpu.py`: `train.py`'s loss on the GPU, over any set of teachers.
+- `prune.py`: frees model files. `tables.py`: the tables of `RESULTS.md`.
+
 ## Cloud trial, for reference
 
 Same genre (five-book query): Bekko 0.431, teacher-only student 0.493,

@@ -1,0 +1,440 @@
+{
+ "counts": {
+  "works": 42129289,
+  "wd_facts": 255431,
+  "wd_genres": 32994,
+  "series": 15226,
+  "plot": 15566,
+  "described": 1986710,
+  "described_wd_genres": 15222,
+  "described_series": 6332,
+  "described_plot": 9898,
+  "described_subjects": 1714671,
+  "described_no_author": 64641,
+  "usable": 1657918,
+  "drop_short_or_untitled": 228392,
+  "drop_no_author": 52450,
+  "empty_description": 314,
+  "drop_test_or_dev": 42592,
+  "drop_wikipedia_test": 5358,
+  "train": 1628427,
+  "val": 29491,
+  "largest_author_group": 191038,
+  "author_groups": 823341
+ },
+ "description_chars": {
+  "50-149": 538876,
+  "500-999": 393570,
+  "200-499": 391485,
+  "1-49": 228392,
+  "1600-3999": 77324,
+  "150-199": 143550,
+  "1000-1599": 210868,
+  "4000+": 2645
+ },
+ "languages_usable": [
+  [
+   "eng",
+   1128639
+  ],
+  [
+   "fre",
+   69748
+  ],
+  [
+   "unknown",
+   53439
+  ],
+  [
+   "ind",
+   47768
+  ],
+  [
+   "spa",
+   37544
+  ],
+  [
+   "chi",
+   32313
+  ],
+  [
+   "ger",
+   27611
+  ],
+  [
+   "dut",
+   26715
+  ],
+  [
+   "ara",
+   23796
+  ],
+  [
+   "tha",
+   23226
+  ],
+  [
+   "hin",
+   19128
+  ],
+  [
+   "urd",
+   18279
+  ],
+  [
+   "tib",
+   12222
+  ],
+  [
+   "ben",
+   10556
+  ],
+  [
+   "vie",
+   7518
+  ],
+  [
+   "tam",
+   6486
+  ],
+  [
+   "fin",
+   6477
+  ],
+  [
+   "kan",
+   6475
+  ],
+  [
+   "ita",
+   6063
+  ],
+  [
+   "per",
+   5047
+  ],
+  [
+   "und",
+   5047
+  ],
+  [
+   "mar",
+   4800
+  ],
+  [
+   "por",
+   4559
+  ],
+  [
+   "may",
+   4235
+  ],
+  [
+   "bur",
+   4058
+  ],
+  [
+   "guj",
+   3871
+  ],
+  [
+   "san",
+   3752
+  ],
+  [
+   "rus",
+   3727
+  ],
+  [
+   "tel",
+   3235
+  ],
+  [
+   "pan",
+   3218
+  ],
+  [
+   "nep",
+   2832
+  ],
+  [
+   "tur",
+   2722
+  ],
+  [
+   "mal",
+   2547
+  ],
+  [
+   "mon",
+   2268
+  ],
+  [
+   "jpn",
+   1951
+  ],
+  [
+   "kor",
+   1845
+  ],
+  [
+   "snd",
+   1803
+  ],
+  [
+   "sin",
+   1721
+  ],
+  [
+   "pus",
+   1707
+  ],
+  [
+   "swe",
+   1698
+  ]
+ ],
+ "language_known": 1604479,
+ "wd_genres_top": [
+  [
+   "science fiction",
+   1632
+  ],
+  [
+   "fantasy",
+   1160
+  ],
+  [
+   "non-fiction",
+   1121
+  ],
+  [
+   "essay",
+   559
+  ],
+  [
+   "historical fiction",
+   479
+  ],
+  [
+   "non-fiction literature",
+   458
+  ],
+  [
+   "biography",
+   386
+  ],
+  [
+   "mystery fiction",
+   293
+  ],
+  [
+   "crime fiction",
+   293
+  ],
+  [
+   "autobiography",
+   292
+  ],
+  [
+   "horror fiction",
+   285
+  ],
+  [
+   "memoir",
+   259
+  ],
+  [
+   "thriller",
+   248
+  ],
+  [
+   "historical non-fiction work",
+   242
+  ],
+  [
+   "young adult fiction",
+   218
+  ],
+  [
+   "crime literature",
+   207
+  ],
+  [
+   "fiction",
+   203
+  ],
+  [
+   "children's fiction",
+   185
+  ],
+  [
+   "children's literature",
+   179
+  ],
+  [
+   "LGBT-related literature",
+   179
+  ],
+  [
+   "detective fiction",
+   131
+  ],
+  [
+   "young adult literature",
+   113
+  ],
+  [
+   "romantic fiction",
+   106
+  ],
+  [
+   "high fantasy",
+   100
+  ],
+  [
+   "adventure fiction",
+   99
+  ],
+  [
+   "adventure anime and manga",
+   93
+  ],
+  [
+   "dark fantasy anime and manga",
+   92
+  ],
+  [
+   "poetry",
+   89
+  ],
+  [
+   "romance",
+   78
+  ],
+  [
+   "spy fiction",
+   76
+  ],
+  [
+   "urban fantasy",
+   75
+  ],
+  [
+   "alternate history",
+   68
+  ],
+  [
+   "popularisation of science",
+   62
+  ],
+  [
+   "high fantasy anime and manga",
+   58
+  ],
+  [
+   "Bildungsroman",
+   57
+  ],
+  [
+   "comic",
+   56
+  ],
+  [
+   "vampire fiction",
+   55
+  ],
+  [
+   "history book",
+   54
+  ],
+  [
+   "graphic novel",
+   52
+  ],
+  [
+   "speculative fiction",
+   51
+  ],
+  [
+   "paranormal romance",
+   50
+  ],
+  [
+   "comedy",
+   49
+  ],
+  [
+   "children's novel",
+   45
+  ],
+  [
+   "historical fantasy",
+   45
+  ],
+  [
+   "autobiographical novel",
+   45
+  ],
+  [
+   "sword and sorcery anime and manga",
+   44
+  ],
+  [
+   "dystopian fiction",
+   44
+  ],
+  [
+   "epistolary novel",
+   44
+  ],
+  [
+   "science fantasy",
+   40
+  ],
+  [
+   "steampunk anime and manga",
+   40
+  ],
+  [
+   "fiction literature",
+   37
+  ],
+  [
+   "post-apocalyptic fiction",
+   35
+  ],
+  [
+   "comic novel",
+   35
+  ],
+  [
+   "psychological fiction",
+   34
+  ],
+  [
+   "satire",
+   33
+  ],
+  [
+   "steampunk",
+   32
+  ],
+  [
+   "high literature",
+   31
+  ],
+  [
+   "military science fiction",
+   30
+  ],
+  [
+   "philosophy",
+   30
+  ],
+  [
+   "reference work",
+   29
+  ]
+ ]
+}

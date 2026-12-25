@@ -1,0 +1,9 @@
+wiki_ml.json
+__pycache__/
+*.jsonl
+!results/*.jsonl
+vec/
+models/
+hf/
+data/
+logs/

@@ -1,0 +1,2 @@
+{"tag": "qwen-rr4", "model": "Qwen/Qwen3-Reranker-4B", "quant": "fp16", "teacher": "q4-genre", "before_p10": 0.689, "after_p10": 0.686, "blend_p10": 0.6907, "all30": 0.6367, "ceiling_p10": 0.903, "answer_mass": 0.452, "pairs_s": 16.05, "peak_mib": 8326}
+{"tag": "gemma4-12", "model": "google/gemma-4-12B-it", "quant": "4bit", "teacher": "q4-genre", "before_p10": 0.689, "after_p10": 0.6833, "blend_p10": 0.6957, "all30": 0.6367, "ceiling_p10": 0.903, "answer_mass": 1.0, "pairs_s": 5.23, "peak_mib": 8412}

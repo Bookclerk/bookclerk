@@ -1,0 +1,150 @@
+# GPU phase results
+
+Everything ran on one RTX 5070 (12 GB). Scores are percentages. Raw numbers
+are in `results/`; `tables.py` prints the tables.
+
+## Tests
+
+- **test, five-book** and **test, one book**: `common.score` on the 765
+  Open Library books (`seed5_p10`, `knn_p10`). Never used to choose anything.
+- **dev**: 2,154 tuning books, share of the 10 nearest with the same label,
+  books by the same author left out. Used for every choice, with the
+  Wikipedia test beside it for teachers.
+- **en, es, fr, de**: Wikipedia introductions of up to 758 works in 15 genres,
+  share of the 10 nearest in the same language with the same genre.
+  **en→de, en→es**: English book, neighbours in the other language.
+  **match en→es**: the nearest Spanish text is the same work.
+
+The Wikipedia test was rebuilt for this phase: `wiki_fill.py` fills what
+Wikipedia's rate limit lost and adds each work's authors, so books by one
+author are left out, as in the other tests. Two Spanish introductions are
+missing. Its numbers are therefore not comparable with the November test,
+whose scoring code was not in this folder.
+
+Stock Bekko and Harrier 270m reproduce the cloud trial's numbers (43.1 and
+52.0 on the five-book test).
+
+## Teacher bake-off
+
+Instructions: *enjoy* "find books that a reader of it would also enjoy",
+*genre* "find books of the same genre", *themes* "find books with similar
+themes, tone and genre". The vectors are of `title\ndescription[:1600]`.
+
+| Model | Weights | Instruction | test, five-book | test, one book | dev | en | es | fr | de | en→de | en→es | match en→es | Texts/s | Peak GiB |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| bekko-embedding-v1-a8m | fp32 | none | 43.1 | 30.3 | 49.9 | 30.1 | 25.0 | 20.9 | 19.4 | 21.5 | 27.6 | 98.4 | 2120.9 | 1.0 |
+| harrier-oss-v1-270m | fp32 | enjoy | 52.0 | 39.6 | 58.3 | 41.2 | 36.8 | 34.0 | 27.4 | 31.3 | 39.8 | 96.8 | 197.2 | 1.9 |
+| harrier-oss-v1-270m | fp32 | genre | 54.7 | 41.5 | 59.5 | 44.9 | 41.1 | 38.6 | 32.5 | 34.9 | 42.5 | 95.6 | 198.6 | 1.9 |
+| harrier-oss-v1-270m | fp32 | themes | 53.8 | 40.5 | 59.0 | 43.1 | 40.7 | 36.6 | 28.7 | 32.2 | 41.5 | 96.2 | 196.2 | 1.9 |
+| harrier-oss-v1-0.6b | fp16 | enjoy | 49.0 | 39.1 | 60.4 | 46.5 | 47.1 | 40.7 | 33.3 | 36.3 | 48.6 | 93.9 | 115.8 | 2.0 |
+| harrier-oss-v1-0.6b | fp16 | genre | 57.3 | 42.8 | 61.4 | 52.7 | 51.5 | 44.3 | 39.8 | 43.8 | 54.3 | 95.9 | 117.2 | 2.0 |
+| harrier-oss-v1-0.6b | fp16 | themes | 56.7 | 41.4 | 60.7 | 52.5 | 51.0 | 44.1 | 39.5 | 43.9 | 53.6 | 96.3 | 115.9 | 2.0 |
+| Qwen3-Embedding-0.6B | fp16 | enjoy | 50.8 | 40.5 | 57.4 | 45.6 | 39.5 | 39.5 | 28.8 | 32.9 | 41.9 | 90.0 | 115.7 | 2.0 |
+| Qwen3-Embedding-0.6B | fp16 | genre | 52.0 | 40.4 | 58.1 | 51.4 | 43.6 | 42.1 | 32.4 | 37.4 | 46.6 | 85.0 | 117.1 | 2.0 |
+| Qwen3-Embedding-0.6B | fp16 | themes | 52.9 | 40.4 | 58.7 | 50.1 | 44.1 | 42.1 | 34.6 | 37.0 | 46.9 | 83.6 | 115.9 | 2.0 |
+| Qwen3-Embedding-4B | fp16 | enjoy | 60.0 | 45.7 | 65.5 | 53.4 | 53.0 | 47.5 | 39.5 | 42.6 | 54.5 | 90.5 | 26.1 | 8.7 |
+| Qwen3-Embedding-4B | fp16 | genre | 59.8 | 45.0 | 67.1 | 56.0 | 55.2 | 49.6 | 40.8 | 45.8 | 56.0 | 85.9 | 26.3 | 8.7 |
+| Qwen3-Embedding-4B | fp16 | themes | 56.9 | 42.4 | 65.8 | 55.3 | 54.3 | 49.3 | 40.8 | 45.0 | 55.6 | 89.5 | 26.0 | 8.7 |
+| Qwen3-Embedding-8B | 4bit | enjoy | 58.0 | 44.9 | 65.1 | 49.3 | 50.0 | 45.9 | 35.1 | 40.0 | 51.2 | 93.4 | 17.8 | 6.0 |
+| Qwen3-Embedding-8B | 4bit | genre | 58.8 | 46.3 | 66.2 | 54.5 | 55.2 | 49.2 | 38.8 | 44.2 | 56.1 | 90.7 | 18.0 | 6.0 |
+| Qwen3-Embedding-8B | 4bit | themes | 56.7 | 43.2 | 64.6 | 51.2 | 52.8 | 47.6 | 38.1 | 42.7 | 53.6 | 92.9 | 17.8 | 6.0 |
+| Linq-Embed-Mistral | 4bit | enjoy | 58.7 | 44.4 | 65.8 | 54.3 | 50.6 | 46.0 | 39.8 | 45.0 | 54.2 | 97.8 | 16.1 | 5.6 |
+| Linq-Embed-Mistral | 4bit | genre | 63.1 | 48.0 | 67.0 | 59.0 | 54.4 | 49.4 | 44.3 | 48.6 | 57.7 | 97.5 | 16.2 | 5.6 |
+| Linq-Embed-Mistral | 4bit | themes | 59.2 | 45.1 | 65.5 | 55.1 | 51.2 | 46.1 | 41.3 | 45.7 | 54.4 | 97.5 | 16.1 | 5.6 |
+| KaLM-Embedding-Gemma3-12B-2511 | 4bit | enjoy | 58.0 | 47.6 | 65.5 | 48.6 | 48.4 | 44.9 | 35.9 | 40.3 | 49.3 | 97.2 | 11.6 | 8.2 |
+| KaLM-Embedding-Gemma3-12B-2511 | 4bit | genre | 62.3 | 50.4 | 69.0 | 56.9 | 57.4 | 52.6 | 44.3 | 48.2 | 57.5 | 96.3 | 11.7 | 8.2 |
+| KaLM-Embedding-Gemma3-12B-2511 | 4bit | themes | 57.6 | 46.3 | 65.0 | 50.6 | 49.9 | 45.5 | 38.1 | 42.3 | 51.4 | 98.0 | 11.6 | 8.2 |
+
+Two models averaged (mean of their similarity matrices):
+
+| Pair | test, five-book | test, one book | dev | en | es | fr | de | en→de | en→es | match en→es |
+|---|---|---|---|---|---|---|---|---|---|---|
+| q4-genre + h06-genre | 61.6 | 46.3 | 66.8 | 56.9 | 56.5 | 50.0 | 42.6 | 47.8 | 58.1 | 94.4 |
+| q4-genre + q8-genre | 61.2 | 46.3 | 67.7 | 56.2 | 56.1 | 50.3 | 40.7 | 46.0 | 57.3 | 90.1 |
+| q4-genre + h270-genre | 61.7 | 46.1 | 66.9 | 55.0 | 53.9 | 48.7 | 40.6 | 45.5 | 55.6 | 94.8 |
+| q4-enjoy + q4-genre | 60.5 | 45.7 | 66.7 | 55.1 | 54.5 | 49.1 | 40.2 | 44.4 | 55.6 | 89.5 |
+| q4-genre + linq-genre | 63.6 | 47.9 | 68.5 | 59.8 | 57.7 | 51.8 | 44.8 | 49.8 | 59.4 | 96.4 |
+| h06-genre + linq-genre | 64.1 | 48.0 | 66.8 | 59.3 | 56.4 | 50.2 | 44.8 | 49.2 | 59.2 | 97.6 |
+
+What this shows:
+
+- **Best usable teacher: Qwen3-Embedding-4B with the genre instruction.**
+  Chosen on dev and the Wikipedia test.
+- **Partner: Harrier 0.6b, genre instruction.** The average gains on the
+  Wikipedia test in every language and is level on dev, and Harrier costs a
+  quarter of the time. Qwen3 8B as partner gains less outside dev and is
+  slower than the 4B itself.
+- *genre* is the best or level instruction on dev for every model but
+  Qwen3 0.6B. The labels are genres, so the test favours it: it does not
+  show that *genre* is better for taste.
+- Qwen3 8B at 4-bit does not beat the 4B at fp16. It was not run at 8-bit, so
+  size and rounding are not told apart.
+- Linq-Embed-Mistral is level with the 4B on dev and better on most other
+  tests, but its licence is CC BY-NC 4.0 (non-commercial). KaLM is the
+  strongest single model on dev, on Gemma 3's own terms. Both are for
+  information only and train nothing here.
+- Harrier 270m ran at fp32: it is Gemma 3 based, and those models can
+  overflow at fp16. Its speed is not comparable with the fp16 rows.
+
+## Judge trial
+
+300 dev books, each one's 30 nearest from Qwen3 4B (genre) re-ranked.
+Precision at 10, same label. *Blend* adds the judge's and the teacher's
+scores, each standardized per book.
+
+| Judge | Weights | Before | After | Blend | All 30 | Best possible | Pairs/s | Peak GiB |
+|---|---|---|---|---|---|---|---|---|
+| Qwen3-Reranker-4B | fp16 | 68.9 | 68.6 | 69.1 | 63.7 | 90.3 | 16.05 | 8.1 |
+| gemma-4-12B-it | 4bit | 68.9 | 68.3 | 69.6 | 63.7 | 90.3 | 5.23 | 8.2 |
+
+- **Neither judge beats the teacher's own order.** Blending adds 0.2 and 0.7
+  points, within what 300 books can show.
+- At 5 pairs a second, 30 pairs for each of 1,000,000 books would take
+  about 66 days. At 16 a second, about 22 days.
+- The measure is genre labels. A judge could still be better on taste, which
+  these labels cannot show. One prompt per judge was tried.
+
+## Training data
+
+From the catalog build's record files (Open Library 2026-11-30, Wikidata
+2026-12-21, `wd-final`), read only. `export.py` joins them as
+`tools/catalog/records.ts` does. Full counts: `results/counts.json`.
+
+| Works | Count |
+|---|---|
+| All | 42,129,289 |
+| With a description | 1,986,710 |
+| With Wikidata facts | 255,431 |
+| With Wikidata genres | 32,994 |
+| In a Wikidata series | 15,226 |
+| With a Wikipedia plot | 15,566 |
+| With a plot and a description | 9,898 |
+| With Wikidata genres and a description | 15,222 |
+
+| Description length (characters) | Works |
+|---|---|
+| 1 to 49 | 228,392 |
+| 50 to 149 | 538,876 |
+| 150 to 199 | 143,550 |
+| 200 to 499 | 391,485 |
+| 500 to 999 | 393,570 |
+| 1,000 to 1,599 | 210,868 |
+| 1,600 to 3,999 | 77,324 |
+| 4,000 and more | 2,645 |
+
+Usable for training: **1,657,918**. Left out of the works with a description:
+228,392 under 50 characters or untitled, 52,450 with no author, 42,592 by an
+author of the test or dev books (or one of those works or titles), and 5,358
+by an author of the Wikipedia test (added here, so that test is clean too).
+
+Language, from the works' editions, known for 1,604,479 of the usable works:
+English 1,128,639, French 69,748, Indonesian 47,768, Spanish 37,544, Chinese
+32,313, German 27,611, Dutch 26,715, Arabic 23,796, Thai 23,226, Hindi 19,128.
+
+Split by author: 1,628,427 training, 29,491 validation (1.8%). Works that
+share an author, directly or through others, stay on one side; the largest
+such group (191,038 works) is kept in training. Training rows with Wikidata
+genres: 10,613; with a series: 4,189; with a plot: 6,444.
+
+Not counted: series stated only on Open Library editions, and editions'
+own descriptions (2,096,770).
