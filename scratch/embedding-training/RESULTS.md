@@ -167,7 +167,9 @@ transcripts or contributed data are in them.
 
 Approved by the owner on 25 December: 16 two-minute windows of every audiobook
 in their library (546 books, all English, all with a description), with Whisper
-large-v3-turbo. The text stays on the machine that makes it.
+large-v3-turbo. The text stays on the machine that makes it. If the tests show
+that it helps the model, it joins the training corpus in the owner's dedicated
+private bucket (owner's decision, 25 December); it is never distributed.
 
 - Reading only the exact bytes of each window took 34 MB and 19 downloads a
   book (6 books); letting ffmpeg seek through the file took 168 MB and 40.
