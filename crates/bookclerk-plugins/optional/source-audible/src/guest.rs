@@ -33,13 +33,17 @@ use bookclerk_plugin_sdk::{
     LoginResult, OriginHeader, PlainFetch, PluginError, ScanPage, ScanParams, SignInRequest,
     SignInResponse, SourceAccount, StorePage, MAX_SCAN_CURSOR_BYTES,
 };
-use bookclerk_storefront::abi::{credentials_to_bytes, scan_credential};
+use bookclerk_storefront::abi::{
+    companion_pdf_file, credentials_to_bytes, scan_credential, COMPANION_PDF_KEY,
+};
+use bookclerk_storefront::FetchedPdf;
 use serde_json::{json, Value};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use crate::artifacts::{
-    download_cover_jpeg, fetch_chapter_info, save_annotations, save_catalog_record,
+    download_companion_pdf, download_cover_jpeg, fetch_chapter_info, save_annotations,
+    save_catalog_record,
 };
 use crate::auth::{export_authfile_plain_bytes, login_defaults, session_from_authenticator};
 use crate::download::{fetch_and_download_with_client, AccountClient, DrmKind};
@@ -817,6 +821,23 @@ pub async fn guest_fetch_title(
         files.push(stream(scratch, "cover", FetchedFileRole::Cover, &cover)?);
     }
     files.extend(fetch_store_records(&account, title_id, &options, &work_dir, scratch).await?);
+    if let Some(url) = downloaded.pdf_url.filter(|_| options.download_pdf) {
+        let dest = join_cache_component(&work_dir, &format!("{title_id}.pdf"))
+            .map_err(|e| AudibleError::Other(anyhow::anyhow!("{e}")))?;
+        let pdf = download_companion_pdf(&url, &dest).await;
+        if let FetchedPdf::Failed(why) = &pdf {
+            tracing::warn!(asin = %title_id, error = %why, "guest companion PDF download failed");
+        }
+        // Last in the list, as the host drains it after the audio.
+        files.push(companion_pdf_file(pdf, |path| {
+            stream(
+                scratch,
+                COMPANION_PDF_KEY,
+                FetchedFileRole::CompanionPdf,
+                path,
+            )
+        })?);
+    }
     Ok(PlainFetch {
         media_kind: bookclerk_plugin_sdk::MediaKind::Audio,
         files,
@@ -825,7 +846,7 @@ pub async fn guest_fetch_title(
             .map(|(title, start_ms)| bookclerk_plugin_sdk::ChapterMarker { title, start_ms })
             .collect(),
         chapter_kind: bookclerk_plugin_sdk::ChapterKind::Chapters,
-        pdf_url: downloaded.pdf_url,
+        pdf_url: None,
         refreshed_credentials: refreshed.hand_back(credentials),
         // Audible's positions count from the untrimmed start, so the host
         // shifts a synced position by what was cut.

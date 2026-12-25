@@ -686,8 +686,10 @@ paths = [
 
 [[test_input]]
 package = "bookclerk-media"
-# The media_pcm_wire oracle is shared with the replay test through `#[path]`.
+# The oracles are shared with the replay tests through `#[path]`.
 paths = [
+    "fuzz/corpus/media_job_reply/**",
+    "fuzz/oracles/media_job_reply.rs",
     "fuzz/corpus/media_pcm_wire/**",
     "fuzz/oracles/media_pcm_wire.rs",
 ]

@@ -14,12 +14,12 @@ use bookclerk_enrich::{
 use bookclerk_library::{AcquireStatus, CopyLabel, FileOwner, FileProbe, LibraryStore};
 use bookclerk_media::{
     align_chapter_starts_async, bookclerk_tool_tag, encode_to_mp3, encode_to_opus, fixup_audiobook,
-    package_m4b_from_mp3, parse_mp4, track_duration_ms, ChapterAlignOptions, FixupRequest,
-    OpusEncodeOptions, PackageM4bRequest,
+    package_m4b_from_mp3, ChapterAlignOptions, FixupRequest, OpusEncodeOptions, PackageM4bRequest,
 };
 use bookclerk_plugin_abi::MetadataChaptersParams;
 use bookclerk_source::{
-    ContentSource, DownloadOptions, FetchOptions, PlainFetch, ScratchBudget, ScratchDenied,
+    ContentSource, DownloadOptions, FetchOptions, FetchedPdf, PlainFetch, ScratchBudget,
+    ScratchDenied,
 };
 use bookclerk_storage::{ObjectMeta, StorageBackend};
 use chrono::Datelike;
@@ -1835,34 +1835,6 @@ where
     result
 }
 
-/// Streams an HTTP body to `path`, aborting once `max_bytes` would be exceeded.
-async fn write_http_body_capped(
-    response: reqwest::Response,
-    path: &Path,
-    max_bytes: u64,
-) -> Result<u64> {
-    let mut file = tokio::fs::File::create(path).await?;
-    let mut written = 0u64;
-    let mut response = response;
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|err| AcquireError::Other(anyhow::anyhow!("download body failed: {err}")))?
-    {
-        let next = written.saturating_add(chunk.len() as u64);
-        if next > max_bytes {
-            let _ = tokio::fs::remove_file(path).await;
-            return Err(AcquireError::Other(anyhow::anyhow!(
-                "acquire scratch quota exceeded while streaming ({max_bytes} byte budget)"
-            )));
-        }
-        tokio::io::AsyncWriteExt::write_all(&mut file, &chunk).await?;
-        written = next;
-    }
-    tokio::io::AsyncWriteExt::flush(&mut file).await?;
-    Ok(written)
-}
-
 /// Removes a scratch directory and unregisters that path after it is gone.
 async fn cleanup_work_dir(library: &LibraryStore, job_id: Option<&str>, work_dir: &Path) {
     let gone = match tokio::fs::remove_dir_all(work_dir).await {
@@ -3115,8 +3087,7 @@ async fn store_copies_from(
                     &target.destinations,
                     served,
                     &copy_req,
-                    &copy_dir,
-                    CompanionPdf::of(fetch.pdf_url.as_deref(), library_pdf),
+                    CompanionPdf::of(fetch.companion_pdf.as_ref(), library_pdf),
                 )
                 .await,
             );
@@ -3926,7 +3897,7 @@ async fn replace_with_better_copy(
     if own.cover_path.is_some() {
         better.cover_path.clone_from(&own.cover_path);
     }
-    better.pdf_url.clone_from(&own.pdf_url);
+    better.companion_pdf.clone_from(&own.companion_pdf);
     // The store's records describe the title, whichever audio is kept.
     better.store_records = own.store_records.clone();
     Compared::Library {
@@ -4178,7 +4149,7 @@ async fn store_plain_fetch(
                 cover_path: plain.cover_path,
                 chapters: plain.chapters,
                 chapter_kind: bookclerk_source::ChapterKind::Unknown,
-                pdf_url: plain.pdf_url,
+                companion_pdf: plain.companion_pdf,
                 store_records: plain.store_records,
                 timeline_cut: plain.timeline_cut,
             },
@@ -4217,7 +4188,8 @@ async fn store_plain_fetch(
     // The overlay looked up early, with the duration it was scaled to.
     let mut early_overlay = None;
     if single_lossy_part && audible_overlay_possible {
-        let plain_duration = plain_duration_ms(req, &plain.parts[0].path).await;
+        let plain_duration =
+            audio_duration_ms(&req.library_copies.media(), &plain.parts[0].path).await;
         early_overlay = Some((
             plain_duration,
             overlay_audible_chapters_for_plain(library, req, plain_duration).await,
@@ -4283,7 +4255,7 @@ async fn store_plain_fetch(
                 let own = crate::file_evidence::packaged_chapters_of(
                     &part.path,
                     packaged.track,
-                    played_duration_ms(&packaged.output),
+                    audio_duration_ms(&req.library_copies.media(), &packaged.output).await,
                 )
                 .await;
                 if let Some(own) = own {
@@ -4294,7 +4266,10 @@ async fn store_plain_fetch(
         }
         packaged.output
     };
-    evidence.runtime_ms = probe_audio_duration_ms(&acquired_path).or(evidence.runtime_ms);
+    let media = req.library_copies.media();
+    evidence.runtime_ms = audio_duration_ms(&media, &acquired_path)
+        .await
+        .or(evidence.runtime_ms);
 
     // Store track markers (Chirp/Libro) are not literary chapters. When the row
     // has an enriched Audible ASIN, overlay Audible's chapter tree and shift
@@ -4302,7 +4277,7 @@ async fn store_plain_fetch(
     let mut catalog = PlainAudibleCatalog::default();
     let mut plain_chapter_tree: Option<Value> = None;
     if audible_overlay_possible {
-        let plain_duration = plain_duration_ms(req, &acquired_path).await;
+        let plain_duration = audio_duration_ms(&media, &acquired_path).await;
         catalog = fetch_plain_catalog_overlay(library, req, work_dir).await;
         // The early overlay stands only when it was scaled to the duration
         // of the audio it now lands on (packaging may change it).
@@ -4453,7 +4428,8 @@ async fn store_plain_fetch(
     }
 
     let stored_keys = if will_split {
-        let total_ms = probe_audio_duration_ms(&acquired_path)
+        let total_ms = audio_duration_ms(&media, &acquired_path)
+            .await
             .or_else(|| {
                 flat_chapters
                     .last()
@@ -4604,10 +4580,9 @@ async fn store_plain_fetch(
             library,
             destinations,
             req,
-            work_dir,
-            CompanionPdf::of(plain.pdf_url.as_deref(), library_pdf),
+            CompanionPdf::of(plain.companion_pdf.as_ref(), library_pdf),
         )
-        .await?,
+        .await,
     );
 
     if let Err(err) = tokio::fs::remove_dir_all(work_dir).await {
@@ -4958,10 +4933,9 @@ async fn store_plain_parts(
             library,
             destinations,
             req,
-            work_dir,
-            CompanionPdf::of(plain.pdf_url.as_deref(), library_pdf),
+            CompanionPdf::of(plain.companion_pdf.as_ref(), library_pdf),
         )
-        .await?,
+        .await,
     );
 
     Ok(AcquireResult {
@@ -4975,90 +4949,79 @@ async fn store_plain_parts(
     })
 }
 
-/// Download + store companion PDF sidecars when `output.download_pdf` is enabled.
+/// Stores companion PDF sidecars when `output.download_pdf` is enabled.
 ///
-/// A PDF a library's copy carried ([`CompanionPdf::Library`]) is stored
-/// from its scratch file instead of downloaded; this runs before the
-/// acquire's scratch directory is removed, so the file is still there.
+/// The PDF is a file the fetch brought ([`CompanionPdf::Store`]) or one a
+/// library's copy carried ([`CompanionPdf::Library`]); this runs before the
+/// acquire's scratch is removed, so either is still there. The host
+/// downloads nothing itself.
 ///
-/// Soft-fails (logs + returns `Ok(empty)`) when the URL is missing, HTTP fails,
-/// or the remaining scratch budget cannot hold the body so audio acquire still
-/// succeeds. Quota and write failures record [`AcquireStatus::Error`] on the
-/// companion PDF so a later existing-media acquire can resume the PDF-only
-/// side effect. Skips when a PDF is already marked acquired unless `req.force`.
+/// Soft-fails (logs + returns no keys) when the title has no PDF or the
+/// store's did not arrive, so audio acquire still succeeds. One that did not
+/// arrive records [`AcquireStatus::Error`] on the companion PDF, so a later
+/// existing-media acquire can resume the PDF-only side effect. Skips when a
+/// PDF is already marked acquired unless `req.force`.
 /// Uses the planned single-book audio key per destination (not every chapter
 /// file when splitting).
-///
-/// # Errors
-///
-/// Returns [`AcquireError`] when the remaining-budget lookup fails.
 async fn store_companion_pdf_sidecars(
     library: &LibraryStore,
     destinations: &AcquireDestinations,
     req: &AcquireRequest,
-    work_dir: &Path,
     pdf: CompanionPdf<'_>,
-) -> Result<Vec<String>> {
+) -> Vec<String> {
     if !req.options.download_pdf {
-        return Ok(Vec::new());
+        return Vec::new();
     }
-    let pdf_url = match pdf {
+    let fetched = match pdf {
         CompanionPdf::Library(path) => {
-            return Ok(store_library_companion_pdf(library, destinations, req, path).await);
+            return store_library_companion_pdf(library, destinations, req, path).await;
         }
-        CompanionPdf::Store(url) => url.map(str::trim).filter(|s| !s.is_empty()),
-    };
-    let Some(pdf_url) = pdf_url else {
-        return Ok(Vec::new());
+        CompanionPdf::Store(None) => return Vec::new(),
+        CompanionPdf::Store(Some(fetched)) => fetched,
     };
 
     // A failed reuse check is a companion PDF failure; the audio this
     // runs after is already stored and keeps its status.
     if !req.force {
         match stored_edition_pdf(library, destinations, req).await {
-            Ok(Some(_)) => return Ok(Vec::new()),
+            Ok(Some(_)) => return Vec::new(),
             Ok(None) => {}
             Err(err) => {
                 record_companion_pdf_failure(library, req, &err).await;
-                return Ok(Vec::new());
+                return Vec::new();
             }
         }
     }
-
-    let remaining = remaining_for_new_file(library, req, work_dir).await?;
-    if remaining == 0 {
-        record_companion_pdf_failure(
-            library,
-            req,
-            &AcquireError::Other(anyhow::anyhow!(
-                "acquire scratch quota exceeded (0 bytes remaining)"
-            )),
-        )
-        .await;
-        return Ok(Vec::new());
-    }
-    let pdf_path = work_dir.join(format!("{}.pdf", req.asin));
-    let client = download_http_client();
-    let response = match client.get(pdf_url).send().await {
-        Ok(resp) => match resp.error_for_status() {
-            Ok(ok) => ok,
-            Err(err) => {
-                tracing::warn!(id = %status_key(req), error = %err, "PDF download failed");
-                return Ok(Vec::new());
-            }
-        },
+    match fetched_pdf_file(fetched) {
+        Ok(path) => put_companion_pdf(library, destinations, req, path).await,
         Err(err) => {
-            tracing::warn!(id = %status_key(req), error = %err, "PDF download failed");
-            return Ok(Vec::new());
+            record_companion_pdf_failure(library, req, &err).await;
+            Vec::new()
         }
-    };
-    if let Err(err) = write_http_body_capped(response, &pdf_path, remaining).await {
-        let _ = tokio::fs::remove_file(&pdf_path).await;
-        record_companion_pdf_failure(library, req, &err).await;
-        return Ok(Vec::new());
     }
+}
 
-    Ok(put_companion_pdf(library, destinations, req, &pdf_path).await)
+/// The file of a companion PDF the fetch brought.
+///
+/// # Arguments
+///
+/// * `pdf` - How the plugin's download came out.
+///
+/// # Errors
+///
+/// Returns [`bookclerk_source::SourceError::RateLimited`] when the store
+/// asked the account to slow down, so an acquire that wanted only the PDF
+/// pauses the account, or the reason the PDF did not arrive.
+fn fetched_pdf_file(pdf: &FetchedPdf) -> Result<&Path> {
+    match pdf {
+        FetchedPdf::File(path) => Ok(path),
+        FetchedPdf::Failed(why) => Err(AcquireError::Other(anyhow::anyhow!(
+            "companion PDF download failed: {why}"
+        ))),
+        FetchedPdf::RateLimited(wait) => Err(AcquireError::Source(
+            bookclerk_source::SourceError::RateLimited(*wait),
+        )),
+    }
 }
 
 /// Stores the companion PDF beside a copy other than the first, on each of
@@ -5069,9 +5032,8 @@ async fn store_companion_pdf_sidecars(
 ///
 /// The title's recorded PDF key stays the first copy's: nothing is
 /// recorded here. A destination already holding the PDF at the copy's key
-/// is skipped unless the request is forced. The store's PDF is downloaded
-/// only when some destination needs it; failures are logged and the copy's
-/// audio keeps its status.
+/// is skipped unless the request is forced. Failures are logged and the
+/// copy's audio keeps its status.
 ///
 /// # Returns
 ///
@@ -5081,7 +5043,6 @@ async fn store_extra_copy_pdf(
     destinations: &AcquireDestinations,
     served: &[CopyTarget],
     req: &AcquireRequest,
-    copy_dir: &Path,
     pdf: CompanionPdf<'_>,
 ) -> Vec<String> {
     let mut wanted = Vec::new();
@@ -5105,20 +5066,16 @@ async fn store_extra_copy_pdf(
     if wanted.is_empty() {
         return Vec::new();
     }
-    let downloaded;
     let pdf_path = match pdf {
         CompanionPdf::Library(path) => path,
-        CompanionPdf::Store(url) => {
-            let Some(url) = url.map(str::trim).filter(|url| !url.is_empty()) else {
-                return Vec::new();
-            };
-            downloaded = copy_dir.join(format!("{}.pdf", req.asin));
-            if let Err(err) = download_copy_pdf(library, req, copy_dir, url, &downloaded).await {
-                tracing::warn!(id = %status_key(req), error = %err, "copy PDF download failed");
+        CompanionPdf::Store(None) => return Vec::new(),
+        CompanionPdf::Store(Some(fetched)) => match fetched_pdf_file(fetched) {
+            Ok(path) => path,
+            Err(err) => {
+                tracing::warn!(id = %status_key(req), error = %err, "a copy goes without its PDF");
                 return Vec::new();
             }
-            downloaded.as_path()
-        }
+        },
     };
     let mut written = Vec::new();
     for (dest, dest_req, pdf_key) in wanted {
@@ -5134,55 +5091,25 @@ async fn store_extra_copy_pdf(
     written
 }
 
-/// Downloads the store's companion PDF at `url` to `path` in `copy_dir`,
-/// within the scratch left beside what the work directory holds.
-///
-/// # Errors
-///
-/// Returns the budget lookup's, the request's or the capped write's
-/// failure; a partial file is removed.
-async fn download_copy_pdf(
-    library: &LibraryStore,
-    req: &AcquireRequest,
-    copy_dir: &Path,
-    url: &str,
-    path: &Path,
-) -> Result<()> {
-    // Packaging may have removed the copy's scratch directory already.
-    tokio::fs::create_dir_all(copy_dir).await?;
-    let remaining = remaining_for_new_file(library, req, copy_dir).await?;
-    let response = download_http_client()
-        .get(url)
-        .send()
-        .await
-        .and_then(reqwest::Response::error_for_status)
-        .map_err(|err| AcquireError::Other(anyhow::anyhow!("PDF download failed: {err}")))?;
-    if let Err(err) = write_http_body_capped(response, path, remaining).await {
-        let _ = tokio::fs::remove_file(path).await;
-        return Err(err);
-    }
-    Ok(())
-}
-
 /// Where an acquire's companion PDF comes from.
 #[derive(Debug, Clone, Copy)]
 enum CompanionPdf<'a> {
-    /// The URL the store gave with the title, when it gave one.
-    Store(Option<&'a str>),
+    /// What the store's fetch brought, when the title has a PDF.
+    Store(Option<&'a FetchedPdf>),
     /// The file a library's copy carried, already in the acquire's
     /// scratch directory.
     Library(&'a Path),
 }
 
 impl<'a> CompanionPdf<'a> {
-    /// The library's file when the acquire took one, else the store's URL.
-    fn of(store_url: Option<&'a str>, library_pdf: Option<&'a Path>) -> Self {
-        library_pdf.map_or(Self::Store(store_url), Self::Library)
+    /// The library's file when the acquire took one, else the store's.
+    fn of(fetched: Option<&'a FetchedPdf>, library_pdf: Option<&'a Path>) -> Self {
+        library_pdf.map_or(Self::Store(fetched), Self::Library)
     }
 }
 
 /// Stores the companion PDF a library's copy carried, as
-/// [`store_companion_pdf_sidecars`] stores a downloaded one.
+/// [`store_companion_pdf_sidecars`] stores a fetched one.
 ///
 /// Nothing is written when companion PDFs are off. When the edition
 /// already stores one and the request is not forced, the file is written
@@ -6039,53 +5966,27 @@ fn parts_runtime_ms(parts: &[bookclerk_source::PlainAudioPart]) -> Option<u64> {
         .filter(|ms| *ms > 0)
 }
 
-/// The running time of the plain audio at `path` in milliseconds: read
-/// from an MP4's sample table, or else from the file's headers through the
-/// confined media worker (MP3, FLAC, Ogg). `None` when neither knows.
-async fn plain_duration_ms(req: &AcquireRequest, path: &Path) -> Option<u64> {
-    if let Some(ms) = probe_audio_duration_ms(path) {
-        return Some(ms);
-    }
+/// How long the audio at `path` plays, in milliseconds, without the start an
+/// edit list skips (an Opus pre-skip): what the headers of its default stream
+/// say, or else those of the file. The confined media worker reads them; the
+/// host never parses a file it did not make. `None` when neither states one.
+///
+/// # Arguments
+///
+/// * `media` - The pool whose worker reads the file.
+/// * `path` - The audio, as a store or packaging left it.
+async fn audio_duration_ms(media: &bookclerk_media::MediaPool, path: &Path) -> Option<u64> {
     let size = tokio::fs::metadata(path).await.ok()?.len();
-    let record = req
-        .library_copies
-        .media()
+    let record = media
         .read_tags(size, &bookclerk_media::FileRange::new(path))
         .await
         .ok()?;
-    record.duration.map(|d| d.ms).filter(|ms| *ms > 0)
-}
-
-/// Probes MP4-family duration in milliseconds; returns `None` for other containers or parse failure.
-fn probe_audio_duration_ms(path: &Path) -> Option<u64> {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if matches!(ext.as_str(), "m4b" | "m4a" | "mp4" | "aaxc" | "aax") {
-        if let Ok(mp4) = parse_mp4(path) {
-            let ms = track_duration_ms(&mp4.audio);
-            if ms > 0 {
-                return Some(ms);
-            }
-        }
-    }
-    None
-}
-
-/// How long the packaged M4B at `path` plays, in milliseconds: its samples
-/// without the start an edit list skips (an Opus pre-skip). `None` when it
-/// cannot be parsed.
-fn played_duration_ms(path: &Path) -> Option<u64> {
-    let samples_ms = probe_audio_duration_ms(path)?;
-    let movie = parse_mp4(path).ok()?;
-    let movie_ms = movie
-        .mvhd_duration
-        .saturating_mul(1000)
-        .checked_div(u64::from(movie.mvhd_timescale))
-        .filter(|ms| *ms > 0);
-    Some(movie_ms.map_or(samples_ms, |ms| ms.min(samples_ms)))
+    record
+        .default_stream()
+        .and_then(|stream| stream.duration)
+        .or(record.duration)
+        .map(|duration| duration.ms)
+        .filter(|ms| *ms > 0)
 }
 
 /// Builds a naming context from the request, filling gaps from the library row.
@@ -6297,7 +6198,7 @@ pub async fn planned_title_folders(library: &LibraryStore, req: &AcquireRequest)
 
 /// Download and store companion PDF only (classic `acquire --pdf`).
 ///
-/// Fetches via [`ContentSource::fetch_title`]; requires `PlainFetch.pdf_url`, then HTTP GETs that URL.
+/// Fetches via [`ContentSource::fetch_title`] and stores the PDF file it brings ([`PlainFetch::companion_pdf`]).
 /// Each PDF key written is recorded for the book's edition in `edition_files`.
 ///
 /// # Errors
@@ -6624,7 +6525,7 @@ async fn acquire_pdf_only_recorded(
     result
 }
 
-/// Fetch, cap, and store the companion PDF after scratch is reserved.
+/// Fetches the title for its companion PDF and stores that file.
 async fn download_and_store_companion_pdf(
     library: &LibraryStore,
     destinations: &AcquireDestinations,
@@ -6668,36 +6569,13 @@ async fn download_and_store_companion_pdf(
     pdf_req.options = download_opts;
     let fetch = fetch_title_enforcing_quota(library, &pdf_req, source, work_dir).await?;
 
-    let pdf_url = fetch.pdf_url;
-    let Some(pdf_url) = pdf_url else {
+    let Some(fetched) = &fetch.companion_pdf else {
         return Err(AcquireError::Other(anyhow::anyhow!(
             "no companion PDF available for {}",
             primary_req.asin
         )));
     };
-
-    let pdf_path = work_dir.join(format!("{}.pdf", primary_req.asin));
-    let remaining = remaining_for_new_file(library, primary_req, work_dir).await?;
-    if remaining == 0 {
-        return Err(AcquireError::Other(anyhow::anyhow!(
-            "acquire scratch quota exceeded (0 bytes remaining)"
-        )));
-    }
-    let client = download_http_client();
-    let response = client
-        .get(&pdf_url)
-        .send()
-        .await
-        .map_err(|e| AcquireError::Other(anyhow::anyhow!("PDF download failed: {e}")))?
-        .error_for_status()
-        .map_err(|e| AcquireError::Other(anyhow::anyhow!("PDF download failed: {e}")))?;
-    run_stage_enforcing_quota(
-        library,
-        primary_req,
-        work_dir,
-        write_http_body_capped(response, &pdf_path, remaining),
-    )
-    .await?;
+    let pdf_path = fetched_pdf_file(fetched)?;
 
     let asin_str = object_asin_for(library, primary_req).await;
     let mut primary_pdf_key = None;
@@ -6706,8 +6584,8 @@ async fn download_and_store_companion_pdf(
         let dest_req = request_for_destination(primary_req, dest);
         let audio_key = planned_storage_key(library, &dest_req).await;
         let pdf_key = sidecar_key(&audio_key, "pdf");
-        let meta = sidecar_meta(&asin_str, &dest_req.title, "application/pdf", &pdf_path).await;
-        dest.backend.put_file(&pdf_key, &pdf_path, meta).await?;
+        let meta = sidecar_meta(&asin_str, &dest_req.title, "application/pdf", pdf_path).await;
+        dest.backend.put_file(&pdf_key, pdf_path, meta).await?;
         if dest.id == destinations.primary {
             primary_pdf_key = Some(pdf_key.clone());
         }
@@ -6733,16 +6611,6 @@ async fn download_and_store_companion_pdf(
         store_fetches: 1,
         copies: Vec::new(),
     })
-}
-
-/// The HTTP client companion downloads (cover PDFs) share.
-///
-/// Built once per process and cloned, so downloads reuse one connection
-/// pool instead of handshaking per file. It holds no cookies and no default
-/// headers.
-fn download_http_client() -> reqwest::Client {
-    static SHARED: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    SHARED.get_or_init(reqwest::Client::new).clone()
 }
 
 #[cfg(test)]
@@ -6984,7 +6852,7 @@ pub(crate) mod tests {
                 cover_path: None,
                 chapters: Vec::new(),
                 chapter_kind: bookclerk_source::ChapterKind::Unknown,
-                pdf_url: None,
+                companion_pdf: None,
                 store_records: Default::default(),
                 timeline_cut: Default::default(),
             })
@@ -7400,59 +7268,37 @@ pub(crate) mod tests {
         ));
     }
 
-    async fn serve_http_body(body: Vec<u8>) -> String {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        bookclerk_config::task::spawn(async move {
-            let (mut sock, _) = listener.accept().await.unwrap();
-            let mut buf = vec![0u8; 1024];
-            let _ = tokio::io::AsyncReadExt::read(&mut sock, &mut buf).await;
-            let header = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len()
-            );
-            let _ = tokio::io::AsyncWriteExt::write_all(&mut sock, header.as_bytes()).await;
-            let _ = tokio::io::AsyncWriteExt::write_all(&mut sock, &body).await;
-        });
-        format!("http://{addr}/file.pdf")
+    /// The companion PDF a fake store hands over with a title, as a plugin
+    /// host drains it.
+    #[derive(Debug, Clone)]
+    pub(super) enum StorePdf {
+        /// A PDF of these bytes.
+        Sends(&'static [u8]),
+        /// A PDF that did not arrive.
+        Fails(FetchedPdf),
     }
 
-    async fn serve_http_body_loop(
-        body: Vec<u8>,
-        hits: Arc<std::sync::atomic::AtomicUsize>,
-    ) -> String {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        bookclerk_config::task::spawn(async move {
-            loop {
-                let Ok((mut sock, _)) = listener.accept().await else {
-                    break;
-                };
-                hits.fetch_add(1, Ordering::SeqCst);
-                let mut buf = vec![0u8; 1024];
-                let _ = tokio::io::AsyncReadExt::read(&mut sock, &mut buf).await;
-                let header = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                );
-                let _ = tokio::io::AsyncWriteExt::write_all(&mut sock, header.as_bytes()).await;
-                let _ = tokio::io::AsyncWriteExt::write_all(&mut sock, &body).await;
+    impl StorePdf {
+        /// The PDF for one fetch, written where the host drains files;
+        /// `None` when the fetch did not ask for it.
+        pub(super) async fn hand_over(
+            pdf: Option<&Self>,
+            opts: &FetchOptions,
+        ) -> std::io::Result<Option<FetchedPdf>> {
+            let Some(pdf) = pdf.filter(|_| opts.download.download_pdf) else {
+                return Ok(None);
+            };
+            match pdf {
+                Self::Fails(why) => Ok(Some(why.clone())),
+                Self::Sends(bytes) => {
+                    let dir = opts.resume_dir.as_ref().unwrap_or(&opts.cache_dir);
+                    tokio::fs::create_dir_all(dir).await?;
+                    let path = dir.join("companion-pdf.pdf");
+                    tokio::fs::write(&path, bytes).await?;
+                    Ok(Some(FetchedPdf::File(path)))
+                }
             }
-        });
-        format!("http://{addr}/file.pdf")
-    }
-
-    #[tokio::test]
-    async fn streamed_download_stops_at_remaining_byte_cap() {
-        let url = serve_http_body(vec![0u8; 64]).await;
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("out.pdf");
-        let response = reqwest::Client::new().get(&url).send().await.unwrap();
-        let err = write_http_body_capped(response, &path, 16)
-            .await
-            .expect_err("stream must stop at the remaining-byte cap");
-        assert!(err.to_string().contains("quota"), "unexpected error: {err}");
-        assert!(!path.exists());
+        }
     }
 
     /// A library keeping several copies encodes an MP3 again only when it
@@ -7523,7 +7369,7 @@ pub(crate) mod tests {
             cover_path: None,
             chapters: vec![("Opening".into(), 0), ("Middle".into(), 500)],
             chapter_kind: bookclerk_source::ChapterKind::Unknown,
-            pdf_url: None,
+            companion_pdf: None,
             store_records: Default::default(),
             timeline_cut: Default::default(),
         };
@@ -7609,7 +7455,7 @@ pub(crate) mod tests {
             cover_path: None,
             chapters: vec![("Opening".into(), 0), ("Closing".into(), 1_200)],
             chapter_kind: bookclerk_source::ChapterKind::Unknown,
-            pdf_url: None,
+            companion_pdf: None,
             store_records: Default::default(),
             timeline_cut: Default::default(),
         };
@@ -7688,7 +7534,7 @@ pub(crate) mod tests {
             cover_path: None,
             chapters: Vec::new(),
             chapter_kind: bookclerk_source::ChapterKind::Unknown,
-            pdf_url: None,
+            companion_pdf: None,
             store_records: Default::default(),
             timeline_cut: Default::default(),
         };
@@ -7782,37 +7628,28 @@ pub(crate) mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn companion_pdf_sidecar_stops_at_remaining_byte_cap() {
-        let store = test_store().await;
-        let id = job_id(&store).await;
-        let tmp = tempfile::tempdir().unwrap();
-        let cache = tmp.path();
-        let work_dir = cache.join("acquire").join("B00TEST");
-        let dest_root = tmp.path().join("dest");
-        let url = serve_http_body(vec![0u8; 64]).await;
-        let mut req = dummy_req(cache, Some(id), Some(16));
-        req.options.download_pdf = true;
-        prepare_work_dir(&store, &req, &work_dir).await.unwrap();
-        let puts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let destinations = counting_destinations(&dest_root, puts.clone());
-        let written = store_companion_pdf_sidecars(
-            &store,
-            &destinations,
-            &req,
-            &work_dir,
-            CompanionPdf::Store(Some(&url)),
-        )
-        .await
-        .expect("companion PDF quota must soft-fail so audio acquire can succeed");
-        assert!(written.is_empty());
-        assert!(!work_dir.join("B00TEST.pdf").exists());
-        assert_eq!(puts.load(Ordering::SeqCst), 0);
+    /// A PDF that did not arrive stores nothing, is recorded on the PDF
+    /// alone, and fails an acquire that wanted only the PDF: with the
+    /// store's own "slow down" when that is why.
+    #[test]
+    fn a_pdf_that_did_not_arrive_says_why() {
+        let file = FetchedPdf::File("/scratch/a.pdf".into());
+        assert_eq!(
+            fetched_pdf_file(&file).unwrap(),
+            Path::new("/scratch/a.pdf")
+        );
+        let failed = fetched_pdf_file(&FetchedPdf::Failed("HTTP 403".into())).unwrap_err();
+        assert!(failed.to_string().contains("HTTP 403"), "{failed}");
+        let wait = Some(Duration::from_secs(5));
+        assert!(matches!(
+            fetched_pdf_file(&FetchedPdf::RateLimited(wait)),
+            Err(AcquireError::Source(bookclerk_source::SourceError::RateLimited(got))) if got == wait
+        ));
     }
 
     struct CountingSource {
         fetches: Arc<std::sync::atomic::AtomicUsize>,
-        pdf_url: Option<String>,
+        companion_pdf: Option<StorePdf>,
     }
 
     #[async_trait::async_trait]
@@ -7879,7 +7716,7 @@ pub(crate) mod tests {
                 cover_path: None,
                 chapters: vec![("Crash".into(), 0)],
                 chapter_kind: bookclerk_source::ChapterKind::Tracks,
-                pdf_url: self.pdf_url.clone(),
+                companion_pdf: StorePdf::hand_over(self.companion_pdf.as_ref(), opts).await?,
                 store_records: Default::default(),
                 // As Audible reports a trimmed brand intro and outro.
                 timeline_cut: Some(bookclerk_source::TimelineCut {
@@ -7933,7 +7770,7 @@ pub(crate) mod tests {
         let destinations = title_named_destinations(&dest, puts.clone());
         let source = CountingSource {
             fetches: fetches.clone(),
-            pdf_url: None,
+            companion_pdf: None,
         };
         let job = job_id(&store).await;
         let audio = bookclerk_tags::fixtures::tagged_m4b();
@@ -8108,7 +7945,7 @@ pub(crate) mod tests {
         }
         let source = CountingSource {
             fetches: fetches.clone(),
-            pdf_url: None,
+            companion_pdf: None,
         };
         let job = job_id(&store).await;
         let uuid = edition_book(&store, "B00PARTS", "user-1", "Parts", None).await;
@@ -8199,7 +8036,7 @@ pub(crate) mod tests {
         let destinations = title_named_destinations(&dest, puts.clone());
         let source = CountingSource {
             fetches: fetches.clone(),
-            pdf_url: None,
+            companion_pdf: None,
         };
         let job = job_id(&store).await;
         let audio = bookclerk_tags::fixtures::tagged_m4b();
@@ -8274,7 +8111,7 @@ pub(crate) mod tests {
         // The store would give another PDF: it must not be the one stored.
         let pdf_source = CountingSource {
             fetches: fetches.clone(),
-            pdf_url: Some(serve_http_body(b"%PDF-1.4 from the store".to_vec()).await),
+            companion_pdf: Some(StorePdf::Sends(b"%PDF-1.4 from the store")),
         };
         let copy = MemoryCopy::new(
             Some("audible"),
@@ -8345,7 +8182,7 @@ pub(crate) mod tests {
         let uuid = edition_book(&store, "B00FILL", "user-1", "Twin", None).await;
         let source = CountingSource {
             fetches: fetches.clone(),
-            pdf_url: None,
+            companion_pdf: None,
         };
         let copy = || {
             MemoryCopy::new(
@@ -8407,7 +8244,7 @@ pub(crate) mod tests {
         let uuid = edition_book(&store, "B00NOPDF", "user-1", "Twin", None).await;
         let source = CountingSource {
             fetches: fetches.clone(),
-            pdf_url: None,
+            companion_pdf: None,
         };
         let copy = MemoryCopy::new(
             Some("audible"),
@@ -8469,7 +8306,7 @@ pub(crate) mod tests {
                 cover_path: Some(cover),
                 chapters: Vec::new(),
                 chapter_kind: bookclerk_source::ChapterKind::Unknown,
-                pdf_url: Some("https://store.example/twin.pdf".into()),
+                companion_pdf: Some(FetchedPdf::File(work_dir.join("own.pdf"))),
                 store_records: Default::default(),
                 timeline_cut: Default::default(),
             }
@@ -8512,8 +8349,8 @@ pub(crate) mod tests {
         assert_eq!(kept_download.parts[0].path, work_dir.join("own.mp3"));
         assert_eq!(better.cover_path, Some(work_dir.join("own.jpg")));
         assert_eq!(
-            better.pdf_url.as_deref(),
-            Some("https://store.example/twin.pdf")
+            better.companion_pdf,
+            Some(FetchedPdf::File(work_dir.join("own.pdf")))
         );
         assert!(work_dir.join("own.mp3").exists());
         assert_eq!(taken.load(Ordering::SeqCst), 1);
@@ -8956,7 +8793,7 @@ pub(crate) mod tests {
                 req,
                 &CountingSource {
                     fetches: fetches.clone(),
-                    pdf_url: None,
+                    companion_pdf: None,
                 },
             )
             .await
@@ -9018,7 +8855,7 @@ pub(crate) mod tests {
             req,
             &CountingSource {
                 fetches: fetches.clone(),
-                pdf_url: None,
+                companion_pdf: None,
             },
         )
         .await
@@ -9106,8 +8943,8 @@ pub(crate) mod tests {
     pub(super) struct RealAudioSource {
         /// Fetches asked for.
         pub(super) fetches: Arc<std::sync::atomic::AtomicUsize>,
-        /// The companion PDF's address.
-        pub(super) pdf_url: Option<String>,
+        /// The title's companion PDF.
+        pub(super) companion_pdf: Option<StorePdf>,
         /// True when the store sends a lossy MP3 of lower bitrate than the
         /// M4B ([`real_m4b`]) instead of the M4B itself.
         pub(super) mp3: bool,
@@ -9238,7 +9075,7 @@ pub(crate) mod tests {
                 cover_path: Some(cover),
                 chapters: self.chapters.clone(),
                 chapter_kind: bookclerk_source::ChapterKind::Unknown,
-                pdf_url: self.pdf_url.clone(),
+                companion_pdf: StorePdf::hand_over(self.companion_pdf.as_ref(), opts).await?,
                 store_records,
                 timeline_cut: Default::default(),
             })
@@ -9272,7 +9109,7 @@ pub(crate) mod tests {
         let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let source = RealAudioSource {
             fetches: fetches.clone(),
-            pdf_url: None,
+            companion_pdf: None,
             mp3: false,
             chapters: Vec::new(),
         };
@@ -9333,7 +9170,7 @@ pub(crate) mod tests {
         // asked a second time.
         let source = RealAudioSource {
             fetches: fetches.clone(),
-            pdf_url: None,
+            companion_pdf: None,
             mp3: true,
             chapters: Vec::new(),
         };
@@ -9415,7 +9252,7 @@ pub(crate) mod tests {
         let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let source = RealAudioSource {
             fetches: fetches.clone(),
-            pdf_url: None,
+            companion_pdf: None,
             mp3: false,
             chapters: Vec::new(),
         };
@@ -9549,7 +9386,7 @@ pub(crate) mod tests {
                 cover_path: None,
                 chapters: Vec::new(),
                 chapter_kind: bookclerk_source::ChapterKind::Unknown,
-                pdf_url: None,
+                companion_pdf: None,
                 store_records: bookclerk_source::StoreRecords {
                     catalog_record: Some(record),
                     annotations: None,
@@ -9730,7 +9567,7 @@ pub(crate) mod tests {
         let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let source = RealAudioSource {
             fetches: fetches.clone(),
-            pdf_url: None,
+            companion_pdf: None,
             mp3: false,
             chapters: Vec::new(),
         };
@@ -9825,7 +9662,7 @@ pub(crate) mod tests {
         let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let source = RealAudioSource {
             fetches: fetches.clone(),
-            pdf_url: None,
+            companion_pdf: None,
             mp3: false,
             chapters: Vec::new(),
         };
@@ -9883,10 +9720,9 @@ pub(crate) mod tests {
             item.options.download_pdf = false;
         }
         let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let source = RealAudioSource {
             fetches: fetches.clone(),
-            pdf_url: Some(serve_http_body_loop(b"%PDF-1.4 companion".to_vec(), hits).await),
+            companion_pdf: Some(StorePdf::Sends(b"%PDF-1.4 companion")),
             mp3: false,
             chapters: Vec::new(),
         };
@@ -9953,10 +9789,9 @@ pub(crate) mod tests {
             item.options.download_pdf = false;
         }
         let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let source = RealAudioSource {
             fetches: fetches.clone(),
-            pdf_url: Some(serve_http_body_loop(b"%PDF-1.4 companion".to_vec(), hits).await),
+            companion_pdf: Some(StorePdf::Sends(b"%PDF-1.4 companion")),
             mp3: false,
             chapters: Vec::new(),
         };
@@ -10023,7 +9858,7 @@ pub(crate) mod tests {
         let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let source = RealAudioSource {
             fetches: fetches.clone(),
-            pdf_url: None,
+            companion_pdf: None,
             mp3: false,
             chapters: Vec::new(),
         };
@@ -10115,7 +9950,7 @@ pub(crate) mod tests {
             let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let source = RealAudioSource {
                 fetches: fetches.clone(),
-                pdf_url: None,
+                companion_pdf: None,
                 mp3: false,
                 chapters: Vec::new(),
             };
@@ -10193,7 +10028,7 @@ pub(crate) mod tests {
         let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let source = RealAudioSource {
             fetches: fetches.clone(),
-            pdf_url: None,
+            companion_pdf: None,
             mp3: false,
             chapters: Vec::new(),
         };
@@ -10257,7 +10092,7 @@ pub(crate) mod tests {
         let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let source = RealAudioSource {
             fetches: fetches.clone(),
-            pdf_url: None,
+            companion_pdf: None,
             mp3: false,
             chapters: Vec::new(),
         };
@@ -10324,7 +10159,7 @@ pub(crate) mod tests {
         let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let source = RealAudioSource {
             fetches: fetches.clone(),
-            pdf_url: Some(serve_http_body(b"%PDF-1.4 from the store".to_vec()).await),
+            companion_pdf: Some(StorePdf::Sends(b"%PDF-1.4 from the store")),
             mp3: true,
             chapters: Vec::new(),
         };
@@ -10418,7 +10253,7 @@ pub(crate) mod tests {
         }
         let source = RealAudioSource {
             fetches: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            pdf_url: None,
+            companion_pdf: None,
             mp3: true,
             chapters: Vec::new(),
         };
@@ -10547,7 +10382,7 @@ pub(crate) mod tests {
             let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let source = RealAudioSource {
                 fetches: fetches.clone(),
-                pdf_url: None,
+                companion_pdf: None,
                 mp3: true,
                 chapters: Vec::new(),
             };
@@ -10630,7 +10465,7 @@ pub(crate) mod tests {
             let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let source = RealAudioSource {
                 fetches: fetches.clone(),
-                pdf_url: None,
+                companion_pdf: None,
                 mp3: false,
                 chapters: Vec::new(),
             };
@@ -10671,7 +10506,7 @@ pub(crate) mod tests {
         // store's MP3 is not kept as delivered.
         let source = RealAudioSource {
             fetches: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            pdf_url: None,
+            companion_pdf: None,
             mp3: true,
             chapters: vec![("One".into(), 0), ("Two".into(), 2000)],
         };
@@ -10692,33 +10527,51 @@ pub(crate) mod tests {
             .expect("the split ran on the packaged audio");
     }
 
-    /// The start an edit list skips (an Opus pre-skip) is not played, so
-    /// the movie's shorter length bounds the chapters.
-    #[test]
-    fn a_skipped_start_is_not_played() {
+    /// The start an edit list skips (an Opus pre-skip) is not played, and
+    /// the track header says so; without one the media header's length
+    /// counts.
+    #[tokio::test]
+    async fn a_skipped_start_is_not_played() {
+        let media = bookclerk_codecs::in_process_pool();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("book.m4b");
         let fixture = bookclerk_mp4::fixture::ProgressiveFixture::with_generated_samples(50);
         fixture.write(&path).unwrap();
-        let samples_ms = probe_audio_duration_ms(&path).unwrap();
-        let set_movie_ms = |ms: u64| {
+        let samples_ms =
+            bookclerk_mp4::track_duration_ms(&bookclerk_mp4::parse_mp4(&path).unwrap().audio);
+        let set_track_ms = |ms: u64| {
             let mut bytes = std::fs::read(&path).unwrap();
-            let mvhd = bytes.windows(4).position(|w| w == b"mvhd").unwrap();
+            let at = |name: &[u8]| bytes.windows(4).position(|w| w == name).unwrap();
+            let (mvhd, tkhd) = (at(b"mvhd"), at(b"tkhd"));
             // After the name: version and flags, two times, the timescale.
             let scale = u32::from_be_bytes(bytes[mvhd + 16..mvhd + 20].try_into().unwrap());
             let duration = u32::try_from(ms * u64::from(scale) / 1000).unwrap();
-            bytes[mvhd + 20..mvhd + 24].copy_from_slice(&duration.to_be_bytes());
+            // The track header has an id and a reserved word there instead.
+            bytes[tkhd + 24..tkhd + 28].copy_from_slice(&duration.to_be_bytes());
             std::fs::write(&path, bytes).unwrap();
         };
-        set_movie_ms(samples_ms / 2);
-        let played = played_duration_ms(&path).unwrap();
+        set_track_ms(samples_ms / 2);
+        let played = audio_duration_ms(&media, &path).await.unwrap();
         assert!(played.abs_diff(samples_ms / 2) <= 1, "{played} ms");
-        assert_eq!(probe_audio_duration_ms(&path), Some(samples_ms));
-        // A header without a length, or with too long a one, says nothing.
-        for ms in [0, samples_ms * 2] {
-            set_movie_ms(ms);
-            assert_eq!(played_duration_ms(&path), Some(samples_ms));
-        }
+        set_track_ms(0);
+        let played = audio_duration_ms(&media, &path).await.unwrap();
+        assert!(played.abs_diff(samples_ms) <= 1, "{played} ms");
+    }
+
+    /// What a file says of its length is read by the media worker: without
+    /// one the host does not know, rather than parse the file itself.
+    #[tokio::test]
+    async fn the_host_does_not_parse_a_files_sample_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.m4b");
+        bookclerk_mp4::fixture::ProgressiveFixture::with_generated_samples(50)
+            .write(&path)
+            .unwrap();
+        let refusing = bookclerk_media::MediaPool::new(bookclerk_media::MediaPoolConfig {
+            worker_bin: Some(dir.path().join("no-such-worker")),
+            ..Default::default()
+        });
+        assert_eq!(audio_duration_ms(&refusing, &path).await, None);
     }
 
     /// A single MP3 packaged into an M4B keeps the chapters embedded in it
@@ -10786,7 +10639,7 @@ pub(crate) mod tests {
                 cover_path: None,
                 chapters: listed,
                 chapter_kind: bookclerk_source::ChapterKind::Unknown,
-                pdf_url: None,
+                companion_pdf: None,
                 store_records: Default::default(),
                 timeline_cut: Default::default(),
             };
@@ -11062,7 +10915,7 @@ pub(crate) mod tests {
             storefront_filter("audible", bookclerk_config::FilterEffect::Exclude);
         let source = CountingSource {
             fetches: fetches.clone(),
-            pdf_url: Some("https://example.invalid/book.pdf".into()),
+            companion_pdf: Some(StorePdf::Sends(b"%PDF-1.4 unused")),
         };
         let job = job_id(&store).await;
 
@@ -11120,7 +10973,7 @@ pub(crate) mod tests {
         destinations.items.push(second);
         let source = CountingSource {
             fetches: fetches.clone(),
-            pdf_url: None,
+            companion_pdf: None,
         };
         let job = job_id(&store).await;
 
@@ -11422,7 +11275,7 @@ pub(crate) mod tests {
             cover_path: None,
             chapters: Vec::new(),
             chapter_kind: bookclerk_source::ChapterKind::Unknown,
-            pdf_url: None,
+            companion_pdf: None,
             store_records: Default::default(),
             timeline_cut: Default::default(),
         };
@@ -11536,14 +11389,15 @@ pub(crate) mod tests {
         tokio::fs::create_dir_all(&work_dir).await.unwrap();
         let m4b = work_dir.join("store.m4b");
         real_m4b(&m4b);
-        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let pdf = work_dir.join("companion.pdf");
+        std::fs::write(&pdf, b"%PDF-1.4 companion").unwrap();
         let fetch = PlainFetch {
             parts: Vec::new(),
             m4b_path: Some(m4b),
             cover_path: None,
             chapters: Vec::new(),
             chapter_kind: bookclerk_source::ChapterKind::Unknown,
-            pdf_url: Some(serve_http_body_loop(b"%PDF-1.4 companion".to_vec(), hits.clone()).await),
+            companion_pdf: Some(FetchedPdf::File(pdf)),
             store_records: Default::default(),
             timeline_cut: Default::default(),
         };
@@ -11700,7 +11554,7 @@ pub(crate) mod tests {
             cover_path: None,
             chapters: Vec::new(),
             chapter_kind: bookclerk_source::ChapterKind::Unknown,
-            pdf_url: None,
+            companion_pdf: None,
             store_records: Default::default(),
             timeline_cut: Default::default(),
         };
@@ -11762,7 +11616,7 @@ pub(crate) mod tests {
             cover_path: None,
             chapters: Vec::new(),
             chapter_kind: bookclerk_source::ChapterKind::Unknown,
-            pdf_url: None,
+            companion_pdf: None,
             store_records: Default::default(),
             timeline_cut: Default::default(),
         };
@@ -11902,7 +11756,7 @@ pub(crate) mod tests {
             cover_path: None,
             chapters: Vec::new(),
             chapter_kind: bookclerk_source::ChapterKind::Unknown,
-            pdf_url: None,
+            companion_pdf: None,
             store_records: Default::default(),
             timeline_cut: Default::default(),
         };
@@ -11968,7 +11822,7 @@ pub(crate) mod tests {
                 cover_path: None,
                 chapters: vec![("One".into(), 0), ("Two".into(), 500)],
                 chapter_kind: bookclerk_source::ChapterKind::Unknown,
-                pdf_url: None,
+                companion_pdf: None,
                 store_records: Default::default(),
                 timeline_cut: Default::default(),
             };
@@ -12079,14 +11933,15 @@ pub(crate) mod tests {
         tokio::fs::create_dir_all(&work_dir).await.unwrap();
         let m4b = work_dir.join("store.m4b");
         real_m4b(&m4b);
-        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let pdf = work_dir.join("companion.pdf");
+        std::fs::write(&pdf, b"%PDF-1.4 companion").unwrap();
         let fetch = PlainFetch {
             parts: Vec::new(),
             m4b_path: Some(m4b),
             cover_path: None,
             chapters: Vec::new(),
             chapter_kind: bookclerk_source::ChapterKind::Unknown,
-            pdf_url: Some(serve_http_body_loop(b"%PDF-1.4 companion".to_vec(), hits.clone()).await),
+            companion_pdf: Some(FetchedPdf::File(pdf)),
             store_records: Default::default(),
             timeline_cut: Default::default(),
         };
@@ -12127,26 +11982,22 @@ pub(crate) mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(book.pdf_storage_key.as_deref(), Some(main_pdf.as_str()));
-        assert_eq!(
-            hits.load(Ordering::SeqCst),
-            2,
-            "once per copy that needs it"
-        );
 
-        // Acquired again, the phone already holds its PDF: nothing is
-        // downloaded for it, and the main copy's PDF is reused.
+        // Acquired again, both already hold their PDF: neither is written
+        // again.
         let work_dir = cache.join("acquire").join(&uuid);
         tokio::fs::create_dir_all(&work_dir).await.unwrap();
         let m4b = work_dir.join("store.m4b");
         real_m4b(&m4b);
-        let url = serve_http_body_loop(b"%PDF-1.4 companion".to_vec(), hits.clone()).await;
+        let pdf = work_dir.join("companion.pdf");
+        std::fs::write(&pdf, b"%PDF-1.4 another").unwrap();
         let fetch = PlainFetch {
             parts: Vec::new(),
             m4b_path: Some(m4b),
             cover_path: None,
             chapters: Vec::new(),
             chapter_kind: bookclerk_source::ChapterKind::Unknown,
-            pdf_url: Some(url),
+            companion_pdf: Some(FetchedPdf::File(pdf)),
             store_records: Default::default(),
             timeline_cut: Default::default(),
         };
@@ -12161,7 +12012,9 @@ pub(crate) mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(hits.load(Ordering::SeqCst), 2, "no PDF is fetched again");
+        for kept in [local.join(&main_pdf), phone.join(&copy_pdf)] {
+            assert_eq!(std::fs::read(kept).unwrap(), b"%PDF-1.4 companion");
+        }
     }
 
     /// A destination that holds the main output but lacks another copy it
@@ -13174,7 +13027,7 @@ pub(crate) mod tests {
             cover_path: None,
             chapters: Vec::new(),
             chapter_kind: bookclerk_source::ChapterKind::Unknown,
-            pdf_url: None,
+            companion_pdf: None,
             store_records: Default::default(),
             timeline_cut: Default::default(),
         };
@@ -13332,7 +13185,7 @@ pub(crate) mod tests {
             cover_path: None,
             chapters: Vec::new(),
             chapter_kind: bookclerk_source::ChapterKind::Unknown,
-            pdf_url: None,
+            companion_pdf: None,
             store_records: Default::default(),
             timeline_cut: Default::default(),
         };
@@ -13481,7 +13334,7 @@ pub(crate) mod tests {
             format_filter("mp3", bookclerk_config::FilterEffect::Include);
         let source = CountingSource {
             fetches: fetches.clone(),
-            pdf_url: None,
+            companion_pdf: None,
         };
         let job = job_id(&store).await;
         let mut req = edition_req(&cache, job, "B00NOCOPY", "user-1");
@@ -13505,7 +13358,7 @@ pub(crate) mod tests {
         let destinations = title_named_destinations(&tmp.path().join("dest"), puts.clone());
         let source = CountingSource {
             fetches: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            pdf_url: None,
+            companion_pdf: None,
         };
         let job = job_id(&store).await;
         let req = edition_req(&cache, job, "B00ONE", "user-1");
@@ -13584,7 +13437,7 @@ pub(crate) mod tests {
         std::fs::write(&second_root, b"not a folder").unwrap();
         let source = CountingSource {
             fetches: fetches.clone(),
-            pdf_url: None,
+            companion_pdf: None,
         };
 
         let job = job_id(&store).await;
@@ -13662,7 +13515,7 @@ pub(crate) mod tests {
         let local_only = title_named_destinations(&tmp.path().join("local"), Arc::default());
         let source = CountingSource {
             fetches: fetches.clone(),
-            pdf_url: None,
+            companion_pdf: None,
         };
         let job = job_id(&store).await;
         let req = edition_req(&cache, job.clone(), "B00SOME", "user-1");
@@ -13738,7 +13591,7 @@ pub(crate) mod tests {
         let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let source = CountingSource {
             fetches: fetches.clone(),
-            pdf_url: None,
+            companion_pdf: None,
         };
         let local_only = title_named_destinations(&tmp.path().join("local"), Arc::default());
         let job = job_id(&store).await;
@@ -13797,7 +13650,7 @@ pub(crate) mod tests {
         tokio::fs::create_dir_all(&cache).await.unwrap();
         let source = ThrottlesAfterFirst(CountingSource {
             fetches: Arc::default(),
-            pdf_url: None,
+            companion_pdf: None,
         });
         let local_only = title_named_destinations(&tmp.path().join("local"), Arc::default());
         let job = job_id(&store).await;
@@ -13846,7 +13699,7 @@ pub(crate) mod tests {
         std::fs::write(&root, b"not a folder").unwrap();
         let source = CountingSource {
             fetches: Arc::default(),
-            pdf_url: None,
+            companion_pdf: None,
         };
         let job = job_id(&store).await;
         let req = edition_req(&cache, job, "B00SOME", "user-1");
@@ -13876,7 +13729,7 @@ pub(crate) mod tests {
         let destinations = title_named_destinations(&tmp.path().join("dest"), puts.clone());
         let source = CountingSource {
             fetches: fetches.clone(),
-            pdf_url: None,
+            companion_pdf: None,
         };
         let job = job_id(&store).await;
 
@@ -13977,7 +13830,7 @@ pub(crate) mod tests {
         let destinations = title_named_destinations(&tmp.path().join("dest"), puts.clone());
         let source = CountingSource {
             fetches: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            pdf_url: None,
+            companion_pdf: None,
         };
         let job = job_id(&store).await;
         for (product, uuid) in [("B00ONE", &first_uuid), ("B00TWO", &second_uuid)] {
@@ -14060,7 +13913,7 @@ pub(crate) mod tests {
         let destinations = title_named_destinations(&tmp.path().join("dest"), puts.clone());
         let source = CountingSource {
             fetches: fetches.clone(),
-            pdf_url: None,
+            companion_pdf: None,
         };
         let job = job_id(&store).await;
         // Two editions whose short ids collide plan one name.
@@ -14125,7 +13978,7 @@ pub(crate) mod tests {
         let destinations = title_named_destinations(&tmp.path().join("dest"), puts.clone());
         let source = CountingSource {
             fetches: fetches.clone(),
-            pdf_url: None,
+            companion_pdf: None,
         };
         let job = job_id(&store).await;
         let req = edition_req(&cache, job, "B00LONG", "user-1");
@@ -14149,7 +14002,7 @@ pub(crate) mod tests {
         destinations.items[0].options.file_template = Some("<title>".into());
         let source = CountingSource {
             fetches: fetches.clone(),
-            pdf_url: None,
+            companion_pdf: None,
         };
         let job = job_id(&store).await;
         let req = edition_req(&cache, job, "B00ONE", "user-1");
@@ -14180,7 +14033,7 @@ pub(crate) mod tests {
         let destinations = title_named_destinations(&tmp.path().join("dest"), puts.clone());
         let source = CountingSource {
             fetches: fetches.clone(),
-            pdf_url: None,
+            companion_pdf: None,
         };
         // Another edition's file at the first edition's planned name (two
         // edition ids that share their short id).
@@ -14225,7 +14078,7 @@ pub(crate) mod tests {
         let destinations = title_named_destinations(&dest, puts.clone());
         let source = CountingSource {
             fetches: fetches.clone(),
-            pdf_url: None,
+            companion_pdf: None,
         };
         let job = job_id(&store).await;
         let req = edition_req(&cache, job.clone(), "B00SAME", "user-1");
@@ -14257,7 +14110,7 @@ pub(crate) mod tests {
         let destinations = title_named_destinations(&dest, puts);
         let source = CountingSource {
             fetches: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            pdf_url: None,
+            companion_pdf: None,
         };
         let job = job_id(&store).await;
         let req = edition_req(&cache, job, "B00SAME", "user-1");
@@ -14317,7 +14170,7 @@ pub(crate) mod tests {
         destinations.items.push(second_destination);
         let source = CountingSource {
             fetches: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            pdf_url: None,
+            companion_pdf: None,
         };
         let job = job_id(&store).await;
         let req = edition_req(&cache, job, "B00SAME", "user-1");
@@ -14360,7 +14213,7 @@ pub(crate) mod tests {
         let destinations = title_named_destinations(&dest, puts);
         let source = CountingSource {
             fetches: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            pdf_url: None,
+            companion_pdf: None,
         };
         let job = job_id(&store).await;
         let req = edition_req(&cache, job, "B00SAME", "user-1");
@@ -14506,8 +14359,6 @@ pub(crate) mod tests {
         tokio::fs::create_dir_all(&cache).await.unwrap();
         let puts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let pdf_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let url = serve_http_body_loop(vec![0u8; 64], pdf_hits.clone()).await;
 
         let mut req = dummy_req(&cache, Some(id), Some(16));
         req.asin = "B00PDFQ".into();
@@ -14516,14 +14367,13 @@ pub(crate) mod tests {
         let destinations = counting_destinations_with(&dest_root, puts.clone(), true);
         let source = CountingSource {
             fetches: fetches.clone(),
-            pdf_url: Some(url),
+            companion_pdf: Some(StorePdf::Fails(FetchedPdf::Failed("too large".into()))),
         };
         let first = acquire_book(&store, &destinations, req.clone(), &source)
             .await
             .expect("audio acquire must succeed when companion PDF exceeds quota");
         assert!(!first.matched_existing);
         assert_eq!(puts.load(Ordering::SeqCst), 1);
-        assert_eq!(pdf_hits.load(Ordering::SeqCst), 1);
         let after_first = store
             .held_title("B00PDFQ", "user-1")
             .await
@@ -14541,7 +14391,7 @@ pub(crate) mod tests {
             "the resumed PDF went to the store, so it counts toward the pace"
         );
         assert_eq!(puts.load(Ordering::SeqCst), 1);
-        assert_eq!(pdf_hits.load(Ordering::SeqCst), 2);
+        assert_eq!(fetches.load(Ordering::SeqCst), 2);
         let after_retry = store
             .held_title("B00PDFQ", "user-1")
             .await
@@ -14709,7 +14559,7 @@ pub(crate) mod tests {
         let source = RelinksWhileFetching {
             store: CountingSource {
                 fetches: fetches.clone(),
-                pdf_url: None,
+                companion_pdf: None,
             },
             library: store.clone(),
             listing: left.listing_id.clone(),
@@ -14772,8 +14622,6 @@ pub(crate) mod tests {
         tokio::fs::create_dir_all(&cache).await.unwrap();
         let puts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let pdf_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let url = serve_http_body_loop(vec![0u8; 64], pdf_hits.clone()).await;
 
         let mut req = dummy_req(&cache, Some(id), Some(16));
         req.asin = "B00PDFT".into();
@@ -14782,7 +14630,7 @@ pub(crate) mod tests {
         let destinations = counting_destinations_with(&dest_root, puts.clone(), true);
         let source = ThrottlesAfterFirst(CountingSource {
             fetches: fetches.clone(),
-            pdf_url: Some(url),
+            companion_pdf: Some(StorePdf::Fails(FetchedPdf::Failed("too large".into()))),
         });
         acquire_book(&store, &destinations, req.clone(), &source)
             .await

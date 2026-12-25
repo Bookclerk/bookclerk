@@ -27832,7 +27832,8 @@
         "cover",
         "catalogRecord",
         "annotations",
-        "archive"
+        "archive",
+        "companionPdf"
       ]
     },
     "FinishedState": {

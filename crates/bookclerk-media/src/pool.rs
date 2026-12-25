@@ -26,15 +26,18 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 use bookclerk_sandbox::{CpuRate, Enforcement, NetPolicy, Spec, SPEC_ENV};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::Semaphore;
 
+use crate::adopt::stage;
 use crate::cover_worker::{CoverRunner, CoverWorker};
 use crate::error::{MediaError, Result};
-use crate::job::{MediaJob, MediaJobOutput, MediaJobReply};
+use crate::job::{MediaJob, MediaJobOutput};
 use crate::pcm_stream::{EncodedSample, PcmRunner, PcmStream, SampleStream};
+use crate::reply::{parse_reply, LineCap, ReplyError, ReplyRules};
 use crate::tag_worker::{RangeSource, TagRunner, TagWorker};
 use crate::worker_pipe::ThreadPipe;
 
@@ -48,6 +51,13 @@ pub const WORKER_BIN_NAME: &str = "bookclerk-media-worker";
 pub const JAIL_BIN_ENV: &str = "BOOKCLERK_PLUGIN_JAIL";
 /// File name of the jail launcher when it sits beside the host / worker.
 pub const JAIL_BIN_NAME: &str = "bookclerk-jail";
+
+/// The time any job may take, whatever its size.
+const JOB_BASE_TIME: Duration = Duration::from_secs(30 * 60);
+/// Input bytes a job must get through per second past [`JOB_BASE_TIME`]:
+/// about twice the rate a low-bitrate audiobook plays at, which the smallest
+/// supported host (a quarter of a core) still encodes at.
+const SLOWEST_BYTES_PER_SEC: u64 = 16 * 1024;
 
 /// How strictly a worker must be confined before it will process a job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -183,6 +193,9 @@ pub struct MediaPool {
     /// Where a player's PCM is decoded: a confined worker per stream, or a
     /// refusal when there is no worker (see [`crate::pcm_stream`]).
     pcm: Box<PcmRunner>,
+    /// How long one job may take, for tests; `None` is by the size of its
+    /// input ([`job_deadline`]).
+    deadline: Option<Duration>,
 }
 
 impl Drop for MediaPool {
@@ -255,6 +268,7 @@ impl MediaPool {
             covers: Box::new(CoverWorker::new(cover_runner, config.workers)),
             tags: Box::new(TagWorker::new(tag_runner)),
             pcm: Box::new(pcm),
+            deadline: None,
             config,
             runner,
         }
@@ -522,14 +536,27 @@ impl MediaPool {
             .await
     }
 
+    /// The same pool giving every job `deadline`, for tests.
+    #[cfg(all(test, unix))]
+    pub(crate) fn with_deadline(mut self, deadline: Duration) -> Self {
+        self.deadline = Some(deadline);
+        self
+    }
+
     /// Run `job`, waiting for a free slot first.
+    ///
+    /// The job writes in a folder of its own, and its result is moved to
+    /// where `job` asks for it, and checked there, once the worker is done
+    /// (`crate::adopt`). A job past its deadline (`job_deadline`) is killed.
     ///
     /// # Errors
     ///
     /// Returns [`MediaError::NotIsolated`] when confinement is required but no
     /// worker binary was found, [`MediaError::Worker`] when the worker cannot
-    /// be started, exits without a reply, or returns something unparseable,
-    /// and propagates the job's own error otherwise.
+    /// be started, exits without a reply, takes too long, or returns
+    /// something the job could not have ([`parse_reply`]),
+    /// [`MediaError::OutputMissing`] when it wrote no regular file, and
+    /// propagates the job's own error otherwise.
     pub async fn run(&self, job: MediaJob) -> Result<MediaJobOutput> {
         // The job, its wait for a slot, and the worker's stderr lines run in
         // one span in the caller's trace. Only the job's kind is recorded:
@@ -551,8 +578,6 @@ impl MediaPool {
             });
         }
 
-        job.prepare_output_dirs()?;
-
         let _permit = self
             .permits
             .acquire()
@@ -562,14 +587,21 @@ impl MediaPool {
                 detail: format!("pool closed: {err}"),
             })?;
 
-        match &self.runner {
+        let (job, adoption) = stage(job)?;
+        let done = match &self.runner {
             Runner::Worker(launch) => self.run_in_worker(WorkerLaunch::clone(launch), job).await,
             Runner::InProcess(run) => run_in_process(*run, job).await,
             Runner::Refuse(detail) => Err(MediaError::NotIsolated {
                 job: label,
                 detail: detail.clone(),
             }),
-        }
+        }?;
+        bookclerk_config::task::spawn_blocking(move || adoption.adopt(&done).map(|()| done))
+            .await
+            .map_err(|err| MediaError::Worker {
+                job: label,
+                detail: format!("could not take over the output: {err}"),
+            })?
     }
 
     /// Serializes `job` to stdin of the worker (optionally via `bookclerk-jail`).
@@ -634,49 +666,107 @@ impl MediaPool {
             forward_worker_stderr(label, stderr, StderrScope::Job);
         }
 
-        // Close stdin after the single request so the worker sees EOF and does
-        // not wait for a second job.
-        {
-            let mut stdin = child.stdin.take().ok_or_else(|| MediaError::Worker {
-                job: label,
-                detail: "worker stdin unavailable".to_string(),
-            })?;
-            stdin
-                .write_all(&request)
-                .await
-                .map_err(|err| MediaError::Worker {
+        let rules = ReplyRules::of(&job);
+        let deadline = self.deadline.unwrap_or_else(|| job_deadline(&job));
+        // Whatever goes wrong, the worker is gone before its folder is.
+        let exchange =
+            tokio::time::timeout(deadline, exchange_job(label, &mut child, &request, &rules));
+        let answered = match exchange.await {
+            Ok(Ok(answered)) => answered,
+            Ok(Err(err)) => {
+                stop_worker(label, &mut child).await;
+                return Err(err);
+            }
+            Err(_elapsed) => {
+                stop_worker(label, &mut child).await;
+                return Err(MediaError::Worker {
                     job: label,
-                    detail: format!("could not send job: {err}"),
-                })?;
-            stdin.shutdown().await.ok();
-        }
-
-        let mut stdout = child.stdout.take().ok_or_else(|| MediaError::Worker {
-            job: label,
-            detail: "worker stdout unavailable".to_string(),
-        })?;
-        let mut reply = Vec::new();
-        stdout
-            .read_to_end(&mut reply)
-            .await
-            .map_err(|err| MediaError::Worker {
-                job: label,
-                detail: format!("could not read reply: {err}"),
-            })?;
-
-        let status = child.wait().await.map_err(|err| MediaError::Worker {
-            job: label,
-            detail: format!("could not await worker: {err}"),
-        })?;
-
-        interpret_reply(label, &reply, status.success(), &status.to_string())
+                    detail: format!(
+                        "stopped after {} seconds without a result",
+                        deadline.as_secs()
+                    ),
+                });
+            }
+        };
+        let (reply, status) = answered;
+        interpret_reply(label, &rules, &reply, status.success(), &status.to_string())
     }
+}
+
+/// Sends a worker its one job and reads its reply and its exit.
+///
+/// # Errors
+///
+/// Returns [`MediaError::Worker`] when a pipe fails or the reply grows past
+/// what the job could answer; the worker may still be running then.
+async fn exchange_job(
+    label: &'static str,
+    child: &mut tokio::process::Child,
+    request: &[u8],
+    rules: &ReplyRules,
+) -> Result<(Vec<u8>, std::process::ExitStatus)> {
+    let failed = |detail: String| MediaError::Worker { job: label, detail };
+    // Close stdin after the single request so the worker sees EOF and does
+    // not wait for a second job.
+    {
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| failed("worker stdin unavailable".to_string()))?;
+        stdin
+            .write_all(request)
+            .await
+            .map_err(|err| failed(format!("could not send job: {err}")))?;
+        stdin.shutdown().await.ok();
+    }
+
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| failed("worker stdout unavailable".to_string()))?;
+    let max = rules.max_bytes();
+    let mut reply = Vec::new();
+    // One byte past the cap tells a reply that fits from one that does not.
+    stdout
+        .take(u64::try_from(max).unwrap_or(u64::MAX).saturating_add(1))
+        .read_to_end(&mut reply)
+        .await
+        .map_err(|err| failed(format!("could not read reply: {err}")))?;
+    if reply.len() > max {
+        return Err(failed(ReplyError::TooLarge(max).to_string()));
+    }
+
+    let status = child
+        .wait()
+        .await
+        .map_err(|err| failed(format!("could not await worker: {err}")))?;
+    Ok((reply, status))
+}
+
+/// Kills a worker and waits until it is gone.
+async fn stop_worker(label: &'static str, child: &mut tokio::process::Child) {
+    if let Err(err) = child.kill().await {
+        tracing::warn!(job = label, error = %err, "could not stop a media worker");
+    }
+}
+
+/// How long `job` may take: [`JOB_BASE_TIME`], and a second for every
+/// [`SLOWEST_BYTES_PER_SEC`] of its input.
+fn job_deadline(job: &MediaJob) -> Duration {
+    let bytes = job
+        .read_paths()
+        .iter()
+        .filter_map(|path| std::fs::metadata(path).ok())
+        .fold(0u64, |sum, meta| sum.saturating_add(meta.len()));
+    JOB_BASE_TIME.saturating_add(Duration::from_secs(bytes / SLOWEST_BYTES_PER_SEC))
 }
 
 /// Re-emits worker/jail stderr through tracing so daemon JSON logs stay structured.
 ///
 /// The pipe is read on its own thread ([`ThreadPipe`]), so a long-lived
-/// worker's stderr never holds a runtime's blocking pool open.
+/// worker's stderr never holds a runtime's blocking pool open. A line is cut
+/// at [`crate::reply::MAX_STDERR_LINE_BYTES`], so a worker cannot fill the
+/// host's memory with one that never ends.
 ///
 /// # Arguments
 ///
@@ -688,7 +778,7 @@ pub(crate) fn forward_worker_stderr(
     stderr: tokio::process::ChildStderr,
     scope: StderrScope,
 ) {
-    let stderr = match ThreadPipe::spawn(format!("media-{job}-stderr"), stderr) {
+    let mut stderr = match ThreadPipe::spawn(format!("media-{job}-stderr"), stderr) {
         Ok(pipe) => pipe,
         Err(err) => {
             tracing::warn!(job, %err, "could not read media worker stderr");
@@ -696,14 +786,18 @@ pub(crate) fn forward_worker_stderr(
         }
     };
     let forward = async move {
-        let mut lines = BufReader::new(stderr).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            let line = bookclerk_config::strip_ansi_escapes(&line);
-            if line.is_empty() {
-                continue;
+        let emit = |line: &str| {
+            let line = bookclerk_config::strip_ansi_escapes(line);
+            if !line.is_empty() {
+                tracing::info!(job, "{line}");
             }
-            tracing::info!(job, "{line}");
+        };
+        let mut lines = LineCap::default();
+        let mut chunk = [0u8; 8 * 1024];
+        while let Ok(read @ 1..) = stderr.read(&mut chunk).await {
+            lines.push(chunk.get(..read).unwrap_or_default(), emit);
         }
+        lines.finish(emit);
     };
     match scope {
         StderrScope::Job => {
@@ -733,39 +827,32 @@ pub(crate) enum StderrScope {
 /// tested without arranging a process that dies in a particular way.
 fn interpret_reply(
     job: &'static str,
+    rules: &ReplyRules,
     reply: &[u8],
     exited_cleanly: bool,
     status: &str,
 ) -> Result<MediaJobOutput> {
-    if reply.is_empty() {
-        return Err(MediaError::Worker {
-            job,
-            detail: format!("worker exited with {status} before replying"),
-        });
-    }
-
-    match serde_json::from_slice::<MediaJobReply>(reply) {
+    let failed = |detail: String| MediaError::Worker { job, detail };
+    match parse_reply(rules, reply) {
         // The worker writes its reply and returns SUCCESS with nothing in
         // between, so there is no path where it legitimately claims success and
         // then exits some other way. Reaching here means the process was killed
         // after replying (OOM, a signal) or died in teardown, and the output
         // cannot be vouched for — fail rather than record a book that may be
         // truncated.
-        Ok(MediaJobReply::Ok(_)) if !exited_cleanly => Err(MediaError::Worker {
-            job,
-            detail: format!("worker reported success but exited with {status}"),
-        }),
-        Ok(MediaJobReply::Ok(output)) => Ok(output),
+        Ok(_) if !exited_cleanly => Err(failed(format!(
+            "worker reported success but exited with {status}"
+        ))),
+        Ok(output) => Ok(output),
         // A failure reply is already accompanied by a FAILURE exit, so the
         // status adds nothing; the worker's own message is the useful part.
-        Ok(MediaJobReply::Err { message }) => Err(MediaError::Native(message)),
-        Err(err) => Err(MediaError::Worker {
-            job,
-            detail: format!(
-                "unparseable reply ({err}); worker exited with {status}: {}",
-                String::from_utf8_lossy(reply).trim()
-            ),
-        }),
+        Err(ReplyError::Failed(message)) => Err(MediaError::Native(message)),
+        Err(ReplyError::Empty) => Err(failed(format!(
+            "worker exited with {status} before replying"
+        ))),
+        Err(
+            err @ (ReplyError::TooLarge(_) | ReplyError::Unparseable(_) | ReplyError::Broken(_)),
+        ) => Err(failed(format!("{err}; worker exited with {status}"))),
     }
 }
 
@@ -1118,6 +1205,7 @@ pub fn pool() -> Arc<MediaPool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::job::MediaJobReply;
 
     #[test]
     fn confinement_env_values_round_trip() {
@@ -1263,11 +1351,8 @@ mod tests {
         assert!(summary.contains("media.isolation"), "{summary}");
     }
 
-    fn ok_reply(output: &str) -> Vec<u8> {
-        serde_json::to_vec(&MediaJobReply::Ok(MediaJobOutput::File {
-            output: PathBuf::from(output),
-        }))
-        .expect("serialize reply")
+    fn ok_reply() -> Vec<u8> {
+        serde_json::to_vec(&MediaJobReply::Ok(MediaJobOutput::File)).expect("serialize reply")
     }
 
     /// A worker that is killed after writing its reply — OOM, a signal, a crash
@@ -1276,8 +1361,14 @@ mod tests {
     /// something went wrong, so it has to be consulted.
     #[test]
     fn a_success_reply_from_a_worker_that_died_is_not_a_success() {
-        let err = interpret_reply("encode_mp3", &ok_reply("/out/book.mp3"), false, "signal: 9")
-            .expect_err("a killed worker cannot vouch for its output");
+        let err = interpret_reply(
+            "encode_mp3",
+            &ReplyRules::File,
+            &ok_reply(),
+            false,
+            "signal: 9",
+        )
+        .expect_err("a killed worker cannot vouch for its output");
         assert!(
             matches!(err, MediaError::Worker { .. }),
             "expected a worker failure, got {err}"
@@ -1289,12 +1380,13 @@ mod tests {
     fn a_success_reply_from_a_clean_exit_is_a_success() {
         let output = interpret_reply(
             "encode_mp3",
-            &ok_reply("/out/book.mp3"),
+            &ReplyRules::File,
+            &ok_reply(),
             true,
             "exit status: 0",
         )
         .expect("clean success");
-        assert_eq!(output.output(), Some(Path::new("/out/book.mp3")));
+        assert_eq!(output, MediaJobOutput::File);
     }
 
     /// The worker exits FAILURE for its own error replies, so the non-zero
@@ -1305,22 +1397,34 @@ mod tests {
             message: "not an audio file".to_string(),
         })
         .expect("serialize reply");
-        let err = interpret_reply("package_m4b", &reply, false, "exit status: 1")
-            .expect_err("a failure reply is a failure");
+        let err = interpret_reply(
+            "package_m4b",
+            &ReplyRules::File,
+            &reply,
+            false,
+            "exit status: 1",
+        )
+        .expect_err("a failure reply is a failure");
         assert!(err.to_string().contains("not an audio file"), "{err}");
     }
 
     #[test]
     fn a_worker_that_never_replied_names_its_exit() {
-        let err =
-            interpret_reply("fixup", b"", false, "signal: 11").expect_err("no reply is a failure");
+        let err = interpret_reply("fixup", &ReplyRules::File, b"", false, "signal: 11")
+            .expect_err("no reply is a failure");
         assert!(err.to_string().contains("signal: 11"), "{err}");
     }
 
     #[test]
     fn an_unparseable_reply_reports_what_arrived() {
-        let err = interpret_reply("fixup", b"not json", true, "exit status: 0")
-            .expect_err("garbage is a failure");
+        let err = interpret_reply(
+            "fixup",
+            &ReplyRules::File,
+            b"not json",
+            true,
+            "exit status: 0",
+        )
+        .expect_err("garbage is a failure");
         assert!(err.to_string().contains("not json"), "{err}");
     }
 
@@ -1333,7 +1437,7 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("tempdir");
         let output = dir.path().join("book.mp3");
-        let reply = String::from_utf8(ok_reply(&output.display().to_string())).expect("utf8");
+        let reply = String::from_utf8(ok_reply()).expect("utf8");
 
         // Stands in for a worker killed between flushing its reply and exiting.
         let fake = dir.path().join("lying-worker");
@@ -1492,13 +1596,15 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let output = dir.path().join("book.mp3");
         let dumped = dir.path().join("child-env");
-        let reply = String::from_utf8(ok_reply(&output.display().to_string())).expect("utf8");
+        let reply = String::from_utf8(ok_reply()).expect("utf8");
 
         let fake = dir.path().join("env-dumping-worker");
         std::fs::write(
             &fake,
             format!(
-                "#!/bin/sh\ncat >/dev/null\nenv >'{}'\nprintf '%s' '{reply}'\n",
+                "#!/bin/sh\nenv >'{}'\n\
+                 out=$(sed 's/.*\"output\":\"\\([^\"]*\\)\".*/\\1/')\n: >\"$out\"\n\
+                 printf '%s' '{reply}'\n",
                 dumped.display()
             ),
         )

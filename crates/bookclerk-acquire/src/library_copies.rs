@@ -621,7 +621,7 @@ pub(crate) async fn fetch_library_copy(
         cover_path: None,
         chapters: Vec::new(),
         chapter_kind: bookclerk_source::ChapterKind::Unknown,
-        pdf_url: None,
+        companion_pdf: None,
         store_records: Default::default(),
         // Known for this node's own stored copy; no library says it of its.
         timeline_cut: copy.timeline_cut().map(fetched_cut),
@@ -1273,7 +1273,7 @@ pub(crate) mod tests {
             fetch.cover_path.as_deref(),
             Some(dir.join("002.jpg").as_path())
         );
-        assert_eq!(fetch.pdf_url, None);
+        assert_eq!(fetch.companion_pdf, None);
         assert_eq!(taken.pdf.as_deref(), Some(dir.join("003.pdf").as_path()));
         // The sidecar was not asked for.
         assert_eq!(copy.fetched.load(Ordering::SeqCst), 3);

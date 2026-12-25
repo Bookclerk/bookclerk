@@ -28,7 +28,7 @@ pub fn run(job: MediaJob) -> Result<MediaJobOutput> {
                 max_sample_rate,
                 max_output_bytes,
             )?;
-            Ok(MediaJobOutput::File { output })
+            Ok(MediaJobOutput::File)
         }
         MediaJob::EncodeOpus {
             input,
@@ -37,7 +37,7 @@ pub fn run(job: MediaJob) -> Result<MediaJobOutput> {
             max_output_bytes,
         } => {
             crate::opus_enc::encode_to_opus_native(&input, &output, options, max_output_bytes)?;
-            Ok(MediaJobOutput::File { output })
+            Ok(MediaJobOutput::File)
         }
         MediaJob::RemuxTrimmed {
             input,
@@ -45,7 +45,7 @@ pub fn run(job: MediaJob) -> Result<MediaJobOutput> {
             trim,
         } => {
             crate::native::remux_trimmed(&input, &output, trim)?;
-            Ok(MediaJobOutput::File { output })
+            Ok(MediaJobOutput::File)
         }
         MediaJob::KeepStream {
             input,
@@ -53,7 +53,7 @@ pub fn run(job: MediaJob) -> Result<MediaJobOutput> {
             track,
         } => {
             crate::native::keep_stream(&input, &output, track)?;
-            Ok(MediaJobOutput::File { output })
+            Ok(MediaJobOutput::File)
         }
         MediaJob::StreamView {
             input,
@@ -62,20 +62,17 @@ pub fn run(job: MediaJob) -> Result<MediaJobOutput> {
         } => {
             let (source_start, source_len) = crate::native::stream_view(&input, &output, track)?;
             Ok(MediaJobOutput::StreamView {
-                output,
                 source_start,
                 source_len,
             })
         }
         MediaJob::Fixup { request } => {
-            let output = request.output.clone();
             crate::metadata::fixup_audiobook_sync(&request)?;
-            Ok(MediaJobOutput::File { output })
+            Ok(MediaJobOutput::File)
         }
         MediaJob::PackageM4b { request } => {
             let done = crate::package_m4b::package_m4b_from_parts_native(&request)?;
             Ok(MediaJobOutput::FileWithChapters {
-                output: done.output,
                 chapters: done.chapters,
                 track: done.track,
             })
@@ -135,7 +132,7 @@ mod tests {
             track: 2,
         };
         let done = run(job).expect("keep stream");
-        assert_eq!(done.output(), Some(output.as_path()));
+        assert_eq!(done, MediaJobOutput::File);
         let kept = bookclerk_mp4::parse_mp4(&output).expect("parse");
         assert_eq!(kept.audio.track_id, Some(2));
         assert!(kept.more_audio.is_empty());
@@ -182,12 +179,10 @@ mod tests {
         let MediaJobOutput::StreamView {
             source_start,
             source_len,
-            ..
         } = done
         else {
             panic!("a view answers with its range");
         };
-        assert_eq!(done.output(), Some(output.as_path()));
         let header = std::fs::read(&output).expect("header");
         let start = usize::try_from(source_start).expect("start");
         let len = usize::try_from(source_len).expect("len");

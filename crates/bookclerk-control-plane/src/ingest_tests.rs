@@ -228,6 +228,12 @@ async fn an_upload_runs_from_manifest_to_outcomes() {
         assert_eq!(members[1].outcome, MemberOutcome::Expanded, "{name}");
         assert_eq!(members[2].parent_no, Some(1), "{name}");
         assert_eq!(members[3].reason.as_deref(), Some("link"), "{name}");
+        // The archive's file is gone and its entry is staged instead.
+        assert_eq!(
+            staged_bytes(store, owner.id).await.unwrap(),
+            610 - members[1].size + 5,
+            "{name}"
+        );
 
         set_member_outcomes(
             store,

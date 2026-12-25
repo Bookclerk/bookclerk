@@ -16,6 +16,7 @@ use crate::column_read::SelectColumnExt;
 use std::fmt;
 
 use bookclerk_archive::{EntryPath, FoldedNames};
+use bookclerk_plugin_abi::DbValue;
 use chrono::{DateTime, Utc};
 use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _, QueryOrder as _, QuerySelect};
 use serde::{Deserialize, Serialize};
@@ -522,36 +523,44 @@ fn check_manifest(
     Ok(total)
 }
 
-/// SQL true while a person's live upload batches leave room for `?` more
-/// bytes under a quota of `?`; binds the user id, the bytes and the quota.
-const QUOTA_ROOM_SQL: &str = "COALESCE((SELECT SUM(declared_bytes) FROM ingest_batches \
+/// SQL for the bytes a person has staged in live upload batches (open,
+/// committed or running); binds the user id twice. What the batches
+/// declared, with an expanded archive's own size (its file is gone) replaced
+/// by what was written out of it.
+const STAGED_BYTES_SQL: &str = "COALESCE((SELECT SUM(declared_bytes) FROM ingest_batches \
      WHERE user_id = ? AND source = 'upload' AND state IN ('open', 'committed', 'running')), 0) \
-     + ? <= ?";
+     + COALESCE((SELECT SUM(CASE WHEN outcome = 'expanded' THEN 0 - size ELSE size END) \
+     FROM ingest_members WHERE (parent_no IS NOT NULL OR outcome = 'expanded') \
+     AND batch_id IN (SELECT id FROM ingest_batches WHERE user_id = ? AND source = 'upload' \
+     AND state IN ('open', 'committed', 'running'))), 0)";
 
 /// Bytes `user_id` has in live upload batches (open, committed or
-/// running), which the staging quota counts.
+/// running), which the staging quota counts. An expanded archive counts as
+/// the files written out of it.
 ///
 /// # Errors
 ///
 /// Returns the read error.
 pub async fn staged_bytes(store: &LibraryStore, user_id: i64) -> Result<u64> {
-    let rows: Vec<i64> = ingest_batches::Entity::find()
-        .filter(ingest_batches::Column::UserId.eq(user_id))
-        .filter(ingest_batches::Column::Source.eq(IngestSource::Upload.as_str()))
-        .filter(ingest_batches::Column::State.is_in([
-            IngestState::Open.as_str(),
-            IngestState::Committed.as_str(),
-            IngestState::Running.as_str(),
-        ]))
-        .into_column(ingest_batches::Column::DeclaredBytes)
-        .all(store.db())
-        .await
-        .map_err(LibraryError::Orm)?;
-    let mut total: u64 = 0;
-    for bytes in rows {
-        total = total.saturating_add(unsigned(bytes, "size")?);
+    let reply = store
+        .execute_host_batch(batch::request(
+            &format!("ingest-staged-{user_id}-{}", IngestBatchId::new()),
+            vec![batch::query(
+                &format!("SELECT {STAGED_BYTES_SQL} AS staged"),
+                vec![int(user_id), int(user_id)],
+                1,
+            )],
+        ))
+        .await?;
+    match batch::rows(&reply, 0)
+        .first()
+        .and_then(|row| row.values.first())
+    {
+        Some(DbValue::Int64(staged)) => unsigned((*staged).max(0), "size"),
+        _ => Err(LibraryError::Other(anyhow::anyhow!(
+            "the staged upload bytes could not be read"
+        ))),
     }
-    Ok(total)
 }
 
 /// Inserts a batch's member rows, as many per host batch as the database
@@ -674,6 +683,7 @@ pub async fn create_upload_batch(
     binds.extend(guard.values());
     binds.extend([
         int(user_id),
+        int(user_id),
         int(signed(total, "size")?),
         int(signed(
             quota.max_staged_bytes.min(i64::MAX.unsigned_abs()),
@@ -688,7 +698,7 @@ pub async fn create_upload_batch(
                     "INSERT INTO ingest_batches (id, user_id, node_id, source, intake_instance, \
                      state, file_count, declared_bytes, created_at, updated_at) \
                      SELECT ?, ?, ?, 'upload', NULL, 'open', ?, ?, ?, ? \
-                     WHERE {} AND {QUOTA_ROOM_SQL}",
+                     WHERE {} AND {STAGED_BYTES_SQL} + ? <= ?",
                     ControlGuard::SQL
                 ),
                 binds,

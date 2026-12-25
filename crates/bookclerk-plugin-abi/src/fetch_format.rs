@@ -15,7 +15,7 @@ use crate::FetchedFileRole;
 /// fetched file's format from.
 pub const FETCHED_EXTENSIONS: &[&str] = &[
     "mp3", "m4b", "m4a", "aac", "flac", "ogg", "opus", "wav", "wma", "mka", "webm", "jpg", "png",
-    "webp", "json",
+    "webp", "json", "pdf",
 ];
 
 /// How many of a file's first bytes [`sniff_extension`] looks at; bytes past
@@ -23,6 +23,25 @@ pub const FETCHED_EXTENSIONS: &[&str] = &[
 /// `DocType` follows at most a few small elements in any muxer's output
 /// (WebM's is about 31 bytes).
 pub const SNIFF_HEAD_BYTES: usize = 64;
+
+/// How many of a file's first bytes [`looks_like_pdf`] looks at: PDF readers
+/// accept a header that starts anywhere in the first 1024.
+pub const PDF_HEAD_BYTES: usize = 1024;
+
+/// Whether a file starts like a PDF: the `%PDF-` header lies whole within
+/// its first [`PDF_HEAD_BYTES`]. The host keeps a `companionPdf` only when
+/// it does, so a store's error page is never stored as the book's PDF.
+///
+/// # Arguments
+///
+/// * `head` - The file's first bytes (untrusted).
+#[must_use]
+pub fn looks_like_pdf(head: &[u8]) -> bool {
+    /// The header every PDF version starts with.
+    const MAGIC: &[u8] = b"%PDF-";
+    let head = head.get(..PDF_HEAD_BYTES).unwrap_or(head);
+    head.windows(MAGIC.len()).any(|bytes| bytes == MAGIC)
+}
 
 /// The extension MP4 audio gets in a file of `role`: an `.m4b` as the whole
 /// edition and an `.m4a` in any other role.
@@ -38,12 +57,15 @@ fn mp4_extension(role: FetchedFileRole) -> &'static str {
         | FetchedFileRole::Cover
         | FetchedFileRole::CatalogRecord
         | FetchedFileRole::Annotations
-        | FetchedFileRole::Archive => "m4a",
+        | FetchedFileRole::Archive
+        | FetchedFileRole::CompanionPdf => "m4a",
     }
 }
 
 /// The extension for a file the guest says is `content_type`, from a fixed
-/// list; `None` for a type the list does not hold, or none.
+/// list; `None` for a type the list does not hold, or none. A
+/// `companionPdf` is a `pdf` whatever the guest says: the host keeps it only
+/// when [`looks_like_pdf`] agrees.
 ///
 /// # Arguments
 ///
@@ -57,6 +79,9 @@ fn mp4_extension(role: FetchedFileRole) -> &'static str {
 /// One of [`FETCHED_EXTENSIONS`], or `None`.
 #[must_use]
 pub fn extension_for(content_type: Option<&str>, role: FetchedFileRole) -> Option<&'static str> {
+    if role == FetchedFileRole::CompanionPdf {
+        return Some("pdf");
+    }
     let raw = content_type?;
     let essence = raw
         .split_once(';')
@@ -98,7 +123,7 @@ pub fn extension_for(content_type: Option<&str>, role: FetchedFileRole) -> Optio
 ///
 /// # Returns
 ///
-/// One of [`FETCHED_EXTENSIONS`] other than `json`, or `None`.
+/// One of [`FETCHED_EXTENSIONS`] other than `json` and `pdf`, or `None`.
 #[must_use]
 pub fn sniff_extension(head: &[u8], role: FetchedFileRole) -> Option<&'static str> {
     let head = head.get(..SNIFF_HEAD_BYTES).unwrap_or(head);
@@ -207,7 +232,9 @@ fn ebml_doc_type(head: &[u8]) -> Option<&[u8]> {
 // Test code: a failed assertion is the test failing, not a documented panic.
 #[allow(clippy::missing_panics_doc)]
 mod tests {
-    use super::{extension_for, sniff_extension, FETCHED_EXTENSIONS};
+    use super::{
+        extension_for, looks_like_pdf, sniff_extension, FETCHED_EXTENSIONS, PDF_HEAD_BYTES,
+    };
     use crate::FetchedFileRole;
 
     #[test]
@@ -242,6 +269,28 @@ mod tests {
         assert_eq!(extension_for(Some("audio/x-m4b"), part), Some("m4a"));
         assert_eq!(extension_for(Some("application/x-sh"), part), None);
         assert_eq!(extension_for(None, part), None);
+    }
+
+    /// A companion PDF is named by its role and judged by its header, which
+    /// may follow a little junk but not a page of it.
+    #[test]
+    fn a_companion_pdf_is_judged_by_its_header() {
+        let pdf = FetchedFileRole::CompanionPdf;
+        assert_eq!(extension_for(None, pdf), Some("pdf"));
+        assert_eq!(extension_for(Some("text/html"), pdf), Some("pdf"));
+        assert_eq!(
+            extension_for(Some("application/pdf"), FetchedFileRole::Part),
+            None
+        );
+        assert!(looks_like_pdf(b"%PDF-1.7\n"));
+        assert!(looks_like_pdf(b"\xEF\xBB\xBF\r\n%PDF-1.4"));
+        assert!(!looks_like_pdf(b"<html>403 Forbidden</html>"));
+        assert!(!looks_like_pdf(b"%PDF"));
+        assert!(!looks_like_pdf(b""));
+        let mut late = vec![b' '; PDF_HEAD_BYTES - 4];
+        late.extend_from_slice(b"%PDF-1.7");
+        assert!(!looks_like_pdf(&late));
+        assert!(looks_like_pdf(&late[1..]));
     }
 
     #[test]

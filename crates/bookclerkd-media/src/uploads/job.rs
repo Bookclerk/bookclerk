@@ -19,9 +19,9 @@ use bookclerk_archive::{ArchiveFormat, EntryPath, Limits, RefusalReason, StopRea
 use bookclerk_config::Config;
 use bookclerk_control_plane::{
     add_expanded_members, batch_members, finish_batch, load_batch, load_or_create_node_identity,
-    patron_holding_id, record_ingest_acquired, set_member_outcomes, start_batch, ExpandedEntry,
-    IngestBatch, IngestBatchId, IngestMember, IngestSource, IngestState, MemberOutcome,
-    OutcomeUpdate,
+    patron_holding_id, record_ingest_acquired, set_member_outcomes, staged_bytes, start_batch,
+    ExpandedEntry, IngestBatch, IngestBatchId, IngestMember, IngestSource, IngestState,
+    MemberOutcome, OutcomeUpdate,
 };
 use bookclerk_library::{
     call_number, copy_source_id, AcquireStatus, AcquireWriter, AudioStream, FileOwner, FileProbe,
@@ -431,18 +431,28 @@ impl Run<'_> {
         path: &Path,
     ) -> anyhow::Result<Result<Vec<Candidate>, OutcomeUpdate>> {
         let uploads = &self.cfg.uploads;
-        if staging::below_floor(self.files_dir, member.size, uploads.free_disk_floor()) {
-            return Ok(Err(outcome(
-                member.member_no,
-                MemberOutcome::Failed,
-                "disk_full",
-            )));
+        // One archive at a time, so two never spend the same room.
+        let _turn = EXPANDING.lock().await;
+        self.check_cancelled()?;
+        let disk_full = || outcome(member.member_no, MemberOutcome::Failed, "disk_full");
+        let floor = uploads.free_disk_floor();
+        if staging::below_floor(self.files_dir, member.size, floor) {
+            return Ok(Err(disk_full()));
         }
+        // With no floor to keep, a disk that cannot be read is no reason to
+        // refuse; the write itself fails when it is full.
+        let disk = staging::above_floor(self.files_dir, floor).unwrap_or(u64::MAX);
+        // What the drop folder holds is the operator's, not a person's quota.
+        let staged = match self.batch.source {
+            IngestSource::Upload => staged_bytes(self.library, self.batch.user_id).await?,
+            IngestSource::Intake => 0,
+        };
+        let quota = quota_for_expansion(uploads.max_staged_bytes, staged, member.size);
         let limits = Limits {
             max_entry_bytes: Limits::UPLOAD_DEFAULTS
                 .max_entry_bytes
                 .min(uploads.max_file_bytes),
-            ..Limits::UPLOAD_DEFAULTS.with_total_at_most(uploads.max_staged_bytes)
+            ..Limits::UPLOAD_DEFAULTS.with_total_at_most(quota.min(disk))
         };
         let out = staging::extract_dir(self.files_dir, &self.batch.id, member.member_no);
         let report = match bookclerk_media::extract_archive(path, &out, limits).await {
@@ -464,6 +474,9 @@ impl Run<'_> {
         };
         if let Some(stop) = report.stopped {
             let _ = tokio::fs::remove_dir_all(&out).await;
+            if stop == StopReason::TotalExceeded && limits.max_total_bytes == disk {
+                return Ok(Err(disk_full()));
+            }
             return Ok(Err(outcome(
                 member.member_no,
                 MemberOutcome::Failed,
@@ -1185,6 +1198,23 @@ fn refusal_code(reason: RefusalReason) -> &'static str {
     }
 }
 
+/// Held while an archive is expanded and its entries are recorded, so the
+/// free disk and the quota read before one expansion still hold for it.
+static EXPANDING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Most bytes an archive may expand to under its uploader's quota: what the
+/// rest of their live uploads leave. The archive's own bytes do not count
+/// against its contents, which replace it.
+///
+/// # Arguments
+///
+/// * `max_staged` - The `uploads.max_staged_bytes` setting.
+/// * `staged` - What the person has staged, the archive included.
+/// * `archive` - The archive's size.
+fn quota_for_expansion(max_staged: u64, staged: u64, archive: u64) -> u64 {
+    max_staged.saturating_sub(staged.saturating_sub(archive))
+}
+
 /// The stable reason of an archive whose walk stopped.
 fn stop_code(stop: StopReason) -> &'static str {
     match stop {
@@ -1233,6 +1263,13 @@ async fn intake_source(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_expansion_gets_what_the_other_uploads_leave() {
+        assert_eq!(quota_for_expansion(100, 60, 60), 100);
+        assert_eq!(quota_for_expansion(100, 90, 60), 70);
+        assert_eq!(quota_for_expansion(100, 170, 60), 0);
+    }
 
     #[test]
     fn archive_entries_go_under_the_archive_name() {

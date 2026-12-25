@@ -24,9 +24,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use bookclerk_plugin_abi::{
-    check_resume_start, extension_for, sniff_extension, valid_fetch_key, BodyLength, BodyStart,
-    FetchResume, FetchedFileRole, FetchedStream, HeldFile, LengthBroken, LimitExceeded,
-    PluginError, FETCHED_EXTENSIONS, SNIFF_HEAD_BYTES,
+    check_resume_start, extension_for, looks_like_pdf, sniff_extension, valid_fetch_key,
+    BodyLength, BodyStart, FetchResume, FetchedFileRole, FetchedStream, HeldFile, LengthBroken,
+    LimitExceeded, PluginError, FETCHED_EXTENSIONS, PDF_HEAD_BYTES, SNIFF_HEAD_BYTES,
 };
 use bookclerk_source::{FetchOptions, ScratchBudget, ScratchDenied};
 use serde::{Deserialize, Serialize};
@@ -87,6 +87,9 @@ pub(crate) struct Drained {
     /// The download's format, from
     /// [`download_format`](super::store_download::download_format).
     pub(crate) format: &'static str,
+    /// Why the reply's `companionPdf` has no path, when its drain failed:
+    /// the other files are whole either way.
+    pub(crate) pdf_failure: Option<PluginError>,
 }
 
 /// Where one `fetchTitle` drains its files, and what bounds the drain.
@@ -280,6 +283,10 @@ impl FetchDrain {
     /// Pulls every file's body into the folder, one at a time, in list
     /// order.
     ///
+    /// A `companionPdf` that fails, does not fit the budget or is no PDF is
+    /// removed and reported in [`Drained::pdf_failure`]; the other files
+    /// still drain. Only a cancelled acquire stops there.
+    ///
     /// # Arguments
     ///
     /// * `files` - The validated reply's files; each body is taken.
@@ -358,42 +365,22 @@ impl FetchDrain {
         // plus what arrives.
         let held = self.held_bytes();
         let mut written = held;
+        let mut pdf_failure = None;
         for file in files.iter_mut() {
             self.check_cancel()?;
-            // A resumed file keeps the name it was given; a started-over
-            // one is named from what the guest says it is now.
-            let ext = if file.start_offset > 0 {
-                manifest.files.get(&file.key).and_then(Held::ext)
-            } else {
-                extension_for(file.content_type.as_deref(), file.role)
-            };
-            // A declared size is reserved whole before the body is opened,
-            // so two fetches that cannot both fit do not both start.
-            if let Some(size) = file.size {
-                let incoming = size.saturating_sub(file.start_offset);
-                self.cover(written.saturating_add(incoming)).await?;
-            }
-            if self.resumable {
-                manifest.files.insert(
-                    file.key.clone(),
-                    Held {
-                        validator: file.validator.clone(),
-                        size: file.size,
-                        ext: ext.map(str::to_string),
-                    },
-                );
-                self.write_manifest(&manifest)?;
-            }
-            match self.drain_one(file, ext, &mut written).await {
-                Ok(()) => {
-                    let path = self.name_sniffed(&mut manifest, &file.key, file.role, ext)?;
+            let before = written;
+            match self.drain_file(file, &mut manifest, &mut written).await {
+                Ok(path) => {
                     paths.insert(file.key.clone(), path);
                 }
-                Err(DrainFailure::Refused(err)) => {
-                    let _ = self.discard(&mut manifest, &file.key);
-                    return Err(err);
+                Err(err) if file.role == FetchedFileRole::CompanionPdf => {
+                    self.check_cancel()?;
+                    self.discard_pdf(&mut manifest, &file.key)?;
+                    // Its new bytes and the ones it resumed are gone.
+                    written = before.saturating_sub(file.start_offset);
+                    pdf_failure = Some(err);
                 }
-                Err(DrainFailure::Kept(err)) => return Err(err),
+                Err(err) => return Err(err),
             }
         }
         let format = super::store_download::download_format(files.iter().map(|file| {
@@ -408,7 +395,98 @@ impl FetchDrain {
             paths,
             received: written.saturating_sub(held),
             format,
+            pdf_failure,
         })
+    }
+
+    /// Reserves room for one file, records it in the manifest, pulls its
+    /// body and names it.
+    ///
+    /// # Arguments
+    ///
+    /// * `file` - The file; its body is taken.
+    /// * `manifest` - The resume folder's manifest, updated for the file.
+    /// * `written` - Bytes the folder holds across files, grown by what
+    ///   arrives.
+    ///
+    /// # Returns
+    ///
+    /// The file's final path.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::drain`]; a refused file's held bytes are discarded, and
+    /// what arrived of any other failed one stays.
+    async fn drain_file(
+        &self,
+        file: &mut FetchedStream,
+        manifest: &mut Manifest,
+        written: &mut u64,
+    ) -> std::result::Result<PathBuf, PluginError> {
+        // A resumed file keeps the name it was given; a started-over
+        // one is named from what the guest says it is now.
+        let ext = if file.start_offset > 0 {
+            manifest.files.get(&file.key).and_then(Held::ext)
+        } else {
+            extension_for(file.content_type.as_deref(), file.role)
+        };
+        // A declared size is reserved whole before the body is opened,
+        // so two fetches that cannot both fit do not both start.
+        if let Some(size) = file.size {
+            let incoming = size.saturating_sub(file.start_offset);
+            self.cover(written.saturating_add(incoming)).await?;
+        }
+        if self.resumable {
+            manifest.files.insert(
+                file.key.clone(),
+                Held {
+                    validator: file.validator.clone(),
+                    size: file.size,
+                    ext: ext.map(str::to_string),
+                },
+            );
+            self.write_manifest(manifest)?;
+        }
+        match self.drain_one(file, ext, written).await {
+            Ok(()) => {
+                let path = self.name_sniffed(manifest, &file.key, file.role, ext)?;
+                if file.role == FetchedFileRole::CompanionPdf {
+                    check_pdf(&file.key, &path)?;
+                }
+                Ok(path)
+            }
+            Err(DrainFailure::Refused(err)) => {
+                let _ = self.discard(manifest, &file.key);
+                Err(err)
+            }
+            Err(DrainFailure::Kept(err)) => Err(err),
+        }
+    }
+
+    /// Removes a companion PDF whose drain failed, bytes and manifest entry,
+    /// so it takes no room beside the files that arrived.
+    ///
+    /// # Arguments
+    ///
+    /// * `manifest` - The resume folder's manifest.
+    /// * `key` - The PDF's key.
+    ///
+    /// # Errors
+    ///
+    /// Returns `internal` when the file exists and cannot be removed.
+    fn discard_pdf(
+        &self,
+        manifest: &mut Manifest,
+        key: &str,
+    ) -> std::result::Result<(), PluginError> {
+        self.discard(manifest, key)?;
+        // Without a resume folder the manifest names nothing, so the file
+        // goes under the name its role gives it.
+        let named = self.path_of(key, extension_for(None, FetchedFileRole::CompanionPdf));
+        match std::fs::remove_file(named) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(io_failure(key, &err)),
+            Ok(()) | Err(_) => Ok(()),
+        }
     }
 
     /// The final path of a fully drained file: as named, or, when no
@@ -607,6 +685,35 @@ impl FetchDrain {
         std::fs::write(&staged, bytes)
             .and_then(|()| std::fs::rename(&staged, self.dir.join(MANIFEST)))
             .map_err(|err| PluginError::internal(format!("fetch manifest: {err}")))
+    }
+}
+
+/// Checks that a drained companion PDF starts like one, so a store's error
+/// page is never kept as the title's PDF.
+///
+/// # Arguments
+///
+/// * `key` - The file's key.
+/// * `path` - The drained file.
+///
+/// # Errors
+///
+/// Returns `invalid_params` when it is no PDF, or `internal` when it cannot
+/// be read.
+fn check_pdf(key: &str, path: &std::path::Path) -> std::result::Result<(), PluginError> {
+    let mut head = Vec::with_capacity(PDF_HEAD_BYTES);
+    let limit = u64::try_from(PDF_HEAD_BYTES).unwrap_or(u64::MAX);
+    std::fs::File::open(path)
+        .and_then(|file| {
+            std::io::Read::read_to_end(&mut std::io::Read::take(file, limit), &mut head)
+        })
+        .map_err(|err| io_failure(key, &err))?;
+    if looks_like_pdf(&head) {
+        Ok(())
+    } else {
+        Err(PluginError::invalid_params(format!(
+            "fetched file {key} is not a PDF"
+        )))
     }
 }
 

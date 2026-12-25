@@ -342,7 +342,7 @@ async fn download_source(
         cover_path: None,
         chapters: Vec::new(),
         chapter_kind: bookclerk_source::ChapterKind::Unknown,
-        pdf_url: None,
+        companion_pdf: None,
         store_records: Default::default(),
         // The convert carries the source copy's recorded cut itself.
         timeline_cut: None,

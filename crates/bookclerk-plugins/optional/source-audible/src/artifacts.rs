@@ -1,11 +1,14 @@
 //! Companion artifacts: PDF, cover art, chapter metadata, catalog JSON, clips.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use audible_rs::api::client::Client;
 use audible_rs::downloader::{self, Quality};
 use audible_rs::library_sync::DEFAULT_RESPONSE_GROUPS;
-use bookclerk_plugin_sdk::http::Method;
+use bookclerk_plugin_sdk::http::header::RETRY_AFTER;
+use bookclerk_plugin_sdk::http::{Method, StatusCode};
+use bookclerk_storefront::FetchedPdf;
 
 use crate::error::{AudibleError, Result};
 use crate::options::Bitrate;
@@ -70,6 +73,103 @@ pub async fn download_cover_jpeg(
     .await
     .map_err(|err| AudibleError::Download(err.to_string()))?;
     Ok(Some(path))
+}
+
+/// Most bytes of a companion PDF the guest downloads. The host holds the
+/// file to its own scratch budget as well; this only bounds the guest's
+/// scratch folder.
+const MAX_PDF_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// Downloads the title's companion PDF from its signed `url` to `dest`.
+///
+/// The address carries its own signature, so the request goes out without
+/// the account's credentials. It is reached under this plugin's own network
+/// grant, wherever it points or redirects.
+///
+/// # Arguments
+///
+/// * `url` - The license reply's PDF address; kept out of every message.
+/// * `dest` - Where the PDF is written.
+///
+/// # Returns
+///
+/// The PDF, or why there is none: the audio is the fetch, and a missing PDF
+/// is not worth failing it for.
+pub async fn download_companion_pdf(url: &str, dest: &Path) -> FetchedPdf {
+    match save_pdf(url, dest).await {
+        Ok(None) => FetchedPdf::File(dest.to_path_buf()),
+        Ok(Some(refused)) => refused,
+        Err(why) => {
+            let _ = tokio::fs::remove_file(dest).await;
+            FetchedPdf::Failed(why)
+        }
+    }
+}
+
+/// Streams the PDF at `url` to `dest`.
+///
+/// # Returns
+///
+/// `None` when `dest` holds the PDF, or the store's "slow down".
+///
+/// # Errors
+///
+/// Returns a message without the address when the request, the transfer or a
+/// write fails, or the file is over [`MAX_PDF_BYTES`].
+async fn save_pdf(url: &str, dest: &Path) -> std::result::Result<Option<FetchedPdf>, String> {
+    use tokio::io::AsyncWriteExt;
+
+    // An HTTP error's text names the address, which is signed.
+    let failed = |what: &str, err: &bookclerk_plugin_sdk::http::Error| {
+        let why = if err.is_timeout() {
+            "timed out"
+        } else if err.is_connect() {
+            "could not connect"
+        } else {
+            "failed"
+        };
+        format!("the PDF {what} {why}")
+    };
+    let write_failed = |err: std::io::Error| format!("the PDF could not be written: {err}");
+    let mut response = downloader::plain_http_client()
+        .map_err(|err| failed("request", &err))?
+        .get(url)
+        .send()
+        .await
+        .map_err(|err| failed("request", &err))?;
+    let status = response.status();
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        let wait = response
+            .headers()
+            .get(RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.trim().parse().ok())
+            .map(Duration::from_secs);
+        return Ok(Some(FetchedPdf::RateLimited(wait)));
+    }
+    if !status.is_success() {
+        return Err(format!("the PDF request answered HTTP {status}"));
+    }
+    if let Some(parent) = dest.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(write_failed)?;
+    }
+    let mut file = tokio::fs::File::create(dest).await.map_err(write_failed)?;
+    let mut written = 0u64;
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|err| failed("transfer", &err))?
+    {
+        written = written.saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
+        if written > MAX_PDF_BYTES {
+            return Err(format!("the PDF is larger than {MAX_PDF_BYTES} bytes"));
+        }
+        file.write_all(&chunk).await.map_err(write_failed)?;
+    }
+    file.flush().await.map_err(write_failed)?;
+    Ok(None)
 }
 
 /// Writes the account's library record of `asin` (the item Libation saves as
@@ -219,5 +319,56 @@ mod tests {
             rewrite_cover_size(url, "1215").as_deref(),
             Some("https://m.media-amazon.com/images/I/abc._SL1215_.jpg")
         );
+    }
+
+    /// Serves one answer at `/map.pdf` and downloads it.
+    async fn pdf_from(answer: wiremock::ResponseTemplate) -> (FetchedPdf, tempfile::TempDir) {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::path("/map.pdf"))
+            .respond_with(answer)
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let url = format!("{}/map.pdf?Signature=s3cret", server.uri());
+        let pdf = download_companion_pdf(&url, &dir.path().join("work").join("B0.pdf")).await;
+        let asked = server.received_requests().await.expect("requests");
+        assert_eq!(asked.len(), 1);
+        assert!(
+            !asked[0].headers.contains_key("authorization"),
+            "a signed address gets no account credentials"
+        );
+        (pdf, dir)
+    }
+
+    #[tokio::test]
+    async fn the_companion_pdf_is_downloaded_by_the_plugin() {
+        let answer = wiremock::ResponseTemplate::new(200).set_body_bytes(b"%PDF-1.7".to_vec());
+        let (pdf, _dir) = pdf_from(answer).await;
+        let FetchedPdf::File(path) = pdf else {
+            panic!("downloaded: {pdf:?}");
+        };
+        assert_eq!(std::fs::read(path).expect("read"), b"%PDF-1.7");
+    }
+
+    #[tokio::test]
+    async fn a_refused_companion_pdf_says_why_without_its_address() {
+        let (pdf, _dir) = pdf_from(wiremock::ResponseTemplate::new(403)).await;
+        let FetchedPdf::Failed(why) = pdf else {
+            panic!("refused: {pdf:?}");
+        };
+        assert!(why.contains("403") && !why.contains("s3cret"), "{why}");
+
+        let slow = wiremock::ResponseTemplate::new(429).insert_header("retry-after", "30");
+        let (pdf, _dir) = pdf_from(slow).await;
+        assert_eq!(pdf, FetchedPdf::RateLimited(Some(Duration::from_secs(30))));
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let gone = "http://127.0.0.1:1/map.pdf?Signature=s3cret";
+        let FetchedPdf::Failed(why) =
+            download_companion_pdf(gone, &dir.path().join("B0.pdf")).await
+        else {
+            panic!("nothing listens there");
+        };
+        assert!(!why.contains("s3cret"), "{why}");
     }
 }

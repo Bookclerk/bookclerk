@@ -46,6 +46,18 @@ pub struct PackagedM4b {
 /// Returns [`MediaError::InputMissing`] when a part is missing, and propagates
 /// packaging and worker failures otherwise.
 pub async fn package_m4b_from_mp3(req: PackageM4bRequest) -> Result<PackagedM4b> {
+    package_in(&crate::pool(), req).await
+}
+
+/// [`package_m4b_from_mp3`] in the given pool.
+///
+/// # Errors
+///
+/// As [`package_m4b_from_mp3`].
+pub(crate) async fn package_in(
+    pool: &crate::MediaPool,
+    req: PackageM4bRequest,
+) -> Result<PackagedM4b> {
     if req.parts.is_empty() {
         return Err(MediaError::Native(
             "package_m4b_from_mp3 requires at least one audio part".into(),
@@ -57,21 +69,15 @@ pub async fn package_m4b_from_mp3(req: PackageM4bRequest) -> Result<PackagedM4b>
         }
     }
 
-    let pool = crate::pool();
-    let output = pool
+    let output = req.output.clone();
+    let done = pool
         .run(crate::MediaJob::PackageM4b {
             request: Box::new(req),
         })
         .await?;
-    let chapters = output.chapters().unwrap_or_default().to_vec();
-    let track = output.packaged_track();
-    let path = output
-        .output()
-        .ok_or_else(|| MediaError::Native("m4b package returned no output path".into()))?
-        .to_path_buf();
     Ok(PackagedM4b {
-        output: path,
-        chapters,
-        track,
+        output,
+        chapters: done.chapters().unwrap_or_default().to_vec(),
+        track: done.packaged_track(),
     })
 }

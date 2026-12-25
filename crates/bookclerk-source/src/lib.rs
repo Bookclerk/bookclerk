@@ -24,10 +24,11 @@ pub use bookclerk_storefront::{
     extension_from_url, language_rank, listing, normalize_language, records, AccountMatch,
     CatalogHit, CatalogSearchField, CatalogSearchOpts, CatalogSearchSort, CatalogSortDir,
     ChapterKind, ConfigOptionValue, EntityKind, EntityPage, EntityQuery, ExpandSeed, FeedHit,
-    FeedHits, FeedQuery, ImportCredentialsOptions, LoginOptions, OAuthProgress, PlainAudioPart,
-    PlainFetch, PriceLookup, PricedAnswer, PricedListing, PurchaseHintOpts, Result, ScanOptions,
-    ScanSummary, SignInHttpRequest, SignInHttpResponse, SignInRoute, SourceAccount, SourceBrand,
-    SourceConfigOption, SourceError, SourceFetch, SourcePurchaseHint, StoreRecords, TimelineCut,
+    FeedHits, FeedQuery, FetchedPdf, ImportCredentialsOptions, LoginOptions, OAuthProgress,
+    PlainAudioPart, PlainFetch, PriceLookup, PricedAnswer, PricedListing, PurchaseHintOpts, Result,
+    ScanOptions, ScanSummary, SignInHttpRequest, SignInHttpResponse, SignInRoute, SourceAccount,
+    SourceBrand, SourceConfigOption, SourceError, SourceFetch, SourcePurchaseHint, StoreRecords,
+    TimelineCut,
 };
 pub use fetch::{FetchOptions, FixedScratch, ScratchBudget, ScratchDenied, RESUME_MANIFEST};
 

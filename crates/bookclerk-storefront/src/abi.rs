@@ -19,8 +19,8 @@ use bookclerk_plugin_abi::genre_labels::{
 
 use crate::types::{
     CatalogHit, CatalogSearchField, CatalogSearchOpts, CatalogSearchSort, EntityPage, ExpandSeed,
-    LoginOptions, PlainAudioPart, PlainFetch, PricedAnswer, PricedListing, PurchaseHintOpts,
-    SourceAccount, SourcePurchaseHint, StoreRecords, TimelineCut,
+    FetchedPdf, LoginOptions, PlainAudioPart, PlainFetch, PricedAnswer, PricedListing,
+    PurchaseHintOpts, SourceAccount, SourcePurchaseHint, StoreRecords, TimelineCut,
 };
 
 /// `limit` sent for the host's `ContentSource::list_deals` when the caller omits one.
@@ -75,16 +75,20 @@ pub const WHOLE_KEY: &str = "whole";
 pub const COVER_KEY: &str = "cover";
 /// Reply key of the store's catalog record.
 pub const CATALOG_RECORD_KEY: &str = "catalog-record";
+/// Reply key of the companion PDF.
+pub const COMPANION_PDF_KEY: &str = "companion-pdf";
 /// Reply key of the account's annotations.
 pub const ANNOTATIONS_KEY: &str = "annotations";
 
 /// Turns a guest's finished fetch into the streamed wire reply.
 ///
 /// Each file gets a stable key ([`part_key`], [`WHOLE_KEY`], [`COVER_KEY`],
-/// [`CATALOG_RECORD_KEY`], [`ANNOTATIONS_KEY`]) and `file` makes its stream
+/// [`CATALOG_RECORD_KEY`], [`ANNOTATIONS_KEY`], [`COMPANION_PDF_KEY`]) and `file` makes its stream
 /// (normally `bookclerk_plugin_sdk::FetchScratch::file`). An assembled M4B
 /// is the whole edition, so when one is set the parts it was built from are
-/// left out. Titles, durations and content types are filled in here.
+/// left out. Titles, durations and content types are filled in here. A
+/// companion PDF the guest could not download becomes a body that fails
+/// with the reason, so the host records that the title's PDF is missing.
 ///
 /// # Arguments
 ///
@@ -153,6 +157,13 @@ pub fn into_wire_fetch<E>(
             )?
         });
     }
+    // Last: the host drains in list order, and a PDF that fails or does not
+    // fit must not cost the title anything before it.
+    if let Some(pdf) = plain.companion_pdf {
+        files.push(companion_pdf_file(pdf, |path| {
+            file(COMPANION_PDF_KEY, abi::FetchedFileRole::CompanionPdf, path)
+        })?);
+    }
     Ok(abi::PlainFetch {
         media_kind: abi::MediaKind::Audio,
         files,
@@ -162,13 +173,57 @@ pub fn into_wire_fetch<E>(
             .map(|(title, start_ms)| abi::ChapterMarker { title, start_ms })
             .collect(),
         chapter_kind: plain.chapter_kind,
-        pdf_url: plain.pdf_url,
+        pdf_url: None,
         // A guest that refreshed the account's credentials sets them on
         // the ABI value it answers with.
         refreshed_credentials: None,
         lead_in_cut_ms: plain.timeline_cut.map_or(0, |cut| cut.lead_in_ms),
         tail_cut_ms: plain.timeline_cut.map_or(0, |cut| cut.tail_ms),
     })
+}
+
+/// The `companionPdf` reply file for how a guest's PDF download came out. A
+/// download that failed becomes a body that fails with the reason when the
+/// host opens it, so the host records that the title's PDF is missing.
+///
+/// # Arguments
+///
+/// * `pdf` - The guest's download.
+/// * `file` - Makes the stream of a downloaded PDF from its path.
+///
+/// # Errors
+///
+/// Returns the error `file` returns.
+pub fn companion_pdf_file<E>(
+    pdf: FetchedPdf,
+    file: impl FnOnce(&Path) -> Result<abi::FetchedStream, E>,
+) -> Result<abi::FetchedStream, E> {
+    Ok(match pdf {
+        FetchedPdf::File(path) => abi::FetchedStream {
+            content_type: Some("application/pdf".into()),
+            ..file(&path)?
+        },
+        FetchedPdf::Failed(reason) => failed_pdf(abi::PluginError::unavailable(reason)),
+        FetchedPdf::RateLimited(retry_after) => failed_pdf(abi::PluginError::rate_limited(
+            "the store asked to slow down",
+            retry_after,
+        )),
+    })
+}
+
+/// The `companionPdf` file of a PDF that could not be downloaded: its body
+/// fails with `err` when the host opens it.
+///
+/// # Arguments
+///
+/// * `err` - Why there is no PDF.
+fn failed_pdf(err: abi::PluginError) -> abi::FetchedStream {
+    abi::FetchedStream {
+        key: COMPANION_PDF_KEY.into(),
+        role: abi::FetchedFileRole::CompanionPdf,
+        body: abi::FetchBody::lazy(move || async move { Err(err) }),
+        ..abi::FetchedStream::default()
+    }
 }
 
 /// The media type a store file's extension names, so the host can name
@@ -225,12 +280,16 @@ impl std::error::Error for FetchConversionError {}
 impl PlainFetch {
     /// Maps a validated wire fetch ([`abi::validate_plain_fetch`]) whose
     /// bodies the host has drained onto the host's audio fetch: `part`s in
-    /// order, the `whole` file as the M4B, the `cover` and the store records.
+    /// order, the `whole` file as the M4B, the `cover`, the store records and
+    /// the companion PDF. A `companionPdf` the host could not drain is
+    /// `failed_pdf`, whatever `path_of` says; the retired `pdfUrl` is
+    /// dropped.
     ///
     /// # Arguments
     ///
     /// * `plain` - The reply, bodies already drained.
     /// * `path_of` - Where the host wrote each file.
+    /// * `failed_pdf` - How draining the `companionPdf` failed, when it did.
     ///
     /// # Returns
     ///
@@ -243,6 +302,7 @@ impl PlainFetch {
     pub fn from_drained(
         plain: abi::PlainFetch,
         mut path_of: impl FnMut(&abi::FetchedStream) -> PathBuf,
+        failed_pdf: Option<FetchedPdf>,
     ) -> Result<Self, FetchConversionError> {
         if plain.media_kind != abi::MediaKind::Audio {
             return Err(FetchConversionError::CarrierNotAcquired(plain.media_kind));
@@ -251,6 +311,7 @@ impl PlainFetch {
         let mut m4b_path = None;
         let mut cover_path = None;
         let mut store_records = StoreRecords::default();
+        let mut companion_pdf = failed_pdf;
         for file in plain.files {
             let path = path_of(&file);
             match file.role {
@@ -263,6 +324,9 @@ impl PlainFetch {
                 abi::FetchedFileRole::Cover => cover_path = Some(path),
                 abi::FetchedFileRole::CatalogRecord => store_records.catalog_record = Some(path),
                 abi::FetchedFileRole::Annotations => store_records.annotations = Some(path),
+                abi::FetchedFileRole::CompanionPdf => {
+                    companion_pdf.get_or_insert(FetchedPdf::File(path));
+                }
                 // The plugin host expands archives into parts before it
                 // maps the reply; one that reaches here has no audio to give.
                 abi::FetchedFileRole::Archive | abi::FetchedFileRole::Unspecified => {}
@@ -278,7 +342,7 @@ impl PlainFetch {
                 .map(|marker| (marker.title, marker.start_ms))
                 .collect(),
             chapter_kind: plain.chapter_kind,
-            pdf_url: plain.pdf_url,
+            companion_pdf,
             store_records,
             timeline_cut: Some(TimelineCut::bounded(
                 plain.lead_in_cut_ms,
@@ -1035,7 +1099,7 @@ mod tests {
             cover_path: Some(PathBuf::from("/tmp/cover.jpg")),
             chapters: vec![("Ch 1".into(), 0), ("Ch 2".into(), 5000)],
             chapter_kind: abi::ChapterKind::Tracks,
-            pdf_url: Some("https://cdn.example/book.pdf".into()),
+            companion_pdf: Some(FetchedPdf::File("/tmp/book.pdf".into())),
             store_records: Default::default(),
             timeline_cut: Some(TimelineCut {
                 lead_in_ms: 4_025,
@@ -1047,6 +1111,11 @@ mod tests {
         assert_eq!(wire.files[1].key, "cover");
         assert_eq!(wire.files[0].content_type.as_deref(), Some("audio/mp4"));
         assert_eq!(wire.files[1].content_type.as_deref(), Some("image/jpeg"));
+        assert_eq!(wire.files[2].key, "companion-pdf");
+        assert_eq!(
+            wire.files[2].content_type.as_deref(),
+            Some("application/pdf")
+        );
         assert_eq!(wire.chapters[1].start_ms, 5000);
         assert_eq!(wire.media_kind, abi::MediaKind::Audio);
         let media = abi::MediaSupport {
@@ -1055,15 +1124,68 @@ mod tests {
             fetches: vec![abi::MediaKind::Audio],
         };
         assert_eq!(abi::validate_plain_fetch(&wire, &media), Ok(()));
-        let back = PlainFetch::from_drained(wire, |f| paths[&f.key].clone()).unwrap();
+        let back = PlainFetch::from_drained(wire, |f| paths[&f.key].clone(), None).unwrap();
         assert_eq!(back.chapters, plain.chapters);
         assert_eq!(back.chapter_kind, abi::ChapterKind::Tracks);
         assert_eq!(back.m4b_path, None);
         assert_eq!(back.cover_path, plain.cover_path);
         assert_eq!(back.parts[0].path, plain.parts[0].path);
         assert_eq!(back.parts[0].title, plain.parts[0].title);
-        assert_eq!(back.pdf_url, plain.pdf_url);
+        assert_eq!(back.companion_pdf, plain.companion_pdf);
         assert_eq!(back.timeline_cut, plain.timeline_cut);
+    }
+
+    /// A PDF the guest could not download travels as a body that fails with
+    /// the reason, and the host maps its drain's failure, never a path. The
+    /// retired `pdfUrl` reaches nothing.
+    #[tokio::test]
+    async fn a_failed_companion_pdf_keeps_its_reason() {
+        let plain = |pdf| PlainFetch {
+            parts: Vec::new(),
+            m4b_path: Some("/tmp/a.m4b".into()),
+            cover_path: None,
+            chapters: Vec::new(),
+            chapter_kind: abi::ChapterKind::Unknown,
+            companion_pdf: Some(pdf),
+            store_records: StoreRecords::default(),
+            timeline_cut: None,
+        };
+        let wait = std::time::Duration::from_secs(7);
+        for (pdf, code, retry) in [
+            (
+                FetchedPdf::Failed("HTTP 403".into()),
+                abi::PluginErrorCode::Unavailable,
+                None,
+            ),
+            (
+                FetchedPdf::RateLimited(Some(wait)),
+                abi::PluginErrorCode::RateLimited,
+                Some(wait),
+            ),
+        ] {
+            let (mut wire, paths) = to_wire(plain(pdf.clone()));
+            wire.pdf_url = Some("http://127.0.0.1:1/admin".into());
+            let body = std::mem::take(&mut wire.files[1].body);
+            let Err(err) = body.open().await else {
+                panic!("the body has nothing to read");
+            };
+            assert_eq!(err.code, code);
+            assert_eq!(err.retry_after(), retry);
+            let back = PlainFetch::from_drained(
+                wire,
+                |f| paths.get(&f.key).cloned().unwrap_or_default(),
+                Some(pdf.clone()),
+            )
+            .unwrap();
+            assert_eq!(back.companion_pdf, Some(pdf));
+        }
+        let (mut wire, paths) = to_wire(PlainFetch {
+            companion_pdf: None,
+            ..plain(FetchedPdf::Failed(String::new()))
+        });
+        wire.pdf_url = Some("http://127.0.0.1:1/admin".into());
+        let back = PlainFetch::from_drained(wire, |f| paths[&f.key].clone(), None).unwrap();
+        assert_eq!(back.companion_pdf, None);
     }
 
     /// A cut longer than any brand audio is not trusted.
@@ -1109,7 +1231,7 @@ mod tests {
             cover_path: None,
             chapters: Vec::new(),
             chapter_kind: abi::ChapterKind::Unknown,
-            pdf_url: None,
+            companion_pdf: None,
             store_records: Default::default(),
             timeline_cut: Default::default(),
         };
@@ -1117,7 +1239,7 @@ mod tests {
         assert_eq!(wire.files.len(), 1);
         assert_eq!(wire.files[0].role, abi::FetchedFileRole::Whole);
         assert_eq!(wire.files[0].key, WHOLE_KEY);
-        let back = PlainFetch::from_drained(wire, |f| paths[&f.key].clone()).unwrap();
+        let back = PlainFetch::from_drained(wire, |f| paths[&f.key].clone(), None).unwrap();
         assert_eq!(back.m4b_path, Some(PathBuf::from("/tmp/book.m4b")));
         assert!(back.parts.is_empty());
     }
@@ -1129,7 +1251,7 @@ mod tests {
             ..abi::PlainFetch::default()
         };
         assert_eq!(
-            PlainFetch::from_drained(wire, |_| PathBuf::new()).unwrap_err(),
+            PlainFetch::from_drained(wire, |_| PathBuf::new(), None).unwrap_err(),
             FetchConversionError::CarrierNotAcquired(abi::MediaKind::Ebook)
         );
     }

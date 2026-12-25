@@ -8,6 +8,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -301,8 +302,9 @@ pub struct PlainFetch {
     /// What `chapters` marks: literary chapters, track boundaries, or
     /// unknown.
     pub chapter_kind: ChapterKind,
-    /// Companion PDF download URL when the store exposes one.
-    pub pdf_url: Option<String>,
+    /// The title's companion PDF as the guest handed it over, or why it did
+    /// not arrive; `None` when the store has none or it was not asked for.
+    pub companion_pdf: Option<FetchedPdf>,
     /// The store's own records of the title the guest handed back, stored
     /// beside the audio as they are.
     pub store_records: StoreRecords,
@@ -311,6 +313,21 @@ pub struct PlainFetch {
     /// audio that did not come from a store fetch (a library's copy), whose
     /// cut was recorded when the store's audio was first stored.
     pub timeline_cut: Option<TimelineCut>,
+}
+
+/// How the companion PDF of a fetched title came out. The guest downloads it
+/// under its own network grant; the host never opens an address a guest
+/// names. A PDF that did not arrive never fails the audio it came with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FetchedPdf {
+    /// The PDF, on disk.
+    File(PathBuf),
+    /// The PDF could not be downloaded, did not fit, or is no PDF; the
+    /// value says why.
+    Failed(String),
+    /// The store asked the account to slow down, for this long when it
+    /// said.
+    RateLimited(Option<Duration>),
 }
 
 /// The longest cut [`TimelineCut::bounded`] accepts at either end: brand

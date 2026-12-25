@@ -862,3 +862,99 @@ fn every_named_extension_is_a_known_one() {
     }
     assert_eq!(known_extension("exe"), None);
 }
+
+/// A companion PDF whose body is `bytes`.
+fn pdf(bytes: &[u8]) -> FetchedStream {
+    FetchedStream {
+        role: FetchedFileRole::CompanionPdf,
+        ..stream("companion-pdf", 0, bytes)
+    }
+}
+
+#[tokio::test]
+async fn a_companion_pdf_arrives_with_the_other_files() {
+    let cache = tempfile::tempdir().unwrap();
+    let drain = FetchDrain::new(&options(cache.path(), None, None, None));
+    drain.prepare().unwrap();
+    // A producer may put a few bytes before the marker.
+    let body = b"\n%PDF-1.7 map";
+    let mut files = vec![stream("part-0001", 0, b"audio"), pdf(body)];
+    let drained = drain.drain(&mut files, &[]).await.unwrap();
+    assert!(drained.pdf_failure.is_none());
+    let path = &drained.paths["companion-pdf"];
+    assert_eq!(path.extension().and_then(|e| e.to_str()), Some("pdf"));
+    assert_eq!(std::fs::read(path).unwrap(), body);
+}
+
+/// Makes a fresh file to drain, since draining one uses it up.
+type MakeFile = fn() -> FetchedStream;
+
+/// The audio is the fetch: a PDF that fails, is too large or is something
+/// else goes, and the rest stays.
+#[tokio::test]
+async fn a_companion_pdf_that_fails_costs_only_itself() {
+    let broken = || {
+        let (reader, _) = Chunks::new(&[b"%PDF-1.7 half"], true);
+        FetchedStream {
+            role: FetchedFileRole::CompanionPdf,
+            ..streamed("companion-pdf", 0, reader)
+        }
+    };
+    let large = || {
+        let mut file = pdf(b"%PDF-1.7 a long map of the realm");
+        file.size = Some(32);
+        file
+    };
+    let cases: [(&str, MakeFile, PluginErrorCode); 3] = [
+        ("broken", broken, PluginErrorCode::Unavailable),
+        ("too large", large, PluginErrorCode::LimitExceeded),
+        (
+            "an error page",
+            || pdf(b"<html>Sign in</html>"),
+            PluginErrorCode::InvalidParams,
+        ),
+    ];
+    for (name, file, code) in cases {
+        for resumable in [false, true] {
+            let cache = tempfile::tempdir().unwrap();
+            let resume = cache.path().join("resume");
+            let drain = FetchDrain::new(&options(
+                cache.path(),
+                resumable.then_some(resume.as_path()),
+                Some(25),
+                None,
+            ));
+            drain.prepare().unwrap();
+            // The cover after it still has the room the PDF gave back.
+            let mut files = vec![
+                stream("part-0001", 0, b"audio"),
+                file(),
+                stream("cover", 0, b"a cover of 18 bytes"),
+            ];
+            let drained = drain.drain(&mut files, &[]).await.unwrap();
+            let failure = drained.pdf_failure.expect("the PDF failed");
+            assert_eq!(failure.code, code, "{name}: {failure}");
+            assert!(!drained.paths.contains_key("companion-pdf"), "{name}");
+            assert_eq!(
+                std::fs::read(&drained.paths["part-0001"]).unwrap(),
+                b"audio",
+                "{name}"
+            );
+            let folder = drained.paths["part-0001"].parent().unwrap();
+            let kept = std::fs::read_dir(folder)
+                .unwrap()
+                .filter_map(|e| e.unwrap().file_name().into_string().ok())
+                .filter(|f| f.starts_with("companion"))
+                .count();
+            assert_eq!(kept, 0, "{name}: nothing of the PDF is left");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_cancelled_acquire_stops_at_the_companion_pdf_too() {
+    let cache = tempfile::tempdir().unwrap();
+    let cancel = Arc::new(AtomicBool::new(true));
+    let drain = FetchDrain::new(&options(cache.path(), None, None, Some(cancel)));
+    assert!(drain.drain(&mut [pdf(b"%PDF-1.7")], &[]).await.is_err());
+}

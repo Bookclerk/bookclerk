@@ -217,6 +217,8 @@ pub enum FetchError {
     SecondCatalogRecord,
     /// The reply listed more than one `annotations` file.
     SecondAnnotations,
+    /// The reply listed more than one `companionPdf`.
+    SecondCompanionPdf,
 }
 
 impl std::fmt::Display for FetchError {
@@ -253,6 +255,7 @@ impl std::fmt::Display for FetchError {
             Self::SecondCover => f.write_str("fetch lists more than one `cover`"),
             Self::SecondCatalogRecord => f.write_str("fetch lists more than one `catalogRecord`"),
             Self::SecondAnnotations => f.write_str("fetch lists more than one `annotations` file"),
+            Self::SecondCompanionPdf => f.write_str("fetch lists more than one `companionPdf`"),
         }
     }
 }
@@ -263,8 +266,8 @@ impl std::error::Error for FetchError {}
 ///
 /// The carrier must be one the plugin declared in `fetches`, and the files
 /// must describe one edition: ordered `part`s or a single `whole` file, plus
-/// at most one `cover`, one `catalogRecord` and one `annotations` file, each
-/// with a role and a unique well-formed key, and at most `maxFetchedFiles`
+/// at most one `cover`, one `catalogRecord`, one `annotations` file and one
+/// `companionPdf`, each with a role and a unique well-formed key, and at most `maxFetchedFiles`
 /// files in all.
 ///
 /// # Arguments
@@ -287,7 +290,7 @@ pub fn validate_plain_fetch(fetch: &PlainFetch, media: &MediaSupport) -> Result<
         return Err(FetchError::TooManyFiles(fetch.files.len()));
     }
     let (mut parts, mut wholes, mut covers) = (0usize, 0usize, 0usize);
-    let (mut records, mut annotations) = (0usize, 0usize);
+    let (mut records, mut annotations, mut pdfs) = (0usize, 0usize, 0usize);
     let mut keys = std::collections::HashSet::with_capacity(fetch.files.len());
     for (index, file) in fetch.files.iter().enumerate() {
         if !valid_fetch_key(&file.key) {
@@ -310,6 +313,7 @@ pub fn validate_plain_fetch(fetch: &PlainFetch, media: &MediaSupport) -> Result<
             FetchedFileRole::Cover => covers += 1,
             FetchedFileRole::CatalogRecord => records += 1,
             FetchedFileRole::Annotations => annotations += 1,
+            FetchedFileRole::CompanionPdf => pdfs += 1,
         }
     }
     if wholes > 1 {
@@ -323,6 +327,9 @@ pub fn validate_plain_fetch(fetch: &PlainFetch, media: &MediaSupport) -> Result<
     }
     if annotations > 1 {
         return Err(FetchError::SecondAnnotations);
+    }
+    if pdfs > 1 {
+        return Err(FetchError::SecondCompanionPdf);
     }
     match (parts, wholes) {
         (0, 0) => Err(FetchError::NoContent),

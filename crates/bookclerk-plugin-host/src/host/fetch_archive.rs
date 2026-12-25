@@ -59,7 +59,8 @@ pub(crate) fn pending_archives(plain: &WireFetch) -> Vec<PendingArchive> {
             | FetchedFileRole::Whole
             | FetchedFileRole::Cover
             | FetchedFileRole::CatalogRecord
-            | FetchedFileRole::Annotations => {}
+            | FetchedFileRole::Annotations
+            | FetchedFileRole::CompanionPdf => {}
         }
     }
     pending
@@ -368,7 +369,7 @@ mod tests {
             cover_path: None,
             chapters: Vec::new(),
             chapter_kind: bookclerk_source::ChapterKind::Tracks,
-            pdf_url: None,
+            companion_pdf: None,
             store_records: bookclerk_source::StoreRecords::default(),
             timeline_cut: Default::default(),
         }

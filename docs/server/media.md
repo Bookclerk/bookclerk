@@ -37,8 +37,10 @@ into an empty folder the host made. The walk refuses links, devices,
 encrypted entries, nested archives and names that would leave the
 folder, and counts the bytes it writes against caps on entries, total
 size, entry size and compression ratio. The host checks the worker's
-report against the same caps and the files on disk before it moves
-anything. See [Uploads](uploads.md).
+report against the same caps, moves only the entries it lists out of the
+worker's reach, and checks each one on disk, folders included, before it
+uses anything. The total an archive may write is what the uploader's quota
+and the node's free-disk floor leave. See [Uploads](uploads.md).
 
 ### What audio it reads
 
@@ -688,23 +690,49 @@ through `bookclerk-jail`, the launcher plugins use:
 
 | Job | Reads | Writes |
 | --- | --- | --- |
-| `encode_mp3` | The input file | The output's folder |
-| `remux_trimmed` | The input file | The output's folder |
-| `fixup` | The input file and cover art | The output's folder |
-| `package_m4b` | Every part | The output's folder |
+| `encode_mp3`, `encode_opus` | The input file | The job's own folder |
+| `remux_trimmed`, `keep_stream` | The input file | The job's own folder |
+| `fixup` | The input file and cover art | The job's own folder |
+| `package_m4b` | Every part | The job's own folder |
 | `align_chapters` | The input file | Nothing |
-| `stream_view` | The stored file's `ftyp` and `moov`, copied to a scratch file | The header's folder |
+| `stream_view` | The stored file's `ftyp` and `moov`, copied to a scratch file | The job's own folder |
 | `covers` | Nothing (images arrive on stdin) | Nothing |
 | `tags` | Nothing (file ranges arrive on stdin) | Nothing |
 | `pcm` | Nothing (track ranges arrive on stdin) | Nothing |
-| `extract_archive` | The uploaded archive | The empty folder it expands into |
+| `extract_archive` | The uploaded archive | The job's own folder |
 
 Write grants are folders, not single files, because codecs stage output
-in temporary files beside the destination. Packaging can't know the final
+in temporary files beside the destination. Each job that writes gets a new
+empty folder, `.media-job-*`, inside the one its output belongs in; the
+host removes it when the job ends. Packaging can't know the final
 sample table until it has read every part, so it first spills the joined
-AAC data to a scratch file. That file goes in the output folder, not
+AAC data to a scratch file. That file goes in the job's folder, not
 `$TMPDIR` (which the jail doesn't grant), and is deleted when the job
 ends.
+
+### What the host takes back
+
+A crafted file can take a worker over, so the host treats what a worker
+leaves behind and what it says as untrusted:
+
+- **The output is moved first and checked second.** The host renames the
+  one file it asked for out of the job's folder, then requires a regular
+  file: a symbolic link left in its place (to `master.key`, say) is
+  removed and the job fails. An archive's entries are checked folder by
+  folder. Anything else in the job's folder is deleted.
+- **The reply names no paths.** The host knows where it asked for the
+  output. The reply must be the kind the job answers with and stay within
+  what the job allows: no more chapters than parts, an alignment's own
+  titles, an archive's caps.
+- **The reply is bounded.** The host stops reading, and stops the worker,
+  at a size worked out from the job (64 KiB for most, at most 64 MiB). An
+  error message is cut to 2,000 characters and a log line to 8 KiB.
+- **A job has a deadline**: 30 minutes, plus a second for every 16 KiB of
+  input. A worker still running then is killed and the job fails.
+
+The host never parses a downloaded file itself, not even for its running
+time: the `tags` worker reads that too. The reply reader is fuzzed by the
+`media_job_reply` target (see [Fuzzing](../contributing/fuzzing.md)).
 
 ### A clean environment
 
@@ -736,7 +764,7 @@ Two reasons keep it there:
 
 - **Keys.** Decryption needs each title's content key, and the host is
   built never to hold one: `fetch_title` decrypts inside the store plugin
-  and returns plaintext paths. Decrypting in the pool would mean writing
+  and streams plain files. Decrypting in the pool would mean writing
   content keys to a worker's stdin, trading a parser boundary for a
   key-handling one.
 - **Distribution.** The decryption code lives in a plugin that can be left

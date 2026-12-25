@@ -158,7 +158,7 @@ async fn pool_runs_a_real_encode_in_a_confined_worker() {
         .await
         .expect("encode through the pool");
 
-    assert_eq!(result.output(), Some(output.as_path()));
+    assert_eq!(result, bookclerk_media::MediaJobOutput::File);
     let encoded = std::fs::metadata(&output).expect("encoded file");
     assert!(
         encoded.len() > 1_000,
@@ -265,7 +265,7 @@ async fn pool_packages_m4b_in_a_confined_worker() {
         })
         .await
         .expect("remux AAC parts through the pool");
-    assert_eq!(result.output(), Some(remuxed.as_path()));
+    assert_eq!(result, bookclerk_media::MediaJobOutput::File);
     assert!(
         std::fs::metadata(&remuxed).expect("remuxed file").len() > 1_000,
         "remuxed M4B is implausibly small"
