@@ -262,7 +262,7 @@ export interface WorkSummary {
    * nor downloading); the row offers Acquire while it is above zero.
    */
   acquirable_editions?: number;
-  /** Narrators of the work's editions, by name. */
+  /** Narrators of the recordings the library holds, by name. */
   narrators?: string[];
   /** Ids of the stores the work is held through (`audible`, `libro`, ...). */
   stores?: string[];
