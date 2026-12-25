@@ -1,7 +1,7 @@
 // Packs filter-wikidata.ts's output into Wikidata facts files and writes
 // their manifest (docs/adr/global-catalog.md#wikidata-import).
 //
-// Usage: node scripts/pack-wikidata.ts <books.jsonl> <linked.jsonl> <out folder> <generation> [plots.jsonl] [catalog folder] [catalog generation]
+// Usage: node scripts/pack-wikidata.ts <books.jsonl> <linked.jsonl> <out folder> <generation> [plots.jsonl] [catalog folder] [catalog generation] [bios.jsonl]
 //
 // Each book is filed under its ISBNs and Open Library edition and work
 // ids, with the labels of its authors, series, genres and awards from
@@ -12,7 +12,8 @@
 // out like the bucket (index/<catalog generation>/, records/<catalog
 // generation>/), a book's ISBNs are joined to the catalog's editions
 // through the identifier index, and each edition's facts are carried to
-// its work, read from the edition's record. Entries are sorted in runs of RUN_ENTITIES entities,
+// its work, read from the edition's record. bios.jsonl is fetch-plots.ts's
+// output in its `bios` mode: a person's bio is filed with their record. Entries are sorted in runs of RUN_ENTITIES entities,
 // spilled to <out folder>/runs/, then merged into files under
 // <out folder>/wikidata/<generation>/; the manifest goes to
 // <out folder>/wikidata/manifest.json. Copy wikidata/ to the bucket,
@@ -48,7 +49,7 @@ import {
   recordEntries,
   type CatalogJoins,
 } from "../wikidata-facts.ts";
-import { parsePlotFact, type PlotFact } from "../wikipedia-plot.ts";
+import { parseBioFact, parsePlotFact, type PlotFact } from "../wikipedia-plot.ts";
 
 /** Entities sorted together before a run is spilled to disk. */
 const RUN_ENTITIES = 200_000;
@@ -59,7 +60,7 @@ const MAX_ISBN_EDITIONS = 8;
 /** Bytes read from a spilled run at a time while merging. */
 const PIECE = 1024 * 1024;
 
-const [books, linkedPath, outFolder, generation, plotsPath, catalog, catalogGeneration] =
+const [books, linkedPath, outFolder, generation, plotsPath, catalog, catalogGeneration, biosPath] =
   process.argv.slice(2);
 if (
   books === undefined ||
@@ -87,18 +88,34 @@ async function* entities(path: string): AsyncGenerator<WikidataEntity> {
 const linked = new Map<string, WikidataEntity>();
 for await (const entity of entities(linkedPath)) linked.set(entity.qid, entity);
 
-// Plots by sitelink title; a line that does not hold a valid plot is skipped.
-const plots = new Map<string, PlotFact>();
-if (plotsPath !== undefined && existsSync(plotsPath))
+/**
+ * The facts of a fetch-plots.ts output file, by sitelink title; a line
+ * that does not hold a valid fact is skipped.
+ *
+ * @param path - The file, when given and present.
+ * @param parse - Validates one fact.
+ * @returns The facts.
+ */
+async function factsOf(
+  path: string | undefined,
+  parse: (value: unknown) => PlotFact | undefined,
+): Promise<Map<string, PlotFact>> {
+  const found = new Map<string, PlotFact>();
+  if (path === undefined || path === "" || !existsSync(path)) return found;
   for await (const line of createInterface({
-    input: createReadStream(plotsPath),
+    input: createReadStream(path),
     crlfDelay: Infinity,
   })) {
     if (line.trim() === "") continue;
     const { title, plot } = JSON.parse(line) as { title?: unknown; plot?: unknown };
-    const fact = parsePlotFact(plot);
-    if (typeof title === "string" && fact !== undefined) plots.set(title, fact);
+    const fact = parse(plot);
+    if (typeof title === "string" && fact !== undefined) found.set(title, fact);
   }
+  return found;
+}
+
+const plots = await factsOf(plotsPath, parsePlotFact);
+const bios = await factsOf(biosPath, parseBioFact);
 
 /**
  * A local file read whole, as hyparquet reads it.
@@ -226,7 +243,8 @@ function spill(set: Packing): void {
  */
 async function add(entity: WikidataEntity, role: "book" | "person"): Promise<void> {
   for (const e of await factEntries(entity, role, linked, plots)) byIdentifier.pending.push(e);
-  for (const e of await recordEntries(entity, role, linked, plots, joins)) byId.pending.push(e);
+  for (const e of await recordEntries(entity, role, linked, plots, joins, bios))
+    byId.pending.push(e);
   if (++count % RUN_ENTITIES === 0) {
     spill(byIdentifier);
     spill(byId);
@@ -295,5 +313,5 @@ writeFileSync(
   JSON.stringify({ version: 1, generation, files, records }, null, 2) + "\n",
 );
 console.log(
-  `${count} entities, ${plots.size} plots, ${files.length} facts files, ${records.length} record files`,
+  `${count} entities, ${plots.size} plots, ${bios.size} bios, ${files.length} facts files, ${records.length} record files`,
 );

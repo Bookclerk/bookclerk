@@ -212,6 +212,25 @@ describe("Wikidata facts", () => {
     const isbnOnly = { ...book, identifiers: book.identifiers.filter((i) => i.scheme === "isbn") };
     assert.deepEqual(await recordEntries(isbnOnly, "book", linked), []);
     assert.deepEqual(await recordEntries(book, "person", linked), []);
+    // A person's bio is an entry of its own, read back on their record.
+    const bio = {
+      ...plot,
+      text: "Tolkien was a writer. ".repeat(12).trim(),
+      article: "J. R. R. Tolkien",
+    };
+    const withBio = await recordEntries(
+      tolkien,
+      "person",
+      linked,
+      new Map(),
+      {},
+      new Map([[tolkien.wikipedia ?? "", bio]]),
+    );
+    assert.deepEqual(
+      withBio.map((e) => e.kind),
+      [RECORD_KINDS.personFacts, RECORD_KINDS.personBio],
+    );
+    assert.deepEqual(recordAnswers(withBio)[0]?.bio, bio);
   });
 
   it("joins a book's ISBN to the catalog's editions and carries the facts to their work", async () => {

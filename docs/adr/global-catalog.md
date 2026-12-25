@@ -310,7 +310,7 @@ An entry is one source's statement about one record, and its kind names
 the source (`RECORD_SOURCES` in `records.ts`): the kinds above are Open
 Library's; Wikidata's facts about a work, an edition and a person, a
 series and a series' link to one of its works are Wikidata's; a work's or
-edition's plot is Wikipedia's. Three more codes are kept for vested
+edition's plot and a person's bio are Wikipedia's. Three more codes are kept for vested
 contributed claims, and no record kind reuses a name kind's code. Each source's import writes and replaces only its own
 kinds, in files of its own, so a new Open Library dump or a new Wikidata
 pass never rewrites what another source said, and a statement keeps its
@@ -632,6 +632,14 @@ exact revision (`https://en.wikipedia.org/w/index.php?title=…&oldid=…`)
 and credit it. A plot fetch that fails partway leaves the plots read so
 far; the facts are packed with those.
 
+The same script in its `bios` mode reads the introduction of each linked
+person's article, the text before its first heading, and the pack files
+it as the person's bio: an entry of its own under the person's catalog
+id, with the same title, revision and licence. An introduction under 200
+characters is dropped, and a long one keeps as many whole leading
+paragraphs as fit in 8,000 bytes. The records route answers it as the
+person's `bio`.
+
 Since the keys are index keys, the facts share the identifier index's
 20-bit prefixes: `POST /catalog/v1/facts` takes the same body as the
 lookup and answers every identifier's facts under each prefix, so a node
@@ -736,7 +744,8 @@ node's identity. No IP addresses are stored.
   Library's description is the fallback where no store description is
   corroborated; it is CC0 at its source but is served as a description
   entry like the others.
-- Wikipedia plot summaries are stored in the Wikidata facts under
+- Wikipedia plot summaries and people's bios (their articles'
+  introductions) are stored with the Wikidata rows under
   CC BY-SA 4.0, Wikipedia's own licence, with the article title and
   revision for attribution. They are carved out of the terms of service
   like the other descriptions: anyone serving one must credit the

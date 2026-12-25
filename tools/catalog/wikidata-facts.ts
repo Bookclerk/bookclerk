@@ -335,6 +335,8 @@ export interface CatalogJoins {
  * @param linked - Entities of the second pass, by id.
  * @param plots - Plots of Wikipedia articles, by article title.
  * @param joins - Lookups in the catalog the pack joins; none by default.
+ * @param bios - Introductions of people's Wikipedia articles, by article
+ *   title; a person's is an entry of its own under each of their ids.
  * @returns The entries; duplicates across entities fold when runs merge.
  */
 export async function recordEntries(
@@ -343,15 +345,20 @@ export async function recordEntries(
   linked: ReadonlyMap<string, WikidataEntity>,
   plots: ReadonlyMap<string, PlotFact> = new Map(),
   joins: CatalogJoins = {},
+  bios: ReadonlyMap<string, PlotFact> = new Map(),
 ): Promise<NameEntry[]> {
   const out: NameEntry[] = [];
   const olids = entity.identifiers.filter((id) => id.scheme === "olid");
   if (role === "person") {
     const json = factJson(personFacts(entity));
+    const bio = entity.wikipedia === undefined ? undefined : bios.get(entity.wikipedia);
     for (const id of olids) {
       if (!id.value.endsWith("A")) continue;
       const cid = (await openLibraryPersonId(id.value)).bytes;
-      out.push({ key: recordKey(cid), name: json, kind: RECORD_KINDS.personFacts, cid });
+      const key = recordKey(cid);
+      out.push({ key, name: json, kind: RECORD_KINDS.personFacts, cid });
+      if (bio !== undefined)
+        out.push({ key, name: JSON.stringify(bio), kind: RECORD_KINDS.personBio, cid });
     }
     return out;
   }

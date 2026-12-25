@@ -31,7 +31,7 @@ import { formatId, type CatalogId, type CatalogKind } from "./ids.ts";
 import { kindName, seriesPart, type SeriesPart } from "./names.ts";
 import type { AuthorRecord, EditionRecord, MediaKind, WorkRecord } from "./ol-dump.ts";
 import type { BookFacts, PersonFacts } from "./wikidata-facts.ts";
-import { parsePlotFact, type PlotFact } from "./wikipedia-plot.ts";
+import { parseBioFact, parsePlotFact, type PlotFact } from "./wikipedia-plot.ts";
 
 /** Kind codes of record entries; disjoint from the name kinds' scheme codes. */
 export const RECORD_KINDS = {
@@ -71,6 +71,8 @@ export const RECORD_KINDS = {
   // 16 to 21 are name kinds (names.ts), which no record kind reuses; 22
   // to 24 are kept for the vested contributed claims about a work, an
   // edition and a person (docs/adr/global-catalog.md#records).
+  /** The introduction of a person's Wikipedia article, keyed by the person. */
+  personBio: 25,
 } as const;
 
 /** A record entry's kind code. */
@@ -100,6 +102,7 @@ export const RECORD_SOURCES: Readonly<Record<RecordKindCode, RecordSource>> = {
   13: "wikipedia",
   14: "wikipedia",
   15: "wikidata",
+  25: "wikipedia",
 };
 
 /**
@@ -391,6 +394,7 @@ export const RECORD_KIND_OF: Readonly<Record<RecordKindCode, CatalogKind>> = {
   13: "work",
   14: "edition",
   15: "work",
+  25: "person",
 };
 
 /** A series as its record holds it. */
@@ -460,6 +464,8 @@ export interface RecordAnswer {
   readonly wikidata?: BookFacts | PersonFacts;
   /** The plot of its Wikipedia article, under the article's own licence. */
   readonly plot?: PlotFact;
+  /** A person's bio: their Wikipedia article's introduction, under its licence. */
+  readonly bio?: PlotFact;
   /** Its sources folded into single values, when they give any. */
   readonly resolved?: Resolved;
 }
@@ -580,6 +586,7 @@ export function recordAnswers(
     /** Facts stated about one of the work's editions: the first in entry order. */
     viaEdition?: BookFacts;
     plot?: PlotFact;
+    bio?: PlotFact;
   }
   const drafts = new Map<string, Draft>();
   const draft = (key: string, type: RecordAnswer["type"]): Draft => {
@@ -622,6 +629,7 @@ export function recordAnswers(
       case RECORD_KINDS.workPlot:
       case RECORD_KINDS.editionPlot:
       case RECORD_KINDS.workEditionFacts:
+      case RECORD_KINDS.personBio:
         break;
     }
     let data: unknown;
@@ -657,6 +665,11 @@ export function recordAnswers(
           d.viaEdition = facts;
         continue;
       }
+      case RECORD_KINDS.personBio: {
+        const bio = parseBioFact(data);
+        if (bio !== undefined) draft(e.key, type).bio = bio;
+        continue;
+      }
       case RECORD_KINDS.workPlot:
       case RECORD_KINDS.editionPlot: {
         const plot = parsePlotFact(data);
@@ -687,6 +700,7 @@ export function recordAnswers(
       ...(d.maybeSame.length === 0 ? {} : { maybeSame: d.maybeSame }),
       ...(d.wikidata === undefined ? {} : { wikidata: d.wikidata }),
       ...(d.plot === undefined ? {} : { plot: d.plot }),
+      ...(d.bio === undefined ? {} : { bio: d.bio }),
       ...(resolved === undefined ? {} : { resolved }),
     });
   }
@@ -715,7 +729,9 @@ function qidOrder(a: string, b: string): number {
  */
 export function isRecordKind(kind: number): kind is RecordKindCode {
   return (
-    kind >= RECORD_KINDS.edition && kind <= RECORD_KINDS.workEditionFacts && Number.isInteger(kind)
+    Number.isInteger(kind) &&
+    ((kind >= RECORD_KINDS.edition && kind <= RECORD_KINDS.workEditionFacts) ||
+      kind === RECORD_KINDS.personBio)
   );
 }
 
