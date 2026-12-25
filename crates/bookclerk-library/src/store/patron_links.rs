@@ -6,6 +6,9 @@
 //! only then does the plugin learn who they are. The library keeps the
 //! SHA-256 of the address's token, so a copy of the database opens nothing.
 
+use std::collections::VecDeque;
+use std::sync::{Mutex, PoisonError};
+
 use base64::Engine as _;
 use bookclerk_plugin_abi::PluginError;
 use crate::token_hash::hash_token;
@@ -62,6 +65,25 @@ pub struct PatronLink {
     pub created_at: String,
 }
 
+/// The tokens this process made that still work, oldest first, each with
+/// when it stops working in Unix milliseconds. They are the ones registered
+/// for redaction.
+static LIVE_TOKENS: Mutex<VecDeque<(i64, Zeroizing<String>)>> = Mutex::new(VecDeque::new());
+
+/// Keeps `token` out of logs and reports, by its value, until it expires: a
+/// plugin may log it without the address around it.
+///
+/// Tokens that have expired by `now_ms` are forgotten, so the registry
+/// every log line is checked against holds one lifetime of them at most.
+fn keep_out_of_logs(token: &Zeroizing<String>, expires_at_ms: i64, now_ms: i64) {
+    bookclerk_config::register_secret(token.as_str());
+    let mut live = LIVE_TOKENS.lock().unwrap_or_else(PoisonError::into_inner);
+    while let Some((_, expired)) = live.pop_front_if(|(until, _)| *until <= now_ms) {
+        bookclerk_config::unregister_secret(expired.as_str());
+    }
+    live.push_back((expires_at_ms, token.clone()));
+}
+
 /// The stored digest of `token`, when it has the shape of one.
 fn digest_of(token: &str) -> Option<String> {
     let shaped = token.len() == TOKEN_CHARS
@@ -100,6 +122,7 @@ impl LibraryStore {
         );
         let now = Utc::now().timestamp_millis();
         let expires_at_ms = now.saturating_add(PATRON_LINK_TTL_MS);
+        keep_out_of_logs(&token, expires_at_ms, now);
         let statements = vec![
             batch::exec(
                 "DELETE FROM plugin_patron_link_requests \
@@ -312,5 +335,22 @@ impl LibraryStore {
                 created_at: row.created_at,
             })
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_token_is_scrubbed_until_it_expires() {
+        let token = |fill: &str| Zeroizing::new(fill.repeat(TOKEN_CHARS));
+        let (old, new) = (token("k"), token("w"));
+        // Times long gone, so no live token of another test is touched.
+        keep_out_of_logs(&old, 20, 10);
+        assert!(bookclerk_config::contains_registered_secret(&old));
+        keep_out_of_logs(&new, 30, 20);
+        assert!(!bookclerk_config::contains_registered_secret(&old));
+        assert!(bookclerk_config::contains_registered_secret(&new));
     }
 }

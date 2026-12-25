@@ -489,6 +489,9 @@ fn secret_patterns() -> &'static [Regex] {
             // An inbound webhook URL's token (`/hooks/{token}/{name}`), a
             // capability anyone holding it can post with.
             r"(?i:/|%2F)hooks(?i:/|%2F)[A-Za-z0-9_\-]+",
+            // The token of an address that links an outside account to the
+            // patron who opens it (`/connected-services/approve#{token}`).
+            r"(?i:/|%2F)connected-services(?i:/|%2F)approve(?i:/|%2F)?(?i:#|%23)[A-Za-z0-9_\-]+",
             r"\bAKIA[0-9A-Z]{16}\b",
             r"(?i)(aws_secret_access_key\s*[=:]\s*)\S+",
             r"\bgh[pousr]_[A-Za-z0-9_]{20,}\b",
@@ -764,6 +767,24 @@ mod tests {
         assert_eq!(
             redact_str("POST /hooks/{token}/{name}"),
             "POST /hooks/{token}/{name}"
+        );
+    }
+
+    #[test]
+    fn redacts_account_link_tokens() {
+        let token = "q3J9Xb2LmN8vR4tY7wZ1aC5dE0fG6hJ2kL9mN3pQ7rT";
+        for address in [
+            format!("https://library.example/connected-services/approve#{token}"),
+            format!("https%3A%2F%2Flibrary.example%2Fconnected-services%2Fapprove%23{token}"),
+        ] {
+            let out = redact_str(&format!("sent {address} done=1"));
+            assert!(!out.contains(token), "{out}");
+            assert!(out.contains("done=1"), "{out}");
+        }
+        // The page's own path stays readable.
+        assert_eq!(
+            redact_str("GET /connected-services/approve"),
+            "GET /connected-services/approve"
         );
     }
 

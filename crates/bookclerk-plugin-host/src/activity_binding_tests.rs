@@ -145,6 +145,11 @@ async fn a_link_address_keeps_its_token_in_the_fragment() {
     let link = host.link_url(ask).await.expect("approved");
     let (page, token) = link.url.split_once('#').expect("a fragment");
     assert_eq!(page, format!("https://books.example.org{PATRON_LINK_PATH}"));
+    // A plugin may log the address, or the token without it.
+    for line in [format!("sent {}", link.url), format!("made {token}")] {
+        let logged = bookclerk_config::redact_str(&line);
+        assert!(!logged.contains(token), "{logged}");
+    }
     assert_eq!(host.linked("42".into()).await.expect("read"), None);
     assert!(store
         .confirm_patron_link(token, patron)

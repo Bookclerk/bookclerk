@@ -45,6 +45,7 @@ patron, and it must not let anyone there claim to be someone else.
    minutes. The patron opens it, signs in, reads which plugin and which
    account ask, and confirms. The token follows `#` in the address, so
    neither the server nor a proxy logs it, and only its digest is stored.
+   Logs and reports replace it, also in lines the plugin writes.
    An operator acting as a patron cannot confirm one, since the link would
    outlive that session. Using this is optional: a plugin may keep links of
    its own.
