@@ -72,6 +72,7 @@ import {
 } from "./dashboard/github.ts";
 import { reportIdOf } from "./dashboard/report-ids.ts";
 import { announceChange } from "./dashboard/live.ts";
+import { triageItem } from "./dashboard/triage-now.ts";
 import { CACHE_CONTROL } from "./cache-control.ts";
 import { withCrossOriginPolicy } from "./cross-origin.ts";
 import {
@@ -127,7 +128,7 @@ import {
   type B2Auth,
 } from "./dashboard/storage.ts";
 import type { Background, Env } from "./env.ts";
-import { asObject, isObject } from "./json.ts";
+import { asObject, isObject, type JsonObject } from "./json.ts";
 
 // The Durable Object class must be exported from the main module.
 export { LiveHub } from "./dashboard/live.ts";
@@ -155,6 +156,8 @@ export type PulledReport = {
   } | null;
   /** The stored object. */
   report: unknown;
+  /** The report as the triage model reads it (`triageItem`). */
+  triage_item: JsonObject;
 };
 
 /** A report `GET /report` linked to an issue instead of returning it. */
@@ -414,7 +417,7 @@ export default {
 
   async scheduled(_controller, env, ctx): Promise<void> {
     const now = Date.now();
-    ctx.waitUntil(dashboardScheduled(env, now));
+    ctx.waitUntil(dashboardScheduled(env, now, b2Access(env)));
     const db = env.DASHBOARD_DB;
     if (db) {
       if (env.B2_BUCKET_ID) ctx.waitUntil(reconcileQueue(env, db));
@@ -1123,6 +1126,11 @@ async function handleReport(request: Request, env: Env, url: URL): Promise<Respo
           }
         : null,
       report: parsed,
+      triage_item: await triageItem(
+        String(asObject(parsed).report_id || f.fileName),
+        f.fileName,
+        parsed,
+      ),
     });
   }
 

@@ -18,6 +18,8 @@ import {
   getStates,
   indexReport,
   reportInsert,
+  reportsToResummarize,
+  resummarizeStatements,
   setState,
   stateStatement,
   sweep,
@@ -35,7 +37,7 @@ import {
 import { parseIssueReportIds, reportIdOf } from "./report-ids.ts";
 import { summarizeReport } from "./signature.ts";
 import { endMuteReachedBy, endMutesReachedBy } from "./triage-state.ts";
-import { listPage, MAX_STORED_REPORT_CHARS, type B2Access } from "./storage.ts";
+import { listPage, MAX_STORED_REPORT_CHARS, readStoredReport, type B2Access } from "./storage.ts";
 import { normalizeVersion, parseSemver } from "../version-filter.ts";
 import type { DashboardEnv } from "../env.ts";
 import { isRecordLike, isSafeInteger, type JsonObject } from "../json.ts";
@@ -183,8 +185,14 @@ function issueStatements(db: D1Database, issue: JsonObject): D1PreparedStatement
         regressionOf !== null && regressionOf < number ? regressionOf : null,
       ),
     // Only the links the body lists are the body's to replace; links made by
-    // signature, triage or a member live in the ledger alone.
-    db.prepare("DELETE FROM report_issue WHERE issue_number = ? AND source = 'filed'").bind(number),
+    // signature, triage or a member live in the ledger alone. A link the
+    // body still lists keeps its row, and the signature it was made under.
+    db
+      .prepare(
+        `DELETE FROM report_issue WHERE issue_number = ? AND source = 'filed'
+           AND report_id NOT IN (SELECT value FROM json_each(?))`,
+      )
+      .bind(number, JSON.stringify(ids)),
   ];
   for (let i = 0; i < ids.length; i += LINK_CHUNK) {
     const chunk = ids.slice(i, i + LINK_CHUNK);
@@ -196,7 +204,7 @@ function issueStatements(db: D1Database, issue: JsonObject): D1PreparedStatement
           `INSERT INTO report_issue (report_id, issue_number, source, linked_by, linked_at)
            VALUES ${chunk.map(() => "(?, ?, 'filed', NULL, NULL)").join(", ")}
            ON CONFLICT (report_id, issue_number) DO UPDATE SET source = 'filed', linked_by = NULL, linked_at = NULL
-           WHERE report_issue.source <> 'excluded'`,
+           WHERE report_issue.source NOT IN ('excluded', 'filed')`,
         )
         .bind(...chunk.flatMap((id) => [id, number])),
     );
@@ -769,4 +777,44 @@ export async function reindexSlice(
     if (stoppedAt || done) break;
   }
   return { indexed, done };
+}
+
+/** Most stored reports one cron run summarizes again. */
+export const RESUMMARIZE_REPORTS = 5;
+
+/** D1 calls {@link resummarizeSlice} makes: the lookup and one write batch. */
+const RESUMMARIZE_CALLS = 2;
+
+/**
+ * Cron step: summarizes a few reports whose index row was written by older
+ * rules (`SUMMARY_VERSION`) again from their stored copies, newest first.
+ * Each costs a B2 listing and a download, so the slice is small. A report
+ * whose copy is gone or unreadable keeps the summary it has; one that
+ * B2 fails to serve stays queued for the next run.
+ *
+ * @param db - Metered database of this invocation.
+ * @param b2 - B2 helpers.
+ * @returns Rows summarized or given up on; 0 once none are left.
+ */
+export async function resummarizeSlice(db: MeteredD1, b2: B2Access): Promise<number> {
+  if (db.budget.left() < RESUMMARIZE_CALLS) return 0;
+  const rows = await reportsToResummarize(db, RESUMMARIZE_REPORTS);
+  if (rows.length === 0) return 0;
+  const statements: D1PreparedStatement[] = [];
+  let done = 0;
+  for (const row of rows) {
+    try {
+      const stored = row.deleted ? null : await readStoredReport(b2, row.object_key);
+      const readable = stored !== null && stored.report_id === row.report_id;
+      const summary = readable ? await summarizeReport(stored) : null;
+      statements.push(...resummarizeStatements(db, row.report_id, summary));
+      done += 1;
+    } catch (err) {
+      console.error(
+        `summarizing a stored report again failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+  if (statements.length > 0) await db.batch(statements);
+  return done;
 }

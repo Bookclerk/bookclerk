@@ -3005,8 +3005,9 @@ In `dashboard/report-ids.ts`, `dashboard/signature.ts`,
   row. Corpus `corpus/signature/`. Oracle: level counts recounted, a
   signature exactly when an error or warning exists, bounded control-free
   fields, the slowest `latency_ms` recomputed, an install key only when the
-  stored one is 64 lowercase hex characters, and a route only with a
-  signature.
+  stored one is 64 lowercase hex characters, a route only with a
+  signature, every error and warning counted once as a tripping event or as
+  context, and a burst named by events of its trigger's own kind.
 - **Event log** (`eventLog`) renders a report page's stored events. Corpus
   `corpus/signature/` (shared with the signature reader). Oracle: one row
   per event up to 1000, level counts that add up to the rows, no event text
