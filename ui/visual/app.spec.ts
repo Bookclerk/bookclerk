@@ -171,6 +171,11 @@ const PAGES: AppPage[] = [
   { name: "library-narrators", viewer: "owner", path: "/library?browse=narrators" },
   { name: "series-page", viewer: "owner", path: "/series/ser-sherlock-holmes?from=library" },
   { name: "author-page", viewer: "owner", path: "/authors/ctb-h-g-wells" },
+  {
+    name: "author-page-languages",
+    viewer: "owner",
+    path: "/authors/ctb-arthur-conan-doyle",
+  },
   { name: "narrator-page", viewer: "owner", path: "/narrators/ctb-theo-marsh" },
   { name: "wishlist", viewer: "owner", path: "/wishlist" },
   { name: "my-taste", viewer: "owner", path: "/taste" },

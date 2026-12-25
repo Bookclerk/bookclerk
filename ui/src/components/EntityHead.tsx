@@ -338,8 +338,8 @@ export function SeriesHead({
 }
 
 /**
- * The top of an author's or narrator's page: their picture, name, series,
- * who they work with and biography.
+ * The top of an author's or narrator's page: their picture, name, who
+ * they work with and biography.
  *
  * @param props - The kind and page as read; `onChanged` reads it again
  *   after a biography changes; `controls` are the follow buttons and
@@ -369,11 +369,6 @@ export function PersonHead({
       <div className="flex min-w-0 flex-1 flex-col gap-4">
         <Heading kind={kind} name={person.name} />
         <div className="-mt-2 flex flex-wrap gap-x-6">
-          <NameLine
-            label="Series"
-            kind="series"
-            names={person.series.map((s) => ({ ...s, note: `${s.held} of ${s.books} here` }))}
-          />
           <NameLine
             label={kind === "authors" ? "Read by" : "Reads"}
             kind={kind === "authors" ? "narrators" : "authors"}

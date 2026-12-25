@@ -424,7 +424,8 @@ function cover(key: string): Answer {
   const book = BOOKS.find((b) => b.edition === key);
   const suggestion = SUGGESTIONS.find((s) => s.key === key);
   const result = STORE_RESULTS.find((r) => r.key === key);
-  const title = book?.title ?? suggestion?.title ?? result?.title ?? "";
+  const translation = TRANSLATIONS.find((t) => t.work_key === key);
+  const title = book?.title ?? suggestion?.title ?? result?.title ?? translation?.title ?? "";
   let hash = 0;
   for (const ch of key) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
   const [bg, fg] = PALETTE[hash % PALETTE.length] ?? PALETTE[0];
@@ -719,6 +720,34 @@ function suggestion(s: (typeof SUGGESTIONS)[number], i: number) {
         : [],
   };
 }
+
+/** Store cards of books in languages the owner does not read. */
+const TRANSLATIONS = [
+  { title: "Der Hund der Baskervilles", language: "de" },
+  { title: "Das Tal der Angst", language: "de" },
+  { title: "Estudio en escarlata", language: "es" },
+].map(({ title, language }, i) => ({
+  ...suggestion(SUGGESTIONS[i]!, i),
+  work_id: `w-${language}-${i}`,
+  work_key: `${language}-${i}`,
+  title,
+  purchase_hints: [
+    {
+      source: "libro",
+      product_id: `p-${language}-${i}`,
+      price_cents: 1299,
+      currency: "USD",
+      price_label: "$12.99",
+    },
+  ],
+  store_editions: [{ source: "libro", product_id: `p-${language}-${i}` }],
+  cover_path: `/api/covers/${language}-${i}`,
+  length_minutes: 380 + i * 25,
+  available_through: [],
+  authors: "Arthur Conan Doyle",
+  language,
+  taste_match: 70 - i * 6,
+}));
 
 /** Sessions the Account tab lists. */
 const SESSIONS = [
@@ -3173,6 +3202,9 @@ function entityAnswer(pathname: string, role: string | null): Answer | undefined
       .flatMap((b) => namesIn(narrator ? b.narrators : b.authors))
       .find((n) => entityId("ctb", n) === id);
     if (!name) return { status: 404, json: { error: "person not found" } };
+    // The stores also sell this author's books in languages the owner does
+    // not read.
+    const translated = id === "ctb-arthur-conan-doyle" && !narrator ? TRANSLATIONS : [];
     const seriesNames = [...new Set(held.flatMap((b) => (b.series ? [b.series] : [])))];
     const partners = new Map<string, number>();
     for (const b of [...held, ...others.map(({ x }) => x)])
@@ -3210,13 +3242,30 @@ function entityAnswer(pathname: string, role: string | null): Answer | undefined
               editable: true,
             },
         held: held.map((b) => ({ ...workSummary(b), cover_path: `/api/covers/${b.edition}` })),
-        series: seriesNames.map((n) => ({
-          id: entityId("ser", n),
-          name: n,
-          books: held.filter((b) => b.series === n).length + 1,
-          held: held.filter((b) => b.series === n).length,
-        })),
-        others: others.map(({ x, i }) => ({ ...suggestion(x, i), taste_match: 86 - i * 3 })),
+        series: [
+          ...seriesNames.map((n) => ({
+            id: entityId("ser", n),
+            name: n,
+            work_ids: held.filter((b) => b.series === n).map((b) => b.id),
+          })),
+          ...(translated.length > 0
+            ? [
+                {
+                  id: "ser-sherlock-holmes-de",
+                  name: "Sherlock Holmes auf Deutsch",
+                  work_ids: ["w-de-0"],
+                },
+              ]
+            : []),
+        ],
+        others: [
+          ...others.map(({ x, i }) => ({ ...suggestion(x, i), taste_match: 86 - i * 3 })),
+          ...translated,
+        ],
+        other_languages: ["de", "es"].flatMap((language) => {
+          const work_ids = translated.filter((c) => c.language === language).map((c) => c.work_id);
+          return work_ids.length > 0 ? [{ language, work_ids }] : [];
+        }),
         ...averageMatch([...held.map((b) => MATCHES[b.id]), ...others.map(({ i }) => 86 - i * 3)]),
         collaborators: [...partners.entries()].map(([n, works]) => ({
           id: entityId("ctb", n),

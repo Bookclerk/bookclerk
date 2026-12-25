@@ -22,7 +22,7 @@ use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use bookclerk_control_plane::AdminControl;
-use bookclerk_discover::{MissingPrice, Recommendation};
+use bookclerk_discover::{MissingPrice, Recommendation, ShelfLanguages};
 use bookclerk_library::{
     BiographyBody, BrowseKind, EntityBrowseCursor, EntityRef, EntityStoreText, Follow, FollowKind,
     LibraryStore, MatchPercent, PersonRole, RecordingTrack, TrackGroup, WorkFacet, WorkScope,
@@ -280,12 +280,21 @@ pub(crate) struct PersonSeriesJson {
     /// Display name.
     #[schema(example = "The Expanse")]
     name: String,
-    /// The person's books in it that the page shows.
-    #[schema(example = 9)]
-    books: usize,
-    /// How many of those the library holds.
-    #[schema(example = 4)]
-    held: usize,
+    /// The person's books in it that the page shows, each one of `held` or
+    /// `others`.
+    #[schema(example = json!(["0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b"]))]
+    work_ids: Vec<String>,
+}
+
+/// The books of a person page in one language the caller does not read.
+#[derive(Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub(crate) struct LanguageGroupJson {
+    /// Normalized language code.
+    #[schema(example = "es")]
+    language: String,
+    /// The works in it, each one of `held` or `others`, by id.
+    #[schema(example = json!(["0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b"]))]
+    work_ids: Vec<String>,
 }
 
 /// A person a page names with a count of shared books.
@@ -343,8 +352,15 @@ pub struct PersonPageJson {
     held: Vec<WorkSummaryJson>,
     /// The series of their books, by name.
     series: Vec<PersonSeriesJson>,
-    /// Their other books the pool knows, newest first.
+    /// Their other books the pool knows, newest first. A book sold in one
+    /// of the caller's languages is shown as sold in it.
     others: Vec<Recommendation>,
+    /// The books of `held` and `others` in languages the caller does not
+    /// read, one group a language, most books first. The caller's languages
+    /// are those of their Discover shelves: the one chosen in Preferences,
+    /// else the ones they listen in. A book in none of the groups is in one
+    /// of them, or in a language no store gave.
+    other_languages: Vec<LanguageGroupJson>,
     /// Who they make books with, most books first, without themselves: on an
     /// author page the narrators of their books, on a narrator page the
     /// authors they read.
@@ -493,6 +509,87 @@ async fn caller_follow(
         .map_err(|e| read_failed(route, &e))
 }
 
+/// The languages the caller reads in, by the rule their Discover shelves
+/// follow ([`bookclerk_discover::subject_languages`]).
+///
+/// # Returns
+///
+/// [`ShelfLanguages::Every`], which sets no book apart, for a caller with
+/// no preferences of their own to read, or when the read fails (logged):
+/// the page still answers.
+pub(crate) async fn caller_languages(
+    state: &AppState,
+    library: &LibraryStore,
+    headers: &HeaderMap,
+    route: &str,
+) -> ShelfLanguages {
+    let Ok((key, _)) = crate::auth::prefs_subject_for_caller(state, headers).await else {
+        return ShelfLanguages::Every;
+    };
+    let Ok(subject) = crate::auth::discover_subject(&key) else {
+        return ShelfLanguages::Every;
+    };
+    let opts = crate::discover_jobs::discover_options(&state.config.read().await.clone(), None);
+    bookclerk_discover::subject_languages(library, &subject, &opts)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, route, "the caller's languages could not be read");
+            ShelfLanguages::Every
+        })
+}
+
+/// The works of `visible` in languages outside `languages`, one group a
+/// language, most works first.
+///
+/// A held work is in the languages of the recordings the library holds of
+/// it: one of them the caller reads, or of no known language, keeps it out
+/// of every group. A store card is in the language it is sold in.
+///
+/// # Errors
+///
+/// A 500 when the held recordings cannot be read.
+async fn other_languages(
+    library: &LibraryStore,
+    visible: &VisibleWorks,
+    languages: &ShelfLanguages,
+    route: &str,
+) -> Result<Vec<LanguageGroupJson>, WorksError> {
+    if *languages == ShelfLanguages::Every {
+        return Ok(Vec::new());
+    }
+    let held: Vec<String> = visible.held.keys().cloned().collect();
+    let recordings = library
+        .work_recordings(&held)
+        .await
+        .map_err(|e| read_failed(route, &e))?;
+    let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (work, recordings) in recordings {
+        let others: Option<BTreeSet<String>> = recordings
+            .iter()
+            .filter(|r| r.held)
+            .map(|r| {
+                let language = r.track.as_ref().and_then(|t| t.language.as_deref());
+                languages.other_language(language)
+            })
+            .collect();
+        if let Some(language) = others.and_then(|codes| codes.into_iter().next()) {
+            groups.entry(language).or_default().push(work);
+        }
+    }
+    for (work, card) in &visible.cards {
+        if let Some(language) = languages.other_language(card.language.as_deref()) {
+            groups.entry(language).or_default().push(work.clone());
+        }
+    }
+    let mut groups: Vec<LanguageGroupJson> = groups
+        .into_iter()
+        .map(|(language, work_ids)| LanguageGroupJson { language, work_ids })
+        .collect();
+    // Already by code; a stable sort keeps that order among equal counts.
+    groups.sort_by_key(|g| std::cmp::Reverse(g.work_ids.len()));
+    Ok(groups)
+}
+
 /// A 404 that reads the same for a missing and a hidden page.
 pub(crate) fn not_found(what: &str) -> WorksError {
     (
@@ -570,6 +667,9 @@ impl ScopedWorks {
 /// the dramatised track. A work with no recording in the track is left
 /// out.
 ///
+/// With `languages`, and no `track`, a card shows the work as it is sold
+/// in them when it is ([`bookclerk_discover::work_cards`]).
+///
 /// # Errors
 ///
 /// A 500 when the library or the store cards cannot be read.
@@ -579,6 +679,7 @@ pub(crate) async fn scoped_works(
     work_ids: &[String],
     track: Option<&TrackGroup>,
     scope: Option<&WorkScope>,
+    languages: Option<&ShelfLanguages>,
     route: &str,
 ) -> Result<ScopedWorks, WorksError> {
     let work_ids: Vec<String> = match track {
@@ -657,7 +758,9 @@ pub(crate) async fn scoped_works(
                 .collect();
             bookclerk_discover::listing_cards(library, by_work, &storefronts, now).await
         }
-        None => bookclerk_discover::work_cards(library, &unheld, &storefronts, now).await,
+        None => {
+            bookclerk_discover::work_cards(library, &unheld, &storefronts, now, languages).await
+        }
     };
     let mut cards = cards.map_err(|e| {
         tracing::error!(error = %e, route, "store cards could not be read");
@@ -689,6 +792,9 @@ struct Viewer<'a> {
     sees_prices: bool,
     /// Their taste, when books can be measured against it.
     taste: Option<&'a KeptProfile>,
+    /// The languages store cards are shown in where they can be; none to
+    /// show every listing of a work.
+    languages: Option<&'a ShelfLanguages>,
 }
 
 /// Splits `work_ids` into what the caller may see, ready to show
@@ -706,12 +812,13 @@ async fn visible_works(
         scope,
         sees_prices,
         taste,
+        languages,
     } = viewer;
     let ScopedWorks {
         held,
         mut cards,
         hidden,
-    } = scoped_works(state, library, work_ids, track, scope, route).await?;
+    } = scoped_works(state, library, work_ids, track, scope, languages, route).await?;
     let (held, held_covers) =
         summaries_with_covers(state, library, user_id, taste, held, route).await?;
     let held: BTreeMap<String, WorkSummaryJson> =
@@ -978,6 +1085,7 @@ pub(crate) async fn get_series_page(
         scope: scope.as_ref(),
         sees_prices,
         taste: taste.as_deref(),
+        languages: None,
     };
     let mut visible = visible_works(&state, &library, &works, group, viewer, ROUTE).await?;
     // A track whose every work the caller's scope hides gives way to the
@@ -1108,7 +1216,8 @@ pub(crate) async fn get_series_page(
 }
 
 /// Reads an author or narrator page: their held books, their series,
-/// their other books the pool knows and, on an author page, the narrators
+/// their other books the pool knows, which of all these are in languages
+/// the caller does not read and, on an author page, the narrators
 /// they work with (on a narrator page, the authors they read and the top
 /// genres of their books).
 ///
@@ -1156,11 +1265,13 @@ pub(crate) async fn get_person_page(
     }
     let sees_prices = crate::api::caller_sees_prices(&state, &headers).await;
     let taste = taste_in_scope(&state, &library, &headers, scope.as_ref(), ROUTE).await;
+    let languages = caller_languages(&state, &library, &headers, ROUTE).await;
     let viewer = Viewer {
         user_id,
         scope: scope.as_ref(),
         sees_prices,
         taste: taste.as_deref(),
+        languages: Some(&languages),
     };
     let visible = visible_works(&state, &library, &page.work_ids, None, viewer, ROUTE).await?;
     if visible.len() == 0 && visible.hidden > 0 {
@@ -1183,12 +1294,7 @@ pub(crate) async fn get_person_page(
                 .is_none_or(|sc| !sc.hides_name(WorkFacet::Series, &s.entity.name))
         })
         .map(|s| PersonSeriesJson {
-            held: s
-                .work_ids
-                .iter()
-                .filter(|w| visible.held.contains_key(*w))
-                .count(),
-            books: s.work_ids.len(),
+            work_ids: s.work_ids,
             id: s.entity.id,
             name: s.entity.name,
         })
@@ -1207,6 +1313,7 @@ pub(crate) async fn get_person_page(
     )
     .await?;
     collaborators.truncate(MAX_COLLABORATORS);
+    let other_languages = other_languages(&library, &visible, &languages, ROUTE).await?;
     let taste_match = visible.taste_match();
     let mut held: Vec<WorkSummaryJson> = visible.held.into_values().collect();
     held.sort_by(|a, b| {
@@ -1260,6 +1367,7 @@ pub(crate) async fn get_person_page(
         held,
         series,
         others,
+        other_languages,
         collaborators,
         genres,
     }))
@@ -1756,6 +1864,7 @@ pub async fn work_visible(
         one,
         &storefront_ids(state).await,
         chrono::Utc::now(),
+        None,
     )
     .await
     .map_err(|e| {

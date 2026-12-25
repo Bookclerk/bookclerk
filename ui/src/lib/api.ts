@@ -7514,10 +7514,16 @@ export interface SeriesPage {
 
 /** A series on a person page. */
 export interface PersonSeries extends EntityLink {
-  /** The person's books in it the page shows. */
-  books: number;
-  /** How many of those the library holds. */
-  held: number;
+  /** The person's books in it the page shows, each in `held` or `others`. */
+  work_ids: string[];
+}
+
+/** The books of a person page in one language the viewer does not read. */
+export interface LanguageGroup {
+  /** Language code, such as `es`. */
+  language: string;
+  /** The works in it, each in `held` or `others`. */
+  work_ids: string[];
 }
 
 /** A person a page names with a count of shared books. */
@@ -7580,6 +7586,11 @@ export interface PersonPage {
   series: PersonSeries[];
   /** Their other books the pool knows, newest first. */
   others: Recommendation[];
+  /**
+   * The books in languages the viewer does not read, one group a language,
+   * most books first; a book in none is in one of theirs or of no known one.
+   */
+  other_languages: LanguageGroup[];
   /** On an author page the narrators of their books, on a narrator page the authors they read. */
   collaborators: Collaborator[];
   /** On a narrator page, the top genres of `others`. */

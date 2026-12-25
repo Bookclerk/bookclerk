@@ -2872,13 +2872,28 @@ stored.
   all, is counted apart). Cards link and price under the storefront id
   the listing's plugin is registered as, as on Discover; a listing priced
   in minor units with no store text keeps its price. An author page
-  lists the held books by title, then the others newest first, with the
-  series of their books (each with how many are held) and the narrators
-  they work with; a narrator page names the authors they read instead.
+  names the narrators they work with, then lists the series of their books
+  (as tiles, the ones the library holds most of first), the held books by
+  title and the others newest first; a narrator page names the authors they
+  read instead.
   Under the page, the [similar series and people](#similar-series-and-people)
   answer adds the genres and themes the books share, as buttons that keep
   only the books with one; until it comes, a narrator page offers the top
   three genres of the books not held.
+- **Languages.** A person page sets the books in languages the caller does
+  not read apart: `other_languages` names their works, one group a
+  language, most books first, and the web app lists each group under its
+  own heading after the caller's books. The caller's languages come from
+  the rule the shelves use (`bookclerk_discover::subject_languages`): the
+  one chosen in Preferences (`__all__` groups nothing), else the ones in
+  their stored taste, else the ones their books show. A held work is judged
+  by its held recordings, a store card by the language it is sold in; a
+  work with a recording in one of the caller's languages, or in no known
+  one, is in no group. A work sold in several languages gets its card from
+  the listings in the caller's, here and on the work's own store page, so a
+  translation gives it neither title, cover nor price. A series stands with
+  the first part of the page that lists one of its books, and its tile
+  counts the books in that part's language.
 - **Store text.** The description, image, store page and book count come
   from the fullest `store_entities` profile of the page's store ids. When
   none is listed, or the newest is more than seven days old, opening the

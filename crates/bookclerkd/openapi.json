@@ -44415,7 +44415,7 @@
         "tags": [
           "Discover"
         ],
-        "summary": "Reads an author or narrator page: their held books, their series,\ntheir other books the pool knows and, on an author page, the narrators\nthey work with (on a narrator page, the authors they read and the top\ngenres of their books).",
+        "summary": "Reads an author or narrator page: their held books, their series,\ntheir other books the pool knows, which of all these are in languages\nthe caller does not read and, on an author page, the narrators\nthey work with (on a narrator page, the authors they read and the top\ngenres of their books).",
         "description": "Reads stored data only. When the person's store text is missing or more\nthan a week old, a catalog fill is queued and `store.filling` is true;\nwhen the metadata providers were never asked about them, or more than a\nmonth ago, a person lookup is queued and `about.filling` is true.",
         "operationId": "get_person_page",
         "parameters": [
@@ -82690,6 +82690,31 @@
         },
         "additionalProperties": false
       },
+      "LanguageGroupJson": {
+        "type": "object",
+        "description": "The books of a person page in one language the caller does not read.",
+        "required": [
+          "language",
+          "work_ids"
+        ],
+        "properties": {
+          "language": {
+            "type": "string",
+            "description": "Normalized language code.",
+            "example": "es"
+          },
+          "work_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The works in it, each one of `held` or `others`, by id.",
+            "example": [
+              "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b"
+            ]
+          }
+        }
+      },
       "LanguageMoveJson": {
         "type": "object",
         "description": "Where a session's listener was in another language.",
@@ -90258,6 +90283,7 @@
           "held",
           "series",
           "others",
+          "other_languages",
           "collaborators",
           "genres"
         ],
@@ -90303,7 +90329,14 @@
             "items": {
               "$ref": "#/components/schemas/Recommendation"
             },
-            "description": "Their other books the pool knows, newest first."
+            "description": "Their other books the pool knows, newest first. A book sold in one\nof the caller's languages is shown as sold in it."
+          },
+          "other_languages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LanguageGroupJson"
+            },
+            "description": "The books of `held` and `others` in languages the caller does not\nread, one group a language, most books first. The caller's languages\nare those of their Discover shelves: the one chosen in Preferences,\nelse the ones they listen in. A book in none of the groups is in one\nof them, or in a language no store gave."
           },
           "collaborators": {
             "type": "array",
@@ -90368,8 +90401,7 @@
         "required": [
           "id",
           "name",
-          "books",
-          "held"
+          "work_ids"
         ],
         "properties": {
           "id": {
@@ -90382,17 +90414,15 @@
             "description": "Display name.",
             "example": "The Expanse"
           },
-          "books": {
-            "type": "integer",
-            "description": "The person's books in it that the page shows.",
-            "example": 9,
-            "minimum": 0
-          },
-          "held": {
-            "type": "integer",
-            "description": "How many of those the library holds.",
-            "example": 4,
-            "minimum": 0
+          "work_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The person's books in it that the page shows, each one of `held` or\n`others`.",
+            "example": [
+              "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b"
+            ]
           }
         }
       },

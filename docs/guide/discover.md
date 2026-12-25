@@ -120,9 +120,19 @@ the books you don't have cost together from the cheapest store for each, in
 the currency most of them are sold in (a book with no price in that currency
 is counted apart).
 
-An author's page shows their series, the narrators who read them, and their
-books: yours first, then the ones the stores sell, newest first. A
-narrator's page does the same with the authors they read. On a wide enough
+An author's page names the narrators who read them, then shows their series
+as tiles, with how many of each you have. Under those are their books: yours
+first, then the ones the stores sell, newest first. A narrator's page does
+the same with the authors they read.
+
+The books in languages you don't read come last, under a heading for each
+language, such as **In Spanish**. Your languages are the ones your Discover
+rows are in: your **Preferred language** in Preferences, or the languages
+you listen in when you haven't chosen one. With **All languages** chosen, no
+book is set apart. A book whose store doesn't say its language stays with
+yours, and a book sold in your language and others is shown in yours.
+
+On a wide enough
 card you can play a book of yours, or hear a sample of a store's book and
 add it to your wishlist, without opening it. Books on your wishlist say so.
 
