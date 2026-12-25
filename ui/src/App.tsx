@@ -104,6 +104,9 @@ const WishlistPage = lazy(() =>
 const JoinApprovePage = lazy(() =>
   import("@/components/JoinApprovePage").then((m) => ({ default: m.JoinApprovePage })),
 );
+const ConnectAccountPage = lazy(() =>
+  import("@/components/ConnectAccountPage").then((m) => ({ default: m.ConnectAccountPage })),
+);
 const PlayerApprovePage = lazy(() =>
   import("@/components/PlayerApprovePage").then((m) => ({ default: m.PlayerApprovePage })),
 );
@@ -597,7 +600,9 @@ export default function App() {
   // leaves the SPA and comes back to `/`: remember where to return.
   useEffect(() => {
     if (auth === "anon" && keepsAddressAcrossSignIn(join)) {
-      rememberApproveReturn(`${window.location.pathname}${window.location.search}`);
+      rememberApproveReturn(
+        `${window.location.pathname}${window.location.search}${window.location.hash}`,
+      );
     }
   }, [auth, join]);
 
@@ -772,6 +777,21 @@ export default function App() {
     );
   }
 
+  if (join === "connect-account") {
+    return (
+      <PageSuspense>
+        <ConnectAccountPage
+          onOpenSettings={() => openSettings("devices")}
+          onSignOut={async () => {
+            // A failure reaches the page, which says so and stays signed in.
+            await signOut();
+            onLogout();
+          }}
+        />
+      </PageSuspense>
+    );
+  }
+
   if (join === "callback") {
     return (
       <PageSuspense>
@@ -869,7 +889,13 @@ export default function App() {
   } else if (view === "discover") {
     page = <DiscoverPage onLogout={onLogout} nav={nav} />;
   } else if (view === "status" && showStatusNav(role, session.administers_nodes)) {
-    page = <StatusPage onLogout={onLogout} nav={nav} />;
+    page = (
+      <StatusPage
+        onLogout={onLogout}
+        nav={nav}
+        onOpenBranches={() => navigate("settings", { page: "branches" })}
+      />
+    );
   } else if (view === "observability" && showObservabilityNav(role)) {
     page = <ObservabilityPage onLogout={onLogout} nav={nav} />;
   } else if (view === "activity" && showActivityNav(role)) {

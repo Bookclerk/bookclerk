@@ -629,7 +629,7 @@ impl ReadingDates {
 
 /// The store's reading status as a field value: `None` when the store did
 /// not report one, `Some(None)` when the title is on no shelf there.
-fn shelf_of(status: ReadingStatus) -> Option<Option<ReadingShelf>> {
+pub(super) fn shelf_of(status: ReadingStatus) -> Option<Option<ReadingShelf>> {
     match status {
         ReadingStatus::Unknown => None,
         ReadingStatus::None => Some(None),
@@ -642,7 +642,7 @@ fn shelf_of(status: ReadingStatus) -> Option<Option<ReadingShelf>> {
 
 /// The wire status for a Bookclerk shelf; `None` (no shelf) is
 /// [`ReadingStatus::None`].
-fn status_of(shelf: Option<ReadingShelf>) -> ReadingStatus {
+pub(super) fn status_of(shelf: Option<ReadingShelf>) -> ReadingStatus {
     match shelf {
         None => ReadingStatus::None,
         Some(ReadingShelf::WantToRead) => ReadingStatus::WantToRead,

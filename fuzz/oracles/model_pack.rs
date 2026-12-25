@@ -14,16 +14,18 @@
 //!   reads as the same description.
 //! - anything else: a row pack whose rows have that many bytes. The
 //!   verdict equals a layout check written apart from the crate's; an
-//!   accepted pack places every listed token's row at exactly the offset
-//!   the layout states, gives nothing for a token it does not
-//!   list, and re-encodes to exactly its own bytes.
+//!   accepted pack places every listed token's row in exactly the block and
+//!   at the place the layout states, gives nothing for a token it does not
+//!   list, and accepts a block only when its SHA-256 is the one the pack
+//!   lists; it re-encodes to exactly its own bytes when all of them are.
 
 use std::collections::BTreeSet;
 
 use bookclerk_model_pack::{
-    encode_rows, PackError, PackFile, PackManifest, RowIndex, MANIFEST_FILE, MAX_ROWS,
+    encode_rows, PackError, PackFile, PackManifest, RowIndex, RowPlace, MANIFEST_FILE, MAX_ROWS,
     MAX_ROW_BYTES,
 };
+use sha2::Digest;
 
 /// Largest input worth checking.
 pub const MAX_INPUT_BYTES: usize = 64 * 1024;
@@ -45,9 +47,9 @@ fn check_manifest(manifest: &PackManifest, source: &[u8]) {
     let mut files: Vec<&PackFile> = vec![
         &manifest.graph.model,
         &manifest.tokenizer.model,
-        &manifest.base_rows,
+        &manifest.base_rows.pack,
     ];
-    files.extend(manifest.languages.values());
+    files.extend(manifest.languages.values().map(|rows| &rows.pack));
     let mut names = BTreeSet::new();
     for file in files {
         let name = file.file.as_str();
@@ -78,13 +80,25 @@ fn check_manifest(manifest: &PackManifest, source: &[u8]) {
     );
 }
 
-/// The layout of a row pack, restated: the token ids and where the rows
-/// start, or `None` when `bytes` is not a pack of `row_bytes`-byte rows.
-fn layout(bytes: &[u8], row_bytes: usize) -> Option<(Vec<u32>, usize)> {
+/// A row pack's layout, restated.
+struct Layout {
+    /// The token ids, ascending.
+    ids: Vec<u32>,
+    /// Rows in every block but the last.
+    per_block: usize,
+    /// Where the block digests start.
+    digests_at: usize,
+    /// Where the rows start.
+    rows_at: usize,
+}
+
+/// Reads the layout, or gives `None` when `bytes` is not a pack of
+/// `row_bytes`-byte rows.
+fn layout(bytes: &[u8], row_bytes: usize) -> Option<Layout> {
     let word = |at: usize| -> Option<u32> {
         Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
     };
-    if bytes.get(..8)? != b"BCROWS1\0" {
+    if bytes.get(..8)? != b"BCROWS2\0" {
         return None;
     }
     let count = usize::try_from(word(8)?).ok()?;
@@ -92,7 +106,16 @@ fn layout(bytes: &[u8], row_bytes: usize) -> Option<(Vec<u32>, usize)> {
     if count > MAX_ROWS || width == 0 || width > MAX_ROW_BYTES || width != row_bytes {
         return None;
     }
-    let rows_at = 16usize.checked_add(count.checked_mul(4)?)?;
+    let mut per_block = 1;
+    while (per_block + 1) * width <= 4096 {
+        per_block += 1;
+    }
+    let mut blocks = count / per_block;
+    if blocks * per_block < count {
+        blocks += 1;
+    }
+    let digests_at = 16 + count * 4;
+    let rows_at = digests_at + blocks * 32;
     if bytes.len() != rows_at.checked_add(count.checked_mul(width)?)? {
         return None;
     }
@@ -101,7 +124,12 @@ fn layout(bytes: &[u8], row_bytes: usize) -> Option<(Vec<u32>, usize)> {
         .collect::<Option<_>>()?;
     ids.windows(2)
         .all(|pair| pair[0] < pair[1])
-        .then_some((ids, rows_at))
+        .then_some(Layout {
+            ids,
+            per_block,
+            digests_at,
+            rows_at,
+        })
 }
 
 /// Reads `bytes` as a row pack the way the plugin reads a file: as much as
@@ -111,10 +139,13 @@ fn layout(bytes: &[u8], row_bytes: usize) -> Option<(Vec<u32>, usize)> {
 ///
 /// What [`RowIndex`] refuses the pack for.
 pub fn index(bytes: &[u8], row_bytes: usize) -> Result<RowIndex, PackError> {
-    let head = RowIndex::head_bytes(bytes, row_bytes)?;
-    assert!(head <= 16 + 4 * MAX_ROWS, "a header asks for {head} bytes");
     let file_bytes = u64::try_from(bytes.len()).expect("fits");
-    RowIndex::parse(&bytes[..head.min(bytes.len())], file_bytes, row_bytes)
+    let head = RowIndex::head_bytes(bytes, file_bytes, row_bytes)?;
+    assert!(
+        head <= bytes.len(),
+        "a header asks for {head} bytes of {file_bytes}"
+    );
+    RowIndex::parse(&bytes[..head], file_bytes, row_bytes)
 }
 
 /// Checks the row-pack reader on `bytes` for rows of `row_bytes` bytes.
@@ -124,33 +155,54 @@ fn check_rows(bytes: &[u8], row_bytes: usize) {
         assert!(expected.is_none(), "a well-formed pack was refused");
         return;
     };
-    let (ids, rows_at) = expected.expect("a malformed pack was accepted");
+    let layout = expected.expect("a malformed pack was accepted");
+    let ids = &layout.ids;
     assert_eq!(rows.len(), ids.len());
     assert_eq!(rows.is_empty(), ids.is_empty());
     assert_eq!(rows.row_bytes(), row_bytes);
     assert_eq!(rows.ids(), ids);
     let mut listed = Vec::with_capacity(ids.len());
+    let mut intact = true;
     for (index, id) in ids.iter().enumerate() {
-        let start = rows_at + index * row_bytes;
-        let offset = rows.offset(*id).expect("listed token has a row");
+        let block = index / layout.per_block;
+        let first = block * layout.per_block;
+        let last = ids.len().min(first + layout.per_block);
+        let block_at = layout.rows_at + first * row_bytes;
         assert_eq!(
-            offset,
-            u64::try_from(start).expect("fits"),
-            "wrong row for {id}"
+            rows.locate(*id),
+            Some(RowPlace {
+                block,
+                offset: u64::try_from(block_at).expect("fits"),
+                bytes: (last - first) * row_bytes,
+                row_start: (index - first) * row_bytes,
+            }),
+            "wrong place for {id}"
         );
+        if index == first {
+            let content = &bytes[block_at..layout.rows_at + last * row_bytes];
+            let digest_at = layout.digests_at + block * 32;
+            let same = sha2::Sha256::digest(content)[..] == bytes[digest_at..digest_at + 32];
+            assert_eq!(
+                rows.check_block(block, content).is_ok(),
+                same,
+                "wrong verdict on block {block}"
+            );
+            intact &= same;
+        }
+        let start = layout.rows_at + index * row_bytes;
         listed.push((*id, &bytes[start..start + row_bytes]));
         for other in [id.wrapping_sub(1), id.wrapping_add(1)] {
             assert_eq!(
-                rows.offset(other).is_some(),
+                rows.locate(other).is_some(),
                 ids.binary_search(&other).is_ok(),
                 "row for unlisted token {other}"
             );
         }
     }
     assert_eq!(
-        encode_rows(row_bytes, &listed).expect("accepted pack re-encodes"),
-        bytes,
-        "pack changed in a round trip"
+        encode_rows(row_bytes, &listed).expect("accepted pack re-encodes") == bytes,
+        intact,
+        "a pack must survive a round trip exactly when its blocks match"
     );
 }
 

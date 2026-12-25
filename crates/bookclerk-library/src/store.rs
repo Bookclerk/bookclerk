@@ -5676,6 +5676,27 @@ impl LibraryStore {
         work: Option<&WishWork>,
         origin: personal_events::ChangeOrigin<'_>,
     ) -> Result<TitleRequestRecord> {
+        let book = work.map_or(WishBook::Described, WishBook::Known);
+        self.create_wish(req, book, origin).await
+    }
+
+    /// Creates a wishlist row for `book`, as
+    /// [`Self::create_title_request_for`] says.
+    ///
+    /// A wish for a [`WishBook::Unplaced`] book is always a row of its own:
+    /// its title may match a wish for another recording of the work, and
+    /// which one was meant is not known until a store placed it. The drain
+    /// that places it folds it into that wish when they are the same.
+    ///
+    /// # Errors
+    ///
+    /// Returns a crate error when the database operation fails or inputs are invalid.
+    async fn create_wish(
+        &self,
+        req: &NewTitleRequest,
+        book: WishBook<'_>,
+        origin: personal_events::ChangeOrigin<'_>,
+    ) -> Result<TitleRequestRecord> {
         let decoded;
         let req = if req.needs_html_entity_decode() {
             decoded = {
@@ -5694,9 +5715,9 @@ impl LibraryStore {
             .unwrap_or_else(|| Uuid::new_v4().to_string());
         // The wish names its work; wishing twice for one work in one kind
         // of recording is one wish.
-        let (work_id, edition_id) = match work {
-            Some(work) => (work.work_id.clone(), work.edition_id.clone()),
-            None => {
+        let (work_id, edition_id) = match &book {
+            WishBook::Known(work) => (work.work_id.clone(), work.edition_id.clone()),
+            WishBook::Described | WishBook::Unplaced(_) => {
                 self.work_for_wish(&crate::TitleQuery {
                     title: &req.title,
                     authors: req.authors.as_deref(),
@@ -5727,7 +5748,12 @@ impl LibraryStore {
                     .await?
                     .contains_key(edition),
             };
+        // An identifier that did reach an edition places the book after all.
+        let unplaced = matches!(book, WishBook::Unplaced(_)) && edition_id.is_none();
         for _ in 0..3 {
+            if unplaced {
+                break;
+            }
             let found = if provisional {
                 self.find_open_trackless_wish(req.identity_id, &work_id)
                     .await?
@@ -5765,6 +5791,14 @@ impl LibraryStore {
                 .await;
         }
 
+        // Written with the row, so no other wish takes it for a wish for any
+        // recording in between.
+        let named_as = match book {
+            WishBook::Unplaced(name) => Some(
+                serde_json::to_string(&[name]).map_err(|err| LibraryError::Other(err.into()))?,
+            ),
+            WishBook::Known(_) | WishBook::Described => None,
+        };
         let am = title_requests::ActiveModel {
             id: NotSet,
             uuid: Set(uuid),
@@ -5776,6 +5810,7 @@ impl LibraryStore {
             preferred_source: NotSet,
             resolved_edition_id: Set(req.resolved_edition_id.clone()),
             cover_url: Set(req.cover_url.clone()),
+            named_as: Set(named_as),
             created_at: Set(now.clone()),
             updated_at: Set(now),
         };
@@ -6265,6 +6300,9 @@ impl LibraryStore {
     /// whatever track it names, and a new wish for one track returns their
     /// wish for any recording when they have no wish for that track.
     ///
+    /// A wish a plugin made by a name no store has placed yet is passed
+    /// over: which recording it is for is not known.
+    ///
     /// # Arguments
     ///
     /// * `identity_id` - The wisher's portal identity; `None` for the operator.
@@ -6350,6 +6388,7 @@ impl LibraryStore {
             query = query.filter(title_requests::Column::Uuid.ne(uuid));
         }
         let mut rows = query.all(&self.db).await.map_err(LibraryError::Orm)?;
+        rows.retain(|row| row.edition_id.is_some() || row.named_as.is_none());
         if rows.is_empty() {
             return Ok(None);
         }
@@ -7259,6 +7298,17 @@ pub struct WishWork {
     pub edition_id: Option<String>,
 }
 
+/// How a new wish names its book.
+enum WishBook<'a> {
+    /// A work the library has, as the caller looked it up.
+    Known(&'a WishWork),
+    /// By the wish's title, authors and identifiers alone.
+    Described,
+    /// By a name a plugin gave that no store has placed yet. The name is
+    /// kept with the wish, so the same name finds it again.
+    Unplaced(crate::models::WishName),
+}
+
 /// Input for upserting a per-storefront wishlist snapshot.
 #[derive(Debug, Clone, Default)]
 pub struct NewTitleRequestSource {
@@ -7817,6 +7867,12 @@ fn map_request(m: title_requests::Model) -> TitleRequestRecord {
         language: None,
         store_editions: Vec::new(),
         purchase_hints: Vec::new(),
+        // An unreadable list only makes the wish harder to name again.
+        named_as: m
+            .named_as
+            .as_deref()
+            .and_then(|names| serde_json::from_str(names).ok())
+            .unwrap_or_default(),
         created_at: parse_dt(&m.created_at),
         updated_at: parse_dt(&m.updated_at),
     }
@@ -8103,6 +8159,9 @@ test_visible_mod! {
     mod notifications;
     mod overrides;
     mod pacing;
+    mod patron_activity;
+    mod patron_activity_lists;
+    mod patron_links;
     mod patron_places;
     mod patron_reviews;
     mod person_records;

@@ -115,12 +115,18 @@ a later change supersedes one, its **Status** says so.
 - [Model plugins and the AI binding](ai-models.md): models run in jailed
   plugins behind an `ai` entrypoint, every caller reaches them through
   one `AI` binding, and the host loads no model.
+- [The embedder in Rust](rust-embedder.md): the embedder plugin runs one
+  8-bit model with a Rust runtime and a Rust tokenizer, without C or C++,
+  to use less time and memory.
 - [Genre vocabulary](genre-vocabulary.md): one curated vocabulary in four
   facets; plugins send store labels and ladders unchanged, and the host
   matches them.
 - [Plugin consent scopes](plugin-consent-scopes.md): an Administrator
   approves what a plugin learns and sends scope by scope, and who an event is
   about is a scope of its own
+- [Plugin activity bindings](plugin-activity-bindings.md): a plugin looks
+  up and changes what patrons do with books through `env.ACTIVITY`, and a
+  patron links their outside account to themselves through `env.PATRONS`.
 - [Plugin host values](plugin-host-values.md): a plugin reads host
   variables (only under `BOOKCLERK_PLUGIN_<ID>_`) and files read-only,
   never inside a protected folder, through consent, and the host reads

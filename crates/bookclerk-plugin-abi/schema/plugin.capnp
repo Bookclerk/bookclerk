@@ -197,6 +197,26 @@ const maxDataPointIndexes :UInt32 = 1;
 const maxDataPointBlobBytes :UInt32 = 16384;
 # Largest `DataPoint` index, in bytes.
 const maxDataPointIndexBytes :UInt32 = 96;
+# Most `Activity` calls (lookups and changes together) one plugin session may
+# make in a minute; later calls answer `rate_limited`.
+const activityCallsPerMinute :UInt32 = 120;
+# Most `Patrons` calls one plugin session may make in a minute; later calls
+# answer `rate_limited`.
+const patronCallsPerMinute :UInt32 = 60;
+# Most entries in one `ActivityPage` or `PatronPage`; also what a `limit` of 0
+# asks for.
+const maxActivityPage :UInt32 = 200;
+# Longest cursor of an `ActivityPage` or `PatronPage`, in UTF-8 bytes.
+const maxActivityCursorBytes :UInt32 = 512;
+# Longest book, series or person identifier in an `Activity` call, in UTF-8
+# bytes.
+const maxActivityIdBytes :UInt32 = 256;
+# Longest `WishAdd.title` or `WishAdd.authors`, in UTF-8 bytes.
+const maxWishTextBytes :UInt32 = 1024;
+# Longest `PatronLinkParams.externalId`, in UTF-8 bytes.
+const maxPatronExternalIdBytes :UInt32 = 256;
+# Longest `PatronLinkParams.label`, in UTF-8 bytes.
+const maxPatronLinkLabelBytes :UInt32 = 128;
 # Most data points one invocation may write across all its
 # `MetricsDataset` bindings; later writes answer `limit_exceeded`.
 const maxDataPointsPerInvocation :UInt32 = 250;
@@ -954,6 +974,14 @@ struct Bindings {
   # when the scope it needs was refused (`env.EVENTS.granted(scope)`). The
   # host enforces them either way. Sorted; empty when none is approved.
   scopes @19 :List(Text);
+  # `ACTIVITY`: what patrons do with books, to look up and to change on their
+  # behalf; null unless `[bindings.activity.*]` is declared and the operator
+  # approved at least one of its scopes. `scopes` says which.
+  activity @20 :Activity;
+  # `PATRONS`: the library's patrons, and links between them and accounts
+  # elsewhere; null unless `[bindings.patrons]` is declared and the operator
+  # approved it.
+  patrons @21 :Patrons;
 }
 
 # One read-only value the host hands a guest: a `HOST_ENV` variable or a
@@ -2415,6 +2443,50 @@ interface AiRunner {
   run @0 (
       params :AiRunParams  # Model name or task alias, and the task's input.
   ) -> (result :AiRunReply);
+}
+
+# `ACTIVITY` binding: looks up and changes what patrons do with books: wishes,
+# follows, progress, reading status, ratings and reviews. The host makes each
+# change as the patron would, within what that patron may see, and publishes
+# the event for it with this plugin as its origin. Each kind belongs to one
+# consent scope (`activity.wishlist`, `activity.follows`, `activity.progress`,
+# `activity.ratings`, `activity.reviews`); a call whose scope the operator did
+# not approve answers `forbidden`.
+interface Activity {
+  # Look up entries of one kind. Needs the kind's `:read` scope.
+  list @0 (
+      params :ActivityQuery  # Kind, filters and page.
+  ) -> (result :ActivityListReply);
+  # Make one change for one patron. Needs the kind's `:write` scope. Safe to
+  # repeat: a value already there answers `unchanged` and publishes nothing.
+  change @1 (
+      params :ActivityEdit  # The patron and the change.
+  ) -> (result :ActivityChangeReply);
+}
+
+# `PATRONS` binding: the library's patrons, and links between them and accounts
+# elsewhere. A link is made only by the patron, who opens a one-time address,
+# signs in and confirms, so nobody can claim to be someone else.
+interface Patrons {
+  # The library's active patrons by name. Needs `patrons:read`.
+  list @0 (
+      params :PatronListParams  # Page.
+  ) -> (result :PatronListReply);
+  # A one-time address that links an outside account to the patron who opens
+  # and confirms it. Needs `patrons:write`.
+  linkUrl @1 (
+      params :PatronLinkParams  # The outside account.
+  ) -> (result :PatronLinkUrlReply);
+  # The patron this plugin's outside account is linked to, if any. Needs
+  # `patrons:write`, as it answers only for this plugin's own links.
+  linked @2 (
+      externalId :Text  # `PatronLinkParams.externalId` of the link.
+  ) -> (result :PatronLinkedReply);
+  # Remove this plugin's link of an outside account; removing one that does
+  # not exist is not an error. Needs `patrons:write`.
+  unlink @3 (
+      externalId :Text  # `PatronLinkParams.externalId` of the link.
+  ) -> (result :EmptyReply);
 }
 
 # Marks an enum whose wire strings (where an enum travels as `Text`, e.g.
@@ -5607,6 +5679,439 @@ struct AiRunReply {
   union {
     # The model ran.
     ok @0 :AiRunOk;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# What an `ACTIVITY` entry or change is about. Each kind belongs to one
+# consent scope.
+enum ActivityKind {
+  # A wish for a book (`activity.wishlist`).
+  wish @0;
+  # A followed series, author or narrator (`activity.follows`).
+  follow @1;
+  # How far a patron is in an edition (`activity.progress`).
+  progress @2;
+  # The shelf a book is on, and whether it is finished (`activity.progress`).
+  readingStatus @3;
+  # A patron's ratings of a book (`activity.ratings`).
+  rating @4;
+  # That a patron reviewed a book (`activity.reviews`).
+  review @5;
+}
+
+# What a follow follows.
+enum ActivityFollowKind {
+  # A series.
+  series @0;
+  # A person, as an author.
+  author @1;
+  # A person, as a narrator.
+  narrator @2;
+}
+
+# Names one book. Exactly one of `workId`, `editionId`, `productId`, `asin` and
+# `isbn` is set; a title never names a book, as two books can share one.
+struct BookRef {
+  # The library's work id, as events carry it.
+  workId @0 :Text $optional;
+  # The library's edition id, as events carry it.
+  editionId @1 :Text $optional;
+  # A store's product id.
+  productId @2 :Text $optional;
+  # With `productId`: plugin key of the store it belongs to
+  # (`platform:bookclerk/source-chirp`); absent means the calling plugin.
+  pluginKey @3 :Text $optional;
+  # Audible ASIN of an edition.
+  asin @4 :Text $optional;
+  # ISBN-10 or ISBN-13 of an edition. One that sits on several works names
+  # none of them.
+  isbn @5 :Text $optional;
+}
+
+# Wishes for a book. The one change that may name a book the library does not
+# know: by `asin`, `isbn` or `productId`, which the host then looks up in the
+# stores.
+struct WishAdd {
+  # The book.
+  book @0 :BookRef;
+  # Title to show until the stores answer, at most `maxWishTextBytes`; ignored
+  # for a book the library knows. Stores are asked by the book's ids only.
+  title @1 :Text $optional;
+  # Authors to show until the stores answer, at most `maxWishTextBytes`;
+  # ignored for a book the library knows.
+  authors @2 :Text $optional;
+}
+
+# One followed series or person.
+struct ActivityFollowRef {
+  # What it is followed as.
+  kind @0 :ActivityFollowKind;
+  # The library's series or person id, as events carry it.
+  id @1 :Text;
+}
+
+# Sets how far a patron is in an edition.
+struct PositionSet {
+  # The book. An edition is the clearest name; for a work, the host takes the
+  # edition the patron last played, or else its first.
+  book @0 :BookRef;
+  # Milliseconds from the start of the library's copy.
+  positionMs @1 :UInt64;
+  # When the patron got there; 0 or a time in the future means now.
+  changedAtUnixMs @2 :UInt64 $optional;
+}
+
+# Marks a book finished, or not finished again.
+struct FinishedSet {
+  # The book.
+  book @0 :BookRef;
+  # Whether the patron finished it.
+  finished @1 :Bool;
+  # When that changed; 0 or a time in the future means now.
+  changedAtUnixMs @2 :UInt64 $optional;
+}
+
+# Puts a book on a shelf, or takes it off.
+struct ReadingStatusSet {
+  # The book.
+  book @0 :BookRef;
+  # The shelf; `none` takes the book off every shelf, and `unknown` is
+  # refused. `read` also marks the book finished.
+  status @1 :ReadingStatus;
+  # The day the patron started, `YYYY-MM-DD`; absent keeps the one stored.
+  startedOn @2 :Text $optional;
+  # The day the patron finished, `YYYY-MM-DD`; absent keeps the one stored.
+  finishedOn @3 :Text $optional;
+  # When that changed; 0 or a time in the future means now.
+  changedAtUnixMs @4 :UInt64 $optional;
+}
+
+# Rates a book in stars: 0.5 to 5 in half steps. A rating left out is kept; at
+# least one is set.
+struct RatingSet {
+  # The book.
+  book @0 :BookRef;
+  # The book overall.
+  overall @1 :Float64 $optional;
+  # The narration.
+  performance @2 :Float64 $optional;
+  # The story.
+  story @3 :Float64 $optional;
+  # When the patron rated it; 0 or a time in the future means now.
+  changedAtUnixMs @4 :UInt64 $optional;
+}
+
+# Writes a patron's review. It stays in the library: a plugin can never turn
+# on "Also post on" for a store.
+struct ReviewSet {
+  # The book.
+  book @0 :BookRef;
+  # Headline, plain text, at most `maxReviewTitleBytes`.
+  title @1 :Text $optional;
+  # The review, plain text, at most `maxReviewTextBytes`.
+  text @2 :Text;
+  # When the patron wrote it; 0 or a time in the future means now.
+  changedAtUnixMs @3 :UInt64 $optional;
+}
+
+# Removes a patron's ratings or review of a book.
+struct ActivityRemove {
+  # The book.
+  book @0 :BookRef;
+  # When it was removed; 0 or a time in the future means now.
+  changedAtUnixMs @1 :UInt64 $optional;
+}
+
+# One change to what a patron does.
+struct ActivityChange {
+  union {
+    # Wish for a book (`activity.wishlist:write`).
+    addWish @0 :WishAdd;
+    # Stop wishing for a book (`activity.wishlist:write`).
+    removeWish @1 :BookRef;
+    # Follow a series, author or narrator (`activity.follows:write`).
+    addFollow @2 :ActivityFollowRef;
+    # Stop following one (`activity.follows:write`).
+    removeFollow @3 :ActivityFollowRef;
+    # Set how far the patron is (`activity.progress:write`).
+    setPosition @4 :PositionSet;
+    # Mark a book finished or not (`activity.progress:write`).
+    setFinished @5 :FinishedSet;
+    # Put a book on a shelf (`activity.progress:write`).
+    setReadingStatus @6 :ReadingStatusSet;
+    # Rate a book (`activity.ratings:write`).
+    setRating @7 :RatingSet;
+    # Remove the ratings of a book (`activity.ratings:write`).
+    removeRating @8 :ActivityRemove;
+    # Write a review (`activity.reviews:write`).
+    setReview @9 :ReviewSet;
+    # Remove a review (`activity.reviews:write`).
+    removeReview @10 :ActivityRemove;
+  }
+}
+
+# Params of `Activity.change`.
+struct ActivityEdit {
+  # The patron to act for, as events and `Patrons` name them. A patron that is
+  # disabled or does not exist is refused.
+  patronId @0 :Text;
+  # The change.
+  change @1 :ActivityChange;
+}
+
+# What came of a change.
+enum ActivityOutcome {
+  # The library stored it and published its event.
+  saved @0;
+  # The library already held that value.
+  unchanged @1;
+  # The library holds a newer change, which stays.
+  outdated @2;
+}
+
+# Success payload of `Activity.change`.
+struct ActivityChanged {
+  # What came of it.
+  outcome @0 :ActivityOutcome;
+}
+
+# Result union of `Activity.change`. A book, series or person the library does
+# not know, or the patron may not see, is `not_found`, as is an unknown
+# patron; a disabled patron is `forbidden`.
+struct ActivityChangeReply {
+  union {
+    # What came of the change.
+    ok @0 :ActivityChanged;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# Params of `Activity.list`.
+struct ActivityQuery {
+  # The kind of entry.
+  kind @0 :ActivityKind;
+  # Only this patron's entries. Needs the kind's `.identity` scope.
+  patronId @1 :Text $optional;
+  # Only entries about this work (`ActivityPage` entries carry the id); not
+  # for follows.
+  workId @2 :Text $optional;
+  # `ActivityPage.cursor` of the page before; absent starts over.
+  cursor @3 :Text $optional;
+  # Most entries to return, at most `maxActivityPage`; 0 means that many.
+  limit @4 :UInt32 $optional;
+}
+
+# An open wish.
+struct WishEntry {
+  # Who wishes; absent without `activity.wishlist.identity:read`, and for a
+  # wish of the library's own.
+  patronId @0 :Text $optional;
+  # The library's work id.
+  workId @1 :Text;
+  # The edition wished for, when the wish names one.
+  editionId @2 :Text $optional;
+  # The book's title.
+  title @3 :Text;
+  # Its authors, comma-separated.
+  authors @4 :Text $optional;
+  # Its Audible ASIN.
+  asin @5 :Text $optional;
+  # Its ISBN.
+  isbn @6 :Text $optional;
+  # When the wish was made.
+  createdAtUnixMs @7 :UInt64;
+}
+
+# A follow.
+struct FollowEntry {
+  # Who follows; absent without `activity.follows.identity:read`, and for a
+  # follow of the library's own.
+  patronId @0 :Text $optional;
+  # What is followed.
+  follow @1 :ActivityFollowRef;
+  # Its name.
+  name @2 :Text;
+  # When the follow was made.
+  createdAtUnixMs @3 :UInt64;
+}
+
+# How far a patron is in one edition.
+struct ProgressEntry {
+  # Who; absent without `activity.progress.identity:read`.
+  patronId @0 :Text $optional;
+  # The edition's work; absent only while the edition moves between works.
+  workId @1 :Text $optional;
+  # The edition.
+  editionId @2 :Text;
+  # Milliseconds from the start of the library's copy.
+  positionMs @3 :UInt64;
+  # The copy's length in milliseconds, when known.
+  durationMs @4 :UInt64 $optional;
+  # Whether they reached its end.
+  finished @5 :Bool;
+  # When it last changed.
+  changedAtUnixMs @6 :UInt64;
+}
+
+# The shelf a book is on for a patron.
+struct ReadingStatusEntry {
+  # Who; absent without `activity.progress.identity:read`.
+  patronId @0 :Text $optional;
+  # The book.
+  workId @1 :Text;
+  # The shelf; `none` when it is on none.
+  status @2 :ReadingStatus;
+  # Whether they finished the book.
+  finished @3 :Bool;
+  # The day they started, `YYYY-MM-DD`.
+  startedOn @4 :Text $optional;
+  # The day they finished, `YYYY-MM-DD`.
+  finishedOn @5 :Text $optional;
+  # When any of these last changed.
+  changedAtUnixMs @6 :UInt64;
+}
+
+# A patron's ratings of a book, in stars.
+struct RatingEntry {
+  # Who; absent without `activity.ratings.identity:read`.
+  patronId @0 :Text $optional;
+  # The book.
+  workId @1 :Text;
+  # The book overall.
+  overall @2 :Float64 $optional;
+  # The narration.
+  performance @3 :Float64 $optional;
+  # The story.
+  story @4 :Float64 $optional;
+  # When they last changed.
+  changedAtUnixMs @5 :UInt64;
+}
+
+# That a patron reviewed a book. The words stay in the library.
+struct ReviewEntry {
+  # Who; absent without `activity.reviews.identity:read`.
+  patronId @0 :Text $optional;
+  # The book.
+  workId @1 :Text;
+  # When the review last changed.
+  changedAtUnixMs @2 :UInt64;
+}
+
+# One entry of an `ActivityPage`; its member matches the kind asked for.
+struct ActivityEntry {
+  union {
+    # `ActivityKind.wish`.
+    wish @0 :WishEntry;
+    # `ActivityKind.follow`.
+    follow @1 :FollowEntry;
+    # `ActivityKind.progress`.
+    progress @2 :ProgressEntry;
+    # `ActivityKind.readingStatus`.
+    readingStatus @3 :ReadingStatusEntry;
+    # `ActivityKind.rating`.
+    rating @4 :RatingEntry;
+    # `ActivityKind.review`.
+    review @5 :ReviewEntry;
+  }
+}
+
+# Success payload of `Activity.list`.
+struct ActivityPage {
+  # The entries, in a stable order that says nothing about who they belong to.
+  entries @0 :List(ActivityEntry);
+  # Pass it to read the next page; absent on the last one.
+  cursor @1 :Text $optional;
+}
+
+# Result union of `Activity.list`.
+struct ActivityListReply {
+  union {
+    # One page.
+    ok @0 :ActivityPage;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# Params of `Patrons.list`.
+struct PatronListParams {
+  # `PatronPage.cursor` of the page before; absent starts over.
+  cursor @0 :Text $optional;
+  # Most patrons to return, at most `maxActivityPage`; 0 means that many.
+  limit @1 :UInt32 $optional;
+}
+
+# One patron of the library.
+struct PatronEntry {
+  # Their id, as events and `Activity` name them.
+  patronId @0 :Text;
+  # The name the library shows for them.
+  name @1 :Text;
+}
+
+# Success payload of `Patrons.list`.
+struct PatronPage {
+  # Active patrons, in id order.
+  patrons @0 :List(PatronEntry);
+  # Pass it to read the next page; absent on the last one.
+  cursor @1 :Text $optional;
+}
+
+# Result union of `Patrons.list`.
+struct PatronListReply {
+  union {
+    # One page.
+    ok @0 :PatronPage;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# Params of `Patrons.linkUrl`.
+struct PatronLinkParams {
+  # The outside account's own id, such as a Discord user id; at most
+  # `maxPatronExternalIdBytes`. The patron never sees it.
+  externalId @0 :Text;
+  # How the patron knows that account, such as a user name; at most
+  # `maxPatronLinkLabelBytes`. Shown where they confirm.
+  label @1 :Text;
+}
+
+# Success payload of `Patrons.linkUrl`.
+struct PatronLinkUrl {
+  # The address to hand to the person, privately: whoever opens it first and
+  # signs in is linked. It works once.
+  url @0 :Text;
+  # When it stops working.
+  expiresAtUnixMs @1 :UInt64;
+}
+
+# Result union of `Patrons.linkUrl`; `unavailable` while the library has no
+# address patrons can open.
+struct PatronLinkUrlReply {
+  union {
+    # The address.
+    ok @0 :PatronLinkUrl;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# Success payload of `Patrons.linked`.
+struct PatronLinked {
+  # The linked patron; absent when the account is linked to nobody, or to a
+  # patron who is disabled.
+  patronId @0 :Text $optional;
+}
+
+# Result union of `Patrons.linked`.
+struct PatronLinkedReply {
+  union {
+    # The link, or none.
+    ok @0 :PatronLinked;
     # Typed failure; `code` is a `PluginErrorCode` wire string.
     err @1 :PluginError;
   }

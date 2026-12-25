@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { LIBRARY_PARAMS } from "./libraryAddress";
 import {
+  OBSERVABILITY_PARAMS,
   bookHomeView,
   invitationAddress,
   entityFromPath,
@@ -54,6 +56,12 @@ describe("syncUrlToView", () => {
   it("leaves the choices of Stats behind on another page", () => {
     expect(syncFrom("/stats", "?tab=you&period=month&rank=run", "library")).toBe("/library");
     expect(syncFrom("/", "?tab=you", "stats")).toBe("/stats?tab=you");
+  });
+
+  it("names nothing on two pages, so each keeps all of its own address", () => {
+    expect(OBSERVABILITY_PARAMS.filter((name) => LIBRARY_PARAMS.includes(name))).toEqual([]);
+    expect(syncFrom("/", "?show=all", "library")).toBe("/library?show=all");
+    expect(syncFrom("/", "?signal=spans", "observability")).toBe("/observability?signal=spans");
   });
 });
 
@@ -132,6 +140,7 @@ describe("keepsAddressAcrossSignIn", () => {
     expect(keepsAddressAcrossSignIn("approve")).toBe(true);
     expect(keepsAddressAcrossSignIn("clerk-approve")).toBe(true);
     expect(keepsAddressAcrossSignIn("player-approve")).toBe(true);
+    expect(keepsAddressAcrossSignIn("connect-account")).toBe(true);
     expect(keepsAddressAcrossSignIn("link-callback")).toBe(true);
     expect(keepsAddressAcrossSignIn("callback")).toBe(false);
     expect(keepsAddressAcrossSignIn("clerk-callback")).toBe(false);

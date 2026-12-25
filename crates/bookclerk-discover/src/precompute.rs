@@ -9682,6 +9682,7 @@ mod tests {
                     notify: Some(true),
                     wish_track: None,
                 },
+                bookclerk_library::ChangeOrigin::Patron,
             )
             .await
             .unwrap()
@@ -9903,7 +9904,15 @@ mod tests {
                 notify: Some(true),
                 wish_track: None,
             };
-            library.set_follow(&subject, None, &choice).await.unwrap();
+            library
+                .set_follow(
+                    &subject,
+                    None,
+                    &choice,
+                    bookclerk_library::ChangeOrigin::Patron,
+                )
+                .await
+                .unwrap();
             let followed = followed_listings(&library, &subject).await.unwrap();
             let origins: Vec<&str> = followed.iter().map(|f| f.origin.as_str()).collect();
             assert_eq!(origins, [expected]);

@@ -201,20 +201,58 @@ run(["fmt", "--check", path.join(fixtures, "fmt-full/plugin.toml")], false);
 {
   const { requiresEveryScope } = await import("../dist/tools/validate.js");
   const row = (required) => ({ type: "demo", required });
-  for (const [events, warns] of [
+  for (const [events, warns, bindings] of [
     [undefined, false],
     [{ consumers: [row(true)] }, false],
     [{ consumers: [row(true)], producers: [row(true)] }, true],
     [{ consumers: [row(true)], producers: [row(false)] }, false],
     [{ consumers: [{ ...row(true), identity: { required: true } }] }, true],
     [{ consumers: [{ ...row(true), identity: {} }] }, false],
+    [undefined, true, { patrons: { access: ["read", "write"], required: true } }],
+    [undefined, false, { patrons: { access: ["write"], required: true } }],
+    [
+      undefined,
+      false,
+      { activity: { follows: { access: ["read"], required: true, identity: {} } } },
+    ],
   ]) {
-    if (requiresEveryScope({ events }) !== warns) {
-      console.error(`FAIL requiresEveryScope(${JSON.stringify(events)}) should be ${warns}`);
+    if (requiresEveryScope({ events, bindings }) !== warns) {
+      console.error(
+        `FAIL requiresEveryScope(${JSON.stringify({ events, bindings })}) should be ${warns}`,
+      );
       process.exit(1);
     }
   }
   console.log("ok required scopes warning");
+}
+
+// `check` compares the calls on env.ACTIVITY and env.PATRONS with the manifest.
+{
+  const { parse } = await import("smol-toml");
+  const { bindingWarnings } = await import("../dist/tools/binding-scan.js");
+  const { formatManifest } = await import("../dist/tools/format.js");
+  const { validateManifest } = await import("../dist/tools/validate.js");
+  const base = JSON.parse(fs.readFileSync(path.join(fixtures, "manifest-cases.json"), "utf8"));
+  const doc = JSON.parse(fs.readFileSync(path.join(fixtures, "binding-scan-cases.json"), "utf8"));
+  for (const c of doc.cases) {
+    const m = parse(`${base.prelude}${base.top}\n${base.base_tables}\n${c.tables}`);
+    validateManifest(m);
+    for (const [language, source] of [
+      ["js", c.js],
+      ["python", c.py],
+    ]) {
+      const got = JSON.stringify(bindingWarnings(m, [{ language, source }]));
+      if (got !== JSON.stringify(c.warnings)) {
+        console.error(`FAIL binding scan ${JSON.stringify(c.name)} in ${language}: got ${got}`);
+        process.exit(1);
+      }
+    }
+    if (JSON.stringify(parse(formatManifest(m)).bindings) !== JSON.stringify(m.bindings)) {
+      console.error(`FAIL format drops [bindings] of ${JSON.stringify(c.name)}`);
+      process.exit(1);
+    }
+  }
+  console.log(`ok ${doc.cases.length} shared binding scan cases`);
 }
 
 // Table settings: the TS checker refuses the declarations the Rust schema

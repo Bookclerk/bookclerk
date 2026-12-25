@@ -32,6 +32,7 @@ from ._abi import (
     MAX_WEBHOOK_NAME_BYTES,
     MAX_WEBHOOK_RESPONSE_MS,
 )
+from ._binding_scan import binding_warnings
 from ._manifest_format import format_manifest
 from ._toml_exact import read_manifest_text
 from .path_guard import (
@@ -2134,6 +2135,7 @@ def validate_manifest(m: dict[str, Any]) -> None:
     _validate_bindings(m)
     _validate_triggers(m)
     _validate_event_tables(m)
+    _validate_binding_rows(m)
     _validate_queues(m)
     _validate_kv_namespaces(m)
 
@@ -2404,6 +2406,12 @@ def _validate_bindings(m: dict[str, Any]) -> None:
         named.append(("notifications", "NOTIFY", 0))
     if (m.get("ai") or {}).get("calls") or []:
         named.append(("ai", "AI", 0))
+    asked = m.get("bindings")
+    if isinstance(asked, dict):
+        if asked.get("activity"):
+            named.append(("bindings.activity", "ACTIVITY", 0))
+        if asked.get("patrons"):
+            named.append(("bindings.patrons", "PATRONS", 0))
     if m.get("webhooks") or []:
         named.append(("webhooks", "WEBHOOKS", 0))
     for index, kv in enumerate(m.get("kv_namespaces") or []):
@@ -2537,7 +2545,7 @@ def _validate_scope_reason(field: str, row: dict[str, Any]) -> None:
 
 
 def _requires_every_scope(m: dict[str, Any]) -> bool:
-    """Say whether every ``[events]`` request is marked required.
+    """Say whether every ``[events]`` and ``[bindings]`` request is marked required.
 
     Args:
         m: A validated manifest.
@@ -2549,8 +2557,127 @@ def _requires_every_scope(m: dict[str, Any]) -> bool:
     """
     events = m.get("events") or {}
     rows = [*(events.get("consumers") or []), *(events.get("producers") or [])]
-    rows += [row["identity"] for row in rows if "identity" in row]
+    bindings = [row for _, row in _binding_rows(m)]
+    rows += [row["identity"] for row in [*rows, *bindings] if "identity" in row]
+    rows += [row for row in bindings for _ in row["access"]]
     return len(rows) > 1 and all(row.get("required") is True for row in rows)
+
+
+ACTIVITY_PARTS = ("wishlist", "follows", "progress", "ratings", "reviews")
+"""The parts of ``env.ACTIVITY``, in the order the consent screen shows them."""
+
+
+def _binding_rows(m: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    """List the ``[bindings]`` rows of a validated manifest.
+
+    Args:
+        m: A validated manifest.
+
+    Returns:
+        The consent area of each row, such as ``activity.wishlist``, with the
+        row.
+    """
+    bindings = m.get("bindings") or {}
+    activity = bindings.get("activity") or {}
+    rows = [(f"activity.{part}", activity[part]) for part in ACTIVITY_PARTS if part in activity]
+    if "patrons" in bindings:
+        rows.append(("patrons", bindings["patrons"]))
+    return rows
+
+
+def binding_scopes(m: dict[str, Any]) -> list[str]:
+    """Name the scopes the ``[bindings]`` rows ask for.
+
+    Asking who entries belong to is not among them.
+
+    Args:
+        m: A validated manifest.
+
+    Returns:
+        Scope names such as ``activity.wishlist:write``, in manifest order.
+
+    Examples:
+        >>> binding_scopes({"bindings": {"patrons": {"access": ["read"]}}})
+        ['patrons:read']
+    """
+    return [
+        f"{area}:{access}"
+        for area, row in _binding_rows(m)
+        for access in ("read", "write")
+        if access in row["access"]
+    ]
+
+
+def _validate_binding_row(field: str, row: Any, identity: bool) -> None:
+    """Validate one ``[bindings]`` row.
+
+    Args:
+        field: Table path for the error message.
+        row: The row.
+        identity: Whether the row may have an ``identity`` table.
+
+    Raises:
+        ValueError: Naming the first bad field.
+    """
+    if not isinstance(row, dict):
+        raise ValueError(f"{field} must be a table")
+    known = ("access", "required", "reason", *(("identity",) if identity else ()))
+    for key in row:
+        if key not in known:
+            raise ValueError(f"{field} has an unknown field `{key}`")
+    access = row.get("access")
+    if (
+        not isinstance(access, list)
+        or not access
+        or any(kind not in ("read", "write") for kind in access)
+        or len(set(access)) != len(access)
+    ):
+        raise ValueError(f"{field}.access must list `read`, `write` or both, each once")
+    _validate_scope_reason(field, row)
+    if "identity" not in row:
+        return
+    who = row["identity"]
+    if not isinstance(who, dict):
+        raise ValueError(f"{field}.identity must be a table")
+    for key in who:
+        if key not in ("required", "reason"):
+            raise ValueError(f"{field}.identity has an unknown field `{key}`")
+    if "read" not in access:
+        raise ValueError(
+            f"{field}.identity is about what `read` looks up, and access does not list it"
+        )
+    _validate_scope_reason(f"{field}.identity", who)
+
+
+def _validate_binding_rows(m: dict[str, Any]) -> None:
+    """Validate ``[bindings]`` as the host does.
+
+    Args:
+        m: Manifest under validation.
+
+    Raises:
+        ValueError: Naming the first bad row.
+    """
+    table = "plugin.toml: bindings"
+    if "bindings" not in m:
+        return
+    bindings = m["bindings"]
+    if not isinstance(bindings, dict):
+        raise ValueError(f"{table} must be a table")
+    for key in bindings:
+        if key not in ("activity", "patrons"):
+            raise ValueError(f"{table} has an unknown field `{key}`")
+    activity = bindings.get("activity", {})
+    if not isinstance(activity, dict):
+        raise ValueError(f"{table}.activity must be a table")
+    for key in activity:
+        if key not in ACTIVITY_PARTS:
+            raise ValueError(f"{table}.activity has an unknown field `{key}`")
+    for part in ACTIVITY_PARTS:
+        if part in activity:
+            _validate_binding_row(f"{table}.activity.{part}", activity[part], True)
+    if "patrons" in bindings:
+        _validate_binding_row(f"{table}.patrons", bindings["patrons"], False)
 
 
 def _event_identity_fields(event_type: str) -> tuple[str, ...]:
@@ -3577,6 +3704,25 @@ def _collect_author_module_keys(modules_dir: Path) -> set[str]:
     return found
 
 
+def _author_sources(modules_dir: Path) -> list[tuple[str, str]]:
+    """Read the plugin's own JavaScript and Python modules.
+
+    Args:
+        modules_dir: Absolute modules directory.
+
+    Returns:
+        The language (``js`` or ``python``) and text of each module.
+    """
+    languages = {".js": "js", ".mjs": "js", ".py": "python"}
+    sources = []
+    for key in sorted(_collect_author_module_keys(modules_dir)):
+        language = languages.get(Path(key).suffix.lower())
+        if language is not None:
+            text = (modules_dir / key).read_text(encoding="utf-8", errors="replace")
+            sources.append((language, text))
+    return sources
+
+
 def _sdk_workerd_embed_src() -> Path:
     return cli_user_path(Path(__file__).parent) / "workerd.py"
 
@@ -3682,9 +3828,9 @@ def check_plugin(plugin_dir: Path) -> str:
     validate_manifest(m)
     if _requires_every_scope(m):
         print(
-            "warning: plugin.toml says the plugin cannot run without any of its [events] rows, "
-            "so an Administrator can only accept them all or leave the plugin off. Mark only "
-            "the ones it cannot do without as `required`.",
+            "warning: plugin.toml says the plugin cannot run without any of its [events] and "
+            "[bindings] rows, so an Administrator can only accept them all or leave the plugin "
+            "off. Mark only the ones it cannot do without as `required`.",
             file=sys.stderr,
         )
     if m.get("logo") is not None:
@@ -3719,6 +3865,8 @@ def check_plugin(plugin_dir: Path) -> str:
             src = main.read_text(encoding="utf-8")
             check_main_module_source(main.name, src, entrypoints, "js")
         _enforce_workerd_load_set(m, modules_dir)
+        for warning in binding_warnings(m, _author_sources(modules_dir)):
+            print(warning, file=sys.stderr)
     elif runtime == "native":
         cmd = Path(m["command"])
         resolved = cli_user_path(cmd) if cmd.is_absolute() else resolve_under(root, cmd)

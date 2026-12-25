@@ -435,6 +435,18 @@ export type {
   WebhooksBinding,
 } from "./env.js";
 export type {
+  ActivityBinding,
+  ActivityEntries,
+  ActivityListOptions,
+  FollowsActivity,
+  ForPatron,
+  PatronsBinding,
+  ProgressActivity,
+  RatingsActivity,
+  ReviewsActivity,
+  WishlistActivity,
+} from "./activity.js";
+export type {
   OriginBinding,
   OriginConnectOptions,
   OriginConnectResult,

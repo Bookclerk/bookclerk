@@ -46,11 +46,6 @@ paths = [
     "crates/bookclerk-plugin-abi/schema/plugin_host.capnp",
 ]
 
-# The vendored tokenizer sources the crate's build script compiles.
-[[embed]]
-package = "bookclerk-sentencepiece"
-paths = ["third_party/sentencepiece-lite/**"]
-
 # The packaging tests check the installed files and the commands against the
 # packages that carry them. Building and installing the packages is
 # desktop-packages.yml's.
@@ -353,6 +348,8 @@ paths = [
     "fuzz/oracles/account_mail_request.rs",
     "fuzz/corpus/password_reset_request/**",
     "fuzz/oracles/password_reset_request.rs",
+    "fuzz/corpus/connected_services_request/**",
+    "fuzz/oracles/connected_services_request.rs",
 ]
 
 # The control plane's request, plan and linked-page oracles, shared the
@@ -475,7 +472,7 @@ paths = [
 
 [[test_input]]
 package = "bookclerk-workerd"
-# The bridge_error, bucket_request, metrics_data_point, workerd_control, socket_broker, socket_route, webhook_route,
+# The bridge_error, bucket_request, metrics_data_point, workerd_control, socket_broker, socket_route, activity_route, webhook_route,
 # webhook_request, egress_relay_head, egress_starttls_frames and egress_bridge oracles are shared with the replay tests through `#[path]`;
 # the egress_bridge replay compares its result with the SDK's committed
 # vectors.
@@ -500,6 +497,8 @@ paths = [
     "fuzz/oracles/socket_broker.rs",
     "fuzz/corpus/socket_route/**",
     "fuzz/oracles/socket_route.rs",
+    "fuzz/corpus/activity_route/**",
+    "fuzz/oracles/activity_route.rs",
     "fuzz/corpus/webhook_route/**",
     "fuzz/oracles/webhook_route.rs",
     "fuzz/corpus/webhook_request/**",
@@ -604,6 +603,14 @@ paths = [
     "crates/bookclerk-plugins/platform/ai-embedder/tests/support/**",
     "crates/bookclerk-plugins/platform/ai-embedder/tests/fixtures/**",
     "crates/bookclerk-sentencepiece/tests/fixtures/**",
+]
+
+[[test_input]]
+package = "bookclerk-sentencepiece"
+# The tokenizer oracle is shared with the replay test through `#[path]`.
+paths = [
+    "fuzz/corpus/sentencepiece_model/**",
+    "fuzz/oracles/sentencepiece_model.rs",
 ]
 
 [[test_input]]
@@ -938,9 +945,8 @@ paths = [
     "ui/package-lock.json",
     "ui/vite.config.ts",
     "ui/public/fonts/OFL-*",
-    "third_party/sentencepiece-lite/**/LICENSE",
+    "crates/bookclerk-sentencepiece/LICENSE",
     "crates/bookclerk-workerd/workerd-pin.json",
-    "crates/bookclerk-onnxruntime/onnxruntime-pin.json",
 ]
 checks = ["license_notices"]
 
@@ -1218,8 +1224,3 @@ paths = [
 package = "bookclerk-config"
 reference = ".git"
 reason = "build.rs reads the checkout's commit for diagnostics reports (rerun-if-changed on .git/HEAD); no test reads it"
-
-[[reviewed]]
-package = "bookclerk-plugin-ai-embedder"
-reference = "target"
-reason = "the pinned ONNX Runtime library the tests load is downloaded under the target directory, not read from the repository"

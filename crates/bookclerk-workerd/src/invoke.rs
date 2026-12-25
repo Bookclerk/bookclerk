@@ -1209,6 +1209,7 @@ mod tests {
     /// Interfaces the host serves to the guest, or that move over a channel of
     /// their own; everything else a guest exports is called over `/invoke`.
     const NOT_INVOKED: &[&str] = &[
+        "Activity",
         "AiRunner",
         "ByteSource",
         "Cancellation",
@@ -1219,6 +1220,7 @@ mod tests {
         "MetricsDataset",
         "NotificationRaiser",
         "Origin",
+        "Patrons",
         "ProgressSink",
         "Sockets",
         "Source",

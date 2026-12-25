@@ -12,8 +12,7 @@
 //! Raises are rate-limited per session ([`RAISES_PER_MINUTE`]).
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use bookclerk_library::notifications::{fields_text, qualified_plugin_type, NewNotification};
@@ -24,6 +23,7 @@ use bookclerk_plugin_abi::{
     NotifyRaised, PluginError,
 };
 
+use crate::call_window::CallWindow;
 use crate::PluginManifest;
 
 /// Plugin ABI result (the wire error the guest receives).
@@ -31,9 +31,6 @@ type Result<T> = std::result::Result<T, PluginError>;
 
 /// Raises one session may make in a rolling minute.
 pub const RAISES_PER_MINUTE: usize = 30;
-
-/// The window [`RAISES_PER_MINUTE`] counts over.
-const RAISE_WINDOW: Duration = Duration::from_secs(60);
 
 /// What the manifest declares about one type.
 #[derive(Debug, Clone)]
@@ -44,31 +41,6 @@ struct DeclaredType {
     severity: NotificationSeverity,
     /// Title shown on every notification of the type.
     title: String,
-}
-
-/// Raise times of the current window, oldest first.
-#[derive(Debug, Default)]
-struct RaiseWindow {
-    /// When each counted raise happened.
-    at: std::collections::VecDeque<Instant>,
-}
-
-impl RaiseWindow {
-    /// Counts a raise at `now`, or refuses it when the window is full.
-    fn admit(&mut self, now: Instant) -> bool {
-        while self
-            .at
-            .front()
-            .is_some_and(|t| now.duration_since(*t) >= RAISE_WINDOW)
-        {
-            self.at.pop_front();
-        }
-        if self.at.len() >= RAISES_PER_MINUTE {
-            return false;
-        }
-        self.at.push_back(now);
-        true
-    }
 }
 
 /// Host-owned facts a session needs to hand a guest a `NOTIFY` binding.
@@ -85,7 +57,7 @@ pub struct NotifyOutbox {
     /// Queue limits the send jobs are admitted under.
     limits: NotifyQueueLimits,
     /// Raise times shared by every open of the session.
-    window: Arc<Mutex<RaiseWindow>>,
+    window: CallWindow,
 }
 
 impl NotifyOutbox {
@@ -129,7 +101,7 @@ impl NotifyOutbox {
             plugin_key: plugin_key.to_string(),
             types: Arc::new(types),
             limits,
-            window: Arc::new(Mutex::new(RaiseWindow::default())),
+            window: CallWindow::new(RAISES_PER_MINUTE),
         })
     }
 
@@ -243,13 +215,7 @@ impl OutboxNotificationRaiser {
     ///
     /// `rate_limited` when the window is full.
     fn admit(&self) -> Result<()> {
-        let admitted = self
-            .outbox
-            .window
-            .lock()
-            .map(|mut window| window.admit(Instant::now()))
-            .unwrap_or(false);
-        if admitted {
+        if self.outbox.window.admit() {
             Ok(())
         } else {
             Err(PluginError::rate_limited(
@@ -447,16 +413,5 @@ title = "New episode"
             .await
             .unwrap_err();
         assert_eq!(err.code, PluginErrorCode::RateLimited);
-    }
-
-    #[test]
-    fn the_window_admits_a_minutes_worth_then_refuses_until_it_slides() {
-        let mut window = RaiseWindow::default();
-        let start = Instant::now();
-        for _ in 0..RAISES_PER_MINUTE {
-            assert!(window.admit(start));
-        }
-        assert!(!window.admit(start + Duration::from_secs(59)));
-        assert!(window.admit(start + RAISE_WINDOW));
     }
 }

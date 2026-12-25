@@ -15,6 +15,7 @@ mod account_mail_tests;
 mod entity_identity_tests;
 mod notifications_tests;
 mod paging_tests;
+mod patron_activity_tests;
 mod personal_events_tests;
 mod recovery_codes_tests;
 mod recovery_requests_tests;

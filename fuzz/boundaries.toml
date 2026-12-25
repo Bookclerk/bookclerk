@@ -477,6 +477,13 @@ input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.activity_route]
+crate = "bookclerk-workerd"
+boundary = "A workerd plugin's env.ACTIVITY and env.PATRONS calls: the /activity/<op> and /patrons/<op> JSON bodies"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.webhook_route]
 crate = "bookclerk-workerd"
 boundary = "A workerd isolate's env.WEBHOOKS calls on the granted reverse channel: the POST /webhooks/<op> JSON body for url, pull and ack"
@@ -995,6 +1002,13 @@ input_from = "Administrator, Owner or operator (settings); anyone who can reach 
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.connected_services_request]
+crate = "bookclerk-library"
+boundary = "What a patron's browser sends the connected services routes: a link address's one-time token from POST /api/me/connected-services/pending and /confirm, and the link to end from /remove"
+input_from = "signed-in user"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.password_reset_request]
 crate = "bookclerk-library"
 boundary = "Self-service password reset: the address from POST /api/auth/password-reset, a link's token from /check and /passkey, and the finish body (token, new password, authenticator code or passkey assertion) from /finish"
@@ -1141,6 +1155,13 @@ artifacts = ["bookclerk"]
 [targets.model_pack]
 crate = "bookclerk-model-pack"
 boundary = "Embedding model files in the embedder plugin's data directory: the model description (model.json) and the token-row packs"
+input_from = "store"
+side = "guest"
+artifacts = ["bookclerk"]
+
+[targets.sentencepiece_model]
+crate = "bookclerk-sentencepiece"
+boundary = "The embedder plugin's tokenizer: a tokenizer file, and the book descriptions and search queries it is given"
 input_from = "store"
 side = "guest"
 artifacts = ["bookclerk"]

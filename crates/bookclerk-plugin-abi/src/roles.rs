@@ -6,21 +6,22 @@ use std::pin::Pin;
 use tokio::io::AsyncRead;
 
 use crate::generated::{
-    AiModelList, AiRunOk, AiRunParams, AuthenticateUserParams, CatalogDetailParams, CatalogHit,
-    CliInvokeParams, CliInvokeResult, CliSchema, DatabaseAdapterConfig, DeprovisionRequest,
-    DownloadResult, EntityListing, EventAckParams, EventPollParams, ExpandCandidatesParams,
-    ExternalUser, FeedList, FeedPage, FetchTitleParams, IngressHealth, Invocation,
-    ListContributorParams, ListDealsParams, ListSeriesParams, ListWantedTitlesParams,
-    ListeningProgress, ListeningSessionsParams, ListeningSessionsResult, LoginCompleteParams,
-    LoginParams, LoginResult, LoginStartResult, MediaDownloadParams, MetadataChapters,
-    MetadataChaptersParams, MetadataEditions, MetadataEditionsParams, MetadataFileParseParams,
-    MetadataFileParsed, MetadataFileRenderParams, MetadataFileRendered, MetadataLookupParams,
-    MetadataPassages, MetadataPassagesParams, MetadataPerson, MetadataPersonParams, MetadataRecord,
-    MetadataSearchParams, NotifyRaiseParams, NotifyRaised, NotifySendParams, NotifySent,
-    NotifyValidateParams, NotifyValidated, ObservabilityBatch, ObservabilityHotReply,
-    ObservabilityHotRequest, ObservabilityOutcome, ObservabilityQuery, ObservabilityRows,
-    OriginHeader, PluginEvent, ProvisionRequest, Provisioned, PublishOk, PurchaseHint,
-    PurchaseHintParams, PurchaseHintResult, PurchaseHintsParams, QualityOffersParams,
+    ActivityChanged, ActivityEdit, ActivityPage, ActivityQuery, AiModelList, AiRunOk, AiRunParams,
+    AuthenticateUserParams, CatalogDetailParams, CatalogHit, CliInvokeParams, CliInvokeResult,
+    CliSchema, DatabaseAdapterConfig, DeprovisionRequest, DownloadResult, EntityListing,
+    EventAckParams, EventPollParams, ExpandCandidatesParams, ExternalUser, FeedList, FeedPage,
+    FetchTitleParams, IngressHealth, Invocation, ListContributorParams, ListDealsParams,
+    ListSeriesParams, ListWantedTitlesParams, ListeningProgress, ListeningSessionsParams,
+    ListeningSessionsResult, LoginCompleteParams, LoginParams, LoginResult, LoginStartResult,
+    MediaDownloadParams, MetadataChapters, MetadataChaptersParams, MetadataEditions,
+    MetadataEditionsParams, MetadataFileParseParams, MetadataFileParsed, MetadataFileRenderParams,
+    MetadataFileRendered, MetadataLookupParams, MetadataPassages, MetadataPassagesParams,
+    MetadataPerson, MetadataPersonParams, MetadataRecord, MetadataSearchParams, NotifyRaiseParams,
+    NotifyRaised, NotifySendParams, NotifySent, NotifyValidateParams, NotifyValidated,
+    ObservabilityBatch, ObservabilityHotReply, ObservabilityHotRequest, ObservabilityOutcome,
+    ObservabilityQuery, ObservabilityRows, OriginHeader, PatronLinkParams, PatronLinkUrl,
+    PatronListParams, PatronPage, PluginEvent, ProvisionRequest, Provisioned, PublishOk,
+    PurchaseHint, PurchaseHintParams, PurchaseHintResult, PurchaseHintsParams, QualityOffersParams,
     QualityOffersResult, ReadFeedParams, ReadPersonalStateParams, ReadPersonalStateResult,
     RefreshCredentialsParams, RefreshCredentialsResult, RevokeAccountParams, ScanLibraryParams,
     ScanPage, ScanParams, SearchCatalogParams, SignInRequest, SignInResponse, SocketClosed,
@@ -816,6 +817,41 @@ pub trait WebhookHandler {
     async fn respond(&self, _request: WebhookRequest) -> Result<WebhookResponse> {
         Err(PluginError::unsupported("respond"))
     }
+}
+
+/// What patrons do with books, granted on [`Bindings::activity`].
+///
+/// The host answers a call only when the operator approved its scope
+/// ([`crate::activity::ActivityArea`] names them), and makes a change as the
+/// patron it names would: within what that patron may see, and with the
+/// event for it published with the plugin as its origin.
+#[async_trait::async_trait(?Send)]
+pub trait Activity {
+    /// Looks up entries of one kind. Without the kind's `.identity` scope the
+    /// entries name nobody, and a query for one patron is `forbidden`.
+    async fn list(&self, query: ActivityQuery) -> Result<ActivityPage>;
+    /// Makes one change for one patron. Repeating a change is safe: it
+    /// answers `unchanged` and publishes nothing.
+    async fn change(&self, edit: ActivityEdit) -> Result<ActivityChanged>;
+}
+
+/// The library's patrons, granted on [`Bindings::patrons`].
+///
+/// A link is made only by the patron: they open a one-time address, sign in
+/// and confirm, so an outside account can never claim to be someone else.
+#[async_trait::async_trait(?Send)]
+pub trait Patrons {
+    /// Active patrons by name. Needs `patrons:read`.
+    async fn list(&self, params: PatronListParams) -> Result<PatronPage>;
+    /// A one-time address that links an outside account to the patron who
+    /// opens and confirms it. Needs `patrons:write`.
+    async fn link_url(&self, params: PatronLinkParams) -> Result<PatronLinkUrl>;
+    /// The patron one of the plugin's outside accounts is linked to. Needs
+    /// `patrons:write`.
+    async fn linked(&self, external_id: String) -> Result<Option<String>>;
+    /// Removes a link; removing one that does not exist succeeds. Needs
+    /// `patrons:write`.
+    async fn unlink(&self, external_id: String) -> Result<()>;
 }
 
 /// One granted `[[queues.producers]]` binding on [`Bindings::queues`].
@@ -1942,6 +1978,12 @@ pub struct Bindings {
     /// `AI`: runs models served by model plugins; `None` unless the
     /// manifest declares `[ai] calls` and the operator approved it.
     pub ai: Option<Box<dyn AiRunner>>,
+    /// `ACTIVITY`: what patrons do with books; `None` unless a scope of
+    /// `[bindings.activity.*]` was approved.
+    pub activity: Option<Box<dyn Activity>>,
+    /// `PATRONS`: the library's patrons and their links; `None` unless a
+    /// scope of `[bindings.patrons]` was approved.
+    pub patrons: Option<Box<dyn Patrons>>,
 }
 
 impl Bindings {
@@ -1970,6 +2012,8 @@ impl Bindings {
             notify: None,
             origin: None,
             ai: None,
+            activity: None,
+            patrons: None,
         }
     }
 
