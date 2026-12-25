@@ -1191,6 +1191,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "library_route"
+path = "fuzz_targets/library_route.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "webhook_route"
 path = "fuzz_targets/webhook_route.rs"
 test = false

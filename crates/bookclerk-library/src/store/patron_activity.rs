@@ -199,13 +199,13 @@ struct PluginWishIntake<'a> {
     products: Vec<WishProduct>,
 }
 
-/// A book a change names, once the library found it.
+/// A book a plugin names, once the library found it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct FoundBook {
+pub struct FoundBook {
     /// `works.id`.
-    work_id: String,
+    pub work_id: String,
     /// `editions.id`, when the name means one edition.
-    edition_id: Option<String>,
+    pub edition_id: Option<String>,
 }
 
 /// What a change to one title comes to against what is stored.
@@ -226,7 +226,7 @@ pub(super) fn refusal(err: LibraryError) -> PluginError {
         LibraryError::Invalid(message) => PluginError::invalid_params(message),
         LibraryError::NotFound(missing) => PluginError::not_found(missing.to_string()),
         err => {
-            tracing::warn!(error = %err, "a patron activity call failed in the library");
+            tracing::warn!(error = %err, "a plugin's call failed in the library");
             PluginError::unavailable("the library could not be read or written; try again")
         }
     }
@@ -234,7 +234,7 @@ pub(super) fn refusal(err: LibraryError) -> PluginError {
 
 /// The answer for a book the library does not know, or the patron may not
 /// see: the two are not told apart.
-fn unknown_book() -> PluginError {
+pub(super) fn unknown_book() -> PluginError {
     PluginError::not_found("the library has no such book")
 }
 
@@ -474,15 +474,7 @@ impl LibraryStore {
         edit: &ActivityEdit,
     ) -> std::result::Result<ActivityChanged, PluginError> {
         let user_id = check_activity_edit(edit)?;
-        let user = self
-            .get_user(user_id)
-            .await
-            .map_err(refusal)?
-            .ok_or_else(|| PluginError::not_found("the library has no such patron"))?;
-        match user.status {
-            UserStatus::Active => {}
-            UserStatus::Disabled => return Err(PluginError::forbidden("the patron is disabled")),
-        }
+        let user = self.plugin_patron(user_id).await?;
         let scope = crate::config_documents::work_scope_for_user(self, &user)
             .await
             .map_err(refusal)?;
@@ -577,9 +569,30 @@ impl LibraryStore {
         })
     }
 
+    /// The patron a plugin acts or asks for.
+    ///
+    /// # Errors
+    ///
+    /// `not_found` for one the library does not have, `forbidden` for a
+    /// disabled one, and `unavailable` when the library cannot be read.
+    pub(super) async fn plugin_patron(
+        &self,
+        user_id: i64,
+    ) -> std::result::Result<UserRecord, PluginError> {
+        let user = self
+            .get_user(user_id)
+            .await
+            .map_err(refusal)?
+            .ok_or_else(|| PluginError::not_found("the library has no such patron"))?;
+        match user.status {
+            UserStatus::Active => Ok(user),
+            UserStatus::Disabled => Err(PluginError::forbidden("the patron is disabled")),
+        }
+    }
+
     /// The book `book` names, or `None` when the library has none or the
     /// name fits several.
-    async fn find_book(
+    pub(super) async fn find_book(
         &self,
         name: BookName<'_>,
         caller_key: &str,

@@ -1,6 +1,6 @@
-"""Find the ``env.ACTIVITY`` and ``env.PATRONS`` calls in a plugin's sources.
+"""Find the calls to the bindings of ``[bindings]`` in a plugin's sources.
 
-The calls are compared with the ``[bindings]`` rows of the manifest by the
+The calls, such as ``env.ACTIVITY.wishlist.add``, are compared with the ``[bindings]`` rows of the manifest by the
 same rules as ``bookclerk-plugin check`` (``binding-scan-cases.json``).
 """
 
@@ -10,10 +10,13 @@ import re
 from collections.abc import Iterable
 from typing import Any
 
-_LOOKUPS = frozenset({"list", "listStatuses", "list_statuses"})
+_LOOKUPS = frozenset({"list", "listStatuses", "list_statuses", "search", "get", "names"})
 """Methods that only look something up; the others change something."""
 
 _METHODS: dict[str, frozenset[str]] = {
+    "library.books": frozenset({"search", "get", "names"}),
+    "library.downloads": frozenset({"list", "request"}),
+    "library.holdings": frozenset({"list"}),
     "activity.wishlist": frozenset({"list", "add", "remove"}),
     "activity.follows": frozenset({"list", "add", "remove"}),
     "activity.progress": frozenset(
@@ -31,11 +34,19 @@ _METHODS: dict[str, frozenset[str]] = {
     ),
     "activity.ratings": frozenset({"list", "save", "remove"}),
     "activity.reviews": frozenset({"list", "save", "remove"}),
+    "discover.shelves": frozenset({"list", "get"}),
     "patrons": frozenset({"list", "linkUrl", "link_url", "linked", "unlink"}),
 }
-"""The methods of each part of ``env.ACTIVITY``, and of ``env.PATRONS``."""
+"""The methods of each part of a binding, and of ``env.PATRONS``.
+
+``env.DISCOVER.search`` is a call of its own.
+"""
 
 _EVENT_AREAS = (
+    ("edition_", "library.books"),
+    ("book_", "library.downloads"),
+    ("ingest_batch_finished", "library.downloads"),
+    ("holding_", "library.holdings"),
     ("wishlist_", "activity.wishlist"),
     ("follow_", "activity.follows"),
     ("progress_", "activity.progress"),
@@ -47,8 +58,8 @@ _EVENT_AREAS = (
 
 _MEMBER = r"\s*[?!]?\.\s*([A-Za-z0-9_$]+)"
 _CALL = re.compile(
-    rf"(?<![A-Za-z0-9_$])(?:(ACTIVITY)(?![A-Za-z0-9_$])(?:{_MEMBER}(?:{_MEMBER})?)?"
-    rf"|PATRONS(?![A-Za-z0-9_$])(?:{_MEMBER})?)"
+    r"(?<![A-Za-z0-9_$])(LIBRARY|ACTIVITY|DISCOVER|PATRONS)(?![A-Za-z0-9_$])"
+    rf"(?:{_MEMBER}(?:{_MEMBER})?)?"
 )
 
 
@@ -81,8 +92,8 @@ def _spelled(scope: str) -> tuple[str, str, str]:
         The table, the ``env`` path and the access.
     """
     area, access = scope.split(":")
-    _, dot, part = area.partition(".")
-    return f"bindings.{area}", f"env.ACTIVITY.{part}" if dot else "env.PATRONS", access
+    binding, dot, part = area.partition(".")
+    return f"bindings.{area}", f"env.{binding.upper()}{dot}{part}", access
 
 
 def binding_warnings(m: dict[str, Any], sources: Iterable[tuple[str, str]]) -> list[str]:
@@ -102,9 +113,13 @@ def binding_warnings(m: dict[str, Any], sources: Iterable[tuple[str, str]]) -> l
     opaque = False
     for language, source in sources:
         for match in _CALL.finditer(_without_comments(source, language)):
-            activity, part, method, patrons = match.groups()
-            area = f"activity.{part}" if activity else "patrons"
-            name = method if activity else patrons
+            binding, first, second = match.groups()
+            whole = binding == "PATRONS"
+            area = "patrons" if whole else f"{binding.lower()}.{first}"
+            name = first if whole else second
+            if area == "discover.search":
+                found.add(f"{area}:read")
+                continue
             if name in _METHODS.get(area, ()):
                 found.add(f"{area}:{'read' if name in _LOOKUPS else 'write'}")
             else:

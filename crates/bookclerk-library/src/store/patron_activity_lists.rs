@@ -38,7 +38,7 @@ use crate::models::{ReadingShelf, RequestStatus, UserStatus};
 /// Where a page of activity starts: the subject of the last entry given out
 /// and how many entries about it were.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct Position {
+pub(super) struct Position {
     /// The subject: one id, or a follow's kind and id. Empty at the start.
     keys: Vec<String>,
     /// How many of its entries came before.
@@ -51,7 +51,7 @@ impl Position {
     /// # Errors
     ///
     /// `invalid_cursor` for one this module did not write.
-    fn parse(cursor: Option<&str>, width: usize) -> std::result::Result<Self, PluginError> {
+    pub(super) fn parse(cursor: Option<&str>, width: usize) -> std::result::Result<Self, PluginError> {
         let Some(cursor) = cursor else {
             return Ok(Self::default());
         };
@@ -73,16 +73,16 @@ impl Position {
 }
 
 /// How a table's rows are put in the order of a page.
-struct PageOrder<E: EntityTrait, const N: usize> {
+pub(super) struct PageOrder<E: EntityTrait, const N: usize> {
     /// The columns that name what a row is about.
-    keys: [E::Column; N],
+    pub(super) keys: [E::Column; N],
     /// What orders the rows about one subject: times, which say nothing
-    /// about whose they are.
-    ties: Vec<E::Column>,
+    /// about whose they are. Empty when `keys` name one row.
+    pub(super) ties: Vec<E::Column>,
 }
 
 /// Unix milliseconds of a stored time, 0 for one before the epoch.
-fn unix_ms(stored: &str) -> u64 {
+pub(super) fn unix_ms(stored: &str) -> u64 {
     u64::try_from(parse_dt(stored).timestamp_millis()).unwrap_or(0)
 }
 
@@ -102,7 +102,7 @@ impl LibraryStore {
     /// * `from` - Where the page starts.
     /// * `limit` - Most rows to answer.
     /// * `key_of` - A row's values of the key columns.
-    async fn patron_activity_rows<E, const N: usize>(
+    pub(super) async fn patron_activity_rows<E, const N: usize>(
         &self,
         select: Select<E>,
         order: PageOrder<E, N>,
@@ -116,6 +116,10 @@ impl LibraryStore {
     {
         let mut select = select;
         if from.keys.len() == N {
+            // A row its keys name alone is never read again, so the page goes
+            // on after it even when it no longer passes the filter. Rows that
+            // share their keys go on at the same ones, after those seen.
+            let unique = order.ties.is_empty();
             // (a, b) >= (x, y), written out: a > x, or a = x and b >= y.
             let mut at_or_after = Condition::any();
             for (last, key) in order.keys.iter().enumerate() {
@@ -124,14 +128,17 @@ impl LibraryStore {
                     part = part.add(column.eq(value.clone()));
                 }
                 let value = from.keys[last].clone();
-                part = part.add(if last + 1 == N {
+                part = part.add(if last + 1 == N && !unique {
                     key.gte(value)
                 } else {
                     key.gt(value)
                 });
                 at_or_after = at_or_after.add(part);
             }
-            select = select.filter(at_or_after).offset(from.seen);
+            select = select.filter(at_or_after);
+            if !unique {
+                select = select.offset(from.seen);
+            }
         }
         for column in order.keys.into_iter().chain(order.ties) {
             select = select.order_by_asc(column);
@@ -278,7 +285,7 @@ impl LibraryStore {
     }
 
     /// The library user each portal identity belongs to.
-    async fn users_of_identities(&self, ids: BTreeSet<i64>) -> Result<HashMap<i64, i64>> {
+    pub(super) async fn users_of_identities(&self, ids: BTreeSet<i64>) -> Result<HashMap<i64, i64>> {
         let ids: Vec<i64> = ids.into_iter().collect();
         Ok(
             super::library_model::find_chunked_by::<_, portal_identities::Entity, _>(

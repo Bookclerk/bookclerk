@@ -55,6 +55,10 @@ pub enum ScopeArea {
     ActivityRatings,
     /// `activity.reviews`: that a review exists, never its words.
     ActivityReviews,
+    /// `discover.search`: books in the stores.
+    DiscoverSearch,
+    /// `discover.shelves`: what the library recommends to each patron.
+    DiscoverShelves,
     /// `patrons`: the patrons by name, and their links to outside accounts.
     Patrons,
     /// `plugins.<event>`: an event plugins publish.
@@ -159,8 +163,11 @@ impl ScopeArea {
     #[must_use]
     pub fn has_identity(&self) -> bool {
         match self {
-            // The names are what `patrons:read` is about.
-            Self::LibraryBooks | Self::Patrons => false,
+            // The names are what `patrons:read` is about, and a shelf is always
+            // one patron's.
+            Self::LibraryBooks | Self::DiscoverSearch | Self::DiscoverShelves | Self::Patrons => {
+                false
+            }
             Self::LibraryDownloads
             | Self::LibraryHoldings
             | Self::ActivityWishlist
@@ -185,6 +192,8 @@ impl ScopeArea {
             Self::LibraryBooks
             | Self::LibraryDownloads
             | Self::LibraryHoldings
+            | Self::DiscoverSearch
+            | Self::DiscoverShelves
             | Self::Patrons
             | Self::Plugins { .. } => false,
         }
@@ -226,9 +235,32 @@ pub fn event_identity_fields(event_type: &str) -> &'static [&'static str] {
 }
 
 impl ScopeArea {
+    /// Whether a plugin can change it. Books and holdings come from the
+    /// stores, and Discover from what patrons do.
+    #[must_use]
+    pub fn is_writable(&self) -> bool {
+        match self {
+            Self::LibraryDownloads
+            | Self::ActivityWishlist
+            | Self::ActivityFollows
+            | Self::ActivityProgress
+            | Self::ActivityRatings
+            | Self::ActivityReviews
+            | Self::Patrons
+            | Self::Plugins { from: None, .. } => true,
+            // A publisher always is the plugin that asks.
+            Self::Plugins { from: Some(_), .. }
+            | Self::LibraryBooks
+            | Self::LibraryHoldings
+            | Self::DiscoverSearch
+            | Self::DiscoverShelves => false,
+        }
+    }
+
     /// The area's name without a publisher: `activity.wishlist` or
     /// `plugins.<event>`.
-    fn name(&self) -> String {
+    #[must_use]
+    pub fn name(&self) -> String {
         match self {
             Self::LibraryBooks => "library.books".into(),
             Self::LibraryDownloads => "library.downloads".into(),
@@ -238,6 +270,8 @@ impl ScopeArea {
             Self::ActivityProgress => "activity.progress".into(),
             Self::ActivityRatings => "activity.ratings".into(),
             Self::ActivityReviews => "activity.reviews".into(),
+            Self::DiscoverSearch => "discover.search".into(),
+            Self::DiscoverShelves => "discover.shelves".into(),
             Self::Patrons => "patrons".into(),
             Self::Plugins { event, .. } => format!("{PLUGINS_PREFIX}{event}"),
         }
@@ -255,6 +289,8 @@ impl ScopeArea {
             | Self::ActivityProgress
             | Self::ActivityRatings
             | Self::ActivityReviews
+            | Self::DiscoverSearch
+            | Self::DiscoverShelves
             | Self::Patrons => None,
         }
     }
@@ -276,6 +312,8 @@ impl ScopeArea {
             "activity.progress" => Self::ActivityProgress,
             "activity.ratings" => Self::ActivityRatings,
             "activity.reviews" => Self::ActivityReviews,
+            "discover.search" => Self::DiscoverSearch,
+            "discover.shelves" => Self::DiscoverShelves,
             "patrons" => Self::Patrons,
             _ => {
                 let event = name.strip_prefix(PLUGINS_PREFIX).ok_or_else(unknown)?;
@@ -345,8 +383,8 @@ impl Scope {
         })
     }
 
-    /// The scope of a binding call that reads or changes `area`, one of
-    /// `activity.*` or `patrons`.
+    /// The scope of a binding call that reads or changes `area`, any but
+    /// `plugins.<event>`.
     pub(crate) fn of_binding(area: ScopeArea, access: ScopeAccess) -> Self {
         Self {
             area,
@@ -437,6 +475,8 @@ impl Scope {
                 | ScopeArea::ActivityProgress
                 | ScopeArea::ActivityRatings
                 | ScopeArea::ActivityReviews
+                | ScopeArea::DiscoverSearch
+                | ScopeArea::DiscoverShelves
                 | ScopeArea::Patrons => "See which patron it was".into(),
             };
         }
@@ -444,8 +484,11 @@ impl Scope {
             (ScopeArea::LibraryBooks, _) => {
                 "Know which books are in the library and when their details change".into()
             }
-            (ScopeArea::LibraryDownloads, _) => {
+            (ScopeArea::LibraryDownloads, ScopeAccess::Read) => {
                 "Know which books are downloaded or uploaded, and when".into()
+            }
+            (ScopeArea::LibraryDownloads, ScopeAccess::Write) => {
+                "Ask for downloads of books that accounts here hold".into()
             }
             (ScopeArea::LibraryHoldings, _) => {
                 "Know which books are bought or shared, and when one is lost".into()
@@ -478,6 +521,10 @@ impl Scope {
             (ScopeArea::ActivityReviews, ScopeAccess::Write) => {
                 "Write and remove reviews for any patron".into()
             }
+            (ScopeArea::DiscoverSearch, _) => "Search the connected stores for books".into(),
+            (ScopeArea::DiscoverShelves, _) => {
+                "See what the library recommends to each patron".into()
+            }
             (ScopeArea::Patrons, ScopeAccess::Read) => "See the names of all patrons".into(),
             (ScopeArea::Patrons, ScopeAccess::Write) => {
                 "Link patrons to their accounts elsewhere, once they confirm it".into()
@@ -499,10 +546,13 @@ impl Scope {
     }
 
     /// Whether the consent screen marks the scope as sensitive: what patrons
-    /// do or have done for them, and anything that names someone.
+    /// do or have done for them, what is recommended to them, and anything
+    /// that names someone.
     #[must_use]
     pub fn is_sensitive(&self) -> bool {
-        self.identity || self.area.is_activity() || self.area == ScopeArea::Patrons
+        self.identity
+            || self.area.is_activity()
+            || matches!(self.area, ScopeArea::Patrons | ScopeArea::DiscoverShelves)
     }
 }
 
@@ -545,21 +595,10 @@ impl FromStr for Scope {
             ScopeAccess::Read if identity => Self::read_identity(area).ok_or_else(unknown),
             ScopeAccess::Read => Ok(Self::read(area)),
             ScopeAccess::Write if identity => Err(unknown()),
-            // A publisher always is the plugin that asks, and nothing
-            // changes the library's books yet.
-            ScopeAccess::Write => match area {
-                ScopeArea::Plugins { event, from: None } => Ok(Self::publish(&event)),
-                ScopeArea::ActivityWishlist
-                | ScopeArea::ActivityFollows
-                | ScopeArea::ActivityProgress
-                | ScopeArea::ActivityRatings
-                | ScopeArea::ActivityReviews
-                | ScopeArea::Patrons => Ok(Self::of_binding(area, ScopeAccess::Write)),
-                ScopeArea::Plugins { from: Some(_), .. }
-                | ScopeArea::LibraryBooks
-                | ScopeArea::LibraryDownloads
-                | ScopeArea::LibraryHoldings => Err(unknown()),
-            },
+            ScopeAccess::Write if area.is_writable() => {
+                Ok(Self::of_binding(area, ScopeAccess::Write))
+            }
+            ScopeAccess::Write => Err(unknown()),
         }
     }
 }
@@ -810,7 +849,10 @@ mod tests {
         for name in [
             "library.books:read",
             "library.downloads.identity:read",
+            "library.downloads:write",
             "library.holdings:read",
+            "discover.search:read",
+            "discover.shelves:read",
             "activity.wishlist.identity:read",
             "activity.wishlist:write",
             "activity.follows:read",
@@ -843,8 +885,13 @@ mod tests {
             "library.books",
             "library.books:delete",
             "library.books.identity:read",
-            "library.downloads:write",
             "library.books:write",
+            "library.holdings:write",
+            "library.downloads.identity:write",
+            "discover:read",
+            "discover.search:write",
+            "discover.shelves:write",
+            "discover.shelves.identity:read",
             "patrons",
             "patrons.identity:read",
             "patrons@platform:bookclerk/source-chirp:read",

@@ -182,7 +182,13 @@ __all__ = [
     "MetadataEntrypoint",
     "NamedEntrypoint",
     "ActivityBinding",
+    "DiscoverBinding",
+    "DiscoverShelves",
     "FollowsActivity",
+    "LibraryBinding",
+    "LibraryBooks",
+    "LibraryDownloads",
+    "LibraryHoldings",
     "PatronsBinding",
     "ProgressActivity",
     "RatingsActivity",
@@ -692,15 +698,21 @@ def _invocation_env(raw_env: Any, context: Any) -> _EnvView:
     ai = _get(ctx, "ai")
     if ai is not None:
         granted["AI"] = transport_ai(ai)
-    activity = _get(ctx, "activity")
-    if activity is not None:
+    bindings = _get(ctx, "bindings")
+    if bindings is not None:
         scopes = py(_get(ctx, "scopes"))
         scopes = scopes if isinstance(scopes, list) else []
-        doings = ActivityBinding(activity, scopes)
+        doings = ActivityBinding(bindings, scopes)
         if doings:
             granted["ACTIVITY"] = doings
         if "patrons:read" in scopes or "patrons:write" in scopes:
-            granted["PATRONS"] = PatronsBinding(activity)
+            granted["PATRONS"] = PatronsBinding(bindings)
+        library = LibraryBinding(bindings, scopes)
+        if library:
+            granted["LIBRARY"] = library
+        discover = DiscoverBinding(bindings, scopes)
+        if discover:
+            granted["DISCOVER"] = discover
     databases = _get(ctx, "databases")
     if databases is not None:
         for entry in databases:
@@ -1970,6 +1982,264 @@ class PatronsBinding:
             external_id: The outside account's id.
         """
         await _settle(self._stub, "unlink", external_id)
+
+
+class LibraryBooks:
+    """``env.LIBRARY.books``: the books the library has."""
+
+    def __init__(self, stub: Any) -> None:
+        self._stub = stub
+
+    async def search(
+        self,
+        query: str | None = None,
+        *,
+        for_patron: str | None = None,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> abi.BookPage:
+        """Find books by words, the best first, or walk all of them by title.
+
+        Args:
+            query: Words of a title, author, narrator or series; ``None``
+                walks every book.
+            for_patron: Only what this patron may see.
+            cursor: ``cursor`` of the page before; ``None`` starts over.
+            limit: Most books to return, at most ``MAX_ACTIVITY_PAGE``.
+
+        Returns:
+            One page.
+        """
+        params = _sent(query=query, forPatron=for_patron, cursor=cursor, limit=limit)
+        return await _settle(self._stub, "books", params)
+
+    async def get(self, book: abi.BookRef, *, for_patron: str | None = None) -> abi.LibraryBook:
+        """Read one book with its editions, series and people.
+
+        Args:
+            book: The book, by exactly one id.
+            for_patron: Only if this patron may see it.
+
+        Returns:
+            The book; an episode answers its podcast.
+        """
+        return await _settle(self._stub, "book", _sent(book=book, forPatron=for_patron))
+
+    async def names(
+        self,
+        kind: abi.ActivityFollowKind,
+        *,
+        for_patron: str | None = None,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> abi.NamePage:
+        """List the series, authors or narrators of the library's books by name.
+
+        Args:
+            kind: Which: ``series``, ``author`` or ``narrator``.
+            for_patron: Only those of books this patron may see.
+            cursor: ``cursor`` of the page before; ``None`` starts over.
+            limit: Most names to return, at most ``MAX_ACTIVITY_PAGE``.
+
+        Returns:
+            One page.
+        """
+        query = _sent(kind=kind, forPatron=for_patron, cursor=cursor, limit=limit)
+        return await _settle(self._stub, "names", query)
+
+
+class LibraryDownloads:
+    """``env.LIBRARY.downloads``: how far downloads are, and asking for one."""
+
+    def __init__(self, stub: Any) -> None:
+        self._stub = stub
+
+    async def list(
+        self,
+        state: abi.DownloadFilter = "all",
+        *,
+        work_id: str | None = None,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> abi.DownloadPage:
+        """List downloads (``library.downloads:read``).
+
+        Args:
+            state: Which states.
+            work_id: Only the editions of this book.
+            cursor: ``cursor`` of the page before; ``None`` starts over.
+            limit: Most downloads to return, at most ``MAX_ACTIVITY_PAGE``.
+
+        Returns:
+            One page, in an order that does not say when they were asked for.
+        """
+        query = _sent(state=state, workId=work_id, cursor=cursor, limit=limit)
+        return await _settle(self._stub, "downloads", query)
+
+    async def request(
+        self, book: abi.BookRef, *, for_patron: str | None = None
+    ) -> abi.DownloadAskOutcome:
+        """Ask for a download of a book that a store account here holds.
+
+        Needs ``library.downloads:write``. It waits its turn like any other.
+
+        Args:
+            book: The book, by exactly one id.
+            for_patron: The patron it is for, within their own limits.
+
+        Returns:
+            ``unchanged`` when the library has the book, or was asked before.
+        """
+        ask = _sent(book=book, forPatron=for_patron)
+        return (await _settle(self._stub, "requestDownload", ask))["outcome"]
+
+
+class LibraryHoldings:
+    """``env.LIBRARY.holdings``: who bought or shared which editions."""
+
+    def __init__(self, stub: Any) -> None:
+        self._stub = stub
+
+    async def list(
+        self,
+        *,
+        work_id: str | None = None,
+        patron_id: str | None = None,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> abi.HoldingPage:
+        """List holdings.
+
+        They name patrons only when ``library.holdings.identity:read`` is
+        approved too.
+
+        Args:
+            work_id: Only holdings of this book.
+            patron_id: Only this patron's; needs
+                ``library.holdings.identity:read``.
+            cursor: ``cursor`` of the page before; ``None`` starts over.
+            limit: Most holdings to return, at most ``MAX_ACTIVITY_PAGE``.
+
+        Returns:
+            One page, in an order that says nothing about who they belong to.
+        """
+        query = _sent(workId=work_id, patronId=patron_id, cursor=cursor, limit=limit)
+        return await _settle(self._stub, "holdings", query)
+
+
+class LibraryBinding:
+    """``LIBRARY`` binding, present when an Administrator approved any part of it.
+
+    A plugin asks for each part under ``[bindings.library.*]``. A part is
+    ``None`` when neither reading nor changing it is approved. A lookup with
+    ``for_patron`` answers only what that patron may see. Every method
+    raises :class:`PluginError`: ``forbidden`` for what was not approved,
+    ``invalid_params`` for a malformed call, ``not_found`` for a book or
+    patron the library does not know, ``rate_limited`` past
+    ``LIBRARY_CALLS_PER_MINUTE``, ``unavailable`` when it is worth trying
+    again.
+
+    Attributes:
+        books: The books the library has.
+        downloads: How far downloads are, and asking for one.
+        holdings: Who bought or shared which editions.
+    """
+
+    def __init__(self, stub: Any, scopes: list[str]) -> None:
+        downloads = "library.downloads:read" in scopes or "library.downloads:write" in scopes
+        self.books = LibraryBooks(stub) if "library.books:read" in scopes else None
+        self.downloads = LibraryDownloads(stub) if downloads else None
+        self.holdings = LibraryHoldings(stub) if "library.holdings:read" in scopes else None
+
+    def __bool__(self) -> bool:
+        """Whether any part is approved."""
+        return any((self.books, self.downloads, self.holdings))
+
+
+class DiscoverShelves:
+    """``env.DISCOVER.shelves``: what the library recommends to a patron."""
+
+    def __init__(self, stub: Any) -> None:
+        self._stub = stub
+
+    async def list(self, patron_id: str) -> list[abi.ShelfInfo]:
+        """List a patron's shelves in the order they see them.
+
+        Args:
+            patron_id: Whose.
+
+        Returns:
+            The shelves; none while the library has not worked them out yet.
+        """
+        return (await _settle(self._stub, "shelves", patron_id))["shelves"]
+
+    async def get(
+        self,
+        patron_id: str,
+        shelf_id: str,
+        *,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> abi.StoreBookPage:
+        """List the books on one shelf, the best first.
+
+        Args:
+            patron_id: Whose shelf.
+            shelf_id: ``shelfId`` of the shelf.
+            cursor: ``cursor`` of the page before; ``None`` starts over.
+            limit: Most books to return, at most ``MAX_STORE_BOOK_PAGE``.
+
+        Returns:
+            One page.
+        """
+        query = _sent(patronId=patron_id, shelfId=shelf_id, cursor=cursor, limit=limit)
+        return await _settle(self._stub, "shelf", query)
+
+
+class DiscoverBinding:
+    """``DISCOVER`` binding, present when an Administrator approved any part of it.
+
+    A plugin asks for ``[bindings.discover.search]`` and
+    ``[bindings.discover.shelves]``. No answer carries a price. Every method
+    raises :class:`PluginError` as :class:`LibraryBinding`'s do, with
+    ``DISCOVER_CALLS_PER_MINUTE`` as its budget.
+
+    Attributes:
+        shelves: What the library recommends to a patron; ``None`` when that
+            is not approved.
+    """
+
+    def __init__(self, stub: Any, scopes: list[str]) -> None:
+        self._stub = stub
+        self._searches = "discover.search:read" in scopes
+        self.shelves = DiscoverShelves(stub) if "discover.shelves:read" in scopes else None
+
+    def __bool__(self) -> bool:
+        """Whether any part is approved."""
+        return self._searches or self.shelves is not None
+
+    async def search(
+        self,
+        query: str,
+        *,
+        for_patron: str | None = None,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> abi.StoreBookPage:
+        """Search the stores the library is connected to (``discover.search:read``).
+
+        Args:
+            query: What to look for, at least 2 bytes.
+            for_patron: Only what this patron may see.
+            cursor: ``cursor`` of the page before; ``None`` starts over.
+            limit: Most books to return, at most ``MAX_STORE_BOOK_PAGE``.
+
+        Returns:
+            One page, the best first. With ``for_patron`` it can hold fewer
+            books than asked for, or none, while more follow.
+        """
+        params = _sent(query=query, forPatron=for_patron, cursor=cursor, limit=limit)
+        return await _settle(self._stub, "stores", params)
 
 
 class AiBinding:

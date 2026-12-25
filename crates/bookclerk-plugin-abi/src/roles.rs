@@ -7,27 +7,29 @@ use tokio::io::AsyncRead;
 
 use crate::generated::{
     ActivityChanged, ActivityEdit, ActivityPage, ActivityQuery, AiModelList, AiRunOk, AiRunParams,
-    AuthenticateUserParams, CatalogDetailParams, CatalogHit, CliInvokeParams, CliInvokeResult,
-    CliSchema, DatabaseAdapterConfig, DeprovisionRequest, DownloadResult, EntityListing,
+    AuthenticateUserParams, BookLookup, BookPage, BookSearch, CatalogDetailParams, CatalogHit,
+    CliInvokeParams, CliInvokeResult, CliSchema, DatabaseAdapterConfig, DeprovisionRequest,
+    DownloadAsk, DownloadAsked, DownloadPage, DownloadQuery, DownloadResult, EntityListing,
     EventAckParams, EventPollParams, ExpandCandidatesParams, ExternalUser, FeedList, FeedPage,
-    FetchTitleParams, IngressHealth, Invocation, ListContributorParams, ListDealsParams,
-    ListSeriesParams, ListWantedTitlesParams, ListeningProgress, ListeningSessionsParams,
-    ListeningSessionsResult, LoginCompleteParams, LoginParams, LoginResult, LoginStartResult,
-    MediaDownloadParams, MetadataChapters, MetadataChaptersParams, MetadataEditions,
-    MetadataEditionsParams, MetadataFileParseParams, MetadataFileParsed, MetadataFileRenderParams,
-    MetadataFileRendered, MetadataLookupParams, MetadataPassages, MetadataPassagesParams,
-    MetadataPerson, MetadataPersonParams, MetadataRecord, MetadataSearchParams, NotifyRaiseParams,
-    NotifyRaised, NotifySendParams, NotifySent, NotifyValidateParams, NotifyValidated,
-    ObservabilityBatch, ObservabilityHotReply, ObservabilityHotRequest, ObservabilityOutcome,
-    ObservabilityQuery, ObservabilityRows, OriginHeader, PatronLinkParams, PatronLinkUrl,
-    PatronListParams, PatronPage, PluginEvent, ProvisionRequest, Provisioned, PublishOk,
-    PurchaseHint, PurchaseHintParams, PurchaseHintResult, PurchaseHintsParams, QualityOffersParams,
-    QualityOffersResult, ReadFeedParams, ReadPersonalStateParams, ReadPersonalStateResult,
-    RefreshCredentialsParams, RefreshCredentialsResult, RevokeAccountParams, ScanLibraryParams,
-    ScanPage, ScanParams, SearchCatalogParams, SignInRequest, SignInResponse, SocketClosed,
+    FetchTitleParams, HoldingPage, HoldingQuery, IngressHealth, Invocation, LibraryBook,
+    ListContributorParams, ListDealsParams, ListSeriesParams, ListWantedTitlesParams,
+    ListeningProgress, ListeningSessionsParams, ListeningSessionsResult, LoginCompleteParams,
+    LoginParams, LoginResult, LoginStartResult, MediaDownloadParams, MetadataChapters,
+    MetadataChaptersParams, MetadataEditions, MetadataEditionsParams, MetadataFileParseParams,
+    MetadataFileParsed, MetadataFileRenderParams, MetadataFileRendered, MetadataLookupParams,
+    MetadataPassages, MetadataPassagesParams, MetadataPerson, MetadataPersonParams, MetadataRecord,
+    MetadataSearchParams, NamePage, NameQuery, NotifyRaiseParams, NotifyRaised, NotifySendParams,
+    NotifySent, NotifyValidateParams, NotifyValidated, ObservabilityBatch, ObservabilityHotReply,
+    ObservabilityHotRequest, ObservabilityOutcome, ObservabilityQuery, ObservabilityRows,
+    OriginHeader, PatronLinkParams, PatronLinkUrl, PatronListParams, PatronPage, PluginEvent,
+    ProvisionRequest, Provisioned, PublishOk, PurchaseHint, PurchaseHintParams, PurchaseHintResult,
+    PurchaseHintsParams, QualityOffersParams, QualityOffersResult, ReadFeedParams,
+    ReadPersonalStateParams, ReadPersonalStateResult, RefreshCredentialsParams,
+    RefreshCredentialsResult, RevokeAccountParams, ScanLibraryParams, ScanPage, ScanParams,
+    SearchCatalogParams, ShelfList, ShelfQuery, SignInRequest, SignInResponse, SocketClosed,
     SocketConnectRequest, SocketFrame, SocketHeartbeat, SocketInfo, SocketMessage, SocketMessageOk,
-    SourceAccount, WantedTitles, WebhookAckRequest, WebhookDelivered, WebhookPullPage,
-    WebhookPullRequest, WebhookRequest, WebhookResponse, WritePersonalStateParams,
+    SourceAccount, StoreBookPage, StoreSearch, WantedTitles, WebhookAckRequest, WebhookDelivered,
+    WebhookPullPage, WebhookPullRequest, WebhookRequest, WebhookResponse, WritePersonalStateParams,
     WritePersonalStateResult,
 };
 use crate::rpc_types::{
@@ -833,6 +835,44 @@ pub trait Activity {
     /// Makes one change for one patron. Repeating a change is safe: it
     /// answers `unchanged` and publishes nothing.
     async fn change(&self, edit: ActivityEdit) -> Result<ActivityChanged>;
+}
+
+/// The books the library knows, granted on [`Bindings::library`].
+///
+/// Each call needs the scope of its own part of the library
+/// ([`crate::library::LibraryArea`] names them). A lookup for one patron
+/// answers what that patron may see.
+#[async_trait::async_trait(?Send)]
+pub trait Library {
+    /// Finds books by words, or walks all of them. Needs
+    /// `library.books:read`.
+    async fn search(&self, params: BookSearch) -> Result<BookPage>;
+    /// One book with its editions, series and people. Needs
+    /// `library.books:read`.
+    async fn get(&self, params: BookLookup) -> Result<LibraryBook>;
+    /// The series, authors or narrators of the library's books. Needs
+    /// `library.books:read`.
+    async fn names(&self, params: NameQuery) -> Result<NamePage>;
+    /// How far downloads are. Needs `library.downloads:read`.
+    async fn downloads(&self, params: DownloadQuery) -> Result<DownloadPage>;
+    /// Asks for a download of a book an account holds. Needs
+    /// `library.downloads:write`.
+    async fn request_download(&self, params: DownloadAsk) -> Result<DownloadAsked>;
+    /// Who has which editions. Without `library.holdings.identity:read` the
+    /// entries name nobody. Needs `library.holdings:read`.
+    async fn holdings(&self, params: HoldingQuery) -> Result<HoldingPage>;
+}
+
+/// Books in the stores and a patron's recommendations, granted on
+/// [`Bindings::discover`]. No answer carries a price.
+#[async_trait::async_trait(?Send)]
+pub trait Discover {
+    /// Searches the stores. Needs `discover.search:read`.
+    async fn search(&self, params: StoreSearch) -> Result<StoreBookPage>;
+    /// The shelves recommended to a patron. Needs `discover.shelves:read`.
+    async fn shelves(&self, patron_id: String) -> Result<ShelfList>;
+    /// The books on one of them. Needs `discover.shelves:read`.
+    async fn shelf(&self, params: ShelfQuery) -> Result<StoreBookPage>;
 }
 
 /// The library's patrons, granted on [`Bindings::patrons`].
@@ -1984,6 +2024,12 @@ pub struct Bindings {
     /// `PATRONS`: the library's patrons and their links; `None` unless a
     /// scope of `[bindings.patrons]` was approved.
     pub patrons: Option<Box<dyn Patrons>>,
+    /// `LIBRARY`: the books the library knows; `None` unless a scope of
+    /// `[bindings.library.*]` was approved.
+    pub library: Option<Box<dyn Library>>,
+    /// `DISCOVER`: the stores and a patron's shelves; `None` unless a scope
+    /// of `[bindings.discover.*]` was approved.
+    pub discover: Option<Box<dyn Discover>>,
 }
 
 impl Bindings {
@@ -2014,6 +2060,8 @@ impl Bindings {
             ai: None,
             activity: None,
             patrons: None,
+            library: None,
+            discover: None,
         }
     }
 

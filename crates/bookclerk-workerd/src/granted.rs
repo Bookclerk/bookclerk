@@ -39,9 +39,9 @@ use bookclerk_plugin_abi::{
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::granted_activity::{
-    activity_reply_json, parse_activity_call, run_activity_call, ActivityCall, ActivityGrant,
-    ActivityReply, ACTIVITY_ROUTE_PATHS, MAX_ACTIVITY_ROUTE_BODY_BYTES,
+use crate::granted_activity::MAX_ACTIVITY_ROUTE_BODY_BYTES;
+use crate::granted_library::{
+    is_binding_path, parse_binding_call, run_binding_call, BindingCall, BindingGrant,
 };
 use crate::granted_sockets::{
     parse_socket_call, socket_reply_json, SocketCall, SocketReply, MAX_SOCKET_ROUTE_BODY_BYTES,
@@ -144,9 +144,9 @@ pub struct GrantedSlot {
     pub sockets: Option<Rc<dyn Sockets>>,
     /// Host webhook store, when this grant is the `WEBHOOKS` binding.
     pub webhooks: Option<Rc<dyn Webhooks>>,
-    /// Host activity and patron stubs, when this grant is the `ACTIVITY` and
-    /// `PATRONS` bindings'.
-    pub activity: Option<ActivityGrant>,
+    /// Host stubs of the `LIBRARY`, `ACTIVITY`, `DISCOVER` and `PATRONS`
+    /// bindings, when this grant is theirs.
+    pub bindings: Option<BindingGrant>,
     /// Host notification router entry, when this grant is the `NOTIFY`
     /// binding.
     pub notify: Option<Rc<dyn NotificationRaiser>>,
@@ -168,12 +168,12 @@ impl GrantedSlot {
         }
     }
 
-    /// A grant that only reaches what patrons do over `/activity/*` and
-    /// `/patrons/*` (no streams, no database, no events, no KV, no sockets).
+    /// A grant that only reaches the `[bindings]` calls: `/library/*`,
+    /// `/activity/*`, `/discover/*` and `/patrons/*` (no streams, no database, no events, no KV, no sockets).
     #[must_use]
-    pub fn activity_only(activity: ActivityGrant, expires: std::time::Instant) -> Self {
+    pub fn bindings_only(bindings: BindingGrant, expires: std::time::Instant) -> Self {
         Self {
-            activity: Some(activity),
+            bindings: Some(bindings),
             ..Self::sockets_free(expires)
         }
     }
@@ -200,7 +200,7 @@ impl GrantedSlot {
             metrics_dataset: None,
             sockets: None,
             webhooks: None,
-            activity: None,
+            bindings: None,
             notify: None,
             origin: None,
             ai: None,
@@ -231,7 +231,7 @@ impl GrantedSlot {
             metrics_dataset: None,
             sockets: Some(sockets),
             webhooks: None,
-            activity: None,
+            bindings: None,
             notify: None,
             origin: None,
             ai: None,
@@ -262,7 +262,7 @@ impl GrantedSlot {
             metrics_dataset: None,
             sockets: None,
             webhooks: Some(webhooks),
-            activity: None,
+            bindings: None,
             notify: None,
             origin: None,
             ai: None,
@@ -293,7 +293,7 @@ impl GrantedSlot {
             metrics_dataset: None,
             sockets: None,
             webhooks: None,
-            activity: None,
+            bindings: None,
             notify: None,
             origin: None,
             ai: None,
@@ -324,7 +324,7 @@ impl GrantedSlot {
             metrics_dataset: None,
             sockets: None,
             webhooks: None,
-            activity: None,
+            bindings: None,
             notify: None,
             origin: None,
             ai: None,
@@ -355,7 +355,7 @@ impl GrantedSlot {
             metrics_dataset: Some(dataset),
             sockets: None,
             webhooks: None,
-            activity: None,
+            bindings: None,
             notify: None,
             origin: None,
             ai: None,
@@ -386,7 +386,7 @@ impl GrantedSlot {
             metrics_dataset: None,
             sockets: None,
             webhooks: None,
-            activity: None,
+            bindings: None,
             notify: None,
             origin: None,
             ai: None,
@@ -417,7 +417,7 @@ impl GrantedSlot {
             metrics_dataset: None,
             sockets: None,
             webhooks: None,
-            activity: None,
+            bindings: None,
             notify: None,
             origin: None,
             ai: None,
@@ -448,7 +448,7 @@ impl GrantedSlot {
             sockets: None,
             origin: None,
             webhooks: None,
-            activity: None,
+            bindings: None,
             notify: None,
             ai: None,
         }
@@ -478,7 +478,7 @@ impl GrantedSlot {
             metrics_dataset: None,
             sockets: None,
             webhooks: None,
-            activity: None,
+            bindings: None,
             notify: Some(notify),
             origin: None,
             ai: None,
@@ -509,7 +509,7 @@ impl GrantedSlot {
             metrics_dataset: None,
             sockets: None,
             webhooks: None,
-            activity: None,
+            bindings: None,
             notify: None,
             origin: None,
             ai: Some(ai),
@@ -554,7 +554,7 @@ impl GrantedSlot {
             metrics_dataset: self.metrics_dataset.clone(),
             sockets: self.sockets.clone(),
             webhooks: self.webhooks.clone(),
-            activity: self.activity.clone(),
+            bindings: self.bindings.clone(),
             notify: self.notify.clone(),
             origin: self.origin.clone(),
             ai: self.ai.clone(),
@@ -584,7 +584,7 @@ impl GrantedSlot {
             metrics_dataset: None,
             sockets: None,
             webhooks: None,
-            activity: None,
+            bindings: None,
             notify: None,
             origin: None,
             ai: None,
@@ -616,7 +616,7 @@ impl GrantedSlot {
             metrics_dataset: None,
             sockets: None,
             webhooks: None,
-            activity: None,
+            bindings: None,
             notify: None,
             origin: None,
             ai: None,
@@ -714,14 +714,14 @@ enum GrantedCmd {
         call: WebhookCall,
         resp: oneshot::Sender<Result<WebhookReply, PluginError>>,
     },
-    /// `env.ACTIVITY` and `env.PATRONS` calls through the grant.
-    Activity {
+    /// A `[bindings]` call through the grant.
+    Binding {
         /// Grant the isolate presented.
         invocation: String,
         /// The checked call.
-        call: ActivityCall,
+        call: BindingCall,
         /// Where the host's answer goes.
-        resp: oneshot::Sender<Result<ActivityReply, PluginError>>,
+        resp: oneshot::Sender<Result<Vec<u8>, PluginError>>,
     },
     /// `POST /bucket/{head,list,delete}` through a bucket grant.
     BucketCall {
@@ -1056,7 +1056,7 @@ async fn dispatch_granted(mut rx: mpsc::Receiver<GrantedCmd>, table: GrantedTabl
                 } => {
                     let _ = resp.send(dispatch_webhooks(&table, invocation, call).await);
                 }
-                GrantedCmd::Activity {
+                GrantedCmd::Binding {
                     invocation,
                     call,
                     resp,
@@ -1064,7 +1064,7 @@ async fn dispatch_granted(mut rx: mpsc::Receiver<GrantedCmd>, table: GrantedTabl
                     // A change waits for the library; other grants go on.
                     let table = Rc::clone(&table);
                     tokio::task::spawn_local(async move {
-                        let _ = resp.send(dispatch_activity(&table, invocation, call).await);
+                        let _ = resp.send(dispatch_binding(&table, invocation, call).await);
                     });
                 }
             }
@@ -1330,14 +1330,14 @@ async fn dispatch_webhooks(
     })
 }
 
-/// `env.ACTIVITY` and `env.PATRONS` through the grant: the slot must carry
+/// A `[bindings]` call through the grant: the slot must carry
 /// the binding the call is for. The call was checked when it was parsed; the
 /// host checks it again, and its scope.
-async fn dispatch_activity(
+async fn dispatch_binding(
     table: &GrantedTable,
     invocation: String,
-    call: ActivityCall,
-) -> Result<ActivityReply, PluginError> {
+    call: BindingCall,
+) -> Result<Vec<u8>, PluginError> {
     let grant = {
         let mut table = table.borrow_mut();
         let slot = table
@@ -1347,11 +1347,11 @@ async fn dispatch_activity(
             table.remove(&invocation);
             return Err(PluginError::forbidden("grant expired"));
         }
-        slot.activity
+        slot.bindings
             .clone()
-            .ok_or_else(|| PluginError::forbidden("activity not granted"))?
+            .ok_or_else(|| PluginError::forbidden("bindings not granted"))?
     };
-    run_activity_call(&grant, call).await
+    run_binding_call(&grant, call).await
 }
 
 /// `EVENTS.publish` through the grant: the slot must carry a publisher and
@@ -2851,7 +2851,7 @@ where
         return Ok(());
     }
 
-    if method == "POST" && ACTIVITY_ROUTE_PATHS.contains(&path_only) {
+    if method == "POST" && is_binding_path(path_only) {
         if declared_content_length_over_cap(&headers, MAX_ACTIVITY_ROUTE_BODY_BYTES) {
             write_status(&mut writer, 413, "payload too large").await?;
             return Ok(());
@@ -2867,24 +2867,27 @@ where
                 return Ok(());
             }
         };
-        let call = match parse_activity_call(path_only, &body) {
-            Ok(call) => call,
-            Err(err) => {
+        let call = match parse_binding_call(path_only, &body) {
+            Some(Ok(call)) => call,
+            None => {
+                write_status(&mut writer, 404, "not found").await?;
+                return Ok(());
+            }
+            Some(Err(err)) => {
                 write_plugin_error(&mut writer, &err).await?;
                 return Ok(());
             }
         };
         let (resp_tx, resp_rx) = oneshot::channel();
-        cmds.send(GrantedCmd::Activity {
+        cmds.send(GrantedCmd::Binding {
             invocation,
             call,
             resp: resp_tx,
         })
         .await
         .context("granted dispatch closed")?;
-        match resp_rx.await.context("granted activity call dropped")? {
-            Ok(reply) => {
-                let payload = activity_reply_json(&reply)?;
+        match resp_rx.await.context("granted binding call dropped")? {
+            Ok(payload) => {
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
                     payload.len()
@@ -3410,7 +3413,7 @@ mod tests {
                 metrics_dataset: None,
                 sockets: None,
                 webhooks: None,
-                activity: None,
+                bindings: None,
                 notify: None,
                 origin: None,
                 ai: None,
@@ -3466,7 +3469,7 @@ mod tests {
                 metrics_dataset: None,
                 sockets: None,
                 webhooks: None,
-                activity: None,
+                bindings: None,
                 notify: None,
                 origin: None,
                 ai: None,
@@ -3509,7 +3512,7 @@ mod tests {
                 metrics_dataset: None,
                 sockets: None,
                 webhooks: None,
-                activity: None,
+                bindings: None,
                 notify: None,
                 origin: None,
                 ai: None,
@@ -3588,7 +3591,7 @@ mod tests {
                 metrics_dataset: None,
                 sockets: None,
                 webhooks: None,
-                activity: None,
+                bindings: None,
                 notify: None,
                 origin: None,
                 ai: None,
@@ -3690,7 +3693,7 @@ mod tests {
                 metrics_dataset: None,
                 sockets: None,
                 webhooks: None,
-                activity: None,
+                bindings: None,
                 notify: None,
                 origin: None,
                 ai: None,
@@ -3757,7 +3760,7 @@ mod tests {
                 metrics_dataset: None,
                 sockets: None,
                 webhooks: None,
-                activity: None,
+                bindings: None,
                 notify: None,
                 origin: None,
                 ai: None,
@@ -4384,7 +4387,7 @@ mod tests {
                 metrics_dataset: None,
                 sockets: None,
                 webhooks: None,
-                activity: None,
+                bindings: None,
                 notify: None,
                 origin: None,
                 ai: None,
@@ -4593,7 +4596,7 @@ mod tests {
             metrics_dataset: None,
             sockets: None,
             webhooks: None,
-            activity: None,
+            bindings: None,
             notify: None,
             origin: None,
             ai: None,
@@ -4965,7 +4968,7 @@ mod tests {
                 metrics_dataset: None,
                 sockets: None,
                 webhooks: None,
-                activity: None,
+                bindings: None,
                 notify: None,
                 origin: None,
                 ai: None,

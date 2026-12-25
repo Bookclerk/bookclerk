@@ -72,7 +72,10 @@ pub use address::{
     workerd_network_allow, CidrGrant,
 };
 
-pub use bindings::{ActivityBinding, ActivityBindings, BindingsManifest, PatronsBinding};
+pub use bindings::{
+    ActivityBindings, BindingAsk, BindingRow, BindingsManifest, DiscoverBindings,
+    IdentityBindingRow, LibraryBindings,
+};
 pub use cron::{CronError, CronSchedule, UnixMinute, MAX_CRON_SOURCE_BYTES};
 pub use description::{validate_description, MAX_DESCRIPTION_CHARS};
 pub use egress::{

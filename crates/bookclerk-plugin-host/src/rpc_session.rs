@@ -1154,6 +1154,11 @@ impl PluginSession {
             .event_outbox
             .clone()
             .map(|store| crate::activity_binding::HostActivity::new(store, &id, &approved_scopes));
+        // `LIBRARY` and `DISCOVER` likewise.
+        let library = services
+            .event_outbox
+            .clone()
+            .map(|store| crate::library_binding::HostLibrary::new(store, &id, &approved_scopes));
         // `[[kv_namespaces]]` rows live on the same library; the `plugin_kv`
         // grant token covers every row.
         let kv = services
@@ -1308,6 +1313,7 @@ impl PluginSession {
                         sockets,
                         notify,
                         activity,
+                        library,
                         origin,
                         webhooks,
                         network,
@@ -3873,6 +3879,8 @@ struct PrimaryState {
     notify: Option<NotifyOutbox>,
     /// `ACTIVITY` / `PATRONS` hook; `None` without a library.
     activity: Option<crate::activity_binding::HostActivity>,
+    /// `LIBRARY` / `DISCOVER` hook; `None` without a library.
+    library: Option<crate::library_binding::HostLibrary>,
     /// `ORIGIN`; `None` unless this is the active relay ingress.
     origin: Option<Arc<dyn bookclerk_plugin_abi::Origin + Send + Sync>>,
     /// `WEBHOOKS` store; `None` unless `[[webhooks]]` is declared and granted.
@@ -3907,6 +3915,8 @@ struct BindingHooks {
     notify: Option<NotifyOutbox>,
     /// `ACTIVITY` / `PATRONS` hook.
     activity: Option<crate::activity_binding::HostActivity>,
+    /// `LIBRARY` / `DISCOVER` hook.
+    library: Option<crate::library_binding::HostLibrary>,
     /// `ORIGIN`, already filtered by [`granted_origin`].
     origin: Option<Arc<dyn bookclerk_plugin_abi::Origin + Send + Sync>>,
     /// `WEBHOOKS` store.
@@ -3935,6 +3945,7 @@ impl PrimaryState {
             sockets: hooks.sockets,
             notify: hooks.notify,
             activity: hooks.activity,
+            library: hooks.library,
             origin: hooks.origin,
             webhooks: hooks.webhooks,
             network: hooks.network,
@@ -4121,6 +4132,8 @@ async fn primary_entrypoints<'a>(
                     notify: primary.notify_for(&invocation),
                     activity: primary.activity.as_ref().and_then(|a| a.activity()),
                     patrons: primary.activity.as_ref().and_then(|a| a.patrons()),
+                    library: primary.library.as_ref().and_then(|l| l.library()),
+                    discover: primary.library.as_ref().and_then(|l| l.discover()),
                     origin: primary
                         .origin
                         .clone()
@@ -6491,6 +6504,8 @@ async fn run_stream_copy(
                 notify: None,
                 activity: None,
                 patrons: None,
+                library: None,
+                discover: None,
                 // Only the active relay ingress reaches the library.
                 origin: None,
                 ai: None,

@@ -398,6 +398,68 @@ pub async fn catalog_search_with_field(
     Ok(page.items)
 }
 
+/// Whether `opts.cursor` still continues the search `opts` describes.
+///
+/// [`catalog_search_page`] starts over for a cursor it does not know, which
+/// suits a page a person scrolls; a caller that walks pages asks first.
+///
+/// # Arguments
+///
+/// * `opts` - The search, as [`catalog_search_page`] will be given it.
+///
+/// # Returns
+///
+/// True without a cursor, and for one [`catalog_search_page`] handed out for
+/// this same search that has not expired.
+#[must_use]
+pub fn catalog_search_continues(opts: &CatalogSearchPageOpts<'_>) -> bool {
+    let Some(raw) = opts.cursor else {
+        return true;
+    };
+    raw.starts_with(CURSOR_TOKEN_PREFIX)
+        && decode_cursor(raw).is_some_and(|c| c.v == 1 && c.fp == search_identity(opts).2)
+}
+
+/// What makes a search this search and no other.
+///
+/// # Returns
+///
+/// The preferred language, the filters with their languages normalized, and
+/// the fingerprint a cursor of the search carries.
+fn search_identity(opts: &CatalogSearchPageOpts<'_>) -> (String, CatalogSearchFilters, String) {
+    let preferred = opts
+        .language
+        .and_then(bookclerk_source::normalize_language)
+        .unwrap_or_else(|| bookclerk_source::default_preferred_language().to_string());
+
+    // Default hard language include from `lang` when the client did not pass
+    // explicit `language=` filters (Discover UI always sends browser lang).
+    let mut filters = opts.filters.clone();
+    if !filters.languages.is_empty() {
+        filters.languages = filters
+            .languages
+            .iter()
+            .filter_map(|s| bookclerk_source::normalize_language(s))
+            .collect();
+        filters.languages.sort();
+        filters.languages.dedup();
+    } else if !opts.all_languages {
+        if let Some(code) = opts.language.and_then(bookclerk_source::normalize_language) {
+            filters.languages.push(code);
+        }
+    }
+
+    let fp = cursor_fingerprint(
+        opts.query.trim(),
+        opts.sort.as_wire(),
+        opts.sort_dir.as_wire(),
+        opts.field.map(|f| f.as_wire()),
+        Some(preferred.as_str()),
+        &filters,
+    );
+    (preferred, filters, fp)
+}
+
 /// Paged multi-store catalog browse (filters + sort + cursor).
 ///
 /// # Arguments
@@ -442,36 +504,7 @@ pub async fn catalog_search_page(
     } else {
         region
     };
-    let preferred = opts
-        .language
-        .and_then(bookclerk_source::normalize_language)
-        .unwrap_or_else(|| bookclerk_source::default_preferred_language().to_string());
-
-    // Default hard language include from `lang` when the client did not pass
-    // explicit `language=` filters (Discover UI always sends browser lang).
-    let mut filters = opts.filters.clone();
-    if !filters.languages.is_empty() {
-        filters.languages = filters
-            .languages
-            .iter()
-            .filter_map(|s| bookclerk_source::normalize_language(s))
-            .collect();
-        filters.languages.sort();
-        filters.languages.dedup();
-    } else if !opts.all_languages {
-        if let Some(code) = opts.language.and_then(bookclerk_source::normalize_language) {
-            filters.languages.push(code);
-        }
-    }
-
-    let fp = cursor_fingerprint(
-        q,
-        &sort_wire,
-        &sort_dir_wire,
-        opts.field.map(|f| f.as_wire()),
-        Some(preferred.as_str()),
-        &filters,
-    );
+    let (preferred, filters, fp) = search_identity(&opts);
 
     let mut cursor = match opts.cursor {
         Some(raw) => match decode_cursor(raw) {

@@ -139,9 +139,59 @@ pub async fn plan_download_request(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
+    plan_download_of(store, editions, &format!("work {work_id}"))
+        .await?
+        .ok_or_else(|| {
+            LibraryError::not_found(
+                EntityKind::Work,
+                format!("{work_id} on this library's store accounts"),
+            )
+        })
+}
+
+/// Plans a download of one edition, for a caller that named it rather than
+/// its work.
+///
+/// # Arguments
+///
+/// * `edition_id` - This library's edition.
+///
+/// # Errors
+///
+/// As [`plan_download_request`], for the edition alone.
+pub async fn plan_edition_download(
+    store: &LibraryStore,
+    edition_id: &str,
+) -> Result<DownloadRequestPlan> {
+    plan_download_of(
+        store,
+        vec![edition_id.to_owned()],
+        &format!("edition {edition_id}"),
+    )
+    .await?
+    .ok_or_else(|| {
+        LibraryError::not_found(
+            EntityKind::Edition,
+            format!("{edition_id} on this library's store accounts"),
+        )
+    })
+}
+
+/// The first of `editions` a store account of this library may download, or
+/// `None` when none may.
+///
+/// # Errors
+///
+/// [`LibraryError::Conflict`] when the library has a copy of one of them,
+/// calling them `what`; [`LibraryError::Orm`] when a read fails.
+async fn plan_download_of(
+    store: &LibraryStore,
+    editions: Vec<String>,
+    what: &str,
+) -> Result<Option<DownloadRequestPlan>> {
     if !copies_of_editions(store, &editions).await?.is_empty() {
         return Err(LibraryError::Conflict(format!(
-            "this library already has a copy of work {work_id}"
+            "this library already has a copy of {what}"
         )));
     }
     for edition in editions {
@@ -164,16 +214,13 @@ pub async fn plan_download_request(
             Err(err) => return Err(err),
         };
         if let Some(title) = title {
-            return Ok(DownloadRequestPlan {
+            return Ok(Some(DownloadRequestPlan {
                 edition_id: edition,
                 title,
-            });
+            }));
         }
     }
-    Err(LibraryError::not_found(
-        EntityKind::Work,
-        format!("{work_id} on this library's store accounts"),
-    ))
+    Ok(None)
 }
 
 #[cfg(test)]

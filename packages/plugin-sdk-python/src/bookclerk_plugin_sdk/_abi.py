@@ -289,6 +289,23 @@ MAX_PATRON_EXTERNAL_ID_BYTES: int = 256
 MAX_PATRON_LINK_LABEL_BYTES: int = 128
 """Longest `PatronLinkParams.label`, in UTF-8 bytes."""
 
+LIBRARY_CALLS_PER_MINUTE: int = 120
+"""Most `Library` calls one plugin session may make in a minute; later calls
+answer `rate_limited`.
+"""
+
+DISCOVER_CALLS_PER_MINUTE: int = 20
+"""Most `Discover` calls one plugin session may make in a minute; later calls
+answer `rate_limited`. Lower than the others because a search asks the
+stores.
+"""
+
+MAX_STORE_BOOK_PAGE: int = 48
+"""Most books in one `StoreBookPage`; also what a `limit` of 0 asks for."""
+
+MAX_SEARCH_TEXT_BYTES: int = 256
+"""Longest `BookSearch.query` or `StoreSearch.query`, in UTF-8 bytes."""
+
 MAX_DATA_POINTS_PER_INVOCATION: int = 250
 """Most data points one invocation may write across all its
 `MetricsDataset` bindings; later writes answer `limit_exceeded`.
@@ -987,6 +1004,26 @@ PERSONAL_WRITE_STATUSS: tuple[str, ...] = ("unknown", "applied", "refused", "fai
 Ordinal-ordered ``PersonalWriteStatus`` wire names (index = Cap'n Proto ordinal).
 """
 
+DOWNLOAD_STATES: tuple[str, ...] = ("queued", "downloading", "acquired", "failed")
+"""How far the download of an edition is. A download just asked for shows once
+its account's pace lets it start; until then the edition keeps the state of
+the attempt before, or has none.
+
+Ordinal-ordered ``DownloadState`` wire names (index = Cap'n Proto ordinal).
+"""
+
+DOWNLOAD_FILTERS: tuple[str, ...] = ("all", "queued", "downloading", "acquired", "failed")
+"""Which downloads `Library.downloads` answers.
+
+Ordinal-ordered ``DownloadFilter`` wire names (index = Cap'n Proto ordinal).
+"""
+
+DOWNLOAD_ASK_OUTCOMES: tuple[str, ...] = ("queued", "unchanged")
+"""What came of asking for a download.
+
+Ordinal-ordered ``DownloadAskOutcome`` wire names (index = Cap'n Proto ordinal).
+"""
+
 DB_TYPES: tuple[str, ...] = ("unspecified", "bool", "int64", "float64", "text", "bytes")
 """Universal database cell/parameter domain. Engine-native arrays, enums,
 unsigned integers, and JSON text sentinels are not baseline ABI values.
@@ -1098,6 +1135,10 @@ __all__ = [
     "MAX_WISH_TEXT_BYTES",
     "MAX_PATRON_EXTERNAL_ID_BYTES",
     "MAX_PATRON_LINK_LABEL_BYTES",
+    "LIBRARY_CALLS_PER_MINUTE",
+    "DISCOVER_CALLS_PER_MINUTE",
+    "MAX_STORE_BOOK_PAGE",
+    "MAX_SEARCH_TEXT_BYTES",
     "MAX_DATA_POINTS_PER_INVOCATION",
     "DATA_POINTS_PER_MINUTE",
     "MAX_DATASET_SERIES",
@@ -1246,6 +1287,9 @@ __all__ = [
     "METRICS_TEMPORALITYS",
     "FINISHED_STATES",
     "PERSONAL_WRITE_STATUSS",
+    "DOWNLOAD_STATES",
+    "DOWNLOAD_FILTERS",
+    "DOWNLOAD_ASK_OUTCOMES",
     "DB_TYPES",
     "DB_STATEMENT_KINDS",
     "DB_RESULT_SELECTIONS",

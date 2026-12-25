@@ -456,6 +456,12 @@ the last 90 days. The section is hidden when there is neither. An
 Administrator can't link accounts for someone else, also not while acting as
 them.
 
+Such a plugin may also look up your books, read what Discover recommends to
+a patron, or **ask for downloads**. A download it asks for is one you could
+start yourself: a book an account here already holds, at that account's
+pace. It is recorded with the plugin's name in the audit log, and a patron
+who may not ask for books can't do it through a plugin.
+
 To stop a plugin from acting for anyone, turn off its **for any patron**
 scopes in **Settings → Plugins**; links stay, but do nothing.
 

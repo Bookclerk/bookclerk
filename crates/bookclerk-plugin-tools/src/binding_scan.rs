@@ -1,5 +1,5 @@
-//! Finds the `env.ACTIVITY` and `env.PATRONS` calls in a plugin's sources
-//! and compares them with the `[bindings]` rows of its manifest.
+//! Finds the calls to the bindings of `[bindings]`, such as `env.ACTIVITY`,
+//! in a plugin's sources and compares them with the `[bindings]` rows of its manifest.
 //!
 //! A plugin whose manifest misses a row is refused at run time, and one that
 //! asks for more than it uses makes its consent screen say so. Both are only
@@ -14,8 +14,9 @@ use bookclerk_plugin_manifest::{PluginManifest, ScopeAccess};
 
 use crate::check::MainModuleLanguage;
 
-/// The parts of `env.ACTIVITY`.
-const ACTIVITY_PARTS: [&str; 5] = ["wishlist", "follows", "progress", "ratings", "reviews"];
+/// The bindings a scan looks for. `env.PATRONS` has no parts, and
+/// `env.DISCOVER.search` is a call of its own.
+const BINDINGS: [&str; 4] = ["LIBRARY", "ACTIVITY", "DISCOVER", "PATRONS"];
 
 /// What a scan found in the sources of one plugin.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -26,13 +27,29 @@ struct Found {
     opaque: bool,
 }
 
-/// The access a method needs, or `None` for one no binding has.
-fn access_of(binding: &str, part: &str, method: &str) -> Option<ScopeAccess> {
-    match (binding, part, method) {
-        ("PATRONS", _, "list")
-        | ("ACTIVITY", _, "list")
-        | ("ACTIVITY", "progress", "listStatuses" | "list_statuses") => Some(ScopeAccess::Read),
-        ("PATRONS", _, "linkUrl" | "link_url" | "linked" | "unlink")
+/// The scope a call needs, or `None` for a call no binding has.
+///
+/// # Arguments
+///
+/// * `binding` - The `env` name.
+/// * `first` - The member after it: a part, or a method where the binding
+///   has no parts.
+/// * `second` - The member after that, where there is one.
+fn scope_of(binding: &str, first: &str, second: Option<&str>) -> Option<String> {
+    const READ: &str = "read";
+    const WRITE: &str = "write";
+    let access = match (binding, first, second.unwrap_or_default()) {
+        ("PATRONS", "list", _) => return Some("patrons:read".to_owned()),
+        ("PATRONS", "linkUrl" | "link_url" | "linked" | "unlink", _) => {
+            return Some("patrons:write".to_owned())
+        }
+        ("DISCOVER", "search", _)
+        | ("DISCOVER", "shelves", "list" | "get")
+        | ("LIBRARY", "books", "search" | "get" | "names")
+        | ("LIBRARY", "downloads" | "holdings", "list")
+        | ("ACTIVITY", "wishlist" | "follows" | "progress" | "ratings" | "reviews", "list")
+        | ("ACTIVITY", "progress", "listStatuses" | "list_statuses") => READ,
+        ("LIBRARY", "downloads", "request")
         | ("ACTIVITY", "wishlist" | "follows", "add" | "remove")
         | ("ACTIVITY", "ratings" | "reviews", "save" | "remove")
         | (
@@ -40,9 +57,10 @@ fn access_of(binding: &str, part: &str, method: &str) -> Option<ScopeAccess> {
             "progress",
             "setPosition" | "set_position" | "setFinished" | "set_finished" | "setStatus"
             | "set_status",
-        ) => Some(ScopeAccess::Write),
-        _ => None,
-    }
+        ) => WRITE,
+        _ => return None,
+    };
+    Some(format!("{}.{first}:{access}", binding.to_lowercase()))
 }
 
 /// Drops comments, so that an example in one is no call: `/* … */` and
@@ -96,7 +114,7 @@ fn member(text: &str) -> Option<(&str, &str)> {
 /// Adds the calls in one source to `found`.
 fn scan(source: &str, language: MainModuleLanguage, found: &mut Found) {
     let text = without_comments(source, language);
-    for binding in ["ACTIVITY", "PATRONS"] {
+    for binding in BINDINGS {
         for (at, _) in text.match_indices(binding) {
             let rest = &text[at + binding.len()..];
             if text[..at].chars().next_back().is_some_and(is_name)
@@ -104,24 +122,11 @@ fn scan(source: &str, language: MainModuleLanguage, found: &mut Found) {
             {
                 continue;
             }
-            let call = if binding == "ACTIVITY" {
-                member(rest)
-                    .filter(|(part, _)| ACTIVITY_PARTS.contains(part))
-                    .and_then(|(part, rest)| {
-                        let access = access_of(binding, part, member(rest)?.0)?;
-                        Some((format!("activity.{part}"), access))
-                    })
-            } else {
-                member(rest)
-                    .and_then(|(method, _)| access_of(binding, "", method))
-                    .map(|access| ("patrons".to_owned(), access))
-            };
-            match call {
-                Some((area, ScopeAccess::Read)) => {
-                    found.scopes.insert(format!("{area}:read"));
-                }
-                Some((area, ScopeAccess::Write)) => {
-                    found.scopes.insert(format!("{area}:write"));
+            let scope = member(rest)
+                .and_then(|(first, rest)| scope_of(binding, first, member(rest).map(|m| m.0)));
+            match scope {
+                Some(scope) => {
+                    found.scopes.insert(scope);
                 }
                 None => found.opaque = true,
             }
@@ -134,8 +139,8 @@ fn scan(source: &str, language: MainModuleLanguage, found: &mut Found) {
 fn spelled(scope: &str) -> (String, String, &str) {
     let (area, access) = scope.split_once(':').unwrap_or((scope, "read"));
     let binding = match area.split_once('.') {
-        Some((_, part)) => format!("env.ACTIVITY.{part}"),
-        None => "env.PATRONS".to_owned(),
+        Some((binding, part)) => format!("env.{}.{part}", binding.to_uppercase()),
+        None => format!("env.{}", area.to_uppercase()),
     };
     (format!("bindings.{area}"), binding, access)
 }
@@ -173,31 +178,22 @@ pub fn binding_warnings(
         )
     });
     // An event row asks for the read scopes too, and needs no call.
-    let rows = &manifest.bindings;
-    let activity = &rows.activity;
-    let unused = [
-        ("activity.wishlist", activity.wishlist.as_ref()),
-        ("activity.follows", activity.follows.as_ref()),
-        ("activity.progress", activity.progress.as_ref()),
-        ("activity.ratings", activity.ratings.as_ref()),
-        ("activity.reviews", activity.reviews.as_ref()),
-    ]
-    .into_iter()
-    .filter_map(|(area, row)| Some((area, &row?.access)))
-    .chain(rows.patrons.as_ref().map(|row| ("patrons", &row.access)))
-    .flat_map(|(area, access)| {
-        [(ScopeAccess::Read, "read"), (ScopeAccess::Write, "write")]
-            .into_iter()
-            .filter(|(kind, _)| access.contains(kind))
-            .map(move |(_, name)| format!("{area}:{name}"))
-    })
-    .filter(|scope| !found.opaque && !found.scopes.contains(scope))
-    .map(|scope| {
-        let (row, binding, access) = spelled(&scope);
-        format!(
-            "warning: plugin.toml asks for `{access}` in `[{row}]`, but no call to {binding} \
+    let rows = manifest.bindings.rows();
+    let unused = rows
+        .iter()
+        .flat_map(|row| {
+            [(ScopeAccess::Read, "read"), (ScopeAccess::Write, "write")]
+                .into_iter()
+                .filter(|(kind, _)| row.access.contains(kind))
+                .map(|(_, name)| format!("{}:{name}", row.area.name()))
+        })
+        .filter(|scope| !found.opaque && !found.scopes.contains(scope))
+        .map(|scope| {
+            let (row, binding, access) = spelled(&scope);
+            format!(
+                "warning: plugin.toml asks for `{access}` in `[{row}]`, but no call to {binding} \
              needs it. Ask only for what the plugin uses."
-        )
-    });
+            )
+        });
     missing.chain(unused).collect()
 }

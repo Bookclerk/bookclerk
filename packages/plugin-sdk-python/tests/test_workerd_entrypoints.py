@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import unittest
+from typing import Any
 from unittest import mock
 
 from bookclerk_plugin_sdk import workerd as workerd_module
@@ -1008,6 +1009,84 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
             stub.calls, [("@library/text-embeddings", {"text": ["a query"], "role": "query"})]
         )
 
+    async def test_library_and_discover_follow_the_approved_scopes(self) -> None:
+        """Approved parts reach ``env``, and calls take the adapter's shape."""
+
+        class _LibraryStub:
+            def __init__(self) -> None:
+                self.calls: list[tuple] = []
+
+            def __getattr__(self, method: str) -> Any:
+                async def call(argument: Any) -> dict:
+                    self.calls.append((method, argument))
+                    return {"method": method, "outcome": "queued", "shelves": [method]}
+
+                return call
+
+        stub = _LibraryStub()
+        seen: list = []
+
+        class Bot(AiEntrypoint):
+            async def run(self, params: dict) -> dict:
+                library = getattr(self.env, "LIBRARY", None)
+                discover = getattr(self.env, "DISCOVER", None)
+                seen.append((library is not None, discover is not None))
+                if library is None or discover is None:
+                    return {}
+                book = {"asin": "B0X"}
+                seen.append((await library.books.search())["method"])
+                seen.append((await library.books.get(book, for_patron="7"))["method"])
+                seen.append((await library.books.names("series", limit=5))["method"])
+                seen.append((await library.downloads.list(work_id="w1"))["method"])
+                seen.append(await library.downloads.request(book))
+                seen.append((await library.holdings.list(patron_id="7"))["method"])
+                seen.append((await discover.search("wolf", cursor="c"))["method"])
+                seen.append(await discover.shelves.list("7"))
+                seen.append((await discover.shelves.get("7", "new"))["method"])
+                return {}
+
+        call = ("run", {"model": "tiny", "input": {}})
+        scopes = [
+            "library.books:read",
+            "library.downloads:write",
+            "library.holdings:read",
+            "discover.search:read",
+            "discover.shelves:read",
+        ]
+        await Bot().bookclerkInvoke({"bindings": _Settled(stub), "scopes": scopes}, *call)
+        await Bot().bookclerkInvoke({"bindings": _Settled(stub), "scopes": []}, *call)
+        self.assertEqual(
+            seen,
+            [
+                (True, True),
+                "books",
+                "book",
+                "names",
+                "downloads",
+                "queued",
+                "holdings",
+                "stores",
+                ["shelves"],
+                "shelf",
+                (False, False),
+            ],
+        )
+        book = {"asin": "B0X"}
+        self.assertEqual(
+            stub.calls,
+            [
+                ("books", {}),
+                ("book", {"book": book, "forPatron": "7"}),
+                ("names", {"kind": "series", "limit": 5}),
+                ("downloads", {"state": "all", "workId": "w1"}),
+                ("requestDownload", {"book": book}),
+                ("holdings", {"patronId": "7"}),
+                ("stores", {"query": "wolf", "cursor": "c"}),
+                ("shelves", "7"),
+                ("shelf", {"patronId": "7", "shelfId": "new"}),
+            ],
+        )
+
     async def test_activity_and_patrons_follow_the_approved_scopes(self) -> None:
         """Approved parts reach ``env``, and calls take the adapter's shape."""
 
@@ -1057,8 +1136,8 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
             "patrons:write",
         ]
         call = ("run", {"model": "tiny", "input": {}})
-        await Bot().bookclerkInvoke({"activity": _Settled(stub), "scopes": scopes}, *call)
-        await Bot().bookclerkInvoke({"activity": _Settled(stub), "scopes": []}, *call)
+        await Bot().bookclerkInvoke({"bindings": _Settled(stub), "scopes": scopes}, *call)
+        await Bot().bookclerkInvoke({"bindings": _Settled(stub), "scopes": []}, *call)
         self.assertEqual(
             seen,
             [

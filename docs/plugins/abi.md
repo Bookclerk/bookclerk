@@ -2941,7 +2941,7 @@ session (one per store account the instance works for).
 
 ### What patrons do (`env.ACTIVITY`)
 
-A plugin with [`[bindings.activity.*]`](manifest.md#bindings-what-patrons-do)
+A plugin with [`[bindings.activity.*]`](manifest.md#bindings-calls-into-the-library)
 rows can look up what patrons did with books and change it for one of them.
 It is for a plugin that learns of a change by itself, such as a chat bot. A
 store keeps using [`personalState`](#personal-state), which the host calls
@@ -3048,6 +3048,99 @@ if (!patronId) {
 
 Using links is up to you. A plugin that can tell its patrons apart in
 another way can call `env.ACTIVITY` with their ids directly.
+
+### What the library has (`env.LIBRARY`)
+
+A plugin with
+[`[bindings.library.*]`](manifest.md#bindings-calls-into-the-library) rows
+can look books up, see how far downloads are, and ask for one:
+
+```ts
+const page = await env.LIBRARY?.books?.search({ query: "tide clock", forPatron: patronId });
+const book = page?.books[0];
+if (book) {
+  await env.LIBRARY?.downloads?.request({ book: { workId: book.workId }, forPatron: patronId });
+}
+```
+
+| Part | Look up (`:read`) | Change (`:write`) |
+| --- | --- | --- |
+| `books` | `search`, `get`, `names` | |
+| `downloads` | `list` | `request` |
+| `holdings` | `list` | |
+
+As with [`env.ACTIVITY`](#what-patrons-do-envactivity), a part is missing
+when no access to it was approved, books are named by one id, and an event
+row of the same area approves its lookups too.
+
+**Books.** `books.search` finds books by words, the best first; without a
+`query` it walks every book the library has, by title. `books.get` answers
+one with its description as plain text, its editions, its series and people,
+and whether the library has it (`held`): it also knows books it does not
+have, such as one a patron wishes for. An episode answers its podcast.
+`books.names` lists the `series`, `author` or `narrator` names of the
+library's books, whose `id` a [follow](#what-patrons-do-envactivity) takes.
+Two people or two series can share a name.
+
+**One patron's view.** With `forPatron`, a lookup answers only what that
+patron may see, and a book they may not see is `not_found`. Without it, it
+answers the whole library. Always pass it when the answer goes to a patron.
+
+**Downloads.** `downloads.list` answers editions as `queued`, `downloading`,
+`acquired` or `failed`, narrowed by `state` and `workId`. `downloads.request`
+queues a download of a book that a store account of the library holds:
+
+- `queued`: it waits its turn, at the account's usual pace. `downloads.list`
+  shows it once that turn comes; until then the edition keeps the state of
+  the attempt before, or is not listed.
+- `unchanged`: the library has it, or was asked before.
+- `forbidden`: no account can download it, or the patron in `forPatron` may
+  not ask for books. A plugin can't buy anything.
+
+**Holdings.** `holdings.list` answers which editions store accounts,
+branches and patrons have, and whether each can still be downloaded. Entries
+carry `patronId` only when the row's `identity` was approved, and without it
+a `patronId` filter is `forbidden`.
+
+**Limits.** Pages hold at most 200 entries (the default), and a session can
+make 120 calls a minute, then `rate_limited`. Finding books by words, asking
+for downloads and everything in `env.DISCOVER` need the running library, and
+answer `unavailable` when it is not there yet.
+
+Python has the same parts with snake-case names
+(`env.LIBRARY.books.search("tide clock", for_patron=...)`). Native guests
+receive the `Library` capability as `Bindings.library`, with `search`,
+`get`, `names`, `downloads`, `request_download` and `holdings`.
+
+### Stores and recommendations (`env.DISCOVER`)
+
+A plugin with
+[`[bindings.discover.*]`](manifest.md#bindings-calls-into-the-library) rows
+can search the connected stores and read what Discover recommends:
+
+```ts
+const found = await env.DISCOVER?.search?.({ query: "tide clock", forPatron: patronId });
+const shelves = await env.DISCOVER?.shelves?.list(patronId);
+```
+
+- `search({ query, forPatron, cursor, limit })` asks the stores. `query` is
+  at least 2 bytes. With `forPatron`, books that patron may not see are left
+  out, so a page can be short, or empty, while `cursor` says more follow.
+- `shelves.list(patronId)` answers the patron's shelves as `{ shelfId, title,
+  books }`, without those they hide. It is empty while the library has not
+  worked them out yet.
+- `shelves.get({ patronId, shelfId, cursor, limit })` answers the books on
+  one. A shelf can be gone after the next ranking, which is `not_found`.
+- A book carries `asin`, `isbn`, and its `listings` as `{ pluginKey,
+  productId }`. Each of these can name the book in
+  `env.ACTIVITY.wishlist.add`. A plugin that also has `library.books:read`
+  gets `workId` when the library knows the book.
+- No answer carries a price, a link, or why a book was recommended.
+- Pages hold at most 48 books. A session can make 20 calls a minute, since a
+  search asks every store.
+
+Python has the same methods with snake-case names. Native guests receive the
+`Discover` capability as `Bindings.discover`.
 
 ### Public addresses (`ingress`)
 

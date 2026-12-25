@@ -2048,6 +2048,41 @@
       "name": "the patrons binding's name is taken",
       "tables": "[[databases]]\nbinding = \"PATRONS\"\n\n[bindings.patrons]\naccess = [\"read\"]\n",
       "error": "plugin.toml: [bindings.patrons][0] binding collides with another binding"
+    },
+    {
+      "name": "library and discover bindings",
+      "tables": "[bindings.library.books]\naccess = [\"read\"]\n[bindings.library.downloads]\naccess = [\"read\", \"write\"]\nrequired = true\nreason = \"Fetches what you ask for.\"\n[bindings.library.holdings]\naccess = [\"read\"]\nidentity = {}\n[bindings.discover.search]\naccess = [\"read\"]\n[bindings.discover.shelves]\naccess = [\"read\"]\n",
+      "error": null
+    },
+    {
+      "name": "changing the library's books",
+      "tables": "[bindings.library.books]\naccess = [\"read\", \"write\"]\n",
+      "error": "plugin.toml: bindings.library.books.access can only list `read`"
+    },
+    {
+      "name": "changing holdings",
+      "tables": "[bindings.library.holdings]\naccess = [\"write\"]\n",
+      "error": "plugin.toml: bindings.library.holdings.access can only list `read`"
+    },
+    {
+      "name": "changing shelves",
+      "tables": "[bindings.discover.shelves]\naccess = [\"write\"]\n",
+      "error": "plugin.toml: bindings.discover.shelves.access can only list `read`"
+    },
+    {
+      "name": "required holdings identity without a reason",
+      "tables": "[bindings.library.holdings]\naccess = [\"read\"]\nidentity = { required = true }\n",
+      "error": "plugin.toml: bindings.library.holdings.identity is required, so it needs a reason"
+    },
+    {
+      "name": "the library binding's name is taken",
+      "tables": "[[databases]]\nbinding = \"LIBRARY\"\n\n[bindings.library.books]\naccess = [\"read\"]\n",
+      "error": "plugin.toml: [bindings.library][0] binding collides with another binding"
+    },
+    {
+      "name": "the discover binding's name is taken",
+      "tables": "[[databases]]\nbinding = \"DISCOVER\"\n\n[bindings.discover.search]\naccess = [\"read\"]\n",
+      "error": "plugin.toml: [bindings.discover][0] binding collides with another binding"
     }
   ]
 }

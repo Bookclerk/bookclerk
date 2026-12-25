@@ -2290,6 +2290,16 @@ fn read_bindings(b: bindings::Reader<'_>, window: u32) -> capnp::Result<Bindings
     } else {
         None
     };
+    let library: Option<Box<dyn crate::Library>> = if b.has_library() {
+        Some(Box::new(LibraryClient::new(b.get_library()?)))
+    } else {
+        None
+    };
+    let discover: Option<Box<dyn crate::Discover>> = if b.has_discover() {
+        Some(Box::new(DiscoverClient::new(b.get_discover()?)))
+    } else {
+        None
+    };
     Ok(Bindings {
         config,
         secrets,
@@ -2313,6 +2323,8 @@ fn read_bindings(b: bindings::Reader<'_>, window: u32) -> capnp::Result<Bindings
         ai,
         activity,
         patrons,
+        library,
+        discover,
     })
 }
 
@@ -4790,6 +4802,12 @@ pub struct HostBindings {
     /// `PATRONS`; `None` unless a scope of `[bindings.patrons]` was
     /// approved.
     pub patrons: Option<Arc<dyn crate::Patrons>>,
+    /// `LIBRARY`; `None` unless a scope of `[bindings.library.*]` was
+    /// approved.
+    pub library: Option<Arc<dyn crate::Library>>,
+    /// `DISCOVER`; `None` unless a scope of `[bindings.discover.*]` was
+    /// approved.
+    pub discover: Option<Arc<dyn crate::Discover>>,
 }
 
 impl HostBindings {
@@ -4813,6 +4831,8 @@ impl HostBindings {
             ai: None,
             activity: None,
             patrons: None,
+            library: None,
+            discover: None,
         }
     }
 }
@@ -5084,6 +5104,18 @@ impl PluginClient {
                 b.reborrow()
                     .set_patrons(capnp_rpc::new_client(activity_glue::PatronsServer {
                         inner: patrons,
+                    }));
+            }
+            if let Some(library) = bindings.library {
+                b.reborrow()
+                    .set_library(capnp_rpc::new_client(library_glue::LibraryServer {
+                        inner: library,
+                    }));
+            }
+            if let Some(discover) = bindings.discover {
+                b.reborrow()
+                    .set_discover(capnp_rpc::new_client(library_glue::DiscoverServer {
+                        inner: discover,
                     }));
             }
         }
@@ -7983,6 +8015,10 @@ pub use sockets_glue::{
     connect_socket_broker, roundtrip_socket_message, serve_socket_broker, SocketCodec,
     SocketHandlerClient, SocketWireMessage, SocketsClient,
 };
+
+#[path = "rpc_library.rs"]
+mod library_glue;
+pub use library_glue::{DiscoverClient, LibraryClient};
 
 #[path = "rpc_activity.rs"]
 mod activity_glue;
@@ -13187,6 +13223,8 @@ mod tests {
                             ai: None,
                             activity: None,
                             patrons: None,
+                            library: None,
+                            discover: None,
                         },
                     )
                     .await

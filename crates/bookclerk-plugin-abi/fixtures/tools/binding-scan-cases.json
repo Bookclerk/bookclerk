@@ -1,5 +1,5 @@
 {
-  "comment": "What `check` says about env.ACTIVITY and env.PATRONS calls against [bindings]. Every author tool runs both sources of every case.",
+  "comment": "What `check` says about calls to the bindings of [bindings]. Every author tool runs both sources of every case.",
   "cases": [
     {
       "name": "a declared call",
@@ -85,6 +85,41 @@
       "js": "env.ACTIVITY.wishlist.burn(x); env.ACTIVITY.loans.list();",
       "py": "env.ACTIVITY.wishlist.burn(x); env.ACTIVITY.loans.list()",
       "warnings": []
+    },
+    {
+      "name": "library and discover calls, all declared",
+      "tables": "[bindings.library.books]\naccess = [\"read\"]\n[bindings.library.downloads]\naccess = [\"read\", \"write\"]\n[bindings.library.holdings]\naccess = [\"read\"]\n[bindings.discover.search]\naccess = [\"read\"]\n[bindings.discover.shelves]\naccess = [\"read\"]\n",
+      "js": "env.LIBRARY.books.names(q); env.LIBRARY.downloads.list(); env.LIBRARY.downloads.request(b);\nenv.LIBRARY.holdings.list(); env.DISCOVER.search(q); env.DISCOVER.shelves.get(s);",
+      "py": "env.LIBRARY.books.names(q); env.LIBRARY.downloads.list(); env.LIBRARY.downloads.request(b)\nenv.LIBRARY.holdings.list(); env.DISCOVER.search(q); env.DISCOVER.shelves.get(s)",
+      "warnings": []
+    },
+    {
+      "name": "library and discover calls no row asks for",
+      "tables": "",
+      "js": "env.LIBRARY.books.search(q); env.LIBRARY.downloads.request(b); env.DISCOVER.search(q); env.DISCOVER.shelves.list(p);",
+      "py": "env.LIBRARY.books.search(q); env.LIBRARY.downloads.request(b); env.DISCOVER.search(q); env.DISCOVER.shelves.list(p)",
+      "warnings": [
+        "warning: the plugin calls env.DISCOVER.search, which needs `[bindings.discover.search]` with `access = [\"read\"]` in plugin.toml; without it the call is refused.",
+        "warning: the plugin calls env.DISCOVER.shelves, which needs `[bindings.discover.shelves]` with `access = [\"read\"]` in plugin.toml; without it the call is refused.",
+        "warning: the plugin calls env.LIBRARY.books, which needs `[bindings.library.books]` with `access = [\"read\"]` in plugin.toml; without it the call is refused.",
+        "warning: the plugin calls env.LIBRARY.downloads, which needs `[bindings.library.downloads]` with `access = [\"write\"]` in plugin.toml; without it the call is refused."
+      ]
+    },
+    {
+      "name": "library events ask for the lookups too",
+      "tables": "[[events.consumers]]\ntype = \"edition_linked\"\n[[events.consumers]]\ntype = \"book_acquired\"\n[[events.consumers]]\ntype = \"holding_added\"\n",
+      "js": "env.LIBRARY.books.get(b); env.LIBRARY.downloads.list(); env.LIBRARY.holdings.list();",
+      "py": "env.LIBRARY.books.get(b); env.LIBRARY.downloads.list(); env.LIBRARY.holdings.list()",
+      "warnings": []
+    },
+    {
+      "name": "a library row no call needs",
+      "tables": "[bindings.library.downloads]\naccess = [\"read\", \"write\"]\n",
+      "js": "env.LIBRARY.downloads.request(b);",
+      "py": "env.LIBRARY.downloads.request(b)",
+      "warnings": [
+        "warning: plugin.toml asks for `read` in `[bindings.library.downloads]`, but no call to env.LIBRARY.downloads needs it. Ask only for what the plugin uses."
+      ]
     }
   ]
 }

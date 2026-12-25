@@ -1,6 +1,7 @@
-//! `[bindings]`: what a plugin looks up and changes for patrons through its
-//! `ACTIVITY` and `PATRONS` bindings, and why
-//! (`docs/adr/plugin-activity-bindings.md`).
+//! `[bindings]`: what a plugin looks up and changes through its `LIBRARY`,
+//! `ACTIVITY`, `DISCOVER` and `PATRONS` bindings, and why
+//! (`docs/adr/plugin-activity-bindings.md`,
+//! `docs/adr/plugin-library-bindings.md`).
 //!
 //! Each row names one part of a binding, and asks for the consent scope of
 //! the same name: `[bindings.activity.wishlist]` with `access = ["write"]`
@@ -17,12 +18,38 @@ use crate::{Error, Result};
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BindingsManifest {
+    /// The library's books, through `env.LIBRARY`.
+    #[serde(default, skip_serializing_if = "LibraryBindings::is_default")]
+    pub library: LibraryBindings,
     /// What patrons do with books, through `env.ACTIVITY`.
     #[serde(default, skip_serializing_if = "ActivityBindings::is_default")]
     pub activity: ActivityBindings,
-    /// Who the patrons are, through `env.PATRONS`.
+    /// What the stores have and the library recommends, through
+    /// `env.DISCOVER`.
+    #[serde(default, skip_serializing_if = "DiscoverBindings::is_default")]
+    pub discover: DiscoverBindings,
+    /// Who the patrons are, through `env.PATRONS`: `read` lists them by name,
+    /// `write` links the plugin's outside accounts to patrons who confirm it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub patrons: Option<PatronsBinding>,
+    pub patrons: Option<BindingRow>,
+}
+
+/// `[bindings.library.*]`: one row for each part of `env.LIBRARY` the plugin
+/// calls.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LibraryBindings {
+    /// The books and their details, through `env.LIBRARY.books`; `read` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub books: Option<BindingRow>,
+    /// Downloads: `read` lists them, `write` asks for one, through
+    /// `env.LIBRARY.downloads`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downloads: Option<BindingRow>,
+    /// Which accounts, branches and patrons have a book, through
+    /// `env.LIBRARY.holdings`; `read` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holdings: Option<IdentityBindingRow>,
 }
 
 /// `[bindings.activity.*]`: one row for each part of `env.ACTIVITY` the
@@ -32,25 +59,39 @@ pub struct BindingsManifest {
 pub struct ActivityBindings {
     /// Wishes, through `env.ACTIVITY.wishlist`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub wishlist: Option<ActivityBinding>,
+    pub wishlist: Option<IdentityBindingRow>,
     /// Followed series, authors and narrators, through `env.ACTIVITY.follows`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub follows: Option<ActivityBinding>,
+    pub follows: Option<IdentityBindingRow>,
     /// Progress and reading status, through `env.ACTIVITY.progress`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub progress: Option<ActivityBinding>,
+    pub progress: Option<IdentityBindingRow>,
     /// Ratings, through `env.ACTIVITY.ratings`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ratings: Option<ActivityBinding>,
+    pub ratings: Option<IdentityBindingRow>,
     /// Reviews, through `env.ACTIVITY.reviews`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reviews: Option<ActivityBinding>,
+    pub reviews: Option<IdentityBindingRow>,
 }
 
-/// One `[bindings.activity.<part>]` row.
+/// `[bindings.discover.*]`: one row for each part of `env.DISCOVER` the
+/// plugin calls. Both are `read` only.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoverBindings {
+    /// Books in the connected stores, through `env.DISCOVER.search`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search: Option<BindingRow>,
+    /// What the library recommends to each patron, through
+    /// `env.DISCOVER.shelves`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shelves: Option<BindingRow>,
+}
+
+/// One `[bindings]` row for a part whose answers name nobody, or always do.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ActivityBinding {
+pub struct BindingRow {
     /// What the plugin does there: `read` looks it up, `write` changes it.
     pub access: Vec<ScopeAccess>,
     /// Whether the plugin cannot be enabled when an Administrator refuses
@@ -61,18 +102,13 @@ pub struct ActivityBinding {
     /// [`crate::MAX_OWN_USER_AGENT_REASON_CHARS`] characters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    /// Whether a lookup asks to learn which patron each entry belongs to;
-    /// only with `read`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub identity: Option<IdentityRequest>,
 }
 
-/// The `[bindings.patrons]` row.
+/// One `[bindings]` row for a part that can also say who an entry is about.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct PatronsBinding {
-    /// What the plugin does: `read` lists the patrons by name, `write` links
-    /// its outside accounts to patrons who confirm it.
+pub struct IdentityBindingRow {
+    /// What the plugin does there: `read` looks it up, `write` changes it.
     pub access: Vec<ScopeAccess>,
     /// Whether the plugin cannot be enabled when an Administrator refuses
     /// any of [`Self::access`]. Needs a [`Self::reason`].
@@ -82,6 +118,18 @@ pub struct PatronsBinding {
     /// [`crate::MAX_OWN_USER_AGENT_REASON_CHARS`] characters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// Whether a lookup asks to learn who each entry is about; only with
+    /// `read`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<IdentityRequest>,
+}
+
+impl LibraryBindings {
+    /// Whether no row is there, so the table is left out when written.
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
 }
 
 impl ActivityBindings {
@@ -90,18 +138,54 @@ impl ActivityBindings {
     pub fn is_default(&self) -> bool {
         self == &Self::default()
     }
+}
 
-    /// Every row there is, with its key and what it is about.
-    fn rows(&self) -> impl Iterator<Item = (&'static str, ScopeArea, &ActivityBinding)> {
-        [
-            ("wishlist", ScopeArea::ActivityWishlist, &self.wishlist),
-            ("follows", ScopeArea::ActivityFollows, &self.follows),
-            ("progress", ScopeArea::ActivityProgress, &self.progress),
-            ("ratings", ScopeArea::ActivityRatings, &self.ratings),
-            ("reviews", ScopeArea::ActivityReviews, &self.reviews),
-        ]
-        .into_iter()
-        .filter_map(|(key, area, row)| Some((key, area, row.as_ref()?)))
+impl DiscoverBindings {
+    /// Whether no row is there, so the table is left out when written.
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+/// One `[bindings]` row, whichever table it is in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BindingAsk<'a> {
+    /// What it is about, which also names the row: `bindings.<area>`.
+    pub area: ScopeArea,
+    /// What the plugin does there.
+    pub access: &'a [ScopeAccess],
+    /// Whether the plugin cannot be enabled without it.
+    pub required: bool,
+    /// Why it asks.
+    pub reason: Option<&'a String>,
+    /// Whether it also asks who an entry is about.
+    pub identity: Option<&'a IdentityRequest>,
+}
+
+impl<'a> BindingAsk<'a> {
+    /// A row that says nothing of who its entries are about.
+    fn plain(area: ScopeArea, row: &'a Option<BindingRow>) -> Option<Self> {
+        let row = row.as_ref()?;
+        Some(Self {
+            area,
+            access: &row.access,
+            required: row.required,
+            reason: row.reason.as_ref(),
+            identity: None,
+        })
+    }
+
+    /// A row that can ask who its entries are about.
+    fn with_identity(area: ScopeArea, row: &'a Option<IdentityBindingRow>) -> Option<Self> {
+        let row = row.as_ref()?;
+        Some(Self {
+            area,
+            access: &row.access,
+            required: row.required,
+            reason: row.reason.as_ref(),
+            identity: row.identity.as_ref(),
+        })
     }
 }
 
@@ -122,31 +206,46 @@ impl BindingsManifest {
         self == &Self::default()
     }
 
+    /// Every row there is, in the order the consent screen shows them.
+    #[must_use]
+    pub fn rows(&self) -> Vec<BindingAsk<'_>> {
+        let library = &self.library;
+        let activity = &self.activity;
+        let discover = &self.discover;
+        [
+            BindingAsk::plain(ScopeArea::LibraryBooks, &library.books),
+            BindingAsk::plain(ScopeArea::LibraryDownloads, &library.downloads),
+            BindingAsk::with_identity(ScopeArea::LibraryHoldings, &library.holdings),
+            BindingAsk::with_identity(ScopeArea::ActivityWishlist, &activity.wishlist),
+            BindingAsk::with_identity(ScopeArea::ActivityFollows, &activity.follows),
+            BindingAsk::with_identity(ScopeArea::ActivityProgress, &activity.progress),
+            BindingAsk::with_identity(ScopeArea::ActivityRatings, &activity.ratings),
+            BindingAsk::with_identity(ScopeArea::ActivityReviews, &activity.reviews),
+            BindingAsk::plain(ScopeArea::DiscoverSearch, &discover.search),
+            BindingAsk::plain(ScopeArea::DiscoverShelves, &discover.shelves),
+            BindingAsk::plain(ScopeArea::Patrons, &self.patrons),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
     /// The scopes the rows ask for, in manifest order.
     pub(crate) fn requests(&self) -> Vec<BindingRequest<'_>> {
         let mut requests = Vec::new();
-        for (_, area, row) in self.activity.rows() {
-            for access in &row.access {
+        for row in self.rows() {
+            for access in row.access {
                 requests.push(BindingRequest {
-                    scope: Scope::of_binding(area.clone(), *access),
+                    scope: Scope::of_binding(row.area.clone(), *access),
                     required: row.required,
-                    reason: row.reason.as_ref(),
+                    reason: row.reason,
                 });
             }
-            if let (Some(identity), Some(scope)) = (&row.identity, Scope::read_identity(area)) {
+            if let (Some(identity), Some(scope)) = (row.identity, Scope::read_identity(row.area)) {
                 requests.push(BindingRequest {
                     scope,
                     required: identity.required,
                     reason: identity.reason.as_ref(),
-                });
-            }
-        }
-        if let Some(row) = &self.patrons {
-            for access in &row.access {
-                requests.push(BindingRequest {
-                    scope: Scope::of_binding(ScopeArea::Patrons, *access),
-                    required: row.required,
-                    reason: row.reason.as_ref(),
                 });
             }
         }
@@ -158,14 +257,20 @@ impl BindingsManifest {
     /// # Errors
     ///
     /// Returns an error for a row that asks for nothing or for the same
-    /// twice, a required row without a reason, an invalid reason, and
-    /// `identity` on a row that looks nothing up.
+    /// twice, one that would change what no plugin can, a required row
+    /// without a reason, an invalid reason, and `identity` on a row that
+    /// looks nothing up.
     pub(crate) fn validate(&self) -> Result<()> {
-        for (key, _, row) in self.activity.rows() {
-            let field = format!("plugin.toml: bindings.activity.{key}");
-            validate_access(&field, &row.access)?;
-            validate_scope_reason(&field, row.required, row.reason.as_deref())?;
-            if let Some(identity) = &row.identity {
+        for row in self.rows() {
+            let field = format!("plugin.toml: bindings.{}", row.area.name());
+            validate_access(&field, row.access)?;
+            if row.access.contains(&ScopeAccess::Write) && !row.area.is_writable() {
+                return Err(Error::message(format!(
+                    "{field}.access can only list `read`"
+                )));
+            }
+            validate_scope_reason(&field, row.required, row.reason.map(String::as_str))?;
+            if let Some(identity) = row.identity {
                 if !row.access.contains(&ScopeAccess::Read) {
                     return Err(Error::message(format!(
                         "{field}.identity is about what `read` looks up, and access does not \
@@ -178,11 +283,6 @@ impl BindingsManifest {
                     identity.reason.as_deref(),
                 )?;
             }
-        }
-        if let Some(row) = &self.patrons {
-            let field = "plugin.toml: bindings.patrons";
-            validate_access(field, &row.access)?;
-            validate_scope_reason(field, row.required, row.reason.as_deref())?;
         }
         Ok(())
     }
@@ -284,6 +384,43 @@ reason = "Announces wishes."
     }
 
     #[test]
+    fn library_and_discover_rows_ask_for_their_scopes() {
+        let manifest = parse(
+            r#"
+[bindings.discover.shelves]
+access = ["read"]
+[bindings.discover.search]
+access = ["read"]
+[bindings.library.holdings]
+access = ["read"]
+identity = {}
+[bindings.library.downloads]
+access = ["read", "write"]
+[bindings.library.books]
+access = ["read"]
+"#,
+        )
+        .unwrap();
+        let scopes: Vec<_> = manifest
+            .scope_requests()
+            .iter()
+            .map(|r| (r.scope.to_string(), r.scope.is_sensitive()))
+            .collect();
+        assert_eq!(
+            scopes,
+            [
+                ("library.books:read".to_owned(), false),
+                ("library.downloads:read".to_owned(), false),
+                ("library.downloads:write".to_owned(), false),
+                ("library.holdings:read".to_owned(), false),
+                ("library.holdings.identity:read".to_owned(), true),
+                ("discover.search:read".to_owned(), false),
+                ("discover.shelves:read".to_owned(), true),
+            ]
+        );
+    }
+
+    #[test]
     fn malformed_rows_are_refused() {
         for rows in [
             "[bindings.activity.wishlist]",
@@ -296,6 +433,12 @@ reason = "Announces wishes."
             "[bindings.patrons]\naccess = [\"read\"]\nidentity = {}",
             "[bindings.patrons]\naccess = [\"read\"]\nreason = \"\"",
             "[bindings.library]\naccess = [\"read\"]",
+            "[bindings.library.books]\naccess = [\"write\"]",
+            "[bindings.library.books]\naccess = [\"read\"]\nidentity = {}",
+            "[bindings.library.holdings]\naccess = [\"read\", \"write\"]",
+            "[bindings.discover.search]\naccess = [\"write\"]",
+            "[bindings.discover.shelves]\naccess = [\"read\", \"write\"]",
+            "[bindings.discover.prices]\naccess = [\"read\"]",
         ] {
             assert!(parse(rows).is_err(), "{rows}");
         }

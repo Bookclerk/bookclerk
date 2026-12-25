@@ -1,5 +1,5 @@
 //! Replays the checked-in `granted_http`, `bridge_error`, `workerd_control`, `socket_broker`,
-//! `socket_route`, `activity_route`, `webhook_route`, `webhook_request`, `egress_bridge`,
+//! `socket_route`, `activity_route`, `library_route`, `webhook_route`, `webhook_request`, `egress_bridge`,
 //! `egress_relay_head` and `egress_starttls_frames` fuzz corpora in
 //! PR CI (no libFuzzer required), so an input that once broke one of them
 //! stays fixed
@@ -751,6 +751,115 @@ fn activity_route_seeds_are_current() {
         ("unknown_path.bin", route_seed(9, "{}")),
     ];
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/activity_route");
+    if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
+        std::fs::create_dir_all(&dir).expect("corpus dir");
+    }
+    for (name, seed) in seeds {
+        let path = dir.join(name);
+        if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
+            std::fs::write(&path, &seed).expect("write seed");
+        }
+        assert_eq!(
+            std::fs::read(&path).expect("read seed"),
+            seed,
+            "{} is stale; rerun with UPDATE_FUZZ_SEEDS=1",
+            path.display()
+        );
+    }
+}
+
+/// The `library_route` oracle, shared with the fuzz target.
+#[path = "../../../fuzz/oracles/library_route.rs"]
+mod library_route_oracle;
+
+/// Mirrors `fuzz/fuzz_targets/library_route.rs` with the shared oracle.
+// Test code: an unreadable seed is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn fuzz_corpus_library_route_holds_invariants() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fuzz/corpus/library_route")
+        .canonicalize()
+        .expect("canonicalize library_route corpus");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .expect("library_route corpus")
+        .map(|entry| entry.expect("entry").path())
+        .filter_map(|path| path.canonicalize().ok())
+        .filter(|path| path.starts_with(&dir) && path.is_file())
+        .collect();
+    files.sort();
+    assert!(!files.is_empty(), "empty library_route corpus");
+    for path in files {
+        library_route_oracle::check(&std::fs::read(&path).expect("read"));
+    }
+}
+
+/// Seeds for `library_route`. Refresh with `UPDATE_FUZZ_SEEDS=1`.
+// Test code: failed I/O is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn library_route_seeds_are_current() {
+    let seeds: Vec<(&str, Vec<u8>)> = vec![
+        (
+            "search.bin",
+            route_seed(0, r#"{"query":"tide clock","limit":5}"#),
+        ),
+        (
+            "search_everything_for_a_patron.bin",
+            route_seed(0, r#"{"forPatron":"7","cursor":"abc"}"#),
+        ),
+        (
+            "search_control_character.bin",
+            route_seed(0, r#"{"query":"a\u0007b"}"#),
+        ),
+        ("search_too_many.bin", route_seed(0, r#"{"limit":101}"#)),
+        (
+            "get_by_asin.bin",
+            route_seed(1, r#"{"book":{"asin":"B000000001"}}"#),
+        ),
+        (
+            "get_two_names.bin",
+            route_seed(
+                1,
+                r#"{"book":{"asin":"B000000001","isbn":"9780000000002"}}"#,
+            ),
+        ),
+        ("names.bin", route_seed(2, r#"{"kind":"narrator"}"#)),
+        (
+            "downloads.bin",
+            route_seed(3, r#"{"state":"failed","workId":"w1"}"#),
+        ),
+        (
+            "downloads_bad_cursor.bin",
+            route_seed(3, r#"{"state":"all","cursor":"a b"}"#),
+        ),
+        (
+            "request.bin",
+            route_seed(4, r#"{"book":{"editionId":"e1"},"forPatron":"7"}"#),
+        ),
+        (
+            "request_for_nobody.bin",
+            route_seed(4, r#"{"book":{"editionId":"e1"},"forPatron":"0"}"#),
+        ),
+        ("holdings.bin", route_seed(5, r#"{"patronId":"7"}"#)),
+        (
+            "stores.bin",
+            route_seed(6, r#"{"query":"tide","limit":48}"#),
+        ),
+        ("stores_one_letter.bin", route_seed(6, r#"{"query":" t "}"#)),
+        ("shelves.bin", route_seed(7, r#"{"patronId":"7"}"#)),
+        ("shelves_not_an_object.bin", route_seed(7, r#"["7"]"#)),
+        (
+            "shelf.bin",
+            route_seed(8, r#"{"patronId":"7","shelfId":"new","limit":3}"#),
+        ),
+        (
+            "shelf_unnamed.bin",
+            route_seed(8, r#"{"patronId":"7","shelfId":""}"#),
+        ),
+        ("unknown_path.bin", route_seed(9, r#"{}"#)),
+    ];
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/library_route");
     if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
         std::fs::create_dir_all(&dir).expect("corpus dir");
     }

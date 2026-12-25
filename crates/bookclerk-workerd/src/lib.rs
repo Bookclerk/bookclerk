@@ -30,6 +30,7 @@ pub mod granted;
 pub mod granted_activity;
 pub mod granted_bucket;
 pub mod granted_http;
+pub mod granted_library;
 pub mod granted_metrics;
 pub mod granted_sockets;
 pub mod granted_webhooks;

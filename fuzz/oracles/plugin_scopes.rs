@@ -26,38 +26,55 @@ use bookclerk_plugin_manifest::{
 /// The scopes the `[bindings]` rows ask for, read off the rows, and whether
 /// each is required.
 fn binding_scopes(manifest: &PluginManifest) -> BTreeMap<String, bool> {
-    let activity = &manifest.bindings.activity;
+    let bindings = &manifest.bindings;
+    let (library, activity) = (&bindings.library, &bindings.activity);
     let mut scopes = BTreeMap::new();
     let mut row = |area: &str, access: &[ScopeAccess], required: bool| {
         for access in access {
             let access = match access {
                 ScopeAccess::Read => "read",
-                ScopeAccess::Write => "write",
+                ScopeAccess::Write => {
+                    assert!(
+                        area == "library.downloads"
+                            || area == "patrons"
+                            || area.starts_with("activity."),
+                        "`{area}` can be changed"
+                    );
+                    "write"
+                }
             };
             scopes.insert(format!("{area}:{access}"), required);
         }
     };
-    for (part, binding) in [
-        ("wishlist", &activity.wishlist),
-        ("follows", &activity.follows),
-        ("progress", &activity.progress),
-        ("ratings", &activity.ratings),
-        ("reviews", &activity.reviews),
+    for (area, binding) in [
+        ("library.books", &library.books),
+        ("library.downloads", &library.downloads),
+        ("discover.search", &bindings.discover.search),
+        ("discover.shelves", &bindings.discover.shelves),
+        ("patrons", &bindings.patrons),
+    ] {
+        if let Some(binding) = binding {
+            row(area, &binding.access, binding.required);
+        }
+    }
+    for (area, binding) in [
+        ("library.holdings", &library.holdings),
+        ("activity.wishlist", &activity.wishlist),
+        ("activity.follows", &activity.follows),
+        ("activity.progress", &activity.progress),
+        ("activity.ratings", &activity.ratings),
+        ("activity.reviews", &activity.reviews),
     ] {
         let Some(binding) = binding else { continue };
-        let area = format!("activity.{part}");
-        row(&area, &binding.access, binding.required);
+        row(area, &binding.access, binding.required);
         if let Some(identity) = &binding.identity {
             assert!(
                 binding.access.contains(&ScopeAccess::Read),
-                "`{area}` names patrons it does not look up"
+                "`{area}` names someone it does not look up"
             );
             let area = format!("{area}.identity");
             row(&area, &[ScopeAccess::Read], identity.required);
         }
-    }
-    if let Some(patrons) = &manifest.bindings.patrons {
-        row("patrons", &patrons.access, patrons.required);
     }
     scopes
 }
