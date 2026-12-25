@@ -319,8 +319,8 @@ function personAnswer(person) {
  * catalog's own id (a lookup's credits carry it), their Open Library id or
  * their name. Reading the author's record alone would be cheaper, but
  * after a lookup it would tell the catalog which book of the run was meant.
- * It is the fallback for a person without a known book. A name alone finds
- * nobody.
+ * It is the fallback for a person no known book leads to. A name alone
+ * finds nobody.
  *
  * @param client - The catalog connection.
  * @param params - The person's name, roles, ids and books, and the wanted languages.
