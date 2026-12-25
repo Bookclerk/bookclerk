@@ -1017,19 +1017,9 @@ fn install_panic_hook() {
     panic::set_hook(Box::new(move |info: &PanicHookInfo<'_>| {
         // Record a synthetic redacted panic line into the buffer, then upload.
         if let Some(handle) = GLOBAL_DIAGNOSTICS.get() {
-            let msg = panic_message(info);
-            let redacted = crate::redact::redact_str(&msg);
+            let event = panic_event(&panic_message(info), info.location());
             if let Ok(mut guard) = handle.inner.ring.lock() {
-                guard.push(
-                    BufferedEvent {
-                        ts_unix_ms: unix_now_ms(),
-                        level: "ERROR".into(),
-                        target: "bookclerk::panic".into(),
-                        message: redacted,
-                        fields: panic_location(info.location()),
-                    },
-                    true,
-                );
+                guard.push(event, true);
             }
             handle.upload_blocking("crash");
         }
@@ -1037,14 +1027,24 @@ fn install_panic_hook() {
     }));
 }
 
-/// The `location` field of a panic's event: the source file it happened in.
+/// The redacted event the panic hook records, with the source file the panic
+/// happened in as its `location` field.
 ///
 /// The payload alone (`called Option::unwrap() on a None value`) reads the
 /// same for unrelated panics; the collector groups crashes by both. The line
 /// number is left out, since it moves with every edit of the file.
-fn panic_location(at: Option<&std::panic::Location<'_>>) -> Vec<(String, String)> {
-    at.map(|at| vec![("location".to_owned(), crate::redact::redact_str(at.file()))])
-        .unwrap_or_default()
+fn panic_event(message: &str, at: Option<&std::panic::Location<'_>>) -> BufferedEvent {
+    let location = at.map(|at| {
+        let file = crate::redact::redact_str(at.file());
+        ("location".to_owned(), file)
+    });
+    BufferedEvent {
+        ts_unix_ms: unix_now_ms(),
+        level: "ERROR".into(),
+        target: "bookclerk::panic".into(),
+        message: crate::redact::redact_str(message),
+        fields: location.into_iter().collect(),
+    }
 }
 
 /// Extracts a `&str` or `String` panic payload, else a placeholder.
@@ -1740,13 +1740,10 @@ mod tests {
     /// message group apart.
     #[test]
     fn panic_event_names_its_source_file() {
-        let fields = panic_location(Some(std::panic::Location::caller()));
-        let [(name, file)] = fields.as_slice() else {
-            panic!("one field, got {fields:?}");
-        };
-        assert_eq!(name, "location");
-        assert!(file.ends_with("diagnostics.rs"), "{file}");
-        assert!(panic_location(None).is_empty());
+        let event = panic_event("boom", Some(std::panic::Location::caller()));
+        assert_eq!(event.message, "boom");
+        assert_eq!(event.fields, [("location".to_owned(), file!().to_owned())]);
+        assert!(panic_event("boom", None).fields.is_empty());
     }
 
     #[test]
