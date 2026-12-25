@@ -1,0 +1,5 @@
+t-only epoch 3 {"dev_knn": 0.5475, "test_knn_p10": 0.3803, "test_seed5_p10": 0.4934, "test_listing_r1": 0.7595, "title_en_de_r1": 0.7764, "title_en_es_r1": 0.8101, "title_en_fr_r1": 0.7647}
+t-subj-pair epoch 3 {"dev_knn": 0.535, "test_knn_p10": 0.366, "test_seed5_p10": 0.4918, "test_listing_r1": 0.9542, "title_en_de_r1": 0.7704, "title_en_es_r1": 0.8101, "title_en_fr_r1": 0.7579}
+subj-only epoch 3 {"dev_knn": 0.3934, "test_knn_p10": 0.1893, "test_seed5_p10": 0.1842, "test_listing_r1": 0.6026, "title_en_de_r1": 0.713, "title_en_es_r1": 0.7656, "title_en_fr_r1": 0.7308}
+pt-t-subj-pair epoch 3 {"dev_knn": 0.539, "test_knn_p10": 0.3654, "test_seed5_p10": 0.4909, "test_listing_r1": 0.9529, "title_en_de_r1": 0.7704, "title_en_es_r1": 0.8071, "title_en_fr_r1": 0.7624}
+ALLDONE
