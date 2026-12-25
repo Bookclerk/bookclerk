@@ -8,6 +8,8 @@
  * (openapi.ts) before the app sees it.
  */
 
+import { statsAnswers } from "./stats.ts";
+
 /** The fixed "now" every page is rendered at, ISO 8601 UTC. */
 export const NOW = "2026-01-15T12:00:00Z";
 
@@ -2375,6 +2377,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
       },
     }),
     "GET /api/users": () => ({ json: { users: USERS } }),
+    ...statsAnswers(NOW_MS, BOOKS.map(workSummary)),
     "GET /api/notifications/account-mail": () => ({
       json: {
         plugin_instance_id: "email-1",
@@ -3452,6 +3455,24 @@ export function answer(
  * answers some requests differently and leaves the rest to the defaults.
  */
 export const SCENARIOS = {
+  /** The signed-in patron keeps their listening to themselves. */
+  "stats-hidden": {
+    "GET /api/stats/patrons": () => ({
+      json: {
+        state: "hidden",
+        notice: false,
+        span: { period: "year", from: "2026-01-01", to: "2026-01-15", time_zone: "UTC" },
+        patrons: [],
+        board: [],
+        now: [],
+        latest: [],
+        awards: [],
+        together: [],
+        year: { listened_ms: 0, goal_hours: null, may_set_goal: false, most_played: [] },
+        works: [],
+      },
+    }),
+  },
   /** This server is a branch of another library, one of whose plugins waits to be allowed. */
   "branch-of": {
     "GET /api/config/library-consents": () => ({

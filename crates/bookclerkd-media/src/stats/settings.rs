@@ -147,7 +147,10 @@ pub(crate) async fn put_shared_goal(
 /// # Errors
 ///
 /// The refusal, as an answer.
-async fn administrator(state: &AppState, headers: &HeaderMap) -> Result<Option<i64>, GoalError> {
+pub(super) async fn administrator(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<Option<i64>, GoalError> {
     crate::auth::library_administrator(state, headers, Some(AdminControl::SetPatronLimits))
         .await
         .map_err(|refusal| {

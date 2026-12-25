@@ -4035,6 +4035,17 @@ async fn spa_document_routes_mount_beside_the_legacy_api() {
     );
     let body = page.into_body().collect().await.unwrap().to_bytes();
     assert!(String::from_utf8_lossy(&body).contains("<title>SPA</title>"));
+    let stats = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/stats?tab=you")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stats.status(), StatusCode::OK);
     let activity = app
         .clone()
         .oneshot(

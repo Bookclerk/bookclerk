@@ -122,6 +122,7 @@ export const NAV: NavSpec[] = [
       "guide/discover",
       "guide/web-app",
       "guide/listening",
+      "guide/stats",
       "guide/sharing",
       "guide/branches",
       "guide/from-libation",

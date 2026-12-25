@@ -54,6 +54,11 @@ describe("syncUrlToView", () => {
     expect(syncFrom("/", filtered, "library")).toBe(`/library${filtered}`);
   });
 
+  it("leaves the choices of Stats behind on another page", () => {
+    expect(syncFrom("/stats", "?tab=you&period=month&rank=run", "library")).toBe("/library");
+    expect(syncFrom("/", "?tab=you", "stats")).toBe("/stats?tab=you");
+  });
+
   it("leaves a store search behind on another page", () => {
     const searched = "?q=voyage&sort=price&store=chirp&owned=hide";
     expect(syncFrom("/discover", searched, "library")).toBe("/library");
@@ -92,6 +97,12 @@ describe("settings addresses", () => {
 });
 
 describe("routes", () => {
+  it("maps Stats to its own page", () => {
+    expect(viewFromPath("/stats")).toBe("stats");
+    expect(pathForView("stats")).toBe("/stats");
+    expect(isAppPath("/stats")).toBe(true);
+  });
+
   it("maps My Taste to its own page", () => {
     expect(viewFromPath("/taste")).toBe("taste");
     expect(viewFromPath("/taste/")).toBe("taste");

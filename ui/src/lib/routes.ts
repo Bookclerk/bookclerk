@@ -2,6 +2,7 @@ import type { AppView, EntityKind } from "@/lib/api";
 import { UPKEEP_PARAM } from "@/lib/activity";
 import { LIBRARY_PARAMS } from "@/lib/libraryAddress";
 import { pathForSettings, settingsFromPath, type SettingsRoute } from "@/lib/settingsPages";
+import { STATS_PARAMS } from "@/lib/stats";
 import { STORE_SEARCH_PARAMS } from "@/lib/storeSearchAddress";
 
 /** The library's consent page for a branch's sign-in. */
@@ -60,6 +61,7 @@ const APP_PATHS = new Set([
   "/library",
   "/wishlist",
   "/taste",
+  "/stats",
   "/accounts",
   "/library-status",
   "/observability",
@@ -222,7 +224,7 @@ export function entityHomeView(search: string = window.location.search): AppView
 }
 
 /** The views a book's page can be opened from and go back to. */
-const BOOK_HOMES: readonly AppView[] = ["library", "wishlist", "taste"];
+const BOOK_HOMES: readonly AppView[] = ["library", "wishlist", "taste", "stats"];
 
 /**
  * The view a book's page shows as current in the navigation: the one it
@@ -266,6 +268,8 @@ export function viewFromPath(pathname: string): AppView | null {
       return "wishlist";
     case "/taste":
       return "taste";
+    case "/stats":
+      return "stats";
     case "/accounts":
       return "accounts";
     case "/library-status":
@@ -295,6 +299,8 @@ export function pathForView(view: AppView): string {
       return "/wishlist";
     case "taste":
       return "/taste";
+    case "stats":
+      return "/stats";
     case "accounts":
       return "/accounts";
     case "status":
@@ -454,6 +460,7 @@ export function syncUrlToView(
     drop(STORE_SEARCH_PARAMS);
   }
   if (view !== "activity") params.delete(UPKEEP_PARAM);
+  if (view !== "stats") drop(STATS_PARAMS);
   const search = params.toString();
   const url = `${next}${search ? `?${search}` : ""}${window.location.hash}`;
   const current = `${normalizePathname(window.location.pathname)}${window.location.search}${window.location.hash}`;

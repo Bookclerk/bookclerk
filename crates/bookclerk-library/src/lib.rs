@@ -302,7 +302,8 @@ pub use store::{
         WorkEnrichment,
     },
     library_stats::{
-        FurthestPlace, PatronRating, PlayingNow, SeriesShelf, ShelfWork, WorkFacetValue,
+        FurthestPlace, PatronRating, PlayingNow, ReviewedWork, SeriesShelf, ShelfWork,
+        WorkFacetValue,
     },
     listening::{ListeningIdentifiers, ListeningMatch, ListeningProgressWrite},
     listening_history::{HistoryPeople, HistoryRead},

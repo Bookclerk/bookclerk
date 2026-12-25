@@ -408,6 +408,29 @@ const PAGES: AppPage[] = [
       await expect(page.getByRole("dialog")).toBeVisible();
     },
   },
+  { name: "stats-everyone", viewer: "owner", path: "/stats" },
+  { name: "stats-you", viewer: "owner", path: "/stats?tab=you" },
+  { name: "stats-library", viewer: "owner", path: "/stats?tab=library" },
+  {
+    name: "stats-goal",
+    viewer: "owner",
+    path: "/stats?tab=you",
+    prepare: async (page) => {
+      const goal = page.getByRole("region", { name: "Goal for the year" });
+      await goal.getByRole("button", { name: "Change" }).click();
+      await expect(goal.getByRole("spinbutton", { name: "Aim for" })).toBeFocused();
+    },
+  },
+  {
+    name: "stats-year",
+    viewer: "owner",
+    path: "/stats?tab=you",
+    prepare: async (page) => {
+      await page.getByRole("button", { name: "See your year" }).click();
+      await expect(page.getByRole("dialog")).toBeVisible();
+    },
+  },
+  { name: "stats-hidden", viewer: "owner", path: "/stats", scenario: "stats-hidden" },
   { name: "account-menu", viewer: "owner", path: "/wishlist", prepare: openAccountMenu },
   { name: "account-menu-operator", viewer: "operator", path: "/library", prepare: openAccountMenu },
   { name: "library-other-libraries", viewer: "owner", path: "/library", scenario: "window" },
@@ -2347,6 +2370,9 @@ const SIZED_PAGES = new Set([
   "book-page",
   "series-page",
   "wishlist",
+  "stats-everyone",
+  "stats-you",
+  "stats-library",
   "my-taste",
   "accounts",
   "status",
@@ -2391,6 +2417,248 @@ for (const size of EXTRA_SIZES) {
 test("every page shot at the extra sizes exists", () => {
   const names = new Set(PAGES.map(({ name }) => name));
   expect([...SIZED_PAGES].filter((name) => !names.has(name))).toEqual([]);
+});
+
+test("a book opened from Stats goes back to the same stats", async ({ page }) => {
+  const { problems } = await serveSamples(page, "owner");
+  await page.goto(APP_ORIGIN + "/stats?period=month");
+  const latest = page.getByRole("region", { name: "Latest listens" });
+  await expect(latest.getByRole("listitem").first()).toContainText("started");
+  await expect(latest).toContainText("reviewed");
+  await latest
+    .getByRole("button", { name: /Treasure Island/ })
+    .first()
+    .click();
+  await expect(page).toHaveURL(/\/books\/w-treasure\?from=stats$/);
+  await expect(page.getByRole("heading", { level: 1, name: "Treasure Island" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Stats" }).first()).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(page).toHaveURL(/\/stats\?period=month$/);
+  await expect(page.getByRole("button", { name: "Month" })).toHaveAttribute("aria-pressed", "true");
+  expect(problems).toEqual([]);
+});
+
+test("Stats keeps the tab, the days and the order in its address", async ({ page }) => {
+  const { problems } = await serveSamples(page, "owner");
+  const asked: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname.startsWith("/api/stats/")) asked.push(url.pathname + url.search);
+  });
+  await page.goto(APP_ORIGIN + "/stats");
+  const board = page.getByRole("region", { name: "Leaderboard" });
+  await expect(board.getByRole("listitem").first()).toContainText("Sam Shelver");
+  await board.getByRole("combobox", { name: "Rank by" }).selectOption("New authors");
+  await expect(page).toHaveURL(/\/stats\?rank=authors$/);
+  await expect(board.getByRole("listitem").first()).toContainText("You");
+  await page.getByRole("button", { name: "Month" }).click();
+  await expect(page).toHaveURL(/period=month/);
+  await expect.poll(() => asked.at(-1)).toContain("/api/stats/patrons?period=month");
+
+  // The arrow keys move between the tabs, and Back returns to the last one.
+  await page.getByRole("tab", { name: "Everyone" }).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByRole("tab", { name: "You" })).toBeFocused();
+  await expect(page.getByRole("region", { name: "Your calendar" })).toBeVisible();
+  await expect(page).toHaveURL(/tab=you/);
+  await page.goBack();
+  await expect(board).toBeVisible();
+  await page.reload();
+  await expect(board.getByRole("combobox", { name: "Rank by" })).toHaveValue("authors");
+  expect(problems).toEqual([]);
+});
+
+test("a patron hides from Stats and joins in again", async ({ page }) => {
+  const { problems } = await serveSamples(page, "owner");
+  const sent: [string, unknown][] = [];
+  let shares = true;
+  const shown = answer("owner", "GET", "/api/stats/patrons")!.json as object;
+  const hidden = answer("owner", "GET", "/api/stats/patrons", null, "stats-hidden")!.json as object;
+  await page.route("**/api/stats/patrons?**", (route) =>
+    route.fulfill({ json: shares ? shown : hidden }),
+  );
+  await page.route("**/api/sharing/me", (route) => {
+    const body = route.request().postDataJSON() as { stats: boolean };
+    sent.push(["sharing", body]);
+    shares = body.stats;
+    return route.fulfill({ json: {} });
+  });
+  await page.route("**/api/stats/settings", (route) => {
+    sent.push(["settings", route.request().postDataJSON()]);
+    return route.fallback();
+  });
+  await page.goto(APP_ORIGIN + "/stats");
+  await page.getByRole("button", { name: "Hide me" }).click();
+  await expect(page.getByRole("region", { name: "You are hidden" })).toBeVisible();
+  await expect(page.getByText("Sam Shelver")).toHaveCount(0);
+  await page.getByRole("button", { name: "Join in" }).click();
+  await expect(page.getByRole("region", { name: "Leaderboard" })).toBeVisible();
+  expect(sent.filter(([what]) => what === "sharing")).toEqual([
+    ["sharing", { stats: false }],
+    ["sharing", { stats: true }],
+  ]);
+  expect(sent).toContainEqual(["settings", { notice_seen: true }]);
+  expect(problems).toEqual([]);
+});
+
+test("Stats shows whose taste is close and what they finished, and does without", async ({
+  page,
+}) => {
+  const { problems } = await serveSamples(page, "owner");
+  await page.goto(APP_ORIGIN + "/stats");
+  const closest = page.getByRole("region", { name: "Closest to your taste" });
+  await expect(closest.getByRole("listitem")).toHaveCount(2);
+  await expect(closest.getByRole("listitem").first()).toContainText("You both like Gothic");
+  await expect(closest.getByRole("listitem").first()).toContainText("84% alike");
+  const fitting = page.getByRole("region", { name: "Others finished these, and they fit you" });
+  await expect(fitting.getByRole("listitem").nth(1)).toContainText("Kit Patron and Sam Shelver");
+  await expect(fitting.getByRole("listitem").first()).toContainText("match with your taste");
+  expect(problems).toEqual([]);
+
+  // The rest of the page does not need them.
+  await page.route("**/api/stats/taste", (route) =>
+    route.fulfill({ status: 500, json: { error: "the library could not be read" } }),
+  );
+  await page.reload();
+  await expect(page.getByRole("region", { name: "Leaderboard" })).toBeVisible();
+  await expect(closest).toHaveCount(0);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("a patron sets a goal, and sees every book of their year", async ({ page }) => {
+  const { problems } = await serveSamples(page, "owner");
+  const goals: unknown[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "PATCH" || !request.url().endsWith("/api/stats/settings")) return;
+    const body = request.postDataJSON() as object;
+    if ("goal" in body) goals.push(body.goal);
+  });
+  // The page reads again after a save, and gets what was saved.
+  await page.route(/\/api\/stats\/me(\?|$)/, async (route) => {
+    const goal = goals.at(-1);
+    if (!goal) return route.fallback();
+    const url = new URL(route.request().url());
+    const sample = answer("owner", "GET", url.pathname, null, undefined, url.search)!;
+    return route.fulfill({
+      json: { ...(sample.json as object), goal: { ...(goal as object), done: 21 } },
+    });
+  });
+  await page.goto(APP_ORIGIN + "/stats?tab=you");
+  const card = page.getByRole("region", { name: "Goal for the year" });
+  await card.getByRole("button", { name: "Change" }).click();
+  const target = card.getByRole("spinbutton", { name: "Aim for" });
+  await expect(target).toBeFocused();
+  await target.fill("0");
+  await card.getByRole("button", { name: "Save" }).click();
+  await expect(card.getByRole("alert")).toHaveText("Enter a whole number from 1 to 8,784.");
+  await target.fill("300");
+  await card.getByRole("combobox", { name: "Of" }).selectOption("Hours");
+  await card.getByRole("button", { name: "Save" }).click();
+  await expect(target).toHaveCount(0);
+  expect(goals).toEqual([{ kind: "hours", target: 300 }]);
+  await expect(card).toContainText("21 of 300 hours");
+
+  const open = page.getByRole("button", { name: "See your year" });
+  await open.click();
+  const year = page.getByRole("dialog", { name: "Your 2026 in books" });
+  await expect(year.getByRole("listitem")).toHaveCount(2);
+  await expectNoViolations(page);
+  await page.keyboard.press("Escape");
+  await expect(year).toHaveCount(0);
+  await expect(open).toBeFocused();
+  expect(problems).toEqual([]);
+});
+
+test("a patron is shown as hidden though the note could not be put away", async ({ page }) => {
+  await serveSamples(page, "owner");
+  let shares = true;
+  const hidden = answer("owner", "GET", "/api/stats/patrons", null, "stats-hidden")!.json as object;
+  await page.route("**/api/stats/patrons?**", (route) =>
+    shares ? route.fallback() : route.fulfill({ json: hidden }),
+  );
+  await page.route("**/api/sharing/me", (route) => {
+    shares = (route.request().postDataJSON() as { stats: boolean }).stats;
+    return route.fulfill({ json: {} });
+  });
+  await page.route("**/api/stats/settings", (route) =>
+    route.fulfill({ status: 500, json: { error: "the choice could not be saved" } }),
+  );
+  await page.goto(APP_ORIGIN + "/stats");
+  await page.getByRole("button", { name: "Hide me" }).click();
+  await expect(page.getByRole("region", { name: "You are hidden" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Join in" })).toBeEnabled();
+  await expect(page.getByRole("alert")).toHaveText("the choice could not be saved");
+});
+
+test("a goal saved while the period changes leaves the new period on the page", async ({
+  page,
+}) => {
+  await serveSamples(page, "owner");
+  const asked: (string | null)[] = [];
+  await page.route(/\/api\/stats\/me\?/, (route) => {
+    const url = new URL(route.request().url());
+    const period = url.searchParams.get("period");
+    asked.push(period);
+    const sample = answer("owner", "GET", url.pathname, null, undefined, url.search)!.json as {
+      span: object;
+    };
+    return route.fulfill({ json: { ...sample, span: { ...sample.span, period } } });
+  });
+  let save = () => {};
+  const held = new Promise<void>((resolve) => (save = resolve));
+  await page.route("**/api/stats/settings", async (route) => {
+    await held;
+    return route.fallback();
+  });
+  await page.goto(APP_ORIGIN + "/stats?tab=you");
+  const card = page.getByRole("region", { name: "Goal for the year" });
+  await card.getByRole("button", { name: "Change" }).click();
+  await card.getByRole("button", { name: "Save" }).click();
+  await page.getByRole("button", { name: "Month" }).click();
+  await expect.poll(() => asked).toEqual(["year", "month"]);
+  save();
+  await expect(card.getByRole("spinbutton", { name: "Aim for" })).toHaveCount(0);
+  expect(asked).toEqual(["year", "month", "month"]);
+  await expect(page.locator("[aria-busy=true]")).toHaveCount(0);
+});
+
+test("a period that cannot be read never shows another period's totals", async ({ page }) => {
+  await serveSamples(page, "owner");
+  await page.route("**/api/stats/me?*period=week*", (route) =>
+    route.fulfill({ status: 500, json: { error: "the library could not be read" } }),
+  );
+  await page.goto(APP_ORIGIN + "/stats?tab=you");
+  const calendar = page.getByRole("region", { name: "Your calendar" });
+  await expect(calendar).toBeVisible();
+  await page.getByRole("button", { name: "Week" }).click();
+  await expect(page.getByRole("alert")).toHaveText("the library could not be read");
+  await expect(calendar).toHaveCount(0);
+  await page.getByRole("button", { name: "Year" }).click();
+  await expect(calendar).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("a session that ended leaves Stats for the sign-in page", async ({ page }) => {
+  await serveSamples(page, "owner");
+  await page.route("**/api/stats/me?*period=week*", (route) =>
+    route.fulfill({ status: 401, json: { error: "sign in again" } }),
+  );
+  await page.goto(APP_ORIGIN + "/stats?tab=you");
+  await expect(page.getByRole("region", { name: "Your calendar" })).toBeVisible();
+  await page.getByRole("button", { name: "Week" }).click();
+  await expect(page.getByRole("region", { name: "Your calendar" })).toHaveCount(0);
+  await expect(page.getByRole("tab")).toHaveCount(0);
+});
+
+test("the operator sees only the library's stats", async ({ page }) => {
+  const { problems } = await serveSamples(page, "operator");
+  await page.goto(APP_ORIGIN + "/stats");
+  await expect(page.getByRole("region", { name: "Added each month" })).toBeVisible();
+  await expect(page.getByRole("tab")).toHaveCount(0);
+  expect(problems).toEqual([]);
 });
 
 test("the Library's shelves step aside for a filter, a search and See all, and come back", async ({
@@ -4440,7 +4708,14 @@ for (const size of OTHER_SIZES) {
     test.skip(testInfo.project.name !== "desktop", "sets its own sizes; runs once");
     await page.setViewportSize({ width: size.width, height: size.height });
     const { problems } = await serveSamples(page, "owner");
-    for (const path of ["/discover", "/library", "/wishlist", "/accounts", "/library-status"]) {
+    for (const path of [
+      "/discover",
+      "/library",
+      "/wishlist",
+      "/stats",
+      "/accounts",
+      "/library-status",
+    ]) {
       await page.goto(APP_ORIGIN + path, { waitUntil: "networkidle" });
       const menu = page.getByRole("navigation", { name: "Main" });
       await expect(menu).toHaveCount(1);
