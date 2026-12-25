@@ -9,6 +9,7 @@ import {
   all,
   applyLinkAction,
   first,
+  fixStatus,
   issuesTrackingSignature,
   linkBySignature,
   run,
@@ -219,6 +220,42 @@ describe("what tripped a report", () => {
     assert.equal(none.signature, null);
   });
 
+  it("tells jobs and panics with the same message apart", async () => {
+    const signed = async (trigger: string, e: unknown): Promise<string | null> =>
+      (await summarizeReport({ payload: { trigger, events: [e] } })).signature;
+    const job = (error: string): Record<string, unknown> =>
+      event("ERROR", "bookclerkd::jobs", "job failed", 0, [
+        ["job_id", "j1"],
+        ["error", error],
+      ]);
+    const panic = (file: string): Record<string, unknown> =>
+      event("ERROR", "bookclerk::panic", "called `unwrap()` on a None value", 0, [
+        ["location", file],
+      ]);
+    assert.notEqual(
+      await signed("job_failed", job("no space left on device")),
+      await signed("job_failed", job("token expired")),
+    );
+    assert.equal(
+      await signed("job_failed", job("took 10 s")),
+      await signed("job_failed", job("took 25 s")),
+    );
+    assert.notEqual(
+      await signed("crash", panic("crates/a/src/lib.rs")),
+      await signed("crash", panic("crates/b/src/lib.rs")),
+    );
+  });
+
+  it("leaves out an event from before the clock was set back", async () => {
+    const got = await summarizeReport({
+      payload: {
+        trigger: "slow_burst",
+        events: [slow("/api/a", 600, 3_600_000), slow("/api/b", 700, 0), slow("/api/b", 800, 5)],
+      },
+    });
+    assert.equal(got.title, "2 slow responses on /api/b, up to 800 ms");
+  });
+
   it("breaks a tie by the time lost", async () => {
     const got = await summarizeReport({
       payload: { trigger: "slow_burst", events: [slow("/api/a", 600), slow("/api/b", 5000)] },
@@ -249,6 +286,14 @@ describe("summarizing stored reports again", () => {
     assert.deepEqual(await issuesTrackingSignature(db, OLD), [1312]);
     assert.deepEqual(await issuesTrackingSignature(db, now), []);
     assert.equal((await topSignatures(db, 0, {}, 5))[0]?.issue, null);
+
+    // A linked report still counts as seen after the fix it was linked for.
+    await run(
+      db,
+      `INSERT INTO issue_fix (issue_number, fixed_in, source, recorded_at, recorded_by) VALUES (1312, '1.2.0', 'manual', ?, 'octo-owner')`,
+      NOW,
+    );
+    assert.equal((await fixStatus(db)).get(1312)?.after, 1);
 
     // Reading the issue again from GitHub keeps what the link tracks.
     await file(db, 1312, [1]);
@@ -314,7 +359,7 @@ describe("summarizing stored reports again", () => {
     );
   });
 
-  it("takes a bounded slice in two database calls", async () => {
+  it("takes a bounded slice in three database calls", async () => {
     const db = createD1();
     const objects: Record<number, string> = {};
     for (let n = 1; n <= RESUMMARIZE_REPORTS + 2; n++) {
@@ -324,8 +369,24 @@ describe("summarizing stored reports again", () => {
     const b2 = serve(objects);
     const handle = metered(db);
     assert.equal(await resummarizeSlice(handle, b2), RESUMMARIZE_REPORTS);
-    assert.equal(handle.budget.used, 2);
+    assert.equal(handle.budget.used, 3, "the lookup, one batch and the mutes");
+    const busy = metered(db);
+    for (let i = 0; i < 21; i++) await first(busy, "SELECT 1");
+    assert.equal(await resummarizeSlice(busy, b2), 0, "waits after a busy sync");
     assert.equal(await resummarizeSlice(metered(db), b2), 2);
+  });
+
+  it("ends a version mute the renamed report reaches", async () => {
+    const db = createD1();
+    await seedOld(db, 1);
+    const { signature } = await summarizeReport(stored(1));
+    await run(
+      db,
+      "INSERT INTO signature_mutes (signature, reason, muted_by, muted_at, until, until_version) VALUES (?, 'x', 'octo-owner', 1, NULL, '1.2.0')",
+      signature,
+    );
+    await resummarizeSlice(metered(db), serve({ 1: JSON.stringify(stored(1)) }));
+    assert.equal(await first(db, "SELECT 1 AS hit FROM signature_mutes"), null);
   });
 
   it("finds its rows and tracked signatures through the indexes", async () => {

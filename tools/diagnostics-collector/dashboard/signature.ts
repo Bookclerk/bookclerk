@@ -115,7 +115,8 @@ function eventLatency(ev: JsonObject): number | null {
 /**
  * Normalizes a log message so the same failure on different machines reads
  * the same: UUIDs, long hex runs, paths, URLs, quoted strings and numbers are
- * replaced with placeholders, and whitespace is collapsed.
+ * replaced with placeholders, and whitespace is collapsed. A URL's scheme is
+ * bounded, so text such as `a.a.a.` cannot make the search quadratic.
  *
  * @param message - Event message (already redacted on the client).
  * @returns At most `MAX_NORMALIZED_CHARS` characters.
@@ -124,7 +125,7 @@ export function normalizeMessage(message: string): string {
   return String(message)
     .slice(0, 4 * MAX_NORMALIZED_CHARS)
     .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, "<id>")
-    .replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, "<url>")
+    .replace(/\b[a-z][a-z0-9+.-]{0,30}:\/\/\S+/gi, "<url>")
     .replace(/(?:[A-Za-z]:\\|\\\\)[^\s"'`]*/g, "<path>")
     .replace(/(?:^|(?<=[\s("'=:]))(?:~|\.{1,2})?\/[^\s"'`)]+/g, "<path>")
     .replace(/"[^"]*"|'[^']*'|`[^`]*`/g, "<str>")
@@ -268,8 +269,10 @@ export function trippingEvents(
 
 /**
  * Narrows events of one kind to the burst that tripped the trigger: those
- * within {@link BURST_WINDOW_MS} of the latest. Events without a usable
- * time stay.
+ * within {@link BURST_WINDOW_MS} of the last one in the log. The log is in
+ * order, but its times are the client's wall clock: an event from before the
+ * clock was set back can carry a later time and is left out too. Events
+ * without a usable time stay.
  *
  * @param events - The report's events.
  * @param at - Positions of the events of the trigger's kind.
@@ -280,16 +283,11 @@ function burst(events: readonly unknown[], at: number[]): number[] {
     const ts = asObject(events[i]).ts_unix_ms;
     return typeof ts === "number" && Number.isSafeInteger(ts) ? ts : null;
   };
-  let last: number | null = null;
-  for (const i of at) {
-    const ts = timeOf(i);
-    if (ts !== null && (last === null || ts > last)) last = ts;
-  }
+  const last = at.map(timeOf).findLast((ts) => ts !== null) ?? null;
   if (last === null) return at;
-  const from = last - BURST_WINDOW_MS;
   return at.filter((i) => {
     const ts = timeOf(i);
-    return ts === null || ts >= from;
+    return ts === null || Math.abs(ts - last) <= BURST_WINDOW_MS;
   });
 }
 
@@ -323,20 +321,60 @@ export type TriggerSummary = {
   context: EventGroup[];
 };
 
+/** A signature before hashing, with the parts its label is made of. */
+type SignatureText = {
+  /** Target, normalized message, cause and route, one per line. */
+  text: string;
+  /** The same parts for people, bounded. */
+  label: string;
+  /** The HTTP route the event names, or "". */
+  route: string;
+};
+
 /**
- * The text a signature is the hash of. Without a route it is what it always
- * was, so existing signatures (and the issues tracking them) stay the same.
+ * Signature texts already made, by event: one report's events are read
+ * several times (grouped, then picked for triage), and normalizing a message
+ * is the costly part.
+ */
+const signatureTexts = new WeakMap<JsonObject, SignatureText>();
+
+/**
+ * What tells two failures apart when the event's message is a fixed line of
+ * the client's own: the error of a failed job, and where a panic happened.
  *
  * @param ev - The event.
- * @returns Target, normalized message and, when the event names one, route,
- *   one per line, with the same parts for its label.
+ * @returns The normalized text, or "" for every other event.
  */
-function signatureText(ev: JsonObject): { text: string; label: string; route: string } {
+function eventCause(ev: JsonObject): string {
+  let raw: unknown = null;
+  if (ev.message === "job failed") raw = eventField(ev, "error");
+  else if (ev.target === PANIC_TARGET) raw = eventField(ev, "location");
+  return typeof raw === "string" ? normalizeMessage(raw) : "";
+}
+
+/**
+ * The text a signature is the hash of. Without a cause or a route it is what
+ * it always was, so existing signatures (and the issues tracking them) stay
+ * the same.
+ *
+ * @param ev - The event.
+ * @returns The text, with the same parts for its label.
+ */
+function signatureText(ev: JsonObject): SignatureText {
+  const made = signatureTexts.get(ev);
+  if (made) return made;
   const target = field(ev.target, MAX_TARGET_CHARS) || "unknown";
   const message = normalizeMessage(typeof ev.message === "string" ? ev.message : "");
+  const cause = eventCause(ev);
   const route = eventRoute(ev);
-  const parts = route ? [target, message, route] : [target, message];
-  return { text: parts.join("\n"), label: parts.join(" · ").slice(0, MAX_LABEL_CHARS), route };
+  const parts = [target, message, ...(cause ? [cause] : []), ...(route ? [route] : [])];
+  const text = {
+    text: parts.join("\n"),
+    label: parts.join(" · ").slice(0, MAX_LABEL_CHARS),
+    route,
+  };
+  signatureTexts.set(ev, text);
+  return text;
 }
 
 /**

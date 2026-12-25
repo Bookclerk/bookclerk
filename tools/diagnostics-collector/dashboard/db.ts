@@ -1317,7 +1317,8 @@ export async function fixStatus(db: D1Database): Promise<Map<number, FixStatus>>
   if (!out.size) return out;
   // Reports sharing a signature with each fixed issue's tracked reports,
   // per version (a report counts once per issue even when it shares two
-  // signatures with it).
+  // signatures with it). A linked report that has another signature now
+  // still counts by the one it was linked under.
   const counts = await all(
     db,
     `${FIXED},
@@ -1325,10 +1326,15 @@ export async function fixStatus(db: D1Database): Promise<Map<number, FixStatus>>
        SELECT DISTINCT ri.issue_number, COALESCE(ri.signature, r.signature) AS signature FROM report_issue ri
        JOIN fixed f ON f.issue_number = ri.issue_number
        JOIN reports r ON r.report_id = ri.report_id
-       WHERE COALESCE(ri.signature, r.signature) IS NOT NULL AND ${LINKED})
-     SELECT s.issue_number AS issue_number, r2.version AS version, COUNT(DISTINCT r2.report_id) AS n,
-       COUNT(DISTINCT CASE WHEN f.fix_at IS NOT NULL AND r2.received_at > f.fix_at THEN r2.report_id END) AS n_after
-     FROM sigs s JOIN fixed f ON f.issue_number = s.issue_number JOIN reports r2 ON r2.signature = s.signature
+       WHERE COALESCE(ri.signature, r.signature) IS NOT NULL AND ${LINKED}),
+     seen AS (
+       SELECT s.issue_number, r2.report_id FROM sigs s JOIN reports r2 ON r2.signature = s.signature
+       UNION
+       SELECT ri.issue_number, ri.report_id FROM report_issue ri JOIN fixed f ON f.issue_number = ri.issue_number
+       WHERE ri.signature <> '' AND ${LINKED})
+     SELECT s.issue_number AS issue_number, r2.version AS version, COUNT(*) AS n,
+       COUNT(CASE WHEN f.fix_at IS NOT NULL AND r2.received_at > f.fix_at THEN 1 END) AS n_after
+     FROM seen s JOIN fixed f ON f.issue_number = s.issue_number JOIN reports r2 ON r2.report_id = s.report_id
      GROUP BY s.issue_number, r2.version`,
   );
   for (const c of counts) {
@@ -2167,7 +2173,8 @@ export async function applyLinkAction(
     await db.batch([
       db
         .prepare(
-          // The other issue takes over what this one tracked, signatures included.
+          // The other issue takes over what this one tracked, signatures
+          // included. A report it already links stays linked as it was.
           `INSERT INTO report_issue (report_id, issue_number, source, linked_by, linked_at, signature)
            SELECT ri.report_id, ?, 'manual', ?, ?, ri.signature FROM report_issue ri WHERE ri.issue_number = ? AND ${LINKED}
            ON CONFLICT (report_id, issue_number) DO UPDATE SET source = 'manual', linked_by = excluded.linked_by, linked_at = excluded.linked_at,

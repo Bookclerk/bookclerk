@@ -1069,11 +1069,13 @@ problem in its log:
 | `job_failed`, `cli_error` | The last error |
 | Anything else, or a report without an event of that kind | The first error, or the first warning when there is none |
 
-1. For a burst, only the events in the 60 seconds before the last one of
-   that kind count, since the log also holds older ones.
+1. For a burst, only the events within 60 seconds of the last one of that
+   kind count, since the log also holds older ones.
 2. They are grouped by target, message (with numbers, IDs, paths, URLs and
    quoted text replaced) and HTTP route, when they name one (a `route`
-   field, or the request span's `http.request.route`).
+   field, or the request span's `http.request.route`). A failed job's
+   error and the source file of a panic count too, since their messages are
+   the same for unrelated failures.
 3. The most frequent group names the report. Among equally frequent ones,
    the one with the most summed latency does.
 
@@ -1087,11 +1089,11 @@ warnings as **Also logged**. Lists, the triage queue, triage and the
 [connected agents](#mcp-server-for-agents)' tools use the same summary.
 
 Reports indexed under older rules (by their first error or warning) are
-summarized again from their stored copies, five per scheduled run, newest
-first. A report whose copy is gone keeps its old name. A link made before
+summarized again from their stored copies, five per scheduled run
+(skipped when the issue sync had much to do), newest first. A report whose copy is gone keeps its old name. A link made before
 that keeps tracking the signature the report had then, so an issue goes on
 matching the failure it was filed for, and not whatever its reports are
-called now. A link a member makes by hand tracks the report's current
+called now, and its regression counts stay. A link a member makes by hand tracks the report's current
 signature. A mute stays on the signature it was set for, so a report that
 gets a new one is back in the queue unless it is marked or filed.
 

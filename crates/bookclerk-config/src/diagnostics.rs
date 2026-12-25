@@ -1026,7 +1026,7 @@ fn install_panic_hook() {
                         level: "ERROR".into(),
                         target: "bookclerk::panic".into(),
                         message: redacted,
-                        fields: vec![],
+                        fields: panic_location(info.location()),
                     },
                     true,
                 );
@@ -1035,6 +1035,16 @@ fn install_panic_hook() {
         }
         prev(info);
     }));
+}
+
+/// The `location` field of a panic's event: the source file it happened in.
+///
+/// The payload alone (`called Option::unwrap() on a None value`) reads the
+/// same for unrelated panics; the collector groups crashes by both. The line
+/// number is left out, since it moves with every edit of the file.
+fn panic_location(at: Option<&std::panic::Location<'_>>) -> Vec<(String, String)> {
+    at.map(|at| vec![("location".to_owned(), crate::redact::redact_str(at.file()))])
+        .unwrap_or_default()
 }
 
 /// Extracts a `&str` or `String` panic payload, else a placeholder.
@@ -1724,6 +1734,19 @@ mod tests {
         assert_eq!(desktop.deployment(), "desktop");
         assert_eq!(ProcessRole::Cli.as_str(), "cli");
         assert_eq!(ProcessRole::Daemon.as_str(), "daemon");
+    }
+
+    /// A panic's event names the source file, so unrelated panics with one
+    /// message group apart.
+    #[test]
+    fn panic_event_names_its_source_file() {
+        let fields = panic_location(Some(std::panic::Location::caller()));
+        let [(name, file)] = fields.as_slice() else {
+            panic!("one field, got {fields:?}");
+        };
+        assert_eq!(name, "location");
+        assert!(file.ends_with("diagnostics.rs"), "{file}");
+        assert!(panic_location(None).is_empty());
     }
 
     #[test]

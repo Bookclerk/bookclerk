@@ -782,13 +782,19 @@ export async function reindexSlice(
 /** Most stored reports one cron run summarizes again. */
 export const RESUMMARIZE_REPORTS = 5;
 
-/** D1 calls {@link resummarizeSlice} makes: the lookup and one write batch. */
-const RESUMMARIZE_CALLS = 2;
+/**
+ * Most D1 calls the issue sync may have made in a run that also summarizes
+ * reports again. A run that read or wrote more also made many GitHub
+ * requests, and the B2 requests on top could pass Workers Free's 50
+ * subrequests; the slice then waits for a quieter run.
+ */
+const RESUMMARIZE_AFTER_CALLS = 20;
 
 /**
  * Cron step: summarizes a few reports whose index row was written by older
  * rules (`SUMMARY_VERSION`) again from their stored copies, newest first.
- * Each costs a B2 listing and a download, so the slice is small. A report
+ * Each costs a B2 listing and a download, so the slice is small and skipped
+ * after a busy sync. A report
  * whose copy is gone or unreadable keeps the summary it has; one that
  * B2 fails to serve stays queued for the next run.
  *
@@ -797,17 +803,20 @@ const RESUMMARIZE_CALLS = 2;
  * @returns Rows summarized or given up on; 0 once none are left.
  */
 export async function resummarizeSlice(db: MeteredD1, b2: B2Access): Promise<number> {
-  if (db.budget.left() < RESUMMARIZE_CALLS) return 0;
+  if (db.budget.used > RESUMMARIZE_AFTER_CALLS) return 0;
   const rows = await reportsToResummarize(db, RESUMMARIZE_REPORTS);
   if (rows.length === 0) return 0;
+  const auth = await b2.authorize();
   const statements: D1PreparedStatement[] = [];
+  const renamed: { signature: string | null; version: string }[] = [];
   let done = 0;
   for (const row of rows) {
     try {
-      const stored = row.deleted ? null : await readStoredReport(b2, row.object_key);
+      const stored = row.deleted ? null : await readStoredReport(b2, row.object_key, auth);
       const readable = stored !== null && stored.report_id === row.report_id;
       const summary = readable ? await summarizeReport(stored) : null;
       statements.push(...resummarizeStatements(db, row.report_id, summary));
+      if (summary) renamed.push(summary);
       done += 1;
     } catch (err) {
       console.error(
@@ -816,5 +825,8 @@ export async function resummarizeSlice(db: MeteredD1, b2: B2Access): Promise<num
     }
   }
   if (statements.length > 0) await db.batch(statements);
+  // A renamed report ends version-bound mutes of its new signature, as one
+  // arriving with it does.
+  await endMutesReachedBy(db, renamed);
   return done;
 }
