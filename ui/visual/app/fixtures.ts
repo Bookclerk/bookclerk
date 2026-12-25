@@ -215,6 +215,15 @@ const SUGGESTIONS = [
   { title: "The Invisible Man", authors: "H. G. Wells", narrators: "Iris Vale", minutes: 300 },
 ].map((s, i) => ({ ...s, id: `w-s${i}`, key: `s${i}` }));
 
+/** How well each of {@link SUGGESTIONS} matches the owner's taste, by its key. */
+const STORE_MATCHES: Record<string, number> = { s0: 72, s1: 91, s2: 58, s4: 83, s5: 77, s6: 64 };
+
+/** The match a sample title carries; nothing for one that is not known. */
+function storeMatch(key: string): { taste_match?: number } {
+  const match = STORE_MATCHES[key];
+  return match === undefined ? {} : { taste_match: match };
+}
+
 /** Cover colors, picked by a stable hash of the cover's key. */
 const PALETTE = [
   ["#1f3a5f", "#f3e5c6"],
@@ -511,6 +520,7 @@ function suggestion(s: (typeof SUGGESTIONS)[number], i: number) {
     cover_path: `/api/covers/${s.key}`,
     length_minutes: s.minutes,
     language: "en",
+    ...storeMatch(s.key),
     wishers: [],
     wish_count: 0,
     // Kit's branch has the first suggestion: its details offer to ask for it.
@@ -1734,7 +1744,17 @@ function signedIn(viewer: "owner" | "operator"): Routes {
       },
     }),
     "GET /api/wishlist": () => ({
-      json: SUGGESTIONS.slice(1, 3).map((s, i) => ({
+      json: [
+        ...[...SUGGESTIONS.slice(1, 3), ...SUGGESTIONS.slice(5, 7)].map((s) => ({
+          ...s,
+          book: undefined,
+        })),
+        // Two wishes the library has bought since: one to play, one waiting.
+        ...["w-alice", "w-sherlock"].map((id) => {
+          const book = BOOKS.find((b) => b.id === id)!;
+          return { ...book, key: id, book };
+        }),
+      ].map((s, i) => ({
         id: 100 + i,
         uuid: `00000000-0000-4000-8000-00000000010${i}`,
         title: s.title,
@@ -1747,6 +1767,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         length_minutes: s.minutes,
         language: "en",
         sources: [],
+        ...storeMatch(s.key),
         store_editions: [{ source: "echo", product_id: `p-${s.key}` }],
         purchase_hints: [
           {
@@ -1759,6 +1780,15 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         ],
         created_at: ago((i + 2) * DAY),
         updated_at: ago((i + 2) * DAY),
+        ...(s.book
+          ? {
+              arrival: {
+                acquire_status: s.book.status,
+                ...(s.book.status === "acquired" ? { play_edition_id: s.book.edition } : {}),
+                is_started: false,
+              },
+            }
+          : {}),
       })),
     }),
     "GET /api/request-queue": () => ({
@@ -1770,6 +1800,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         authors: s.authors,
         cover_path: `/api/covers/${s.key}`,
         wish_count: 3 - i,
+        ...storeMatch(s.key),
         wishers: USERS.slice(0, 3 - i).map((u) => ({
           user_id: u.id,
           display_name: u.display_name,
@@ -2026,8 +2057,9 @@ function signedIn(viewer: "owner" | "operator"): Routes {
             source: "echo",
             plugin_key: "echo",
             label: "Robin",
-            connection_status: "connected",
+            connection_status: "active",
             source_enabled: true,
+            scan: { enabled: true, checked_at: ago(12), title_count: 9 },
             brand: SOURCES[0]?.brand ?? null,
             pace: {
               mode: "store",
@@ -2052,8 +2084,9 @@ function signedIn(viewer: "owner" | "operator"): Routes {
             source: "libro",
             plugin_key: "libro",
             label: null,
-            connection_status: "needs_login",
+            connection_status: "revoked",
             source_enabled: true,
+            scan: { enabled: false, checked_at: ago(9 * DAY), title_count: 4 },
             brand: SOURCES[1]?.brand ?? null,
             pace: {
               mode: "store",

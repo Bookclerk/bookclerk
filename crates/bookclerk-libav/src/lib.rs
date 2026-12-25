@@ -1,6 +1,6 @@
-//! Decoders-only FFmpeg for the audio formats Bookclerk's own decoders do
-//! not cover: AC-3 and E-AC-3, Windows Media Audio (v1, v2, Pro and
-//! Lossless) and AMR (narrowband and wideband).
+//! Decoders-only FFmpeg for AC-3 and E-AC-3, Windows Media Audio (v1, v2,
+//! Pro and Lossless) and AMR (narrowband and wideband): the reference the
+//! Rust decoders in `bookclerk-codecs` are compared with in tests.
 //!
 //! The build script compiles a pinned FFmpeg release with nothing but
 //! those decoders, their demuxers (ASF, raw AC-3/E-AC-3, raw AMR and
@@ -8,15 +8,11 @@
 //! small C shim (`src/shim.c`) is the only code that touches FFmpeg's
 //! structs, so this crate never depends on their layout.
 //!
-//! The media worker is the only user: it decodes untrusted files with
-//! [`Demuxer`] and [`Decoder`] inside its confinement, the same as every
-//! other codec. FFmpeg is LGPL-2.1-or-later in this configuration; see
-//! `docs/contributing/licensing.md`.
+//! Nothing ships this crate: it is a dev-dependency. FFmpeg is
+//! LGPL-2.1-or-later in this configuration.
 //!
-//! Unix and Windows (MSVC) only: on other targets the crate is empty, and
-//! the `libav` feature of `bookclerk-media` that pulls it in stays off
-//! there.
-#![cfg(any(unix, all(windows, target_env = "msvc")))]
+//! Linux only: on other targets the crate is empty.
+#![cfg(target_os = "linux")]
 
 use std::ffi::c_void;
 use std::io::{Read, Seek, SeekFrom};
@@ -24,9 +20,6 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 
 mod ffi;
-
-#[cfg(any(test, feature = "fixtures"))]
-pub mod fixtures;
 
 /// The FFmpeg release this crate builds, as `configure` names it.
 pub const FFMPEG_VERSION: &str = "9.0.2";

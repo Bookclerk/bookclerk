@@ -8681,8 +8681,7 @@ pub(crate) mod tests {
 
         // A lossy MP4 copy is used by an output that repackages audio
         // only when its encoding is one the media worker decodes: the
-        // same file with an AC-4 sample entry (and, in builds without
-        // the FFmpeg decoders, an E-AC-3 one) is downloaded, read and
+        // same file with an AC-4 sample entry is downloaded, read and
         // dropped, and the store's download is kept.
         let bigger_m4b = |entry: &[u8; 4]| {
             let mut file = bookclerk_tags::fixtures::tagged_m4b();

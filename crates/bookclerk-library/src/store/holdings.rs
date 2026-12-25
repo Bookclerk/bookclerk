@@ -156,6 +156,23 @@ pub fn find_holdings() -> sea_orm::Select<holdings::Entity> {
     select.column_as(Expr::cust("NULL"), "share_title")
 }
 
+impl LibraryStore {
+    /// How many titles one store account holds.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the read fails.
+    pub async fn count_account_holdings(&self, plugin_key: &str, account_id: &str) -> Result<u64> {
+        use sea_orm::PaginatorTrait as _;
+        holdings::Entity::find()
+            .filter(holdings::Column::PluginKey.eq(plugin_key))
+            .filter(holdings::Column::AccountId.eq(account_id))
+            .count(&self.db)
+            .await
+            .map_err(LibraryError::Orm)
+    }
+}
+
 /// One piece of a holding's `share_title`.
 #[derive(Debug, sea_orm::FromQueryResult)]
 struct SharePiece {

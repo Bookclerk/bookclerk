@@ -790,6 +790,8 @@ The web app keeps the address bar in step with the screen:
 
 - Only `/invite?ticket=` claims an invite. On any other path, including
   `/discover`, the `ticket` is ignored and dropped from the address.
+- **I have an invitation** on the sign-in page takes a pasted link. It uses
+  only the link's `ticket`, on this library, whatever address the link names.
 - A missing, invalid, expired or used ticket gets a branded **400** or
   **410** page instead of the form.
 - The invite page is sent with `Cache-Control: no-store`.
@@ -843,9 +845,13 @@ teal, brick and parchment palette.
 
 ### Wishlist
 
-- **Your wishes**: removing one removes your row and lowers or drops the
-  title in the shared queue.
-- **Global queue** (sidebar): one shared order for everyone, ranked by
+- **Ready to play**: wished books the library now holds, in the kind of
+  recording wished for, that you have not started. `GET /api/wishlist` sends
+  how far each such recording has come as `arrival` (its download, the
+  edition to play, whether you started it), within your patron scope.
+- **Your wishlist**: removing a wish removes your row and lowers or drops the
+  title in the shared list.
+- **Wished for by everyone**: one shared order for everyone, ranked by
   Discover taste with a strong boost for titles several people want. It is
   store-agnostic, and each row shows who wishlisted it.
 

@@ -114,11 +114,10 @@ impl Contents {
             },
         )?;
         packages.extend(extra.iter().cloned());
-        let features = plugins::release_features(true, &packages)
-            .map(str::to_owned)
-            .into_iter()
-            .collect();
-        Ok(Self { packages, features })
+        Ok(Self {
+            packages,
+            features: Vec::new(),
+        })
     }
 
     /// What `cargo package-desktop` builds: the platform and the window.
