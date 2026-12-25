@@ -97,7 +97,7 @@ fn unix_ms(at: &str) -> Option<u64> {
 }
 
 /// The stored scheme of a plugin's identifier scheme.
-fn stored_scheme(scheme: bookclerk_plugin_abi::IdentifierScheme) -> resolve::IdentifierScheme {
+pub(super) fn stored_scheme(scheme: bookclerk_plugin_abi::IdentifierScheme) -> resolve::IdentifierScheme {
     use bookclerk_plugin_abi::IdentifierScheme as Abi;
     use bookclerk_resolve::IdentifierScheme as Stored;
     match scheme {
