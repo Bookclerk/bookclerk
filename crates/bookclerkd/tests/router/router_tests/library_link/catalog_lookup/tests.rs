@@ -198,6 +198,34 @@ async fn a_branch_answers_its_librarys_question_over_the_socket() {
         .unwrap();
         assert_eq!(hits[0].available_through.len(), offers, "{tag}: {hits:?}");
     }
+    // A hit that joins listings of several books gets the offers of the one
+    // a branch has, though its first is another book.
+    let plugin = "path:file:///tmp/audible";
+    a.scope(plugin, "audible")
+        .upsert_book(&NewBook {
+            product_id: "B0OTHER001".into(),
+            asin: Some("B0OTHER001".into()),
+            title: "Another Title".into(),
+            ..audible_book(plugin, "a-store-acct")
+        })
+        .await
+        .unwrap();
+    let mut joined = search_hit();
+    joined.store_editions.insert(
+        0,
+        serde_json::from_value(serde_json::json!({
+            "source": "audible", "product_id": "B0OTHER001",
+        }))
+        .unwrap(),
+    );
+    let mut hits = vec![joined];
+    bookclerk_discover::join_search_branch_availability(&a, None, &mut hits, |id| {
+        (id == "audible").then(|| plugin.to_string())
+    })
+    .await
+    .unwrap();
+    assert_eq!(hits[0].available_through.len(), 1, "{hits:?}");
+    assert_eq!(hits[0].available_through[0].work_id, work);
     let mut feed = feed_with(bookclerk_discover::Recommendation {
         work_id: Some(work.clone()),
         title: "Shared Title".into(),

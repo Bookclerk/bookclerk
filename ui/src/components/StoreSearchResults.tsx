@@ -58,7 +58,8 @@ function useResult(title: CatalogTitle, near: boolean): [TitlePrices, CatalogTit
 
 /**
  * Tells the price table which stores a result's prices came from: a lookup
- * can find the book at a store the search did not.
+ * can find the book at a store the search did not. What it told is taken
+ * back when the result leaves the table, as its next lookup starts over.
  *
  * @param title - The result.
  * @param prices - Its prices.
@@ -68,11 +69,13 @@ function useOfferStores(title: CatalogTitle, prices: TitlePrices, onOffers: OnOf
   const { work_key: key } = title;
   const { hints } = prices;
   useEffect(() => {
-    if (hints.length > 0) onOffers(key, [...new Set(hints.map((h) => h.source.toLowerCase()))]);
+    if (hints.length === 0) return;
+    onOffers(key, [...new Set(hints.map((h) => h.source.toLowerCase()))]);
+    return () => onOffers(key, []);
   }, [key, hints, onOffers]);
 }
 
-/** Takes the stores a result's prices came from; keep it the same between renders. */
+/** Takes the stores a result's prices came from, or none; keep it the same between renders. */
 type OnOffers = (workKey: string, stores: string[]) => void;
 
 /** One result, with what pressing it does. */

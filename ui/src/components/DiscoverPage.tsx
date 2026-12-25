@@ -160,6 +160,7 @@ export function DiscoverPage({
     // still thrown for the caller to report.
     const ticket = feedReads.current.begin();
     if (read !== "live") feedIntent.current.ask(read, ticket);
+    const wishTicket = wishReads.current.begin();
     const [f, w] = await Promise.allSettled([fetchDiscoverFeed(), fetchWishlist()]);
     if (f.status === "fulfilled") {
       if (feedReads.current.accept(ticket)) applyAcceptedRead(ticket, f.value, read);
@@ -170,7 +171,7 @@ export function DiscoverPage({
       else feedIntent.current.failed(ticket);
       setFeedFailed(true);
     }
-    if (w.status === "fulfilled") setWishlist(w.value);
+    if (w.status === "fulfilled" && wishReads.current.accept(wishTicket)) setWishlist(w.value);
     if (f.status === "rejected") throw f.reason;
     if (w.status === "rejected") throw w.reason;
   }
@@ -181,6 +182,8 @@ export function DiscoverPage({
   // A live re-read that fails is retried after FEED_POLL_SLOW_MS whatever
   // the feed shows, so ready shelves never stay stale until the next change.
   const feedReads = useRef(new LatestRead());
+  // The same for the wishlist, whose reads follow every change of a wish.
+  const wishReads = useRef(new LatestRead());
   // The newest Refresh or load not applied yet. A live read that started
   // after it and answers first wins the ticket race, so it is applied
   // with that intent instead, and the viewer need not press Refresh again.
@@ -410,7 +413,9 @@ export function DiscoverPage({
    */
   async function rereadWishes() {
     try {
-      setWishlist(await fetchWishlist());
+      const ticket = wishReads.current.begin();
+      const wishes = await fetchWishlist();
+      if (wishReads.current.accept(ticket)) setWishlist(wishes);
     } catch {
       // The wish did change; the cards show it on the next read.
     }
@@ -426,7 +431,9 @@ export function DiscoverPage({
     setError(null);
     try {
       await removeWishlistItem(title.wishlist_uuid);
-      // Gone at once, so its button does not ask again when the read fails.
+      // Gone at once, so its button does not ask again when the read fails;
+      // a read that began before it went no longer counts.
+      wishReads.current.accept(wishReads.current.begin());
       setWishlist((wishes) => wishes.filter((wish) => wish.uuid !== title.wishlist_uuid));
       await rereadWishes();
     } catch (err) {

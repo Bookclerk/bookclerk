@@ -3897,8 +3897,12 @@ test("a wish taken back on Discover stays gone when the wishlist cannot be read 
   });
   await page.goto(APP_ORIGIN + "/discover");
   const spotlight = page.getByRole("main");
+  const failed = page.waitForResponse(
+    (answered) => answered.url().endsWith("/api/wishlist") && answered.status() === 503,
+  );
   await spotlight.getByRole("button", { name: "On your wishlist", exact: true }).click();
-  await expect(spotlight.getByRole("button", { name: "Wishlist", exact: true })).toBeVisible();
+  await failed;
+  await expect(spotlight.getByRole("button", { name: "Wishlist", exact: true })).toBeEnabled();
   expect(removed).toBe(1);
 });
 

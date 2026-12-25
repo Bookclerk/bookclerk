@@ -81,6 +81,14 @@ fn identifiers_of(hit: &CatalogSearchHit) -> (Vec<String>, Vec<String>, Vec<Stri
     (asins, isbns, products)
 }
 
+/// Whether a store's product id is among the held ones, as a product, an
+/// ASIN or an ISBN.
+fn held_product(product_id: &str, held: &bookclerk_library::HeldIdentifiers) -> bool {
+    held.product_ids.contains(product_id)
+        || held.asins.contains(&product_id.to_ascii_uppercase())
+        || held.isbns.contains(product_id)
+}
+
 /// Whether one of `hit`'s identifiers is among the held ones.
 fn holds_this_edition(hit: &CatalogSearchHit, held: &bookclerk_library::HeldIdentifiers) -> bool {
     let (asins, isbns, products) = identifiers_of(hit);
@@ -201,9 +209,19 @@ pub async fn join_search_library_copies(
     held_works.retain(|work, _| !hidden.contains(work));
     for ((hit, c), works) in hits.iter_mut().zip(copy.iter_mut()).zip(works_of_hit) {
         let hides_one = works.iter().any(|w| hidden.contains(w));
-        let held = works.into_iter().find(|w| held_works.contains_key(w));
+        // The visible work one of the hit's own store editions is held of:
+        // that is the copy that plays.
+        let exact = hit
+            .store_editions
+            .iter()
+            .filter(|e| held_product(&e.product_id, &held))
+            .filter_map(|e| work_of_listing.get(&keyed(&e.source, &e.product_id)?))
+            .find(|w| held_works.contains_key(*w))
+            .cloned();
+        let is_exact = exact.is_some();
+        let held = exact.or_else(|| works.into_iter().find(|w| held_works.contains_key(w)));
         // With one of its works hidden, the edition held may be that one's.
-        if held.is_some() && (c.is_none() || hides_one) {
+        if held.is_some() && (c.is_none() || (hides_one && !is_exact)) {
             *c = Some(LibraryCopy::OtherEdition);
         }
         // Held by its identifiers, but not by a work the caller may see.
@@ -419,6 +437,7 @@ mod tests {
         ] {
             let mut book = bookclerk_library::NewBook::minimal(asin, account, "us", title);
             book.asin = Some(asin.into());
+            book.authors = Some("Frank Herbert".into());
             store.upsert_book(&book).await.unwrap();
             let edition = store
                 .edition_of_listing("audible", "us", asin)
@@ -457,12 +476,12 @@ mod tests {
             ),
             (
                 Some(hides("First")),
-                Some(LibraryCopy::OtherEdition),
+                Some(LibraryCopy::ThisEdition),
                 Some(&ids[1]),
             ),
             (
                 Some(hides("Second")),
-                Some(LibraryCopy::OtherEdition),
+                Some(LibraryCopy::ThisEdition),
                 Some(&ids[0]),
             ),
         ] {
@@ -486,6 +505,32 @@ mod tests {
                 Some(&ids[1]),
             ),
             (Some(hides("Second")), None, None),
+        ] {
+            let mut hits = joined();
+            join_search_library_copies(&store, scope.as_ref(), &mut hits, plugin_key)
+                .await
+                .unwrap();
+            assert_eq!(hits[0].in_library, copy);
+            assert_eq!(hits[0].library_work_id.as_ref(), work);
+        }
+
+        // The first work is held again, by another recording than the hit's:
+        // the exact copy plays, and with that one hidden the other says so.
+        let mut other = bookclerk_library::NewBook::minimal("B002V1OF72", "acct", "us", "Dune");
+        other.authors = Some("Frank Herbert".into());
+        other.asin = Some("B002V1OF72".into());
+        store.upsert_book(&other).await.unwrap();
+        for (scope, copy, work) in [
+            (
+                Some(hides("Third")),
+                Some(LibraryCopy::ThisEdition),
+                Some(&ids[1]),
+            ),
+            (
+                Some(hides("Second")),
+                Some(LibraryCopy::OtherEdition),
+                Some(&ids[0]),
+            ),
         ] {
             let mut hits = joined();
             join_search_library_copies(&store, scope.as_ref(), &mut hits, plugin_key)

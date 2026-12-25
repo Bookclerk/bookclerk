@@ -360,6 +360,11 @@ describe("the price table", () => {
     const merged = { ...mergePrices(shown, late, true), loading: false };
     expect(storePrice(POOL[0]!, "libro", merged)).toMatchObject({ label: "$14.99" });
     expect(mergePrices(shown, late, false).member_stores).toEqual(["chirp"]);
+    // An answer with the store that names no account there ends it.
+    const left = mergePrices(shown, { hints: [hint("libro", null)], best: null }, true);
+    expect(storePrice(POOL[0]!, "libro", { ...left, loading: false })).toMatchObject({
+      label: "$20.00",
+    });
   });
 });
 

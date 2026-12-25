@@ -123,9 +123,12 @@ export function StoreSearch({
   // The stores price lookups found, for the price table's columns.
   const [offered, setOffered] = useState<ReadonlyMap<string, readonly string[]>>(new Map());
   const onOffers = useCallback((workKey: string, found: string[]) => {
-    setOffered((prev) =>
-      prev.get(workKey)?.join() === found.join() ? prev : new Map(prev).set(workKey, found),
-    );
+    setOffered((prev) => {
+      const next = new Map(prev);
+      if (found.length > 0) next.set(workKey, found);
+      else next.delete(workKey);
+      return next;
+    });
   }, []);
   const choices = defaults ? resolvedChoices(search, defaults) : null;
   const filtersOn = storeFilterCount(search);
