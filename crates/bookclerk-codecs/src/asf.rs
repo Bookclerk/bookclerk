@@ -12,6 +12,8 @@
 //! does not understand is refused before the decoder sees it.
 
 use std::io::{self, Read, Seek, SeekFrom};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 /// Id of the header object every ASF file starts with.
 pub(crate) const HEADER_OBJECT: [u8; 16] = [
@@ -21,6 +23,26 @@ pub(crate) const HEADER_OBJECT: [u8; 16] = [
 const FILE_PROPERTIES: [u8; 16] = [
     0xA1, 0xDC, 0xAB, 0x8C, 0x47, 0xA9, 0xCF, 0x11, 0x8E, 0xE4, 0x00, 0xC0, 0x0C, 0x20, 0x53, 0x65,
 ];
+/// Id of a Stream Properties object.
+const STREAM_PROPERTIES: [u8; 16] = [
+    0x91, 0x07, 0xDC, 0xB7, 0xB7, 0xA9, 0xCF, 0x11, 0x8E, 0xE6, 0x00, 0xC0, 0x0C, 0x20, 0x53, 0x65,
+];
+/// Id of the Header Extension object, which holds more objects.
+const HEADER_EXTENSION: [u8; 16] = [
+    0xB5, 0x03, 0xBF, 0x5F, 0x2E, 0xA9, 0xCF, 0x11, 0x8E, 0xE3, 0x00, 0xC0, 0x0C, 0x20, 0x53, 0x65,
+];
+/// Id of an Extended Stream Properties object inside the extension.
+const EXTENDED_STREAM_PROPERTIES: [u8; 16] = [
+    0xCB, 0xA5, 0xE6, 0x14, 0x72, 0xC6, 0x32, 0x43, 0x83, 0x99, 0xA9, 0x69, 0x52, 0x06, 0x5B, 0x5A,
+];
+/// The kind of an audio stream, in its Stream Properties.
+const AUDIO_MEDIA: [u8; 16] = [
+    0x40, 0x9E, 0x69, 0xF8, 0x4D, 0x5B, 0xCF, 0x11, 0xA8, 0xFD, 0x00, 0x80, 0x5F, 0x5C, 0x44, 0x2B,
+];
+/// Bytes of the extension object's contents before the objects inside it.
+const EXTENSION_PREFIX: u64 = 22;
+/// Most bytes read of one stream's properties (64 KiB).
+const MAX_STREAM_PROPERTIES: u64 = 1 << 16;
 /// Bytes of the header object before the objects inside it.
 const HEADER_PREFIX: u64 = 30;
 /// Bytes of an object's id and size.
@@ -33,6 +55,8 @@ const PROPERTIES_LEN: usize = 76;
 const MAX_OBJECTS: usize = 1_000;
 /// Largest data packet accepted (1 MiB), the decoder's own limit.
 const MAX_PACKET: u32 = 1 << 20;
+/// Most packets one object spans.
+const MAX_SPAN: usize = 64;
 /// How far before the wanted time a search may stop, in milliseconds.
 const CLOSE_ENOUGH_MS: u64 = 1_500;
 
@@ -61,10 +85,23 @@ impl<'a> Cursor<'a> {
     }
 }
 
-/// When the first media object that starts in `packet` plays, in
-/// milliseconds with the preroll still in it, or `None` when none starts
-/// there or the packet is damaged.
-fn first_start(packet: &[u8]) -> Option<u32> {
+/// Where the audio in a packet belongs, in milliseconds with the preroll
+/// still in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Payload {
+    /// An object that starts here and plays at this time.
+    Start(u32),
+    /// The rest of an object from an earlier packet.
+    Rest,
+}
+
+/// Calls `each` for every payload of stream `stream` in `packet`, up to the
+/// first that is damaged.
+///
+/// # Returns
+///
+/// `None` when the packet is damaged.
+fn payloads(packet: &[u8], stream: u8, mut each: impl FnMut(Payload)) -> Option<()> {
     let mut cursor = Cursor(packet);
     let mut flags = cursor.take(1)?[0];
     if flags & 0x80 != 0 {
@@ -86,46 +123,96 @@ fn first_start(packet: &[u8]) -> Option<u32> {
         (1, 0)
     };
     for _ in 0..count {
-        cursor.take(1)?; // Stream number.
+        // The top bit marks a key frame.
+        let ours = cursor.take(1)?[0] & 0x7F == stream;
         cursor.sized(property >> 4)?; // Object number.
         let offset = cursor.sized(property >> 2)?;
         let replicated = usize::try_from(cursor.sized(property)?).ok()?;
-        if replicated == 1 {
-            // Whole small objects packed together: `offset` is the time.
-            return Some(offset);
-        }
         let data = cursor.take(replicated)?;
-        if offset == 0 {
+        let payload = match (replicated, offset) {
+            // Whole small objects packed together: `offset` is the time.
+            (1, time) => Payload::Start(time),
             // The object's size, then its time.
-            return Some(u32::from_le_bytes(*data.get(4..)?.first_chunk()?));
+            (_, 0) => Payload::Start(u32::from_le_bytes(*data.get(4..)?.first_chunk()?)),
+            _ => Payload::Rest,
+        };
+        if ours {
+            each(payload);
         }
-        // The rest of an object from an earlier packet. A packet with a
-        // single payload has no length: nothing follows it.
+        // A packet with a single payload has no length: nothing follows it.
         if flags & 1 == 0 {
-            return None;
+            break;
         }
         let len = usize::try_from(cursor.sized(length_kind)?).ok()?;
         cursor.take(len)?;
     }
-    None
+    Some(())
 }
 
-/// Reads until `buf` is full or the source ends.
-///
-/// # Returns
-///
-/// The bytes read.
-fn read_full(source: &mut impl Read, buf: &mut [u8]) -> io::Result<usize> {
-    let mut filled = 0;
-    while filled < buf.len() {
-        match source.read(&mut buf[filled..]) {
-            Ok(0) => break,
-            Ok(n) => filled += n,
-            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
-            Err(err) => return Err(err),
+/// When the first object of stream `stream` that starts in `packet` plays,
+/// or `None` when none starts there.
+fn first_start(packet: &[u8], stream: u8) -> Option<u32> {
+    let mut first = None;
+    // What was read before any damage counts.
+    let _ = payloads(packet, stream, |payload| match payload {
+        Payload::Start(time) => first = first.or(Some(time)),
+        Payload::Rest => {}
+    });
+    first
+}
+
+/// The audio stream of an ASF file, from its Stream Properties.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AudioStream {
+    /// Its number, which its payloads carry.
+    number: u8,
+    /// Samples per second; at least 1.
+    rate: u32,
+}
+
+impl AudioStream {
+    /// Reads the contents of a Stream Properties object, or `None` when it is
+    /// damaged or not of an audio stream.
+    fn parse(object: &[u8]) -> Option<Self> {
+        let mut cursor = Cursor(object);
+        if cursor.take(16)? != AUDIO_MEDIA {
+            return None;
         }
+        // Error correction's id, the time offset and the two lengths.
+        cursor.take(16 + 8 + 8)?;
+        let number = cursor.take(1)?[0] & 0x7F;
+        cursor.take(1 + 4)?;
+        cursor.take(2 + 2)?; // Format and channels.
+        let rate = u32::from_le_bytes(*cursor.take(4)?.first_chunk()?);
+        Some(Self {
+            number,
+            rate: rate.max(1),
+        })
     }
-    Ok(filled)
+
+    /// As [`Self::parse`], from the contents of an Extended Stream Properties
+    /// object, which may hold a Stream Properties object at its end.
+    fn parse_extended(object: &[u8]) -> Option<Self> {
+        let mut cursor = Cursor(object);
+        cursor.take(60)?;
+        let names = cursor.sized(2)?;
+        let systems = cursor.sized(2)?;
+        for _ in 0..names {
+            cursor.take(2)?;
+            let len = usize::try_from(cursor.sized(2)?).ok()?;
+            cursor.take(len)?;
+        }
+        for _ in 0..systems {
+            cursor.take(18)?;
+            let len = usize::try_from(cursor.sized(3)?).ok()?;
+            cursor.take(len)?;
+        }
+        if cursor.take(16)? != STREAM_PROPERTIES {
+            return None;
+        }
+        cursor.take(8)?;
+        Self::parse(cursor.0)
+    }
 }
 
 /// The id and size of the object at `at`, when it starts before `end`.
@@ -162,6 +249,55 @@ pub(crate) struct AsfLayout {
     preroll_ms: u64,
     /// The stated length in milliseconds, preroll included.
     play_ms: u64,
+    /// The stream decoded.
+    stream: AudioStream,
+}
+
+/// Finds the first audio stream described by the objects in `from..end` of
+/// `source`, or by those in a Header Extension there.
+///
+/// It is the one karbon-audio decodes, which looks in the same order.
+///
+/// # Errors
+///
+/// The source's I/O errors.
+fn audio_stream(
+    source: &mut (impl Read + Seek),
+    from: u64,
+    end: u64,
+) -> io::Result<Option<AudioStream>> {
+    // What is left to look at: the header, and an extension inside it.
+    let mut spans = vec![(from, end)];
+    for _ in 0..MAX_OBJECTS {
+        let Some((at, end)) = spans.pop() else {
+            break;
+        };
+        let Some((id, len)) = object(source, at, end)? else {
+            continue;
+        };
+        let Some(next) = at.checked_add(len).filter(|_| len >= OBJECT_PREFIX) else {
+            continue;
+        };
+        spans.push((next, end));
+        let contents = at + OBJECT_PREFIX;
+        if id == HEADER_EXTENSION && spans.len() == 1 {
+            spans.push((contents.saturating_add(EXTENSION_PREFIX), next.min(end)));
+        }
+        let parse = match id {
+            STREAM_PROPERTIES => AudioStream::parse,
+            EXTENDED_STREAM_PROPERTIES => AudioStream::parse_extended,
+            _ => continue,
+        };
+        let mut body = Vec::new();
+        source
+            .by_ref()
+            .take((len - OBJECT_PREFIX).min(MAX_STREAM_PROPERTIES))
+            .read_to_end(&mut body)?;
+        if let Some(stream) = parse(&body) {
+            return Ok(Some(stream));
+        }
+    }
+    Ok(None)
 }
 
 impl AsfLayout {
@@ -219,6 +355,8 @@ impl AsfLayout {
         if !(1..=MAX_PACKET).contains(&packet_size) {
             return Err(refuse("the ASF header states an unusable packet size"));
         }
+        let stream = audio_stream(source, HEADER_PREFIX, header_len)?
+            .ok_or_else(|| refuse("the ASF header describes no audio"))?;
         // The data object may state its length, or 0 for a live recording.
         let data_end = object(source, header_len, file_end)?
             .and_then(|(_, len)| header_len.checked_add(len))
@@ -230,12 +368,69 @@ impl AsfLayout {
             packet_size,
             preroll_ms,
             play_ms,
+            stream,
         })
     }
 
     /// Packets in the file, a cut last one included.
     fn packets(&self) -> u64 {
         (self.data_end - self.data_start).div_ceil(u64::from(self.packet_size))
+    }
+
+    /// Reads packet `index`, which is under [`Self::packets`].
+    ///
+    /// # Errors
+    ///
+    /// The source's I/O errors.
+    fn packet(&self, source: &mut (impl Read + Seek), index: u64) -> io::Result<Vec<u8>> {
+        let size = u64::from(self.packet_size);
+        source.seek(SeekFrom::Start(self.data_start + index * size))?;
+        let mut packet = Vec::new();
+        source.by_ref().take(size).read_to_end(&mut packet)?;
+        Ok(packet)
+    }
+
+    /// When the first object plays that is not complete before packet
+    /// `index`: the sound of the packets before it ends there.
+    ///
+    /// # Returns
+    ///
+    /// The time in samples, or `None` when the packets do not say.
+    ///
+    /// # Errors
+    ///
+    /// The source's I/O errors.
+    pub(crate) fn ends_before(
+        &self,
+        source: &mut (impl Read + Seek),
+        index: u64,
+    ) -> io::Result<Option<u64>> {
+        let packet = self.packet(source, index)?;
+        let mut first = None;
+        let _ = payloads(&packet, self.stream.number, |payload| {
+            first = first.or(Some(payload));
+        });
+        let time = match first {
+            None => None,
+            Some(Payload::Start(time)) => Some(time),
+            Some(Payload::Rest) => {
+                // Of the object that started last before it.
+                let mut last = None;
+                for index in (0..index).rev().take(MAX_SPAN) {
+                    let packet = self.packet(source, index)?;
+                    let _ = payloads(&packet, self.stream.number, |payload| match payload {
+                        Payload::Start(time) => last = Some(time),
+                        Payload::Rest => {}
+                    });
+                    if last.is_some() {
+                        break;
+                    }
+                }
+                last
+            }
+        };
+        let ms = time.map(|time| u64::from(time).saturating_sub(self.preroll_ms));
+        Ok(ms.map(|ms| ms * u64::from(self.stream.rate) / 1_000))
     }
 
     /// The first packet at or after `index` and before `end` in which an
@@ -250,13 +445,10 @@ impl AsfLayout {
         index: u64,
         end: u64,
     ) -> io::Result<Option<(u64, u64)>> {
-        let size = u64::from(self.packet_size);
-        let mut packet = vec![0u8; usize::try_from(self.packet_size).map_err(io::Error::other)?];
         // A large object spans a few packets; more without a start is damage.
-        for index in (index..end).take(64) {
-            source.seek(SeekFrom::Start(self.data_start + index * size))?;
-            let len = read_full(source, &mut packet)?;
-            if let Some(time) = first_start(&packet[..len]) {
+        for index in (index..end).take(MAX_SPAN) {
+            let packet = self.packet(source, index)?;
+            if let Some(time) = first_start(&packet, self.stream.number) {
                 return Ok(Some((
                     index,
                     u64::from(time).saturating_sub(self.preroll_ms),
@@ -322,6 +514,8 @@ pub(crate) struct AsfFrom<S> {
     layout: AsfLayout,
     /// Bytes of packets left out.
     skipped: u64,
+    /// The packet of the whole file read last.
+    last: Arc<AtomicU64>,
     /// The read position in the shortened file.
     position: u64,
 }
@@ -334,8 +528,15 @@ impl<S: Read + Seek> AsfFrom<S> {
             source,
             layout,
             skipped: skipped.min(layout.data_end - layout.data_start),
+            last: Arc::new(AtomicU64::new(0)),
             position: 0,
         }
+    }
+
+    /// Where the packet read last is kept up to date, as its index in the
+    /// whole file: the decoder reads one packet at a time.
+    pub(crate) fn last_packet(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.last)
     }
 
     /// The shortened file's length in bytes.
@@ -361,6 +562,10 @@ impl<S: Read + Seek> Read for AsfFrom<S> {
         }
         self.source.seek(SeekFrom::Start(from))?;
         let read = self.source.read(&mut buf[..len])?;
+        if let Some(into) = from.checked_sub(self.layout.data_start) {
+            let packet = into / u64::from(self.layout.packet_size);
+            self.last.store(packet, Ordering::Relaxed);
+        }
         self.position += u64::try_from(read).map_err(io::Error::other)?;
         Ok(read)
     }

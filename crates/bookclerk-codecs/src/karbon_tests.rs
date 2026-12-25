@@ -232,3 +232,250 @@ fn layouts_name_as_many_channels_as_there_are() {
         assert_eq!(layout(count).count(), usize::from(count));
     }
 }
+
+/// A video before the sound neither hides it nor lends it its id.
+#[test]
+fn amr_after_a_video_is_found_by_its_own_id() {
+    let mut source = SharedSource::new(Box::new(Cursor::new(fixtures::AMR_VIDEO_FIRST)));
+    assert_eq!(fallback_track(&mut source), Some(2));
+    let (format, pcm) = decode(fixtures::AMR_VIDEO_FIRST, OutChannels::Mono);
+    assert_eq!(format.sample_rate, 16_000);
+    assert_eq!(pcm, decode(fixtures::AMR_WB_3GP, OutChannels::Mono).1);
+    let opened = open_audio(Box::new(Cursor::new(fixtures::AMR_VIDEO_FIRST)), true).unwrap();
+    assert_eq!(opened.track_id, 2);
+    // Nothing in it Symphonia is the one to play is handed over.
+    let mut aac = fixtures::AMR_VIDEO_FIRST.to_vec();
+    let at = aac.windows(4).position(|kind| kind == b"sawb").unwrap();
+    aac[at..at + 4].copy_from_slice(b"mp4a");
+    assert_eq!(
+        fallback_track(&mut SharedSource::new(Box::new(Cursor::new(aac)))),
+        None
+    );
+}
+
+/// The audio must not go on with channels missing or as noise.
+#[test]
+fn audio_that_changes_its_layout_fails() {
+    for (first, then) in [
+        (fixtures::AC3, fixtures::AC3_SURROUND),
+        (fixtures::AC3_SURROUND, fixtures::AC3),
+    ] {
+        // Long enough that opening does not see the change.
+        let both = [first.repeat(60), then.to_vec()].concat();
+        let mut frames = 0;
+        let err = decode_pcm_bytes(both, OutChannels::Mono, |_, pcm| {
+            frames += pcm.len();
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(frames > 48_000, "{frames} before the change");
+        assert!(
+            err.to_string()
+                .contains("changes its sample rate or channels"),
+            "{err}"
+        );
+    }
+    // Right at the start it does not open.
+    let both = [fixtures::AC3, fixtures::AC3_SURROUND].concat();
+    let err = decode_pcm_bytes(both, OutChannels::Mono, |_, _| Ok(())).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("changes its sample rate or channels"),
+        "{err}"
+    );
+}
+
+/// Where the `nth` frame of the E-AC-3 stream in `mp4` starts.
+fn eac3_frame(mp4: &[u8], nth: usize) -> usize {
+    let starts = mp4.windows(3).enumerate();
+    starts
+        .filter(|(_, bytes)| bytes[..2] == [0x0B, 0x77] && bytes[2] < 8)
+        .nth(nth)
+        .expect("that many frames")
+        .0
+}
+
+/// A frame cannot be decoded, the book around it still can.
+#[test]
+fn a_damaged_frame_does_not_stop_a_start_or_a_seek() {
+    let whole = decode(fixtures::EAC3_SWEEP_MP4, OutChannels::Mono).1;
+    for nth in [0, 1, 2] {
+        let mut damaged = fixtures::EAC3_SWEEP_MP4.to_vec();
+        damaged[eac3_frame(fixtures::EAC3_SWEEP_MP4, nth)] ^= 0xFF;
+        let part = decode(&damaged, OutChannels::Mono).1;
+        assert!(part.len() + 3 * 1_536 >= whole.len(), "{nth}");
+        assert!(part.len() < whole.len(), "{nth}");
+    }
+    // Decoding starts 500 ms, 15 frames, before the target.
+    let ms = 3_000;
+    for nth in 76..84 {
+        let mut damaged = fixtures::EAC3_SWEEP_MP4.to_vec();
+        damaged[eac3_frame(fixtures::EAC3_SWEEP_MP4, nth)] ^= 0xFF;
+        let (at, part) = decode_from(&damaged, ms);
+        assert_eq!(at, 144_000, "{nth}");
+        // A frame lost on the way there is not made up for.
+        let off = drift(&whole, 144_000, &part);
+        assert!([0, 1_536].contains(&off), "{nth}: {off} samples off");
+    }
+}
+
+/// An EBML element.
+fn element(id: &[u8], body: &[u8]) -> Vec<u8> {
+    let mut bytes = id.to_vec();
+    bytes.extend((body.len() as u64 | 1 << 56).to_be_bytes());
+    bytes.extend(body);
+    bytes
+}
+
+/// A Matroska file without an index: `frames`, 32 ms each.
+fn cueless(frames: &[&[u8]]) -> Vec<u8> {
+    let kind = [
+        element(&[0x42, 0x82], b"matroska"),
+        element(&[0x42, 0x87], &[4]),
+        element(&[0x42, 0x85], &[2]),
+    ];
+    let info = [
+        element(&[0x2A, 0xD7, 0xB1], &1_000_000u32.to_be_bytes()),
+        element(&[0x4D, 0x80], b"test"),
+        element(&[0x57, 0x41], b"test"),
+    ];
+    let track = [
+        element(&[0xD7], &[1]),
+        element(&[0x73, 0xC5], &[1]),
+        element(&[0x83], &[2]),
+        element(&[0x86], b"A_AC3"),
+        element(
+            &[0xE1],
+            &[
+                element(&[0xB5], &48_000f64.to_be_bytes()),
+                element(&[0x9F], &[2]),
+            ]
+            .concat(),
+        ),
+    ];
+    let mut segment = element(&[0x15, 0x49, 0xA9, 0x66], &info.concat());
+    let tracks = element(&[0xAE], &track.concat());
+    segment.extend(element(&[0x16, 0x54, 0xAE, 0x6B], &tracks));
+    for (nth, frames) in frames.chunks(30).enumerate() {
+        let mut cluster = element(&[0xE7], &(nth as u32 * 960).to_be_bytes());
+        for (at, frame) in frames.iter().enumerate() {
+            let mut block = vec![0x81];
+            block.extend((at as u16 * 32).to_be_bytes());
+            block.push(0x80);
+            block.extend(*frame);
+            cluster.extend(element(&[0xA3], &block));
+        }
+        segment.extend(element(&[0x1F, 0x43, 0xB6, 0x75], &cluster));
+    }
+    let mut file = element(&[0x1A, 0x45, 0xDF, 0xA3], &kind.concat());
+    file.extend(element(&[0x18, 0x53, 0x80, 0x67], &segment));
+    file
+}
+
+/// Opening has read far ahead, and the container cannot go back.
+#[test]
+fn a_seek_goes_back_in_a_file_without_an_index() {
+    let len = fixtures::AC3.len() / 16;
+    let (frames, _) = fixtures::AC3.as_chunks::<384>();
+    assert_eq!(len, 384, "sixteen frames");
+    // 64 seconds: more than the decoder reads when it opens.
+    let frames: Vec<&[u8]> = frames.iter().cycle().take(2_000).map(|f| &f[..]).collect();
+    let file = cueless(&frames);
+    let whole = decode(&file, OutChannels::Mono).1.len();
+    assert_eq!(whole, 2_000 * 1_536);
+    let mut opened = open_audio(Box::new(Cursor::new(file)), true).unwrap();
+    for ms in [2_000, 40_000, 63_000, 1_000, 5_000] {
+        assert_eq!(opened.seek(ms).expect("seek"), ms);
+        let mut left = 0;
+        let mut blocks = 0;
+        opened
+            .decode_while(OutChannels::Mono, |pcm| {
+                left += pcm.len();
+                blocks += 1;
+                // Not to the end every time: that opens the file again too.
+                Ok(ms % 2_000 == 0 || blocks < 10)
+            })
+            .expect("decode");
+        if ms % 2_000 == 0 {
+            assert_eq!(left, whole - usize::try_from(ms).unwrap() * 48, "{ms}");
+        }
+    }
+}
+
+/// A decoder that gives `blocks` and says which packet it read for each.
+struct Scripted {
+    /// Frames of each block and the packet read last by then.
+    blocks: VecDeque<(usize, u64)>,
+    /// Where the packet is told.
+    last: Arc<AtomicU64>,
+    /// Silence.
+    planes: [Vec<f32>; 1],
+}
+
+impl AudioDecoder for Scripted {
+    fn spec(&self) -> AudioSpec {
+        AudioSpec {
+            sample_rate: 44_100,
+            channels: 1,
+            format: SampleFormat::Float,
+        }
+    }
+
+    fn total_frames(&self) -> Option<u64> {
+        None
+    }
+
+    fn next_block(&mut self) -> std::io::Result<Option<AudioBlock<'_>>> {
+        let Some((frames, packet)) = self.blocks.pop_front() else {
+            return Ok(None);
+        };
+        self.last.store(packet, Ordering::Relaxed);
+        self.planes[0].resize(frames, 0.0);
+        Ok(Some(AudioBlock {
+            spec: self.spec(),
+            frames,
+            planes: AudioPlanes::Float(&self.planes),
+        }))
+    }
+
+    fn seek(&mut self, _: u64) -> std::io::Result<u64> {
+        unreachable!("a new decoder is opened instead")
+    }
+}
+
+/// Packets of 8,000 samples: the decoder drops some of the first ones.
+#[test]
+fn samples_a_decoder_drops_are_counted() {
+    let run = |blocks: &[(usize, u64)]| {
+        let last = Arc::new(AtomicU64::new(0));
+        let mut decoder = Scripted {
+            blocks: blocks.iter().copied().collect(),
+            last: Arc::clone(&last),
+            planes: [Vec::new()],
+        };
+        let (start, ready) = settle(&mut decoder, &last, |packet| {
+            // Packet 13 does not say.
+            Ok((packet != 13).then_some(packet * 8_000))
+        })
+        .unwrap();
+        (start, ready.len(), decoder.blocks.len())
+    };
+    // From packet 10 whole; without its first frame; only from the next on.
+    assert_eq!(
+        run(&[(8_000, 10), (8_000, 11), (8_000, 12)]),
+        (Some(80_000), 2, 1)
+    );
+    assert_eq!(run(&[(6_000, 10), (8_000, 11)]), (Some(82_000), 2, 0));
+    assert_eq!(
+        run(&[(2_000, 11), (3_000, 11), (8_000, 12)]),
+        (Some(91_000), 3, 0)
+    );
+    // A packet that does not say is passed over.
+    assert_eq!(
+        run(&[(6_000, 12), (8_000, 13), (8_000, 14)]),
+        (Some(98_000), 3, 0)
+    );
+    // The end comes first.
+    assert_eq!(run(&[(6_000, 10), (6_000, 10)]), (None, 2, 0));
+    assert_eq!(run(&[]), (None, 0, 0));
+}

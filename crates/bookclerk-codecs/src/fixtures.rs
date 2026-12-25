@@ -22,6 +22,9 @@ pub const EAC3_MP4: &[u8] = include_bytes!("../fixtures/tone-eac3.m4a");
 /// copy), so Symphonia's MP4 reader finds a track it has no decoder for.
 pub const AMR_WB_3GP: &[u8] = include_bytes!("../fixtures/amrwb.3gp");
 
+/// The same sound after a video track (H.263, half a second of black).
+pub const AMR_VIDEO_FIRST: &[u8] = include_bytes!("../fixtures/video-first.3gp");
+
 /// A raw AMR-NB file (`#!AMR`): 25 frames of 4.75 kbit/s, 0.5 s at 8 kHz.
 #[must_use]
 pub fn amr_nb() -> Vec<u8> {
