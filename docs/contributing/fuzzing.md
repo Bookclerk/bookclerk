@@ -3009,6 +3009,19 @@ The tests and corpora live in `tools/catalog/` (see the
     gives the same hashes, and `printBytes` spells them back to the same
     bytes. The comparison of two prints matches a bit-by-bit count over
     the same alignments.
+- **Fingerprint manifests** (`parseFingerprintManifest` in
+  `fingerprint-files.ts`). It reads `fingerprints/manifest.json`, which the
+  fold writes and the fold, the lookup and the match read back from the
+  bucket.
+  - Test and corpus: `fingerprint-manifest.fuzz.test.ts`,
+    `corpus/fingerprint_manifest/`.
+  - Oracle: an independent validator (version 1, at most 16 layers with
+    distinct names of lowercase letters, digits and dashes, a sequence no
+    less than the layer count, whole sizes and row counts in range, and one
+    shard size per value of the layer's 1 to 12 shard bits) accepts exactly
+    the same documents and yields the same sequence and layers, and
+    `fingerprintManifestBytes` spells an accepted manifest so that it reads
+    back the same.
 - **Clips to match** (`parseClip` in `prints.ts`). It reads the bytes of
   the clip a match request sends.
   - Test and corpus: `clips.fuzz.test.ts`, `corpus/clips/` (hex).
