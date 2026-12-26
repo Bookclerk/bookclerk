@@ -103,6 +103,9 @@ pub struct JoinWrite<'a> {
     pub survivor: &'a str,
     /// The work joined into it, deleted at the end.
     pub loser: &'a str,
+    /// `works.updated_at` of `loser` when its texts were read. A join over a
+    /// row changed since writes nothing, so no newer text is lost with it.
+    pub loser_updated_at: &'a str,
     /// The identifier both works have, which `survivor` must still own.
     pub identifier: &'a resolve::IdentifierKey,
     /// The join's `entity_merges` id (a fresh UUID), also the revision in
@@ -174,7 +177,10 @@ impl LibraryStore {
     /// nothing keeps them apart (see the module docs), as one atomic batch.
     ///
     /// The batch checks every condition itself, so a change made since this
-    /// call read the works writes nothing rather than half a join.
+    /// call read the works writes nothing rather than half a join. The
+    /// survivor takes the texts it lacks before the batch, which deletes the
+    /// joined work's: a call that stops in between leaves both works, and the
+    /// next one joins them.
     ///
     /// # Returns
     ///
@@ -196,10 +202,34 @@ impl LibraryStore {
         else {
             return Ok(false);
         };
+        if !self.may_join(survivor, loser, identifier).await? {
+            tracing::debug!(
+                survivor,
+                loser,
+                scheme = identifier.scheme.as_str(),
+                "two works share an identifier and stay apart"
+            );
+            return Ok(false);
+        }
         // Its long texts are kept in pieces, which go with its row.
         let mut joined = [joined];
         self.complete_work_texts(&mut joined).await?;
         let [joined] = joined;
+        // What the survivor has no text for, it takes from the joined work.
+        self.update_work_texts(survivor, |work| {
+            let texts = WorkTexts {
+                description: work.description.clone().or(joined.description.clone()),
+                subjects: work.subjects.clone().or(joined.subjects.clone()),
+                categories: work.categories.clone().or(joined.categories.clone()),
+                cover_url: work.cover_url.clone().or(joined.cover_url.clone()),
+            };
+            let fills = texts.description != work.description
+                || texts.subjects != work.subjects
+                || texts.categories != work.categories
+                || texts.cover_url != work.cover_url;
+            fills.then_some(texts)
+        })
+        .await?;
         let pairs = self.shared_entities(survivor, loser).await?;
         let mut published = None;
         for work_id in [loser, survivor] {
@@ -212,6 +242,7 @@ impl LibraryStore {
         let statements = join_statements(&JoinWrite {
             survivor,
             loser,
+            loser_updated_at: &joined.updated_at,
             identifier,
             join_id: &join_id,
             now: &now_str(),
@@ -231,7 +262,7 @@ impl LibraryStore {
                 survivor,
                 loser,
                 scheme = identifier.scheme.as_str(),
-                "two works share an identifier and stay apart"
+                "two works changed while they were joined and stay apart for now"
             );
             return Ok(false);
         }
@@ -241,22 +272,30 @@ impl LibraryStore {
             scheme = identifier.scheme.as_str(),
             "joined two works that share an identifier"
         );
-        // What the survivor has no text for, it takes from the joined work.
-        self.update_work_texts(survivor, |work| {
-            let texts = WorkTexts {
-                description: work.description.clone().or(joined.description.clone()),
-                subjects: work.subjects.clone().or(joined.subjects.clone()),
-                categories: work.categories.clone().or(joined.categories.clone()),
-                cover_url: work.cover_url.clone().or(joined.cover_url.clone()),
-            };
-            let fills = texts.description != work.description
-                || texts.subjects != work.subjects
-                || texts.categories != work.categories
-                || texts.cover_url != work.cover_url;
-            fills.then_some(texts)
-        })
-        .await?;
         Ok(true)
+    }
+
+    /// Whether every condition of the module docs holds for the two works
+    /// now. The join's batch checks them again.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    async fn may_join(
+        &self,
+        survivor: &str,
+        loser: &str,
+        identifier: &resolve::IdentifierKey,
+    ) -> Result<bool> {
+        let binds = join_condition_binds(survivor, loser, identifier);
+        let rows = bookclerk_db_exec::query_canonical(
+            &self.db,
+            &format!("SELECT 1 AS allowed WHERE {JOIN_CONDITION}"),
+            binds.into_iter().map(sea_orm::Value::from),
+        )
+        .await
+        .map_err(LibraryError::Orm)?;
+        Ok(!rows.is_empty())
     }
 
     /// The expressions of `work_id`.
@@ -381,50 +420,62 @@ impl LibraryStore {
     }
 }
 
-/// The row that records the join, written only while every condition of the
-/// module docs holds.
-fn join_row(p: &JoinWrite<'_>) -> TypedDbStatement {
-    let (survivor, loser) = (batch::text(p.survivor), batch::text(p.loser));
-    let both = || [survivor.clone(), loser.clone()];
-    let mut binds: Vec<DbValue> = vec![
-        batch::text(p.join_id),
-        loser.clone(),
-        survivor.clone(),
-        batch::text(p.now),
-        batch::text(p.identifier.scheme.as_str()),
-        batch::text(&p.identifier.value),
-        survivor.clone(),
+/// When two works may be joined (see the module docs). Binds
+/// [`join_condition_binds`].
+const JOIN_CONDITION: &str = "EXISTS (SELECT 1 FROM work_identifiers \
+    WHERE scheme = ? AND value = ? AND work_id = ?) \
+ AND (SELECT COUNT(*) FROM works \
+    WHERE id IN (?, ?) AND kind = 'book' AND parent_work_id IS NULL) = 2 \
+ AND NOT EXISTS (SELECT 1 FROM resolution_overrides \
+    WHERE subject_kind = 'work' AND action = 'isolate' AND subject_id IN (?, ?)) \
+ AND EXISTS (SELECT 1 FROM credits a \
+    JOIN credits b ON b.target_kind = a.target_kind AND b.role = a.role \
+    JOIN contributors ca ON ca.id = a.contributor_id \
+    JOIN contributors cb ON cb.id = b.contributor_id \
+    WHERE a.target_kind = 'work' AND a.role = 'author' \
+      AND a.target_id = ? AND b.target_id = ? \
+      AND (ca.id = cb.id OR (ca.name_key = cb.name_key AND ca.name_key <> ''))) \
+ AND NOT EXISTS (SELECT 1 FROM user_title_state a \
+    JOIN user_title_state b ON b.user_id = a.user_id \
+    WHERE a.work_id = ? AND b.work_id = ?) \
+ AND NOT EXISTS (SELECT 1 FROM user_reviews a \
+    JOIN user_reviews b ON b.user_id = a.user_id \
+    WHERE a.work_id = ? AND b.work_id = ?) \
+ AND NOT EXISTS (SELECT 1 FROM title_requests a \
+    JOIN title_requests b ON COALESCE(b.identity_id, 0) = COALESCE(a.identity_id, 0) \
+    WHERE a.status = 'open' AND b.status = 'open' AND a.work_id = ? AND b.work_id = ?)";
+
+/// The values [`JOIN_CONDITION`] binds, in order.
+fn join_condition_binds<'a>(
+    survivor: &'a str,
+    loser: &'a str,
+    identifier: &'a resolve::IdentifierKey,
+) -> Vec<&'a str> {
+    let mut binds = vec![
+        identifier.scheme.as_str(),
+        identifier.value.as_str(),
+        survivor,
     ];
-    // One pair for each condition below that names the two works.
+    // One pair for each condition that names the two works.
     for _ in 0..6 {
-        binds.extend(both());
+        binds.extend([survivor, loser]);
     }
+    binds
+}
+
+/// The row that records the join, written only while [`JOIN_CONDITION`]
+/// holds and the joined work's row is the one whose texts were kept.
+fn join_row(p: &JoinWrite<'_>) -> TypedDbStatement {
+    let mut binds = vec![p.join_id, p.loser, p.survivor, p.now];
+    binds.extend(join_condition_binds(p.survivor, p.loser, p.identifier));
+    binds.extend([p.loser, p.loser_updated_at]);
     batch::exec(
-        "INSERT INTO entity_merges (id, kind, loser_id, survivor_id, merged_at) \
-         SELECT ?, 'work', ?, ?, ? \
-         WHERE EXISTS (SELECT 1 FROM work_identifiers \
-            WHERE scheme = ? AND value = ? AND work_id = ?) \
-         AND (SELECT COUNT(*) FROM works \
-            WHERE id IN (?, ?) AND kind = 'book' AND parent_work_id IS NULL) = 2 \
-         AND NOT EXISTS (SELECT 1 FROM resolution_overrides \
-            WHERE subject_kind = 'work' AND action = 'isolate' AND subject_id IN (?, ?)) \
-         AND EXISTS (SELECT 1 FROM credits a \
-            JOIN credits b ON b.target_kind = a.target_kind AND b.role = a.role \
-            JOIN contributors ca ON ca.id = a.contributor_id \
-            JOIN contributors cb ON cb.id = b.contributor_id \
-            WHERE a.target_kind = 'work' AND a.role = 'author' \
-              AND a.target_id = ? AND b.target_id = ? \
-              AND (ca.id = cb.id OR (ca.name_key = cb.name_key AND ca.name_key <> ''))) \
-         AND NOT EXISTS (SELECT 1 FROM user_title_state a \
-            JOIN user_title_state b ON b.user_id = a.user_id \
-            WHERE a.work_id = ? AND b.work_id = ?) \
-         AND NOT EXISTS (SELECT 1 FROM user_reviews a \
-            JOIN user_reviews b ON b.user_id = a.user_id \
-            WHERE a.work_id = ? AND b.work_id = ?) \
-         AND NOT EXISTS (SELECT 1 FROM title_requests a \
-            JOIN title_requests b ON COALESCE(b.identity_id, 0) = COALESCE(a.identity_id, 0) \
-            WHERE a.status = 'open' AND b.status = 'open' AND a.work_id = ? AND b.work_id = ?)",
-        binds,
+        &format!(
+            "INSERT INTO entity_merges (id, kind, loser_id, survivor_id, merged_at) \
+             SELECT ?, 'work', ?, ?, ? WHERE {JOIN_CONDITION} \
+             AND EXISTS (SELECT 1 FROM works WHERE id = ? AND updated_at = ?)"
+        ),
+        binds.into_iter().map(batch::text).collect(),
     )
 }
 

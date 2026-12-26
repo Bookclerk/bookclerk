@@ -1,5 +1,7 @@
 use bookclerk_resolve as resolve;
-use sea_orm::{ActiveModelTrait, ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter};
+use sea_orm::{
+    ActiveModelTrait, ActiveValue::Set, ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter,
+};
 
 use super::*;
 use crate::entities::{
@@ -641,5 +643,61 @@ async fn a_join_keeps_a_linked_persons_records_under_every_profile() {
             "{name}: {:?}",
             removed.records
         );
+    }
+}
+
+/// The survivor has the joined work's texts before the batch deletes them:
+/// a join whose batch writes nothing loses none, and the next one finishes.
+#[tokio::test]
+async fn texts_are_kept_before_the_joined_work_goes_under_every_profile() {
+    for profile in Profile::ALL {
+        let kit = sqlite::memory(profile).await;
+        let store = kit.store();
+        let name = profile.name();
+        let (original, translation) = two_works(store).await;
+        store
+            .set_work_enrichment(
+                &translation,
+                &crate::WorkEnrichment {
+                    description: Some("Sand.".into()),
+                    ..crate::WorkEnrichment::default()
+                },
+            )
+            .await
+            .unwrap();
+        // Any write of the row between the read and the batch: here one that
+        // the survivor's own text write sets off.
+        store
+            .db()
+            .execute_unprepared(&format!(
+                "CREATE TRIGGER late_write AFTER UPDATE OF description ON works \
+                 WHEN NEW.id = '{original}' \
+                 BEGIN UPDATE works SET updated_at = 'later' WHERE id = '{translation}'; END"
+            ))
+            .await
+            .unwrap();
+        let now = store
+            .add_work_identifier(&translation, WORK, ORIGINAL_ID)
+            .await
+            .unwrap();
+        assert_eq!(now, translation, "{name}");
+        assert!(exists(store, &translation).await, "{name}");
+        let kept = |id: String| async move {
+            works::Entity::find_by_id(id)
+                .one(store.db())
+                .await
+                .unwrap()
+                .unwrap()
+                .description
+        };
+        assert_eq!(kept(original.clone()).await.as_deref(), Some("Sand."));
+
+        let now = store
+            .add_work_identifier(&translation, WORK, ORIGINAL_ID)
+            .await
+            .unwrap();
+        assert_eq!(now, original, "{name}");
+        assert!(!exists(store, &translation).await, "{name}");
+        assert_eq!(kept(original).await.as_deref(), Some("Sand."), "{name}");
     }
 }
