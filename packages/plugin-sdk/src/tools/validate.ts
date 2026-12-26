@@ -1852,7 +1852,7 @@ function validateNotificationTypes(m: Manifest): void {
 }
 
 /** Model tasks `[ai].serves` and `[ai].calls` may name. */
-export const AI_TASK_NAMES = ["textEmbeddings"] as const;
+export const AI_TASK_NAMES = ["textEmbeddings", "speechToText"] as const;
 
 /** Plugin id that names task aliases (`@library/text-embeddings`). */
 const AI_ALIAS_NAMESPACE = "library";

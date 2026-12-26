@@ -151,6 +151,7 @@ Build and agent conventions for this repository live in
 - [Drop folders](adr/drop-folders.md): a storage instance can be a watched drop folder instead of a destination, settled by the host and added by the ingest job
 - [Model plugins and the AI binding](adr/ai-models.md): models run in jailed plugins behind an `ai` entrypoint, and every caller reaches them through one `AI` binding
 - [The embedder in Rust](adr/rust-embedder.md): the embedder plugin runs one 8-bit model with a Rust runtime and tokenizer, without C or C++
+- [Transcripts](adr/transcripts.md): speech to text is a task of the `ai` entrypoint, served by an optional plugin; a transcript stays with its audio and only vectors leave
 - [Genre vocabulary](adr/genre-vocabulary.md): one curated vocabulary in four facets; plugins send store labels and ladders unchanged, and the host matches them
 - [Sealed values](adr/sealed-values.md): a sealed secret opens only in the row it was stored in, and older formats are refused
 - [Plugin host values](adr/plugin-host-values.md): a plugin reads host variables (only under `BOOKCLERK_PLUGIN_<ID>__`) and files read-only (outside protected system folders), through consent

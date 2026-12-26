@@ -122,6 +122,9 @@ a later change supersedes one, its **Status** says so.
 - [The embedder in Rust](rust-embedder.md): the embedder plugin runs one
   8-bit model with a Rust runtime and a Rust tokenizer, without C or C++,
   to use less time and memory.
+- [Transcripts](transcripts.md): speech to text is a task of the `ai`
+  entrypoint, served by an optional plugin and run by a background job;
+  a transcript stays with its audio, and only vectors leave the library.
 - [Genre vocabulary](genre-vocabulary.md): one curated vocabulary in four
   facets; plugins send store labels and ladders unchanged, and the host
   matches them.

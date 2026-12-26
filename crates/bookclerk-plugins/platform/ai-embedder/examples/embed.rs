@@ -71,6 +71,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             },
                         }],
                     },
+                    speech_to_text: Default::default(),
                 },
             })
             .await?;

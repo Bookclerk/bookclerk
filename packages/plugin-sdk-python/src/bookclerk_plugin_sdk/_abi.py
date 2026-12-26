@@ -377,6 +377,29 @@ MAX_AI_EMBED_DIMENSIONS: int = 4096
 MAX_AI_LANGUAGES: int = 64
 """Most language tags on one `AiModel`."""
 
+AI_SPEECH_SAMPLE_RATE_HZ: int = 16000
+"""Samples per second of the audio in an `AiSpeechToTextInput`."""
+
+MAX_AI_SPEECH_AUDIO_BYTES: int = 1920000
+"""Longest audio in one `AiSpeechToTextInput`, in bytes: 60 seconds of
+16-bit samples at `aiSpeechSampleRateHz`.
+"""
+
+MAX_AI_SPEECH_HINTS: int = 64
+"""Most hints in one `AiSpeechToTextInput`."""
+
+MAX_AI_SPEECH_HINT_BYTES: int = 128
+"""Longest hint in an `AiSpeechToTextInput`, in UTF-8 bytes."""
+
+MAX_AI_SPEECH_TEXT_BYTES: int = 16384
+"""Longest `AiSpeechToTextOutput.text`, in UTF-8 bytes."""
+
+MAX_AI_SPEECH_WORDS: int = 1024
+"""Most words in one `AiSpeechToTextOutput`."""
+
+MAX_AI_SPEECH_WORD_BYTES: int = 128
+"""Longest `AiSpeechWord.text`, in UTF-8 bytes."""
+
 MAX_METADATA_AUDIO_FILES: int = 4096
 """Most entries in `MetadataFileRenderParams.audioFiles`."""
 
@@ -934,7 +957,7 @@ NOTIFY_CHECK_OUTCOMES: tuple[str, ...] = ("passed", "warning", "failed", "skippe
 Ordinal-ordered ``NotifyCheckOutcome`` wire names (index = Cap'n Proto ordinal).
 """
 
-AI_TASKS: tuple[str, ...] = ("textEmbeddings")
+AI_TASKS: tuple[str, ...] = ("textEmbeddings", "speechToText")
 """What a model does. A model has exactly one task, and the task fixes the
 shape of `AiRunParams.input` and of the reply.
 
@@ -1154,6 +1177,13 @@ __all__ = [
     "MAX_AI_EMBED_TEXT_BYTES",
     "MAX_AI_EMBED_DIMENSIONS",
     "MAX_AI_LANGUAGES",
+    "AI_SPEECH_SAMPLE_RATE_HZ",
+    "MAX_AI_SPEECH_AUDIO_BYTES",
+    "MAX_AI_SPEECH_HINTS",
+    "MAX_AI_SPEECH_HINT_BYTES",
+    "MAX_AI_SPEECH_TEXT_BYTES",
+    "MAX_AI_SPEECH_WORDS",
+    "MAX_AI_SPEECH_WORD_BYTES",
     "MAX_METADATA_AUDIO_FILES",
     "MAX_KV_KEY_BYTES",
     "MAX_SOCKET_FRAME_BYTES",

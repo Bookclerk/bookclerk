@@ -569,6 +569,12 @@ serves = ["textEmbeddings"]
 calls = ["textEmbeddings"]
 ```
 
+```toml
+# A plugin that transcribes clips
+[ai]
+calls = ["speechToText"]
+```
+
 - `serves`: the tasks of the models the plugin serves on its
   [`ai` entrypoint](abi.md#model-plugins). Required, and not empty, with
   that entrypoint; every other plugin must leave it out. A model plugin
@@ -578,7 +584,9 @@ calls = ["textEmbeddings"]
   grant `ai:<task>` and gives the plugin the `AI` binding, so no other
   binding may be named `AI`.
 
-The only task is `textEmbeddings`. No task may repeat in a list.
+The tasks are `textEmbeddings` (a vector for each text) and
+`speechToText` (the words said in a stretch of audio). No task may repeat
+in a list.
 
 ### `command` (native)
 

@@ -1968,7 +1968,7 @@ def _validate_notifier(m: dict[str, Any]) -> None:
         )
 
 
-AI_TASK_NAMES = ("textEmbeddings",)
+AI_TASK_NAMES = ("textEmbeddings", "speechToText")
 """Model tasks ``[ai].serves`` and ``[ai].calls`` may name."""
 
 _AI_ALIAS_NAMESPACE = "library"

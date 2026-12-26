@@ -32,6 +32,8 @@ import type {
   AdapterDatabaseSession as WireAdapterDatabaseSession,
   AdapterExecuteRequest,
   AiModel,
+  AiSpeechToTextOutput,
+  AiSpeechWord,
   AiTextEmbeddingsOutput,
   CatalogHit,
   DbBootstrap,
@@ -517,8 +519,8 @@ const okAiModels = (value: unknown) => {
  *
  * @param value - The author method's return value.
  * @returns The `ok` arm carrying the output.
- * @throws {PluginError} `internal` when `value` has no text-embedding output
- *   with `vectors` bytes.
+ * @throws {PluginError} `internal` when `value` has neither a text-embedding
+ *   output with `vectors` bytes nor a speech-to-text output with `text`.
  */
 // A guided setup's answer, with absent lists and settings filled in.
 const okProvisioned = (value: unknown) => {
@@ -533,13 +535,44 @@ const okProvisioned = (value: unknown) => {
   });
 };
 
+// The empty output of the task a run was not for.
+const NO_VECTORS: AiTextEmbeddingsOutput = {
+  dimensions: 0,
+  vectors: new Uint8Array(),
+  revision: "",
+  fallbacks: [],
+};
+const NO_SPEECH: AiSpeechToTextOutput = { text: "", words: [], revision: "" };
+
 const okAiRun = (value: unknown) => {
-  const out = ((value ?? {}) as { output?: { textEmbeddings?: AiTextEmbeddingsOutput } }).output
-    ?.textEmbeddings;
+  const output = (
+    (value ?? {}) as {
+      output?: { textEmbeddings?: AiTextEmbeddingsOutput; speechToText?: AiSpeechToTextOutput };
+    }
+  ).output;
+  const heard = output?.speechToText;
+  if (heard && !output?.textEmbeddings) {
+    if (typeof heard.text !== "string") {
+      throw PluginError.fromWire("internal", "run must return output.speechToText with text");
+    }
+    const speechToText: AiSpeechToTextOutput = {
+      text: heard.text,
+      words: asList<AiSpeechWord>(heard.words).map((word) => ({
+        text: String(word.text ?? ""),
+        startMs: Number(word.startMs),
+        endMs: Number(word.endMs),
+      })),
+      revision: String(heard.revision ?? ""),
+    };
+    if (heard.language) speechToText.language = String(heard.language);
+    if (heard.confidence) speechToText.confidence = Number(heard.confidence);
+    return okValue({ output: { textEmbeddings: NO_VECTORS, speechToText } });
+  }
+  const out = output?.textEmbeddings;
   if (!out || !(out.vectors instanceof Uint8Array)) {
     throw PluginError.fromWire(
       "internal",
-      "run must return output.textEmbeddings with vectors as a Uint8Array",
+      "run must return output.textEmbeddings with vectors as a Uint8Array, or output.speechToText",
     );
   }
   return okValue({
@@ -550,6 +583,7 @@ const okAiRun = (value: unknown) => {
         revision: String(out.revision ?? ""),
         fallbacks: Array.isArray(out.fallbacks) ? out.fallbacks.map(Number) : [],
       },
+      speechToText: NO_SPEECH,
     },
   });
 };

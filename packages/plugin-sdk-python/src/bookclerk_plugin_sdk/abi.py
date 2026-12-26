@@ -261,7 +261,7 @@ NotifyDestinationKind = Literal["channel", "personal"]
 NotifyCheckOutcome = Literal["passed", "warning", "failed", "skipped"]
 """How one deliverability check or piece of advice came out."""
 
-AiTask = Literal["textEmbeddings"]
+AiTask = Literal["textEmbeddings", "speechToText"]
 """What a model does. A model has exactly one task, and the task fixes the
 shape of `AiRunParams.input` and of the reply.
 """
@@ -8571,7 +8571,12 @@ class AiModel(TypedDict):
         maxTokens: Text embeddings: tokens read from one text; the rest is cut off.
             Omitted when absent (wire zero value).
         languages: BCP 47 tags of the languages the model is loaded for, at most
-            `maxAiLanguages`; empty when it has no language packs.
+            `maxAiLanguages`; empty when it has no language packs. For speech to text,
+            the languages the model transcribes; empty when it does not say.
+        maxAudioMs: Speech to text: longest audio one run takes, in milliseconds, at
+            most the length `maxAiSpeechAudioBytes` holds. A caller cuts longer audio
+            into pieces. Omitted when absent (wire zero value).
+        wordTimes: Speech to text: whether a reply carries `AiSpeechToTextOutput.words`.
     """
 
     modelId: str
@@ -8580,6 +8585,8 @@ class AiModel(TypedDict):
     dimensions: NotRequired[int]
     maxTokens: NotRequired[int]
     languages: list[str]
+    maxAudioMs: NotRequired[int]
+    wordTimes: bool
 
 
 class AiModelList(TypedDict):
@@ -8669,15 +8676,79 @@ class AiTextEmbeddingsOutput(TypedDict):
     fallbacks: list[int]
 
 
+class AiSpeechToTextInput(TypedDict):
+    """Input of the `speechToText` task: one stretch of audio.
+
+    Attributes:
+        audio: The audio: one channel of signed 16-bit little-endian samples at
+            `aiSpeechSampleRateHz`. At least one sample, a whole number of samples, at
+            most `maxAiSpeechAudioBytes` and no longer than the model's
+            `AiModel.maxAudioMs`.
+        language: BCP 47 tag of the language spoken, when the caller knows it. Empty
+            lets the model decide. A model may ignore it. Omitted when absent (wire zero
+            value).
+        hints: Names and unusual words likely to be spoken (an author, a character), to
+            help the model spell them. At most `maxAiSpeechHints`, each 1 to
+            `maxAiSpeechHintBytes` bytes with no control character. A model may ignore
+            them.
+    """
+
+    audio: bytes
+    language: NotRequired[str]
+    hints: list[str]
+
+
+class AiSpeechWord(TypedDict):
+    """One word of an `AiSpeechToTextOutput`, with when it was spoken.
+
+    Attributes:
+        text: The word as written, with any punctuation attached to it: 1 to
+            `maxAiSpeechWordBytes` bytes, no control character.
+        startMs: When the word starts, in milliseconds from the start of the audio.
+        endMs: When the word ends, in milliseconds from the start of the audio; not
+            before `startMs` and not after the end of the audio.
+    """
+
+    text: str
+    startMs: int
+    endMs: int
+
+
+class AiSpeechToTextOutput(TypedDict):
+    """Output of the `speechToText` task.
+
+    Attributes:
+        text: What was said, as one line: at most `maxAiSpeechTextBytes` bytes, no
+            control character. Empty when the audio holds no speech.
+        words: The words of `text` in spoken order, at most `maxAiSpeechWords`, with
+            start times that never go back. Empty when the model's `AiModel.wordTimes`
+            is false.
+        language: BCP 47 tag of the language the model wrote; empty when it does not
+            say. Omitted when absent (wire zero value).
+        revision: `AiModel.revision` of the model that wrote the text.
+        confidence: How sure the model is of the text, 1 (a guess) to 100 (certain);
+            absent when the model gives no figure. Omitted when absent (wire zero
+            value).
+    """
+
+    text: str
+    words: list[AiSpeechWord]
+    language: NotRequired[str]
+    revision: str
+    confidence: NotRequired[int]
+
+
 class AiInput(TypedDict):
     """Input to one model run: one field per `AiTask`, and exactly one is set
     (the others are null). A new task appends a field.
 
     Attributes:
         textEmbeddings: `textEmbeddings` task.
+        speechToText: `speechToText` task.
     """
 
     textEmbeddings: AiTextEmbeddingsInput
+    speechToText: AiSpeechToTextInput
 
 
 class AiOutput(TypedDict):
@@ -8686,9 +8757,11 @@ class AiOutput(TypedDict):
 
     Attributes:
         textEmbeddings: `textEmbeddings` task.
+        speechToText: `speechToText` task.
     """
 
     textEmbeddings: AiTextEmbeddingsOutput
+    speechToText: AiSpeechToTextOutput
 
 
 class AiRunParams(TypedDict):
@@ -14710,6 +14783,9 @@ __all__ = [
     "AiEmbedText",
     "AiTextEmbeddingsInput",
     "AiTextEmbeddingsOutput",
+    "AiSpeechToTextInput",
+    "AiSpeechWord",
+    "AiSpeechToTextOutput",
     "AiInput",
     "AiOutput",
     "AiRunParams",

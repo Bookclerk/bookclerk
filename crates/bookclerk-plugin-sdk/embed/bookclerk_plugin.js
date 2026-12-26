@@ -601,7 +601,7 @@ var NOTIFICATION_SEVERITYS = ["info", "warning", "critical"];
 var NOTIFICATION_ALERT_ACTIONS = ["none", "trigger", "resolve"];
 var NOTIFY_DESTINATION_KINDS = ["channel", "personal"];
 var NOTIFY_CHECK_OUTCOMES = ["passed", "warning", "failed", "skipped"];
-var AI_TASKS = ["textEmbeddings"];
+var AI_TASKS = ["textEmbeddings", "speechToText"];
 var AI_TEXT_ROLES = ["document", "query"];
 var PROVISION_GRANT_KINDS = ["none", "apiToken", "oauthAccessToken"];
 var OBSERVABILITY_SIGNALS = ["logs", "traces", "metrics", "dataPoints", "tail"];
@@ -7962,6 +7962,10 @@ var AiModelCodec = {
       s.setUint32(2, v.maxTokens ?? 0);
     }
     s.setTextList(2, v.languages ?? []);
+    if (v.maxAudioMs !== void 0) {
+      s.setUint32(3, v.maxAudioMs ?? 0);
+    }
+    s.setBool(16, v.wordTimes ?? false);
   },
   read(s, caps) {
     void caps;
@@ -7969,7 +7973,8 @@ var AiModelCodec = {
       modelId: s.getText(0),
       task: fromOrd(AI_TASKS, s.getUint16(0), "AiTask"),
       revision: s.getText(1),
-      languages: s.getTextList(2)
+      languages: s.getTextList(2),
+      wordTimes: s.getBool(16)
     };
     const dimensionsValue = s.getUint32(1);
     if (!(dimensionsValue === 0)) {
@@ -7978,6 +7983,10 @@ var AiModelCodec = {
     const maxTokensValue = s.getUint32(2);
     if (!(maxTokensValue === 0)) {
       out.maxTokens = maxTokensValue;
+    }
+    const maxAudioMsValue = s.getUint32(3);
+    if (!(maxAudioMsValue === 0)) {
+      out.maxAudioMs = maxAudioMsValue;
     }
     return out;
   }
@@ -8087,31 +8096,118 @@ var AiTextEmbeddingsOutputCodec = {
     };
   }
 };
+var AiSpeechToTextInputCodec = {
+  dataWords: 0,
+  pointerCount: 3,
+  write(s, v, caps) {
+    void caps;
+    s.setData(0, v.audio ?? EMPTY_BYTES);
+    if (v.language !== void 0) {
+      s.setText(1, v.language ?? "");
+    }
+    s.setTextList(2, v.hints ?? []);
+  },
+  read(s, caps) {
+    void caps;
+    const out = {
+      audio: s.getData(0),
+      hints: s.getTextList(2)
+    };
+    const languageValue = s.getText(1);
+    if (!(languageValue === "")) {
+      out.language = languageValue;
+    }
+    return out;
+  }
+};
+var AiSpeechWordCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.text ?? "");
+    s.setUint32(0, v.startMs ?? 0);
+    s.setUint32(1, v.endMs ?? 0);
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      text: s.getText(0),
+      startMs: s.getUint32(0),
+      endMs: s.getUint32(1)
+    };
+  }
+};
+var AiSpeechToTextOutputCodec = {
+  dataWords: 1,
+  pointerCount: 4,
+  write(s, v, caps) {
+    s.setText(0, v.text ?? "");
+    {
+      const list = v.words ?? [];
+      const items = s.initStructList(1, list.length, 1, 1);
+      for (let i = 0; i < items.length; i++) {
+        AiSpeechWordCodec.write(items[i], list[i], caps);
+      }
+    }
+    if (v.language !== void 0) {
+      s.setText(2, v.language ?? "");
+    }
+    s.setText(3, v.revision ?? "");
+    if (v.confidence !== void 0) {
+      s.setUint32(0, v.confidence ?? 0);
+    }
+  },
+  read(s, caps) {
+    const out = {
+      text: s.getText(0),
+      words: s.getStructList(1, 1, 1).map((item) => AiSpeechWordCodec.read(item, caps)),
+      revision: s.getText(3)
+    };
+    const languageValue = s.getText(2);
+    if (!(languageValue === "")) {
+      out.language = languageValue;
+    }
+    const confidenceValue = s.getUint32(0);
+    if (!(confidenceValue === 0)) {
+      out.confidence = confidenceValue;
+    }
+    return out;
+  }
+};
 var AiInputCodec = {
   dataWords: 0,
-  pointerCount: 1,
+  pointerCount: 2,
   write(s, v, caps) {
     if (v.textEmbeddings != null) {
       AiTextEmbeddingsInputCodec.write(s.initStruct(0, 0, 1), v.textEmbeddings, caps);
     }
+    if (v.speechToText != null) {
+      AiSpeechToTextInputCodec.write(s.initStruct(1, 0, 3), v.speechToText, caps);
+    }
   },
   read(s, caps) {
     return {
-      textEmbeddings: AiTextEmbeddingsInputCodec.read(s.getStruct(0, 0, 1), caps)
+      textEmbeddings: AiTextEmbeddingsInputCodec.read(s.getStruct(0, 0, 1), caps),
+      speechToText: AiSpeechToTextInputCodec.read(s.getStruct(1, 0, 3), caps)
     };
   }
 };
 var AiOutputCodec = {
   dataWords: 0,
-  pointerCount: 1,
+  pointerCount: 2,
   write(s, v, caps) {
     if (v.textEmbeddings != null) {
       AiTextEmbeddingsOutputCodec.write(s.initStruct(0, 1, 3), v.textEmbeddings, caps);
     }
+    if (v.speechToText != null) {
+      AiSpeechToTextOutputCodec.write(s.initStruct(1, 1, 4), v.speechToText, caps);
+    }
   },
   read(s, caps) {
     return {
-      textEmbeddings: AiTextEmbeddingsOutputCodec.read(s.getStruct(0, 1, 3), caps)
+      textEmbeddings: AiTextEmbeddingsOutputCodec.read(s.getStruct(0, 1, 3), caps),
+      speechToText: AiSpeechToTextOutputCodec.read(s.getStruct(1, 1, 4), caps)
     };
   }
 };
@@ -8121,13 +8217,13 @@ var AiRunParamsCodec = {
   write(s, v, caps) {
     s.setText(0, v.model ?? "");
     if (v.input != null) {
-      AiInputCodec.write(s.initStruct(1, 0, 1), v.input, caps);
+      AiInputCodec.write(s.initStruct(1, 0, 2), v.input, caps);
     }
   },
   read(s, caps) {
     return {
       model: s.getText(0),
-      input: AiInputCodec.read(s.getStruct(1, 0, 1), caps)
+      input: AiInputCodec.read(s.getStruct(1, 0, 2), caps)
     };
   }
 };
@@ -8136,7 +8232,7 @@ var AiRunOkCodec = {
   pointerCount: 2,
   write(s, v, caps) {
     if (v.output != null) {
-      AiOutputCodec.write(s.initStruct(0, 0, 1), v.output, caps);
+      AiOutputCodec.write(s.initStruct(0, 0, 2), v.output, caps);
     }
     if (v.model !== void 0) {
       s.setText(1, v.model ?? "");
@@ -8144,7 +8240,7 @@ var AiRunOkCodec = {
   },
   read(s, caps) {
     const out = {
-      output: AiOutputCodec.read(s.getStruct(0, 0, 1), caps)
+      output: AiOutputCodec.read(s.getStruct(0, 0, 2), caps)
     };
     const modelValue = s.getText(1);
     if (!(modelValue === "")) {
@@ -17237,10 +17333,38 @@ var okProvisioned = (value) => {
     summary: asList(out.summary).map(String)
   });
 };
+var NO_VECTORS = {
+  dimensions: 0,
+  vectors: new Uint8Array(),
+  revision: "",
+  fallbacks: []
+};
+var NO_SPEECH = { text: "", words: [], revision: "" };
 var okAiRun = (value) => {
-  const out = (value ?? {}).output?.textEmbeddings;
+  const output = (value ?? {}).output;
+  const heard = output?.speechToText;
+  if (heard && !output?.textEmbeddings) {
+    if (typeof heard.text !== "string") {
+      throw PluginError.fromWire("internal", "run must return output.speechToText with text");
+    }
+    const speechToText = {
+      text: heard.text,
+      words: asList(heard.words).map((word) => ({
+        text: String(word.text ?? ""),
+        startMs: Number(word.startMs),
+        endMs: Number(word.endMs)
+      })),
+      revision: String(heard.revision ?? "")
+    };
+    if (heard.language)
+      speechToText.language = String(heard.language);
+    if (heard.confidence)
+      speechToText.confidence = Number(heard.confidence);
+    return okValue({ output: { textEmbeddings: NO_VECTORS, speechToText } });
+  }
+  const out = output?.textEmbeddings;
   if (!out || !(out.vectors instanceof Uint8Array)) {
-    throw PluginError.fromWire("internal", "run must return output.textEmbeddings with vectors as a Uint8Array");
+    throw PluginError.fromWire("internal", "run must return output.textEmbeddings with vectors as a Uint8Array, or output.speechToText");
   }
   return okValue({
     output: {
@@ -17249,7 +17373,8 @@ var okAiRun = (value) => {
         vectors: out.vectors,
         revision: String(out.revision ?? ""),
         fallbacks: Array.isArray(out.fallbacks) ? out.fallbacks.map(Number) : []
-      }
+      },
+      speechToText: NO_SPEECH
     }
   });
 };
@@ -21259,10 +21384,14 @@ var AiEntrypoint = class extends NamedEntrypoint {
    * does not serve and `invalid_params` for an input of another task. For
    * text embeddings return one vector per text, in input order
    * ({@link packEmbeddingVectors}), with the model's listed `dimensions` and
-   * `revision`.
+   * `revision`. For speech to text read the samples with
+   * {@link unpackSpeechSamples} and return the text as one line with the
+   * model's listed `revision`, and the words with their times only when the
+   * model lists `wordTimes`; audio without speech is an empty text.
    *
-   * @param _params - The plugin's own model id and the input.
-   * @returns The output; leave `model` unset.
+   * @param _params - The plugin's own model id and the input. The input of
+   *   the model's task is set; the others are empty.
+   * @returns The output of the model's task.
    */
   run(_params) {
     return Promise.reject(unsupported("run"));
@@ -21726,6 +21855,23 @@ function packEmbeddingVectors(vectors) {
   });
   return out;
 }
+function packSpeechSamples(samples) {
+  const out = new Uint8Array(samples.length * 2);
+  const view = new DataView(out.buffer);
+  for (let i = 0; i < samples.length; i++)
+    view.setInt16(i * 2, samples[i], true);
+  return out;
+}
+function unpackSpeechSamples(bytes) {
+  if (bytes.length % 2 !== 0) {
+    throw PluginError.fromWire("invalid_params", "audio bytes are not whole samples");
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const out = new Int16Array(bytes.length / 2);
+  for (let i = 0; i < out.length; i++)
+    out[i] = view.getInt16(i * 2, true);
+  return out;
+}
 function unpackEmbeddingVectors(bytes, dimensions) {
   const width = dimensions * 4;
   if (!Number.isInteger(dimensions) || dimensions < 1 || bytes.length % width !== 0) {
@@ -21797,27 +21943,23 @@ var GrantedAi = class {
     this.#granted = granted;
     this.#auth = auth;
   }
-  /**
-   * Run one model on one input.
-   *
-   * @param model - Model name or task alias.
-   * @param input - The input of the model's task.
-   * @returns The model's output.
-   */
   async run(model, input) {
     if (typeof model !== "string" || !model) {
       throw PluginError.fromWire("invalid_params", "run requires a model name");
     }
-    const text2 = input?.text;
-    const list = typeof text2 === "string" ? [text2] : text2;
-    if (!Array.isArray(list) || list.some((t) => typeof t !== "string")) {
-      throw PluginError.fromWire("invalid_params", "run requires input.text as a string or strings");
-    }
-    const role = input.role ?? "document";
-    const wire = {
-      model,
-      input: { textEmbeddings: { texts: list.map((t) => ({ text: t, role })) } }
-    };
+    if (input && "audio" in input)
+      return this.#transcribe(model, input);
+    return this.#embed(model, input);
+  }
+  /**
+   * Posts one run to the host and reads its answer.
+   *
+   * @param wire - The run in its JSON wire form.
+   * @returns The answer's JSON.
+   * @throws {PluginError} The host's refusal, or `internal` for an answer
+   *   that is not one.
+   */
+  async #post(wire) {
     const resp = await this.#granted.fetch("http://granted/ai/run", {
       method: "POST",
       headers: { ...this.#auth, "content-type": "application/json" },
@@ -21830,6 +21972,70 @@ var GrantedAi = class {
     if (!resp.ok) {
       throw PluginError.fromWire("internal", `ai run HTTP ${resp.status}`);
     }
+    return value ?? {};
+  }
+  /**
+   * Runs a speech-to-text model.
+   *
+   * @param model - Model name or task alias.
+   * @param input - The audio, with its language and hints.
+   * @returns The text and its words.
+   */
+  async #transcribe(model, input) {
+    const audio = input.audio;
+    if (!(audio instanceof Int16Array) && !(audio instanceof Uint8Array)) {
+      throw PluginError.fromWire("invalid_params", "run requires input.audio as an Int16Array or a Uint8Array");
+    }
+    const hints = input.hints ?? [];
+    if (!Array.isArray(hints) || hints.some((h) => typeof h !== "string")) {
+      throw PluginError.fromWire("invalid_params", "run requires input.hints as strings");
+    }
+    const bytes = audio instanceof Int16Array ? packSpeechSamples(audio) : audio;
+    const speechToText = {
+      audio: bytesToBase64(bytes),
+      hints
+    };
+    if (input.language)
+      speechToText.language = input.language;
+    const value = await this.#post({ model, input: { speechToText } });
+    const out = value.output?.speechToText ?? {};
+    const words = Array.isArray(out.words) ? out.words : [];
+    const heard = {
+      text: String(out.text ?? ""),
+      words: words.map((word) => ({
+        text: String(word?.text ?? ""),
+        startMs: Number(word?.startMs ?? 0),
+        endMs: Number(word?.endMs ?? 0)
+      })),
+      model: String(value.model ?? model),
+      revision: String(out.revision ?? "")
+    };
+    if (typeof out.language === "string" && out.language)
+      heard.language = out.language;
+    if (typeof out.confidence === "number" && out.confidence > 0) {
+      heard.confidence = out.confidence;
+    }
+    return heard;
+  }
+  /**
+   * Runs a text-embedding model.
+   *
+   * @param model - Model name or task alias.
+   * @param input - The texts and their role.
+   * @returns One vector per text.
+   */
+  async #embed(model, input) {
+    const text2 = input?.text;
+    const list = typeof text2 === "string" ? [text2] : text2;
+    if (!Array.isArray(list) || list.some((t) => typeof t !== "string")) {
+      throw PluginError.fromWire("invalid_params", "run requires input.text as a string or strings");
+    }
+    const role = input.role ?? "document";
+    const wire = {
+      model,
+      input: { textEmbeddings: { texts: list.map((t) => ({ text: t, role })) } }
+    };
+    const value = await this.#post(wire);
     const out = value.output?.textEmbeddings ?? {};
     const dimensions = Number(out.dimensions ?? 0);
     const bytes = typeof out.vectors === "string" ? base64ToBytes(out.vectors) : new Uint8Array();
@@ -26253,6 +26459,7 @@ export {
   outcomeFromNetworkError,
   outcomeFromOtlpResponse,
   packEmbeddingVectors,
+  packSpeechSamples,
   parseDbValue,
   parseHostKey,
   parseHtml,
@@ -26296,6 +26503,7 @@ export {
   toBridgeJson,
   translateForObjectStore,
   unpackEmbeddingVectors,
+  unpackSpeechSamples,
   valueText,
   webhookQueue,
   wireDataPoint,

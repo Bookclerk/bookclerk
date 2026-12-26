@@ -1092,6 +1092,18 @@
       "error": null
     },
     {
+      "name": "model plugin serving speech to text",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"ai\"]\n",
+      "tables": "[ai]\nserves = [\"speechToText\"]\n",
+      "error": null
+    },
+    {
+      "name": "plugin calling both model tasks",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"cli\"]\n",
+      "tables": "[ai]\ncalls = [\"textEmbeddings\", \"speechToText\"]\n",
+      "error": null
+    },
+    {
       "name": "plugin calling a model",
       "top": "runtime = \"workerd\"\nentrypoints = [\"cli\"]\n",
       "tables": "[ai]\ncalls = [\"textEmbeddings\"]\n",

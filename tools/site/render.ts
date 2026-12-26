@@ -270,6 +270,7 @@ export const NAV: NavSpec[] = [
       "adr/book-samples",
       "adr/ai-models",
       "adr/rust-embedder",
+      "adr/transcripts",
       "adr/genre-vocabulary",
       "adr/sealed-values",
       "adr/plugin-host-values",
