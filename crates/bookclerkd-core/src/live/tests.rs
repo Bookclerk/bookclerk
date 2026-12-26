@@ -62,6 +62,8 @@ fn without_a_public_origin_only_the_loopback_host_itself_matches() {
     ] {
         let h = headers(&[("origin", &format!("http://{host}")), ("host", host)]);
         assert!(origin_allowed(&h, None), "{host}");
+        assert!(origin_allowed(&h, Some("http://localhost:8787")), "{host}");
+        assert!(!origin_allowed(&h, Some("https://books.example")), "{host}");
     }
     let cases: &[&[(&str, &str)]] = &[
         // Another site's page dialing the loopback daemon.
@@ -98,7 +100,9 @@ fn without_a_public_origin_only_the_loopback_host_itself_matches() {
         &[("origin", "http://127.0.0.1:8787")],
     ];
     for case in cases {
-        assert!(!origin_allowed(&headers(case), None), "{case:?}");
+        for public in [None, Some("http://[::1]:9")] {
+            assert!(!origin_allowed(&headers(case), public), "{case:?}");
+        }
     }
 }
 

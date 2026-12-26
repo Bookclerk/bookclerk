@@ -804,7 +804,12 @@ Discovery document: `GET /.well-known/openid-configuration`.
 | `/oidc/authorize` | Authorization code with PKCE (`S256`). Needs a user's session; the operator Bearer is refused |
 | `/oidc/token` | `authorization_code` and `refresh_token`. Errors are RFC 6749 JSON (`{"error": "invalid_grant", "error_description": "…"}`) |
 | `/oidc/userinfo` | Takes a Bearer access token |
+| `/oidc/jwks` | The public key that checks the tokens' signatures, as a JSON Web Key Set |
 | `/oidc/revoke` | Revokes a refresh token |
+
+With operator auth off (`[daemon.auth] enabled = false`) the provider is off
+too: everyone who can reach Bookclerk is the operator then, so it cannot vouch
+for anyone to another app.
 
 ### Register an app
 
@@ -858,8 +863,16 @@ Set Audiobookshelf's OpenID issuer to:
 
 ### Tokens
 
-Access and ID tokens are HS256 JWTs, keyed from the operator token's
-material. Rotating the operator token makes existing JWTs stop verifying.
+Access and ID tokens are JWTs signed with RS256. The library has one
+signing key of its own, made the first time it is needed and sealed in
+`encrypted_secrets`. Apps check a signature with the public key from
+`/oidc/jwks`; the token's `kid` header names it. The operator token plays no
+part, so rotating it leaves the tokens valid.
+
+> [!NOTE]
+> An app set up by hand needs `RS256` as its signing algorithm and the
+> `jwks_uri` from the discovery document. In Audiobookshelf, press
+> **Auto-populate** beside the issuer to read both again.
 
 Decision record:
 [Plugin-provided OIDC clients](../adr/plugin-oidc-clients.md). Plugin
@@ -928,7 +941,9 @@ Apple's callback is a `POST` (`form_post`).
 The redirect URI is `{effective origin}/api/auth/oidc/callback`. The
 effective origin is `integrations.public_origin` when set, and otherwise
 the bound loopback address (`localhost` under the tray or `cargo dev`).
-Off loopback, set `public_origin`.
+A browser that opened Bookclerk at a loopback IP address, such as
+`http://127.0.0.1:8787`, is sent back to that address, so register it with
+the provider too. **Settings → Signing in** shows the one in use. Off loopback, set `public_origin`.
 
 ### Who gets in
 

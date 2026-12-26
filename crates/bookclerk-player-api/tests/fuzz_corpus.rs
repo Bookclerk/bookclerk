@@ -1,5 +1,5 @@
-//! Replays the checked-in `player_request` and `player_socket` fuzz
-//! corpora in PR CI (no libFuzzer required), through the same oracles the
+//! Replays the checked-in `access_token`, `player_request` and
+//! `player_socket` fuzz corpora in PR CI (no libFuzzer required), through the same oracles the
 //! targets use, so an input that once broke a parsing rule stays fixed
 //! (`docs/adr/untrusted-input-fuzzing.md`).
 // Test code: a failed assertion or a missing corpus file is the test failing,
@@ -7,6 +7,11 @@
 #![allow(clippy::missing_panics_doc)]
 
 use std::path::{Path, PathBuf};
+
+/// The `access_token` oracle, shared with the fuzz target.
+#[path = "../../../fuzz/oracles/access_token.rs"]
+#[allow(clippy::expect_used)]
+mod access_token_oracle;
 
 /// The `player_request` oracle, shared with the fuzz target.
 #[path = "../../../fuzz/oracles/player_request.rs"]
@@ -36,6 +41,20 @@ fn corpus_files(target: &str) -> Vec<PathBuf> {
     files.sort();
     assert!(!files.is_empty(), "empty {target} corpus");
     files
+}
+
+#[test]
+#[allow(clippy::expect_used)]
+fn access_token_corpus_keeps_every_rule() {
+    for path in corpus_files("access_token") {
+        let data = std::fs::read(&path).expect("read corpus file");
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        assert_eq!(
+            access_token_oracle::check(&data),
+            name.starts_with("accepted"),
+            "{name}"
+        );
+    }
 }
 
 #[test]

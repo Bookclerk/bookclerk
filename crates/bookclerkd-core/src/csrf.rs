@@ -13,7 +13,7 @@ use crate::auth::{PORTAL_SESSION_COOKIE, SESSION_COOKIE};
 use crate::http_error::ErrorJson;
 
 /// Require `Origin` (or `Referer`) matching `integrations.public_origin` host,
-/// or same-origin `Host`, for cookie-authenticated state-changing `/api/*`
+/// or same-origin `Host` when that is unset or a loopback address, for cookie-authenticated state-changing `/api/*`
 /// requests. Exempts login / redeem / password / bootstrap paths and the
 /// Apple `form_post` OIDC callback (cross-site POST; bound by the
 /// `bookclerk_oidc_tx` cookie + `state`, not Origin). Requests the desktop
@@ -112,7 +112,8 @@ fn has_session_cookie(headers: &axum::http::HeaderMap) -> bool {
     })
 }
 
-/// Accepts Origin/Referer matching `public_origin`, or same-host when origin is unset.
+/// Accepts Origin/Referer matching `public_origin`, or same-host when origin is
+/// unset or a loopback address.
 fn origin_ok(headers: &axum::http::HeaderMap, public_origin: Option<&str>) -> bool {
     let host_header = headers
         .get(header::HOST)
@@ -131,14 +132,23 @@ fn origin_ok(headers: &axum::http::HeaderMap, public_origin: Option<&str>) -> bo
 }
 
 /// Compares the Origin/Referer host to `public_origin`, or to `Host` when unset.
+///
+/// A configured loopback origin allows either: a sign-in link names the
+/// address the daemon holds, which may not be the configured spelling (see
+/// [`crate::origin::sign_in_origin`]).
 fn origin_matches(origin_or_url: &str, public_origin: Option<&str>, host: Option<&str>) -> bool {
     let origin_host = host_from_url(origin_or_url);
     if let Some(pub_origin) = public_origin {
         if let Some(expected) = host_from_url(pub_origin) {
-            return origin_host.as_deref() == Some(expected.as_str());
+            if origin_host.as_deref() == Some(expected.as_str()) {
+                return true;
+            }
+            if !crate::origin::serves_loopback_only(public_origin) {
+                return false;
+            }
         }
     }
-    // public_origin unset → same-origin Host check.
+    // public_origin unset or loopback → same-origin Host check.
     match (origin_host.as_deref(), host) {
         (Some(o), Some(h)) => hosts_equal(o, h),
         _ => false,
@@ -198,6 +208,25 @@ mod tests {
         );
         headers.insert(header::HOST, HeaderValue::from_static("127.0.0.1:8787"));
         assert!(origin_ok(&headers, None));
+    }
+
+    #[test]
+    fn a_loopback_public_origin_allows_the_address_a_sign_in_link_names() {
+        let ok = |origin: &'static str, host: &'static str, public: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::ORIGIN, HeaderValue::from_static(origin));
+            headers.insert(header::HOST, HeaderValue::from_static(host));
+            origin_ok(&headers, Some(public))
+        };
+        let (literal, localhost) = ("http://127.0.0.1:8787", "http://localhost:8787");
+        assert!(ok(literal, "127.0.0.1:8787", localhost));
+        assert!(ok(localhost, "localhost:8787", localhost));
+        assert!(!ok("https://evil.example", "127.0.0.1:8787", localhost));
+        assert!(!ok("http://127.0.0.1:9000", "127.0.0.1:8787", localhost));
+        assert!(!ok(literal, "127.0.0.1:8787", "https://books.example"));
+        let mut no_origin = HeaderMap::new();
+        no_origin.insert(header::HOST, HeaderValue::from_static("127.0.0.1:8787"));
+        assert!(!origin_ok(&no_origin, Some(localhost)));
     }
 
     #[test]

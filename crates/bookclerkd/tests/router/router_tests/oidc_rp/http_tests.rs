@@ -81,6 +81,7 @@ async fn harness(
         reload_lock: Mutex::new(()),
         listen_reload: Arc::new(Notify::new()),
         last_bound_listen: RwLock::new(None),
+        bound_addrs: RwLock::default(),
         tray: RwLock::new(None),
         tray_handoff: Mutex::new(None),
         deployment_runtime: std::sync::OnceLock::new(),
@@ -155,6 +156,36 @@ async fn github_login_redirects_to_authorize() {
     assert!(loc.contains("code_challenge_method=S256"), "{loc}");
     assert!(!loc.contains("prompt=login"), "{loc}");
     let _ = oidc_tx_cookie_header(&res);
+}
+
+/// The transaction cookie stays on the host the browser started on, so the
+/// provider has to send it back there.
+#[tokio::test]
+async fn a_sign_in_on_a_loopback_address_returns_to_that_address() {
+    let (_state, app, _library) = harness(true, vec![github_provider()]).await;
+    for host in ["127.0.0.1:8787", "localhost:8787"] {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/oidc/login?provider=github")
+                    .header(axum::http::header::HOST, host)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let loc = res.headers()[axum::http::header::LOCATION]
+            .to_str()
+            .unwrap();
+        let (_, back) = url::Url::parse(loc)
+            .unwrap()
+            .query_pairs()
+            .find(|(key, _)| key == "redirect_uri")
+            .map(|(key, value)| (key.into_owned(), value.into_owned()))
+            .unwrap();
+        assert_eq!(back, format!("http://{host}/api/auth/oidc/callback"));
+    }
 }
 
 #[tokio::test]
