@@ -1125,12 +1125,13 @@ fn write_pool() -> std::sync::RwLockWriteGuard<'static, Option<Arc<MediaPool>>> 
 ///
 /// # Errors
 ///
-/// Returns the rejected pool when one was already installed. Use
-/// [`replace_pool`] to swap a pool that is already running.
-pub fn init_pool(pool: MediaPool) -> std::result::Result<(), MediaPool> {
+/// Returns the rejected pool, boxed to keep the result small, when one was
+/// already installed. Use [`replace_pool`] to swap a pool that is already
+/// running.
+pub fn init_pool(pool: MediaPool) -> std::result::Result<(), Box<MediaPool>> {
     let mut guard = write_pool();
     if guard.is_some() {
-        return Err(pool);
+        return Err(Box::new(pool));
     }
     *guard = Some(Arc::new(pool));
     Ok(())
