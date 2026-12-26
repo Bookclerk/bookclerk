@@ -245,7 +245,7 @@ its log batches fail.
 
 Without an access key or an API key, the plugin signs with the AWS
 credentials the host shares, found the way the `s3` plugin finds them:
-`BOOKCLERK_PLUGIN_CLOUDWATCH_AWS_*` variables, the `~/.aws/credentials`
+`BOOKCLERK_PLUGIN_CLOUDWATCH__AWS_*` variables, the `~/.aws/credentials`
 and `~/.aws/config` files, then the ECS or EC2 role. The host hands
 these over only after you approve the plugin's host values.
 

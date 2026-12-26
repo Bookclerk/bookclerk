@@ -1653,11 +1653,15 @@ pub const MAX_HOST_FILE_PATH_LEN: usize = 200;
 pub const RESERVED_HOST_ENV_PREFIX: &str = "BOOKCLERK_";
 
 /// Prefix of every host environment variable a plugin can be given:
-/// `BOOKCLERK_PLUGIN_<ID>_<NAME>`, see [`host_env_variable`].
+/// `BOOKCLERK_PLUGIN_<ID>__<NAME>`, see [`host_env_variable`].
 pub const HOST_ENV_PLUGIN_PREFIX: &str = "BOOKCLERK_PLUGIN_";
 
 /// The host environment variable that carries `name` for plugin `plugin_id`:
-/// `BOOKCLERK_PLUGIN_<ID>_<NAME>`, with the id upper-cased.
+/// `BOOKCLERK_PLUGIN_<ID>__<NAME>`, with the id upper-cased.
+///
+/// Two underscores separate the id from the name. An id never holds two in a
+/// row and never ends in one, so no two plugins share a variable, whatever
+/// names they list.
 ///
 /// # Arguments
 ///
@@ -1667,11 +1671,11 @@ pub const HOST_ENV_PLUGIN_PREFIX: &str = "BOOKCLERK_PLUGIN_";
 /// # Returns
 ///
 /// The variable the operator sets, such as
-/// `BOOKCLERK_PLUGIN_S3_AWS_ACCESS_KEY_ID`.
+/// `BOOKCLERK_PLUGIN_S3__AWS_ACCESS_KEY_ID`.
 #[must_use]
 pub fn host_env_variable(plugin_id: &str, name: &str) -> String {
     format!(
-        "{HOST_ENV_PLUGIN_PREFIX}{}_{name}",
+        "{HOST_ENV_PLUGIN_PREFIX}{}__{name}",
         plugin_id.to_ascii_uppercase()
     )
 }
@@ -1680,7 +1684,7 @@ pub fn host_env_variable(plugin_id: &str, name: &str) -> String {
 /// environment for this plugin, such as the AWS SDK's `AWS_ACCESS_KEY_ID`.
 ///
 /// The host reads only its own prefix: name `N` of plugin `id` comes from
-/// `BOOKCLERK_PLUGIN_<ID>_N` ([`host_env_variable`]), never from `N` itself,
+/// `BOOKCLERK_PLUGIN_<ID>__N` ([`host_env_variable`]), never from `N` itself,
 /// so nothing outside that prefix reaches a plugin. The consent form shows
 /// every name, the variable it comes from and the reason; the operator
 /// approves or clears each one. Approved variables that are set reach the
@@ -4771,6 +4775,24 @@ type = "secret"
 [secrets]
 "#
         ))
+    }
+
+    /// The variable name splits back into one id and one name, so no two
+    /// plugins read the same variable.
+    #[test]
+    fn two_plugins_never_share_a_host_variable() {
+        assert_ne!(
+            host_env_variable("s3_aws", "SECRET_ACCESS_KEY"),
+            host_env_variable("s3", "AWS_SECRET_ACCESS_KEY")
+        );
+        let mut seen = std::collections::BTreeMap::new();
+        for id in ["ab", "ab_cd", "ab_cd_ef", "cd"] {
+            for name in ["CD", "_CD", "__CD", "EF", "CD_EF", "CD__EF", "_", "AB_CD"] {
+                if let Some(other) = seen.insert(host_env_variable(id, name), (id, name)) {
+                    panic!("{other:?} and {:?} share a variable", (id, name));
+                }
+            }
+        }
     }
 
     #[test]

@@ -58,6 +58,36 @@ released v1 schema yet either.
 - `migrate --to <older>` can only step down through reversible frozen
   steps, and none exist yet. To go back in time, restore instead.
 
+#### A restore brings back old access
+
+A recovery point holds who could sign in when it was made, and a restore
+puts all of it back:
+
+- Sessions, app sign-ins (library cards) and refresh tokens that were
+  signed out or revoked since, until they expire.
+- Passwords, passkeys and two-step sign-in as they were. A password
+  changed because it leaked is the leaked one again.
+- People you disabled or removed, and roles and permissions you took away.
+- Unused invitations, enrollment links and node credentials you revoked.
+- Plugin approvals you withdrew, and the operator token you replaced.
+
+After a restore, before you let others back in:
+
+1. Replace the operator token: `bookclerk daemon token rotate`.
+2. In the app, disable each person who shouldn't have access. That signs
+   them out too.
+3. Set a new password for anyone whose old one may be known. That signs
+   them out of Bookclerk, but not out of apps that sign in with Bookclerk
+   (OpenID Connect), such as Audiobookshelf: their refresh tokens last up
+   to 30 days. A reset by the person through the emailed link ends those
+   too.
+4. Revoke branches with `bookclerk nodes revoke <node_id>`, and unused
+   links with `bookclerk nodes invites revoke <link_id>`.
+5. Check plugin approvals with `bookclerk plugins list`.
+
+If you restore because of a break-in, do this for everyone, and prefer a
+recovery point made before it.
+
 ### Plugin databases
 
 `--include-plugin-databases` also saves the databases plugins own (the

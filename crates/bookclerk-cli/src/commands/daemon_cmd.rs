@@ -179,9 +179,15 @@ async fn run_token(
             )
         }
         TokenCommand::Rotate => {
-            let old_bearer = resolve_operator_token(config, store.db(), false)
-                .await?
-                .map(|(t, _)| t);
+            // Rotating is the way out of a token this build can't read, so
+            // an unreadable one only costs the reload.
+            let old_bearer = match resolve_operator_token(config, store.db(), false).await {
+                Ok(current) => current.map(|(token, _)| token),
+                Err(err) => {
+                    eprintln!("bookclerk: replacing an operator token that can't be read ({err})");
+                    None
+                }
+            };
             let token = rotate_operator_token(store.db()).await?;
             let mut reloaded = false;
             let mut reload_error: Option<String> = None;

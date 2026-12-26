@@ -278,7 +278,7 @@ export type Manifest = {
     };
     /**
      * Values the operator sets for this plugin as
-     * `BOOKCLERK_PLUGIN_<ID>_<NAME>`, delivered as `env.HOST_ENV`.
+     * `BOOKCLERK_PLUGIN_<ID>__<NAME>`, delivered as `env.HOST_ENV`.
      */
     host_env?: { names: string[]; reason: string };
     /** Host files or folders (`~/…`, `xdg-config/…` and the other named folders, or absolute), delivered as `env.HOST_FILES`. */
@@ -2586,10 +2586,10 @@ export const HOST_ENV_PLUGIN_PREFIX = "BOOKCLERK_PLUGIN_";
  *
  * @param pluginId - The manifest `id`.
  * @param name - A `[capabilities.host_env].names` entry.
- * @returns `BOOKCLERK_PLUGIN_<ID>_<NAME>` with the id upper-cased.
+ * @returns `BOOKCLERK_PLUGIN_<ID>__<NAME>` with the id upper-cased.
  */
 export function hostEnvVariable(pluginId: string, name: string): string {
-  return `${HOST_ENV_PLUGIN_PREFIX}${pluginId.toUpperCase()}_${name}`;
+  return `${HOST_ENV_PLUGIN_PREFIX}${pluginId.toUpperCase()}__${name}`;
 }
 
 /**

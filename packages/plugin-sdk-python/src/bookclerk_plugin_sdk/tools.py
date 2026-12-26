@@ -889,9 +889,9 @@ def host_env_variable(plugin_id: str, name: str) -> str:
         name: A ``[capabilities.host_env].names`` entry.
 
     Returns:
-        ``BOOKCLERK_PLUGIN_<ID>_<NAME>`` with the id upper-cased.
+        ``BOOKCLERK_PLUGIN_<ID>__<NAME>`` with the id upper-cased.
     """
-    return f"{HOST_ENV_PLUGIN_PREFIX}{plugin_id.upper()}_{name}"
+    return f"{HOST_ENV_PLUGIN_PREFIX}{plugin_id.upper()}__{name}"
 
 
 def is_valid_host_env_name(name: str) -> bool:
@@ -4309,7 +4309,7 @@ def env_properties_for(m: dict[str, Any]) -> list[tuple[str, str, str]]:
                 "HOST_ENV",
                 "dict[str, str] | None",
                 "`[capabilities.host_env]` values the operator set as "
-                "`BOOKCLERK_PLUGIN_<ID>_<NAME>` and approved; unset names are absent, "
+                "`BOOKCLERK_PLUGIN_<ID>__<NAME>` and approved; unset names are absent, "
                 "and the binding is `None` when none is set.",
             )
         )
