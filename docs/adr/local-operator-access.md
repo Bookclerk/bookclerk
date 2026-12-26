@@ -84,7 +84,8 @@ them trusted something it could not check:
   tunnel, because the daemon there sees another address or has another files
   directory. Run it beside the daemon, with the same files directory.
 - A daemon set to listen on `127.0.0.1` alone gives links to `127.0.0.1`,
-  where passkeys don't work. Listening on both loopback addresses, the
+  where passkeys don't work and an identity provider needs
+  `http://127.0.0.1:…` among its return addresses. Listening on both loopback addresses, the
   default, keeps `localhost`.
 - The proof covers the moment before each request. A program that takes the
   port between the proof and the request would need the daemon to stop in

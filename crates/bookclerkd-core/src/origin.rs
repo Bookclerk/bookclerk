@@ -246,6 +246,42 @@ pub fn effective_public_origin(
     loopback_fallback(listen)
 }
 
+/// True when `integrations.public_origin` is unset or an `http` address of this
+/// computer itself, so a page served to another loopback name of the daemon is as much
+/// its own as one on the configured address.
+#[must_use]
+pub fn serves_loopback_only(public_origin: Option<&str>) -> bool {
+    configured_public_origin(public_origin).is_none_or(|configured| {
+        Url::parse(&rewrite_loopback_host(&configured))
+            .is_ok_and(|url| url.scheme() == "http" && url.host_str() == Some("localhost"))
+    })
+}
+
+/// Origin an identity provider sends the browser back to.
+///
+/// The sign-in's transaction cookie belongs to the host the browser started
+/// on, and a sign-in link may name a loopback address (see
+/// [`sign_in_origin`]), so there the browser returns to that address rather
+/// than to `localhost`. Everywhere else this is
+/// [`effective_origin_from_config`].
+///
+/// # Arguments
+///
+/// * `cfg` - The live configuration.
+/// * `headers` - The browser's request, or `None` outside one.
+#[must_use]
+pub fn sign_in_return_origin(cfg: &Config, headers: Option<&HeaderMap>) -> String {
+    headers
+        .filter(|headers| {
+            serves_loopback_only(cfg.integrations.effective_public_origin())
+                && !has_forwarded_headers(headers)
+                && host_header_if_bound_loopback(headers, &cfg.daemon.listen).is_some()
+        })
+        .and_then(|headers| headers.get(header::HOST)?.to_str().ok())
+        .map(|host| format!("http://{}", host.trim().to_ascii_lowercase()))
+        .unwrap_or_else(|| effective_origin_from_config(cfg, headers))
+}
+
 /// Effective origin from a live [`Config`] plus optional request headers.
 #[must_use]
 pub fn effective_origin_from_config(cfg: &Config, headers: Option<&HeaderMap>) -> String {
@@ -279,6 +315,42 @@ mod tests {
         assert_eq!(origin(&["192.0.2.7:8787"], true), None);
         assert_eq!(origin(&[], true), None);
     }
+
+    #[test]
+    fn a_sign_in_returns_to_the_loopback_host_it_started_on() {
+        let origin = |public: Option<&str>, headers: &[(&'static str, &str)]| {
+            let mut cfg = Config::default();
+            cfg.daemon.listen = listen_8787();
+            cfg.integrations.public_origin = public.map(str::to_owned);
+            let mut map = HeaderMap::new();
+            for (name, value) in headers {
+                map.append(*name, HeaderValue::from_str(value).unwrap());
+            }
+            sign_in_return_origin(&cfg, Some(&map))
+        };
+        let (localhost, literal) = ("http://localhost:8787", "http://127.0.0.1:8787");
+        let on_literal = ("host", "127.0.0.1:8787");
+        for public in [None, Some(localhost), Some(literal)] {
+            assert_eq!(origin(public, &[on_literal]), literal);
+            assert_eq!(origin(public, &[("host", "LOCALHOST:8787")]), localhost);
+            assert_eq!(
+                origin(public, &[("host", "[::1]:8787")]),
+                "http://[::1]:8787"
+            );
+            // A foreign name, an unbound port, a proxy, two hosts, none.
+            assert_eq!(origin(public, &[("host", "evil.example")]), localhost);
+            assert_eq!(origin(public, &[("host", "127.0.0.1:9000")]), localhost);
+            let proxied = [on_literal, ("x-forwarded-for", "192.0.2.7")];
+            assert_eq!(origin(public, &proxied), localhost);
+            assert_eq!(origin(public, &[on_literal, on_literal]), localhost);
+            assert_eq!(origin(public, &[]), localhost);
+        }
+        let tls = "https://localhost:8787";
+        assert_eq!(origin(Some(tls), &[on_literal]), tls);
+        let pinned = Some("https://books.example.com");
+        assert_eq!(origin(pinned, &[on_literal]), "https://books.example.com");
+    }
+
     use axum::http::HeaderValue;
 
     fn listen_8787() -> ListenAddrs {

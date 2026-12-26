@@ -88124,7 +88124,7 @@
           },
           "callback_url": {
             "type": "string",
-            "description": "Absolute `/api/auth/oidc/callback` derived from the effective issuer origin.",
+            "description": "Absolute `/api/auth/oidc/callback` a sign-in started from this address\nreturns to: on the issuer origin, or on the loopback address the\nbrowser is on.",
             "example": "https://books.example.com/api/auth/oidc/callback"
           },
           "providers": {

@@ -935,7 +935,9 @@ Apple's callback is a `POST` (`form_post`).
 The redirect URI is `{effective origin}/api/auth/oidc/callback`. The
 effective origin is `integrations.public_origin` when set, and otherwise
 the bound loopback address (`localhost` under the tray or `cargo dev`).
-Off loopback, set `public_origin`.
+A browser that opened Bookclerk at a loopback IP address, such as
+`http://127.0.0.1:8787`, is sent back to that address, so register it with
+the provider too. **Settings → Signing in** shows the one in use. Off loopback, set `public_origin`.
 
 ### Who gets in
 

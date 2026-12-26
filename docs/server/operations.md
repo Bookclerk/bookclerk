@@ -308,13 +308,15 @@ editing TOML.
 ### Requests the proxy must allow
 
 - Cookie-authenticated `POST`, `PATCH` and `DELETE` under `/api/*` need a
-  matching `Origin` (or `Referer`) host. Sign-in, redeem and password
-  paths are exempt.
+  matching `Origin` (or `Referer`) host: that of `public_origin`, or the
+  request's own `Host` when `public_origin` is unset or a loopback address.
+  Sign-in, redeem and password paths are exempt.
 - The web app's live socket (`GET /api/live`) is a WebSocket, as is the
   branch-node socket (`GET /api/node/v1/connect`) in `proxy` mode. The proxy
   must forward the upgrade.
 - The live socket also needs `Origin` to equal `public_origin` exactly.
-  Without a working socket, the web app falls back to polling.
+  A loopback `public_origin` also allows the daemon's other loopback
+  addresses. Without a working socket, the web app falls back to polling.
 
 ### Example: nginx
 

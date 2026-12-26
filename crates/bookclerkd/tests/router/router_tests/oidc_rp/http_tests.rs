@@ -158,6 +158,36 @@ async fn github_login_redirects_to_authorize() {
     let _ = oidc_tx_cookie_header(&res);
 }
 
+/// The transaction cookie stays on the host the browser started on, so the
+/// provider has to send it back there.
+#[tokio::test]
+async fn a_sign_in_on_a_loopback_address_returns_to_that_address() {
+    let (_state, app, _library) = harness(true, vec![github_provider()]).await;
+    for host in ["127.0.0.1:8787", "localhost:8787"] {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/oidc/login?provider=github")
+                    .header(axum::http::header::HOST, host)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let loc = res.headers()[axum::http::header::LOCATION]
+            .to_str()
+            .unwrap();
+        let (_, back) = url::Url::parse(loc)
+            .unwrap()
+            .query_pairs()
+            .find(|(key, _)| key == "redirect_uri")
+            .map(|(key, value)| (key.into_owned(), value.into_owned()))
+            .unwrap();
+        assert_eq!(back, format!("http://{host}/api/auth/oidc/callback"));
+    }
+}
+
 #[tokio::test]
 async fn mixed_case_github_preset_uses_github_endpoints_and_scopes() {
     let mut provider = github_provider();
