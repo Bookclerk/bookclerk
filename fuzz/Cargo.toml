@@ -1181,6 +1181,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "local_access"
+path = "fuzz_targets/local_access.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "local_identity"
 path = "fuzz_targets/local_identity.rs"
 test = false

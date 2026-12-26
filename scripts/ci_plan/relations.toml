@@ -303,11 +303,13 @@ paths = [
     "fuzz/oracles/guest_read_relay.rs",
 ]
 
-# The local identity oracle is shared by its fuzz target and the
-# bookclerk-secrets replay test through `#[path]`.
+# The local access and local identity oracles are shared by their fuzz targets
+# and the bookclerk-secrets replay tests through `#[path]`.
 [[test_input]]
 package = "bookclerk-secrets"
 paths = [
+    "fuzz/corpus/local_access/**",
+    "fuzz/oracles/local_access.rs",
     "fuzz/corpus/local_identity/**",
     "fuzz/oracles/local_identity.rs",
 ]

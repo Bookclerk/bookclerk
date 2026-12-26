@@ -406,6 +406,13 @@ input_from = "any process on the daemon's machine (direct loopback)"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.local_access]
+crate = "bookclerk-secrets"
+boundary = "Whether a request comes straight from this computer, from its headers, and whether it may have a recovery copy of the library key, POST /api/config/master-key/recovery-copy"
+input_from = "anyone who can reach the library (the headers), the operator (the password)"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.local_identity]
 crate = "bookclerk-secrets"
 boundary = "The daemon's proof to a local program before the operator token is sent: the challenge in POST /api/local/identity, and the answer the CLI reads"

@@ -37,13 +37,11 @@ use utoipa::ToSchema;
 use zeroize::Zeroizing;
 
 use bookclerk_config::Config;
+use bookclerk_library::local_access::{RecoveryCopyRefusal, RecoveryCopyRule};
 use bookclerk_library::{MasterKeyFormat, RecoveryCopyChoice, RecoveryCopyState};
 
 use crate::api::AppState;
-use crate::auth::{
-    constant_time_eq, is_direct_loopback_handoff, json_auth_error, too_many_requests,
-    LoginThrottled,
-};
+use crate::auth::{is_direct_loopback_handoff, json_auth_error, too_many_requests, LoginThrottled};
 use crate::http_error::ErrorDetail;
 use crate::openapi::{Access, RouteGroup};
 
@@ -144,17 +142,20 @@ impl RecoveryCopyNeeds {
     /// on the computer that holds it.
     #[must_use]
     pub fn of(store: MasterKeyStore, here: bool) -> Self {
-        match (store, here) {
-            (MasterKeyStore::PasswordFile, _) => Self::AuthPassword,
-            (
-                MasterKeyStore::File | MasterKeyStore::Keychain | MasterKeyStore::SystemdCreds,
-                true,
-            ) => Self::Nothing,
-            (
-                MasterKeyStore::File | MasterKeyStore::Keychain | MasterKeyStore::SystemdCreds,
-                false,
-            ) => Self::ThisComputer,
+        match Self::rule(store, here) {
+            RecoveryCopyRule::Nothing => Self::Nothing,
+            RecoveryCopyRule::AuthPassword => Self::AuthPassword,
+            RecoveryCopyRule::ThisComputer => Self::ThisComputer,
         }
+    }
+
+    /// The rule behind [`Self::of`], which the copy itself is checked with.
+    fn rule(store: MasterKeyStore, here: bool) -> RecoveryCopyRule {
+        let wrapped = match store {
+            MasterKeyStore::PasswordFile => true,
+            MasterKeyStore::File | MasterKeyStore::Keychain | MasterKeyStore::SystemdCreds => false,
+        };
+        RecoveryCopyRule::of(wrapped, here)
     }
 }
 
@@ -425,18 +426,9 @@ pub async fn post_recovery_copy(
         Ok(store) => store,
         Err(detail) => return failed(detail),
     };
-    match RecoveryCopyNeeds::of(store, here) {
-        RecoveryCopyNeeds::Nothing => {}
-        RecoveryCopyNeeds::ThisComputer => return json_auth_error(
-            StatusCode::FORBIDDEN,
-            "recovery_copy_not_here",
-            "Make the copy on the computer Bookclerk runs on, or run `bookclerk config master-key export` there.",
-        ),
-        RecoveryCopyNeeds::AuthPassword => {
-            if let Some(answer) = check_auth_password(&state, &given, &password).await {
-                return answer;
-            }
-        }
+    let rule = RecoveryCopyNeeds::rule(store, here);
+    if let Some(refusal) = refuse_recovery_copy(&state, rule, &given, &password).await {
+        return refusal;
     }
     let made = bookclerk_config::task::spawn_blocking(move || {
         bookclerk_library::export_master_key(
@@ -453,44 +445,64 @@ pub async fn post_recovery_copy(
     }
 }
 
-/// Checks the auth password a caller gave against the one in use.
+/// Refuses a caller who may not have a recovery copy.
 ///
-/// Wrong answers count in one sign-in throttle bucket for the install.
+/// Wrong auth passwords count in one sign-in throttle bucket for the
+/// install.
+///
+/// # Arguments
+///
+/// * `rule` - What this caller has to show.
+/// * `given` - The auth password the caller sent, if any.
+/// * `in_use` - The auth password in use, if there is one.
 ///
 /// # Returns
 ///
-/// The refusal to answer with, or `None` when the password is right.
-async fn check_auth_password(
+/// The refusal to answer with, or `None` when the caller may have the copy.
+async fn refuse_recovery_copy(
     state: &AppState,
+    rule: RecoveryCopyRule,
     given: &Option<Zeroizing<String>>,
     in_use: &Option<Zeroizing<String>>,
 ) -> Option<Response> {
     let auth = state.auth_snapshot().await;
-    if let Some(retry_after) = auth.login_throttle_check(AUTH_PASSWORD_THROTTLE_KEY).await {
-        return Some(too_many_requests(retry_after));
+    let asks_password = rule == RecoveryCopyRule::AuthPassword;
+    if asks_password {
+        if let Some(retry_after) = auth.login_throttle_check(AUTH_PASSWORD_THROTTLE_KEY).await {
+            return Some(too_many_requests(retry_after));
+        }
     }
-    let Some(given) = given.as_ref().filter(|given| !given.is_empty()) else {
-        return Some(json_auth_error(
+    match rule.check(
+        given.as_ref().map(|given| given.as_str()),
+        in_use.as_ref().map(|in_use| in_use.as_str()),
+    ) {
+        Ok(()) => {
+            if asks_password {
+                auth.clear_login_failures(AUTH_PASSWORD_THROTTLE_KEY).await;
+            }
+            None
+        }
+        Err(RecoveryCopyRefusal::NotHere) => Some(json_auth_error(
+            StatusCode::FORBIDDEN,
+            "recovery_copy_not_here",
+            "Make the copy on the computer Bookclerk runs on, or run `bookclerk config master-key export` there.",
+        )),
+        Err(RecoveryCopyRefusal::PasswordMissing) => Some(json_auth_error(
             StatusCode::FORBIDDEN,
             "auth_password_required",
             "This library's key is wrapped with the auth password; send that password too.",
-        ));
-    };
-    let right = in_use
-        .as_ref()
-        .is_some_and(|in_use| constant_time_eq(given.as_bytes(), in_use.as_bytes()));
-    if right {
-        auth.clear_login_failures(AUTH_PASSWORD_THROTTLE_KEY).await;
-        return None;
+        )),
+        Err(RecoveryCopyRefusal::PasswordWrong) => Some(
+            match auth.record_login_failure(AUTH_PASSWORD_THROTTLE_KEY).await {
+                Some(retry_after) => too_many_requests(retry_after),
+                None => json_auth_error(
+                    StatusCode::FORBIDDEN,
+                    "auth_password_wrong",
+                    "That is not the auth password in use.",
+                ),
+            },
+        ),
     }
-    if let Some(retry_after) = auth.record_login_failure(AUTH_PASSWORD_THROTTLE_KEY).await {
-        return Some(too_many_requests(retry_after));
-    }
-    Some(json_auth_error(
-        StatusCode::FORBIDDEN,
-        "auth_password_wrong",
-        "That is not the auth password in use.",
-    ))
 }
 
 /// The attachment response carrying `bytes`.

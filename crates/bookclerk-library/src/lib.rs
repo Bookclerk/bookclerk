@@ -65,6 +65,7 @@ pub use bookclerk_library_schema::models;
 pub use bookclerk_library_schema::{
     QueueEntryRef, QueueEntryRefError, MAX_QUEUE_ENTRY_WORK_ID_BYTES,
 };
+pub use bookclerk_secrets::local_access;
 pub use bookclerk_secrets::local_identity;
 pub use bookclerk_secrets::master_key;
 pub use bookclerk_secrets::master_key_recovery;

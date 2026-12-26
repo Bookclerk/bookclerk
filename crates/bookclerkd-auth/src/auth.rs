@@ -1,14 +1,12 @@
 //! Operator and portal session authentication for the daemon HTTP API.
 
 use std::net::{IpAddr, SocketAddr};
-use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::extract::connect_info::ConnectInfo;
 use axum::extract::{FromRequestParts, Query, State};
 use axum::http::request::Parts;
-use axum::http::uri::Authority;
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::{Extension, Json};
@@ -78,63 +76,12 @@ fn resolve_client_ip_key(
 /// not to bless operator tray handoff.
 #[doc(hidden)]
 pub fn is_direct_loopback_handoff(addr: SocketAddr, headers: &HeaderMap) -> bool {
-    addr.ip().is_loopback() && !has_forwarded_headers(headers) && host_is_loopback(headers)
-}
-
-/// True when a reverse-proxy forwarding header name is present, regardless of value.
-///
-/// Rejects `Forwarded`, `Via`, `X-Real-IP`, and every `X-Forwarded-*` spelling.
-fn has_forwarded_headers(headers: &HeaderMap) -> bool {
-    headers.keys().any(|name| {
-        let n = name.as_str();
-        n == "forwarded" || n == "via" || n == "x-real-ip" || n.starts_with("x-forwarded-")
-    })
-}
-
-/// Hostname from a single well-formed `Host` authority is localhost / 127.0.0.1 / ::1.
-fn host_is_loopback(headers: &HeaderMap) -> bool {
-    let mut hosts = headers.get_all(header::HOST).iter();
-    let Some(host) = hosts.next() else {
-        return false;
-    };
-    if hosts.next().is_some() {
-        return false;
-    }
-    let Ok(raw) = host.to_str() else {
-        return false;
-    };
-    exact_host_is_loopback(raw.trim())
-}
-
-/// Parse `Host` as a complete HTTP authority (no leftover suffix) and check loopback.
-fn exact_host_is_loopback(raw: &str) -> bool {
-    if let Some(rest) = raw.strip_prefix('[') {
-        let Some((inside, after)) = rest.split_once(']') else {
-            return false;
-        };
-        if !after.is_empty() {
-            let Some(port) = after.strip_prefix(':') else {
-                return false;
-            };
-            if port.parse::<u16>().is_err() {
-                return false;
-            }
-        }
-        return inside.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
-    }
-    let Ok(authority) = Authority::from_str(raw) else {
-        return false;
-    };
-    if authority.as_str() != raw {
-        return false;
-    }
-    if raw.rsplit_once(':').is_some_and(|(_, p)| !p.is_empty()) && authority.port_u16().is_none() {
-        return false;
-    }
-    let hostname = authority.host();
-    hostname.eq_ignore_ascii_case("localhost")
-        || hostname == "127.0.0.1"
-        || hostname.eq_ignore_ascii_case("::1")
+    bookclerk_library::local_access::is_direct_loopback(
+        addr,
+        headers
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_bytes())),
+    )
 }
 
 /// Refuse tray handoff that is not a direct loopback browser/tray call.
@@ -3697,40 +3644,6 @@ pub(crate) mod tests {
             res.headers().get(header::CONTENT_TYPE).unwrap(),
             "application/json"
         );
-    }
-
-    #[test]
-    fn host_is_loopback_accepts_localhost_authorities() {
-        for host in [
-            "localhost",
-            "localhost:8787",
-            "127.0.0.1",
-            "127.0.0.1:8787",
-            "[::1]",
-            "[::1]:8787",
-        ] {
-            let mut headers = HeaderMap::new();
-            headers.insert(header::HOST, HeaderValue::from_str(host).unwrap());
-            assert!(host_is_loopback(&headers), "expected loopback Host {host}");
-        }
-    }
-
-    #[test]
-    fn host_is_loopback_rejects_malformed_suffix_and_duplicate() {
-        let mut headers = HeaderMap::new();
-        headers.insert(header::HOST, HeaderValue::from_static("[::1]evil"));
-        assert!(!host_is_loopback(&headers));
-
-        headers.insert(header::HOST, HeaderValue::from_static("[::1]:8787evil"));
-        assert!(!host_is_loopback(&headers));
-
-        headers.insert(header::HOST, HeaderValue::from_static("::1"));
-        assert!(!host_is_loopback(&headers));
-
-        headers.insert(header::HOST, HeaderValue::from_static("localhost:8787"));
-        assert!(host_is_loopback(&headers));
-        headers.append(header::HOST, HeaderValue::from_static("evil.example"));
-        assert!(!host_is_loopback(&headers));
     }
 
     #[test]
