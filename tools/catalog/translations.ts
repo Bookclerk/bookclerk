@@ -34,6 +34,8 @@ const EDITION_CLASSES: ReadonlySet<string> = new Set([
 export interface TranslationClaim {
   /** The item. */
   readonly item: string;
+  /** The item of the original. */
+  readonly parent: string;
   /** The original's Open Library work id. */
   readonly original: string;
   /** Codes of the original's languages. */
@@ -57,8 +59,8 @@ export interface TranslationLink {
  *
  * @param entity - A book.
  * @param linked - Entities of the second pass, by id, for the languages' names.
- * @returns The codes, or undefined when it has no language or one with no
- *   known code.
+ * @returns The codes, or undefined when it has no language, one with no
+ *   known code, or one that is no single language ("Multilingual").
  */
 function languagesOf(
   entity: WikidataEntity,
@@ -67,8 +69,9 @@ function languagesOf(
   const codes: string[] = [];
   for (const qid of entity.languages ?? []) {
     const code = languageCode(linked.get(qid)?.label ?? "");
-    if (code === undefined) return undefined;
-    codes.push(code);
+    const compared = code === undefined ? undefined : comparedLanguage(code);
+    if (compared === undefined) return undefined;
+    codes.push(compared);
   }
   return codes.length === 0 ? undefined : codes;
 }
@@ -96,7 +99,45 @@ export function translationClaim(
   const from = languagesOf(parent, linked);
   const to = languagesOf(entity, linked);
   if (from === undefined || to === undefined || to.some((c) => from.includes(c))) return undefined;
-  return { item: entity.qid, original: original.value, originalLanguages: from, languages: to };
+  return {
+    item: entity.qid,
+    parent: parent.qid,
+    original: original.value,
+    originalLanguages: from,
+    languages: to,
+  };
+}
+
+/** What an item says of an original when it makes no claim. */
+export interface TranslationDoubt {
+  /** The item of the original. */
+  readonly parent: string;
+  /** The original's Open Library work ids. */
+  readonly originals: readonly string[];
+}
+
+/**
+ * What an item that makes no claim still leaves open: that it is a
+ * translation of another work.
+ *
+ * @param entity - A book item without a translationClaim.
+ * @param linked - Entities of the second pass, by id.
+ * @returns The work it names, or undefined when it names none or shares a
+ *   known language with it, and so is no translation.
+ */
+export function translationDoubt(
+  entity: WikidataEntity,
+  linked: ReadonlyMap<string, WikidataEntity>,
+): TranslationDoubt | undefined {
+  if (entity.editionOf === undefined) return undefined;
+  const parent = linked.get(entity.editionOf);
+  const from = parent === undefined ? undefined : languagesOf(parent, linked);
+  const to = languagesOf(entity, linked);
+  if (from !== undefined && to?.some((c) => from.includes(c)) === true) return undefined;
+  const works = (parent?.identifiers ?? []).filter(
+    (i) => i.scheme === "olid" && i.value.endsWith("W"),
+  );
+  return { parent: entity.editionOf, originals: works.map((i) => i.value) };
 }
 
 /**
@@ -125,6 +166,9 @@ export class Translations {
   /** Claims by the translated work's record key. */
   private readonly claims = new Map<string, { work: Uint8Array; claims: TranslationClaim[] }>();
 
+  /** Doubts about works, by record key. */
+  private readonly doubts = new Map<string, TranslationDoubt[]>();
+
   /** Languages the claims' items state of editions, by the edition's record key. */
   readonly stated = new Map<string, Set<string>>();
 
@@ -146,6 +190,38 @@ export class Translations {
       if (held === undefined) this.claims.set(recordKey(work), { work, claims: [claim] });
       else held.claims.push(claim);
     }
+  }
+
+  /**
+   * Notes what an item leaves open about each work it is an edition of.
+   *
+   * @param doubt - The doubt.
+   * @param works - Those works' ids.
+   */
+  doubt(doubt: TranslationDoubt, works: Iterable<Uint8Array>): void {
+    for (const work of works) {
+      const held = this.doubts.get(recordKey(work));
+      if (held === undefined) this.doubts.set(recordKey(work), [doubt]);
+      else held.push(doubt);
+    }
+  }
+
+  /**
+   * Finds the works some doubt ties to another original than their claims do.
+   *
+   * @returns Their record keys.
+   */
+  private async doubted(): Promise<Set<string>> {
+    const out = new Set<string>();
+    for (const [key, doubts] of this.doubts) {
+      const claimed = new Set(this.claims.get(key)?.claims.map((c) => c.parent));
+      for (const { parent, originals } of doubts) {
+        if (claimed.has(parent)) continue;
+        const own = await Promise.all(originals.map((olid) => openLibraryWorkId(olid)));
+        if (!own.some(({ bytes }) => recordKey(bytes) === key)) out.add(key);
+      }
+    }
+    return out;
   }
 
   /** Record keys of every work some claim is about. */
@@ -184,10 +260,11 @@ export class Translations {
     has: (work: string) => boolean,
   ): Promise<TranslationLink[]> {
     const steps = new Map<string, TranslationLink & { readonly from: ReadonlySet<string> }>();
-    // Works some claim calls a translation, but not surely enough to link:
+    // Works some item calls a translation, but not surely enough to link:
     // none may stand as an original either.
-    const doubtful = new Set<string>();
+    const doubtful = await this.doubted();
     for (const [key, { work, claims }] of this.claims) {
+      if (doubtful.has(key)) continue;
       const originals = new Map<string, Uint8Array>();
       for (const claim of claims) {
         const { bytes } = await openLibraryWorkId(claim.original);

@@ -9,6 +9,7 @@ import { recordAnswers, recordKey } from "./records.ts";
 import {
   editionLanguages,
   translationClaim,
+  translationDoubt,
   translationEntries,
   Translations,
   type TranslationClaim,
@@ -43,11 +44,12 @@ const french = entity("Q150", { label: "French" });
 const english = entity("Q1860", { label: "English" });
 const british = entity("Q7979", { label: "British English" });
 const odd = entity("Q9", { label: "A language no table lists" });
+const several = entity("Q20923490", { label: "Multilingual" });
 const original = entity("Q191838", {
   identifiers: [{ scheme: "olid", value: "OL1W" }],
   languages: ["Q150"],
 });
-const linked = new Map([french, english, british, odd, original].map((e) => [e.qid, e]));
+const linked = new Map([french, english, british, odd, several, original].map((e) => [e.qid, e]));
 const edition = entity("Q500", {
   instanceOf: ["Q3331189"],
   editionOf: "Q191838",
@@ -82,6 +84,7 @@ async function settle(
   for (const [translated, from, item] of claims) {
     const claim: TranslationClaim = {
       item: `Q${item}`,
+      parent: `Q${from}000`,
       original: `OL${from}W`,
       originalLanguages: ["fre"],
       languages: ["eng"],
@@ -101,6 +104,7 @@ describe("translation claims", () => {
   it("reads an edition in another language than its work", () => {
     assert.deepEqual(translationClaim(edition, linked), {
       item: "Q500",
+      parent: "Q191838",
       original: "OL1W",
       originalLanguages: ["fre"],
       languages: ["eng"],
@@ -121,6 +125,8 @@ describe("translation claims", () => {
     none({ languages: ["Q1860", "Q150"] });
     none({ languages: ["Q9"] });
     none({ languages: [] });
+    none({ languages: ["Q20923490"] });
+    none({}, [{ ...original, languages: ["Q20923490"] }]);
     none({}, [{ ...original, languages: [] }]);
     none({ languages: ["Q7979"] }, [{ ...original, languages: ["Q1860"] }]);
     // No original, or one that Open Library has twice or not at all.
@@ -157,6 +163,42 @@ describe("translation claims", () => {
     assert.equal(comparedLanguage("cmn"), languageCode("Mandarin"));
     assert.equal(comparedLanguage("fre"), "fre");
     assert.equal(comparedLanguage("und"), undefined);
+  });
+});
+
+describe("translation doubts", () => {
+  it("doubts an item that may translate another work", () => {
+    const parent = { parent: "Q191838", originals: ["OL1W"] };
+    assert.deepEqual(translationDoubt({ ...edition, languages: [] }, linked), parent);
+    assert.deepEqual(translationDoubt({ ...edition, instanceOf: ["Q13137339"] }, linked), parent);
+    assert.deepEqual(translationDoubt({ ...edition, editionOf: "Q404" }, linked), {
+      parent: "Q404",
+      originals: [],
+    });
+    // The original's own language, or no original named: no translation.
+    assert.equal(translationDoubt({ ...edition, languages: ["Q150"] }, linked), undefined);
+    assert.equal(translationDoubt(original, linked), undefined);
+  });
+
+  it("links no work that is doubted, nor one to it", async () => {
+    const claim = translationClaim(edition, linked);
+    assert.ok(claim !== undefined);
+    const linksWith = async (about: number, parent: string, originals: string[]) => {
+      const all = new Translations();
+      all.add(claim, [await work(2)]);
+      all.doubt({ parent, originals }, [await work(about)]);
+      return (
+        await all.links(
+          () => new Set(["eng"]),
+          () => true,
+        )
+      ).length;
+    };
+    assert.equal(await linksWith(2, "Q7", ["OL9W"]), 0);
+    assert.equal(await linksWith(1, "Q7", []), 0);
+    // An unsure item of the same original, or of the work's own, says nothing new.
+    assert.equal(await linksWith(2, "Q191838", ["OL1W"]), 1);
+    assert.equal(await linksWith(1, "Q191838", ["OL1W"]), 1);
   });
 });
 

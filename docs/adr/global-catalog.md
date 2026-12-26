@@ -864,7 +864,8 @@ one Open Library work and the named work is another, the pack
   catalog has that work's record;
 - both languages are known and differ (British and American English are
   one language here);
-- every claim about the translated work names the same original;
+- every item about the translated work names the same original, items that
+  make no link themselves included;
 - the language of every edition of the translated work is known, from its
   record or else from Wikidata, and none is the original's, which would
   make the work a second copy of the original or a mix of both.

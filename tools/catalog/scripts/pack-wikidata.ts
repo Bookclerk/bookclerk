@@ -39,7 +39,12 @@ import {
   type CatalogJoins,
 } from "../wikidata-facts.ts";
 import { parseBioFact, parsePlotFact, type PlotFact } from "../wikipedia-plot.ts";
-import { translationClaim, translationEntries, Translations } from "../translations.ts";
+import {
+  translationClaim,
+  translationDoubt,
+  translationEntries,
+  Translations,
+} from "../translations.ts";
 import { editionSummaries, idsByIdentifier, Packing, workEditions } from "./pack-support.ts";
 
 /** Entities sorted together before a run is spilled to disk. */
@@ -172,10 +177,13 @@ async function add(entity: WikidataEntity, role: "book" | "person"): Promise<voi
 for await (const book of entities(books)) {
   await add(book, "book");
   const claim = translationClaim(book, linked);
-  if (claim === undefined) continue;
+  const doubt = claim === undefined ? translationDoubt(book, linked) : undefined;
+  if (claim === undefined && doubt === undefined) continue;
   const { works, editions } = await catalogIdsOf(book, joins);
   const reached = [...editions.keys()].flatMap((key) => joins.workOf?.(key) ?? []);
-  translations.add(claim, [...works.values(), ...reached], editions.keys());
+  const about = [...works.values(), ...reached];
+  if (claim !== undefined) translations.add(claim, about, editions.keys());
+  if (doubt !== undefined) translations.doubt(doubt, about);
 }
 for (const entity of linked.values()) await add(entity, "person");
 if (catalog !== undefined && catalogGeneration !== undefined) {
