@@ -255,6 +255,39 @@ async fn ensure_uses_a_host_batch_when_begin_is_rejected() {
 }
 
 #[tokio::test]
+async fn a_secret_may_hold_a_small_key_file_and_no_more() {
+    let _guard = master_key_test_lock_async().await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = file_store(dir.path().join("library.db").as_path()).await;
+    let _session = bootstrap(&store, dir.path()).await;
+    let instance = create_plugin_instance(&store, &operator(), "platform:bookclerk/fixture", "")
+        .await
+        .expect("instance");
+    const MAX: usize = crate::MAX_INSTANCE_SECRET_BYTES;
+    for (character, len, stored) in [
+        ("k", 0, false),
+        ("k", MAX, true),
+        ("k", MAX + 1, false),
+        // Two bytes each as JSON, and the quotes around them.
+        ("\n", MAX - 1, true),
+        ("\n", MAX, false),
+        // Six bytes each as JSON.
+        ("\u{1}", 1024, true),
+        ("\u{1}", MAX, false),
+    ] {
+        let sealed = seal_instance_secret(
+            &store,
+            &instance.id,
+            &instance.plugin_key,
+            "key_file",
+            &character.repeat(len),
+        )
+        .await;
+        assert_eq!(sealed.is_ok(), stored, "{len} of {character:?}");
+    }
+}
+
+#[tokio::test]
 async fn instance_config_cas_keeps_secret_values_out_of_the_document() {
     let _guard = master_key_test_lock_async().await;
     let dir = tempfile::tempdir().unwrap();

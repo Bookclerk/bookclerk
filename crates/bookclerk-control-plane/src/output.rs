@@ -13,7 +13,6 @@
 //! changes it. See `docs/adr/control-plane.md`.
 
 use crate::EntityKind;
-use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -69,7 +68,6 @@ pub const OUTPUT_SETTING_KEYS: &[&str] = &[
     "output.languages",
     "output.widevine",
     "output.xhe_aac",
-    "output.widevine_cdm",
     "output.widevine_cdm_provider",
     "output.naming_profile",
     "output.folder_template",
@@ -162,9 +160,12 @@ pub struct OutputSettingsV1 {
     /// Prefer xHE-AAC on the Widevine path when offered.
     #[schema(example = false)]
     pub xhe_aac: bool,
-    /// Optional `.wvd` path; relative paths resolve under each host's files dir.
-    #[schema(value_type = Option<String>, example = "cdm/device.wvd")]
-    pub widevine_cdm: Option<PathBuf>,
+    /// The retired `.wvd` path, which the Audible plugin's jail never let it
+    /// read. Read, so a document written before it was removed still loads,
+    /// and never written or used.
+    #[serde(default, rename = "widevine_cdm", skip_serializing)]
+    #[schema(ignore)]
+    pub retired_widevine_cdm: Option<String>,
     /// Remote L3 CDM provider endpoint URL (`None` = the built-in AudibleCdm
     /// provider, empty/`off` disables provisioning).
     #[schema(example = json!(null))]
@@ -353,9 +354,6 @@ const SEED_FIELDS: &[(&str, CopyField)] = &[
     ("languages", |to, from| {
         to.languages.clone_from(&from.languages);
     }),
-    ("widevine_cdm", |to, from| {
-        to.widevine_cdm.clone_from(&from.widevine_cdm);
-    }),
     ("widevine_cdm_provider", |to, from| {
         to.widevine_cdm_provider
             .clone_from(&from.widevine_cdm_provider);
@@ -515,10 +513,7 @@ impl OutputSettingsV1 {
             languages: config.languages.clone(),
             widevine: config.widevine,
             xhe_aac: config.xhe_aac,
-            widevine_cdm: config
-                .widevine_cdm
-                .clone()
-                .filter(|path| !path.as_os_str().is_empty()),
+            retired_widevine_cdm: None,
             widevine_cdm_provider: config.widevine_cdm_provider.clone(),
             naming_profile: config.naming_profile,
             folder_template: non_empty(config.folder_template.as_deref()),
@@ -559,19 +554,13 @@ impl OutputSettingsV1 {
 
     /// Writes the document onto the in-memory `[output]` table.
     ///
-    /// `in_progress` is left as it was. A relative `widevine_cdm` resolves
-    /// under `files_dir` when one is given, the same rule `config.toml` paths
-    /// follow.
-    pub fn apply_to(&self, config: &mut OutputConfig, files_dir: Option<&Path>) {
+    /// `in_progress` is left as it was.
+    pub fn apply_to(&self, config: &mut OutputConfig) {
         config.format = self.format;
         config.copies = self.copies.clone();
         config.languages = self.languages.clone();
         config.widevine = self.widevine;
         config.xhe_aac = self.xhe_aac;
-        config.widevine_cdm = self.widevine_cdm.as_ref().map(|path| match files_dir {
-            Some(dir) if path.is_relative() => dir.join(path),
-            _ => path.clone(),
-        });
         config.widevine_cdm_provider = self.widevine_cdm_provider.clone();
         config.naming_profile = self.naming_profile;
         config.folder_template = self.folder_template.clone();
@@ -622,13 +611,6 @@ impl OutputSettingsV1 {
         .map_err(|err| invalid(&format!("copies: {err}")))?;
         bookclerk_config::validate_output_languages(&self.languages)
             .map_err(|err| invalid(&format!("languages: {err}")))?;
-        if let Some(path) = &self.widevine_cdm {
-            let text = path.to_string_lossy();
-            check_text("widevine_cdm", &text, MAX_PATH_BYTES)?;
-            if text.trim().is_empty() {
-                return Err(invalid("widevine_cdm must not be empty when set"));
-            }
-        }
         if let Some(provider) = &self.widevine_cdm_provider {
             check_text("widevine_cdm_provider", provider, MAX_PATH_BYTES)?;
         }
@@ -739,11 +721,6 @@ impl OutputSettingsV1 {
             "output.languages" => bookclerk_config::format_output_languages(&self.languages),
             "output.widevine" => self.widevine.to_string(),
             "output.xhe_aac" => self.xhe_aac.to_string(),
-            "output.widevine_cdm" => self
-                .widevine_cdm
-                .as_ref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default(),
             // `None` (the AudibleCdm default) prints empty; a disabled
             // provider prints `off`, so `set` of the printed value keeps it
             // disabled instead of clearing it back to the default.
@@ -856,9 +833,6 @@ impl OutputSettingsV1 {
             }
             "output.widevine" => self.widevine = bool_value(key, v)?,
             "output.xhe_aac" => self.xhe_aac = bool_value(key, v)?,
-            "output.widevine_cdm" => {
-                self.widevine_cdm = (!v.is_empty()).then(|| PathBuf::from(v));
-            }
             "output.widevine_cdm_provider" => {
                 self.widevine_cdm_provider = (!v.is_empty()).then(|| v.to_string());
             }
@@ -1003,10 +977,7 @@ pub fn overlay_output(
     output: &ConfigurationDocument<OutputSettingsV1>,
     library_id: &str,
 ) {
-    let files_dir = config.paths.as_ref().map(|paths| paths.files_dir.clone());
-    output
-        .body
-        .apply_to(&mut config.output, files_dir.as_deref());
+    output.body.apply_to(&mut config.output);
     config.output_revision = Some(output.revision);
     config.output_authority = Some(library_id.to_string());
 }
@@ -1021,30 +992,6 @@ pub async fn load_output(store: &LibraryStore) -> Result<ConfigurationDocument<O
         .await?
         .ok_or_else(|| LibraryError::not_found(EntityKind::Configuration, "core.output"))?;
     parse_output(stored)
-}
-
-/// Copies `[output]` with a `widevine_cdm` under `files_dir` made relative again.
-///
-/// `Config::load` resolves a relative CDM path under the loading host's files
-/// directory. The shared document keeps it relative, so every host rebases it
-/// under its own `BOOKCLERK_FILES_DIR` in [`OutputSettingsV1::apply_to`]. A
-/// path outside `files_dir` (or equal to it) is kept as written.
-///
-/// # Arguments
-///
-/// * `seed` - The loaded `[output]` table.
-/// * `files_dir` - The loading host's files directory.
-#[must_use]
-pub fn portable_output_seed(seed: &OutputConfig, files_dir: &Path) -> OutputConfig {
-    let mut portable = seed.clone();
-    if let Some(cdm) = &seed.widevine_cdm {
-        if let Ok(relative) = cdm.strip_prefix(files_dir) {
-            if !relative.as_os_str().is_empty() {
-                portable.widevine_cdm = Some(relative.to_path_buf());
-            }
-        }
-    }
-    portable
 }
 
 /// Inserts `[output]` when the library document is absent.
@@ -1249,6 +1196,8 @@ fn invalid(detail: &str) -> LibraryError {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
 
     #[test]
@@ -1269,16 +1218,22 @@ mod tests {
     }
 
     #[test]
-    fn a_document_with_the_retired_retain_aax_setting_still_loads() {
-        let mut value = serde_json::to_value(OutputSettingsV1::default()).unwrap();
-        assert!(value.get("retain_aax_file").is_none(), "never written");
-        value["retain_aax_file"] = serde_json::json!(true);
-        let back = serde_json::from_value::<OutputSettingsV1>(value).unwrap();
-        let written = serde_json::to_value(&back).unwrap();
-        assert!(
-            written.get("retain_aax_file").is_none(),
-            "dropped on the next write"
-        );
+    fn a_document_with_a_retired_setting_still_loads() {
+        for (key, stored) in [
+            ("retain_aax_file", serde_json::json!(true)),
+            ("widevine_cdm", serde_json::json!("cdm/device.wvd")),
+            ("widevine_cdm", serde_json::Value::Null),
+        ] {
+            let mut value = serde_json::to_value(OutputSettingsV1::default()).unwrap();
+            assert!(value.get(key).is_none(), "{key} is never written");
+            value[key] = stored;
+            let back = serde_json::from_value::<OutputSettingsV1>(value).unwrap();
+            let written = serde_json::to_value(&back).unwrap();
+            assert!(
+                written.get(key).is_none(),
+                "{key} is dropped on the next write"
+            );
+        }
     }
 
     #[test]
@@ -1321,37 +1276,10 @@ mod tests {
             in_progress: Some(PathBuf::from("/host-local")),
             ..OutputConfig::default()
         };
-        body.apply_to(&mut applied, None);
+        body.apply_to(&mut applied);
         assert_eq!(applied.in_progress, Some(PathBuf::from("/host-local")));
         assert_eq!(applied.save_chapter_json, None);
         assert_eq!(applied.chapter_json, ChapterJsonMode::Flat);
-    }
-
-    #[test]
-    fn portable_seed_keeps_files_dir_cdm_paths_relative() {
-        let files_dir = Path::new("/srv/host-a");
-        let mut seed = OutputConfig {
-            widevine_cdm: Some(files_dir.join("cdm/widevine.wvd")),
-            ..OutputConfig::default()
-        };
-        let portable = portable_output_seed(&seed, files_dir);
-        assert_eq!(
-            portable.widevine_cdm.as_deref(),
-            Some(Path::new("cdm/widevine.wvd"))
-        );
-        let body = OutputSettingsV1::from_config(&portable).unwrap();
-        let mut host_b = OutputConfig::default();
-        body.apply_to(&mut host_b, Some(Path::new("/srv/host-b")));
-        assert_eq!(
-            host_b.widevine_cdm.as_deref(),
-            Some(Path::new("/srv/host-b/cdm/widevine.wvd"))
-        );
-        // A path outside the files directory, or the directory itself, stays.
-        for kept in ["/opt/cdm/widevine.wvd", "/srv/host-a"] {
-            seed.widevine_cdm = Some(PathBuf::from(kept));
-            let portable = portable_output_seed(&seed, files_dir);
-            assert_eq!(portable.widevine_cdm.as_deref(), Some(Path::new(kept)));
-        }
     }
 
     #[test]
@@ -1479,19 +1407,5 @@ mod tests {
         let mut copy = default.clone();
         copy.set(KEY, &default.get(KEY).unwrap()).unwrap();
         assert_eq!(copy.widevine_cdm_provider, None);
-    }
-
-    #[test]
-    fn apply_resolves_relative_cdm_under_files_dir() {
-        let body = OutputSettingsV1 {
-            widevine_cdm: Some(PathBuf::from("widevine.wvd")),
-            ..OutputSettingsV1::default()
-        };
-        let mut config = OutputConfig::default();
-        body.apply_to(&mut config, Some(Path::new("/files")));
-        assert_eq!(
-            config.widevine_cdm,
-            Some(PathBuf::from("/files/widevine.wvd"))
-        );
     }
 }

@@ -1055,11 +1055,6 @@ impl Config {
         {
             self.output.xhe_aac = parse_bool(&v).unwrap_or(self.output.xhe_aac);
         }
-        if let Ok(v) = std::env::var("BOOKCLERK_OUTPUT_WIDEVINE_CDM")
-            .or_else(|_| std::env::var("BOOKCLERK_WIDEVINE_CDM"))
-        {
-            self.output.widevine_cdm = Some(PathBuf::from(v));
-        }
         if let Ok(v) = std::env::var("BOOKCLERK_OUTPUT_WIDEVINE_CDM_PROVIDER")
             .or_else(|_| std::env::var("BOOKCLERK_WIDEVINE_CDM_PROVIDER"))
         {
@@ -1266,8 +1261,7 @@ impl Config {
         }
     }
 
-    /// Resolve relative file paths (Widevine CDM, scratch dir, database
-    /// files) under `files_dir`.
+    /// Resolve relative file paths (scratch dir, database files) under `files_dir`.
     ///
     /// Absolute paths are unchanged; relative ones become
     /// `{BOOKCLERK_FILES_DIR}/<path>` so systemd/Docker cwd does not matter.
@@ -1275,11 +1269,6 @@ impl Config {
         let Some(paths) = &self.paths else {
             return;
         };
-        if let Some(cdm) = &self.output.widevine_cdm {
-            if cdm.is_relative() {
-                self.output.widevine_cdm = Some(paths.files_dir.join(cdm));
-            }
-        }
         if let Some(scratch) = &self.output.in_progress {
             if scratch.is_relative() {
                 self.output.in_progress = Some(paths.files_dir.join(scratch));
@@ -1299,11 +1288,12 @@ impl Config {
 
     /// Warn / note about Widevine / auth encryption setup.
     pub fn warn_unsupported_options(&self) {
-        if self.output.widevine && self.output.widevine_cdm.is_none() {
+        if self.output.widevine {
             tracing::info!(
-                "output.widevine=true — a Widevine acquire needs an L3 CDM, which comes from \
-                 output.widevine_cdm_provider (default: AudibleCdm, a third-party service; \
-                 off = never) once the account's owner allows it on the Accounts page"
+                "output.widevine=true — a Widevine acquire needs an L3 CDM: the Audible plugin's \
+                 own widevine_device setting, or one from output.widevine_cdm_provider (default: \
+                 AudibleCdm, a third-party service; off = never) once the account's owner allows \
+                 it on the Accounts page"
             );
         }
         if self.auth_password().is_none() {

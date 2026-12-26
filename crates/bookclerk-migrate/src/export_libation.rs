@@ -107,7 +107,7 @@ pub async fn export_libation(opts: LibationExportOptions) -> Result<LibationExpo
     // enrolled; `[output]` in config.toml is only the first-run seed.
     if let Some(dest) = dest.as_ref() {
         match bookclerk_control_plane::load_output(&dest.store).await {
-            Ok(doc) => doc.body.apply_to(&mut config.output, None),
+            Ok(doc) => doc.body.apply_to(&mut config.output),
             Err(err) => summary.warnings.push(format!(
                 "core.output unavailable — exporting config.toml [output]: {err}"
             )),

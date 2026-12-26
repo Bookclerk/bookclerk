@@ -190,10 +190,7 @@ pub async fn migrate(opts: MigrateOptions) -> Result<MigrateSummary> {
                         // field becomes its default), so compare the same form.
                         let (seeded, _) =
                             bookclerk_control_plane::OutputSettingsV1::from_seed_lenient(
-                                &bookclerk_control_plane::portable_output_seed(
-                                    &cfg.output,
-                                    &opts.dest_files_dir,
-                                ),
+                                &cfg.output,
                             );
                         if config_accepted && seeded != enrolled.session.output.body {
                             summary.warnings.push(format!(
