@@ -562,7 +562,7 @@ describe("worker", () => {
     assert.equal(list.headers.get("mcp-session-id"), null);
     const listed = (await list.json()) as { id: number; result: { tools: { name: string }[] } };
     assert.equal(listed.id, 1);
-    assert.equal(listed.result.tools.length, 3);
+    assert.equal(listed.result.tools.length, 4);
     const search = await post({
       jsonrpc: "2.0",
       id: "s",

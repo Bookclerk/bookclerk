@@ -486,11 +486,25 @@ describe("intake store", () => {
       "counted",
     ]);
     assert.deepEqual(await rows(db, "SELECT * FROM fingerprint_comparisons"), []);
+    // The fold has since given up on the subject, as it does after its days.
+    await db.prepare("DELETE FROM fold_queue").run();
     assert.deepEqual(
       await answerOffers(db, inner, "b", [offerOf(twin, "900"), offerOf(twin, "900")], NOW),
       ["counted", "counted"],
     );
     assert.deepEqual(await rows(db, "SELECT same FROM fingerprint_comparisons"), [{ same: 1 }]);
+    // No witness was added, but the verdict queues the subject again.
+    assert.deepEqual(
+      await rows(db, "SELECT subject, due_day FROM fold_queue"),
+      (await rows(db, "SELECT DISTINCT subject FROM fingerprint_witnesses")).map((row) => ({
+        ...row,
+        due_day: 0,
+      })),
+    );
+    // Offered once more: the verdict stands and nothing is queued for it.
+    await db.prepare("DELETE FROM fold_queue").run();
+    await answerOffers(db, inner, "b", [offerOf(twin, "900")], NOW);
+    assert.deepEqual(await rows(db, "SELECT * FROM fold_queue"), []);
   });
 
   it("answers from what the write did when another request got there first", async () => {
