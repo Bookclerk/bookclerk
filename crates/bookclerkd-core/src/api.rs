@@ -264,14 +264,13 @@ pub async fn api_timeout_middleware(req: Request, next: Next) -> Response {
     }
 }
 
-/// Runs a request that signs someone in, or checks a password or code, to
-/// its end even when the caller hangs up or its deadline passes. The attempt
+/// Runs a request that signs someone in to its end even when the caller hangs up or its deadline passes. The attempt
 /// is counted before it is checked, so a handler that is dropped half way
 /// would leave an attempt counted that nobody checked.
 ///
 /// # Arguments
 ///
-/// * `req` - Any request; one [`checks_credentials`] does not name passes
+/// * `req` - Any request; one [`signs_in`] does not name passes
 ///   straight through.
 /// * `next` - The rest of the router.
 ///
@@ -283,8 +282,8 @@ pub async fn api_timeout_middleware(req: Request, next: Next) -> Response {
 ///
 /// Panics when the handler did, as it would without this layer.
 #[doc(hidden)]
-pub async fn finish_credential_checks(req: Request, next: Next) -> Response {
-    if !checks_credentials(req.method(), req.uri().path()) {
+pub async fn finish_sign_ins(req: Request, next: Next) -> Response {
+    if !signs_in(req.method(), req.uri().path()) {
         return next.run(req).await;
     }
     match bookclerk_config::task::spawn(next.run(req)).await {
@@ -297,16 +296,23 @@ pub async fn finish_credential_checks(req: Request, next: Next) -> Response {
     }
 }
 
-/// Whether [`finish_credential_checks`] covers a request: every change under
-/// `/api/auth/`, the portal's sign-ins and a player app's.
+/// Whether [`finish_sign_ins`] covers a request: those whose handler holds
+/// a counted attempt while it checks a credential. Requests of someone who
+/// is signed in are not among them: a change they gave up on, such as a new
+/// set of recovery codes, must not be made without an answer.
 #[doc(hidden)]
-pub fn checks_credentials(method: &axum::http::Method, path: &str) -> bool {
-    !method.is_safe()
-        && (path.starts_with("/api/auth/")
-            || matches!(
-                path,
-                "/api/portal/redeem" | "/api/portal/login/integration" | "/player/login"
-            ))
+pub fn signs_in(method: &axum::http::Method, path: &str) -> bool {
+    *method == axum::http::Method::POST
+        && matches!(
+            path,
+            "/api/auth/password"
+                | "/api/auth/totp/login"
+                | "/api/auth/passkeys/login/finish"
+                | "/api/auth/password-reset/finish"
+                | "/api/portal/redeem"
+                | "/api/portal/login/integration"
+                | "/player/login"
+        )
 }
 
 /// True for a host's streamed file upload, `PUT

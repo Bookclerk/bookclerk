@@ -89,6 +89,7 @@ async fn a_dropped_sign_in_still_finishes() {
         ("/api/auth/password", true),
         ("/api/portal/redeem", true),
         ("/player/login", true),
+        ("/api/auth/recovery-codes", false),
         ("/api/library/scan", false),
     ] {
         let finished = Arc::new(AtomicBool::new(false));
@@ -98,7 +99,7 @@ async fn a_dropped_sign_in_still_finishes() {
                 tokio::time::sleep(Duration::from_secs(5)).await;
                 done.store(true, Ordering::SeqCst);
             })
-            .layer(axum::middleware::from_fn(super::finish_credential_checks));
+            .layer(axum::middleware::from_fn(super::finish_sign_ins));
         let request = axum::http::Request::post(path)
             .body(axum::body::Body::empty())
             .expect("request");

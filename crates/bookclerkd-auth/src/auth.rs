@@ -1605,7 +1605,8 @@ impl PasswordRecheck {
 /// A locked account is refused before the (slow) hash comparison. Each
 /// attempt is counted before the comparison runs, so concurrent guesses
 /// cannot all slip past the cap while the hash is being checked; a match then
-/// clears the account's count.
+/// clears the account's count. The check runs to its end even when the
+/// request is dropped, so an attempt never stays counted unchecked.
 ///
 /// # Arguments
 ///
@@ -1625,29 +1626,37 @@ impl PasswordRecheck {
 /// host is too busy. The attempt does not count then.
 #[doc(hidden)]
 pub async fn recheck_account_password(
-    auth: &OperatorAuthState,
+    auth: &Arc<OperatorAuthState>,
     user_id: i64,
     password: &str,
     hash: &str,
 ) -> Result<PasswordRecheck, StatusCode> {
-    let key = password_throttle_key(user_id);
-    let attempt = match auth.begin_login_attempt(&key).await {
-        Ok(attempt) => attempt,
-        Err(retry_after) => return Ok(PasswordRecheck::Locked(retry_after)),
-    };
-    match check_password(password, Some(hash)).await {
-        Ok(true) => {
-            auth.clear_login_failures(&key).await;
-            Ok(PasswordRecheck::Matched)
+    let auth = Arc::clone(auth);
+    let password = zeroize::Zeroizing::new(password.to_owned());
+    let hash = hash.to_owned();
+    let checked = bookclerk_config::task::spawn(async move {
+        let key = password_throttle_key(user_id);
+        let attempt = match auth.begin_login_attempt(&key).await {
+            Ok(attempt) => attempt,
+            Err(retry_after) => return Ok(PasswordRecheck::Locked(retry_after)),
+        };
+        match check_password(&password, Some(&hash)).await {
+            Ok(true) => {
+                auth.clear_login_failures(&key).await;
+                Ok(PasswordRecheck::Matched)
+            }
+            Ok(false) => Ok(PasswordRecheck::Wrong {
+                locked: attempt.lockout(),
+            }),
+            Err(_) => {
+                auth.withdraw_login_attempt(&attempt).await;
+                Err(StatusCode::INTERNAL_SERVER_ERROR)
+            }
         }
-        Ok(false) => Ok(PasswordRecheck::Wrong {
-            locked: attempt.lockout(),
-        }),
-        Err(_) => {
-            auth.withdraw_login_attempt(&attempt).await;
-            Err(StatusCode::INTERNAL_SERVER_ERROR)
-        }
-    }
+    });
+    checked
+        .await
+        .unwrap_or(Err(StatusCode::INTERNAL_SERVER_ERROR))
 }
 
 /// Mint a short-lived elevated operator cookie for an Owner.
