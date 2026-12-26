@@ -4349,7 +4349,8 @@ PURCHASE_HINTS_BUDGET_SECONDS = 4.0
 """How long the default ``purchaseHints`` keeps starting one-title lookups
 before answering with what it has. Well under the host's 10 s batch
 deadline, so even a slow last lookup lands before it and a store without a
-bulk endpoint still returns the titles it priced."""
+bulk endpoint still returns the titles it priced. The titles it did not reach
+are answered as ``incomplete``, so the host asks for them again."""
 
 PURCHASE_HINTS_CONCURRENCY = 4
 """How many one-title lookups the default ``purchaseHints`` keeps in flight
@@ -4495,6 +4496,10 @@ class StorefrontEntrypoint(NamedEntrypoint):
         every priced listing the search matched (each ``{"record":
         CatalogHit, "hint": PurchaseHint}``) so the host can keep the
         recording it asked for; a bare ``PurchaseHint`` or ``None`` also works.
+
+        ``None`` says the store does not sell the title. When the store's site
+        did not answer, return ``{"hint": None, "records": [], "incomplete":
+        True}`` instead (with whatever was found), so the host asks again.
         """
         raise _unsupported("purchaseHint")
 
@@ -4505,9 +4510,10 @@ class StorefrontEntrypoint(NamedEntrypoint):
         :data:`PURCHASE_HINTS_CONCURRENCY` at a time, those that already name
         a product id first (one lookup each) and title searches after, and
         starts nothing once :data:`PURCHASE_HINTS_BUDGET_SECONDS` has passed,
-        so the host's batch gets what the store managed instead of nothing.
-        A store whose catalog prices many products per request overrides
-        this to make one request. Raise a ``rate_limited``
+        answering the rest as ``incomplete``, so the host's batch gets what
+        the store managed and asks for the others again. A store whose catalog
+        prices many products per request overrides this to make one request,
+        and marks what it did not finish the same way. Raise a ``rate_limited``
         :class:`PluginError` (with ``details.retryAfterMs``) when the store
         asks to slow down.
 
@@ -4515,11 +4521,12 @@ class StorefrontEntrypoint(NamedEntrypoint):
             params: The titles to price, in order.
 
         Returns:
-            One ``PurchaseHint`` or ``None`` per query.
+            One ``PurchaseHint``, answer with records, or ``None`` per query.
         """
         started = time.monotonic()
         queries = params["queries"]
-        out: list[abi.PurchaseHint | None] = [None] * len(queries)
+        # Every title starts as not looked up yet; an answer replaces it.
+        out: list[Any] = [{"hint": None, "records": [], "incomplete": True} for _ in queries]
         order = sorted(
             range(len(queries)),
             key=lambda i: not (queries[i].get("productId") or "").strip(),

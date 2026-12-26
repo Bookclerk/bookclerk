@@ -409,6 +409,7 @@ export type StorePrice =
   | { kind: "price"; label: string; url: string | null; best: boolean }
   | { kind: "listed"; url: string | null }
   | { kind: "waiting" }
+  | { kind: "silent" }
   | { kind: "absent" };
 
 /**
@@ -438,7 +439,7 @@ function priceFor(hint: PurchaseHint, member: boolean): string | null {
  * @param prices - The hints in so far, the best of them, and whether the
  *   lookup is still running.
  * @returns The price, that the store lists it without one, that the answer
- *   is still awaited, or that the store does not sell it.
+ *   is still awaited or never came, or that the store does not sell it.
  */
 export function storePrice(title: CatalogTitle, store: string, prices: TitlePrices): StorePrice {
   const id = store.toLowerCase();
@@ -450,11 +451,13 @@ export function storePrice(title: CatalogTitle, store: string, prices: TitlePric
     const best = prices.best?.source.toLowerCase() === id;
     return { kind: "price", label, url: hint.url, best };
   }
-  if (prices.loading) return { kind: "waiting" };
+  const silent = prices.unanswered?.includes(id);
+  // A store that has answered has nothing more to add.
+  if (prices.loading && silent !== false) return { kind: "waiting" };
   if (own.length > 0 || titleStores(title).includes(id)) {
     return { kind: "listed", url: own.find((hint) => hint.url)?.url ?? null };
   }
-  return { kind: "absent" };
+  return { kind: silent ? "silent" : "absent" };
 }
 
 /**
@@ -584,6 +587,11 @@ export type TitlePrices = {
   best: PurchaseHint | null;
   /** The stores among them the viewer has an account at. */
   member_stores?: string[];
+  /**
+   * The stores that have not answered, in lower case. Absent until an
+   * answer says which ones they are.
+   */
+  unanswered?: string[];
   /** Whether more may still come in. */
   loading: boolean;
 };
@@ -591,14 +599,21 @@ export type TitlePrices = {
 /** What a price lookup answers. */
 export type PriceAnswer = Omit<TitlePrices, "loading">;
 
+/** A price lookup's answer as the server gives it. */
+export type LookupAnswer = PriceAnswer & {
+  /** Whether some store is still to answer. */
+  incomplete?: boolean;
+};
+
 /**
  * A hint as someone without an account at its store sees it: what it asks
  * of anyone, and no member price.
  *
  * @param hint - The hint.
- * @returns A copy without the member price.
+ * @returns The hint without the member price.
  */
 function withoutMemberPrice(hint: PurchaseHint): PurchaseHint {
+  if (hint.member_price_cents == null && !hint.member_price_label) return hint;
   const label = priceFor(hint, false);
   const usual = hint.price_cents === hint.member_price_cents ? null : hint.price_cents;
   return {
@@ -611,60 +626,99 @@ function withoutMemberPrice(hint: PurchaseHint): PurchaseHint {
 }
 
 /**
- * The offer that asks least, as the server picks it.
+ * What an offer asks, to compare it with others.
  *
- * @param hints - The hints, with only the prices the viewer could pay.
- * @returns The cheapest hint, else the first; null without hints.
+ * @param hint - The offer, with only the prices the viewer could pay.
+ * @returns Minor units; `Infinity` for one without a price.
  */
-function cheapestHint(hints: readonly PurchaseHint[]): PurchaseHint | null {
-  const cents = (hint: PurchaseHint) =>
-    hint.member_price_cents ?? hint.price_cents ?? hint.list_price_cents ?? Infinity;
+function askedCents(hint: PurchaseHint): number {
+  return hint.member_price_cents ?? hint.price_cents ?? hint.list_price_cents ?? Infinity;
+}
+
+/**
+ * The offer that asks least.
+ *
+ * @param hints - The offers, with only the prices the viewer could pay.
+ * @returns The cheapest, else the first; null without any.
+ */
+export function cheapestHint(hints: readonly PurchaseHint[]): PurchaseHint | null {
   return hints.reduce<PurchaseHint | null>(
-    (best, hint) => (best === null || cents(hint) < cents(best) ? hint : best),
+    (best, hint) => (best === null || askedCents(hint) < askedCents(best) ? hint : best),
     null,
   );
 }
 
 /**
- * Joins a new answer to what a title already shows. An unfinished answer
- * never replaces prices or links the title has: it keeps them when they are
- * priced or when the answer brings nothing in their place. Each answer names
- * the viewer's accounts only among its own stores, so an account known
- * before counts until an answer with that store leaves it out; the member
- * price kept from it goes then too, and the best offer is picked again.
+ * Joins a new answer to what a title already shows, store by store. A store
+ * that answered replaces what was known of it, so a cheaper offer becomes
+ * the best one at once; a store that has not answered yet keeps the price
+ * or link it had. The viewer's accounts go the same way: an answer with a
+ * store says whether they have one there, and a member price is not kept
+ * without one.
  *
  * @param prev - What is shown.
  * @param next - The answer.
- * @param incomplete - Whether the answer was cut short.
  * @returns What to show.
  */
-export function mergePrices(
-  prev: PriceAnswer,
-  next: PriceAnswer,
-  incomplete: boolean,
-): PriceAnswer {
-  if (!incomplete) {
-    return { hints: next.hints, best: next.best, member_stores: next.member_stores };
+export function mergePrices(prev: PriceAnswer, next: LookupAnswer): PriceAnswer {
+  const answered = new Map(next.hints.map((hint) => [hint.source.toLowerCase(), hint]));
+  const silent = next.unanswered?.map((store) => store.toLowerCase());
+  // An unfinished answer that names no store leaves every one open.
+  const open = (store: string) => (silent ? silent.includes(store) : next.incomplete === true);
+  const kept = prev.hints.filter((hint) => {
+    const store = hint.source.toLowerCase();
+    const instead = answered.get(store);
+    return open(store) && (!instead || (instead.price_cents == null && hint.price_cents != null));
+  });
+  if (kept.length === 0) {
+    return {
+      hints: next.hints,
+      best: next.best,
+      member_stores: next.member_stores,
+      unanswered: silent,
+    };
   }
-  const answered = new Set(next.hints.map((hint) => hint.source.toLowerCase()));
+  const keptStores = new Set(kept.map((hint) => hint.source.toLowerCase()));
   const members = new Set([
-    ...(prev.member_stores ?? []).filter((store) => !answered.has(store)),
+    ...(prev.member_stores ?? []).filter((store) => keptStores.has(store) && !answered.has(store)),
     ...(next.member_stores ?? []),
   ]);
-  let { hints, best } = prev;
-  if (prev.member_stores?.some((store) => !members.has(store))) {
-    hints = hints.map((hint) =>
-      members.has(hint.source.toLowerCase()) ? hint : withoutMemberPrice(hint),
-    );
-    best = cheapestHint(hints);
-  }
-  const keepHints = hints.some((h) => h.price_cents != null) || next.hints.length === 0;
-  const keepBest = best?.price_cents != null || next.best == null;
+  const lost = (store: string) =>
+    prev.member_stores?.includes(store) === true && !members.has(store);
+  const hints = [
+    ...next.hints.filter((hint) => !keptStores.has(hint.source.toLowerCase())),
+    ...kept.map((hint) => (lost(hint.source.toLowerCase()) ? withoutMemberPrice(hint) : hint)),
+  ].sort((a, b) => askedCents(a) - askedCents(b) || 0);
+  // The best offer is one the viewer could pay. The one shown stands for its
+  // store while that store is awaited: it came with the right price.
+  const offers = hints.map((hint) => {
+    const store = hint.source.toLowerCase();
+    if (prev.best?.source.toLowerCase() === store && keptStores.has(store) && !lost(store)) {
+      return prev.best;
+    }
+    return members.has(store) ? hint : withoutMemberPrice(hint);
+  });
   return {
-    hints: keepHints ? hints : next.hints,
-    best: keepBest ? best : next.best,
+    hints,
+    best: cheapestHint(offers),
     member_stores: members.size > 0 ? [...members] : undefined,
+    unanswered: silent,
   };
+}
+
+/**
+ * Says which stores a search is missing.
+ *
+ * @param stores - The ids of the stores that did not answer.
+ * @returns A sentence such as "GraphicAudio did not answer.", or `null`
+ *   when every store did.
+ */
+export function unansweredText(stores: readonly string[]): string | null {
+  if (stores.length === 0) return null;
+  const names = new Intl.ListFormat(undefined, { type: "conjunction" }).format(
+    stores.map(storeLabel),
+  );
+  return `${names} did not answer.`;
 }
 
 /**

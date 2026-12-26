@@ -98,7 +98,7 @@ export function installFake(handler: Handler): FakeStore {
       body: await request.text(),
     };
     seen.push(entry);
-    const answer = handler(entry);
+    const answer = await handler(entry);
     if (answer === undefined) return new Response("not found", { status: 404 });
     return answer instanceof Response ? answer : json(answer);
   };

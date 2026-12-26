@@ -3815,6 +3815,63 @@ test("a store search is in the address: its text, order and filters", async ({ p
   expect(problems).toEqual([]);
 });
 
+test("a store search names the stores that did not answer, and asks again", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "the same at every size; runs once");
+  const { problems } = await serveSamples(page, "owner");
+  let silent = true;
+  await page.route("**/api/discover/search?*", (route) => {
+    const url = new URL(route.request().url());
+    const sample = answer("owner", "GET", url.pathname)!.json as object;
+    return route.fulfill({
+      json: silent ? { ...sample, unanswered: ["graphicaudio"] } : sample,
+    });
+  });
+  await page.goto(APP_ORIGIN + "/discover?q=stevenson");
+  await expect(page.getByRole("button", { name: "Kidnapped", exact: true })).toBeVisible();
+  const missing = page.getByText("GraphicAudio did not answer.");
+  await expect(missing).toBeVisible();
+  silent = false;
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(missing).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Kidnapped", exact: true })).toBeVisible();
+  expect(problems).toEqual([]);
+});
+
+test("a series page's store book takes the lower price of a store that was late", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "the same at every size; runs once");
+  await page.clock.install({ time: NOW_MS });
+  const { problems } = await serveSamples(page, "owner");
+  const offer = (source: string, price_cents: number) => ({
+    source,
+    product_id: `p-${source}`,
+    price_cents,
+    currency: "USD",
+    price_label: `$${(price_cents / 100).toFixed(2)}`,
+  });
+  const [libro, chirp] = [offer("libro", 1299), offer("chirp", 899)];
+  let rounds = 0;
+  await page.route("**/api/discover/purchase-hints{,/batch}", (route) => {
+    rounds += 1;
+    const late = rounds === 1;
+    const found = late
+      ? { hints: [libro], best: libro, incomplete: true, unanswered: ["chirp"] }
+      : { hints: [chirp, libro], best: chirp };
+    const { queries } = route.request().postDataJSON() as { queries?: object[] };
+    return route.fulfill({ json: queries ? { results: queries.map(() => found) } : found });
+  });
+  await page.goto(APP_ORIGIN + "/series/ser-sherlock-holmes?from=library");
+  const book = page.getByRole("listitem").filter({ hasText: "The Sign of the Four" });
+  await expect(book.getByText(/\$12\.99 on Libro\.fm/)).toBeVisible();
+  await expect.poll(() => rounds).toBe(1);
+  await page.clock.fastForward(4_001);
+  await expect(book.getByText(/\$8\.99 on Chirp/)).toBeVisible();
+  expect(problems).toEqual([]);
+});
+
 test("text still being typed survives a change of order", async ({ page }) => {
   await serveSamples(page, "owner");
   await page.clock.install();
@@ -4632,7 +4689,7 @@ test("the Wishlist asks again for a price whose store had not answered", async (
   const jane = mine.getByRole("listitem").filter({ hasText: "Jane Eyre" });
   await expect(mine.getByText(/\$\d/).first()).toBeVisible();
   await expect(jane.getByText(/\$\d/)).toHaveCount(0);
-  await page.clock.fastForward(15_001);
+  await page.clock.fastForward(4_001);
   await expect(jane.getByText(/\$\d/)).toBeVisible();
   await page.clock.fastForward(30_000);
   // Only the unfinished title is asked for again, and only until answered.

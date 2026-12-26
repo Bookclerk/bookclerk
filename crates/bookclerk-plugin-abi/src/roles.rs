@@ -39,88 +39,37 @@ use crate::rpc_types::{
 use crate::PlainFetch;
 use crate::{PluginError, Result};
 
-/// How long the default [`ContentSource::purchase_hints`] keeps starting
-/// one-title lookups before answering with what it has. Well under the
-/// host's 10 s batch deadline, so even a slow last lookup lands before it
+/// How long the default [`ContentSource::purchase_hints_results`] keeps
+/// starting one-title lookups before answering with what it has. Well under
+/// the host's 10 s batch deadline, so even a slow last lookup lands before it
 /// and a store without a bulk endpoint still returns the titles it priced.
 pub const PURCHASE_HINTS_BUDGET: std::time::Duration = std::time::Duration::from_secs(4);
 
-/// How many one-title lookups the default [`ContentSource::purchase_hints`]
-/// keeps in flight at once. A store without a bulk endpoint answers a page
-/// of cards in about a quarter of the time one lookup after another takes,
-/// while staying a polite handful of requests rather than a burst.
+/// How many one-title lookups the default
+/// [`ContentSource::purchase_hints_results`] keeps in flight at once. A store
+/// without a bulk endpoint answers a page of cards in about a quarter of the
+/// time one lookup after another takes, while staying a polite handful of
+/// requests rather than a burst.
 pub const PURCHASE_HINTS_CONCURRENCY: usize = 4;
 
-/// The default [`ContentSource::purchase_hints`]: asks
-/// [`ContentSource::purchase_hint`] for each query,
-/// [`PURCHASE_HINTS_CONCURRENCY`] at a time, those naming a product id
-/// first, and starts no lookup once `budget` has passed (those answer
-/// `None`).
+/// The default [`ContentSource::purchase_hints_results`]: asks
+/// [`ContentSource::purchase_hint_result`] for each query,
+/// [`PURCHASE_HINTS_CONCURRENCY`] at a time, queries naming a product id
+/// first, and starts none once `budget` has passed; those answer
+/// [`untried_result`].
 ///
 /// # Errors
 ///
 /// The first lookup error, which fails the whole batch.
-async fn purchase_hints_one_by_one<S: ContentSource + ?Sized>(
+async fn purchase_hint_results_within<S: ContentSource + ?Sized>(
     source: &S,
     params: PurchaseHintsParams,
     budget: std::time::Duration,
-) -> Result<Vec<Option<PurchaseHint>>> {
-    each_query_within(params, budget, |query| source.purchase_hint(query)).await
-}
-
-/// [`ContentSource::purchase_hints_results`] for a store without a bulk
-/// endpoint: asks [`ContentSource::purchase_hint_result`] for each query,
-/// with the same order, concurrency and [`PURCHASE_HINTS_BUDGET`] as the
-/// default [`ContentSource::purchase_hints`]. A query not started within
-/// the budget answers an empty result (`found = false`, no records).
-///
-/// A guest that overrides [`ContentSource::purchase_hint_result`] to
-/// return title-search records, but has no bulk endpoint, calls this from
-/// its `purchase_hints_results` so batches carry the records too.
-///
-/// # Arguments
-///
-/// * `source` - The store answering.
-/// * `params` - The batch's queries.
-///
-/// # Returns
-///
-/// One result per query, in order.
-///
-/// # Errors
-///
-/// The first lookup error, which fails the whole batch.
-pub async fn purchase_hint_results_one_by_one<S: ContentSource + ?Sized>(
-    source: &S,
-    params: PurchaseHintsParams,
 ) -> Result<Vec<PurchaseHintResult>> {
-    each_query_within(params, PURCHASE_HINTS_BUDGET, |query| {
-        source.purchase_hint_result(query)
-    })
-    .await
-}
-
-/// Runs `lookup` for each query, [`PURCHASE_HINTS_CONCURRENCY`] at a time,
-/// queries naming a product id first, and starts none once `budget` has
-/// passed; those answer `T::default()`.
-///
-/// # Errors
-///
-/// The first lookup error, which fails the whole batch.
-async fn each_query_within<T, F, Fut>(
-    params: PurchaseHintsParams,
-    budget: std::time::Duration,
-    lookup: F,
-) -> Result<Vec<T>>
-where
-    T: Default,
-    F: Fn(PurchaseHintParams) -> Fut,
-    Fut: std::future::Future<Output = Result<T>>,
-{
     use futures::stream::{StreamExt, TryStreamExt};
 
     let started = std::time::Instant::now();
-    let mut out: Vec<T> = std::iter::repeat_with(T::default)
+    let mut out: Vec<PurchaseHintResult> = std::iter::repeat_with(untried_result)
         .take(params.queries.len())
         .collect();
     // Queries that already name a product id are one lookup each; title
@@ -134,15 +83,14 @@ where
             .is_none_or(str::is_empty)
     });
     let queries = &params.queries;
-    let lookup = &lookup;
-    let answers: Vec<(usize, T)> = futures::stream::iter(order)
+    let answers: Vec<(usize, PurchaseHintResult)> = futures::stream::iter(order)
         .map(|i| async move {
             // Checked as each lookup is about to start, not when it was
             // queued, so a slow store stops taking on new titles.
             if started.elapsed() >= budget {
-                return Ok((i, T::default()));
+                return Ok((i, untried_result()));
             }
-            Ok::<_, PluginError>((i, lookup(queries[i].clone()).await?))
+            Ok::<_, PluginError>((i, source.purchase_hint_result(queries[i].clone()).await?))
         })
         .buffer_unordered(PURCHASE_HINTS_CONCURRENCY)
         .try_collect()
@@ -151,6 +99,21 @@ where
         out[i] = answer;
     }
     Ok(out)
+}
+
+/// The answer for a title the guest did not get to, or whose lookup the
+/// store did not answer: nothing found, and marked `incomplete`, so the host
+/// asks again instead of taking the title for one the store does not sell.
+///
+/// # Returns
+///
+/// A result with `incomplete` set and no hint or records.
+#[must_use]
+pub fn untried_result() -> PurchaseHintResult {
+    PurchaseHintResult {
+        incomplete: true,
+        ..PurchaseHintResult::default()
+    }
 }
 
 /// A bare hint as a [`PurchaseHintResult`] with no records.
@@ -164,6 +127,7 @@ pub fn hint_result(hint: Option<PurchaseHint>) -> PurchaseHintResult {
         found: hint.is_some(),
         hint: hint.unwrap_or_default(),
         records: Vec::new(),
+        incomplete: false,
     }
 }
 
@@ -185,7 +149,8 @@ mod purchase_hints_tests {
     }
 
     /// Within the budget each query is looked up; past it no lookup starts
-    /// and every query answers `None`.
+    /// and every query is marked as not finished, which a title the store
+    /// does not sell never is.
     ///
     /// # Panics
     ///
@@ -193,21 +158,26 @@ mod purchase_hints_tests {
     #[tokio::test(flavor = "current_thread")]
     async fn nothing_starts_past_the_budget() {
         let params = PurchaseHintsParams {
-            queries: vec![PurchaseHintParams {
-                product_id: Some("p".into()),
-                ..PurchaseHintParams::default()
-            }],
+            queries: vec![
+                PurchaseHintParams::default(),
+                PurchaseHintParams {
+                    product_id: Some("p".into()),
+                    ..PurchaseHintParams::default()
+                },
+            ],
         };
         let within =
-            purchase_hints_one_by_one(&EchoStore, params.clone(), std::time::Duration::MAX)
+            purchase_hint_results_within(&EchoStore, params.clone(), std::time::Duration::MAX)
                 .await
                 .expect("a batch");
-        assert_eq!(within[0].as_ref().map(|h| h.product_id.as_str()), Some("p"));
-        let past = purchase_hints_one_by_one(&EchoStore, params, std::time::Duration::ZERO)
+        assert_eq!(within[0], hint_result(None), "looked up, not sold");
+        assert!(within[1].found);
+        assert_eq!(within[1].hint.product_id, "p");
+        assert!(!within[1].incomplete);
+        let past = purchase_hint_results_within(&EchoStore, params, std::time::Duration::ZERO)
             .await
             .expect("a batch");
-        assert_eq!(past.len(), 1);
-        assert!(past[0].is_none());
+        assert_eq!(past, vec![untried_result(), untried_result()]);
     }
 }
 
@@ -978,51 +948,37 @@ pub trait ContentSource {
         Err(PluginError::unsupported("purchaseHint"))
     }
 
-    /// Purchase links / price hints for several titles in one call, one
-    /// answer per query in order.
-    ///
-    /// The default asks [`Self::purchase_hint`] for each query,
-    /// [`PURCHASE_HINTS_CONCURRENCY`] at a time, queries that already name
-    /// a product id first (one lookup each) and title searches after, and
-    /// stops at the first error. It starts no lookup once
-    /// [`PURCHASE_HINTS_BUDGET`] has passed and answers `None` for the rest,
-    /// so the host's batch gets what the store managed instead of nothing.
-    /// A guest whose backend prices many products per request overrides
-    /// this to make one request. A `rate_limited` error applies to the
-    /// whole batch.
-    async fn purchase_hints(
-        &self,
-        params: PurchaseHintsParams,
-    ) -> Result<Vec<Option<PurchaseHint>>> {
-        purchase_hints_one_by_one(self, params, PURCHASE_HINTS_BUDGET).await
-    }
-
     /// [`Self::purchase_hint`] with the priced records a title search
     /// matched (`PurchaseHintResult.records`), for a host that asked with
-    /// `lookup = title`.
+    /// `lookup = title`, and with `PurchaseHintResult.incomplete` for a
+    /// lookup the store did not answer.
     ///
     /// The default wraps [`Self::purchase_hint`] and returns no records, so
     /// the host falls back to the bare hint. A guest that can tell its
-    /// search results apart (identifiers, credits, kinds) overrides this
-    /// and [`Self::purchase_hints_results`].
+    /// search results apart (identifiers, credits, kinds) overrides this.
     async fn purchase_hint_result(&self, params: PurchaseHintParams) -> Result<PurchaseHintResult> {
         Ok(hint_result(self.purchase_hint(params).await?))
     }
 
-    /// [`Self::purchase_hints`] with each query's priced records, as
-    /// [`Self::purchase_hint_result`] gives them for one query.
+    /// Purchase links / price hints for several titles in one call, one
+    /// answer per query in order, each as [`Self::purchase_hint_result`]
+    /// gives it.
     ///
-    /// The default wraps [`Self::purchase_hints`] and returns no records.
+    /// The default asks [`Self::purchase_hint_result`] for each query,
+    /// [`PURCHASE_HINTS_CONCURRENCY`] at a time, queries that already name
+    /// a product id first (one lookup each) and title searches after, and
+    /// stops at the first error. It starts no lookup once
+    /// [`PURCHASE_HINTS_BUDGET`] has passed and answers [`untried_result`]
+    /// for the rest, so the host's batch gets what the store managed and
+    /// asks for the others again. A guest whose backend prices many products
+    /// per request overrides this to make one request, and marks the titles
+    /// it did not finish the same way. A `rate_limited` error applies to the
+    /// whole batch.
     async fn purchase_hints_results(
         &self,
         params: PurchaseHintsParams,
     ) -> Result<Vec<PurchaseHintResult>> {
-        Ok(self
-            .purchase_hints(params)
-            .await?
-            .into_iter()
-            .map(hint_result)
-            .collect())
+        purchase_hint_results_within(self, params, PURCHASE_HINTS_BUDGET).await
     }
 
     /// Current storefront deals.

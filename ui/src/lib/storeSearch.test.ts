@@ -7,6 +7,7 @@ import {
   heldWorks,
   inRuntime,
   joinHits,
+  cheapestHint,
   mergePrices,
   nameChoices,
   priceColumns,
@@ -21,6 +22,7 @@ import {
   storeSearchRequest,
   STORE_SORT_OPTIONS,
   titleStores,
+  unansweredText,
   USUAL_SEARCH_DEFAULTS,
 } from "@/lib/storeSearch";
 import { newStoreSearch, type StoreSearchAddress } from "@/lib/storeSearchAddress";
@@ -339,10 +341,64 @@ describe("the price table", () => {
   it("keeps prices an unfinished answer lacks, and takes a finished one", () => {
     const shown = { hints: [hint("chirp", 399)], best: hint("chirp", 399) };
     const links = { hints: [hint("libro", null)], best: hint("libro", null) };
-    expect(mergePrices(shown, links, true)).toEqual(shown);
-    expect(mergePrices(shown, links, false)).toEqual(links);
-    expect(mergePrices(links, shown, true)).toEqual(shown);
-    expect(mergePrices(links, { hints: [], best: null }, true)).toEqual(links);
+    // The answer names no store, so any may still be missing.
+    const late = { incomplete: true };
+    expect(mergePrices(shown, { ...links, ...late })).toEqual({
+      hints: [hint("chirp", 399), hint("libro", null)],
+      best: hint("chirp", 399),
+    });
+    expect(mergePrices(shown, links)).toEqual(links);
+    expect(mergePrices(links, { ...shown, ...late }).best).toEqual(hint("chirp", 399));
+    expect(mergePrices(links, { hints: [], best: null, ...late })).toEqual(links);
+  });
+
+  it("takes the cheaper offer of a store that answered late", () => {
+    const audible = hint("audible", 2025);
+    const chirp = hint("chirp", 1499);
+    const first = mergePrices(
+      { hints: [audible], best: audible },
+      { hints: [audible], best: audible, incomplete: true, unanswered: ["Chirp"] },
+    );
+    expect(first.best).toEqual(audible);
+    expect(first.unanswered).toEqual(["chirp"]);
+    // Another store is still silent, which no longer hides the lower price.
+    const second = mergePrices(first, {
+      hints: [chirp],
+      best: chirp,
+      incomplete: true,
+      unanswered: ["audible"],
+    });
+    expect(second.best).toEqual(chirp);
+    expect(second.hints).toEqual([chirp, audible]);
+    // A store that answered without an offer does not sell it any more.
+    const third = mergePrices(second, {
+      hints: [chirp],
+      best: chirp,
+      incomplete: true,
+      unanswered: ["libro"],
+    });
+    expect(third.hints).toEqual([chirp]);
+  });
+
+  it("starts from the cheapest offer a title came with", () => {
+    const hints = [hint("audible", null), hint("libro", 1799), hint("chirp", 1499)];
+    expect(cheapestHint(hints)?.source).toBe("chirp");
+    expect(cheapestHint([])).toBeNull();
+  });
+
+  it("waits only for the stores that have not answered", () => {
+    const prices = { hints: [], best: null, unanswered: ["audible"] };
+    const sold = (store: string, loading: boolean) =>
+      storePrice(title({}), store, { ...prices, loading }).kind;
+    expect(sold("audible", true)).toBe("waiting");
+    expect(sold("chirp", true)).toBe("absent");
+    expect(sold("audible", false)).toBe("silent");
+  });
+
+  it("names the stores that did not answer a search", () => {
+    expect(unansweredText([])).toBeNull();
+    expect(unansweredText(["graphicaudio"])).toBe("GraphicAudio did not answer.");
+    expect(unansweredText(["chirp", "libro"])).toBe("Chirp and Libro.fm did not answer.");
   });
 
   it("keeps the member price of a store an unfinished answer leaves out", () => {
@@ -356,12 +412,16 @@ describe("the price table", () => {
       hints: [hint("chirp", 399)],
       best: hint("chirp", 399),
       member_stores: ["chirp"],
+      incomplete: true,
+      unanswered: ["libro"],
     };
-    const merged = { ...mergePrices(shown, late, true), loading: false };
+    const merged = { ...mergePrices(shown, late), loading: false };
     expect(storePrice(POOL[0]!, "libro", merged)).toMatchObject({ label: "$14.99" });
-    expect(mergePrices(shown, late, false).member_stores).toEqual(["chirp"]);
+    expect(
+      mergePrices(shown, { ...late, unanswered: undefined, incomplete: false }).member_stores,
+    ).toEqual(["chirp"]);
     // An answer with the store that names no account there ends it.
-    const left = mergePrices(shown, { hints: [hint("libro", null)], best: null }, true);
+    const left = mergePrices(shown, { hints: [hint("libro", null)], best: null, incomplete: true });
     expect(storePrice(POOL[0]!, "libro", { ...left, loading: false })).toMatchObject({
       label: "$20.00",
     });
@@ -372,7 +432,11 @@ describe("the price table", () => {
       best: libro,
       member_stores: ["libro"],
     };
-    const unlinked = mergePrices(both, { hints: [hint("libro", 2000)], best: null }, true);
+    const unlinked = mergePrices(both, {
+      hints: [hint("libro", 2000)],
+      best: hint("libro", 2000),
+      incomplete: true,
+    });
     expect(unlinked.best?.source).toBe("chirp");
   });
 });

@@ -43,9 +43,12 @@ import {
 } from "@bookclerk/plugin-sdk/workerd";
 import type { Env } from "../bookclerk-configuration.js";
 
-import { Catalog, ID } from "./catalog.ts";
+import { Catalog, ID, SearchCache } from "./catalog.ts";
 import { fetchTitle, login, scan, storeBaseUrl } from "./library.ts";
 import { PERSONAL_FIELDS, readPersonalState, writePersonalState } from "./personal.ts";
+
+/** Search pages kept while the guest runs, for the later pages of a search. */
+const SEARCHES = new SearchCache();
 
 /** `storefront` entrypoint: one line per storefront method. */
 export class Storefront extends StorefrontEntrypoint<Env> {
@@ -55,7 +58,7 @@ export class Storefront extends StorefrontEntrypoint<Env> {
    * @returns The catalog client.
    */
   get #catalog(): Catalog {
-    return new Catalog(storeBaseUrl(this.env.CONFIG));
+    return new Catalog(storeBaseUrl(this.env.CONFIG), SEARCHES);
   }
 
   /** @inheritDoc */

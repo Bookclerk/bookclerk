@@ -1638,7 +1638,7 @@ methods on [`ContentSource`](../../packages/plugin-sdk/src/plugin.ts) and
 | `catalogDetail` | `{ productId, isbn? }` → `{ found, hit }`: the full record for one product (description, narrators, runtime, genres). The host calls it only on a store that declares `detailByProductId` (for its own product ids) or `detailByIsbn` (which also answers a bare ISBN, sent in both fields) |
 | `fetchTitle` | The host injects `credentials` from `encrypted_secrets` (and `refreshKeptElsewhere`; see [Refreshed credentials](#refreshed-credentials)). The plugin returns a `PlainFetch` of **plain** files (DRM guests decrypt before returning) as streamed bodies, never paths (see [Streamed fetches](#streamed-fetches)): `mediaKind`, the carrier it fetched, which must be in its declared [`fetches`](#declaring-media); `files`, at most `maxFetchedFiles` (512), each `{ key, role, body, startOffset, size?, validator?, contentType?, title?, durationMs? }` with `key` a stable name of 1 to 64 bytes of `[a-z0-9-]` that no other file repeats and that is not a Windows device name (`con`, `prn`, `aux`, `nul`, `com0`-`com9`, `lpt0`-`lpt9`) and `role` `part` (ordered pieces), `whole` (the edition in one file, such as an M4B), `cover`, `catalogRecord` (the store's own record of the title as JSON, sent when `fetch.saveMetadataJson` asks, stored as `<name>.metadata.json`) `annotations` (the account's clips and bookmarks as JSON, sent when `fetch.downloadClipsBookmarks` asks, stored as `<name>.clips.json`) or `archive` (a ZIP or tar of parts as the store hands it out: the host expands it in the confined media worker under the fetch's byte budget, and its audio entries, in entry-name order and titled by file name, become `part`s in its place, except that an archive that is the reply's only audio and holds a single M4B gives that M4B as the `whole` file, keeping its chapters; other entries are dropped, and so is a video with no audio track (a trailer named `.mkv` or `.webm`), and an archive with no audio, or with an audio entry the worker refused (corrupt, too large, unwritable), fails the fetch; operating-system bookkeeping files such as `__MACOSX/` are ignored); a bad or repeated key refuses the whole reply; `chapters`; `chapterKind`, what those markers are (`chapters` for the book's own chapters, `tracks` for track or file markers, `unknown` when the store does not say), which decides how the host ranks them against other chapter sources; an optional `pdfUrl`; and `leadInCutMs` and `tailCutMs`, the milliseconds of the store's own timeline the plugin cut from the start and end of the audio it returns (a brand intro and outro), 0 when it cut nothing: the host records them with each copy it stores and shifts listening positions by them in [store sync](../server/stores.md#store-sync), and ignores either one over ten minutes. A reply lists `part`s (and `archive`s) or one `whole` file, never both, and at most one `cover`, `catalogRecord` and `annotations` file. `fetch.retainAaxFile` is retired: hosts always send `false`. The host acquires audio editions only today. When the store throttles the account, fail with `rate_limited` (and `details.retryAfterMs` when the store said how long): the host pauses automatic downloads on that account (see [`[acquire]`](manifest.md#acquire-download-pace)). A native Rust storefront whose store reports throttling only in words can test the refusal text with `bookclerk_storefront::is_throttle_reason` |
 | `purchaseHint` | Purchase link and, when `withPrice` is set, the live price of one title. `null` when the store does not sell it. `lookup` says how the host names the title (see [Price lookups](#price-lookups)) |
-| `purchaseHints` | The same for several titles in one call (`{ queries }`, one answer per query in order). The default in every SDK asks `purchaseHint` for each query, four at a time, those with a product id first, and stops starting lookups after 4 s, answering `null` for the rest, so the host's batch gets what the store managed; a store whose catalog prices many products per request (Audible's `products?asins=` takes fifty, Chirp's GraphQL takes aliased ids) overrides it to make one request, so a page of Discover cards costs one call per store |
+| `purchaseHints` | The same for several titles in one call (`{ queries }`, one answer per query in order). The default in every SDK asks `purchaseHint` for each query, four at a time, those with a product id first, and stops starting lookups after 4 s, marking the rest `incomplete` (see [Price lookups](#price-lookups)), so the host's batch gets what the store managed; a store whose catalog prices many products per request (Audible's `products?asins=` takes fifty, Chirp's GraphQL takes aliased ids) overrides it to make one request, so a page of Discover cards costs one call per store |
 | `qualityOffers` | `{ accountId, credentials?, sourceConfig, titleIds, fetch, refreshKeptElsewhere }` → `{ offers, refreshedCredentials? }`: which stream the account would download for each title today, without downloading (see [Quality offers](#quality-offers)). The host calls it only on a store that declares `catalog.qualityOffers` |
 | `listSeries` | `{ storeSeriesId, name?, region, page, limit }` → `EntityListing`: one page of the books of a series, by the id your hits carry as `SeriesEntry.storeSeriesId` (see [Series and people listings](#series-and-people-listings)). The host calls it only on a store that declares `catalog.seriesListing` |
 | `listContributor` | `{ storeContributorId, name?, role, region, page, limit }` → `EntityListing`: one page of a person's books, by the id your hits carry as `Credit.storeContributorId`. The host calls it only on a store that declares `catalog.contributorListing` |
@@ -1725,11 +1725,20 @@ and keeps only the recording the card is about, so a store never has to
 tell a narration from a dramatisation of the same title. A bare hint is
 still accepted and carries no records.
 
-In Rust, a storefront returns records by overriding `purchase_hint_result`
-and `purchase_hints_results`. A store without a bulk price endpoint calls
-`purchase_hint_results_one_by_one` from `purchase_hints_results` to get the
-same four-at-a-time, 4 s default as `purchaseHints`. The default
-`purchase_hint_result` wraps `purchase_hint` and returns no records.
+An answer without a hint says the store does not sell the title, and the
+host keeps that for ten minutes. When the store could not finish looking,
+because its time ran out or one request failed, set `incomplete` on that
+answer: `{ hint: null, records: [], incomplete: true }` in TypeScript, the
+same dict in Python, `untried_result()` in Rust. An incomplete answer may
+carry the hint and records found so far. The page shows those, and the host
+asks this store about the title again a few seconds later, without asking
+the stores that did answer.
+
+In Rust, a storefront returns records by overriding `purchase_hint_result`.
+The default `purchase_hint_result` wraps `purchase_hint` and returns no
+records. The default `purchase_hints_results` asks `purchase_hint_result`
+for each query with the same four at a time and 4 s as `purchaseHints`; a
+store with a bulk price endpoint overrides it too.
 
 The host asks each store the strongest way it declared: by the store's
 own product when the card names one, then by exact ISBN, then by exact
@@ -1743,7 +1752,10 @@ When the store answers **429**, return a `PluginError` with code
 SDKs take the same shape). The host then leaves that store's price lookups
 alone for the time it said, else for a minute that doubles on each repeat
 up to fifteen minutes, and shows the cards without a price meanwhile. Any
-other failure of a price lookup is soft: the card simply has no price.
+other failure of a price lookup is soft: the card has no price from that
+store, and asks it again a few times. Fail `searchCatalog` the same way when
+the store does not answer. The search page then names the store, while an
+empty list says that nothing there matches.
 
 > [!IMPORTANT]
 > Plugins must not open `library.db` or read `master.key`. Don't put

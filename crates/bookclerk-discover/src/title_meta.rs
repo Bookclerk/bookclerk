@@ -1603,6 +1603,7 @@ mod tests {
                 ..CatalogHit::default()
             }),
             fails: false,
+            hangs: false,
             calls: calls.clone(),
             listed: Vec::new(),
         };
@@ -1821,6 +1822,7 @@ mod tests {
                 ..CatalogHit::default()
             }),
             fails: false,
+            hangs: false,
             calls: calls.clone(),
             listed: Vec::new(),
         });
@@ -1869,6 +1871,7 @@ mod tests {
                     ..CatalogHit::default()
                 }),
                 fails: false,
+                hangs: false,
                 calls: Arc::new(std::sync::Mutex::new(Vec::new())),
                 listed: Vec::new(),
             })
@@ -1906,6 +1909,7 @@ mod tests {
                     ..CatalogHit::default()
                 }),
                 fails: false,
+                hangs: false,
                 calls: calls.clone(),
                 listed: Vec::new(),
             })
@@ -1946,6 +1950,7 @@ mod tests {
                 ..CatalogHit::default()
             }),
             fails: false,
+            hangs: false,
             calls: calls.clone(),
             listed: Vec::new(),
         }));
@@ -1976,6 +1981,7 @@ mod tests {
             by_product_id: false,
             answer: None,
             fails: true,
+            hangs: false,
             calls: failed_calls.clone(),
             listed: Vec::new(),
         }));
@@ -2003,6 +2009,7 @@ mod tests {
             by_product_id,
             answer: None,
             fails: true,
+            hangs: false,
             calls: calls.clone(),
             listed: Vec::new(),
         };
@@ -2104,6 +2111,7 @@ mod tests {
                 by_product_id: false,
                 answer: None,
                 fails: false,
+                hangs: false,
                 calls: calls.clone(),
                 listed: Vec::new(),
             });

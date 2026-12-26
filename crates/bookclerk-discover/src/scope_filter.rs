@@ -158,6 +158,7 @@ mod tests {
             next_cursor: Some("c".into()),
             sort: "relevance".into(),
             sort_dir: "desc".into(),
+            unanswered: Vec::new(),
         };
         page.retain_in_scope(&scope);
         assert!(page.items.is_empty());

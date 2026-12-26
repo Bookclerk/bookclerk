@@ -402,8 +402,8 @@ pub use quality_offers::{
     QualityOffersError, MAX_OFFER_BITRATE_KBPS, MAX_OFFER_CHANNELS, MAX_OFFER_SAMPLE_RATE_HZ,
 };
 pub use roles::{
-    hint_result, purchase_hint_results_one_by_one, scope_granted, Activity, AdapterDatabaseSession,
-    AiModels, AiRunner, BindingValues, Bindings, ByteRange, Cancellation, ContentSource, Database,
+    hint_result, scope_granted, untried_result, Activity, AdapterDatabaseSession, AiModels,
+    AiRunner, BindingValues, Bindings, ByteRange, Cancellation, ContentSource, Database,
     Destination, Discover, Entrypoints, EventConsumer, EventPublisher, GuestDatabase, Ingress,
     JobController, JobRunner, KvNamespace, Library, MediaDownloader, MetadataFiles,
     MetadataProvider, MetricsDataset, NamedBucketBinding, NamedKvBinding,

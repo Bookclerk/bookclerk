@@ -279,23 +279,6 @@ impl ContentSourceRole for AudibleContentSource {
             .map_err(PluginError::from)
     }
 
-    /// One catalog request prices up to fifty titles, so a page of cards
-    /// is one call.
-    async fn purchase_hints(
-        &self,
-        params: PurchaseHintsParams,
-    ) -> Result<Vec<Option<PurchaseHint>>, PluginError> {
-        let opts: Vec<PurchaseHintOpts> = params
-            .queries
-            .into_iter()
-            .map(PurchaseHintOpts::from)
-            .collect();
-        catalog::purchase_hints(&opts)
-            .await
-            .map(|hints| hints.into_iter().map(|h| h.map(Into::into)).collect())
-            .map_err(PluginError::from)
-    }
-
     /// An exact ASIN lookup prices that product; a title search answers
     /// every listing it found as a priced record.
     async fn purchase_hint_result(

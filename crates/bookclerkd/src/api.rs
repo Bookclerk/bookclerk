@@ -8245,6 +8245,7 @@ async fn discover_catalog_search(
             next_cursor: None,
             sort: String::from("relevance"),
             sort_dir: String::from("desc"),
+            unanswered: Vec::new(),
         }));
     }
     let started = Instant::now();

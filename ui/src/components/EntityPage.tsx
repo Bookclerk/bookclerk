@@ -7,6 +7,7 @@ import {
   EntityBookCard,
   PlayIconButton,
   SampleIconButton,
+  StoreBookCard,
   WishIconButton,
 } from "@/components/EntityBookCard";
 import {
@@ -49,7 +50,7 @@ import {
   writeEntityAddress,
   type EntityAddress,
 } from "@/lib/entityAddress";
-import { ENTITY_NOUN, storeNote } from "@/lib/entityText";
+import { ENTITY_NOUN } from "@/lib/entityText";
 import { useLoad, useNewestRead } from "@/lib/hooks";
 import { formatDuration } from "@/lib/libraryFilters";
 import { useLiveRefresh } from "@/lib/live";
@@ -298,7 +299,8 @@ function openInApp(e: MouseEvent<HTMLAnchorElement>) {
 
 /**
  * A series, author or narrator page: what the library holds first, then
- * what the stores sell, all from stored data. Opened from Discover and the
+ * what the stores sell, from stored data; the stores' cards then ask for
+ * the current prices as they come near the screen. Opened from Discover and the
  * Library alike.
  *
  * @param props - The page to show, the navigation and what the viewer may
@@ -538,16 +540,14 @@ export function EntityPage({
     const book = bookRouteFor(title);
     const wished = isWished || wishOn(wishes, title, true) !== undefined;
     return (
-      <EntityBookCard
+      <StoreBookCard
         key={card.work_id ?? card.title}
-        title={card.title}
-        coverPath={card.cover_path}
+        card={card}
+        wished={wished}
         eyebrow={eyebrow}
-        note={storeNote(card, wished)}
         forms={formsOf(card.work_id)}
-        match={card.taste_match}
-        onOpen={() => {
-          if (book) openBook(book, { title });
+        onOpen={(priced) => {
+          if (book) openBook(book, { title: priced });
         }}
       >
         <SampleIconButton
@@ -567,7 +567,7 @@ export function EntityPage({
           busy={busy}
           onWish={() => void onWishlist(titleDetailFromCatalog(title))}
         />
-      </EntityBookCard>
+      </StoreBookCard>
     );
   };
 

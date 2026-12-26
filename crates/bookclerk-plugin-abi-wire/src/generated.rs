@@ -4828,6 +4828,13 @@ pub struct PurchaseHintResult {
     /// the answer.
     #[serde(default)]
     pub records: Vec<PricedRecord>,
+    /// True when the guest did not finish looking this title up: it ran out of
+    /// time before starting, or the store did not answer. Not the same as
+    /// `found = false`, which says the store does not sell the title. The host
+    /// shows what is here and asks again later. A batch answers the titles it
+    /// did not reach with `incomplete` alone set.
+    #[serde(default)]
+    pub incomplete: bool,
 }
 
 /// One priced listing returned by a title search.
@@ -11761,6 +11768,7 @@ pub fn write_purchase_hint_result(
             write_priced_record(items.reborrow().get(list_len(i)?), item)?;
         }
     }
+    b.set_incomplete(v.incomplete);
     Ok(())
 }
 
@@ -11780,6 +11788,7 @@ pub fn read_purchase_hint_result(
             .iter()
             .map(|item| read_priced_record(item))
             .collect::<capnp::Result<Vec<_>>>()?,
+        incomplete: r.get_incomplete(),
     })
 }
 

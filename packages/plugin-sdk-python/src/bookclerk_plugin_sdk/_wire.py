@@ -4260,6 +4260,7 @@ def _write_purchase_hint_result(s: _CapnpStruct, v: Any, caps: _CapTable) -> Non
     items = s.init_struct_list(1, len(v["records"]), 0, 2)
     for item, elem in zip(items, v["records"], strict=True):
         _priced_record_codec.write(item, elem, caps)
+    s.set_bool(1, v["incomplete"])
 
 
 def _read_purchase_hint_result(s: _StructReader, caps: _CapTable) -> Any:
@@ -4267,6 +4268,7 @@ def _read_purchase_hint_result(s: _StructReader, caps: _CapTable) -> Any:
         "found": s.get_bool(0),
         "hint": _purchase_hint_codec.read(s.get_struct(0, 3, 7), caps),
         "records": [_priced_record_codec.read(item, caps) for item in s.get_struct_list(1, 0, 2)],
+        "incomplete": s.get_bool(1),
     }
 
 

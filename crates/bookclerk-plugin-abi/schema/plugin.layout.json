@@ -21779,6 +21779,15 @@
             }
           },
           "offset": 1
+        },
+        {
+          "name": "incomplete",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 1
         }
       ]
     },

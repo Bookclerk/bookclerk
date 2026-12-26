@@ -3,8 +3,8 @@
  *
  * @module
  */
-import type { EntityKind, MissingPrice, Recommendation } from "@/lib/api";
-import { storeLabel } from "@/lib/catalogTitle";
+import type { EntityKind, MissingPrice, PurchaseHint, Recommendation } from "@/lib/api";
+import { formatShelfBestPrice, storeLabel } from "@/lib/catalogTitle";
 import { formatDuration } from "@/lib/libraryFilters";
 
 /** The singular noun for a page kind, for headings and messages. */
@@ -65,16 +65,19 @@ export function countHeld(books: number, held: number): string {
  * it is.
  *
  * @param card - The store card.
+ * @param best - The best offer known; null when no store has one.
  * @param wished - Whether the patron already wishes for it.
  * @returns For example "$12.99 on Libro.fm, 4h 30m".
  */
-export function storeNote(card: Recommendation, wished: boolean): string {
-  const [best] = card.purchase_hints
-    .filter((h) => h.price_cents != null && h.price_label)
-    .sort((a, b) => (a.price_cents ?? 0) - (b.price_cents ?? 0));
+export function storeNote(
+  card: Pick<Recommendation, "length_minutes">,
+  best: PurchaseHint | null,
+  wished: boolean,
+): string {
+  const price = best ? formatShelfBestPrice(best) : null;
   const parts = [
     wished ? "On your wishlist" : null,
-    best ? `${best.price_label} on ${storeLabel(best.source)}` : null,
+    best && price ? `${price} on ${storeLabel(best.source)}` : null,
     card.length_minutes ? formatDuration(card.length_minutes) : null,
   ].filter(Boolean);
   return parts.length > 0 ? parts.join(", ") : "Not in your library";

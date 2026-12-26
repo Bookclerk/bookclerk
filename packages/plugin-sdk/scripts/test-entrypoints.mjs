@@ -43,6 +43,7 @@ const {
   PluginError,
   QueueBatch,
   QueueMessage,
+  PURCHASE_HINTS_BUDGET_MS,
   PURCHASE_HINTS_CONCURRENCY,
   StorefrontEntrypoint,
   cliArgs,
@@ -791,6 +792,24 @@ const jobInvocation = {
     queries.map((q) => q.productId ?? null),
   );
   assert.equal(slow.peak, PURCHASE_HINTS_CONCURRENCY);
+  // Titles the batch had no time for say so, which `null` (not sold) does not.
+  const realNow = Date.now;
+  try {
+    let now = realNow();
+    Date.now = () => now;
+    class OutOfTimeStore extends StorefrontEntrypoint {
+      async purchaseHint() {
+        now += PURCHASE_HINTS_BUDGET_MS;
+        return null;
+      }
+    }
+    const late = await new OutOfTimeStore({}, {}).purchaseHints({
+      queries: [{ productId: "first" }, { title: "late" }],
+    });
+    assert.deepEqual(late, [null, { hint: null, records: [], incomplete: true }]);
+  } finally {
+    Date.now = realNow;
+  }
   class LimitedStore extends StorefrontEntrypoint {
     async purchaseHint() {
       throw new PluginError("rate_limited", "slow down");

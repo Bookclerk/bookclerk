@@ -120,6 +120,9 @@ the books you don't have cost together from the cheapest store for each, in
 the currency most of them are sold in (a book with no price in that currency
 is counted apart).
 
+A book you don't have shows the lowest price of all your stores. The page
+asks them as you scroll, so a price can drop a moment after the book appears.
+
 An author's page names the narrators who read them, then shows their series
 as tiles, with how many of each you have. Under those are their books: yours
 first, then the ones the stores sell, newest first. A narrator's page does
@@ -291,6 +294,11 @@ that page the results follow what you type.
 
 Each recording shows up once, with where to buy it and the best current
 price, even when several stores, or one store under two publishers, sell it.
+If a store is slow, the price can change to a lower one a few seconds later.
+
+When a store doesn't answer a search, its name shows above the results,
+because books it sells may be missing. Select **Try again** to search again.
+
 A book marked **Free** at LibriVox needs no purchase: open its page and
 choose **Add to library** (see [LibriVox](stores.md#librivox)).
 
@@ -305,7 +313,8 @@ device.
   length, rating, match with your taste and best price.
 - **Prices**: what each store asks for each book, side by side, with the
   best price marked, including stores where the search itself did not find
-  the book. A store's member price shows only when you have connected
+  the book. **…** means a store is still being asked, and **No answer**
+  that it didn't reply. A store's member price shows only when you have connected
   an account there. The layout is missing when your account does not show
   prices.
 

@@ -3852,7 +3852,10 @@ parsed JSON tree or spliced page fragments) against an independent oracle, in `n
   10,000,000 labelled `FREE` at 0 and in dollars otherwise, and the
   product's catalog hit carries exactly it, in USD. Reader
   `parseCatalogGrid` in `source-graphicaudio/src/catalog.ts`; corpus
-  `fuzz/graphicaudio_grid/`.
+  `fuzz/graphicaudio_grid/`. The same bytes are read for the toolbar's count
+  ("Items 1-50 of 120"), by `parseGridSpan`: it gives a page size from
+  1 to 200 and a total under ten million, or nothing, and nothing for a page
+  without a toolbar.
 - **`chirp_personal`**: one GraphQL answer, as JSON text, read both as the
   aliased by-id answer (aliases `a0` to `a2`) and as a library page. A
   refusal is `unavailable`, exactly when there is no `data` object (or no

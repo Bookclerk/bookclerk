@@ -2847,7 +2847,10 @@ Every series and person has a page in the web app, at `/series/{id}`,
 identity](../adr/entity-identity.md)). One page serves Discover and the
 Library; opened from the Library (`?from=library`) it keeps the Library
 current in the navigation. A page never waits on a store: it reads what is
-stored.
+stored. Once it shows, each store card that comes near the screen asks every
+store for its price, as a shelf's card does (see [Store links and
+pricing](#store-links-and-pricing)), so the card names the lowest price even
+when the pool knows a listing at one store only.
 
 - **Routes.** `GET /api/series/{id}` and `GET /api/contributors/{id}`
   (`role=author`, the default, or `role=narrator`). An id a merge retired
@@ -3414,12 +3417,25 @@ it.
 | `min_rating` | Keep hits with `rating_overall >= min` or missing rating |
 | `min_length_minutes` / `max_length_minutes` | Runtime bounds; missing length still passes |
 
-Response envelope: `{ items, page_size, has_more, next_cursor?, sort, sort_dir }`.
+Response envelope: `{ items, page_size, has_more, next_cursor?, sort, sort_dir, unanswered? }`.
 Hits may include catalog `price_cents` when the storefront provided it (no
 purchase-hints round-trip). The UI infinite-scrolls with `next_cursor` and
 dedupes rare cross-page `work_key`s. Facet option lists grow from loaded pages
 (not full upstream facet counts). Typeahead still uses a small first page
 (`page_size=10`).
+
+A store has 7 seconds to answer a page, and the stores have 10 seconds in
+all when filters drop so much that more of their pages are needed. A store
+that the `source` and `exclude_source` filters leave out is not asked. One
+that fails or runs out of time is named in `unanswered`, and the pages after
+this one do not ask it again. The web app says so above the results
+("GraphicAudio did not answer."), with a button that searches again.
+
+GraphicAudio has no search API, so its plugin reads the store's search pages.
+It keeps each page it read for five minutes, so a later page of results does
+not read the earlier ones again. When the full text matches nothing, it sends
+all of the shortened forms of the text at once and takes the longest that
+matches, instead of trying them one after another.
 
 ### Ordering a page with its meaning
 
@@ -3809,8 +3825,8 @@ carries the card's ISBN or ASIN or the pool placed it in the same
 expression as the card's own store editions. Titles are never compared, and
 the store's own pick is not used. Placing the records shares the batch's
 deadline; when it fails or runs out, only records that carry the card's
-ISBN or ASIN price it, and the answer is marked `incomplete` and not
-cached, so the card asks again. Placement keeps running after the
+ISBN or ASIN price it, and the store counts as one that has not answered,
+so the card asks it again. Placement keeps running after the
 deadline (at most two batches' placements at once), so the card's next
 ask finds the records in the pool. The batch logs one line per store
 counting the records it returned, kept and dropped, and why each dropped
@@ -3863,14 +3879,23 @@ the titles whose product id they already know first, then look the rest up
 by title for at most five seconds, so a slow search never costs a known
 title its price; Audible prices each query in its own marketplace. The batch answers within
 **10 seconds** with what has resolved: a store still working then counts as
-timed out. A query no store answered with a hint carries only its trusted
-store links, unpriced, with `incomplete: true`: a store's `None` is no
-proof it lacks the title, since a guest out of its own time budget answers
-`None` for titles it never tried. Such an answer is not cached, the page
-keeps no copy, and the card asks again after 15 seconds (twice at most)
-without dropping prices it already shows, so one slow store never turns a
-page of cards into a failed request or a card left unpriced. Queries a
-store answered with a hint are cached for 10 minutes.
+timed out, so one slow store never turns a page of cards into a failed
+request.
+
+Each store's answer about each card is kept on its own for 10 minutes. That
+includes an answer that the store does not sell the title. A store that
+timed out, failed, is paused, or marked the title `incomplete` (a guest out
+of its own time budget does so for titles it never tried) has not answered,
+and nothing is kept for it. The reply then carries the prices of the other
+stores, `incomplete: true` and the missing stores' ids in `unanswered`.
+
+The page shows what it has and asks again after 4, 10 and 20 seconds, which
+asks only the stores still missing. It joins each reply store by store: a
+store that answered replaces what the card knew of it, and one that has not
+keeps the price it had. The card names the lowest price of them, so a cheaper
+one that comes late takes its place. The price table shows "…" only for a
+store still awaited, and "No answer" once the last try is over. A book's
+page and the wishlist ask again in the same way.
 
 Cards show a price before any lookup: a candidate read from the pool
 carries its listing's `non_member` offer when it was quoted in the last day

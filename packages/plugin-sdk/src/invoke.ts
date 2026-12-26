@@ -261,22 +261,29 @@ const asList = <T>(value: unknown): T[] => (Array.isArray(value) ? (value as T[]
 
 /**
  * One `purchaseHint` answer as the wire's `PurchaseHintResult`: a bare
- * hint, `null`, or a {@link PurchaseHintAnswer} with title-search records.
+ * hint, `null`, or a {@link PurchaseHintAnswer} with title-search records or
+ * the mark of an unfinished lookup.
  *
  * @param value - What the plugin's method returned for one query.
- * @returns `found`, the hint and any records.
+ * @returns `found`, the hint, any records and whether the lookup is unfinished.
  */
 function hintResult(value: unknown): PurchaseHintResult {
-  if (value != null && typeof value === "object" && "records" in value) {
+  if (value != null && typeof value === "object" && ("records" in value || "incomplete" in value)) {
     const answer = value as PurchaseHintAnswer;
     return {
       found: answer.hint != null,
       // The wire leaves `hint` unset when not found.
       hint: (answer.hint ?? undefined) as PurchaseHint,
       records: Array.isArray(answer.records) ? answer.records : [],
+      incomplete: answer.incomplete === true,
     };
   }
-  return { found: value != null, hint: (value ?? undefined) as PurchaseHint, records: [] };
+  return {
+    found: value != null,
+    hint: (value ?? undefined) as PurchaseHint,
+    records: [],
+    incomplete: false,
+  };
 }
 
 const okListeningSessions = (value: unknown) => {

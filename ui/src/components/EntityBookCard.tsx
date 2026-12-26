@@ -1,8 +1,11 @@
-import { useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode, type Ref } from "react";
 import { Bookmark, Headphones, Loader2, Pause, Play } from "lucide-react";
 import { CoverThumb } from "@/components/CoverThumb";
 import { TasteMatch } from "@/components/TasteMatch";
-import type { TitleMetaQuery, WorkListening } from "@/lib/api";
+import { useReached, useTitlePrices } from "@/components/titlePrices";
+import type { Recommendation, TitleMetaQuery, WorkListening } from "@/lib/api";
+import { catalogTitleFromRec, type CatalogTitle } from "@/lib/catalogTitle";
+import { storeNote } from "@/lib/entityText";
 import { findSample, sampleSourceKey, storeSampleFallback } from "@/lib/sample";
 import { useSampleState, webSamplePlayer } from "@/lib/webPlayer";
 import { cn } from "@/lib/utils";
@@ -30,6 +33,7 @@ export function EntityBookCard({
   listening,
   onOpen,
   children,
+  ref,
 }: {
   title: string;
   coverPath?: string | null;
@@ -41,9 +45,11 @@ export function EntityBookCard({
   listening?: WorkListening;
   onOpen: () => void;
   children?: ReactNode;
+  /** The card's list item, to watch when it comes near the screen. */
+  ref?: Ref<HTMLLIElement>;
 }) {
   return (
-    <li className="@container flex min-w-0 overflow-hidden rounded-xl bg-card shadow-sm">
+    <li ref={ref} className="@container flex min-w-0 overflow-hidden rounded-xl bg-card shadow-sm">
       <button
         type="button"
         onClick={onOpen}
@@ -72,6 +78,61 @@ export function EntityBookCard({
         <span className="hidden shrink-0 items-center gap-1 pr-3 @[26rem]:flex">{children}</span>
       ) : null}
     </li>
+  );
+}
+
+/**
+ * A book the library lacks, on a series, author or narrator page. It shows
+ * the cheapest price the page came with, and asks every store once it comes
+ * near the screen, so a store the library's own records do not know of can
+ * name a lower one.
+ *
+ * @param props - The stores' book, whether the patron wishes for it, what
+ *   {@link EntityBookCard} says, `onOpen`, which gets the book with the
+ *   prices found, and its buttons as `children`.
+ */
+export function StoreBookCard({
+  card,
+  wished,
+  eyebrow,
+  forms,
+  onOpen,
+  children,
+}: {
+  card: Recommendation;
+  wished: boolean;
+  eyebrow: string | null;
+  forms: string | null;
+  onOpen: (title: CatalogTitle) => void;
+  children: ReactNode;
+}) {
+  const [ref, near] = useReached<HTMLLIElement>();
+  const query = useMemo(
+    () => ({
+      title: card.title,
+      authors: card.authors,
+      asin: card.asin,
+      isbn: card.isbn,
+      candidate_source: card.candidate_source,
+      candidate_product_id: card.candidate_product_id,
+      store_editions: card.store_editions,
+    }),
+    [card],
+  );
+  const { hints, best } = useTitlePrices(query, card.purchase_hints, near);
+  return (
+    <EntityBookCard
+      ref={ref}
+      title={card.title}
+      coverPath={card.cover_path}
+      eyebrow={eyebrow}
+      note={storeNote(card, best, wished)}
+      forms={forms}
+      match={card.taste_match}
+      onOpen={() => onOpen(catalogTitleFromRec({ ...card, purchase_hints: hints }, null))}
+    >
+      {children}
+    </EntityBookCard>
   );
 }
 

@@ -21,6 +21,8 @@ import { STORE, html, installFake, type FakeStore, type Seen } from "./fake-ga.t
 const {
   Catalog,
   DEFAULT_SEARCH_LIMIT,
+  SEARCH_CACHE_MS,
+  SearchCache,
   decodeBase64,
   encodeQuery,
   formatUsd,
@@ -161,6 +163,7 @@ test("punctuation and a trailing author are dropped for the listing", async () =
   assert.deepEqual(asked(fake), [
     "Mistborn The Final Empire Sanderson",
     "Mistborn The Final Empire",
+    "Mistborn The Final",
   ]);
 });
 
@@ -203,37 +206,140 @@ test("every attempt getting the listing answers nothing; a person search is kept
   assert.ok(unknown.every((hit) => hit.rankHint === undefined));
 });
 
-test("a later page asks the query page one settled on", async () => {
-  fake = searches({
-    "Mistborn Sanderson": LISTING,
-    Mistborn: ["Mistborn 1: The Final Empire 1 of 3"],
-    "Mistborn Sanderson|2": ["Mistborn 2: The Well of Ascension 1 of 3"],
-    "Mistborn|2": ["Mistborn 3: The Hero of Ages 1 of 3"],
-  });
-  const hits = await new Catalog(STORE).search(search("Mistborn Sanderson", { page: 2 }));
-  assert.deepEqual(
-    hits.map((h) => [h.title, h.rankHint]),
-    [["Mistborn 3: The Hero of Ages 1 of 3", 21]],
+/**
+ * A full page of the store's grid (50 products), as its toolbar counts it.
+ *
+ * @param start - The place of its first product in the answer, from 1.
+ * @param total - Products in the whole answer.
+ * @returns The page.
+ */
+function fullPage(start: number, total: number): string {
+  const last = Math.min(start + 49, total);
+  const rows = Array.from({ length: last - start + 1 }, (_, i) =>
+    item(start + i, `Mistborn part ${start + i}`),
   );
-  assert.deepEqual(asked(fake), ["Mistborn Sanderson", "Mistborn", "Mistborn|2"]);
-  const popular = await new Catalog(STORE).search(search("Mistborn", { sort: "popularity" }));
+  return `<p class="toolbar-amount">Items <span class="toolbar-number">${start}</span>-<span
+    class="toolbar-number">${last}</span> of <span class="toolbar-number">${total}</span></p>
+    <ol class="products">${rows.join("")}</ol>`;
+}
+
+test("later pages are cut from the store's own pages, each read once", async () => {
+  fake = installFake((seen) => {
+    if (seen.query.get("q") !== "Mistborn") return html(grid(LISTING));
+    return html(fullPage((Number(seen.query.get("p") ?? "1") - 1) * 50 + 1, 120));
+  });
+  const catalog = new Catalog(STORE);
+  const page = async (n: number): Promise<[string[], (number | undefined)[]]> => {
+    const hits = await catalog.search(search("Mistborn Sanderson", { page: n, limit: 32 }));
+    return [hits.map((h) => h.productId), hits.map((h) => h.rankHint)];
+  };
+  const places = (from: number, to: number): number[] =>
+    Array.from({ length: to - from + 1 }, (_, i) => from + i);
+  for (const [n, from, to] of [
+    [1, 1, 32],
+    [2, 33, 64],
+    [3, 65, 96],
+    [4, 97, 120],
+  ] as const) {
+    assert.deepEqual(await page(n), [places(from, to).map(String), places(from, to)], `page ${n}`);
+  }
+  assert.deepEqual(await page(5), [[], []], "nothing past the end");
+  assert.deepEqual(asked(fake), ["Mistborn Sanderson", "Mistborn", "Mistborn|2", "Mistborn|3"]);
+});
+
+test("a first page that is the whole answer has no later pages", async () => {
+  fake = searches({ Mistborn: ["Mistborn 1: The Final Empire 1 of 3"] });
+  const catalog = new Catalog(STORE);
+  assert.deepEqual(await catalog.search(search("Mistborn", { page: 2 })), []);
+  assert.deepEqual(asked(fake), ["Mistborn"]);
+  const popular = await catalog.search(search("Mistborn", { sort: "popularity" }));
   assert.deepEqual(
     popular.map((h) => h.rankHint),
     [undefined],
   );
-});
-
-test("a later page that is the listing, or fails, answers nothing", async () => {
-  fake = searches({ Mistborn: ["Mistborn 1: The Final Empire 1 of 3"], "Mistborn|3": LISTING });
-  const catalog = new Catalog(STORE);
-  assert.deepEqual(await catalog.search(search("Mistborn", { page: 3 })), []);
-  assert.deepEqual(await catalog.search(search("Mistborn", { page: 4 })), []);
   assert.deepEqual(await catalog.search(search(" :;- ")), []);
 });
 
-test("a failed search answers nothing, but a 429 reaches the host", async () => {
+test("a series page the store sends for every page is not repeated", async () => {
+  fake = installFake(() => html(fullPage(1, 60)));
+  const catalog = new Catalog(STORE);
+  assert.equal((await catalog.search(search("Mistborn", { limit: 50 }))).length, 50);
+  assert.deepEqual(await catalog.search(search("Mistborn", { limit: 50, page: 2 })), []);
+});
+
+test("a later page that is the listing answers nothing", async () => {
+  fake = installFake((seen) =>
+    html(seen.query.get("p") === null ? fullPage(1, 90) : grid(LISTING)),
+  );
+  const hits = await new Catalog(STORE).search(search("Mistborn", { page: 3 }));
+  assert.equal(hits.length, 10, "only what page one held");
+});
+
+test("the shorter forms of a query are asked for together", async () => {
+  let running = 0;
+  let most = 0;
+  fake = installFake(async (seen) => {
+    running += 1;
+    most = Math.max(most, running);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    running -= 1;
+    return html(grid(seen.query.get("q") === "Mistborn" ? ["Mistborn 1 of 3"] : LISTING));
+  });
+  const hits = await new Catalog(STORE).search(search("Mistborn Brandon Sanderson"));
+  assert.deepEqual(
+    hits.map((h) => h.title),
+    ["Mistborn 1 of 3"],
+  );
+  assert.equal(most, 2);
+  assert.equal(fake.seen.length, 3);
+});
+
+test("a search page is read again once it is old", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000 });
+  fake = searches({ Mistborn: ["Mistborn 1 of 3"] });
+  const catalog = new Catalog(STORE);
+  await catalog.search(search("Mistborn"));
+  await catalog.search(search("Mistborn"));
+  assert.equal(fake.seen.length, 1);
+  t.mock.timers.tick(SEARCH_CACHE_MS);
+  await catalog.search(search("Mistborn"));
+  assert.equal(fake.seen.length, 2);
+  // The oldest pages make room for new ones.
+  for (let i = 0; i < 40; i++) await catalog.search(search(`Elantris${i}`)).catch(() => undefined);
+  const cache = new SearchCache();
+  for (let i = 0; i < 40; i++) cache.set(String(i), { products: [] });
+  assert.equal(cache.get("0"), undefined);
+  assert.notEqual(cache.get("39"), undefined);
+});
+
+test("a search the store did not answer is an error, not an empty answer", async () => {
   fake = installFake(() => html("down", 500));
-  assert.deepEqual(await new Catalog(STORE).search(search("Mistborn")), []);
+  await assert.rejects(new Catalog(STORE).search(search("Mistborn")), { code: "unavailable" });
+  fake.restore();
+  // A shorter form that fails is not a miss either, unless a longer one
+  // answered.
+  fake = installFake((seen) => {
+    const q = seen.query.get("q");
+    if (q === "Mistborn Brandon Sanderson") return html(grid(LISTING));
+    return q === "Mistborn Brandon" ? html(grid(["Mistborn 1 of 3"])) : html("down", 500);
+  });
+  const found = await new Catalog(STORE).search(search("Mistborn Brandon Sanderson"));
+  assert.equal(found.length, 1);
+  fake.restore();
+  fake = installFake((seen) =>
+    seen.query.get("q") === "Mistborn Sanderson" ? html(grid(LISTING)) : html("down", 500),
+  );
+  await assert.rejects(new Catalog(STORE).search(search("Mistborn Sanderson")), {
+    code: "unavailable",
+  });
+  fake.restore();
+  fake = installFake((seen) => {
+    if (seen.query.get("q") === "Mistborn Brandon Sanderson") return html(grid(LISTING));
+    return seen.query.get("q") === "Mistborn" ? html("", 429) : html(grid(["Mistborn 1 of 3"]));
+  });
+  await assert.rejects(new Catalog(STORE).search(search("Mistborn Brandon Sanderson")), {
+    code: "rate_limited",
+  });
   fake.restore();
   fake = installFake(() => html("", 429, { "retry-after": "12" }));
   await assert.rejects(new Catalog(STORE).search(search("Mistborn")), (err) => {
@@ -252,10 +358,10 @@ test("a search that lands on a product page answers that product", async () => {
   fake = installFake((seen) => (seen.path === "/catalogsearch/result/" ? html(landed) : undefined));
   const found = await new Catalog(STORE).searchPage("mistborn", 1);
   assert.deepEqual(
-    found?.map((p) => [p.productId, p.title, p.sku]),
+    found?.products.map((p) => [p.productId, p.title, p.sku]),
     [["1716", "Mistborn 1 of 3", "MISTBORN0101"]],
   );
-  assert.deepEqual(await new Catalog(STORE).searchPage("  ", 1), []);
+  assert.deepEqual(await new Catalog(STORE).searchPage("  ", 1), { products: [] });
 });
 
 test("catalog detail reads the product page", async () => {
@@ -441,7 +547,7 @@ function purchase(over: Partial<PurchaseHintParams> = {}): PurchaseHintParams {
 test("a product page gives its price, and a 429 reaches the host", async () => {
   fake = installFake(() => html('<span data-price-amount="17.4" class="price"></span>'));
   const catalog = new Catalog(STORE);
-  const hint = await catalog.hint(purchase({ productId: "7", title: "Mistborn" }));
+  const hint = (await catalog.purchaseAnswer(purchase({ productId: "7", title: "Mistborn" }))).hint;
   assert.deepEqual(hint, {
     productId: "7",
     url: `${STORE}/catalog/product/view/id/7`,
@@ -452,11 +558,14 @@ test("a product page gives its price, and a 429 reaches the host", async () => {
   });
   fake.restore();
   fake = installFake(() => html("", 429, { "retry-after": "12" }));
-  await assert.rejects(catalog.hint(purchase({ productId: "7" })), { code: "rate_limited" });
+  await assert.rejects(catalog.purchaseAnswer(purchase({ productId: "7" })), {
+    code: "rate_limited",
+  });
   fake.restore();
   fake = installFake(() => html("", 500));
-  const failed = await catalog.hint(purchase({ productId: "7" }));
-  assert.equal(failed?.priceCents, undefined);
+  const failed = await catalog.purchaseAnswer(purchase({ productId: "7" }));
+  assert.equal(failed.hint?.priceCents, undefined);
+  assert.equal(failed.incomplete, true, "the host asks for the price again");
 });
 
 test("a title hint picks the best match, sets left out", async () => {
@@ -465,14 +574,18 @@ test("a title hint picks the best match, sets left out", async () => {
     html('<div class="price-box">Price: $1,299.50 now</div>'),
   );
   const catalog = new Catalog(STORE);
-  const hint = await catalog.hint(
+  const { hint, incomplete } = await catalog.purchaseAnswer(
     purchase({ title: "Mistborn The Final Empire", authors: "Brandon", withPrice: true }),
   );
+  assert.equal(incomplete, false);
   assert.equal(hint?.productId, "9001");
   assert.equal(hint?.title, "Mistborn The Final Empire Part One");
   assert.equal(hint?.priceCents, 129950n);
-  assert.equal(await catalog.hint(purchase({ title: " " })), null);
-  assert.equal(await catalog.hint(purchase({ title: "Nothing Here At All" })), null);
+  assert.equal((await catalog.purchaseAnswer(purchase({ title: " " }))).hint, null);
+  assert.equal(
+    (await catalog.purchaseAnswer(purchase({ title: "Nothing Here At All" }))).hint,
+    null,
+  );
 });
 
 test("a title lookup returns matching listings as priced records", async () => {
@@ -525,6 +638,29 @@ test("a priced record without a readable page falls back to the grid row", async
     purchase({ title: "Dune Messiah Part One", lookup: "title", withPrice: false }),
   );
   assert.equal(unpriced.records[0]?.hint.priceCents, undefined);
+});
+
+test("a title lookup the store did not answer is not finished", async () => {
+  const byTitle = purchase({ title: "Dune Messiah Part One", lookup: "title" });
+  fake = installFake(() => html("down", 500));
+  const untried = { hint: null, records: [], incomplete: true };
+  assert.deepEqual(await new Catalog(STORE).purchaseAnswer(byTitle), untried);
+  const bare = purchase({ title: "Dune Messiah Part One", lookup: "unspecified" });
+  assert.deepEqual(await new Catalog(STORE).purchaseAnswer(bare), untried);
+  fake.restore();
+  // The search answered and the product page did not: the search row's own
+  // price stands in until the host asks again.
+  const row = item(
+    5,
+    "Dune Messiah Part One",
+    '<span data-price-amount="4" data-price-type="finalPrice"></span>',
+  );
+  fake = installFake((seen) =>
+    seen.path === "/catalogsearch/result/" ? html(`<ol>${row}</ol>`) : html("down", 500),
+  );
+  const partial = await new Catalog(STORE).purchaseAnswer(byTitle);
+  assert.equal(partial.incomplete, true);
+  assert.equal(partial.hint?.priceCents, 400n);
 });
 
 test("search words drop punctuation but keep apostrophes inside words", () => {
