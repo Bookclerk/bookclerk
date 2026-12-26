@@ -14,14 +14,14 @@ pub use bookclerk_storefront::abi::*;
 use crate::options::DownloadOptions;
 use bookclerk_storefront::CatalogHit;
 
-/// Wire tri-state for the remote CDM provider (`None` = classic default,
-/// `Some("off")` / `Some("")` = disabled, otherwise a URL).
+/// The CDM provider as every guest call gets it: `off` when the operator
+/// turned it off, otherwise absent. Naming the service takes the account
+/// owner's permission, so only the fetch of that account adds it
+/// ([`bookclerk_library::CdmService::as_wire`]).
 fn widevine_cdm_provider_to_abi(provider: Option<&str>) -> Option<String> {
-    match provider {
-        None => None,
-        Some(value) if value.trim().is_empty() => Some("off".into()),
-        Some(value) => Some(value.to_string()),
-    }
+    bookclerk_library::CdmService::from_setting(provider)
+        .is_none()
+        .then(|| "off".into())
 }
 
 impl From<&DownloadOptions> for abi::FetchOptions {
@@ -666,17 +666,19 @@ mod tests {
     }
 
     #[test]
-    fn fetch_options_carry_cdm_provider_tri_state() {
+    fn fetch_options_never_name_a_cdm_service_by_themselves() {
         let mut download = DownloadOptions {
             widevine_cdm_provider: Some(String::new()),
             ..DownloadOptions::default()
         };
         let fetch = abi::FetchOptions::from(&download);
         assert_eq!(fetch.widevine_cdm_provider.as_deref(), Some("off"));
-        download.widevine_cdm_provider = None;
-        assert!(abi::FetchOptions::from(&download)
-            .widevine_cdm_provider
-            .is_none());
+        for service in [None, Some("https://cdm.example/".to_string())] {
+            download.widevine_cdm_provider = service;
+            assert!(abi::FetchOptions::from(&download)
+                .widevine_cdm_provider
+                .is_none());
+        }
         download.cover_size = "1215".into();
         let fetch = abi::FetchOptions::from(&download);
         let rebuilt = DownloadOptions::from_fetch_options(&fetch);

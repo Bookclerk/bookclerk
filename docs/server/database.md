@@ -707,7 +707,8 @@ Store credentials and other runtime secrets are stored in the
 `encrypted_secrets` table, not in files:
 
 - store credentials for Audible, Libro.fm, Chirp and GraphicAudio;
-- Widevine CDMs;
+- the Widevine device file of an Audible account, inside its store
+  credentials;
 - S3 destination keys, which are `secret` settings of the `s3` plugin
   instance. With none set, the guest uses the AWS credentials the operator
   shares with it (see
@@ -1612,6 +1613,13 @@ library holds as works, expressions and editions:
   whether [store sync](stores.md#store-sync) is on, the patron it last
   synced for, the store's sync token, when it last pulled and pushed, and
   the last error. Removed with its account.
+- `account_cdm_consent`: per store account (`plugin_key`, `account_id`),
+  the outside service a download needed for a
+  [Widevine device file](stores.md#the-widevine-cdm) and the owner's answer
+  (null until they give one), with the id of the question, new for each
+  service, and the portal identity that answered. An
+  answer counts only while that identity is linked to the account. Removed
+  with its account, or when the account is revoked.
 - `store_personal_baseline`: per store account and product id, the
   position, finished mark, ratings, review, reading status and dates both
   sides last agreed on, and the store's own reference for a store matched
@@ -1756,7 +1764,7 @@ replaced the old file-based `Accounts/*.auth` files:
 ```sql
 CREATE TABLE encrypted_secrets (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  kind TEXT NOT NULL,        -- 'source_auth' | 's3' | 'widevine' | 'totp' | …
+  kind TEXT NOT NULL,        -- 'source_auth' | 's3' | 'totp' | …
   provider TEXT,             -- 'audible' | 'libro' | 'chirp' | 'graphicaudio' | 'local' | null
   account_type TEXT NOT NULL DEFAULT 'integration',  -- 'integration' | 'operator' | 'user'
   account_id TEXT,           -- per-provider account stem or null
@@ -1780,7 +1788,7 @@ CREATE TABLE encrypted_secrets (
 **integration** (store account) secrets:
 
 - `integration`: store or portal account credentials (Audible, Libro.fm,
-  Chirp, GraphicAudio, Widevine CDMs). `delete_secrets_for_account`
+  Chirp, GraphicAudio). `delete_secrets_for_account`
   purges these when a store account is revoked. They use an `account_id`
   matching the store account stem.
 - `operator`: destination and control-plane secrets (S3 keys). These

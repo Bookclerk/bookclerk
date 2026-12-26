@@ -45,6 +45,9 @@ use bookclerk_workerd::generate_bridge_token;
 use bookclerk_workerd::grant::OperatorGrantEnv;
 use bookclerk_workerd::pin::{binary_name, WORKERD_RELEASE_TAG};
 use bookclerk_workerd::python_snapshot;
+#[cfg(unix)]
+use bookclerk_workerd::workerd_peer::WorkerdListener;
+use bookclerk_workerd::workerd_peer::WorkerdPeer;
 use tokio::process::Child;
 
 /// Deletes a per-session workerd state directory when the isolate function returns.
@@ -411,11 +414,13 @@ async fn run_isolate(
     // directory is removed (Windows refuses to delete an open file).
     let _state_owner = bookclerk_workerd::state_sweep::claim(&state_dir)?;
     let bridge_token = generate_bridge_token();
+    let peer = WorkerdPeer::new();
 
     #[cfg(unix)]
     let (granted_addr, granted_unix) = {
         let (addr, listener) = bookclerk_workerd::unix_bind::bind_granted(&state_dir)
             .with_context(|| format!("bind granted socket under {}", state_dir.display()))?;
+        let listener = WorkerdListener::new(listener, peer.clone(), "granted")?;
         (addr, Some(listener))
     };
     #[cfg(not(unix))]
@@ -429,7 +434,7 @@ async fn run_isolate(
     // The isolate's only way out: the relay hands each tunnel to the host's
     // check. Without a host link (network denied) there is no relay and the
     // egress worker is `blocked`.
-    let relay = start_egress_relay(&state_dir).await?;
+    let relay = start_egress_relay(&state_dir, &peer).await?;
     let egress = &match relay.as_ref() {
         Some(relay) => egress.clone().with_relay(relay.addr.clone()),
         None => egress.clone(),
@@ -449,11 +454,12 @@ async fn run_isolate(
     };
     let (mut child, rpc_addr) = snapshot_plan
         .start_in_order(|start| {
-            let (granted_addr, bridge_token, state_dir, pyodide_args) = (
+            let (granted_addr, bridge_token, state_dir, pyodide_args, peer) = (
                 granted_addr.as_str(),
                 bridge_token.as_str(),
                 state_dir.as_path(),
                 pyodide_args.as_slice(),
+                &peer,
             );
             async move {
                 let (listen, known, rpc_listener) = bridge_rpc_socket(state_dir)?;
@@ -477,6 +483,7 @@ async fn run_isolate(
                     known,
                     rpc_listener,
                     bridge_token,
+                    peer,
                 )
                 .await
             }
@@ -525,6 +532,8 @@ impl Drop for EgressRelay {
 /// # Arguments
 ///
 /// * `state_dir` - The session's state directory (Unix socket home).
+/// * `peer` - The workerd that may use the relay (checked on Unix, where the
+///   kernel names the dialing process).
 ///
 /// # Returns
 ///
@@ -534,7 +543,7 @@ impl Drop for EgressRelay {
 ///
 /// When the link spec is malformed, the challenge can't be written, or the
 /// relay listener can't be bound.
-async fn start_egress_relay(state_dir: &Path) -> Result<Option<EgressRelay>> {
+async fn start_egress_relay(state_dir: &Path, peer: &WorkerdPeer) -> Result<Option<EgressRelay>> {
     let Some(mux) = bookclerk_workerd::egress_relay::host_link_from_env().await? else {
         return Ok(None);
     };
@@ -544,13 +553,9 @@ async fn start_egress_relay(state_dir: &Path) -> Result<Option<EgressRelay>> {
     let (addr, task) = {
         let (addr, listener) = bookclerk_workerd::unix_bind::bind_egress(state_dir)
             .with_context(|| format!("bind egress relay under {}", state_dir.display()))?;
-        listener.set_nonblocking(true)?;
-        let listener = tokio::net::UnixListener::from_std(listener)?;
+        let listener = WorkerdListener::new(listener, peer.clone(), "egress")?;
         let task = tokio::spawn(async move {
-            let accept = || {
-                let listener = &listener;
-                async move { listener.accept().await.map(|(stream, _)| stream) }
-            };
+            let accept = || listener.accept();
             if let Err(err) = bookclerk_workerd::egress_relay::serve(accept, mux, tls).await {
                 warn!(error = %err, "egress relay stopped");
             }
@@ -559,7 +564,7 @@ async fn start_egress_relay(state_dir: &Path) -> Result<Option<EgressRelay>> {
     };
     #[cfg(not(unix))]
     let (addr, task) = {
-        let _ = state_dir;
+        let _ = (state_dir, peer);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .context("bind egress relay loopback")?;
@@ -653,6 +658,7 @@ async fn run_native_behind_workerd(
 
     let state_dir = config::host_state_dir()?;
     let bridge_token = generate_bridge_token();
+    let peer = WorkerdPeer::new();
 
     let (listen, known, rpc_listener) = bridge_rpc_socket(&state_dir)?;
 
@@ -660,6 +666,7 @@ async fn run_native_behind_workerd(
     let (granted_addr, granted_unix) = {
         let (addr, listener) = bookclerk_workerd::unix_bind::bind_granted(&state_dir)
             .with_context(|| format!("bind granted socket under {}", state_dir.display()))?;
+        let listener = WorkerdListener::new(listener, peer.clone(), "granted")?;
         (addr, Some(listener))
     };
     #[cfg(not(unix))]
@@ -682,8 +689,15 @@ async fn run_native_behind_workerd(
     )?;
 
     let (mut cmd, spawn_bin) = workerd_serve_command(&workerd_bin, &generated, root)?;
-    let (mut child, rpc_addr) =
-        spawn_and_find_bridge(&mut cmd, &spawn_bin, &generated.listen, known, rpc_listener).await?;
+    let (mut child, rpc_addr) = spawn_and_find_bridge(
+        &mut cmd,
+        &spawn_bin,
+        &generated.listen,
+        known,
+        rpc_listener,
+        &peer,
+    )
+    .await?;
     wait_for_bridge(&rpc_addr, &bridge_token)
         .await
         .context("workerd bridge /health did not become ready")?;
@@ -736,7 +750,7 @@ async fn run_native_behind_workerd(
 async fn mediate_native<R, W>(
     addr: BridgeAddr,
     token: String,
-    #[cfg(unix)] granted_unix: Option<std::os::unix::net::UnixListener>,
+    #[cfg(unix)] granted_unix: Option<WorkerdListener>,
     #[cfg(not(unix))] granted_tcp: Option<std::net::TcpListener>,
     guest_stdout: R,
     guest_stdin: W,
@@ -767,9 +781,7 @@ where
             let rpc_task = tokio::task::spawn_local(rpc);
             #[cfg(unix)]
             {
-                let std_listener = granted_unix.context("missing granted unix listener")?;
-                std_listener.set_nonblocking(true)?;
-                let listener = tokio::net::UnixListener::from_std(std_listener)?;
+                let listener = granted_unix.context("missing granted unix listener")?;
                 spawn_granted(listener, token, Rc::clone(&table));
             }
             #[cfg(not(unix))]
@@ -796,7 +808,7 @@ where
 async fn mediate_bridge(
     addr: BridgeAddr,
     token: String,
-    #[cfg(unix)] granted_unix: Option<std::os::unix::net::UnixListener>,
+    #[cfg(unix)] granted_unix: Option<WorkerdListener>,
     #[cfg(not(unix))] granted_tcp: Option<std::net::TcpListener>,
     capabilities: bookclerk_plugin_abi::PluginCapabilities,
     sockets_binding: String,
@@ -819,9 +831,7 @@ async fn mediate_bridge(
         .run_until(async move {
             #[cfg(unix)]
             {
-                let std_listener = granted_unix.context("missing granted unix listener")?;
-                std_listener.set_nonblocking(true)?;
-                let listener = tokio::net::UnixListener::from_std(std_listener)?;
+                let listener = granted_unix.context("missing granted unix listener")?;
                 spawn_granted(listener, token, Rc::clone(&table));
             }
             #[cfg(not(unix))]
@@ -939,6 +949,7 @@ async fn spawn_and_find_bridge(
     listen: &ListenSpec,
     known: Option<BridgeAddr>,
     rpc_listener: Option<RpcListener>,
+    peer: &WorkerdPeer,
 ) -> Result<(Child, BridgeAddr)> {
     #[cfg(unix)]
     if let Some(ref listener) = rpc_listener {
@@ -955,7 +966,9 @@ async fn spawn_and_find_bridge(
         cmd.arg("--control-fd=1");
     }
 
+    peer.clear();
     let mut child = spawn_workerd_process(cmd, spawn_bin)?;
+    peer.set(child.id());
     // workerd now owns the listening socket; close our copy after spawn.
     // (On Windows the listener type is uninhabited, so there is nothing to
     // close.)
@@ -990,15 +1003,17 @@ async fn start_isolate(
     known: Option<BridgeAddr>,
     rpc_listener: Option<RpcListener>,
     bridge_token: &str,
+    peer: &WorkerdPeer,
 ) -> Result<(Child, BridgeAddr)> {
     let started = std::time::Instant::now();
     let (mut child, rpc_addr) =
-        spawn_and_find_bridge(cmd, spawn_bin, listen, known, rpc_listener).await?;
+        spawn_and_find_bridge(cmd, spawn_bin, listen, known, rpc_listener, peer).await?;
     let spawned = started.elapsed();
     if let Err(err) = wait_for_bridge(&rpc_addr, bridge_token)
         .await
         .context("workerd bridge /health did not become ready")
     {
+        peer.clear();
         let _ = child.kill().await;
         let _ = child.wait().await;
         return Err(err);

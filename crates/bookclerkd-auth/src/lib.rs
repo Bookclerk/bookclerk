@@ -34,6 +34,7 @@ pub mod oidc_rp;
 pub mod oidc_verify;
 pub mod passkeys;
 pub mod password_reset;
+pub mod portal_gate;
 pub mod profile;
 pub mod recovery;
 pub mod recovery_codes;

@@ -782,6 +782,11 @@ async fn disconnecting_everywhere_withdraws_only_the_persons_links() {
             "{name}"
         );
 
+        let service = crate::CdmService::Default;
+        store
+            .ask_cdm_consent(SHAREABLE, "ana@example.com", &service)
+            .await
+            .unwrap();
         // Ana's own: her link goes, and the account with it.
         assert_eq!(
             withdraw_person_account(store, ana.id, SHAREABLE, "ana@example.com")
@@ -805,6 +810,8 @@ async fn disconnecting_everywhere_withdraws_only_the_persons_links() {
             .unwrap();
         assert_eq!(account.connection_status, "revoked", "{name}");
         assert!(!account.scan_enabled, "{name}");
+        let consent = store.cdm_consent(SHAREABLE, "ana@example.com").await;
+        assert!(consent.unwrap().is_none(), "{name}");
         assert!(
             secret_of(store, SHAREABLE, "ana@example.com")
                 .await

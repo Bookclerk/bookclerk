@@ -6,7 +6,7 @@ import {
   type Edition,
   type WorkDetail,
 } from "@/lib/api";
-import { storeEditionsOf, titleDetailFromWork } from "@/lib/titleDetail";
+import { listingStore, storeEditionsOf, titleDetailFromWork } from "@/lib/titleDetail";
 
 /**
  * An edition with one held listing.
@@ -177,6 +177,16 @@ describe("titleDetailFromWork", () => {
     );
     expect(older.asin).toBeNull();
     expect(older.isbn).toBeNull();
+  });
+
+  it("names a store by its id, never by a plugin key", () => {
+    const plugin_key = "path:file:///opt/plugins/libro";
+    expect(listingStore({ plugin_key, store: "libro-two" })).toBe("libro-two");
+    expect(listingStore({ plugin_key, store: null })).toBe("libro");
+    expect(listingStore({ plugin_key: "chirp" })).toBe("chirp");
+    expect(storeEditionsOf([{ plugin_key, product_id: "9" }])).toEqual([
+      { source: "libro", product_id: "9" },
+    ]);
   });
 
   it("names each store edition once, and at most sixteen", () => {

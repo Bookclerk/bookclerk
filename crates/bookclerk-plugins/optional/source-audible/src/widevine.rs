@@ -12,209 +12,19 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::cdm::WidevineCdm;
 use crate::error::{AudibleError, Result};
 use crate::options::Bitrate;
 use audible_rs::api::client::Client;
-use audible_rs::auth::Authenticator;
 use audible_rs::downloader::{
     self, download_cenc_to_file, request_drmlicense, request_widevine_license, Quality,
     WidevineGrant,
 };
-use audible_rs::widevine::{mpd, provider, Cdm, Device};
+use audible_rs::widevine::{mpd, Cdm};
 
 /// The spatial flag of every license request: Bookclerk never asks Audible
 /// for spatial audio.
 const STEREO_ONLY: bool = false;
-
-/// Amazon Android device type id required for Widevine drmlicense grants.
-const ANDROID_DEVICE_TYPE: &str = "A10KISP2GWF0E4";
-
-/// Classic Libation AudibleCdm endpoint — provisions a unique L3 `.wvd` per account.
-pub const DEFAULT_WIDEVINE_CDM_PROVIDER: &str =
-    "https://ollj0gz40d.execute-api.us-west-2.amazonaws.com/default/AudibleCdm";
-
-/// Loaded Widevine CDM client.
-pub struct WidevineCdm {
-    /// Initialized Widevine L3 device used to mint license challenges.
-    cdm: Cdm,
-}
-
-/// Resolve provider URL: `None` config → built-in Bookclerk AudibleCdm; empty/`off` → disabled.
-#[must_use]
-pub fn effective_cdm_provider(configured: Option<&str>) -> Option<&str> {
-    match configured {
-        None => Some(DEFAULT_WIDEVINE_CDM_PROVIDER),
-        Some(s) => {
-            let trimmed = s.trim();
-            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("off") {
-                None
-            } else {
-                Some(trimmed)
-            }
-        }
-    }
-}
-
-/// Resolve and load a bring-your-own `.wvd` device blob from local files.
-///
-/// This is a one-shot import path only (no `Accounts/`). Search order:
-/// 1. Explicit `output.widevine_cdm` path (absolute, or relative to `files_dir`)
-/// 2. `{files_dir}/widevine.wvd`
-///
-/// # Errors
-///
-/// Returns an error when the operation fails.
-pub fn load_widevine_cdm(
-    files_dir: &Path,
-    configured: Option<&Path>,
-) -> Result<(WidevineCdm, PathBuf)> {
-    let candidates = cdm_candidates(files_dir, configured);
-    let mut last_err = None;
-    for path in candidates {
-        if !path.exists() {
-            continue;
-        }
-        match load_cdm_at(&path) {
-            Ok(cdm) => return Ok((cdm, path)),
-            Err(err) => last_err = Some(err),
-        }
-    }
-    Err(last_err.unwrap_or_else(|| {
-        AudibleError::Widevine(
-            "no Widevine CDM (.wvd) found — set output.widevine_cdm in \
-             Settings → Files and names"
-                .into(),
-        )
-    }))
-}
-
-/// Load a bring-your-own Widevine CDM, or provision one from the classic
-/// Libation AudibleCdm provider.
-///
-/// Resolution order:
-/// 1. BYO `.wvd` file (`widevine_cdm` / `{files_dir}/widevine.wvd`)
-/// 2. A fresh L3 CDM from the provider, when `auth` is given and the
-///    provider is not disabled; nothing is persisted
-///
-/// Widevine drmlicense requires an **Android**-registered account. Spatial /
-/// Atmos (L1) remains unavailable.
-///
-/// # Arguments
-///
-/// * `files_dir` - Directory searched for `widevine.wvd`.
-/// * `configured` - Explicit `.wvd` path (absolute, or relative to `files_dir`).
-/// * `auth` - Account credentials for provisioning; `None` skips step 2.
-/// * `provider_url` - Provider override (`None` = default; empty / `off` = disabled).
-///
-/// # Returns
-///
-/// The loaded CDM and the path (or provider label) it came from.
-///
-/// # Errors
-///
-/// Returns [`AudibleError::Widevine`] when no BYO file loads and provisioning
-/// is disabled, not possible without `auth`, or fails.
-pub async fn ensure_widevine_cdm(
-    files_dir: &Path,
-    configured: Option<&Path>,
-    auth: Option<&Authenticator>,
-    provider_url: Option<&str>,
-) -> Result<(WidevineCdm, PathBuf)> {
-    let byo_err = match load_widevine_cdm(files_dir, configured) {
-        Ok(found) => return Ok(found),
-        Err(err) => err,
-    };
-    let Some(endpoint) = effective_cdm_provider(provider_url) else {
-        return Err(byo_err);
-    };
-    tracing::debug!(error = %byo_err, "no BYO Widevine CDM; provisioning via provider");
-    let Some(auth) = auth else {
-        return Err(AudibleError::Widevine(
-            "no Widevine CDM (.wvd) was supplied, and provisioning one needs the \
-             account's Audible credentials"
-                .into(),
-        ));
-    };
-    let wvd = provision_cdm_bytes_from_provider(auth, endpoint).await?;
-    let label = auth.customer_id().unwrap_or("audible");
-    tracing::info!(bytes = wvd.len(), "Widevine L3 CDM provisioned");
-    load_cdm_from_bytes(&wvd, label)
-}
-
-/// Provision a CDM from the remote AudibleCdm provider and return the raw `.wvd` bytes.
-async fn provision_cdm_bytes_from_provider(
-    auth: &Authenticator,
-    endpoint: &str,
-) -> Result<Vec<u8>> {
-    let device_type = auth.device_type().unwrap_or("unknown");
-    if device_type != ANDROID_DEVICE_TYPE {
-        return Err(AudibleError::Widevine(format!(
-            "Widevine L3 needs an Android-registered account (device_type={device_type:?}). \
-             Re-connect Audible from the Bookclerk Accounts UI"
-        )));
-    }
-    let signer = auth.signer().cloned().ok_or_else(|| {
-        AudibleError::Widevine(
-            "account has no signing material; re-connect Audible from the Bookclerk Accounts UI"
-                .into(),
-        )
-    })?;
-    let api_url = format!(
-        "https://api.audible.{}/1.0/account/information",
-        auth.locale().domain
-    );
-    let signed = tokio::task::spawn_blocking(move || {
-        signer.sign_request("GET", "/1.0/account/information", b"")
-    })
-    .await
-    .map_err(|err| AudibleError::Widevine(format!("CDM sign task failed: {err}")))?;
-
-    tracing::info!(endpoint, "provisioning Widevine L3 CDM from provider");
-    let wvd = provider::fetch_wvd(endpoint, &api_url, &signed)
-        .await
-        .map_err(|err| AudibleError::Widevine(format!("CDM provider failed: {err}")))?;
-    Device::from_wvd(&wvd).map_err(|err| {
-        AudibleError::Widevine(format!("CDM provider returned invalid .wvd: {err}"))
-    })?;
-    Ok(wvd)
-}
-
-/// Decode a `WidevineCdm` from raw `.wvd` bytes (no path; suitable for DB-loaded blobs).
-fn load_cdm_from_bytes(bytes: &[u8], label: &str) -> Result<(WidevineCdm, PathBuf)> {
-    let device = Device::from_wvd(bytes)
-        .map_err(|err| AudibleError::Widevine(format!("failed to parse CDM for {label}: {err}")))?;
-    let cdm = Cdm::from_device(&device)
-        .map_err(|err| AudibleError::Widevine(format!("failed to init CDM for {label}: {err}")))?;
-    Ok((WidevineCdm { cdm }, PathBuf::from(format!("<db:{label}>"))))
-}
-
-/// Candidate `.wvd` paths: configured (resolved against `files_dir`) then `widevine.wvd`.
-fn cdm_candidates(files_dir: &Path, configured: Option<&Path>) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    if let Some(path) = configured {
-        if path.is_absolute() {
-            out.push(path.to_path_buf());
-        } else {
-            out.push(files_dir.join(path));
-        }
-    }
-    out.push(files_dir.join("widevine.wvd"));
-    out
-}
-
-/// Reads a `.wvd` from disk and initializes a CDM; parse or I/O errors fail closed.
-fn load_cdm_at(path: &Path) -> Result<WidevineCdm> {
-    let bytes = std::fs::read(path).map_err(|err| {
-        AudibleError::Widevine(format!("failed to read CDM {}: {err}", path.display()))
-    })?;
-    let device = Device::from_wvd(&bytes).map_err(|err| {
-        AudibleError::Widevine(format!("failed to parse CDM {}: {err}", path.display()))
-    })?;
-    let cdm = Cdm::from_device(&device).map_err(|err| {
-        AudibleError::Widevine(format!("failed to init CDM {}: {err}", path.display()))
-    })?;
-    Ok(WidevineCdm { cdm })
-}
 
 /// Lowercase hex encoding of a KID or content key.
 fn hex_encode(bytes: &[u8]) -> String {
@@ -460,52 +270,6 @@ async fn fetch_text(url: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn no_cdm_and_provider_off_returns_the_byo_error() {
-        let dir = tempfile::tempdir().unwrap();
-        let Err(err) = ensure_widevine_cdm(dir.path(), None, None, Some("off")).await else {
-            panic!("expected an error without a CDM");
-        };
-        assert!(
-            err.to_string().contains("no Widevine CDM (.wvd) found"),
-            "{err}"
-        );
-    }
-
-    #[tokio::test]
-    async fn provisioning_without_credentials_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let Err(err) = ensure_widevine_cdm(dir.path(), None, None, None).await else {
-            panic!("expected an error without credentials");
-        };
-        assert!(matches!(err, AudibleError::Widevine(_)), "{err}");
-        assert!(err.to_string().contains("credentials"), "{err}");
-    }
-
-    #[test]
-    fn cdm_candidates_prefer_configured() {
-        let files = PathBuf::from("/data");
-        let configured = PathBuf::from("custom.wvd");
-        let list = cdm_candidates(&files, Some(&configured));
-        assert_eq!(list[0], PathBuf::from("/data/custom.wvd"));
-        assert!(list.iter().any(|p| p.ends_with("widevine.wvd")));
-        assert!(!list.iter().any(|p| p.ends_with("Accounts/alice.wvd")));
-    }
-
-    #[test]
-    fn provider_defaults_and_off() {
-        assert_eq!(
-            effective_cdm_provider(None),
-            Some(DEFAULT_WIDEVINE_CDM_PROVIDER)
-        );
-        assert_eq!(effective_cdm_provider(Some("off")), None);
-        assert_eq!(effective_cdm_provider(Some("")), None);
-        assert_eq!(
-            effective_cdm_provider(Some("https://example.test/cdm")),
-            Some("https://example.test/cdm")
-        );
-    }
 
     #[test]
     fn hex_roundtrip() {

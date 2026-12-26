@@ -39,6 +39,7 @@ use crate::auth::{
 use crate::oidc_verify::{
     apple_client_secret_jwt, github_verified_email, json_subject, verify_id_token, UpstreamProfile,
 };
+use bookclerkd_core::account_throttle::SignInAccount;
 use openidconnect::core::{CoreJwsSigningAlgorithm, CoreProviderMetadata};
 
 /// Maximum OIDC providers an operator may configure (enforced while deserializing).
@@ -1223,10 +1224,8 @@ pub async fn login_start(
         return Ok(too_many_requests(retry_after));
     }
     match start_authorize(&state, Some(&headers), q.provider.as_deref(), "login", None).await {
-        Ok(res) => {
-            auth.clear_login_failures(&client_key).await;
-            Ok(res)
-        }
+        // Starting a sign-in proves nothing, so the client's failures stay.
+        Ok(res) => Ok(res),
         Err(StatusCode::INTERNAL_SERVER_ERROR) => {
             if let Some(retry_after) = auth.record_login_failure(&client_key).await {
                 return Ok(too_many_requests(retry_after));
@@ -1482,10 +1481,11 @@ pub struct CallbackParams {
 #[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn callback_get(
     State(state): State<Arc<AppState>>,
+    ClientIp(client): ClientIp,
     headers: HeaderMap,
     Query(q): Query<CallbackParams>,
 ) -> Result<Response, StatusCode> {
-    finish_callback(&state, &headers, q).await
+    finish_callback(&state, &client, &headers, q).await
 }
 
 /// POST callback (Apple `form_post`); finishes the code exchange.
@@ -1521,13 +1521,22 @@ pub async fn callback_get(
 #[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn callback_post(
     State(state): State<Arc<AppState>>,
+    ClientIp(client): ClientIp,
     headers: HeaderMap,
     Form(form): Form<CallbackParams>,
 ) -> Result<Response, StatusCode> {
-    finish_callback(&state, &headers, form).await
+    finish_callback(&state, &client, &headers, form).await
 }
 
 /// Consumes one-time RP state, verifies tokens, then provisions or elevates.
+///
+/// # Arguments
+///
+/// * `state` - Daemon state.
+/// * `client` - The client's throttle key; a completed sign-in makes it
+///   known to the account.
+/// * `headers` - Request headers.
+/// * `q` - What the provider sent back.
 ///
 /// # Errors
 ///
@@ -1535,6 +1544,7 @@ pub async fn callback_post(
 #[doc(hidden)]
 pub async fn finish_callback(
     state: &AppState,
+    client: &str,
     headers: &HeaderMap,
     q: CallbackParams,
 ) -> Result<Response, StatusCode> {
@@ -1715,6 +1725,11 @@ pub async fn finish_callback(
             }
             let issued =
                 issue_portal_session(state, &library, &user, headers, "oidc_login").await?;
+            state
+                .auth_snapshot()
+                .await
+                .remember_sign_in_client(SignInAccount::User(user.id), client)
+                .await;
             if let Some(cookie) = issued.headers().get(header::SET_COOKIE).cloned() {
                 return Ok((
                     StatusCode::SEE_OTHER,

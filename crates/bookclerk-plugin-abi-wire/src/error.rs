@@ -143,6 +143,12 @@ impl<'de> Deserialize<'de> for PluginErrorCode {
 /// ([`PluginError::refresh_kept_elsewhere`]).
 pub const REFRESH_KEPT_ELSEWHERE: &str = "refresh_kept_elsewhere";
 
+/// `details.reason` of the `forbidden` error a storefront answers when a
+/// download needs an outside service that hands out Widevine device files
+/// and the account's owner has not allowed it
+/// ([`PluginError::cdm_service_not_allowed`]).
+pub const CDM_SERVICE_NOT_ALLOWED: &str = "cdm_service_not_allowed";
+
 /// RPC / plugin failure payload returned to the host.
 ///
 /// Wire shape: `{ "code": "…", "message": "…", "details"?: {…} }`. Display
@@ -350,6 +356,41 @@ impl PluginError {
                 == Some(REFRESH_KEPT_ELSEWHERE)
     }
 
+    /// The [`PluginErrorCode::Forbidden`] error a storefront answers when a
+    /// download needs a Widevine device file and the host sent no
+    /// `FetchOptions.widevineCdmProvider`: the account's owner has not
+    /// allowed the service, so nothing was sent to it and the host asks the
+    /// owner. `details.reason` is [`CDM_SERVICE_NOT_ALLOWED`].
+    ///
+    /// # Arguments
+    ///
+    /// * `message` - Human-readable explanation.
+    #[must_use]
+    pub fn cdm_service_not_allowed(message: impl Into<String>) -> Self {
+        let mut err = Self::new(PluginErrorCode::Forbidden, message);
+        err.details = Some(
+            std::iter::once((
+                String::from("reason"),
+                serde_json::Value::from(CDM_SERVICE_NOT_ALLOWED),
+            ))
+            .collect(),
+        );
+        err
+    }
+
+    /// True for a [`Self::cdm_service_not_allowed`] error: `forbidden` with
+    /// `details.reason` [`CDM_SERVICE_NOT_ALLOWED`].
+    #[must_use]
+    pub fn is_cdm_service_not_allowed(&self) -> bool {
+        self.code == PluginErrorCode::Forbidden
+            && self
+                .details
+                .as_ref()
+                .and_then(|d| d.get("reason"))
+                .and_then(serde_json::Value::as_str)
+                == Some(CDM_SERVICE_NOT_ALLOWED)
+    }
+
     /// Convenience for [`PluginErrorCode::PayloadTooLarge`].
     #[must_use]
     pub fn payload_too_large(message: impl Into<String>) -> Self {
@@ -554,6 +595,18 @@ impl<'de> Deserialize<'de> for PluginError {
 #[allow(clippy::missing_panics_doc)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cdm_service_not_allowed_is_forbidden_with_its_reason() {
+        let err = PluginError::cdm_service_not_allowed("ask the owner");
+        let wire = serde_json::to_value(&err).unwrap();
+        assert_eq!(wire["code"], "forbidden");
+        assert_eq!(wire["details"]["reason"], CDM_SERVICE_NOT_ALLOWED);
+        let back: PluginError = serde_json::from_value(wire).unwrap();
+        assert!(back.is_cdm_service_not_allowed());
+        assert!(!back.is_refresh_kept_elsewhere());
+        assert!(!PluginError::new(PluginErrorCode::Forbidden, "x").is_cdm_service_not_allowed());
+    }
 
     #[test]
     fn refresh_kept_elsewhere_is_unauthorized_with_its_reason() {

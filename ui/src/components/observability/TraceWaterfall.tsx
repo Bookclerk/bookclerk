@@ -1,8 +1,10 @@
 import { Fragment, useState } from "react";
 import { AlertTriangle, ChevronDown, ChevronRight } from "lucide-react";
 import { ResultsTable } from "@/components/observability/ResultsTable";
+import { usePluginNames } from "@/components/usePluginNames";
 import type { ObservabilityTraceResponse } from "@/lib/api";
 import { attributeRows, formatMs, layoutTrace, project } from "@/lib/observability";
+import { namePluginKeys, pluginLabel } from "@/lib/pluginNames";
 import { cn } from "@/lib/utils";
 
 /** The columns of a trace's log lines the page shows. */
@@ -23,6 +25,7 @@ export function TraceWaterfall({
   trace: ObservabilityTraceResponse;
 }) {
   const [open, setOpen] = useState<string | null>(null);
+  const names = usePluginNames();
   const layout = layoutTrace(trace.spans);
   const errors = layout.spans.filter((span) => span.status === "error").length;
   return (
@@ -122,23 +125,27 @@ export function TraceWaterfall({
                   <dl className="grid grid-cols-[minmax(5rem,auto)_minmax(0,1fr)] gap-x-4 gap-y-1 px-3.5 pb-4 pt-1 text-[0.9375rem]/5.5 text-ink [overflow-wrap:anywhere] md:pl-11">
                     <dt className="text-ink/70">Started</dt>
                     <dd>{formatMs(span.offsetMs)} into the trace</dd>
-                    {span.where ? (
+                    {span.service || span.plugin ? (
                       <>
                         <dt className="text-ink/70">Ran in</dt>
-                        <dd>{span.where}</dd>
+                        <dd>
+                          {[span.service, span.plugin && pluginLabel(span.plugin, names)]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </dd>
                       </>
                     ) : null}
                     <dt className="text-ink/70">Status</dt>
                     <dd>
                       {span.status || "unset"}
-                      {span.message ? `: ${span.message}` : ""}
+                      {span.message ? `: ${namePluginKeys(span.message, names)}` : ""}
                     </dd>
                     <dt className="text-ink/70">Span id</dt>
                     <dd className="font-mono">{span.id}</dd>
                     {attributeRows(span.attributes).map(([key, value]) => (
                       <Fragment key={key}>
                         <dt className="font-mono text-ink/70">{key || "Attributes"}</dt>
-                        <dd className="font-mono">{value}</dd>
+                        <dd className="font-mono">{namePluginKeys(value, names)}</dd>
                       </Fragment>
                     ))}
                   </dl>

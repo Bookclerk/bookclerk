@@ -4124,8 +4124,12 @@ pub struct FetchOptions {
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub widevine_cdm_path: Option<String>,
-    /// Remote L3 CDM provider URL; empty means the classic default, `off`
-    /// disables remote provisioning.
+    /// The outside service that may hand out a Widevine device file for this
+    /// account: `default` for the one the plugin knows, or the service's URL.
+    /// Sent only once the account's owner allowed that service. Empty means they
+    /// have not: send nothing to any service, and when the download needs a file
+    /// fail with `forbidden` and `details.reason = "cdm_service_not_allowed"`;
+    /// the host then asks the owner. `off` means the operator turned it off.
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub widevine_cdm_provider: Option<String>,

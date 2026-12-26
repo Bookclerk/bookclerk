@@ -96,12 +96,18 @@ fn internal(err: impl std::fmt::Display) -> PluginError {
 
 /// The plugin error for a failed `fetchTitle`: `rateLimited` (with no
 /// retry time, so the host applies the declared `cooldown_seconds`) when
-/// Audible is throttling the account, otherwise internal.
+/// Audible is throttling the account, `forbidden` with its reason when the
+/// owner must allow the Widevine device service first, otherwise internal.
 fn fetch_error(err: bookclerk_plugin_source_audible::AudibleError) -> PluginError {
     if err.is_throttled() {
         PluginError::rate_limited(err.to_string(), None)
     } else if err.is_refresh_kept_elsewhere() {
         PluginError::refresh_kept_elsewhere(err.to_string())
+    } else if matches!(
+        err,
+        bookclerk_plugin_source_audible::AudibleError::CdmServiceNotAllowed
+    ) {
+        PluginError::cdm_service_not_allowed(err.to_string())
     } else {
         internal(err)
     }

@@ -63,7 +63,8 @@ tempfile = "3"
 bookclerk-config = { path = "../crates/bookclerk-config" }
 bookclerk-intake = { path = "../crates/bookclerk-intake" }
 bookclerk-audible-catalog = { path = "../crates/bookclerk-audible-catalog" }
-# audible_decrypt drives the Audible plugin's progressive decrypt passes.
+# audible_decrypt drives the Audible plugin's progressive decrypt passes,
+# widevine_device its check of provisioned Widevine device files.
 bookclerk-plugin-source-audible = { path = "../crates/bookclerk-plugins/optional/source-audible" }
 bookclerk-library = { path = "../crates/bookclerk-library" }
 bookclerk-search = { path = "../crates/bookclerk-search" }
@@ -986,6 +987,13 @@ bench = false
 [[bin]]
 name = "audible_decrypt"
 path = "fuzz_targets/audible_decrypt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "widevine_device"
+path = "fuzz_targets/widevine_device.rs"
 test = false
 doc = false
 bench = false
