@@ -959,7 +959,8 @@ Vested prints are published as a set of their own, under `fingerprints/`
 and `postings/`, with the manifest `fingerprints/manifest.json`. The set
 grows in layers: a run of the fold that finds newly vested prints writes
 one layer and never changes an older one, so every file but the manifest
-is written once and cached for good.
+is written once and cached for good. Layers are few because they are
+[merged](#merging-layers).
 
 A layer has three kinds of file:
 
@@ -976,6 +977,13 @@ A layer has three kinds of file:
 - `fingerprints/prints/<digest>` is the print itself, the bytes that were
   uploaded. It is not under a layer, because a print is indexed once.
 
+Readers treat these files as downloads, not as their own output. Row
+counts and page sizes are checked before anything is sized by them, and
+pages are unpacked by the Worker's own Snappy decoder (`snappy.ts`),
+which checks every length in a stream: the Parquet library's decoder
+does not, and a damaged page of a few hundred bytes kept it busy for
+seconds.
+
 Silence is left out of the postings. Chromaprint gives it one hash
 (627964279), which was 0.13 percent of all postings over 993 measured
 books and says nothing about which book a clip is from.
@@ -985,7 +993,10 @@ books and says nothing about which book a clip is from.
 1. Takes a lease from the `CatalogClaims` object, for 15 minutes. B2
    cannot refuse a second writer of the manifest, so only the run that
    holds the lease may replace it. Unlike a claim, a lease ends, so a run
-   that died does not block the next.
+   that died does not block the next. A run gives the lease up when it is
+   done. Before it replaces the manifest it renews the lease, which the
+   object refuses when another run has taken it since: the run then
+   leaves the manifest alone, even if that other run has finished.
 2. Removes asks that lapsed more than an hour ago.
 3. Reads the queue of subjects that are due, 900 at a time, and applies
    the vesting rule to each. The intake queues a subject in the same
@@ -1026,11 +1037,72 @@ row lists at most 256 subjects, and a print with more gets further rows
 in later layers. The intake keeps its rows: witnesses still bound what a
 subject and a key may add, and still answer `counted`.
 
-Every read looks in each layer, so the manifest names at most 16. The
-fold stops adding layers there. Merging small layers into larger ones is
-the next step, and until it is built the set holds what 16 runs
-published. That is enough to build and test against and not to serve
-from, which is one reason nothing here is deployed.
+Every read looks in each layer, so the manifest names at most 16, and the
+fold stops adding layers there.
+
+### Merging layers
+
+Layers are merged so that they stay few (`fingerprint-merge.ts`). The
+merge runs after each fold and every ten minutes between folds, under the
+fold's lease.
+
+**Which layers.** A layer's tier is set by its postings: below about 4
+million is tier 0, and each tier above holds four times more. When a tier
+has four layers that no merge names, its oldest layers (up to eight) are
+merged into one. Small layers so become one layer of the same tier or the
+next, and a posting is rewritten once for each tier it rises through, not
+once for each fold. The manifest records each layer's postings for this.
+
+**How.** A merge is more work than one run may do, so the manifest
+records it and each run takes it further:
+
+1. Starting a merge writes the new layer's prints file from its sources'
+   prints files. A print that several sources list becomes one row with
+   the subjects of all of them. The new layer is named `m` and the
+   manifest's sequence, which then rises, so no two layers share a name.
+2. Each run writes the next postings files of the new layer, one shard at
+   a time: it reads the source shards that cover the shard, changes print
+   numbers to rows of the new prints file, sorts, drops a posting two
+   sources both hold and writes the file. The new layer has as many shard
+   bits as its postings call for and never fewer than a source has, so
+   one shard of the output reads one shard of each source. A run stops
+   after about 4 million postings and records which shards are written.
+   The smallest merge goes first, and up to four are recorded at once.
+3. When every shard is written, the run puts the new layer in the
+   manifest where its oldest source stood and moves the sources to a
+   list of retired layers. A reader sees the sources or the new layer,
+   never both.
+4. A retired layer's files are deleted an hour later, at most 500 files a
+   run. Readers hold a manifest for five minutes, so none still reads
+   them.
+
+A run that dies loses only what it had not recorded: the next run writes
+the same files again, with the same bytes, because a merge's name fixes
+its sources. Source files are read whole and checked as they are read
+(rising digests, hashes inside the shard, print numbers the layer has),
+and a merge whose sources are missing or do not match the manifest stops
+with an error rather than publish a layer that answers less.
+
+A merged row keeps at most 256 subjects, the first in order. A print
+with more keeps them all in the intake's record of what was published;
+answers list at most 64 and say when there are more.
+
+**What this does not reach.** The merge runs in the Worker, so it is
+bounded by what a run can hold and do:
+
+- A merged shard is sorted in memory, so a merge is planned only while
+  its layer would average at most about a million postings a shard, 4.3
+  billion postings in all (about 15,000 ten-hour editions). Layers past
+  that are left as they are, and once they fill the manifest the fold
+  stops. A set that large needs its top layers rebuilt outside the
+  Worker, by a job like the imports, which is not built.
+- A prints file is read whole, which the bucket reader allows up to 64
+  MB.
+- A run's time for 4 million postings is not measured on Workers, only
+  in tests with small layers. The bound is one constant.
+
+The fold publishes at most 3 million hashes an hour and the merge keeps
+pace with that. Nothing here is deployed.
 
 Alternatives considered:
 

@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "sequence": 9,
+  "layers": [
+    {
+      "name": "m00000002",
+      "printsSize": 61000,
+      "prints": 150,
+      "bits": 1,
+      "shards": [70100, 68050],
+      "postings": 27000
+    },
+    {
+      "name": "l00000006",
+      "printsSize": 48211,
+      "prints": 120,
+      "bits": 1,
+      "shards": [90412, 0],
+      "postings": 18000
+    },
+    {
+      "name": "l00000007",
+      "printsSize": 9120,
+      "prints": 7,
+      "bits": 2,
+      "shards": [1200, 0, 977, 4096],
+      "postings": 1300
+    }
+  ],
+  "merges": [
+    {
+      "name": "m00000008",
+      "sources": ["l00000006", "l00000007"],
+      "printsSize": 55100,
+      "prints": 126,
+      "bits": 2,
+      "shards": [40100, 39800],
+      "postings": 9700
+    }
+  ],
+  "retired": [
+    { "name": "l00000000", "at": 1800000000, "printsSize": 30100, "bits": 1, "shards": [0, 51000] },
+    { "name": "l00000001", "at": 1800000000, "printsSize": 0, "bits": 1, "shards": [0, 0] }
+  ]
+}

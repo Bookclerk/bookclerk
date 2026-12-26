@@ -16,7 +16,7 @@ plugin. The design is in the
 
 | File                         | What it does                                                                                              |
 | ---------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `worker.ts`                  | The Worker: health check, `robots.txt`, sign-in, the batched lookup, autocomplete, records, vectors, facts, MCP, fingerprint intake, the fingerprint lookup and match, and the hourly fold |
+| `worker.ts`                  | The Worker: health check, `robots.txt`, sign-in, the batched lookup, autocomplete, records, vectors, facts, MCP, fingerprint intake, the fingerprint lookup and match, the hourly fold and the merge of its layers |
 | `access.ts`                  | Signed access tokens and their tiers                                                                      |
 | `session.ts`                 | Sign-in: sans-IO parser, proof of work and signature check behind the tokens the `catalog` plugin gets             |
 | `contributor.ts` | Contributor keys: registration with a minute of work, and the signing headers every contribution carries |
@@ -25,7 +25,9 @@ plugin. The design is in the
 | `intake.ts` | The intake database: registered keys, asks, witnesses, comparison verdicts and the vesting rule |
 | `migrations/` | The intake database's schema (D1), and the fold's bookkeeping |
 | `fingerprint-files.ts` | The published fingerprint set: prints files, postings files and the manifest that names their layers |
+| `snappy.ts` | Snappy decoding for pages of the fingerprint files, with every length checked |
 | `fingerprint-fold.ts` | The fold: publishes newly vested prints from the intake as one layer, under a lease |
+| `fingerprint-merge.ts` | The merge: rewrites small layers of the fingerprint set as larger ones, a few shards a run |
 | `fingerprint-match.ts` | Reads of the fingerprint set: prints by digest prefix, and the print a clip of audio is from |
 | `plugin-contract.test.ts`    | The `catalog` plugin's client against this Worker, and the answers its unit tests replay                           |
 | `lookup-request.ts`          | Sans-IO parser for lookup request bodies                                                                  |

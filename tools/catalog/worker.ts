@@ -45,6 +45,7 @@ import {
   parseFingerprintManifest,
   type FingerprintManifest,
 } from "./fingerprint-files.ts";
+import { mergeFingerprints, type MergeResult } from "./fingerprint-merge.ts";
 import {
   FOLD_LEASE,
   FOLD_LEASE_SECONDS,
@@ -110,6 +111,12 @@ export const MATCH_PATH = `${BASE_PATH}/v1/fingerprints/match`;
 
 /** The cron in wrangler.toml that runs the fingerprint fold, every hour. */
 export const FOLD_CRON = "17 * * * *";
+
+/**
+ * The cron that merges layers of the published fingerprint set between
+ * folds, as wrangler.toml spells it: every ten minutes from 2 past.
+ */
+export const MERGE_CRON = "2-52/10 * * * *";
 
 /** Seconds a manifest is trusted before it is read again. */
 const MANIFEST_TTL = 300;
@@ -877,6 +884,38 @@ async function matchFingerprint(request: Request, env: Env, deps: Deps): Promise
 }
 
 /**
+ * The fold's lease as one run holds it.
+ *
+ * @param env - Bindings; the claims object must be bound.
+ * @param deps - The clock.
+ * @param holder - A name for this run, which no other run uses.
+ * @returns `take`, which takes the lease the first time it is called and
+ *   after that only renews it, so a run whose lease ended while another
+ *   run came and went does not write over that run's manifest; and
+ *   `release`, which gives the lease up so the next run need not wait for
+ *   it to end. Undefined when the claims object is not bound.
+ */
+function foldLease(
+  env: Env,
+  deps: Pick<Deps, "now">,
+  holder: string,
+): { take: () => Promise<boolean>; release: () => Promise<void> } | undefined {
+  if (env.CLAIMS === undefined) return undefined;
+  const claims = env.CLAIMS.getByName("claims");
+  let taken = false;
+  return {
+    take: async () => {
+      if (taken) return claims.renew(FOLD_LEASE, holder, deps.now(), FOLD_LEASE_SECONDS);
+      taken = await claims.lease(FOLD_LEASE, holder, deps.now(), FOLD_LEASE_SECONDS);
+      return taken;
+    },
+    release: async () => {
+      if (taken) await claims.renew(FOLD_LEASE, holder, deps.now(), 0);
+    },
+  };
+}
+
+/**
  * Runs the fingerprint fold once, under its lease.
  *
  * @param env - Bindings; the intake database and the claims object must be bound.
@@ -889,15 +928,40 @@ export async function runFold(
   deps: Pick<Deps, "bucket" | "now">,
   holder: string,
 ): Promise<FoldResult | undefined> {
-  if (env.INTAKE === undefined || env.CLAIMS === undefined) return undefined;
-  const claims = env.CLAIMS.getByName("claims");
-  const now = deps.now();
-  return foldFingerprints({
-    db: env.INTAKE,
-    bucket: deps.bucket,
-    now,
-    lease: () => claims.lease(FOLD_LEASE, holder, deps.now(), FOLD_LEASE_SECONDS),
-  });
+  const lease = foldLease(env, deps, holder);
+  if (env.INTAKE === undefined || lease === undefined) return undefined;
+  try {
+    return await foldFingerprints({
+      db: env.INTAKE,
+      bucket: deps.bucket,
+      now: deps.now(),
+      lease: lease.take,
+    });
+  } finally {
+    await lease.release();
+  }
+}
+
+/**
+ * Runs the merge of fingerprint layers once, under the fold's lease.
+ *
+ * @param env - Bindings; the claims object must be bound.
+ * @param deps - The bucket and the clock.
+ * @param holder - A name for this run, which no other run uses.
+ * @returns What the run did, or undefined when the binding is missing.
+ */
+export async function runMerge(
+  env: Env,
+  deps: Pick<Deps, "bucket" | "now">,
+  holder: string,
+): Promise<MergeResult | undefined> {
+  const lease = foldLease(env, deps, holder);
+  if (lease === undefined) return undefined;
+  try {
+    return await mergeFingerprints({ bucket: deps.bucket, now: deps.now(), lease: lease.take });
+  } finally {
+    await lease.release();
+  }
 }
 
 /** The POST routes, by path. */
@@ -1031,9 +1095,12 @@ export default {
   // a start while a run is going, apart from giving a run whose ticks
   // stopped a new one.
   async scheduled(controller: ScheduledController, env: Env): Promise<void> {
-    // The hourly cron folds vested fingerprints into the published set.
-    if (controller.cron === FOLD_CRON) {
-      await runFold(env, deployedDeps(env), crypto.randomUUID());
+    // The hourly cron folds vested fingerprints into the published set,
+    // and it and the ten-minute cron merge that set's layers.
+    if (controller.cron === FOLD_CRON || controller.cron === MERGE_CRON) {
+      const deps = deployedDeps(env);
+      if (controller.cron === FOLD_CRON) await runFold(env, deps, crypto.randomUUID());
+      await runMerge(env, deps, crypto.randomUUID());
       return;
     }
     if (env.WIKIDATA_IMPORT === undefined) return;
