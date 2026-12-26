@@ -24,9 +24,21 @@ import {
   MAX_SESSION_BODY,
   parseSessionRequest,
   SESSION_SECONDS,
+  base64Url,
   sessionFailure,
   sessionKeyId,
 } from "./session.ts";
+import {
+  KEY_HEADER,
+  parseSignedHeaders,
+  registrationFailure,
+  SIGNATURE_HEADER,
+  signedFailure,
+  TIME_HEADER,
+} from "./contributor.ts";
+import { MAX_OFFER_BODY, parseOfferRequest } from "./fingerprint-offer.ts";
+import { answerOffers, registerKey, registeredDay, takePrint } from "./intake.ts";
+import { MAX_PRINT_BODY, parsePrint } from "./prints.ts";
 import { MAX_MCP_BODY, parseMcpRequest } from "./mcp-request.ts";
 import { answerMcp } from "./mcp-server.ts";
 import type { WikidataImport } from "./wikidata-import.ts";
@@ -68,6 +80,15 @@ export const FACTS_PATH = `${BASE_PATH}/v1/facts`;
 /** Path of the MCP endpoint. */
 export const MCP_PATH = `${BASE_PATH}/mcp`;
 
+/** Path of contributor key registration, a POST route that takes no token. */
+export const KEYS_PATH = `${BASE_PATH}/v1/keys`;
+
+/** Path of fingerprint offers, signed by a registered key. */
+export const OFFER_PATH = `${BASE_PATH}/v1/fingerprints/offer`;
+
+/** Path of fingerprint uploads, signed by a registered key. */
+export const PRINTS_PATH = `${BASE_PATH}/v1/fingerprints`;
+
 /** Seconds a manifest is trusted before it is read again. */
 const MANIFEST_TTL = 300;
 
@@ -89,6 +110,11 @@ export interface Env extends BucketEnv {
   readonly LIMIT_STEWARD: RateLimiter;
   /** The Wikidata import's object, bound where the import is deployed. */
   readonly WIKIDATA_IMPORT?: DurableObjectNamespace<WikidataImport>;
+  /**
+   * The intake database (migrations/), bound where contributions are
+   * taken. Without it the contribution routes answer 503.
+   */
+  readonly INTAKE?: D1Database;
 }
 
 /** The Wikidata dump each scheduled run reads. */
@@ -572,12 +598,144 @@ async function session(request: Request, env: Env, deps: Deps): Promise<Response
   return json({ token, tier, expires_in: SESSION_SECONDS }, 200);
 }
 
+/**
+ * Registers a contributor key (contributor.ts). The request carries no
+ * token, so what holds it back is the minute of work each one needs and the
+ * zone's rate limit.
+ *
+ * @param request - The POST request.
+ * @param env - Bindings.
+ * @param deps - The clock.
+ * @returns The response: the key's id.
+ */
+async function registerContributor(request: Request, env: Env, deps: Deps): Promise<Response> {
+  if (env.INTAKE === undefined) return json({ error: "closed" }, 503);
+  const body = await jsonBody(request, MAX_SESSION_BODY);
+  if (body instanceof Response) return body;
+  const parsed = parseSessionRequest(body);
+  if (!parsed.ok) return json({ error: parsed.reason }, 400);
+  const now = deps.now();
+  const { origin, pathname } = new URL(request.url);
+  const failure = await registrationFailure(`${origin}${pathname}`, parsed.request, now);
+  if (failure !== undefined) return json({ error: failure }, 403);
+  const key = await sessionKeyId(parsed.request.publicKey);
+  await registerKey(env.INTAKE, key, parsed.request.key, now);
+  return json({ key }, 200);
+}
+
+/** A contribution whose key is registered and whose signature holds. */
+interface Contribution {
+  /** The intake database. */
+  readonly db: D1Database;
+  /** The signing key's id. */
+  readonly key: string;
+  /** The body's bytes. */
+  readonly body: Uint8Array<ArrayBuffer>;
+  /** SHA-256 of the body, 43 base64url characters. */
+  readonly digest: string;
+}
+
+/**
+ * Reads a signed contribution: checks its headers, that its key is
+ * registered, its size, its signature over the body, and the key's rate
+ * limit. The key is looked up before the body is read, so an unregistered
+ * sender's bytes are never buffered.
+ *
+ * @param request - The POST request.
+ * @param env - Bindings.
+ * @param now - Current time, whole seconds since the Unix epoch.
+ * @param type - The content type the route takes.
+ * @param cap - Longest body accepted, in bytes.
+ * @returns The contribution, or the refusal to send.
+ */
+async function contribution(
+  request: Request,
+  env: Env,
+  now: number,
+  type: string,
+  cap: number,
+): Promise<Contribution | Response> {
+  if (env.INTAKE === undefined) return json({ error: "closed" }, 503);
+  if (!(request.headers.get("content-type") ?? "").startsWith(type))
+    return reply(`expected ${type}\n`, 415);
+  const parsed = parseSignedHeaders({
+    key: request.headers.get(KEY_HEADER),
+    at: request.headers.get(TIME_HEADER),
+    signature: request.headers.get(SIGNATURE_HEADER),
+  });
+  if (!parsed.ok) return json({ error: parsed.reason }, 400);
+  const key = await sessionKeyId(parsed.request.publicKey);
+  if ((await registeredDay(env.INTAKE, key)) === undefined)
+    return json({ error: "unregistered" }, 403);
+  const declared = Number(request.headers.get("content-length") ?? "0");
+  if (declared > cap) return reply("body too large\n", 413);
+  const body = await readCappedBytes(request, cap);
+  if (body === undefined) return reply("body too large\n", 413);
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", body));
+  const { origin, pathname } = new URL(request.url);
+  const failure = await signedFailure(`${origin}${pathname}`, parsed.request, digest, now);
+  if (failure !== undefined) return json({ error: failure }, 403);
+  // Counted only once the signature holds, so nobody else can use up a
+  // key's allowance by naming it.
+  const { success } = await env.LIMIT_CONTRIBUTOR.limit({ key });
+  if (!success) return reply("rate limit reached\n", 429, { "retry-after": "60" });
+  return { db: env.INTAKE, key, body, digest: base64Url(digest) };
+}
+
+/**
+ * Answers fingerprint offers: which prints the catalog wants sent
+ * (fingerprint-offer.ts, intake.ts).
+ *
+ * @param request - The POST request.
+ * @param env - Bindings.
+ * @param deps - The clock.
+ * @returns The response: one answer per offer, in order.
+ */
+async function offerFingerprints(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const now = deps.now();
+  const sent = await contribution(request, env, now, "application/json", MAX_OFFER_BODY);
+  if (sent instanceof Response) return sent;
+  const parsed = parseOfferRequest(new TextDecoder().decode(sent.body));
+  if (!parsed.ok) return json({ error: parsed.reason }, 400);
+  return json({ answers: await answerOffers(sent.db, sent.key, parsed.offers, now) }, 200);
+}
+
+/**
+ * Takes an uploaded print the catalog asked for (prints.ts, intake.ts).
+ *
+ * @param request - The POST request, its body the print's bytes.
+ * @param env - Bindings.
+ * @param deps - The bucket and the clock.
+ * @returns The response: 200 once the print is held, 409 when no open ask
+ *   of the key names it.
+ */
+async function uploadFingerprint(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const now = deps.now();
+  const sent = await contribution(request, env, now, "application/octet-stream", MAX_PRINT_BODY);
+  if (sent instanceof Response) return sent;
+  const parsed = parsePrint(sent.body);
+  if (!parsed.ok) return json({ error: parsed.reason }, 400);
+  const taken = await takePrint(
+    sent.db,
+    deps.bucket,
+    sent.key,
+    sent.digest,
+    sent.body,
+    parsed.hashes,
+    now,
+  );
+  return taken ? json({ accepted: true }, 200) : json({ error: "not_asked" }, 409);
+}
+
 /** The POST routes, by path. */
 const POST_ROUTES: ReadonlyMap<
   string,
   (request: Request, env: Env, deps: Deps) => Promise<Response>
 > = new Map([
   [SESSION_PATH, session],
+  [KEYS_PATH, registerContributor],
+  [OFFER_PATH, offerFingerprints],
+  [PRINTS_PATH, uploadFingerprint],
   [LOOKUP_PATH, lookup],
   [NAMES_PATH, names],
   [RECORDS_PATH, records],
@@ -587,15 +745,18 @@ const POST_ROUTES: ReadonlyMap<
 ]);
 
 /**
- * Reads a request body as text, stopping once it passes a cap, so a body
- * without a Content-Length is never buffered whole.
+ * Reads a request body, stopping once it passes a cap, so a body without a
+ * Content-Length is never buffered whole.
  *
  * @param request - The request.
  * @param cap - Most bytes read.
- * @returns The body, or undefined when it is longer than cap.
+ * @returns The body's bytes, or undefined when it is longer than cap.
  */
-export async function readCapped(request: Request, cap: number): Promise<string | undefined> {
-  if (request.body === null) return "";
+export async function readCappedBytes(
+  request: Request,
+  cap: number,
+): Promise<Uint8Array<ArrayBuffer> | undefined> {
+  if (request.body === null) return new Uint8Array(0);
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
   let length = 0;
@@ -609,13 +770,25 @@ export async function readCapped(request: Request, cap: number): Promise<string 
     }
     chunks.push(value);
   }
-  const bytes = new Uint8Array(length);
+  const whole = new Uint8Array(length);
   let at = 0;
   for (const chunk of chunks) {
-    bytes.set(chunk, at);
+    whole.set(chunk, at);
     at += chunk.length;
   }
-  return new TextDecoder().decode(bytes);
+  return whole;
+}
+
+/**
+ * Reads a request body as text, stopping once it passes a cap.
+ *
+ * @param request - The request.
+ * @param cap - Most bytes read.
+ * @returns The body, or undefined when it is longer than cap.
+ */
+export async function readCapped(request: Request, cap: number): Promise<string | undefined> {
+  const bytes = await readCappedBytes(request, cap);
+  return bytes === undefined ? undefined : new TextDecoder().decode(bytes);
 }
 
 /** The deployed dependencies this isolate built, by bucket settings. */
