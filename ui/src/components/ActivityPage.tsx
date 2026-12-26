@@ -365,7 +365,7 @@ export function ActivityPage({ onLogout, nav }: { onLogout: () => void; nav: App
           >
             Cancel
           </Button>
-        ) : retry && !job.superseded ? (
+        ) : retry && !job.superseded && (acquires || retry.action === "scan") ? (
           <Button
             type="button"
             variant="secondary"
@@ -464,7 +464,9 @@ export function ActivityPage({ onLogout, nav }: { onLogout: () => void; nav: App
                   nav.onNavigate("library");
                 }}
               />
-              <Stat value={storeLabel(status.storage_backend)} label="storage" />
+              {acquires ? (
+                <Stat value={storeLabel(status.storage_backend)} label="storage" />
+              ) : null}
             </ul>
           ) : null}
           {snapshot ? (
