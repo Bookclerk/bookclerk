@@ -24,6 +24,9 @@ thiserror.workspace = true
 url.workspace = true
 zeroize = { workspace = true, features = ["serde"] }
 utoipa.workspace = true
+# WebAuthn's wire types alone, for the passkey answers a request carries;
+# the same crate webauthn-rs verifies them with.
+webauthn-rs-proto.workspace = true
 
 [dev-dependencies]
 rand.workspace = true

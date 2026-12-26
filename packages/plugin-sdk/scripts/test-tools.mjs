@@ -585,7 +585,9 @@ for (const triggers of [
   try {
     envPropertiesFor(queue);
   } catch (err) {
-    typesRefused = String(err.message).includes("rename it so the generated Env compiles");
+    typesRefused = String(err.message).includes(
+      "binding `SOCKETS` is a SocketsBinding on BookclerkEnv; rename it so the generated Env compiles",
+    );
   }
   if (!typesRefused) {
     console.error("FAIL types wrote a SOCKETS queue that cannot compile");

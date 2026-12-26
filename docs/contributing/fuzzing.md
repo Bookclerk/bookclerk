@@ -1509,9 +1509,9 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   `ttl_secs` (whole numbers or `null`), `label` (a string) and `step_up` (a
   second factor or `null`). A second factor is `method` `totp` with exactly
   `code`, a string, or `method` `passkey` with exactly `challenge_id`, a
-  string, and `credential`. The parsed values equal the ones written, and
-  the second factor's `Debug` text shows no code or credential. The shared
-  oracle is `fuzz/oracles/branch_confirm_request.rs`, replayed from
+  string, and `credential`, an object WebAuthn's own type reads. The parsed
+  values equal the ones written, and the second factor's `Debug` text shows
+  no code or credential. The shared oracle is `fuzz/oracles/branch_confirm_request.rs`, replayed from
   `bookclerk-node-proto`.
 - **`patron_link_request`**: the first byte picks the body (`l` for
   start or unlink, `c` for the callback), checked against the body read
@@ -2068,8 +2068,9 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   address is never refused. A link is `token`, exactly 64 lowercase hex
   characters. A finish body carries `token` and `password` (1 to 1024
   bytes once trimmed), and at most one of `totp_code` (six digits) and
-  `passkey` (exactly `challenge_id`, 1 to 64 printable ASCII bytes, and an
-  object `credential`), `null` counting as absent; the parsed values equal
+  `passkey` (exactly `challenge_id`, 1 to 64 printable ASCII bytes, and
+  `credential`, an object WebAuthn's own type reads, with no key written
+  twice at any depth), `null` counting as absent; the parsed values equal
   the ones written. A recovery body is exactly `token` and `password`,
   read as in a finish body, and a cancel body is one `token`, as for a
   link. A policy body is exactly `member_delay_days` and

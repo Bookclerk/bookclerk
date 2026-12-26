@@ -668,7 +668,7 @@ pub async fn post_password_reset_finish(
                 user.id,
                 RESET_PASSKEY_KIND,
                 challenge_id,
-                credential.clone(),
+                credential.credential(),
             )
             .await
             {

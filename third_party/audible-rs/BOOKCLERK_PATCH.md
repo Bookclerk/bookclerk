@@ -89,6 +89,9 @@ This vendored tree is identical to the pinned upstream revision except:
 14. `BufferedResponse::finished` marks the answer that ends the browser's
     part (the page shown once the authorization code was captured), so the
     plugin can tell the Bookclerk host to serve its own finish page.
+15. The login page's checkbox attributes come from a small `checked_attr`
+    helper that takes the flag's value, so CodeQL no longer reads the page
+    as carrying a user name. The page is unchanged.
 
 Re-vendor when bumping the `audible-rs` git rev in the workspace
 `Cargo.toml`, then re-apply these patches.

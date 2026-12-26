@@ -1782,7 +1782,7 @@ async fn verify_step_up(
             user.id,
             BRANCH_STEP_UP_KIND,
             &challenge_id,
-            credential,
+            credential.credential(),
         )
         .await
         .is_ok(),
