@@ -1426,6 +1426,32 @@ mod tests {
         }
     }
 
+    /// A refused background upload leaves the way free for the next one.
+    #[test]
+    fn a_refused_background_report_frees_the_upload_slot() {
+        let (addr, server) = serve_once(
+            "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                .into(),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let handle = DiagnosticsHandle::new(
+            DiagnosticsConfig {
+                share_reports: true,
+                collector_url: format!("http://{addr}"),
+                ..DiagnosticsConfig::default()
+            },
+            "0.0.0-test",
+            ProcessRole::Daemon,
+        );
+        handle.set_files_dir(dir.path());
+        push_test_event(&handle, "ERROR", "boom");
+        handle.request_upload("job_failed");
+        server.join().unwrap();
+        assert!(handle.try_claim_in_flight(Duration::from_secs(30)));
+        assert_eq!(handle.uploads_attempted(), 1);
+        assert!(crate::load_report_history(dir.path()).is_empty());
+    }
+
     #[test]
     fn an_upload_loads_the_install_id_once_usage_sharing_is_on() {
         let dir = tempfile::tempdir().unwrap();

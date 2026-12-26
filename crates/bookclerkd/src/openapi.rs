@@ -3275,17 +3275,15 @@ mod tests {
                         let signature = &rest[fn_at..sig_end];
                         let reads_json =
                             signature.contains(": Json<") || signature.contains(": Option<Json<");
-                        let name = || {
-                            let name = signature[3..].split(['(', '<']).next().unwrap_or("");
-                            format!("{}: {name}", path.display())
-                        };
+                        let name = signature[3..].split(['(', '<']).next().unwrap_or("");
+                        let name = format!("{}: {name}", path.display());
                         if reads_json && !attr.contains("request_body") {
-                            missing.push(name());
+                            missing.push(name.clone());
                         }
                         let optional = attr.contains("request_body = Option<")
                             || attr.contains("request_body(content = Option<");
                         if optional && !signature.contains("Json<Option<") {
-                            refuse_null.push(name());
+                            refuse_null.push(name);
                         }
                     }
                 }
