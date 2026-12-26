@@ -6,7 +6,7 @@
 //! can take them and any node running the instance can pull them. The guest
 //! never names its instance: the binding is built for the deployed instance
 //! the session was spawned for, and only for the `[[webhooks]]` rows its
-//! manifest declares, when the grant carries the `webhooks` token.
+//! manifest declares and the grant approves by name (`webhook:<name>`).
 
 use std::sync::{Arc, RwLock};
 
@@ -21,13 +21,10 @@ use bookclerk_plugin_abi::{
 };
 use bookclerk_plugin_manifest::{PluginManifest, WebhookManifest};
 
-use crate::consent::{grant_has_binding, PluginGrant};
+use crate::consent::{granted_webhooks, PluginGrant};
 
 /// Plugin ABI result (the wire error the guest receives).
 type Result<T> = std::result::Result<T, PluginError>;
-
-/// Grant token that authorizes every `[[webhooks]]` row of a plugin.
-pub const WEBHOOKS_GRANT_BINDING: &str = "webhooks";
 
 /// The origin (`https://host[:port]`, no trailing slash) outside services
 /// reach the public webhook route on; `None` until the daemon finds one that
@@ -79,20 +76,20 @@ impl std::fmt::Debug for WebhookEndpoint {
 }
 
 /// The `WEBHOOKS` hook of one session: the library, the deployed instance
-/// and the declared rows.
+/// and the approved rows.
 #[derive(Clone)]
 pub struct HostWebhooks {
     /// Library that stores tokens and deliveries.
     store: LibraryStore,
     /// Deployed instance the deliveries belong to.
     instance_id: PluginInstanceId,
-    /// Declared `[[webhooks]]` rows.
+    /// `[[webhooks]]` rows the grant approves.
     rows: Arc<Vec<WebhookManifest>>,
 }
 
 /// Builds the `WEBHOOKS` hook, or `None` when the session has no library or
-/// instance, the manifest declares no `[[webhooks]]` row, or the grant lacks
-/// [`WEBHOOKS_GRANT_BINDING`].
+/// instance, or the grant approves none of the manifest's `[[webhooks]]`
+/// rows.
 ///
 /// # Arguments
 ///
@@ -107,30 +104,31 @@ pub fn granted(
     manifest: &PluginManifest,
     grant: &PluginGrant,
 ) -> Option<HostWebhooks> {
-    if manifest.webhooks.is_empty() || !grant_has_binding(grant, WEBHOOKS_GRANT_BINDING) {
+    let rows = granted_webhooks(manifest, grant);
+    if rows.is_empty() {
         return None;
     }
     Some(HostWebhooks {
         store: store?,
         instance_id: instance_id?,
-        rows: Arc::new(manifest.webhooks.clone()),
+        rows: Arc::new(rows),
     })
 }
 
 impl HostWebhooks {
-    /// Checks that `name` is one of the declared rows.
+    /// Checks that `name` is one of the approved rows.
     ///
     /// # Errors
     ///
-    /// `invalid_params` for a malformed name; `not_found` for an undeclared
-    /// one.
+    /// `invalid_params` for a malformed name; `not_found` for one that is
+    /// undeclared or not approved.
     fn declared(&self, name: &str) -> Result<()> {
         check_webhook_name(name)?;
         if self.rows.iter().any(|row| row.name == name) {
             Ok(())
         } else {
             Err(PluginError::not_found(format!(
-                "webhook `{name}` is not declared in [[webhooks]]"
+                "webhook `{name}` is not declared in [[webhooks]] or not approved"
             )))
         }
     }

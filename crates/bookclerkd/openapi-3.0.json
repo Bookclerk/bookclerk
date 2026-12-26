@@ -70949,7 +70949,7 @@
           "Accounts"
         ],
         "summary": "Starts interactive OAuth for an OAuth storefront and returns the browser login URL.",
-        "description": "Once the person finishes in the browser, the account is linked to them\nand a scan of it is queued. The desktop app's window gets an address on\nthis computer to open in the system browser.",
+        "description": "Once the person finishes in the browser, the account is linked to them\nand a scan of it is queued. The URL opens the library's own page, which\nnames the plugin and leads on to its sign-in. The desktop app's window gets an address on\nthis computer to open in the system browser.",
         "operationId": "portal_source_oauth_start",
         "parameters": [
           {
@@ -72099,7 +72099,7 @@
         "tags": [
           "Accounts"
         ],
-        "summary": "Serves the sign-in page at the token's own path, or, for the one-use\npath a clerk opened, leads the browser to where its sign-in starts.",
+        "summary": "Serves the sign-in page at the token's own path, or, for the path a\nstarted sign-in was handed out under, the library's own page that\nintroduces it.",
         "operationId": "portal_sign_in_page",
         "parameters": [
           {
@@ -72114,7 +72114,7 @@
         ],
         "responses": {
           "200": {
-            "description": "A page of the store's sign-in, in a sandbox with no access to the library.",
+            "description": "The library's own page that names the plugin and leads to its sign-in, for the path a started sign-in was handed out under, or a page of the store's sign-in, in a sandbox with no access to the library.",
             "content": {
               "text/html": {
                 "schema": {
@@ -72128,7 +72128,7 @@
             "description": "A redirect within the sign-in, or to the store's own `https://` page."
           },
           "303": {
-            "description": "The one-use path a clerk was given: the way to where the sign-in starts. A second request for it gets 404."
+            "description": "The path was handed out for one use: the browser is sent on to the library's own page, and a second request gets 404."
           },
           "400": {
             "description": "The address is not part of the sign-in.",
@@ -72694,7 +72694,7 @@
           "Clerk sign-in"
         ],
         "summary": "Starts a browser sign-in to a store for the card's person.",
-        "description": "The answer is a path on this library's origin that works once, within two\nminutes: the clerk opens it in the system browser, and the visit leads on\nto the sign-in. The account is linked, and a scan of it queued, as after\na sign-in started on the library's own Accounts page.",
+        "description": "The answer is a path on this library's origin that works once, within two\nminutes: the clerk opens it in the system browser, and the library's own\npage leads on to the sign-in. The account is linked, and a scan of it queued, as after\na sign-in started on the library's own Accounts page.",
         "operationId": "clerk_store_sign_in",
         "requestBody": {
           "content": {
@@ -87962,8 +87962,8 @@
         "properties": {
           "url": {
             "type": "string",
-            "description": "The store's login page, bound to this sign-in. Started from the\ndesktop app's window, it is an address on this computer for the\nsystem browser that works once, within two minutes.",
-            "example": "https://www.amazon.com/ap/signin?openid.ns=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0&…"
+            "description": "The page to open: the library's own, which names the plugin that runs\nthe sign-in and leads on to it. A path on the library's origin, bound\nto this sign-in; started from the desktop app's window, an address on\nthis computer for the system browser that works once, within two\nminutes.",
+            "example": "/api/portal/sign-in/0f1e2d3c4b5a69788796a5b4c3d2e1f0"
           }
         }
       },
@@ -93140,7 +93140,7 @@
                 "items": {
                   "type": "string"
                 },
-                "description": "Override approved bindings when set.\n\nEntries are host binding names (`config`, `secrets`, `plugin_kv`,\n`work_fs`, `oauth`) and the manifest tokens the consent request lists\n(`database:<NAME>`, `queue:<BINDING>`, `queue_consumer:<queue>`,\n`cron:<schedule>`, `webhook_respond:<name>`). A manifest token must match one in the request\nexactly; leaving one out narrows the grant.",
+                "description": "Override approved bindings when set.\n\nEntries are host binding names (`config`, `secrets`, `work_fs`,\n`oauth`, `sockets`) and the manifest tokens the consent request lists\n(`database:<NAME>`, `kv:<BINDING>`, `queue:<BINDING>`,\n`queue_consumer:<queue>`, `cron:<schedule>`, `webhook:<name>`,\n`webhook_respond:<name>`, `notify:<type>`). A manifest token must\nmatch one in the request exactly; leaving one out narrows the grant.",
                 "example": [
                   "config",
                   "secrets",
@@ -93404,11 +93404,9 @@
             "example": [
               "config",
               "secrets",
-              "plugin_kv",
               "work_fs",
               "oauth",
-              "sockets",
-              "webhooks"
+              "sockets"
             ]
           }
         }
@@ -94173,7 +94171,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Override approved bindings when set.\n\nEntries are host binding names (`config`, `secrets`, `plugin_kv`,\n`work_fs`, `oauth`) and the manifest tokens the consent request lists\n(`database:<NAME>`, `queue:<BINDING>`, `queue_consumer:<queue>`,\n`cron:<schedule>`, `webhook_respond:<name>`). A manifest token must match one in the request\nexactly; leaving one out narrows the grant.",
+            "description": "Override approved bindings when set.\n\nEntries are host binding names (`config`, `secrets`, `work_fs`,\n`oauth`, `sockets`) and the manifest tokens the consent request lists\n(`database:<NAME>`, `kv:<BINDING>`, `queue:<BINDING>`,\n`queue_consumer:<queue>`, `cron:<schedule>`, `webhook:<name>`,\n`webhook_respond:<name>`, `notify:<type>`). A manifest token must\nmatch one in the request exactly; leaving one out narrows the grant.",
             "example": [
               "config",
               "secrets",

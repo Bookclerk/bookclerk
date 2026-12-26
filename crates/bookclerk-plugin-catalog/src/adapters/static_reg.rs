@@ -10,6 +10,7 @@ use crate::adapters::RegistryAdapter;
 use crate::catalog::{CatalogHit, SearchQuery, CATALOG_DTO_SCHEMA_VERSION};
 use crate::coordinate::{PackageCoordinate, RegistrySource};
 use crate::error::{CatalogError, Result};
+use crate::install::check_remote_url;
 use crate::kind::RuntimeIdentity;
 use crate::manifest::BookclerkPackageManifest;
 
@@ -44,15 +45,16 @@ pub fn load_static_index(path_or_url: &str) -> Result<StaticIndex> {
         let text = fs::read_to_string(path)?;
         return Ok(serde_json::from_str(&text)?);
     }
-    if path_or_url.starts_with("https://")
-        || path_or_url.starts_with("http://127.0.0.1")
-        || path_or_url.starts_with("http://localhost")
-    {
-        let mut response = ureq::get(path_or_url)
+    if let Ok(url) = check_remote_url(path_or_url) {
+        let mut response = ureq::get(url.as_str())
             .header(
                 "User-Agent",
                 concat!("bookclerk/", env!("CARGO_PKG_VERSION"), " (plugin-catalog)"),
             )
+            .config()
+            // An encrypted transfer is never redirected to a plain one.
+            .https_only(url.scheme() == "https")
+            .build()
             .call()
             .map_err(|e| CatalogError::message(format!("static index fetch failed: {e}")))?;
         if !response.status().is_success() {
@@ -186,6 +188,22 @@ mod tests {
     use super::*;
     use crate::kind::PluginKind;
     use crate::manifest::{ArtifactTarget, PROTOCOL_WORKERS_RPC};
+
+    #[test]
+    fn an_index_is_not_fetched_over_a_plain_or_look_alike_address() {
+        for url in [
+            "http://example.com/index.json",
+            "http://localhost.example.com/index.json",
+            "http://127.0.0.1@example.com/index.json",
+            "ftp://example.com/index.json",
+        ] {
+            let err = load_static_index(url).unwrap_err().to_string();
+            assert!(err.contains("cannot load static index"), "{url}: {err}");
+        }
+        // One that may be fetched is: nothing listens on this port.
+        let err = load_static_index("http://127.0.0.1:1/index.json").unwrap_err();
+        assert!(err.to_string().contains("fetch failed"), "{err}");
+    }
 
     fn sample_manifest(id: &str) -> BookclerkPackageManifest {
         BookclerkPackageManifest {

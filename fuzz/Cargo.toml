@@ -1207,6 +1207,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "artifact_url"
+path = "fuzz_targets/artifact_url.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "model_fetch"
 path = "fuzz_targets/model_fetch.rs"
 test = false

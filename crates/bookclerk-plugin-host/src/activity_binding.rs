@@ -26,7 +26,7 @@ use bookclerk_plugin_abi::{
     PATRON_CALLS_PER_MINUTE,
 };
 
-use crate::call_window::CallWindow;
+use crate::call_window::{CallWindow, MeteredBinding};
 
 /// Plugin ABI result (the wire error the guest receives).
 type Result<T> = std::result::Result<T, PluginError>;
@@ -80,9 +80,11 @@ pub(crate) struct HostActivity {
     plugin_key: Arc<str>,
     /// The approved consent scopes, by name.
     scopes: Arc<BTreeSet<String>>,
-    /// Budget of `ACTIVITY` calls, shared by every open of the session.
+    /// Budget of `ACTIVITY` calls, shared by every open of the session (and by
+    /// every session of the plugin, see [`Self::sharing_calls`]).
     activity_calls: CallWindow,
-    /// Budget of `PATRONS` calls, shared by every open of the session.
+    /// Budget of `PATRONS` calls, shared by every open of the session (and by
+    /// every session of the plugin, see [`Self::sharing_calls`]).
     patron_calls: CallWindow,
 }
 
@@ -103,6 +105,24 @@ impl HostActivity {
             activity_calls: CallWindow::new(per_minute(ACTIVITY_CALLS_PER_MINUTE)),
             patron_calls: CallWindow::new(per_minute(PATRON_CALLS_PER_MINUTE)),
         }
+    }
+
+    /// Counts the calls with every other session of the plugin on this
+    /// computer, so opening more sessions asks no more.
+    pub(crate) fn sharing_calls(mut self) -> Self {
+        let per_minute = |calls: u32| usize::try_from(calls).unwrap_or(usize::MAX);
+        let key = &self.plugin_key;
+        self.activity_calls = CallWindow::of_plugin(
+            key,
+            MeteredBinding::Activity,
+            per_minute(ACTIVITY_CALLS_PER_MINUTE),
+        );
+        self.patron_calls = CallWindow::of_plugin(
+            key,
+            MeteredBinding::Patrons,
+            per_minute(PATRON_CALLS_PER_MINUTE),
+        );
+        self
     }
 
     /// The `ACTIVITY` binding, when any of its scopes is approved.
