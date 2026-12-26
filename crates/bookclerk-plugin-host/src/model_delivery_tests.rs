@@ -228,6 +228,7 @@ fn spawn(settings: &serde_json::Value) -> crate::DeploymentSpawn {
         config_revision: 1,
         installed: None,
         grant_revision: String::new(),
+        webhooks: std::collections::BTreeSet::new(),
     }
 }
 

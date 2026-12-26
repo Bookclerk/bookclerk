@@ -139,7 +139,9 @@ A store's browser sign-in pages, under `/api/portal/sign-in/`, are the one
 exception to the embedder policy: they load the store's own scripts and
 images, so they go without `Cross-Origin-Embedder-Policy`. They run in a
 sandbox with an opaque origin instead, so they can't reach your library's
-cookies, storage or API. They are never cached, and logs name them as
+cookies, storage or API. The first page of each sign-in is Bookclerk's own:
+it names the plugin that runs the sign-in and leads on to it. Never enter
+your Bookclerk password on the pages after it. They are never cached, and logs name them as
 `/api/portal/sign-in/{token}` without the token.
 
 These headers bind browsers only. The CLI, other hosts of your library and

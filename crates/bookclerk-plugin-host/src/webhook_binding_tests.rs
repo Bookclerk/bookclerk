@@ -55,7 +55,7 @@ async fn the_binding_follows_manifest_grant_and_session() {
     let store = memory_store().await;
     let instance = PluginInstanceId::mint();
     let declared = manifest(EVENTS);
-    let granted_all = grant(&[WEBHOOKS_GRANT_BINDING]);
+    let granted_all = grant(&["webhook:events"]);
     assert!(granted(
         Some(store.clone()),
         Some(instance.clone()),
@@ -68,6 +68,14 @@ async fn the_binding_follows_manifest_grant_and_session() {
         Some(instance.clone()),
         &declared,
         &grant(&[])
+    )
+    .is_none());
+    // Neither another webhook's approval nor the binding's name is one.
+    assert!(granted(
+        Some(store.clone()),
+        Some(instance.clone()),
+        &declared,
+        &grant(&["webhook:other", "webhooks"])
     )
     .is_none());
     assert!(granted(None, Some(instance.clone()), &declared, &granted_all).is_none());
@@ -84,7 +92,7 @@ async fn urls_need_a_public_origin_and_a_declared_name() {
         Some(store.clone()),
         Some(instance.clone()),
         &manifest(EVENTS),
-        &grant(&[WEBHOOKS_GRANT_BINDING]),
+        &grant(&["webhook:events"]),
     )
     .expect("granted");
 
@@ -128,7 +136,7 @@ async fn deliveries_are_pulled_and_acknowledged() {
         Some(store.clone()),
         Some(instance.clone()),
         &manifest(EVENTS),
-        &grant(&[WEBHOOKS_GRANT_BINDING]),
+        &grant(&["webhook:events"]),
     )
     .expect("granted");
     let pull = WebhookPullRequest {

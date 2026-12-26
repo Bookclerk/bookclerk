@@ -400,8 +400,9 @@ See [Notifiers](abi.md#notifiers) for the methods and limits.
 ### `[[notifications.types]]` (notifications a plugin raises)
 
 Any plugin may declare the notification types it raises through
-`env.NOTIFY`. Declaring one grants the `NOTIFY` binding, so no other
-binding may be named `NOTIFY`.
+`env.NOTIFY`. Each type adds a `notify:<id>` token to the consent request,
+and the plugin may raise only the types approved. No other binding may be
+named `NOTIFY`.
 
 ```toml
 [[notifications.types]]
@@ -801,8 +802,8 @@ timestamp_tolerance_secs = 300        # default 300, 1 to 3600
   keeps; `content-type` is always kept. Credential and hop-by-hop headers
   (`authorization`, `cookie`, `host`, `transfer-encoding` and the like)
   can't be kept.
-- Declaring any row adds the `webhooks` binding token to the consent
-  request. A row with `respond = true` also adds `webhook_respond:<name>`.
+- Each row adds a `webhook:<name>` binding token to the consent request. A
+  row with `respond = true` also adds `webhook_respond:<name>`.
 
 ### `[triggers]`
 

@@ -658,12 +658,18 @@ async fn oauth_start_returns_the_login_url() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body, json!({"url": LOGIN_URL}));
+    let address = body["url"].as_str().unwrap();
+    assert_eq!(introduced(&app, address).await, LOGIN_URL);
+    let host = url::Url::parse(LOGIN_URL).unwrap();
+    let (_, _, page) = sign_in_page(&app, "GET", address, None).await;
+    let says = format!("continues at <strong>{}</strong>", host.host_str().unwrap());
+    assert!(page.contains(&says), "{page}");
 
     // The legacy alias answers the same body.
     let (status, _, body) = call(&app, "POST", "/audible/start", Some(&cookie), None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body, json!({"url": LOGIN_URL}));
+    let address = body["url"].as_str().unwrap();
+    assert_eq!(introduced(&app, address).await, LOGIN_URL);
 
     let (status, _, body) = call(
         &app,
@@ -1239,6 +1245,34 @@ impl ContentSource for SignInStub {
     }
 }
 
+/// Opens the address a started sign-in answered and returns where the
+/// library's own page there leads on to, once that page named the plugin.
+async fn introduced(app: &Router, address: &str) -> String {
+    let (status, headers, body) = sign_in_page(app, "GET", address, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let policy = headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+    assert!(policy.starts_with("default-src 'none'"), "{policy}");
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    assert!(
+        body.contains("The plugin <strong>audible</strong> runs this sign-in"),
+        "{body}"
+    );
+    assert!(
+        body.contains("Never enter your Bookclerk password"),
+        "{body}"
+    );
+    let (_, rest) = body.split_once("<a href=\"").expect("a way on");
+    rest.split_once('"').expect("an address").0.to_owned()
+}
+
+/// Visits a one-use address and returns the path it sends the browser on to.
+async fn sent_on(app: &Router, address: &str) -> String {
+    let (status, headers, body) = sign_in_page(app, "GET", address, None).await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "{body}");
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    headers[header::LOCATION].to_str().unwrap().to_owned()
+}
+
 /// Sends one sign-in page request the way bookclerkd does (the raw target
 /// kept beside the routed path) and returns the status, headers and body.
 async fn sign_in_page(
@@ -1308,7 +1342,11 @@ async fn browser_sign_in_pages_are_served_by_token() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let page = body["url"].as_str().unwrap().to_string();
+    // The library's own page comes first, as often as the person opens it.
+    let opened = body["url"].as_str().unwrap();
+    let page = introduced(&app, opened).await;
+    assert_eq!(introduced(&app, opened).await, page);
+    assert_ne!(page, opened);
     let token = page
         .strip_prefix(&format!("{}/", crate::portal::SIGN_IN_MOUNT))
         .unwrap();
@@ -1434,10 +1472,14 @@ async fn the_desktop_window_s_sign_in_opens_on_its_localhost_address() {
         .strip_prefix("http://localhost:8787")
         .expect("the app's own address")
         .to_string();
-    let (status, headers, _) = sign_in_page(&app, "GET", &opened, None).await;
-    assert_eq!(status, StatusCode::SEE_OTHER);
-    let page = headers[header::LOCATION].to_str().unwrap().to_string();
-    assert_ne!(page, opened);
+    let again = sent_on(&app, &opened).await;
+    assert_ne!(again, opened);
+    let page = introduced(&app, &again).await;
+    assert_eq!(
+        introduced(&app, &again).await,
+        page,
+        "the browser can go back"
+    );
     let (status, _, _) = sign_in_page(&app, "GET", &opened, None).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "the address works once");
     let (status, _, body) = sign_in_page(&app, "GET", &format!("{page}/done"), None).await;
@@ -1528,11 +1570,9 @@ async fn a_clerk_starts_a_sign_in_through_a_one_use_path() {
         // Asking without visiting does not spend it; the visit does.
         let (status, _, _) = sign_in_page(&app, "HEAD", &path, None).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
-        let (status, headers, _) = sign_in_page(&app, "GET", &path, None).await;
-        assert_eq!(status, StatusCode::SEE_OTHER);
-        assert_eq!(headers[header::CACHE_CONTROL], "no-store");
-        let start = headers[header::LOCATION].to_str().unwrap().to_owned();
-        assert_ne!(start, path);
+        let again = sent_on(&app, &path).await;
+        assert_ne!(again, path);
+        let start = introduced(&app, &again).await;
         let (status, _, _) = sign_in_page(&app, "GET", &path, None).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
 
