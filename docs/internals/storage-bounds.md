@@ -14,7 +14,7 @@ make destination publication exactly-once. See [jobs.md](jobs.md).
 | Boundary | Cap | Notes |
 | --- | --- | --- |
 | Scalar get/put | 256 KiB (`MAX_SCALAR_BYTES`) | HEAD/content-length is an early hint. The body is counted. `limit+1` is `PayloadTooLarge`, not a short success. The advertised size is not allocated. |
-| Stored cover read | 10 MiB (`MAX_IMAGE_BYTES`) | Covers are written with `put_file`, which takes any size, so they are read with `read_object`: `get_stream` under a limit the caller names. A larger cover is an error, not a cut-off image. |
+| Stored cover read | 10 MiB (`MAX_IMAGE_BYTES`) | Covers are written with `put_file`, which takes any size, so they are read with `read_object`: `get_stream` under a limit the caller names. A larger cover, or one whose body differs from the size the storage gave, is an error, not a cut-off image. |
 | Stream window | 1 MiB | ABI `ByteSource` pull. Unchanged. |
 | List page | 256 objects | `limit` is clamped. Oversized pages are errors. |
 | Checkpoint JSON | 64 KiB | Cursor and identity only. Per-object rows live in `storage_scan_rows`. |

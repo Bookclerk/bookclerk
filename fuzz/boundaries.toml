@@ -442,6 +442,13 @@ input_from = "guest"
 side = "host"
 artifacts = ["bookclerk", "rust-sdk"]
 
+[targets.sized_body]
+crate = "bookclerk-storage"
+boundary = "An object body a storage guest streams, such as a stored cover, with the size the guest gave for it"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.storage_reply]
 crate = "bookclerk-plugin-abi"
 boundary = "A storage guest's replies to intent operations: moveMany, deleteMany, headMany and changes pages and the hinted list page, checked against the request that asked for them"

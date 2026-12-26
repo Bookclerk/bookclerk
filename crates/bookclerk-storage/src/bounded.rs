@@ -196,7 +196,7 @@ pub async fn read_scalar_body(
 ///
 /// * `backend` - The storage that holds the object.
 /// * `key` - The object's key.
-/// * `limit` - The most bytes to accept. At most one byte more is read.
+/// * `limit` - The most bytes to accept.
 ///
 /// # Returns
 ///
@@ -219,12 +219,28 @@ pub async fn read_object(
 
 /// Reads a body that must hold exactly `size` bytes, at most `limit`.
 ///
+/// A storage plugin says how large an object is and then streams it, and
+/// neither is trusted: this is what holds one to the other. The
+/// `sized_body` fuzz target drives it.
+///
+/// # Arguments
+///
+/// * `body` - The object's bytes as the storage streams them.
+/// * `size` - The object's size in bytes, as the storage gave it.
+/// * `limit` - The most bytes to accept. At most one byte more is kept in
+///   memory, and at most 8 KiB more is taken from `body`.
+///
+/// # Returns
+///
+/// The whole body, `size` bytes long.
+///
 /// # Errors
 ///
 /// [`StorageError::PayloadTooLarge`] when `size` or the body is larger than
-/// `limit`, [`StorageError::Integrity`] when the body holds another number
-/// of bytes than `size`, and [`StorageError::Io`] when it cannot be read.
-async fn read_sized_body(
+/// `limit` (nothing is read when `size` is), [`StorageError::Integrity`]
+/// when the body holds another number of bytes than `size`, and
+/// [`StorageError::Io`] when it cannot be read.
+pub async fn read_sized_body(
     body: Pin<Box<dyn AsyncRead + Send>>,
     size: u64,
     limit: u64,
