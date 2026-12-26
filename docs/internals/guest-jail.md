@@ -419,8 +419,11 @@ the path.
 > [!WARNING]
 > On macOS a guest can read the arguments and environment of every process of
 > the same user, the host's included (`KERN_PROCARGS2`). The kernel answers
-> without asking the sandbox, so no profile rule refuses it. Keep secrets out of
-> the host's environment there; see [Security](../server/security.md).
+> without asking the sandbox, so no profile rule refuses it. The host takes its
+> secrets out of its environment when it starts
+> (`bookclerk_config::take_environment_secrets`), but can't do so for a shell or
+> script that started it; see
+> [Security](../server/security.md#prefer-a-file-or-the-keychain-to-a-variable).
 
 ## Windows confinement
 
