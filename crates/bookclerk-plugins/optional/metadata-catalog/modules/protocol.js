@@ -643,6 +643,8 @@ export function parseRecord(value) {
     const subtitle = label(data.subtitle);
     const published = label(resolvedValue(resolved.published) ?? data.published);
     const work = id("W")(data.work);
+    const translated = letter === "W" ? id("W")(object(r.translationOf)?.id) : undefined;
+    const original = translated === r.id ? undefined : translated;
     const description = text(object(r.description)?.text, MAX_TEXT);
     const plot = letter === "P" ? undefined : article(r.plot);
     const bio = letter === "P" ? article(r.bio) : undefined;
@@ -655,6 +657,7 @@ export function parseRecord(value) {
         ...(published === undefined ? {} : { published }),
         ...(media === "print" || media === "ebook" || media === "audio" ? { media } : {}),
         ...(work === undefined ? {} : { work }),
+        ...(original === undefined ? {} : { original }),
         authors: list(data.authors, id("P")),
         series: series.length > 0
             ? series

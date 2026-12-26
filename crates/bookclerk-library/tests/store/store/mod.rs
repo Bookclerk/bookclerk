@@ -127,6 +127,8 @@ pub mod retention;
 pub mod taste_titles;
 /// The library's `user_title_state` module, re-exported with its tests beside it.
 pub mod user_title_state;
+/// The library's `work_join` module, re-exported with its tests beside it.
+pub mod work_join;
 /// The library's `work_passages` module, re-exported with its tests beside it.
 pub mod work_passages;
 /// The library's `work_split` module, re-exported with its tests beside it.
