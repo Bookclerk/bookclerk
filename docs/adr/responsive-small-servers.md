@@ -20,8 +20,8 @@ gets the processor. On one core, three things made pages wait for seconds:
 - On a host that reports one core, the async runtime had one worker thread. A
   task that computed for a while stopped every request.
 
-Measured with a quarter of a core, more memory did not make pages faster. More
-CPU did.
+Measured with a quarter of a core, going from 700 MB to 3 GB of memory did not
+make pages faster. More CPU did.
 
 ## Decision
 
@@ -46,6 +46,14 @@ These apply to every install. None is specific to the hosted demo.
 
 ## Consequences
 
+- Measured on the demo library while it was being embedded, before and after:
+  seven page loads in a row took 62 s and 40 s with a quarter of a core (mean
+  of two runs each), 19 s and 14 s with a full core. The slowest requests of
+  a first page load on a quarter of a core did not get faster. The whole
+  install used about 110 MB less private memory. In a 512 MB container the
+  plugin settings timed out at start before (three runs of three); after, the
+  same page loads took 44 s and 51 s. With nothing running in the
+  background, pages gained little: 36 s and 33 s, one run each.
 - On a busy small server, Discover, embedding and enrichment take longer to
   finish. Scans and downloads do not wait.
 - A request that itself waits for a slow store counts as being answered, so

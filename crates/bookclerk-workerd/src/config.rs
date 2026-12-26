@@ -499,7 +499,7 @@ fn sdk_js_modules(bookclerk_dir: &Path) -> Result<Vec<(&'static str, String)>> {
     write_file_under(
         bookclerk_dir,
         ALIAS_FILE,
-        &format!("export * from \"{sdk}\";\n"),
+        format!("export * from \"{sdk}\";\n"),
     )?;
     let entry = |name: &'static str, file: &str| {
         (

@@ -152,6 +152,10 @@ pub struct WorkLine {
     pub narrowest: Vec<String>,
 }
 
+/// What was read of the works on one subject's profile, by work id.
+#[doc(hidden)]
+pub type WorkLines = HashMap<String, WorkLine>;
+
 /// The profiles of the subjects asked about lately, oldest first.
 #[derive(Default)]
 #[doc(hidden)]
@@ -165,7 +169,7 @@ pub struct ProfileCache {
     /// What was read of the works on each subject's profile. It outlives
     /// the matrix the profile was read against, so a rebuilt matrix costs a
     /// read of the works whose vectors changed, not of all of them.
-    lines: Mutex<VecDeque<(String, Arc<HashMap<String, WorkLine>>)>>,
+    lines: Mutex<VecDeque<(String, Arc<WorkLines>)>>,
     /// Who is reading a subject's works for a new entry in `kept`, by
     /// subject: a page asks for one profile several times at once, and the
     /// others wait for the first to keep it.
@@ -215,7 +219,7 @@ impl ProfileCache {
     }
 
     /// What was last read of the works on `subject`'s profile, by work id.
-    pub async fn lines(&self, subject: &str) -> Option<Arc<HashMap<String, WorkLine>>> {
+    pub async fn lines(&self, subject: &str) -> Option<Arc<WorkLines>> {
         self.lines
             .lock()
             .await
@@ -226,7 +230,7 @@ impl ProfileCache {
 
     /// Keeps `lines` as what was last read of the works on `subject`'s
     /// profile, forgetting the oldest beyond [`PROFILE_CACHE_ENTRIES`].
-    pub async fn keep_lines(&self, subject: &str, lines: HashMap<String, WorkLine>) {
+    pub async fn keep_lines(&self, subject: &str, lines: WorkLines) {
         let mut kept = self.lines.lock().await;
         kept.retain(|(of, _)| of != subject);
         while kept.len() >= PROFILE_CACHE_ENTRIES {
