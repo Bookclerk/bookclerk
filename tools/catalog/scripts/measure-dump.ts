@@ -7,7 +7,7 @@
 
 import { openSync, readSync, closeSync } from "node:fs";
 
-import { indexKey, SCHEMES } from "../identifiers.ts";
+import { indexKey, rowCode } from "../identifiers.ts";
 import { gzipHeader, inflateRange, startCheckpoint } from "../inflate.ts";
 import { parseDumpLine } from "../ol-dump.ts";
 import {
@@ -76,7 +76,7 @@ for (const line of lines) {
   editions++;
   const cid = crypto.getRandomValues(new Uint8Array(16));
   for (const id of result.record.identifiers)
-    pending.push(indexKey(id).then((key) => ({ key, scheme: SCHEMES[id.scheme], cid })));
+    pending.push(indexKey(id).then((key) => ({ key, scheme: rowCode(id), cid })));
 }
 const parseMs = performance.now() - parseStart;
 const hashStart = performance.now();

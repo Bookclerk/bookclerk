@@ -8,10 +8,12 @@
 // catalog uses. Deprecated statements are dropped.
 //
 // A full pass reads the dump twice. The first keeps book items: those with
-// an ISBN (P212, P957) or an Open Library edition or work id (P648).
+// an ISBN (P212, P957), an Open Library edition or work id (P648) or a
+// Project Gutenberg number (P2034).
 // mayBeBook rejects every other line by a plain text check before any JSON
 // is parsed. The second keeps the people, series, genres and awards they link to,
-// found by entityIdHint without parsing either.
+// found by entityIdHint without parsing either, and everyone with a
+// LibriVox number (mayBeLibrivoxPerson).
 
 import { normalize, type Identifier } from "./identifiers.ts";
 import type { MediaKind } from "./ol-dump.ts";
@@ -21,7 +23,7 @@ import { list, MAX_ITEMS, text } from "./ol-dump.ts";
 export const MAX_ENTITY_LINE = 2_000_000;
 
 /** Properties that make an item a book. */
-export const BOOK_PROPERTIES = ["P648", "P212", "P957"] as const;
+export const BOOK_PROPERTIES = ["P648", "P212", "P957", "P2034"] as const;
 
 /** A link to a series, with the item's place in it. */
 export interface SeriesLink {
@@ -66,7 +68,49 @@ export interface WikidataEntity {
   readonly format?: MediaKind;
   /** Page count (P1104), when it has one positive count under 100,000. */
   readonly pages?: number;
+  /** Languages it is written in (P407); a work's own is its original language. */
+  readonly languages?: readonly string[];
+  /** Translators (P655). */
+  readonly translators?: readonly string[];
+  /** The work an edition or translation is of (P629), when it names one. */
+  readonly editionOf?: string;
+  /** Set when P629 names several works, so none in particular. */
+  readonly editionOfSeveral?: true;
+  /** Its numbers on other book sites (EXTERNAL_IDS), when it has any. */
+  readonly external?: readonly ExternalId[];
 }
+
+/**
+ * Wikidata's properties for other sites' ids, by the name the catalog gives
+ * each: books' first, then people's. A site's ids for editions, works and
+ * people are numbered apart, so each has a name of its own.
+ */
+export const EXTERNAL_IDS = {
+  gutenberg: "P2034",
+  goodreads: "P2969",
+  goodreadsWork: "P8383",
+  librarything: "P1085",
+  gutenbergAuthor: "P1938",
+  goodreadsAuthor: "P2963",
+  librarythingAuthor: "P7400",
+  librivoxAuthor: "P1899",
+  librivoxReader: "P14217",
+} as const;
+
+/** One kind of id on another site. */
+export type ExternalScheme = keyof typeof EXTERNAL_IDS;
+
+/** An id on another site, as [kind, value]. */
+export type ExternalId = readonly [ExternalScheme, string];
+
+/** Most ids kept of one kind: an entity with more says little about any. */
+export const MAX_EXTERNAL = 8;
+
+/**
+ * The properties whose ids belong to one edition, not to every edition of
+ * the work.
+ */
+export const EDITION_EXTERNAL: ReadonlySet<ExternalScheme> = new Set(["gutenberg", "goodreads"]);
 
 /**
  * Wikidata's distribution formats (P437) that say how an edition is
@@ -121,6 +165,22 @@ const QID = /^Q[1-9]\d{0,11}$/;
  */
 export function mayBeBook(line: string): boolean {
   return BOOK_PROPERTIES.some((p) => line.includes(`"${p}"`));
+}
+
+/**
+ * Whether a line can hold a person LibriVox numbers as an author or a
+ * reader: the second pass keeps them whether or not a book links to them,
+ * since they tie LibriVox's people to the catalog's
+ * (librivox-records.ts). A plain text check, like mayBeBook.
+ *
+ * @param line - A dump line.
+ * @returns False when the line cannot be such a person.
+ */
+export function mayBeLibrivoxPerson(line: string): boolean {
+  return (
+    line.includes(`"${EXTERNAL_IDS.librivoxAuthor}"`) ||
+    line.includes(`"${EXTERNAL_IDS.librivoxReader}"`)
+  );
 }
 
 /**
@@ -252,6 +312,21 @@ function isniValue(value: unknown): string | undefined {
 }
 
 /**
+ * An id on another site: a number of up to nine digits, or for a
+ * LibraryThing author the name in their page's address (`tolkienjrr`).
+ *
+ * @param scheme - The kind of id.
+ * @param value - Untrusted data value.
+ * @returns The id, or undefined.
+ */
+function externalValue(scheme: ExternalScheme, value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  if (scheme === "librarythingAuthor")
+    return /^[a-z0-9][a-z0-9-]{0,63}$/.test(value) ? value : undefined;
+  return /^[1-9]\d{0,8}$/.test(value) ? value : undefined;
+}
+
+/**
  * A label in English, else the multilingual one.
  *
  * @param labels - Untrusted labels map.
@@ -336,6 +411,16 @@ export function parseEntityLine(line: string): WikidataParse {
   );
   const pages = pageCounts.size === 1 ? [...pageCounts][0] : undefined;
 
+  const languages = list(values("P407"), itemId);
+  const translators = list(values("P655"), itemId);
+  // An item of several works (an omnibus) is an edition of none in particular.
+  const works = list(values("P629"), itemId);
+  const editionOf = works.length === 1 ? works[0] : undefined;
+  const external: ExternalId[] = [];
+  for (const [scheme, property] of Object.entries(EXTERNAL_IDS) as [ExternalScheme, string][])
+    for (const id of list(values(property), (x) => externalValue(scheme, x)).slice(0, MAX_EXTERNAL))
+      external.push([scheme, id]);
+
   const entity: WikidataEntity = {
     qid,
     ...(name === undefined ? {} : { label: name }),
@@ -352,6 +437,11 @@ export function parseEntityLine(line: string): WikidataParse {
     pseudonyms: list(values("P742"), text),
     ...(format === undefined ? {} : { format }),
     ...(pages === undefined ? {} : { pages }),
+    ...(languages.length === 0 ? {} : { languages }),
+    ...(translators.length === 0 ? {} : { translators }),
+    ...(editionOf === undefined ? {} : { editionOf }),
+    ...(works.length > 1 ? { editionOfSeveral: true } : {}),
+    ...(external.length === 0 ? {} : { external }),
   };
   return { ok: true, entity };
 }
@@ -388,19 +478,24 @@ export function parseBookLine(line: string): WikidataEntity | undefined {
 }
 
 /**
- * Whether an entity is a book: it carries an ISBN, or an Open Library
- * edition or work id (an author's id makes a person, not a book).
+ * Whether an entity is a book: it carries an ISBN, an Open Library
+ * edition or work id (an author's id makes a person, not a book) or a
+ * Project Gutenberg number.
  *
  * @param entity - A parsed entity.
  * @returns True for a book.
  */
 export function isBook(entity: WikidataEntity): boolean {
-  return entity.identifiers.some((i) => i.scheme === "isbn" || !i.value.endsWith("A"));
+  return (
+    entity.identifiers.some((i) => i.scheme === "isbn" || !i.value.endsWith("A")) ||
+    (entity.external ?? []).some(([scheme]) => scheme === "gutenberg")
+  );
 }
 
 /**
- * The people, series, genres and awards a book links to, which the second
- * pass keeps for their labels (and people for their authority ids).
+ * The people, series, genres, awards and languages a book links to, and
+ * the work it is an edition of, which the second pass keeps for their
+ * labels (and people for their authority ids).
  *
  * @param entity - A book entity.
  * @returns Their ids, without duplicates.
@@ -412,6 +507,9 @@ export function linkedIds(entity: WikidataEntity): string[] {
       ...entity.series.map((s) => s.qid),
       ...entity.genres,
       ...entity.awards,
+      ...(entity.languages ?? []),
+      ...(entity.translators ?? []),
+      ...(entity.editionOf === undefined ? [] : [entity.editionOf]),
     ]),
   ];
 }

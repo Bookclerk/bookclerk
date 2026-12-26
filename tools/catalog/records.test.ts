@@ -119,9 +119,7 @@ describe("records", () => {
       27,
       28,
       29,
-      31,
-      35,
-      37,
+      39,
       1.5,
       ...Object.values(NAME_KINDS).flatMap((c) => [c, c + 1]),
     ])
@@ -133,6 +131,38 @@ describe("records", () => {
       assert.ok(RECORD_SOURCES[code] !== undefined, String(code));
       assert.ok(RECORD_KIND_OF[code] !== undefined, String(code));
     }
+  });
+
+  it("lists LibriVox's recordings after a work's other audio editions", () => {
+    const key = "01".repeat(16);
+    const entry = (kind: number, n: number, id: [string, string]) => ({
+      key,
+      kind,
+      name: JSON.stringify({ audio: [id] }),
+      cid: new Uint8Array(16).fill(n),
+    });
+    const shop = entry(RECORD_KINDS.audioEdition, 9, ["asin", "B00ABC1234"]);
+    const volunteer = entry(RECORD_KINDS.librivoxEditionOf, 4, ["librivox", "47"]);
+    const answer = (entries: Parameters<typeof recordAnswers>[0]) => recordAnswers(entries)[0];
+    const id = (n: number): string =>
+      formatId({ kind: "edition", bytes: new Uint8Array(16).fill(n) });
+    for (const entries of [
+      [shop, volunteer],
+      [volunteer, shop],
+    ]) {
+      assert.deepEqual(answer(entries)?.audio, [
+        { id: id(9), identifiers: [["asin", "B00ABC1234"]] },
+        { id: id(4), identifiers: [["librivox", "47"]] },
+      ]);
+      assert.deepEqual(answer(entries)?.editions, [id(4)]);
+    }
+    // A full list keeps the shops' editions.
+    const many = Array.from({ length: AUDIO_EDITIONS }, (_, n) =>
+      entry(RECORD_KINDS.audioEdition, 100 + n, ["asin", `B00ABC12${n + 10}`]),
+    );
+    const full = answer([volunteer, ...many])?.audio ?? [];
+    assert.equal(full.length, AUDIO_EDITIONS);
+    assert.ok(full.every((e) => e.id !== id(4)));
   });
 
   it("joins every source's entries on a record and folds them, in any order", () => {
@@ -323,6 +353,20 @@ describe("records", () => {
     const kept = JSON.parse(json) as { title: string; publishers: string[] };
     assert.equal(kept.title, wide, "only lists shrink");
     assert.ok(kept.publishers.length < 16);
+    // A recording keeps its length and the text it was read from, with fewer narrators.
+    const recorded = recordJson({
+      ...data,
+      readFrom: ["gutenberg", "1184"],
+      recording: {
+        seconds: 60,
+        narrators: Array.from({ length: 64 }, () => ({ id: "P", name: "n".repeat(500) })),
+      },
+    });
+    assert.ok(recorded !== undefined && new TextEncoder().encode(recorded).length <= RECORD_BYTES);
+    const read = JSON.parse(recorded) as Required<EditionData>;
+    assert.deepEqual(read.readFrom, ["gutenberg", "1184"]);
+    assert.equal(read.recording.seconds, 60);
+    assert.ok(read.recording.narrators.length > 0 && read.recording.narrators.length < 64);
     // A record that fits passes unchanged.
     const small = personData({
       type: "author",

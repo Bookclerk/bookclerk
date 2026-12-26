@@ -73,6 +73,23 @@ export const RECORD_KINDS = {
   // edition and a person (docs/adr/global-catalog.md#records).
   /** The introduction of a person's Wikipedia article, keyed by the person. */
   personBio: 25,
+  /** A LibriVox recording, keyed by its edition (librivox-records.ts). */
+  librivoxEdition: 31,
+  /** A LibriVox recording's chapters, keyed by its edition. */
+  librivoxChapters: 32,
+  /** A work's link to a LibriVox recording of it, keyed by the work. */
+  librivoxEditionOf: 33,
+  /**
+   * A work's link to a LibriVox recording with the same authors and title:
+   * possibly of the same book, never joined on that alone.
+   */
+  librivoxMaybeOf: 34,
+  /** A person only LibriVox names: a reader, or an author not yet tied to another source. */
+  librivoxPerson: 35,
+  /** A translated work's link to the work it was translated from (translations.ts). */
+  workTranslationOf: 37,
+  /** A work's link to a work that is a translation of it. */
+  workTranslation: 38,
   // 26 to 29 are kept for what audio fingerprints show: two editions
   // holding the same recording (26), the map of positions between them
   // (27), a segment that recurs across recordings (28) and a partial
@@ -96,7 +113,7 @@ export const RECORD_KINDS = {
 export type RecordKindCode = (typeof RECORD_KINDS)[keyof typeof RECORD_KINDS];
 
 /** Where a record entry's statement comes from. */
-export type RecordSource = "openlibrary" | "wikidata" | "wikipedia";
+export type RecordSource = "openlibrary" | "wikidata" | "wikipedia" | "librivox";
 
 /**
  * The source of each kind of entry. An entry is one source's statement
@@ -120,6 +137,13 @@ export const RECORD_SOURCES: Readonly<Record<RecordKindCode, RecordSource>> = {
   14: "wikipedia",
   15: "wikidata",
   25: "wikipedia",
+  31: "librivox",
+  32: "librivox",
+  33: "librivox",
+  34: "librivox",
+  35: "librivox",
+  37: "wikidata",
+  38: "wikidata",
   30: "openlibrary",
   36: "wikidata",
 };
@@ -200,6 +224,53 @@ export interface EditionData {
   readonly covers: number[];
   /** Normalized identifiers as [scheme, value]. */
   readonly identifiers: [string, string][];
+  /** Codes of the languages it was translated from, when it is a translation. */
+  readonly translatedFrom?: string[];
+  /**
+   * Works with the same authors and title when no identifier says which it
+   * is an edition of; never joined on that alone.
+   */
+  readonly maybeWorks?: string[];
+  /** Translators' catalog ids. */
+  readonly translators?: string[];
+  /** Genre names, from a source that gives them per edition. */
+  readonly genres?: string[];
+  /** Year the text was first published, when the edition is a later recording of it. */
+  readonly textYear?: string;
+  /** The text a recording was read from, as [site, number]; not an identifier of its own. */
+  readonly readFrom?: [string, string];
+  /** What only an audio edition has. */
+  readonly recording?: RecordingData;
+}
+
+/** What an audio edition holds beside what every edition does. */
+export interface RecordingData {
+  /** Its length in seconds. */
+  readonly seconds: number;
+  /** Its narrators, who read longest first: catalog id and the name credited. */
+  readonly narrators: { readonly id: string; readonly name: string }[];
+  /** Which recording of the text it is, when its publisher made several. */
+  readonly version?: number;
+  /** Whether a cast reads it. */
+  readonly dramatic?: boolean;
+  /** The Internet Archive item that holds its files. */
+  readonly archive?: string;
+}
+
+/** What a chapters entry holds. */
+export interface ChaptersData {
+  /** Each chapter's start in whole seconds and its title, possibly empty. */
+  readonly chapters: [number, string][];
+  /** Where the last chapter ends, in seconds. */
+  readonly seconds: number;
+}
+
+/** What a translated work's link to its original holds. */
+export interface TranslationData {
+  /** The Wikidata item that states it: an edition of the translated work. */
+  readonly item: string;
+  /** The Wikidata property that states it. */
+  readonly property: "P629";
 }
 
 /** What an audio edition's entry under its work holds. */
@@ -268,6 +339,10 @@ export interface PersonData {
   readonly name: string;
   /** Other names the person is known by. */
   readonly alternateNames: string[];
+  /** Year of birth as written, such as `1770` or `c. 620 BCE`. */
+  readonly born?: string;
+  /** Year of death as written. */
+  readonly died?: string;
 }
 
 /**
@@ -276,7 +351,7 @@ export interface PersonData {
  * @param text - The text.
  * @returns The capped text.
  */
-function capText(text: string): string {
+export function capText(text: string): string {
   if (text.length <= RECORD_TEXT) return text;
   const cut = text.slice(0, RECORD_TEXT);
   return /[\ud800-\udbff]$/.test(cut) ? cut.slice(0, -1) : cut;
@@ -328,6 +403,9 @@ export function editionData(
     identifiers: record.identifiers
       .slice(0, RECORD_IDENTIFIERS)
       .map((id): [string, string] => [id.scheme, capText(id.value)]),
+    ...(record.translatedFrom === undefined
+      ? {}
+      : { translatedFrom: capList(record.translatedFrom) }),
   };
 }
 
@@ -362,7 +440,9 @@ const encoder = new TextEncoder();
 /**
  * A record as JSON of at most RECORD_BYTES UTF-8 bytes: when the capped
  * fields still encode longer (escaped control characters, or text that
- * takes three bytes a character), every list is halved until it fits.
+ * takes three bytes a character), every list is halved until it fits, a
+ * recording's narrators included. `readFrom` is a pair, not a list, and is
+ * kept whole.
  *
  * @param data - The record.
  * @returns Its JSON, or undefined when it does not fit even with every
@@ -376,8 +456,13 @@ export function recordJson(data: EditionData | WorkData | PersonData): string | 
     let shortened = false;
     const next: Record<string, unknown> = {};
     for (const [field, value] of Object.entries(current)) {
-      if (Array.isArray(value) && value.length > 0) {
+      const recording = field === "recording" ? (value as RecordingData) : undefined;
+      if (Array.isArray(value) && value.length > 0 && field !== "readFrom") {
         next[field] = value.slice(0, value.length >> 1);
+        shortened = true;
+      } else if (recording !== undefined && recording.narrators.length > 0) {
+        const { narrators } = recording;
+        next[field] = { ...recording, narrators: narrators.slice(0, narrators.length >> 1) };
         shortened = true;
       } else next[field] = value;
     }
@@ -385,6 +470,15 @@ export function recordJson(data: EditionData | WorkData | PersonData): string | 
     current = next;
   }
 }
+
+/** Kinds of link entries, which a key keeps RECORD_LINKS of. */
+const LINK_KINDS: ReadonlySet<number> = new Set([
+  RECORD_KINDS.editionOf,
+  RECORD_KINDS.seriesWork,
+  RECORD_KINDS.librivoxEditionOf,
+  RECORD_KINDS.librivoxMaybeOf,
+  RECORD_KINDS.workTranslation,
+]);
 
 /**
  * Drops a work's link entries past the RECORD_LINKS-th, its audio
@@ -412,7 +506,7 @@ export async function* capLinks<T extends { readonly key: string; readonly kind:
       audio = 0;
       media = 0;
     }
-    if (entry.kind === RECORD_KINDS.editionOf || entry.kind === RECORD_KINDS.seriesWork) {
+    if (LINK_KINDS.has(entry.kind)) {
       links += 1;
       if (links > max) continue;
     } else if (entry.kind === RECORD_KINDS.audioEdition) {
@@ -456,6 +550,13 @@ export const RECORD_KIND_OF: Readonly<Record<RecordKindCode, CatalogKind>> = {
   14: "edition",
   15: "work",
   25: "person",
+  31: "edition",
+  32: "edition",
+  33: "work",
+  34: "work",
+  35: "person",
+  37: "work",
+  38: "work",
   30: "work",
   36: "work",
 };
@@ -502,6 +603,10 @@ export interface Resolved {
   readonly media?: Sourced<MediaKind>;
   /** Page count. */
   readonly pages?: Sourced<number>;
+  /** A recording's length in seconds. */
+  readonly seconds?: Sourced<number>;
+  /** A recording's narrators by name, who read longest first. */
+  readonly narrators?: Sourced<string>[];
 }
 
 /** One of a work's audio editions as the records route answers it. */
@@ -522,6 +627,19 @@ export interface RecordAnswer {
   readonly data?: EditionData | WorkData | PersonData | SeriesData;
   /** A work's editions' ids, when it has any. */
   readonly editions?: string[];
+  /**
+   * Recordings with the work's authors and title: possibly of the same
+   * book, until an identifier shows it is.
+   */
+  readonly maybeEditions?: string[];
+  /** An audio edition's chapters, when their times are known. */
+  readonly chapters?: ChaptersData;
+  /** The work this one is a translation of, and the statement that says so. */
+  readonly translationOf?: TranslationData & { readonly id: string };
+  /** Works that are translations of this one. */
+  readonly translations?: string[];
+  /** The source of `data`, when it is not Open Library. */
+  readonly source?: RecordSource;
   /** A work's audio editions with their identifiers, when it has any. */
   readonly audio?: AudioEditionAnswer[];
   /** A series' works' ids, when it has any. */
@@ -547,8 +665,10 @@ export interface RecordAnswer {
 export interface RecordStatements {
   /** What the record is. */
   readonly type: RecordAnswer["type"];
-  /** Open Library's record. */
+  /** The record itself, from Open Library unless `source` says otherwise. */
   readonly data?: EditionData | WorkData | PersonData | SeriesData;
+  /** The source of `data`. */
+  readonly source?: RecordSource;
   /** Wikidata's facts. */
   readonly wikidata?: BookFacts | PersonFacts;
 }
@@ -568,7 +688,7 @@ export interface RecordStatements {
  * @returns The resolved values, or undefined when no source gives any.
  */
 export function resolveRecord(statements: RecordStatements): Resolved | undefined {
-  const { type, data, wikidata } = statements;
+  const { type, data, wikidata, source = "openlibrary" } = statements;
   if (type !== "work" && type !== "edition") return undefined;
   const book = wikidata !== undefined && "genres" in wikidata ? wikidata : undefined;
   const genres: Sourced<string>[] = [];
@@ -583,7 +703,7 @@ export function resolveRecord(statements: RecordStatements): Resolved | undefine
   for (const genre of book?.genres ?? [])
     if (genre.label !== undefined) addGenre(genre.label, "wikidata");
   if (type === "work" && data !== undefined && "subjects" in data)
-    for (const subject of data.subjects) addGenre(subject, "openlibrary");
+    for (const subject of data.subjects) addGenre(subject, source);
   const series: Sourced<ResolvedSeries>[] = [];
   for (const s of book?.series ?? [])
     if (s.label !== undefined)
@@ -596,30 +716,34 @@ export function resolveRecord(statements: RecordStatements): Resolved | undefine
         source: "wikidata",
       });
   const edition = type === "edition" && data !== undefined && "inSeries" in data ? data : undefined;
+  for (const genre of edition?.genres ?? []) addGenre(genre, source);
   if (series.length === 0)
     for (const s of edition?.inSeries ?? [])
       series.push({
         value: { name: s.name, ...(s.position === undefined ? {} : { place: s.position }) },
-        source: "openlibrary",
+        source,
       });
   let published: Sourced<string> | undefined;
   if (book?.published !== undefined) published = { value: book.published, source: "wikidata" };
-  else if (edition?.published !== undefined)
-    published = { value: edition.published, source: "openlibrary" };
+  else if (edition?.published !== undefined) published = { value: edition.published, source };
   let media: Sourced<MediaKind> | undefined;
   if (type === "edition" && book?.format !== undefined)
     media = { value: book.format, source: "wikidata" };
-  else if (edition?.media !== undefined) media = { value: edition.media, source: "openlibrary" };
+  else if (edition?.media !== undefined) media = { value: edition.media, source };
   let pages: Sourced<number> | undefined;
-  if (edition?.pages !== undefined) pages = { value: edition.pages, source: "openlibrary" };
+  if (edition?.pages !== undefined) pages = { value: edition.pages, source };
   else if (type === "edition" && book?.pages !== undefined)
     pages = { value: book.pages, source: "wikidata" };
+  const recording = edition?.recording;
+  const narrators = (recording?.narrators ?? []).map((n) => ({ value: n.name, source }));
   const resolved: Resolved = {
     ...(genres.length === 0 ? {} : { genres }),
     ...(series.length === 0 ? {} : { series }),
     ...(published === undefined ? {} : { published }),
     ...(media === undefined ? {} : { media }),
     ...(pages === undefined ? {} : { pages }),
+    ...(recording === undefined ? {} : { seconds: { value: recording.seconds, source } }),
+    ...(narrators.length === 0 ? {} : { narrators }),
   };
   return Object.keys(resolved).length === 0 ? undefined : resolved;
 }
@@ -648,6 +772,11 @@ function plotOrder(a: PlotFact, b: PlotFact): number {
  *   says are published otherwise and with those only Wikidata says are audio;
  * - a description entry becomes `description`;
  * - look-alike links become `maybeSame`;
+ * - a LibriVox recording is its edition's record, its chapters `chapters`,
+ *   and its link one of its work's `editions` and `audio` or, when only the authors
+ *   and title agree, `maybeEditions`;
+ * - a translation's links become its `translationOf` and the original's
+ *   `translations`;
  * - Wikidata's facts become `wikidata`, a Wikipedia plot `plot`;
  * - `resolved` folds the sources' statements (resolveRecord).
  *
@@ -666,8 +795,15 @@ export function recordAnswers(
     id: string;
     type: RecordAnswer["type"];
     data?: EditionData | WorkData | PersonData | SeriesData;
+    source?: RecordSource;
     editions: string[];
+    maybeEditions: string[];
+    chapters?: ChaptersData;
+    translationOf?: TranslationData & { readonly id: string };
+    translations: string[];
     audio: AudioEditionAnswer[];
+    /** LibriVox's recordings of the work. */
+    recordings: AudioEditionAnswer[];
     corrected: Map<string, AudioEditionAnswer | undefined>;
     works: string[];
     description?: DescriptionData;
@@ -689,7 +825,10 @@ export function recordAnswers(
         id: formatId({ kind: type, bytes: keyBytes(key) }),
         type,
         editions: [],
+        maybeEditions: [],
+        translations: [],
         audio: [],
+        recordings: [],
         corrected: new Map(),
         works: [],
         maybeSame: [],
@@ -704,6 +843,12 @@ export function recordAnswers(
     switch (e.kind) {
       case RECORD_KINDS.editionOf:
         draft(e.key, type).editions.push(formatId({ kind: "edition", bytes: e.cid }));
+        continue;
+      case RECORD_KINDS.librivoxMaybeOf:
+        draft(e.key, type).maybeEditions.push(formatId({ kind: "edition", bytes: e.cid }));
+        continue;
+      case RECORD_KINDS.workTranslation:
+        draft(e.key, type).translations.push(formatId({ kind: "work", bytes: e.cid }));
         continue;
       case RECORD_KINDS.seriesWork:
         draft(e.key, type).works.push(formatId({ kind: "work", bytes: e.cid }));
@@ -724,6 +869,11 @@ export function recordAnswers(
       case RECORD_KINDS.editionPlot:
       case RECORD_KINDS.workEditionFacts:
       case RECORD_KINDS.personBio:
+      case RECORD_KINDS.librivoxEdition:
+      case RECORD_KINDS.librivoxChapters:
+      case RECORD_KINDS.librivoxEditionOf:
+      case RECORD_KINDS.librivoxPerson:
+      case RECORD_KINDS.workTranslationOf:
       case RECORD_KINDS.audioEdition:
       case RECORD_KINDS.workEditionMedia:
         break;
@@ -759,6 +909,30 @@ export function recordAnswers(
           (d.viaEdition === undefined || qidOrder(facts.qid, d.viaEdition.qid) < 0)
         )
           d.viaEdition = facts;
+        continue;
+      }
+      case RECORD_KINDS.workTranslationOf: {
+        const { item, property } = data as { item?: unknown; property?: unknown };
+        if (typeof item === "string" && property === "P629")
+          draft(e.key, type).translationOf = {
+            id: formatId({ kind: "work", bytes: e.cid }),
+            item,
+            property,
+          };
+        continue;
+      }
+      case RECORD_KINDS.librivoxChapters: {
+        const chapters = parseChapters(data);
+        if (chapters !== undefined) draft(e.key, type).chapters = chapters;
+        continue;
+      }
+      case RECORD_KINDS.librivoxEditionOf: {
+        const { audio } = data as Partial<AudioEditionData>;
+        if (!Array.isArray(audio)) continue;
+        const d = draft(e.key, type);
+        const id = formatId({ kind: "edition", bytes: e.cid });
+        d.editions.push(id);
+        d.recordings.push({ id, identifiers: audio });
         continue;
       }
       case RECORD_KINDS.audioEdition: {
@@ -808,9 +982,12 @@ export function recordAnswers(
       case RECORD_KINDS.work:
       case RECORD_KINDS.person:
       case RECORD_KINDS.series:
+      case RECORD_KINDS.librivoxEdition:
+      case RECORD_KINDS.librivoxPerson:
         break;
     }
     const d = draft(e.key, type);
+    if (RECORD_SOURCES[e.kind] === "librivox") d.source = "librivox";
     d.id = formatId({ kind: type, bytes: e.cid });
     d.data = data as EditionData | WorkData | PersonData | SeriesData;
   }
@@ -823,12 +1000,19 @@ export function recordAnswers(
     const audio = [
       ...d.audio.filter(({ id }) => !d.corrected.has(id) || d.corrected.get(id) !== undefined),
       ...[...d.corrected.values()].filter((c) => c !== undefined).filter((c) => !listed.has(c.id)),
+      // Last, so a cut keeps the editions that shops sell.
+      ...d.recordings,
     ].slice(0, AUDIO_EDITIONS);
     out.push({
       id: d.id,
       type: d.type,
       ...(d.data === undefined ? {} : { data: d.data }),
+      ...(d.source === undefined ? {} : { source: d.source }),
       ...(d.editions.length === 0 ? {} : { editions: d.editions }),
+      ...(d.maybeEditions.length === 0 ? {} : { maybeEditions: d.maybeEditions }),
+      ...(d.chapters === undefined ? {} : { chapters: d.chapters }),
+      ...(d.translationOf === undefined ? {} : { translationOf: d.translationOf }),
+      ...(d.translations.length === 0 ? {} : { translations: d.translations }),
       ...(audio.length === 0 ? {} : { audio }),
       ...(d.works.length === 0 ? {} : { works: d.works }),
       ...(d.description === undefined ? {} : { description: d.description }),
@@ -846,6 +1030,29 @@ export function recordAnswers(
   return out.sort((a, b) =>
     a.id.slice(1) < b.id.slice(1) ? -1 : a.id.slice(1) > b.id.slice(1) ? 1 : 0,
   );
+}
+
+/**
+ * A chapters entry's payload, checked.
+ *
+ * @param data - The parsed payload.
+ * @returns The chapters, or undefined unless each has a title and starts
+ *   no earlier than the one before.
+ */
+function parseChapters(data: object): ChaptersData | undefined {
+  const { chapters, seconds } = data as { chapters?: unknown; seconds?: unknown };
+  if (!Array.isArray(chapters) || typeof seconds !== "number") return undefined;
+  const out: [number, string][] = [];
+  let last = 0;
+  for (const item of chapters as unknown[]) {
+    if (!Array.isArray(item)) return undefined;
+    const [start, title] = item as unknown[];
+    if (typeof start !== "number" || typeof title !== "string") return undefined;
+    if (!(start >= last && start <= seconds)) return undefined;
+    last = start;
+    out.push([start, title]);
+  }
+  return { chapters: out, seconds };
 }
 
 /**
@@ -871,6 +1078,9 @@ export function isRecordKind(kind: number): kind is RecordKindCode {
     Number.isInteger(kind) &&
     ((kind >= RECORD_KINDS.edition && kind <= RECORD_KINDS.workEditionFacts) ||
       kind === RECORD_KINDS.personBio ||
+      (kind >= RECORD_KINDS.librivoxEdition && kind <= RECORD_KINDS.librivoxPerson) ||
+      kind === RECORD_KINDS.workTranslationOf ||
+      kind === RECORD_KINDS.workTranslation ||
       kind === RECORD_KINDS.audioEdition ||
       kind === RECORD_KINDS.workEditionMedia)
   );

@@ -11,7 +11,13 @@
 // itself, so the Worker sees it; it is used for the one request and never
 // logged or stored.
 
-import { normalize, SCHEMES, type Identifier, type Scheme } from "./identifiers.ts";
+import {
+  isSharedScheme,
+  LABEL_PATTERN,
+  MAX_RAW_SOURCE_ID,
+  normalize,
+  type Identifier,
+} from "./identifiers.ts";
 import { parseId, type CatalogId } from "./ids.ts";
 import { MAX_NAME_RESULTS, MAX_PREFIX, parseNameRequest } from "./name-request.ts";
 import type { NameRequest } from "./name-request.ts";
@@ -19,7 +25,7 @@ import type { NameRequest } from "./name-request.ts";
 /** Most ids one get_records call takes. */
 export const MAX_RECORD_IDS = 20;
 
-/** Longest identifier value accepted. */
+/** Longest value of a shared scheme accepted; a source's own ids may take MAX_RAW_SOURCE_ID. */
 export const MAX_IDENTIFIER = 64;
 
 /** A tool as tools/list describes it. */
@@ -45,12 +51,13 @@ export const TOOLS: readonly ToolSpec[] = [
     name: "lookup_identifier",
     title: "Look up an identifier",
     description:
-      "Finds the catalog editions an identifier belongs to (ISBN-10 or -13, OCLC number, LCCN, Open Library id or ASIN) and returns their records. Ids listed under incomplete were cut short by the read budget, so their records may be missing or partial.",
+      "Finds the catalog editions an identifier belongs to (scheme isbn, oclc, lccn, olid or asin, or the label of the source whose id it is, such as librivox, gutenberg, goodreads or librarything) and returns their records. Some sources number works as well as editions: level work looks a source's id up among works. LibraryThing's numbers always name works unless level says edition. Ids listed under incomplete were cut short by the read budget, so their records may be missing or partial.",
     inputSchema: {
       type: "object",
       properties: {
-        scheme: { type: "string", enum: Object.keys(SCHEMES) },
-        value: { type: "string", maxLength: MAX_IDENTIFIER },
+        scheme: { type: "string", pattern: LABEL_PATTERN.source },
+        value: { type: "string", maxLength: MAX_RAW_SOURCE_ID },
+        level: { type: "string", enum: ["edition", "work"] },
       },
       required: ["scheme", "value"],
       additionalProperties: false,
@@ -119,15 +126,24 @@ export function checkToolCall(
     Object.keys(args).some((k) => !allowed.includes(k));
   switch (name) {
     case "lookup_identifier": {
-      if (extra(["scheme", "value"])) return { error: "Only scheme and value are accepted." };
-      const { scheme, value } = args;
-      if (typeof scheme !== "string" || !Object.hasOwn(SCHEMES, scheme))
-        return { error: `scheme must be one of ${Object.keys(SCHEMES).join(", ")}.` };
-      if (typeof value !== "string" || value.length > MAX_IDENTIFIER)
-        return { error: `value must be a string of at most ${MAX_IDENTIFIER} characters.` };
-      const identifier = normalize(scheme as Scheme, value);
+      if (extra(["scheme", "value", "level"]))
+        return { error: "Only scheme, value and level are accepted." };
+      const { scheme, value, level } = args;
+      if (typeof scheme !== "string" || !LABEL_PATTERN.test(scheme))
+        return { error: "scheme must be isbn, oclc, lccn, olid, asin or a source's label." };
+      if (level !== undefined && level !== "edition" && level !== "work")
+        return { error: "level must be edition or work." };
+      if (level !== undefined && isSharedScheme(scheme))
+        return { error: `level is only for a source's own ids, not ${scheme}.` };
+      const longest = isSharedScheme(scheme) ? MAX_IDENTIFIER : MAX_RAW_SOURCE_ID;
+      if (typeof value !== "string" || value.length > longest)
+        return { error: `value must be a string of at most ${longest} characters.` };
+      const identifier = normalize(scheme, value);
       if (identifier === undefined) return { error: `That is not a valid ${scheme}.` };
-      return { tool: "lookup_identifier", identifier };
+      return {
+        tool: "lookup_identifier",
+        identifier: level === undefined ? identifier : { ...identifier, level },
+      };
     }
     case "search_names": {
       if (extra(["text", "kind", "match", "limit"]))

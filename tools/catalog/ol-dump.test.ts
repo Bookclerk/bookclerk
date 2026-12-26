@@ -36,7 +36,15 @@ describe("parseDumpLine", () => {
         isbn_10: ["0306406152", "bad"],
         oclc_numbers: ["ocm0042"],
         lccn: ["85-2"],
-        identifiers: { amazon: ["b00abc1234"] },
+        identifiers: {
+          amazon: ["b00abc1234"],
+          librivox: ["47"],
+          project_gutenberg: ["1184", "x"],
+          goodreads: ["7126"],
+          librarything: ["2414"],
+          wikidata: ["Q191838"],
+        },
+        translated_from: [{ key: "/languages/fre" }, "fre"],
       }),
     );
     assert.ok(result.ok);
@@ -61,7 +69,12 @@ describe("parseDumpLine", () => {
         { scheme: "oclc", value: "42" },
         { scheme: "lccn", value: "85000002" },
         { scheme: "asin", value: "B00ABC1234" },
+        { scheme: "librivox", value: "47" },
+        { scheme: "gutenberg", value: "1184" },
+        { scheme: "goodreads", value: "7126" },
+        { scheme: "librarything", value: "2414" },
       ],
+      translatedFrom: ["fre"],
     });
   });
 
