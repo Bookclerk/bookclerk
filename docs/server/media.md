@@ -757,7 +757,8 @@ in temporary files beside the destination. Each job that writes gets a new
 empty folder, `.media-job-*`, inside the one its output belongs in; the
 host removes it when the job ends. When scratch space is too short for a
 second copy of the audio, `fixup` tags the file itself: the host moves
-the file into the job's folder first, so no copy is made. Packaging
+the file into the job's folder first, so no copy is made, and puts it
+back if the job fails. Packaging
 can't know the final sample table until it has read every part, so it
 first spills the joined AAC data to a scratch file. That file goes in
 the job's folder, not `$TMPDIR` (which the jail doesn't grant), and is
@@ -769,9 +770,10 @@ A crafted file can take a worker over, so the host treats what a worker
 leaves behind and what it says as untrusted:
 
 - **The output is moved first and checked second.** The host renames the
-  one file it asked for out of the job's folder, then requires a regular
+  one file it asked for into a folder of its own, then requires a regular
   file: a symbolic link left in its place (to `master.key`, say) is
-  removed and the job fails. An archive's entries are checked folder by
+  removed and the job fails. Only a file that passes takes the output's
+  name, so a file already there outlives a failed job. An archive's entries are checked folder by
   folder, and only the files its report names are kept. Anything else in
   the job's folder is deleted.
 - **The reply names no paths.** The host knows where it asked for the

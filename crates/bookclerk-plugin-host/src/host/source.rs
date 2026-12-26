@@ -3519,7 +3519,7 @@ async fn drain_reply(
             |path| async move { bookclerk_media::pool().is_without_audio(&path).await },
         )
         .await
-        .map_err(|err| DrainError::Source(bookclerk_source::SourceError::api(err)))?;
+        .map_err(|err| DrainError::Source(expansion_failure(err, fetch.companion_pdf.as_ref())))?;
         let kept = pdf_key
             .into_inner()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -3530,6 +3530,25 @@ async fn drain_reply(
         }
     }
     Ok(fetch)
+}
+
+/// What a fetch whose archive could not be expanded fails with: `reason`,
+/// unless the store refused the companion PDF `pdf` for asking too often.
+/// The fetch that would carry that to the acquire is gone, so the failure
+/// itself says to slow down.
+fn expansion_failure(reason: String, pdf: Option<&FetchedPdf>) -> bookclerk_source::SourceError {
+    match pdf {
+        Some(FetchedPdf::RateLimited(wait)) => {
+            tracing::warn!(
+                reason,
+                "an archive could not be expanded, and the store asked to slow down"
+            );
+            bookclerk_source::SourceError::RateLimited(*wait)
+        }
+        Some(FetchedPdf::File(_) | FetchedPdf::Failed(_)) | None => {
+            bookclerk_source::SourceError::api(reason)
+        }
+    }
 }
 
 /// What a companion PDF whose drain failed with `err` is to the acquire: a
@@ -3565,6 +3584,22 @@ mod tests {
             dir
         });
         configure_master_key(dir.path()).unwrap();
+    }
+
+    /// A store's "slow down" at the PDF outlives the fetch an unreadable
+    /// archive ends; any other PDF failure does not replace the reason.
+    #[test]
+    fn an_expansion_failure_keeps_the_pdfs_slow_down() {
+        use bookclerk_source::SourceError;
+        let wait = Some(std::time::Duration::from_secs(60));
+        let failure = |pdf: Option<FetchedPdf>| expansion_failure("bad zip".into(), pdf.as_ref());
+        assert!(matches!(
+            failure(Some(FetchedPdf::RateLimited(wait))),
+            SourceError::RateLimited(got) if got == wait
+        ));
+        for pdf in [None, Some(FetchedPdf::Failed("gone".into()))] {
+            assert!(failure(pdf).to_string().contains("bad zip"));
+        }
     }
 
     /// A scanned audiobook of account `a1`.

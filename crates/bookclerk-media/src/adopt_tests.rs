@@ -57,12 +57,16 @@ async fn an_output_that_is_a_link_is_refused_and_removed() {
         ),
     );
     let (job, output) = encode(dir.path());
+    let folder = output.parent().expect("parent");
+    std::fs::create_dir(folder).expect("mkdir");
+    std::fs::write(&output, b"earlier").expect("earlier");
     let done = pool.run(job).await;
     assert!(done.is_err(), "a link is not an output: {done:?}");
-    assert!(
-        std::fs::symlink_metadata(&output).is_err(),
-        "the link is gone"
-    );
+    assert_eq!(left_in(folder), ["book.mp3"], "the link is gone");
+    // What the job was to replace is still the caller's.
+    let kept = std::fs::symlink_metadata(&output).expect("kept");
+    assert!(kept.is_file());
+    assert_eq!(std::fs::read(&output).expect("kept"), b"earlier");
     assert_eq!(std::fs::read(&secret).expect("secret"), b"secret");
 }
 
@@ -271,6 +275,26 @@ async fn a_file_tagged_in_place_is_moved_and_never_copied() {
         "audio tagged"
     );
     assert_eq!(std::fs::metadata(&audio).expect("metadata").ino(), before);
+    assert_eq!(left_in(&folder), ["book.m4b"]);
+
+    // It goes back when the job fails, never starts or is cancelled.
+    let gone = tempfile::tempdir().expect("tempdir");
+    let unstarted = pool_running(gone.path(), "exit 0");
+    std::fs::remove_file(gone.path().join("worker.sh")).expect("remove");
+    let done = unstarted.run(fixup(audio.clone())).await;
+    assert!(done.is_err(), "no worker: {done:?}");
+    assert_eq!(std::fs::metadata(&audio).expect("back").ino(), before);
+    assert_eq!(left_in(&folder), ["book.m4b"]);
+
+    let slow = tempfile::tempdir().expect("tempdir");
+    let pool_slow = pool_running(slow.path(), "exec sleep 60");
+    let cut = tokio::time::timeout(
+        std::time::Duration::from_millis(300),
+        pool_slow.run(fixup(audio.clone())),
+    )
+    .await;
+    assert!(cut.is_err(), "still running");
+    assert_eq!(std::fs::metadata(&audio).expect("back").ino(), before);
     assert_eq!(left_in(&folder), ["book.m4b"]);
 
     let missing = folder.join("missing.m4b");

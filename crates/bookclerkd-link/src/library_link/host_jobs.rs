@@ -929,6 +929,7 @@ pub fn acquire_request(
         destination_keys: bookclerk_acquire::DestinationKeys::default(),
         record_as: None,
         filling: None,
+        slow_down: bookclerk_acquire::StoreSlowDown::default(),
         edition: None,
     }
 }

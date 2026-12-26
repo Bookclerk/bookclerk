@@ -830,6 +830,7 @@ pub(crate) fn request_from_title(
         destination_keys: crate::DestinationKeys::default(),
         record_as: None,
         filling: None,
+        slow_down: crate::StoreSlowDown::default(),
         edition: None,
     }
 }

@@ -18,10 +18,10 @@ use bookclerk_acquire::{storage_key_with_contexts, NamingContext};
 use bookclerk_archive::{ArchiveFormat, EntryPath, Limits, RefusalReason, StopReason, SNIFF_BYTES};
 use bookclerk_config::Config;
 use bookclerk_control_plane::{
-    add_expanded_members, batch_members, finish_batch, keep_expansion_within, load_batch,
-    load_or_create_node_identity, patron_holding_id, record_ingest_acquired, set_member_outcomes,
-    staged_bytes, start_batch, ExpandedEntry, IngestBatch, IngestBatchId, IngestMember,
-    IngestSource, IngestState, MemberOutcome, OutcomeUpdate,
+    add_expanded_members, batch_members, finish_batch, load_batch, load_or_create_node_identity,
+    patron_holding_id, record_ingest_acquired, set_member_outcomes, settle_expansion, staged_bytes,
+    start_batch, ExpandedEntry, IngestBatch, IngestBatchId, IngestMember, IngestSource,
+    IngestState, MemberOutcome, OutcomeUpdate, StagingQuota,
 };
 use bookclerk_library::{
     call_number, copy_source_id, AcquireStatus, AcquireWriter, AudioStream, FileOwner, FileProbe,
@@ -432,7 +432,7 @@ impl Run<'_> {
     ) -> anyhow::Result<Result<Vec<Candidate>, OutcomeUpdate>> {
         let uploads = &self.cfg.uploads;
         // One archive at a time, so two never spend the same room.
-        let _turn = EXPANDING.lock().await;
+        let _turn = turn_of(&EXPANDING, || self.check_cancelled()).await?;
         self.check_cancelled()?;
         let disk_full = || outcome(member.member_no, MemberOutcome::Failed, "disk_full");
         let floor = uploads.free_disk_floor();
@@ -517,29 +517,24 @@ impl Run<'_> {
             });
             sources.push(None);
         }
-        let first = add_expanded_members(
+        let first =
+            add_expanded_members(self.library, &self.batch.id, member.member_no, &entries).await?;
+        // Another upload may have taken the room since it was read.
+        let quota = match self.batch.source {
+            IngestSource::Upload => Some(StagingQuota {
+                user_id: self.batch.user_id,
+                max_staged_bytes: uploads.max_staged_bytes,
+            }),
+            IngestSource::Intake => None,
+        };
+        let fits = settle_expansion(
             self.library,
             &self.batch.id,
             member.member_no,
-            &entries,
-            None,
+            quota,
+            stop_code(StopReason::TotalExceeded),
         )
         .await?;
-        // Another upload may have taken the room since it was read.
-        let fits = match self.batch.source {
-            IngestSource::Upload => {
-                keep_expansion_within(
-                    self.library,
-                    &self.batch.id,
-                    self.batch.user_id,
-                    member.member_no,
-                    uploads.max_staged_bytes,
-                    stop_code(StopReason::TotalExceeded),
-                )
-                .await?
-            }
-            IngestSource::Intake => true,
-        };
         if !fits {
             let _ = tokio::fs::remove_dir_all(&out).await;
             return Ok(Err(outcome(
@@ -1225,6 +1220,30 @@ fn refusal_code(reason: RefusalReason) -> &'static str {
 /// free disk and the quota read before one expansion still hold for it.
 static EXPANDING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// How often a job waiting for [`EXPANDING`] looks whether it is cancelled.
+const CANCEL_POLL: Duration = Duration::from_millis(500);
+
+/// Waits for `lock`, asking `check` meanwhile whether to go on: the archive
+/// that holds [`EXPANDING`] may take the media worker's whole deadline.
+///
+/// # Errors
+///
+/// Returns the failure of `check`, such as a cancelled job's.
+async fn turn_of(
+    lock: &tokio::sync::Mutex<()>,
+    check: impl Fn() -> anyhow::Result<()>,
+) -> anyhow::Result<tokio::sync::MutexGuard<'_, ()>> {
+    // One waiting future throughout, so the job keeps its place in line.
+    let turn = lock.lock();
+    tokio::pin!(turn);
+    loop {
+        tokio::select! {
+            turn = &mut turn => return Ok(turn),
+            () = tokio::time::sleep(CANCEL_POLL) => check()?,
+        }
+    }
+}
+
 /// Most bytes an archive may expand to under its uploader's quota: what the
 /// rest of their live uploads leave. The archive's own bytes do not count
 /// against its contents, which replace it.
@@ -1286,6 +1305,16 @@ async fn intake_source(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_cancelled_job_stops_waiting_for_its_turn_to_expand() {
+        let lock = tokio::sync::Mutex::new(());
+        let held = lock.lock().await;
+        let waited = turn_of(&lock, || bail!("cancelled")).await;
+        assert!(waited.is_err());
+        drop(held);
+        assert!(turn_of(&lock, || bail!("cancelled")).await.is_ok());
+    }
 
     #[test]
     fn an_expansion_gets_what_the_other_uploads_leave() {

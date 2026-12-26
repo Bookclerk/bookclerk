@@ -218,11 +218,18 @@ async fn an_upload_runs_from_manifest_to_outcomes() {
                     reason: Some("link".into()),
                 },
             ],
-            None,
         )
         .await
         .unwrap();
         assert_eq!(first, 2, "{name}");
+        // Both count until the archive is replaced.
+        assert_eq!(staged_bytes(store, owner.id).await.unwrap(), 615, "{name}");
+        assert!(
+            settle_expansion(store, &batch.id, 1, None, "archive_too_large")
+                .await
+                .unwrap(),
+            "{name}"
+        );
         let members = batch_members(store, &batch.id).await.unwrap();
         assert_eq!(members.len(), 4, "{name}");
         assert_eq!(members[1].outcome, MemberOutcome::Expanded, "{name}");
@@ -513,7 +520,10 @@ async fn a_patron_holding_acquires_its_edition() {
 /// upload created in between is found when the entries are recorded.
 #[tokio::test]
 async fn an_expansion_overtaken_by_another_upload_is_refused() {
-    for profile in Profile::ALL {
+    let cases = Profile::ALL
+        .into_iter()
+        .flat_map(|profile| [(profile, 2_400, true), (profile, 2_399, false)]);
+    for (profile, max, fits) in cases {
         let kit = sqlite::memory(profile).await;
         let store = kit.store();
         let name = profile.name();
@@ -548,14 +558,23 @@ async fn an_expansion_overtaken_by_another_upload_is_refused() {
                 reason: Some("link".into()),
             },
         ];
-        add_expanded_members(store, &batch.id, 0, &entries, None)
+        add_expanded_members(store, &batch.id, 0, &entries)
             .await
             .unwrap();
-        assert_eq!(staged_bytes(store, owner.id).await.unwrap(), 2_400);
-        let settle =
-            |max| keep_expansion_within(store, &batch.id, owner.id, 0, max, "archive_too_large");
-        assert!(settle(2_400).await.unwrap(), "{name}: exactly the quota");
-        assert!(!settle(2_000).await.unwrap(), "{name}: overtaken");
+        // The archive's own 10 bytes are not given up before it settles.
+        assert_eq!(staged_bytes(store, owner.id).await.unwrap(), 2_410);
+        let quota = StagingQuota {
+            user_id: owner.id,
+            max_staged_bytes: max,
+        };
+        let settled = settle_expansion(store, &batch.id, 0, Some(quota), "archive_too_large")
+            .await
+            .unwrap();
+        assert_eq!(settled, fits, "{name}: {max}");
+        if fits {
+            assert_eq!(staged_bytes(store, owner.id).await.unwrap(), 2_400);
+            continue;
+        }
         let members = batch_members(store, &batch.id).await.unwrap();
         for at in [0, 1] {
             assert_eq!(members[at].outcome, MemberOutcome::Failed, "{name}");

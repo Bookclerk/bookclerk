@@ -1145,8 +1145,8 @@ pub async fn set_member_outcomes(
 }
 
 /// Adds the entries archive member `parent_no` expanded into, numbered
-/// after the batch's last member, and marks the archive expanded, with
-/// `parent_reason` when the walk stopped early.
+/// after the batch's last member. The archive stays as it is, and both it
+/// and its entries count as staged, until [`settle_expansion`].
 ///
 /// Only the batch's running job calls this, so the numbering read here
 /// cannot race another writer.
@@ -1163,7 +1163,6 @@ pub async fn add_expanded_members(
     id: &IngestBatchId,
     parent_no: u32,
     entries: &[ExpandedEntry],
-    parent_reason: Option<&str>,
 ) -> Result<u32> {
     let last: Option<i64> = ingest_members::Entity::find()
         .filter(ingest_members::Column::BatchId.eq(id.as_str()))
@@ -1216,25 +1215,26 @@ pub async fn add_expanded_members(
         statements,
     )
     .await?;
-    set_member_outcomes(
-        store,
-        id,
-        &[OutcomeUpdate {
-            member_no: parent_no,
-            outcome: MemberOutcome::Expanded,
-            reason: parent_reason.map(str::to_string),
-            edition_id: None,
-        }],
-    )
-    .await?;
     Ok(first)
 }
 
-/// Holds a recorded expansion to the uploader's quota. The room was read
-/// before the archive was expanded, and another upload, on this node or
-/// another, may have taken it since. Whichever is recorded second sees the
-/// other: [`create_upload_batch`] counts the entries recorded before it, and
-/// this counts every batch created before the entries were.
+/// The staging quota an expansion is held to.
+#[derive(Debug, Clone, Copy)]
+pub struct StagingQuota {
+    /// The uploader.
+    pub user_id: i64,
+    /// Most bytes they may have staged: the `uploads.max_staged_bytes`
+    /// setting.
+    pub max_staged_bytes: u64,
+}
+
+/// Replaces an archive with its recorded entries
+/// ([`add_expanded_members`]), when they fit the uploader's quota.
+///
+/// The room was read before the archive was expanded, and another upload, on
+/// this node or another, may have taken it since. The entries already count,
+/// and the archive stops counting in the one statement that checks the
+/// total, so no other upload is ever admitted to room this one still needs.
 ///
 /// Past the quota the archive and its pending entries become `failed`, with
 /// `reason`, and the entries' sizes 0: the caller drops the files, so they
@@ -1242,40 +1242,69 @@ pub async fn add_expanded_members(
 ///
 /// # Arguments
 ///
-/// * `user_id` - The uploader.
 /// * `parent_no` - The expanded archive's member number.
-/// * `max_staged` - The `uploads.max_staged_bytes` setting.
+/// * `quota` - The uploader's quota; `None` for files no quota counts.
 /// * `reason` - The stable reason recorded when it does not fit.
 ///
 /// # Returns
 ///
-/// Whether the expansion fits.
+/// Whether the expansion fits. Also `false`, with nothing written, when the
+/// batch is no longer running.
 ///
 /// # Errors
 ///
-/// Returns a read or write error.
-pub async fn keep_expansion_within(
+/// Returns a write error.
+pub async fn settle_expansion(
     store: &LibraryStore,
     id: &IngestBatchId,
-    user_id: i64,
     parent_no: u32,
-    max_staged: u64,
+    quota: Option<StagingQuota>,
     reason: &str,
 ) -> Result<bool> {
-    if staged_bytes(store, user_id).await? <= max_staged {
-        return Ok(true);
-    }
     let now = stamp(Utc::now());
     let parent = member_int(parent_no);
+    let running = "EXISTS (SELECT 1 FROM ingest_batches WHERE id = ? AND state = 'running')";
+    let mut sql = format!(
+        "UPDATE ingest_members SET outcome = 'expanded', reason = NULL, updated_at = ? \
+         WHERE batch_id = ? AND member_no = ? AND {running}"
+    );
+    let mut binds = vec![
+        text(&now),
+        text(id.as_str()),
+        parent.clone(),
+        text(id.as_str()),
+    ];
+    if let Some(quota) = quota {
+        sql.push_str(&format!(" AND {STAGED_BYTES_SQL} - size <= ?"));
+        binds.extend([
+            int(quota.user_id),
+            int(quota.user_id),
+            int(signed(
+                quota.max_staged_bytes.min(i64::MAX.unsigned_abs()),
+                "quota",
+            )?),
+        ]);
+    }
+    let reply = store
+        .execute_host_batch(batch::request(
+            &format!("ingest-settle-{id}-{parent_no}-{now}"),
+            vec![batch::exec(&sql, binds)],
+        ))
+        .await?;
+    if batch::rows_affected(&reply, 0) > 0 {
+        return Ok(true);
+    }
     store
         .execute_host_batch(batch::request(
             &format!("ingest-over-quota-{id}-{parent_no}"),
             vec![batch::exec(
-                "UPDATE ingest_members SET outcome = 'failed', reason = ?, updated_at = ?, \
-                 size = CASE WHEN member_no = ? THEN size ELSE 0 END \
-                 WHERE batch_id = ? \
-                 AND (member_no = ? OR (parent_no = ? AND outcome = 'pending')) \
-                 AND EXISTS (SELECT 1 FROM ingest_batches WHERE id = ? AND state = 'running')",
+                &format!(
+                    "UPDATE ingest_members SET outcome = 'failed', reason = ?, updated_at = ?, \
+                     size = CASE WHEN member_no = ? THEN size ELSE 0 END \
+                     WHERE batch_id = ? \
+                     AND (member_no = ? OR (parent_no = ? AND outcome = 'pending')) \
+                     AND {running}"
+                ),
                 vec![
                     text(&short_reason(reason)),
                     text(&now),

@@ -985,3 +985,105 @@ async fn a_cancelled_acquire_stops_at_the_companion_pdf_too() {
     let drain = FetchDrain::new(&options(cache.path(), None, None, Some(cancel)));
     assert!(drain.drain(&mut [pdf(b"%PDF-1.7")], &[]).await.is_err());
 }
+
+/// A retry that starts the audio over finds an earlier attempt's PDF in its
+/// way: the PDF goes, whether the audio's size was declared or shows as it
+/// arrives, and stays when both fit.
+#[tokio::test]
+async fn audio_takes_the_room_of_a_companion_pdf_held_from_before() {
+    let document = b"%PDF-1.7 a map";
+    let held = u64::try_from(document.len()).unwrap();
+    for (declared, budget, fits) in [(true, 40, false), (false, 40, false), (true, 44, true)] {
+        let cache = tempfile::tempdir().unwrap();
+        let resume = cache.path().join("resume");
+        let drain = FetchDrain::new(&options(
+            cache.path(),
+            Some(resume.as_path()),
+            Some(budget),
+            None,
+        ));
+        let sized_pdf = |start: u64| FetchedStream {
+            size: Some(held),
+            validator: Some("v1".into()),
+            ..FetchedStream {
+                role: FetchedFileRole::CompanionPdf,
+                ..stream(
+                    "companion-pdf",
+                    start,
+                    &document[usize::try_from(start).unwrap()..],
+                )
+            }
+        };
+        drain.prepare().unwrap();
+        let mut first = vec![stream("part-0001", 0, b"old"), sized_pdf(0)];
+        assert!(drain
+            .drain(&mut first, &[])
+            .await
+            .unwrap()
+            .pdf_failure
+            .is_none());
+
+        let resume = drain.prepare().unwrap();
+        let mut audio = stream("part-0001", 0, &[1; 30]);
+        audio.size = declared.then_some(30);
+        let mut files = vec![audio, sized_pdf(held)];
+        let drained = drain.drain(&mut files, &resume).await.unwrap();
+        let case = format!("declared {declared}, budget {budget}");
+        assert_eq!(drained.pdf_failure.is_none(), fits, "{case}");
+        assert_eq!(drained.paths.contains_key("companion-pdf"), fits, "{case}");
+        assert_eq!(drained.received, 30, "{case}");
+        assert_eq!(drain.held_bytes(), if fits { 44 } else { 30 }, "{case}");
+    }
+}
+
+/// What a resumed PDF held does not hide the audio that arrived once the PDF
+/// is discarded.
+#[tokio::test]
+async fn a_discarded_resumed_pdf_is_not_taken_off_what_arrived() {
+    let cache = tempfile::tempdir().unwrap();
+    let resume = cache.path().join("resume");
+    let drain = FetchDrain::new(&options(cache.path(), Some(resume.as_path()), None, None));
+    drain.prepare().unwrap();
+    let (reader, _) = Chunks::new(&[b"%PDF-1.7 a map"], true);
+    let held = |start: u64, reader| FetchedStream {
+        role: FetchedFileRole::CompanionPdf,
+        validator: Some("v1".into()),
+        size: Some(40),
+        ..streamed("companion-pdf", start, reader)
+    };
+    std::fs::write(resume.join("companion-pdf.pdf"), b"%PDF-1.7 a map").unwrap();
+    let mut manifest = super::Manifest::default();
+    manifest.files.insert(
+        "companion-pdf".into(),
+        super::Held {
+            validator: Some("v1".into()),
+            size: Some(40),
+            ext: Some("pdf".into()),
+        },
+    );
+    drain.write_manifest(&manifest).unwrap();
+    let offered = drain.prepare().unwrap();
+    let mut files = vec![stream("part-0001", 0, &[1; 10]), held(14, reader)];
+    let drained = drain.drain(&mut files, &offered).await.unwrap();
+    assert!(drained.pdf_failure.is_some());
+    assert_eq!(drained.received, 10);
+}
+
+/// The audio is complete and waits for the PDF, so a store that stops
+/// sending is given up on.
+#[tokio::test(start_paused = true)]
+async fn a_companion_pdf_that_stalls_is_given_up() {
+    let cache = tempfile::tempdir().unwrap();
+    let drain = FetchDrain::new(&options(cache.path(), None, None, None));
+    drain.prepare().unwrap();
+    let (reader, _open) = tokio::io::duplex(8);
+    let stalled = FetchedStream {
+        body: FetchBody::reader(Box::pin(reader)),
+        ..pdf(b"")
+    };
+    let mut files = vec![stream("part-0001", 0, b"audio"), stalled];
+    let drained = drain.drain(&mut files, &[]).await.unwrap();
+    let failure = drained.pdf_failure.expect("given up");
+    assert_eq!(failure.code, PluginErrorCode::Unavailable, "{failure}");
+    assert!(drained.paths["part-0001"].exists());
+}

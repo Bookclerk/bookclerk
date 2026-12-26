@@ -27,12 +27,7 @@ pub(crate) enum Adoption {
     /// The job writes nothing.
     Nothing,
     /// The job writes one file.
-    File {
-        /// The folder the worker writes in; removed when dropped.
-        staging: TempDir,
-        /// Where the caller wants the file.
-        output: PathBuf,
-    },
+    File(StagedFile),
     /// The job expands an archive.
     Tree {
         /// The folder the worker expands into; removed when dropped.
@@ -42,6 +37,68 @@ pub(crate) enum Adoption {
         /// The caps the job runs under.
         limits: Limits,
     },
+}
+
+/// The one file a job writes, while it is in the worker's folder.
+///
+/// Dropped before [`Self::take`] (the job failed, never started or was
+/// cancelled), it removes the folder with what was written, except that a
+/// file edited in place goes back where the caller had it.
+#[derive(Debug)]
+pub(crate) struct StagedFile {
+    /// The folder the worker writes in; removed when dropped.
+    staging: TempDir,
+    /// Where the caller wants the file.
+    output: PathBuf,
+    /// Whether the file is the caller's own, moved here to be edited, and
+    /// still has to go back.
+    owed: bool,
+}
+
+impl StagedFile {
+    /// Moves the file to the output path, once it is known to be a regular
+    /// file. A file already at that path stays unless it is replaced.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MediaError::OutputMissing`] when the folder holds no
+    /// regular file of that name, and [`MediaError::Io`] when a move fails.
+    fn take(&mut self) -> Result<()> {
+        let missing = || MediaError::OutputMissing(self.output.clone());
+        let (Some(parent), Some(name)) = (self.output.parent(), self.output.file_name()) else {
+            return Err(missing());
+        };
+        // Looked at only in a folder the worker cannot reach, where it
+        // cannot swap the file afterwards. What is refused goes with it.
+        let taken = new_staging(parent)?;
+        let candidate = taken.path().join(name);
+        match std::fs::rename(self.staging.path().join(name), &candidate) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Err(missing()),
+            Err(err) => return Err(err.into()),
+        }
+        if !std::fs::symlink_metadata(&candidate)?.is_file() {
+            return Err(missing());
+        }
+        std::fs::rename(&candidate, &self.output)?;
+        self.owed = false;
+        Ok(())
+    }
+}
+
+impl Drop for StagedFile {
+    fn drop(&mut self) {
+        if !self.owed {
+            return;
+        }
+        if let Err(err) = self.take() {
+            tracing::warn!(
+                path = %self.output.display(),
+                error = %err,
+                "could not put back a file a media job was to edit"
+            );
+        }
+    }
 }
 
 /// Creates an empty folder in `parent` (itself created when missing),
@@ -67,8 +124,8 @@ fn entry_under(root: &Path, path: &EntryPath) -> PathBuf {
 /// what the host does with the result is on the same file system.
 ///
 /// A job that edits its file in place has no room for a copy of it, so the
-/// file itself moves into the new folder, and is gone with it when the job
-/// fails: what a failed edit leaves is not known to be whole.
+/// file itself moves into the new folder, and goes back when the job fails
+/// or never starts. What a failed edit leaves is not known to be whole.
 ///
 /// # Arguments
 ///
@@ -116,15 +173,24 @@ pub(crate) fn stage(job: MediaJob) -> Result<(MediaJob, Adoption)> {
     };
     let staging = new_staging(parent)?;
     let staged = staging.path().join(name);
-    if job.edits_in_place() {
+    let owed = job.edits_in_place();
+    if owed {
         std::fs::rename(&output, &staged)?;
     }
-    Ok((job.with_output(staged), Adoption::File { staging, output }))
+    Ok((
+        job.with_output(staged),
+        Adoption::File(StagedFile {
+            staging,
+            output,
+            owed,
+        }),
+    ))
 }
 
 impl Adoption {
-    /// Moves what the worker wrote to where the caller wants it, checks it
-    /// there, and removes the staging folder with anything left in it.
+    /// Moves what the worker wrote out of its reach, checks it there, puts it
+    /// where the caller wants it, and removes the staging folder with
+    /// anything left in it.
     ///
     /// # Arguments
     ///
@@ -139,34 +205,7 @@ impl Adoption {
     pub(crate) fn adopt(self, done: &MediaJobOutput) -> Result<()> {
         match self {
             Self::Nothing => Ok(()),
-            Self::File { staging, output } => {
-                let name = output.file_name().unwrap_or_default();
-                match std::fs::rename(staging.path().join(name), &output) {
-                    Ok(()) => {}
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                        return Err(MediaError::OutputMissing(output));
-                    }
-                    Err(err) => return Err(err.into()),
-                }
-                // Looked at only now that the worker cannot swap it.
-                let kind = std::fs::symlink_metadata(&output)?.file_type();
-                if kind.is_file() {
-                    return Ok(());
-                }
-                let removed = if kind.is_dir() {
-                    std::fs::remove_dir_all(&output)
-                } else {
-                    std::fs::remove_file(&output)
-                };
-                if let Err(err) = removed {
-                    tracing::warn!(
-                        path = %output.display(),
-                        error = %err,
-                        "could not remove a media worker's refused output"
-                    );
-                }
-                Err(MediaError::OutputMissing(output))
-            }
+            Self::File(mut file) => file.take(),
             Self::Tree {
                 staging,
                 output_dir,

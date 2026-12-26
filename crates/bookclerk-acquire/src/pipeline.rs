@@ -165,6 +165,31 @@ pub struct AcquireRequest {
     /// another one acquired when the title's listing is linked to it in the
     /// meantime.
     pub edition: Option<String>,
+    /// Raised when the store asks to slow down in a way the acquire's result
+    /// does not say: it refused only the companion PDF. The default is a
+    /// signal nobody else reads.
+    pub slow_down: StoreSlowDown,
+}
+
+/// Says that a store asked for fewer requests during an acquire that went on
+/// without what it refused. Clones share one signal, which stays raised.
+///
+/// The account's recorded cool-down does not say so: one that already ends
+/// later is left as it is.
+#[derive(Debug, Clone, Default)]
+pub struct StoreSlowDown(Arc<AtomicBool>);
+
+impl StoreSlowDown {
+    /// Records that the store asked to slow down.
+    fn raise(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether the store asked to slow down since the signal was made.
+    #[must_use]
+    pub fn is_raised(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
 }
 
 /// Turns a cover URL a metadata provider named into an image the acquire can
@@ -1862,6 +1887,7 @@ async fn pause_account(
     source: &dyn ContentSource,
     wait: Option<Duration>,
 ) {
+    req.slow_down.raise();
     let until =
         bookclerk_library::pacing::cooldown_end(&source.acquire_pace(), wait, chrono::Utc::now());
     match library
@@ -6889,6 +6915,7 @@ pub(crate) mod tests {
             destination_keys: crate::keys::DestinationKeys::default(),
             record_as: None,
             filling: None,
+            slow_down: StoreSlowDown::default(),
             edition: None,
         }
     }
@@ -14884,9 +14911,12 @@ pub(crate) mod tests {
             companion_pdf: Some(StorePdf::Fails(FetchedPdf::RateLimited(Some(wait)))),
         };
         let before = chrono::Utc::now();
+        let slow_down = req.slow_down.clone();
+        assert!(!slow_down.is_raised());
         acquire_book(&store, &destinations, req, &source)
             .await
             .expect("the audio is kept");
+        assert!(slow_down.is_raised(), "the run ends there");
         let after = store
             .held_title("B00PDFP", "user-1")
             .await
