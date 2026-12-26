@@ -20,7 +20,11 @@
 //!    `session_check_unavailable` when the library did not answer.
 //! 4. The request must offer [`CLERK_SUBPROTOCOL`]: 400
 //!    `subprotocol_required`.
-//! 5. At most [`MAX_CLERK_SOCKETS`] clerk sockets are open at once: 503
+//! 5. At most [`MAX_SOCKETS_PER_CARD`] sockets are open with one card and
+//!    [`MAX_SOCKETS_PER_PERSON`] with all of one person's cards: 429
+//!    `too_many_clerk_sockets` with `Retry-After`, so no one patron can
+//!    take every place.
+//! 6. At most [`MAX_CLERK_SOCKETS`] clerk sockets are open at once: 503
 //!    `clerk_sockets_busy` with `Retry-After`.
 //!
 //! **Serving.** The socket sends `hello` with every [`ClerkTopic`], then
@@ -51,10 +55,11 @@
 //! closes the socket with [`CLOSE_UNAUTHORIZED`]. The daemon pings every
 //! 20 s; 60 s without a frame from the clerk closes it, and so does a write
 //! the clerk has not taken within `WRITE_TIMEOUT`. Binary frames and
-//! frames over [`MAX_CLERK_FRAME_BYTES`] close it too.
+//! frames over [`MAX_CLERK_FRAME_BYTES`] close it too. Frames are taken no
+//! faster than `CLERK_FRAMES`; a clerk that sends more waits.
 
-use std::collections::BTreeSet;
-use std::sync::{Arc, LazyLock};
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 use tracing::Instrument as _;
 
@@ -76,6 +81,7 @@ use serde_json::json;
 use tokio::sync::{broadcast, OwnedSemaphorePermit, Semaphore};
 use zeroize::Zeroizing;
 
+use super::frame_budget::{FrameBudget, CLERK_FRAMES};
 use crate::api::AppState;
 use crate::auth::{resolve_card, resolve_card_in, CardLookup};
 use crate::clerk_token::{clerk_token_from_headers, HeldClerkToken};
@@ -87,6 +93,14 @@ use crate::live::{
 /// Most clerk sockets open at once in this process.
 pub const MAX_CLERK_SOCKETS: usize = 512;
 
+/// Most clerk sockets open at once with one library card. A clerk needs one;
+/// the rest leave room for sockets a lost network has not closed yet.
+pub const MAX_SOCKETS_PER_CARD: usize = 8;
+
+/// Most clerk sockets open at once with all of one person's library cards
+/// and patron links together.
+pub const MAX_SOCKETS_PER_PERSON: usize = 32;
+
 /// Longest one write to the clerk may take. A clerk that stops reading
 /// cannot hold its socket, and its place under [`MAX_CLERK_SOCKETS`],
 /// past this.
@@ -96,6 +110,70 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 #[doc(hidden)]
 pub static SOCKETS: LazyLock<Arc<Semaphore>> =
     LazyLock::new(|| Arc::new(Semaphore::new(MAX_CLERK_SOCKETS)));
+
+/// Whose open clerk sockets a count is of.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Holder {
+    /// One library card, by the hash of its token.
+    Card(String),
+    /// One person, by `users.id`.
+    Person(i64),
+}
+
+/// Open clerk sockets by holder; a holder with none has no entry.
+static HELD: LazyLock<Mutex<HashMap<Holder, usize>>> = LazyLock::new(Mutex::default);
+
+/// One open socket's place in its card's and its person's counts, given
+/// back when dropped.
+#[derive(Debug)]
+struct HeldPlace {
+    /// The holders it is counted for.
+    holders: [Holder; 2],
+}
+
+impl HeldPlace {
+    /// Counts one more socket for `token` and `person`.
+    ///
+    /// # Returns
+    ///
+    /// The place, or `None` when the card or the person already holds as
+    /// many sockets as they may. Nothing is counted then.
+    fn take(token: &str, person: i64) -> Option<Self> {
+        let holders = [
+            Holder::Card(bookclerk_library::hash_token(token)),
+            Holder::Person(person),
+        ];
+        let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+        let full = holders.iter().any(|holder| {
+            let most = match holder {
+                Holder::Card(_) => MAX_SOCKETS_PER_CARD,
+                Holder::Person(_) => MAX_SOCKETS_PER_PERSON,
+            };
+            held.get(holder).is_some_and(|count| *count >= most)
+        });
+        if full {
+            return None;
+        }
+        for holder in &holders {
+            *held.entry(holder.clone()).or_default() += 1;
+        }
+        Some(Self { holders })
+    }
+}
+
+impl Drop for HeldPlace {
+    fn drop(&mut self) {
+        let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+        for holder in &self.holders {
+            if let Some(count) = held.get_mut(holder) {
+                *count -= 1;
+                if *count == 0 {
+                    held.remove(holder);
+                }
+            }
+        }
+    }
+}
 
 /// The clerk topic a live topic is reported as, or `None` for a topic a
 /// clerk does not hear about.
@@ -149,6 +227,7 @@ fn refusal(status: StatusCode, error: &str) -> Response {
         (status = 401, description = "No library card, or the card is not signed in (`unauthorized`)."),
         (status = 403, description = "The transport is not allowed (`transport_insecure`), or the card's person must enroll a second factor first (`mfa_enrollment_required`)."),
         (status = 404, description = "The node API is not mounted here (`node_api_unmounted`)."),
+        (status = 429, description = "The card already holds 8 clerk sockets, or its person's cards 32 together (`too_many_clerk_sockets`); retry after `Retry-After` seconds, once one has closed.", headers(("Retry-After" = u64, description = "Seconds to wait before retrying.")), body = crate::http_error::ErrorMessage, example = json!({"error": "too_many_clerk_sockets"})),
         (status = 503, description = "The card could not be checked yet (`session_check_unavailable`), or too many clerk sockets are open (`clerk_sockets_busy`); retry after `Retry-After` seconds.", headers(("Retry-After" = u64, description = "Seconds to wait before retrying.")), body = crate::http_error::ErrorMessage, example = json!({"error": "clerk_sockets_busy"})),
     ),
 )]
@@ -183,6 +262,18 @@ pub async fn get_clerk_connect(State(state): State<Arc<AppState>>, request: Requ
         Ok(upgrade) => upgrade,
         Err(rejection) => return rejection.into_response(),
     };
+    let Some(place) = HeldPlace::take(&token, person) else {
+        tracing::warn!(
+            user_id = person,
+            "clerk socket refused: too many open for one patron"
+        );
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, "60")],
+            Json(json!({ "error": "too_many_clerk_sockets" })),
+        )
+            .into_response();
+    };
     let Ok(permit) = Arc::clone(&SOCKETS).try_acquire_owned() else {
         tracing::warn!("clerk socket refused: too many open");
         return (
@@ -197,7 +288,7 @@ pub async fn get_clerk_connect(State(state): State<Arc<AppState>>, request: Requ
         .max_message_size(MAX_CLERK_FRAME_BYTES)
         .max_frame_size(MAX_CLERK_FRAME_BYTES)
         .on_upgrade(move |socket| {
-            run(state, socket, token, person, scope, permit).instrument(
+            run(state, socket, token, person, scope, (place, permit)).instrument(
                 bookclerk_config::root_span!("ws.connection", route = "clerk"),
             )
         })
@@ -353,15 +444,15 @@ where
 }
 
 /// Serves one socket until it closes, for the card's `person` with the
-/// `scope` it was approved for. `_permit` holds its place under
-/// [`MAX_CLERK_SOCKETS`].
+/// `scope` it was approved for. `_places` holds its place among its card's
+/// and person's sockets and under [`MAX_CLERK_SOCKETS`].
 async fn run(
     state: Arc<AppState>,
     socket: WebSocket,
     token: Zeroizing<String>,
     person: i64,
     scope: ClerkScope,
-    _permit: OwnedSemaphorePermit,
+    _places: (HeldPlace, OwnedSemaphorePermit),
 ) {
     let (mut tx, mut rx) = socket.split();
     // Baseline and pokes before `hello`, as on the live socket: a change
@@ -386,6 +477,7 @@ async fn run(
     let mut ping = tokio::time::interval(PING_INTERVAL);
     ping.tick().await;
     let mut last_heard = tokio::time::Instant::now();
+    let mut budget = FrameBudget::new(CLERK_FRAMES);
     loop {
         let changed: BTreeSet<LiveTopic> = tokio::select! {
             _ = poll.tick() => {
@@ -440,7 +532,7 @@ async fn run(
                 }
                 continue;
             }
-            incoming = rx.next() => {
+            incoming = budget.next(&mut rx) => {
                 match incoming {
                     Some(Ok(Message::Text(frame))) => {
                         last_heard = tokio::time::Instant::now();

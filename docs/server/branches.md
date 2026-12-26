@@ -137,7 +137,8 @@ To make one in the web app:
 1. Open a patron in **Settings → All patrons**, then choose
    **Add a branch**. The operator or an Owner may make one for anyone.
    Every signed-in user also has **Add a branch** in their own menu, for
-   a branch of their own.
+   a branch of their own. An Owner or Administrator confirms with a second
+   factor, as for [a trusted branch](#confirming-a-trusted-branch).
 2. Copy the invite. The dialog shows it **once**, with a countdown to
    expiry (24 hours by default).
 3. Hand it to the branch's operator over a private channel.
@@ -192,6 +193,11 @@ Open **Settings → Branches → Join a library**, or the welcome screen.
    **<library>** as yours?" The page says what joining means: the library
    can send that branch work for your accounts, and the branch's operator
    approves each plugin. Choose **Allow** or **Deny**.
+   - When the answer goes to another computer, the page names its address
+     and asks you to check it. Allow it only if you started joining from
+     there; nobody needs to send you a link to this page.
+   - An Owner or Administrator also
+     [confirms it's them](#confirming-a-trusted-branch).
 4. **Connected.** The library sends the browser back to this install's
    `/join/callback`. The daemon finishes the join and starts the branch's
    connection at once, with no restart. The page shows "Connected to
@@ -202,6 +208,25 @@ Open **Settings → Branches → Join a library**, or the welcome screen.
 invite instead. The SPA sends it straight to this daemon in a POST body
 and keeps nothing. A pinned invite trusts exactly the library's
 self-signed key.
+
+### Confirming a trusted branch
+
+A branch follows its owner's role. A Member's branch runs only
+its owner's work, so allowing it takes one click. The branch of an **Owner
+or Administrator** can be given any patron's work, with the store sign-ins
+that work needs. Allowing one therefore needs a fresh second factor on the
+same page: the 6-digit code from your authenticator app, or your passkey.
+
+If your account has neither, set one up first: the page can't allow the
+branch until you do. Too many wrong
+tries lock the confirmation for a few minutes, and refusals are recorded in
+the security audit log.
+
+A [branch invite](#branch-invites) asks for the same when an Owner or
+Administrator makes it, and for nothing more when it is used. Three ways in
+ask for no second factor, because they already have full control of the
+library: the operator, an Owner elevated to operator, and
+`bookclerk nodes invite`, which runs on the library's own server.
 
 ### How the sign-in works
 
@@ -223,8 +248,9 @@ The exchange runs in five steps:
 2. **Consent** (on the library). `/oidc/authorize` checks the request and
    sends it to the consent page `/join/approve`. A malformed request is
    refused there and never redirected. Allowing checks that the signed-in
-   user is active, that new branches may join, and that the connection
-   passes the transport policy. Then it issues a single-use code that
+   user is active, that new branches may join, that the connection
+   passes the transport policy, and, for an Owner or Administrator, that
+   the confirmation (`step_up`) is right. Then it issues a single-use code that
    lives 60 seconds.
 3. **Callback** (`POST /api/config/join/callback`). The SPA relays `code`
    and `state` to its own daemon. The daemon takes the pending join for
