@@ -7541,10 +7541,36 @@ export interface SeriesPage {
 
 /** A series on a person page. */
 export interface PersonSeries extends EntityLink {
-  /** The person's books in it the page shows. */
-  books: number;
-  /** How many of those the library holds. */
-  held: number;
+  /** The person's books in it the page shows, each in `held` or `others`. */
+  work_ids: string[];
+}
+
+/** One kind of recording of a work, with how many there are of it. */
+export interface RecordingCount {
+  /** The kind, whether it is abridged, and its language. */
+  recording: RecordingTrack;
+  /** Recordings of the kind the library has or a store sells. */
+  count: number;
+  /** Whether the library has one of them. */
+  held: boolean;
+  /** Whether it is in a language the viewer does not read. */
+  other_language: boolean;
+}
+
+/** What one work of a person page is recorded as. */
+export interface WorkRecordings {
+  /** The work, in `held` or `others`. */
+  work_id: string;
+  /** Its kinds of recording, the ones the library has first. */
+  recordings: RecordingCount[];
+}
+
+/** The books of a person page in one language the viewer does not read. */
+export interface LanguageGroup {
+  /** Language code, such as `es`. */
+  language: string;
+  /** The works in it, each in `held` or `others`. */
+  work_ids: string[];
 }
 
 /** A person a page names with a count of shared books. */
@@ -7607,6 +7633,13 @@ export interface PersonPage {
   series: PersonSeries[];
   /** Their other books the pool knows, newest first. */
   others: Recommendation[];
+  /**
+   * The books in languages the viewer does not read, one group a language,
+   * most books first; a book in none is in one of theirs or of no known one.
+   */
+  other_languages: LanguageGroup[];
+  /** What each work of `held` and `others` is recorded as. */
+  recordings: WorkRecordings[];
   /** On an author page the narrators of their books, on a narrator page the authors they read. */
   collaborators: Collaborator[];
   /** On a narrator page, the top genres of `others`. */

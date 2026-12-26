@@ -3,7 +3,7 @@
  *
  * @module
  */
-import type { QueueEntryRef, RecordingTrack } from "@/lib/api";
+import type { QueueEntryRef, RecordingCount, RecordingTrack } from "@/lib/api";
 
 /**
  * The key the server builds for a track (`narration:full:en`, `*` for no
@@ -170,4 +170,48 @@ export function languagesDiffer(
     items.filter((i) => i.work_id === workId && i.recording).map((i) => i.recording?.language),
   );
   return languages.size > 1;
+}
+
+/**
+ * The forms one work comes in, for its card on a page that lists each work
+ * once: `2 narrations · Dramatized · Also in German`.
+ *
+ * @param recordings - The work's kinds of recording.
+ * @param language - The language the card stands under; `null` among the
+ *   books in the viewer's own languages.
+ * @param locale - The reader's locale, for the language names.
+ * @returns The line, or `null` when there is one unabridged narration and
+ *   nothing else to say.
+ */
+export function workForms(
+  recordings: readonly RecordingCount[],
+  language: string | null,
+  locale?: string,
+): string | null {
+  const isHere = (r: RecordingCount) =>
+    language ? r.recording.language === language || !r.recording.language : !r.other_language;
+  const forms = new Map<string, { track: RecordingTrack; count: number }>();
+  for (const { recording, count } of recordings.filter(isHere)) {
+    const track = { ...recording, language: null };
+    const known = forms.get(recordingKey(track));
+    if (known) known.count += count;
+    else forms.set(recordingKey(track), { track, count });
+  }
+  const elsewhere = new Set(
+    recordings.filter((r) => !isHere(r)).flatMap((r) => r.recording.language ?? []),
+  );
+  const parts = [...forms.values()].map(({ track, count }) =>
+    track.kind === "narration" && !track.abridged && count > 1
+      ? `${count} narrations`
+      : recordingLabel(track, locale),
+  );
+  const [only] = forms.values();
+  const plain =
+    forms.size === 1 && only?.count === 1 && notableRecording(only.track, locale) === null;
+  const said = plain ? [] : parts;
+  if (elsewhere.size > 0) {
+    const names = [...elsewhere].map((code) => languageName(code, locale)).sort();
+    said.push(`Also in ${new Intl.ListFormat(locale, { type: "conjunction" }).format(names)}`);
+  }
+  return said.length > 0 ? said.join(" · ") : null;
 }
