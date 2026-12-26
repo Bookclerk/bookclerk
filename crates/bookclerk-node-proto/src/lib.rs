@@ -176,14 +176,15 @@ pub use ed25519_dalek::SigningKey;
 pub use frames::{
     deployments_page_problem, is_destination_id, is_probe_language, is_storage_key,
     scan_pass_end_problem, scan_removed_problem, target_destinations_problem, AcquireTarget, Body,
-    CallNumber, ClaimFilter, ClaimScope, Frame, FrameError, HeldFence, JobStatusEntry,
-    KeeperOutcome, PlanDestination, ProbeStream, RemoteArtifact, RemoteDeployment, RemoteVersion,
-    ScanImport, ScanToken, TargetTitle, UploadAnswer, UploadCommitRequest, UploadProbe, WorkJob,
-    ITEM_JOB, MAX_CALL_NUMBER_BYTES, MAX_DESTINATION_ID_BYTES, MAX_PROBE_BITRATE_KBPS,
-    MAX_PROBE_DURATION_MS, MAX_PROBE_LANGUAGE_BYTES, MAX_PROBE_NAME_BYTES, MAX_PROBE_STREAMS,
-    MAX_SCAN_BATCH_ROWS, MAX_SCAN_PRODUCT_ID_BYTES, MAX_SCAN_REMOVED_IDS, MAX_SCAN_ROW_BYTES,
-    MAX_SCAN_SYNC_TOKEN_BYTES, MAX_SCAN_TOKENS, MAX_STATUS_JOBS, MAX_UPLOAD_FILES,
-    MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_KEY_BYTES, REFRESH_KEPT_ELSEWHERE,
+    CallNumber, CdmServiceGrant, ClaimFilter, ClaimScope, Frame, FrameError, HeldFence,
+    JobStatusEntry, KeeperOutcome, PlanDestination, ProbeStream, RemoteArtifact, RemoteDeployment,
+    RemoteVersion, ScanImport, ScanToken, TargetTitle, UploadAnswer, UploadCommitRequest,
+    UploadProbe, WorkJob, CDM_SERVICE_NOT_ALLOWED, ITEM_JOB, MAX_CALL_NUMBER_BYTES,
+    MAX_DESTINATION_ID_BYTES, MAX_PROBE_BITRATE_KBPS, MAX_PROBE_DURATION_MS,
+    MAX_PROBE_LANGUAGE_BYTES, MAX_PROBE_NAME_BYTES, MAX_PROBE_STREAMS, MAX_SCAN_BATCH_ROWS,
+    MAX_SCAN_PRODUCT_ID_BYTES, MAX_SCAN_REMOVED_IDS, MAX_SCAN_ROW_BYTES, MAX_SCAN_SYNC_TOKEN_BYTES,
+    MAX_SCAN_TOKENS, MAX_STATUS_JOBS, MAX_UPLOAD_FILES, MAX_UPLOAD_FILE_BYTES,
+    MAX_UPLOAD_KEY_BYTES, REFRESH_KEPT_ELSEWHERE,
 };
 pub use join::{
     is_branch_name, is_branch_redirect_uri, is_library_name, pkce_challenge, OAuthEnrollAnswer,

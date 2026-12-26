@@ -31,6 +31,7 @@
     clippy::expect_used
 )]
 
+pub mod account_throttle;
 pub mod api;
 pub mod auth;
 pub mod avatars;

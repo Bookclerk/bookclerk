@@ -3009,7 +3009,7 @@
             }
           },
           "429": {
-            "description": "Too many attempts from this client; retry after `Retry-After` seconds.",
+            "description": "Too many failed attempts from this client or for this account; retry after `Retry-After` seconds.",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -58547,7 +58547,7 @@
           "Auth"
         ],
         "summary": "Rate-limits and starts passkey sign-in, for a named account or, with no\n`login`, for whichever account the passkey that answers belongs to.",
-        "description": "Records a failure on any error. Only a finished sign-in clears the\nclient's failures.",
+        "description": "A refusal does not say why, and counts toward the client's sign-in\nthrottle.",
         "operationId": "login_begin",
         "requestBody": {
           "content": {
@@ -58592,46 +58592,16 @@
             }
           },
           "401": {
-            "description": "No user has this login name or email.",
+            "description": "No passkey sign-in for this name (`passkey_unavailable`): nobody has it, or the account is disabled or has no usable passkey.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiError"
+                  "$ref": "#/components/schemas/ErrorJson"
                 },
                 "example": {
-                  "error": "unauthorized",
-                  "message": "Sign in to use this, or check the credentials you sent.",
+                  "error": "passkey_unavailable",
+                  "message": "No passkey sign-in for that name. Check the name, or sign in another way.",
                   "status": 401
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The user is disabled.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                },
-                "example": {
-                  "error": "forbidden",
-                  "message": "You do not have access to this resource.",
-                  "status": 403
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "The user has no usable passkeys.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                },
-                "example": {
-                  "error": "not_found",
-                  "message": "That page or resource was not found.",
-                  "status": 404
                 }
               }
             }
@@ -58670,15 +58640,26 @@
             }
           },
           "429": {
-            "description": "Too many failed attempts from this client; try later.",
+            "description": "Too many failed attempts from this client; retry after `Retry-After` seconds.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before retrying."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiError"
+                  "$ref": "#/components/schemas/LoginThrottled"
                 },
                 "example": {
                   "error": "too_many_requests",
-                  "message": "Too many requests. Try again shortly.",
+                  "message": "Too many failed login attempts. Try again in 45 seconds.",
+                  "retry_after_secs": 45,
                   "status": 429
                 }
               }
@@ -58829,15 +58810,26 @@
             }
           },
           "429": {
-            "description": "Too many failed attempts from this client; try later.",
+            "description": "Too many failed attempts from this client; retry after `Retry-After` seconds.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before retrying."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiError"
+                  "$ref": "#/components/schemas/LoginThrottled"
                 },
                 "example": {
                   "error": "too_many_requests",
-                  "message": "Too many requests. Try again shortly.",
+                  "message": "Too many failed login attempts. Try again in 45 seconds.",
+                  "retry_after_secs": 45,
                   "status": 429
                 }
               }
@@ -59295,15 +59287,26 @@
             }
           },
           "429": {
-            "description": "Too many failed attempts from this client; try later.",
+            "description": "Too many failed attempts from this client or for this account; retry after `Retry-After` seconds.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before retrying."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiError"
+                  "$ref": "#/components/schemas/LoginThrottled"
                 },
                 "example": {
                   "error": "too_many_requests",
-                  "message": "Too many requests. Try again shortly.",
+                  "message": "Too many failed login attempts. Try again in 45 seconds.",
+                  "retry_after_secs": 45,
                   "status": 429
                 }
               }
@@ -60807,7 +60810,7 @@
           "Auth"
         ],
         "summary": "Finishes a reset: checks the account's second factor when it has one,\nuses the link up, sets the password, signs every device out and mails\na password-changed notice to the verified address.",
-        "description": "Access: anyone holding the link; a wrong second factor or a link that\ndoes not work counts toward the client's sign-in throttle.",
+        "description": "Access: anyone holding the link; a wrong second factor or a link that\ndoes not work counts toward the client's sign-in throttle, and a wrong\nauthenticator code toward the account's own as well.",
         "operationId": "post_password_reset_finish",
         "requestBody": {
           "content": {
@@ -60891,7 +60894,7 @@
             }
           },
           "429": {
-            "description": "Too many failed attempts from this client; retry after `Retry-After` seconds.",
+            "description": "Too many failed attempts from this client, or too many wrong codes for this account; retry after `Retry-After` seconds.",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -62986,6 +62989,27 @@
                   "type": "string"
                 },
                 "example": "Failed to deserialize the JSON body into the target type: missing field `username` at line 1 column 2"
+              }
+            }
+          },
+          "429": {
+            "description": "Too many refused sign-ins from this client; try again after `Retry-After` seconds.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before retrying."
+              }
+            },
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Too Many Requests"
               }
             }
           },
@@ -70759,6 +70783,29 @@
               }
             }
           },
+          "429": {
+            "description": "Too many tickets from this client did not redeem; try again after `Retry-After` seconds.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before retrying."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "example": {
+                  "error": "Too many failed sign-in attempts. Try again in 45 seconds."
+                }
+              }
+            }
+          },
           "503": {
             "description": "The library's atomic redeem did not answer in time or its reply was lost; redeem again with the same ticket and nonce.",
             "content": {
@@ -70767,7 +70814,7 @@
                   "$ref": "#/components/schemas/PortalErrorBody"
                 },
                 "example": {
-                  "error": "deadline_exceeded: host RPC deadline elapsed"
+                  "error": "The library did not answer in time. Try again."
                 }
               }
             }
@@ -70827,7 +70874,7 @@
                   "library_failed": {
                     "summary": "The library database refused the step.",
                     "value": {
-                      "error": "ORM / database plugin error: Execution Error: error returned from database: database is locked"
+                      "error": "The library could not complete the sign-in. Try again."
                     }
                   },
                   "no_credential_login": {
@@ -70845,7 +70892,7 @@
                   "refused": {
                     "summary": "The integration rejected the credentials.",
                     "value": {
-                      "error": "internal: integration API error (401): Invalid user or password"
+                      "error": "The sign-in was refused. Check the username and password, and try again."
                     }
                   }
                 }
@@ -70888,6 +70935,42 @@
                   "type": "string"
                 },
                 "example": "Failed to deserialize the JSON body into the target type: missing field `provider` at line 1 column 2"
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts from this client or for this account; try again after `Retry-After` seconds.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before retrying."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "example": {
+                  "error": "Too many failed sign-in attempts. Try again in 45 seconds."
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The integration's system did not answer; the attempt does not count.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "example": {
+                  "error": "The app this account belongs to did not answer. Try again later."
+                }
               }
             }
           },
@@ -72154,6 +72237,190 @@
                     "summary": "The store syncs nothing.",
                     "value": {
                       "error": "this store syncs no personal state"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The caller is not signed in, or the portal session expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "examples": {
+                  "not_signed_in": {
+                    "summary": "No portal session cookie.",
+                    "value": {
+                      "error": "not signed in"
+                    }
+                  },
+                  "session_expired": {
+                    "summary": "The cookie names a session that is gone.",
+                    "value": {
+                      "error": "session expired"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "forbidden",
+                  "message": "You do not have access to this resource.",
+                  "status": 403
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is longer than 256 bytes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "example": {
+                  "error": "the body is at most 256 bytes"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The request did not declare an `application/json` body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "examples": {
+                  "not_json": {
+                    "summary": "No JSON Content-Type.",
+                    "value": {
+                      "error": "the body must be sent as application/json"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "No auth layer. Routes that need a caller say so in `security`; the handler checks it."
+      }
+    },
+    "/api/portal/sources/{source}/connections/{account_id}/widevine-device": {
+      "post": {
+        "tags": [
+          "Accounts"
+        ],
+        "summary": "Answers whether an outside service may be asked for a Widevine device\nfile with one of the caller's own store accounts.",
+        "description": "Asking sends the service one request signed with the account's sign-in.\nThe answer covers the service shown on the account only. A file the\naccount already has stays in use after a refusal.",
+        "operationId": "portal_set_connection_widevine_device",
+        "parameters": [
+          {
+            "name": "source",
+            "in": "path",
+            "description": "Source plugin id or PluginKey.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "account_id",
+            "in": "path",
+            "description": "Store account id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "question",
+            "in": "query",
+            "description": "The `question` the owner was shown. The answer is refused when the\naccount is asked another one by now.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WidevineDeviceRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer was stored; the question as it now stands.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WidevineDeviceView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not `{\"enabled\": true|false}`, the account is not linked to this identity, no download has needed the service, or the question is now about another service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "examples": {
+                  "invalid": {
+                    "summary": "Not a boolean.",
+                    "value": {
+                      "error": "invalid input: widevine-device body: invalid type: string \"yes\", expected a boolean at line 1 column 16"
+                    }
+                  },
+                  "not_asked": {
+                    "summary": "Nothing to answer.",
+                    "value": {
+                      "error": "no download from this account has needed a Widevine device file"
+                    }
+                  },
+                  "not_linked": {
+                    "summary": "No link between this identity and the account.",
+                    "value": {
+                      "error": "account not linked to this identity"
+                    }
+                  },
+                  "service_changed": {
+                    "summary": "The library's administrator chose another service since.",
+                    "value": {
+                      "error": "the device service changed since the page was loaded; reload it and answer again"
                     }
                   }
                 }
@@ -78089,6 +78356,33 @@
                 "type": "string",
                 "description": "Why the last sync failed, when it did.",
                 "example": null,
+                "nullable": true
+              }
+            },
+            "nullable": true
+          },
+          "widevine_device": {
+            "description": "The question whether an outside service may be asked for a Widevine\ndevice file; absent until a download from the account needed one.",
+            "type": "object",
+            "required": [
+              "question",
+              "answer"
+            ],
+            "properties": {
+              "question": {
+                "type": "string",
+                "description": "Id of this question, to send back with the answer; new whenever the\nservice changes.",
+                "example": "6f1c1f0e-6f0b-4a53-9a51-0c6b7d6f3f0a"
+              },
+              "answer": {
+                "type": "string",
+                "description": "`asked` while the owner has not answered, then `allowed` or\n`refused`. Nothing is sent to the service unless it is `allowed`.",
+                "example": "asked"
+              },
+              "service_host": {
+                "type": "string",
+                "description": "Host name of the service when the library's administrator chose\nanother one; absent for the store plugin's own (AudibleCdm).",
+                "example": "cdm.example.com",
                 "nullable": true
               }
             },
@@ -106377,6 +106671,47 @@
           }
         },
         "additionalProperties": false
+      },
+      "WidevineDeviceRequestBody": {
+        "type": "object",
+        "description": "Body of the Widevine device route.",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether the service may be asked for a device file.",
+            "example": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "WidevineDeviceView": {
+        "type": "object",
+        "description": "Whether an outside service may be asked for a Widevine device file with\none store account's sign-in\n(`docs/server/stores.md#the-widevine-cdm`).",
+        "required": [
+          "question",
+          "answer"
+        ],
+        "properties": {
+          "question": {
+            "type": "string",
+            "description": "Id of this question, to send back with the answer; new whenever the\nservice changes.",
+            "example": "6f1c1f0e-6f0b-4a53-9a51-0c6b7d6f3f0a"
+          },
+          "answer": {
+            "type": "string",
+            "description": "`asked` while the owner has not answered, then `allowed` or\n`refused`. Nothing is sent to the service unless it is `allowed`.",
+            "example": "asked"
+          },
+          "service_host": {
+            "type": "string",
+            "description": "Host name of the service when the library's administrator chose\nanother one; absent for the store plugin's own (AudibleCdm).",
+            "example": "cdm.example.com",
+            "nullable": true
+          }
+        }
       },
       "WindowBooks": {
         "type": "object",

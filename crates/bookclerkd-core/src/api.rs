@@ -264,6 +264,104 @@ pub async fn api_timeout_middleware(req: Request, next: Next) -> Response {
     }
 }
 
+/// The largest body a sign-in request may have, in bytes: what axum's own
+/// extractors allow.
+const MAX_SIGN_IN_BODY: usize = 2 * 1024 * 1024;
+
+/// Runs a request that signs someone in to its end even when the caller
+/// hangs up or its deadline passes. The attempt is counted before it is
+/// checked, so a handler that is dropped half way would leave an attempt
+/// counted that nobody checked.
+///
+/// The body is read first, while the request can still be dropped, so a
+/// caller who never finishes sending leaves nothing running.
+///
+/// # Arguments
+///
+/// * `req` - Any request; one [`signs_in`] does not name passes
+///   straight through.
+/// * `next` - The rest of the router.
+///
+/// # Returns
+///
+/// The handler's answer; 413 for a body over [`MAX_SIGN_IN_BODY`] and 400
+/// for one that breaks off.
+///
+/// # Panics
+///
+/// Panics when the handler did, as it would without this layer.
+#[doc(hidden)]
+pub async fn finish_sign_ins(req: Request, next: Next) -> Response {
+    if !signs_in(req.method(), req.uri().path()) {
+        return next.run(req).await;
+    }
+    let (parts, body) = req.into_parts();
+    let body = match axum::body::to_bytes(body, MAX_SIGN_IN_BODY).await {
+        Ok(body) => body,
+        Err(err) => {
+            let too_long = std::error::Error::source(&err)
+                .is_some_and(|source| source.is::<http_body_util::LengthLimitError>());
+            return if too_long {
+                StatusCode::PAYLOAD_TOO_LARGE
+            } else {
+                StatusCode::BAD_REQUEST
+            }
+            .into_response();
+        }
+    };
+    let req = Request::from_parts(parts, axum::body::Body::from(body));
+    finish(next.run(req)).await
+}
+
+/// Runs `work` to its end even when the caller stops waiting for it.
+///
+/// # Arguments
+///
+/// * `work` - What must not stop half way, such as checking a counted
+///   attempt. Its waits need limits of their own.
+///
+/// # Returns
+///
+/// The answer of `work`, or 503 while the runtime shuts down.
+///
+/// # Panics
+///
+/// Panics when `work` did.
+#[doc(hidden)]
+pub async fn finish<F>(work: F) -> Response
+where
+    F: std::future::Future<Output = Response> + Send + 'static,
+{
+    match bookclerk_config::task::spawn(work).await {
+        Ok(res) => res,
+        Err(err) => match err.try_into_panic() {
+            Ok(panic) => std::panic::resume_unwind(panic),
+            Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        },
+    }
+}
+
+/// Whether [`finish_sign_ins`] covers a request: those whose handler holds
+/// a counted attempt while it checks a credential. Requests of someone who
+/// is signed in are not among them: a change they gave up on, such as a new
+/// set of recovery codes, must not be made without an answer. Neither is
+/// the player sign-in, which reads its own, smaller body and then uses
+/// [`finish`].
+#[doc(hidden)]
+pub fn signs_in(method: &axum::http::Method, path: &str) -> bool {
+    *method == axum::http::Method::POST
+        && matches!(
+            path,
+            "/api/auth/password"
+                | "/api/auth/totp/login"
+                | "/api/auth/passkeys/login/begin"
+                | "/api/auth/passkeys/login/finish"
+                | "/api/auth/password-reset/finish"
+                | "/api/portal/redeem"
+                | "/api/portal/login/integration"
+        )
+}
+
 /// True for a host's streamed file upload, `PUT
 /// /api/node/v1/uploads/{upload_id}/files/{index}`, the one request that
 /// runs without the API deadline ([`api_timeout_middleware`]).
@@ -343,6 +441,11 @@ pub fn api_timeout_for_path(path: &str) -> Duration {
         // delivered message (`deliverabilityCheckDeadlineMs`).
         check if crate::route_budgets::is_deliverability_path(check) => {
             crate::route_budgets::DELIVERABILITY_ROUTE_BUDGET
+        }
+        // An integration may have to start its plugin first, and answers
+        // within a limit of its own; the rest is for the database.
+        "/api/portal/login/integration" => {
+            bookclerk_integrations::INTEGRATION_SIGN_IN_TIMEOUT + Duration::from_secs(10)
         }
         sign_in if sign_in.starts_with(bookclerk_integrations::SIGN_IN_MOUNT) => {
             SIGN_IN_PAGE_BUDGET
