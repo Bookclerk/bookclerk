@@ -320,6 +320,11 @@ pub fn claimant_may_run(claimant: Claimant, job: &JobRecord) -> bool {
     if job.kind == JobKind::FileFingerprint {
         return claimant == Claimant::Local;
     }
+    // A transcript walk reads the same rows and audio and records what it
+    // wrote.
+    if job.kind == JobKind::Transcribe {
+        return claimant == Claimant::Local;
+    }
     // A store sync merges the patron's reading state in the library
     // database with the store's.
     if job.kind == JobKind::PersonalSync {

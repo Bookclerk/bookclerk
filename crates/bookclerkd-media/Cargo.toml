@@ -42,6 +42,8 @@ bookclerk-plugin-abi.workspace = true
 bookclerk-plugin-host.workspace = true
 bookclerk-resolve.workspace = true
 bookclerk-sandbox.workspace = true
+# Resampling, cutting and the transcript file of the `transcribe` job.
+bookclerk-transcript.workspace = true
 bookclerk-source.workspace = true
 bookclerk-storage.workspace = true
 bookclerk-tags.workspace = true

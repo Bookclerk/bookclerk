@@ -374,6 +374,9 @@ track list never outranks a book's real chapters.
 | `DELETE /api/library/editions/{id}/chapters` | Administrator | Remove the edit, so the best remaining source plays again |
 | `PUT`, `DELETE /api/library/editions/{id}/chapters/pin` | Administrator | Pin one source's list, or remove the pin |
 | `POST /api/library/editions/{id}/chapters/realign` | Administrator | Ask the metadata providers for the chapters again and align them to a stored copy (`202` with the job's id) |
+| `GET /api/library/editions/{id}/transcript` | Administrator | What the library has of the edition's [transcript](media.md#transcripts): the mode, model, words and how much was listened to |
+| `POST /api/library/editions/{id}/transcript` | Administrator | Transcribe the edition's stored copy on this node now (`202` with the job's id) |
+| `POST /api/library/editions/{id}/transcript/full` | Administrator | Ask for the whole book's text, then transcribe it now (`202` with the job's id) |
 
 "Administrator" here means the operator, an Owner or an Administrator, as
 for every other metadata edit; an Owner can stop one Administrator

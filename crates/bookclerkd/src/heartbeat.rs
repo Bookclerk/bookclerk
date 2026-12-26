@@ -134,6 +134,13 @@ async fn beat(
             crate::library_index::refresh_marked_taste_rows(state).await;
             crate::file_probes::queue_file_probe_if_due(state, &node_id).await;
             crate::file_fingerprints::queue_file_fingerprint_if_due(state, &node_id).await;
+            crate::transcribe::queue_transcribe_if_due(
+                state,
+                &node_id,
+                recorded.cpu_used_millicores,
+                recorded.cpu_millicores,
+            )
+            .await;
         }
         // The libraries this node is a branch of share what its budget
         // fits now.

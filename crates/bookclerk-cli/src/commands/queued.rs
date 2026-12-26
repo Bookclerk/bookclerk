@@ -347,6 +347,105 @@ pub(crate) struct FillArgs<'a> {
     pub wait: bool,
 }
 
+/// `library transcribe` arguments.
+pub(crate) struct TranscribeArgs<'a> {
+    /// Books named (edition or title ids); empty walks every stored book
+    /// that has no transcript.
+    pub titles: &'a [String],
+    /// `--full`.
+    pub full: bool,
+    /// `--node`: the node that holds the audio; this install when `None`.
+    pub node: Option<&'a str>,
+    /// Wait for the jobs.
+    pub wait: bool,
+}
+
+/// The editions `ids` name: an edition id as it is, anything else through
+/// the titles it matches (holding id, book uuid, product id, ISBN, ASIN).
+///
+/// # Errors
+///
+/// Returns an error when a read fails or an id names no book.
+async fn editions_named(store: &LibraryStore, ids: &[String]) -> anyhow::Result<Vec<String>> {
+    let mut editions = BTreeSet::new();
+    let mut titles = Vec::new();
+    for id in ids {
+        if store.playback_edition(id).await?.is_some() {
+            editions.insert(id.clone());
+        } else {
+            titles.push(id.clone());
+        }
+    }
+    if !titles.is_empty() {
+        let rows = super::export::load_rows(store, None, &titles, None).await?;
+        if let Some(unknown) = titles
+            .iter()
+            .find(|id| !rows.iter().any(|row| row.matches(id)))
+        {
+            anyhow::bail!("no book of the library is named `{unknown}`");
+        }
+        editions.extend(rows.into_iter().map(|row| row.edition_id));
+    }
+    Ok(editions.into_iter().collect())
+}
+
+/// Queues `library transcribe`'s jobs and, with `wait`, waits for them.
+///
+/// With books named, records the full-transcript request of each (with
+/// `full`) and queues one job per edition; with none, queues one walk
+/// over every stored book that has no transcript. Every job is pinned to
+/// the node that holds the audio.
+///
+/// # Returns
+///
+/// As [`scan`].
+///
+/// # Errors
+///
+/// Returns an error when `--full` names no book, an id names no book, the
+/// node is not live to wait on, a read or write fails, the queue was
+/// full, or a job did not succeed.
+pub(crate) async fn transcribe(
+    store: &LibraryStore,
+    config: &Config,
+    args: TranscribeArgs<'_>,
+) -> anyhow::Result<bool> {
+    if args.full && args.titles.is_empty() {
+        anyhow::bail!("name the books to transcribe in full by id");
+    }
+    let node_id = match args.node.map(str::trim).filter(|node| !node.is_empty()) {
+        Some(node) => node.to_string(),
+        None => {
+            bookclerk_control_plane::load_or_create_node_identity(&config.paths().files_dir)?
+                .node_id
+        }
+    };
+    if args.wait && !live_node_ids(store).await?.contains(&node_id) {
+        anyhow::bail!(
+            "node {node_id} has no running bookclerkd to transcribe on; start it, \
+             name another with --node, or pass --no-wait to only queue"
+        );
+    }
+    let editions = editions_named(store, args.titles).await?;
+    if args.full {
+        for edition in &editions {
+            store.request_full_transcript(edition).await?;
+        }
+    }
+    let payload = |edition: Option<String>| JobPayload {
+        node_id: Some(node_id.clone()),
+        title: edition,
+        ..JobPayload::default()
+    };
+    let plan = if editions.is_empty() {
+        vec![payload(None)]
+    } else {
+        editions.into_iter().map(|id| payload(Some(id))).collect()
+    };
+    let queued = admit(store, config, JobKind::Transcribe, plan, &BTreeSet::new()).await?;
+    settle("transcribe", store, queued, args.wait).await
+}
+
 /// Queues `library scan`'s jobs and, with `wait`, waits for them.
 ///
 /// # Returns
@@ -695,8 +794,8 @@ mod tests {
     use bookclerk_library::{JobKind, LibraryStore};
 
     use super::{
-        acquire, convert, fill, resolve_account, resolve_pin, scan, AcquireArgs, ConvertArgs,
-        FillArgs, ScanArgs,
+        acquire, convert, fill, resolve_account, resolve_pin, scan, transcribe, AcquireArgs,
+        ConvertArgs, FillArgs, ScanArgs, TranscribeArgs,
     };
 
     /// An in-memory library with the test accounts.
@@ -960,5 +1059,130 @@ mod tests {
             resolve_account(&store, "Riley", Some("pk2")).await.unwrap(),
             "a4"
         );
+    }
+
+    /// Scans `title` (product `asin`) onto account `a1` and returns its
+    /// edition.
+    async fn stored_edition(store: &LibraryStore, asin: &str, title: &str) -> String {
+        store
+            .upsert_account("audible", "a1", "us", None, true, "audible")
+            .await
+            .unwrap();
+        let saved = store
+            .upsert_book(&bookclerk_library::NewBook::minimal(
+                asin, "a1", "us", title,
+            ))
+            .await
+            .unwrap();
+        let work = store
+            .work_of_holding(&saved.holding_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let detail = store.library_work_detail(&work).await.unwrap().unwrap();
+        detail.editions.first().unwrap().id.clone()
+    }
+
+    /// Books named queue one job each on the node, by edition or title
+    /// id, and `--full` records the request first.
+    #[tokio::test]
+    async fn a_transcribe_queues_one_job_per_edition() {
+        let store = store().await;
+        let config = Config::default();
+        let dune = stored_edition(&store, "B0DUNE", "Dune").await;
+        let emma = stored_edition(&store, "B0EMMA", "Emma").await;
+        let args = |titles, full| TranscribeArgs {
+            titles,
+            full,
+            node: Some("n1"),
+            wait: false,
+        };
+
+        let named = [dune.clone(), "b0emma".to_string(), "B0DUNE".to_string()];
+        let waited = transcribe(&store, &config, args(&named, true))
+            .await
+            .unwrap();
+        assert!(!waited, "only queued");
+        let mut jobs: Vec<_> = store
+            .list_jobs(50)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|job| job.kind == JobKind::Transcribe)
+            .map(|job| (job.payload.title, job.payload.node_id, job.payload.trigger))
+            .collect();
+        jobs.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut wanted = vec![dune.clone(), emma.clone()];
+        wanted.sort();
+        assert_eq!(
+            jobs,
+            wanted
+                .into_iter()
+                .map(|id| (
+                    Some(id),
+                    Some("n1".to_string()),
+                    bookclerk_library::JobTrigger::Api
+                ))
+                .collect::<Vec<_>>()
+        );
+        assert!(store.full_transcript_requested(&dune).await.unwrap());
+        assert!(store.full_transcript_requested(&emma).await.unwrap());
+
+        // An id that names nothing queues nothing more.
+        let unknown = ["B0NONE".to_string()];
+        let err = transcribe(&store, &config, args(&unknown, false))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("B0NONE"), "{err}");
+        // A full transcript is asked of named books only.
+        let err = transcribe(&store, &config, args(&[], true))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("in full"), "{err}");
+        assert_eq!(pending(&store, JobKind::Transcribe).await.len(), 2);
+    }
+
+    /// No book named queues one walk on this install's node, and waiting
+    /// needs that node's daemon.
+    #[tokio::test]
+    async fn a_transcribe_of_nothing_named_queues_one_walk_here() {
+        let store = store().await;
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config {
+            paths: Some(bookclerk_config::Paths::from_files_dir(
+                dir.path().to_path_buf(),
+            )),
+            ..Config::default()
+        };
+        let args = |wait| TranscribeArgs {
+            titles: &[],
+            full: false,
+            node: None,
+            wait,
+        };
+        let err = transcribe(&store, &config, args(true))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("--no-wait"), "{err}");
+        assert!(pending(&store, JobKind::Transcribe).await.is_empty());
+
+        transcribe(&store, &config, args(false)).await.unwrap();
+        // Asking again folds into the walk already queued.
+        transcribe(&store, &config, args(false)).await.unwrap();
+        let here = bookclerk_control_plane::load_or_create_node_identity(dir.path())
+            .unwrap()
+            .node_id;
+        let jobs: Vec<_> = store
+            .list_jobs(50)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|job| job.kind == JobKind::Transcribe)
+            .map(|job| (job.payload.title, job.payload.node_id))
+            .collect();
+        assert_eq!(jobs, vec![(None, Some(here))]);
     }
 }

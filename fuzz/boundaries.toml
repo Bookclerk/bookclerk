@@ -1270,3 +1270,10 @@ boundary = "One stored segment of an audio fingerprint, as the database plugin h
 input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]
+
+[targets.transcript_file]
+crate = "bookclerk-transcript"
+boundary = "A transcript file stored beside an audio file, as a storage destination hands it back (and, later, as a linked library sends it with the audio)"
+input_from = "storage"
+side = "host"
+artifacts = ["bookclerk"]

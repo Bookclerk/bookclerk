@@ -27829,6 +27829,504 @@
         "x-bookclerk-access": "The operator, a signed-in Owner, or a signed-in Administrator whose switch for it is on."
       }
     },
+    "/api/library/editions/{id}/transcript": {
+      "get": {
+        "tags": [
+          "Library"
+        ],
+        "summary": "Says what the library has of an edition's transcript.",
+        "description": "The text is not returned: it stays in the transcript files beside the\naudio. An edition with no transcript answers with `mode` absent and\nzero counts.",
+        "operationId": "get_edition_transcript",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Edition id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What the library has.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EditionTranscriptJson"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No one is signed in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in first"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not an Administrator. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorMessage"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "route": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "error": "only an Administrator can manage transcripts"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such edition.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "edition 6c1f2e8a-4b3d-4f5e-8a9b-0c1d2e3f4a5b not found"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be read"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or a signed-in Owner or Administrator."
+      },
+      "post": {
+        "tags": [
+          "Library"
+        ],
+        "summary": "Queues a transcript of the edition's stored copy on this node, now.",
+        "description": "The job listens to sixteen two-minute windows spread over the book,\nor to all of it when a full transcript was asked for, and replaces any\ntranscript the edition has. It runs whatever else the node is doing,\nunlike the background walk that `media.transcripts` governs. It fails\nwhen no plugin on this node serves a speech-to-text model or the node\nholds no whole copy of the edition.",
+        "operationId": "post_edition_transcript",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Edition id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "The transcript is queued.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TranscribeJson"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No one is signed in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in first"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not an Administrator. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorMessage"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "route": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "error": "only an Administrator can manage transcripts"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such edition.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "edition 6c1f2e8a-4b3d-4f5e-8a9b-0c1d2e3f4a5b not found"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The job could not be queued.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be changed"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The job queue is full. When the sign-in could not be checked because the library did not answer in time, the answer is `session_check_unavailable` instead, with `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again; sent only with `session_check_unavailable`."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorMessage"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "route": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "error": "the job queue is full; try again later"
+                    }
+                  },
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or a signed-in Owner or Administrator."
+      }
+    },
+    "/api/library/editions/{id}/transcript/full": {
+      "post": {
+        "tags": [
+          "Library"
+        ],
+        "summary": "Asks a full transcript of the edition and queues it on this node, now.",
+        "description": "The request stands: a copy acquired later is transcribed in full by\nthe background walk too. The job listens to the whole book, which\ntakes minutes to an hour of processor time, and replaces any\ntranscript the edition has.",
+        "operationId": "post_edition_transcript_full",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Edition id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "The full transcript is asked for and queued.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TranscribeJson"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No one is signed in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in first"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not an Administrator. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorMessage"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "route": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "error": "only an Administrator can manage transcripts"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such edition.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "edition 6c1f2e8a-4b3d-4f5e-8a9b-0c1d2e3f4a5b not found"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The job could not be queued.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be changed"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The job queue is full. When the sign-in could not be checked because the library did not answer in time, the answer is `session_check_unavailable` instead, with `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again; sent only with `session_check_unavailable`."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorMessage"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "route": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "error": "the job queue is full; try again later"
+                    }
+                  },
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or a signed-in Owner or Administrator."
+      }
+    },
     "/api/library/editions/{id}/chapters": {
       "get": {
         "tags": [
@@ -80658,6 +81156,96 @@
           }
         }
       },
+      "EditionTranscriptJson": {
+        "type": "object",
+        "description": "What the library has of an edition's transcript.",
+        "required": [
+          "edition_id",
+          "full_requested",
+          "readable",
+          "files",
+          "words",
+          "covered_ms",
+          "duration_ms"
+        ],
+        "properties": {
+          "edition_id": {
+            "type": "string",
+            "description": "The edition.",
+            "example": "6c1f2e8a-4b3d-4f5e-8a9b-0c1d2e3f4a5b"
+          },
+          "full_requested": {
+            "type": "boolean",
+            "description": "Whether someone asked a full transcript of the edition.",
+            "example": false
+          },
+          "mode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "How much of the copy was listened to: `sample` (sixteen two-minute\nwindows) or `full`. Absent when the edition has no transcript.",
+            "example": "sample"
+          },
+          "readable": {
+            "type": "boolean",
+            "description": "Whether the copy's audio could be decoded. `false` for a copy the\njob could not read, which has no text.",
+            "example": true
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Full name of the speech model that wrote the text.",
+            "example": "@transcriber/parakeet-tdt-v3"
+          },
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The model's revision when it wrote the text.",
+            "example": "sha256:5f0c2c8e9d1b"
+          },
+          "files": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Audio files of the copy the transcript was made of.",
+            "example": 1,
+            "minimum": 0
+          },
+          "words": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Words written, over all files.",
+            "example": 4812,
+            "minimum": 0
+          },
+          "covered_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How much of the copy was listened to, in milliseconds.",
+            "example": 1920000,
+            "minimum": 0
+          },
+          "duration_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The copy's running time, in milliseconds.",
+            "example": 41400000,
+            "minimum": 0
+          },
+          "computed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the text was made (RFC 3339).",
+            "example": "2026-12-26T18:04:11+00:00"
+          }
+        }
+      },
       "ElevateRequest": {
         "type": "object",
         "description": "JSON body for Owner password re-auth before issuing an elevated operator cookie.",
@@ -83486,6 +84074,7 @@
           "chapter_align",
           "file_probe",
           "file_fingerprint",
+          "transcribe",
           "edition_lookup",
           "passage_lookup",
           "person_lookup",
@@ -102937,6 +103526,20 @@
             "type": "boolean",
             "description": "True for a lossless encoding.",
             "example": false
+          }
+        }
+      },
+      "TranscribeJson": {
+        "type": "object",
+        "description": "A queued transcript.",
+        "required": [
+          "job_id"
+        ],
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "description": "The `transcribe` job that does the work; it answers through the\njobs API. A transcript already queued for the edition is returned\nrather than a second one.",
+            "example": "0f3c2a9e-5b1d-4c7e-8a6f-2d4b9e1c7a35"
           }
         }
       },

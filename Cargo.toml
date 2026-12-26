@@ -10,6 +10,7 @@ members = [
     "crates/bookclerk-control-plane",
     "crates/bookclerk-cover",
     "crates/bookclerk-fingerprint",
+    "crates/bookclerk-transcript",
     "crates/bookclerk-db-exec",
     "crates/bookclerk-db-guest",
     "crates/bookclerk-db-testkit",
@@ -152,6 +153,7 @@ bookclerk-sandbox = { path = "crates/bookclerk-sandbox" }
 bookclerk-mp4 = { path = "crates/bookclerk-mp4" }
 bookclerk-cover = { path = "crates/bookclerk-cover" }
 bookclerk-fingerprint = { path = "crates/bookclerk-fingerprint" }
+bookclerk-transcript = { path = "crates/bookclerk-transcript" }
 bookclerk-tags = { path = "crates/bookclerk-tags" }
 bookclerk-sentencepiece = { path = "crates/bookclerk-sentencepiece" }
 bookclerk-model-pack = { path = "crates/bookclerk-model-pack" }

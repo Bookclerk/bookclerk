@@ -1587,6 +1587,22 @@ library holds as works, expressions and editions:
   `edition_file_fingerprint_segments`, one row per run of at most 2,048
   hashes (`seq` from 0, `data` in Chromaprint's compressed form, at most
   25,348 bytes). Both tables' rows go with their file row.
+- `edition_file_transcripts`: the transcript of a stored audio file, one
+  row per `(destination, storage_key)`, made by the `transcribe` job (see
+  [Transcripts](media.md#transcripts)). A transcript is of a whole copy,
+  so the rows of a copy's files share a `write_id`, are written with
+  `complete = 0` and are all set to `complete = 1` in one statement; a
+  reader takes only complete rows. `mode` is `sample` or `full`, `status`
+  is `ok`, or `unreadable` for a copy the media worker could not decode.
+  A row holds the `model` and `revision` that wrote the text, the
+  `transcript_key` of the file beside the audio (empty when nothing was
+  said in what was listened to), where the file starts in the copy
+  (`offset_ms`), its `duration_ms`, how much of it was listened to
+  (`covered_ms`) and the number of `words`. `written_at` copies the file
+  row's stamp when the audio was read. Rows go with their file row.
+- `edition_transcript_requests`: the editions someone asked a full
+  transcript of, one row per edition, which the `transcribe` job reads
+  to decide how much of a copy to hear.
 - `edition_copies`: each output copy of an edition on each destination,
   one row per copy (`copy_format` and `copy_quality`, spelled as in
   `edition_files`; both empty when the row names none, as for an upload

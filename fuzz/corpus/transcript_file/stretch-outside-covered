@@ -1,0 +1,2 @@
+{"transcript":1,"model":"@transcriber/parakeet-tdt-v3","revision":"sha256:0a1b","mode":"sample","duration_ms":36000000,"language":"en","word_times":true,"covered":[[1065000,1185000],[3315000,3435000]]}
+{"s":2000000,"e":2001000,"t":"outside"}

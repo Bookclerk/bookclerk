@@ -97,6 +97,9 @@ plugin = "sqlite"   # sqlite | postgres
 # Reloadable: a change applies to new jobs and the previous pool drains.
 # Fingerprint stored audio in the background (one full read of each file).
 # fingerprints = true
+# Transcribe stored audio in the background once a plugin serves a speech
+# model: "idle" (while the node has little else to do), "always" or "off".
+# transcripts = "idle"
 # Concurrent codec jobs. 0 derives one per core, capped at 8.
 workers = 0
 # required    — refuse media work when the jail does not engage (default)

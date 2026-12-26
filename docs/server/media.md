@@ -447,6 +447,89 @@ audio, and never leaves the library.
 > `media.fingerprints = false` before the first walk if that is not
 > wanted.
 
+### Transcripts
+
+A node that runs a speech-to-text model writes down what is said in the
+books on its destinations. The text is for captions, ebooks made from
+audiobooks and vectors of what a book says, which later releases build;
+the [transcripts ADR](../adr/transcripts.md) has the reasons. Nothing is
+transcribed until a plugin serves the model: install and deploy the
+optional `transcriber` plugin and choose its model (see
+[Speech model packs](../internals/speech-model-packs.md)).
+
+A `transcribe` job makes the transcript of one copy of an edition:
+
+1. Every other heartbeat, a node looks for a book on its destinations
+   with no transcript whose audio has stood for an hour, and queues a job
+   pinned to itself. The job waits behind every other job.
+2. The job plans what to listen to over the copy's whole running time:
+   sixteen two-minute windows spread over the book, or all of it when a
+   full transcript was asked for. A book of 32 minutes or less is heard
+   whole.
+3. It opens the media worker's decoded stream at each window, as a
+   player does, brings the audio to 16 kHz mono and cuts it at pauses
+   into stretches of about 25 seconds.
+4. Each stretch goes to the model with the edition's title, series,
+   authors and narrators as hints. A stretch whose text looks wrong
+   (clear speech and little text, or text that repeats itself or the
+   hints) is run again in shorter pieces without hints.
+5. It writes one transcript file beside each audio file, named after it
+   with `.transcript.jsonl` added, and records the copy's rows together,
+   so a transcript the library shows is whole.
+
+The transcript file is JSON lines: a header with the model, its
+revision, the mode (`sample` or `full`), the audio's length and the
+spans listened to, then one line for each stretch that held speech with
+its start and end in milliseconds, the text and, when the model gives
+them, a time for every word.
+
+The walk gives way to everything else. It starts no further book after
+two minutes of work, and the next heartbeat queues another while books
+remain. With `media.transcripts = "idle"`, the default, a walk is queued
+only while other work uses under 35 % of the node's processors, and a
+running walk measures them every 20 seconds and stops in the middle of a
+book when they are busy. What it heard is kept under the cache folder,
+and the next walk continues from there. `always` leaves out the
+processor checks; `off` queues no walk.
+
+A copy the worker cannot decode is marked unreadable and is not read
+again until it is rewritten. A book whose audio could not be fetched is
+tried again on a later walk. When a walk gets nothing done, the node
+waits a day.
+
+To transcribe a book now, or to ask for its full text:
+
+```bash
+bookclerk library transcribe <ID>          # sixteen samples, now
+bookclerk library transcribe --full <ID>   # the whole book
+bookclerk library transcribe               # every book with no transcript
+```
+
+`<ID>` is an edition id or a title id (uuid, ASIN, ISBN, product id).
+The job runs on this install's node unless `--node` names the one that
+holds the audio. An Administrator can do the same from the web API:
+`POST /api/library/editions/{id}/transcript` queues the job on the node
+that answers, `POST /api/library/editions/{id}/transcript/full` asks for
+the whole book first, and `GET /api/library/editions/{id}/transcript`
+says what the library has. A job someone asked for is not a walk: it
+runs whatever `media.transcripts` says and however busy the node is, and
+replaces the transcript the edition has. A request for the full text
+stands, so a copy acquired later is heard whole by the walk.
+
+The model sets the pace. On four processor cores the default model,
+measured alone, hears about 27 seconds of audio a second: a little over
+a minute for a book's samples and about 22 minutes for a ten-hour book
+in full. Decoding the audio adds to that.
+
+A transcript stays with its audio. It is deleted with the copy, and it
+never goes to the catalog or to any hosted service.
+
+> [!NOTE]
+> A library's first walk downloads and decodes 32 minutes of every
+> stored book. On a destination that bills for downloads, set
+> `media.transcripts = "off"` before deploying a speech model if that is
+> not wanted.
+
 ### A file in several languages
 
 In the library's book model a reading in another language is another
@@ -590,14 +673,22 @@ workers = 0             # 0 derives one per core, capped at 8; 1 when memory.max
 isolation = "required"  # required | best-effort | off
 # worker_bin = "/usr/local/bin/bookclerk-media-worker"
 fingerprints = true     # fingerprint stored audio in the background
+transcripts = "idle"    # off | idle | always: when to transcribe stored books in the background
 ```
 
 Environment variables win over TOML, as everywhere else:
 `BOOKCLERK_MEDIA_WORKERS`, `BOOKCLERK_MEDIA_ISOLATION`,
-`BOOKCLERK_MEDIA_WORKER` and `BOOKCLERK_MEDIA_FINGERPRINTS`.
+`BOOKCLERK_MEDIA_WORKER`, `BOOKCLERK_MEDIA_FINGERPRINTS` and
+`BOOKCLERK_MEDIA_TRANSCRIPTS`.
 
 `fingerprints` turns the [audio fingerprint](#audio-fingerprints) walk on
 or off. Prints already stored are kept when it is turned off.
+
+`transcripts` says when the [transcript](#transcripts) walk runs: only
+while the node has little else to do (`idle`), whenever a book lacks a
+transcript (`always`) or never (`off`). It does nothing on a node with
+no speech-to-text model, and a transcript someone asks for is made in
+every mode. Transcripts already stored are kept when it is turned off.
 
 ### Isolation modes
 
