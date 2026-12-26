@@ -37,8 +37,8 @@ use crate::account_mail::ResetRequest;
 use crate::api::AppState;
 use crate::auth::{json_auth_error, too_many_requests, ClientIp};
 use crate::openapi::{Access, RouteGroup};
-use crate::totp::{check_code_counted, CodeCheck};
-use bookclerkd_core::account_throttle::SignInStep;
+use crate::totp::check_admitted_code;
+use bookclerkd_core::account_throttle::{SignInAccount, SignInStep};
 
 /// The WebAuthn challenge kind of a reset's passkey step.
 #[doc(hidden)]
@@ -283,6 +283,9 @@ pub fn unavailable() -> Response {
         "The library could not be read or changed.",
     )
 }
+
+/// The account count an authenticator code entered to finish a reset goes to.
+const CODE_STEP: SignInStep = SignInStep::ResetSecondFactor;
 
 /// The client's throttle key for asking for links. It is separate from
 /// [`throttle_key`], so asking for several links cannot lock a patron out
@@ -674,16 +677,48 @@ pub async fn post_password_reset_finish(
     if let Some(refusal) = factor_misfit(required, &finish.second_factor) {
         return refusal;
     }
+    // An authenticator code counts for the account too, so changing address
+    // does not buy more guesses. Counted before the password is hashed: a
+    // locked account costs no hash.
+    let code_attempt = match &finish.second_factor {
+        ResetSecondFactor::Totp(code) => {
+            match auth
+                .begin_account_attempt(SignInAccount::User(user.id), CODE_STEP, &client)
+                .await
+            {
+                Ok(attempt) => Some((code, attempt)),
+                Err(retry_after) => return too_many_requests(retry_after),
+            }
+        }
+        ResetSecondFactor::None
+        | ResetSecondFactor::Passkey { .. }
+        | ResetSecondFactor::RecoveryCode(_) => None,
+    };
     // Hashed before the second factor is checked, so that nothing that can
     // wait stands between using a code up and what it is for.
     let Ok(hash) = hash_new_password(&finish.password).await else {
+        if let Some((_, attempt)) = &code_attempt {
+            auth.withdraw_account_attempt(attempt).await;
+        }
         return unavailable();
     };
     let mut stored = required.stored();
     // The time step of the authenticator code this reset used up.
     let mut code_step = None;
+    if let Some((code, attempt)) = &code_attempt {
+        match check_admitted_code(&auth, &library, &user, code, CODE_STEP, attempt).await {
+            Ok(Some(time_step)) => code_step = Some(time_step),
+            Ok(None) => {
+                let _ = auth.record_login_failure(&key).await;
+                return wrong_factor();
+            }
+            Err(_) => return unavailable(),
+        }
+    }
     match (required, &finish.second_factor) {
-        (ResetFactor::None, ResetSecondFactor::None) => {}
+        // A code was checked above.
+        (ResetFactor::None, ResetSecondFactor::None)
+        | (ResetFactor::Totp, ResetSecondFactor::Totp(_)) => {}
         (ResetFactor::Totp | ResetFactor::Passkey, ResetSecondFactor::RecoveryCode(code)) => {
             let hash = match library.recovery_code_hash(user.id, code.selector()).await {
                 Ok(hash) => hash,
@@ -703,20 +738,6 @@ pub async fn post_password_reset_finish(
             stored = bookclerk_library::notifications::PasswordResetFactor::RecoveryCode {
                 selector: code.selector().to_string(),
             };
-        }
-        (ResetFactor::Totp, ResetSecondFactor::Totp(code)) => {
-            // Counted for the account too, so changing address does not buy
-            // more guesses.
-            let step = SignInStep::ResetSecondFactor;
-            match check_code_counted(&auth, &library, &user, code, step, &client).await {
-                Ok(CodeCheck::Right(time_step)) => code_step = Some(time_step),
-                Ok(CodeCheck::Wrong) => {
-                    let _ = auth.record_login_failure(&key).await;
-                    return wrong_factor();
-                }
-                Ok(CodeCheck::Locked(retry_after)) => return too_many_requests(retry_after),
-                Err(_) => return unavailable(),
-            }
         }
         (
             ResetFactor::Passkey,

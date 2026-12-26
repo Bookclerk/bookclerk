@@ -377,6 +377,36 @@ impl OperatorAuthState {
             .use_code_step(user_id, step)
     }
 
+    /// [`Self::use_code_step`] for a confirmation counted under
+    /// `client_key`: a new code also clears that count. Both or neither
+    /// happen when the caller gives up on it, so a request that is dropped
+    /// here has not used the code up for nothing.
+    ///
+    /// # Arguments
+    ///
+    /// * `client_key` - The throttle bucket of the confirmation.
+    /// * `user_id` - The user whose code it is.
+    /// * `step` - The code's time step.
+    ///
+    /// # Returns
+    ///
+    /// Whether the code was new.
+    pub async fn use_confirming_code_step(
+        &self,
+        client_key: &str,
+        user_id: i64,
+        step: u64,
+    ) -> bool {
+        // Both locks are held before anything changes.
+        let mut attempts = self.login_attempts.lock().await;
+        let mut accounts = self.account_throttle.lock().await;
+        let new = accounts.use_code_step(user_id, step);
+        if new {
+            attempts.remove(client_key);
+        }
+        new
+    }
+
     /// Makes a code [`Self::use_code_step`] used up usable again, when what
     /// it was for could not be completed.
     pub async fn release_code_step(&self, user_id: i64, step: u64) {
@@ -2360,4 +2390,33 @@ tokio::task_local! {
 
 /// The auth test helpers, under the path the moved tests name them by.
 #[cfg(test)]
-pub(crate) mod tests {}
+pub(crate) mod tests {
+    use super::*;
+
+    /// A confirmation given up on while it waits for either lock leaves the
+    /// authenticator code usable and the count as it was.
+    #[tokio::test]
+    async fn a_dropped_confirmation_does_not_use_the_code_up() {
+        let auth = OperatorAuthState::new(String::new(), 1, true, 5, 60);
+        let _ = auth.record_login_failure("confirm:7").await;
+        let wait = Duration::from_millis(20);
+        {
+            let _held = auth.login_attempts.lock().await;
+            let dropped = auth.use_confirming_code_step("confirm:7", 7, 100);
+            assert!(tokio::time::timeout(wait, dropped).await.is_err());
+        }
+        {
+            let _held = auth.account_throttle.lock().await;
+            let dropped = auth.use_confirming_code_step("confirm:7", 7, 100);
+            assert!(tokio::time::timeout(wait, dropped).await.is_err());
+        }
+        assert!(auth.login_attempts.lock().await.contains_key("confirm:7"));
+        assert!(auth.use_confirming_code_step("confirm:7", 7, 100).await);
+        assert!(!auth.login_attempts.lock().await.contains_key("confirm:7"));
+
+        // A used code confirms nothing, so it clears nothing.
+        let _ = auth.record_login_failure("confirm:7").await;
+        assert!(!auth.use_confirming_code_step("confirm:7", 7, 100).await);
+        assert!(auth.login_attempts.lock().await.contains_key("confirm:7"));
+    }
+}

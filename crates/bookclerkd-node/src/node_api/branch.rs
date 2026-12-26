@@ -1779,7 +1779,6 @@ async fn verify_step_up(
             "too many wrong tries; wait a few minutes",
         ));
     }
-    let mut code_step = None;
     let verified = match step_up {
         None => {
             return Err(consent_error(
@@ -1796,10 +1795,17 @@ async fn verify_step_up(
                     consent_error(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "try again")
                 })?;
             match time_step {
-                // A code someone saw used elsewhere confirms nothing.
+                // A code someone saw used elsewhere confirms nothing. Nothing
+                // may wait between using it up and the caller's action, or
+                // a dropped request would lose the code.
                 Some(time_step) => {
-                    code_step = Some(time_step);
-                    auth.use_code_step(user.id, time_step).await
+                    if auth
+                        .use_confirming_code_step(&throttle_key, user.id, time_step)
+                        .await
+                    {
+                        return Ok(Some(time_step));
+                    }
+                    false
                 }
                 None => false,
             }
@@ -1831,7 +1837,7 @@ async fn verify_step_up(
         .await);
     }
     auth.clear_login_failures(&throttle_key).await;
-    Ok(code_step)
+    Ok(None)
 }
 
 /// `POST /api/auth/branch-consent/step-up`: starts a passkey step-up for a

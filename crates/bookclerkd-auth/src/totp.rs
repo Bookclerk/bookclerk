@@ -27,7 +27,7 @@ use crate::auth::{
     issue_portal_session, require_portal_identity, require_recent_portal_reauth, too_many_requests,
     CallerRefusal, ClientIp, OperatorAuthState,
 };
-use bookclerkd_core::account_throttle::{SignInAccount, SignInStep};
+use bookclerkd_core::account_throttle::{AccountAttempt, SignInAccount, SignInStep};
 
 /// Pending enroll secret name (replaced on confirm).
 #[doc(hidden)]
@@ -684,21 +684,55 @@ pub(crate) async fn check_code_counted(
         Ok(attempt) => attempt,
         Err(retry_after) => return Ok(CodeCheck::Locked(retry_after)),
     };
+    let time_step = check_admitted_code(auth, library, user, code, step, &attempt).await?;
+    Ok(time_step.map_or(CodeCheck::Wrong, CodeCheck::Right))
+}
+
+/// [`check_code_counted`] for an attempt the account's count already
+/// admitted, for a caller with work to do between the two. Settles the
+/// attempt.
+///
+/// # Arguments
+///
+/// * `auth` - Operator auth state holding the counts.
+/// * `library` - The library holding the sealed secret.
+/// * `user` - The user whose code it is.
+/// * `code` - The code as typed.
+/// * `step` - The step `attempt` was counted for.
+/// * `attempt` - The counted attempt, of `user`.
+///
+/// # Returns
+///
+/// The time step of a right code, which is now used up; `None` for a miss.
+///
+/// # Errors
+///
+/// Returns 500 when the secret cannot be read or decoded; the attempt is
+/// withdrawn then.
+pub(crate) async fn check_admitted_code(
+    auth: &OperatorAuthState,
+    library: &LibraryStore,
+    user: &bookclerk_library::UserRecord,
+    code: &str,
+    step: SignInStep,
+    attempt: &AccountAttempt,
+) -> Result<Option<u64>, StatusCode> {
     let time_step = match verify_user_totp(library, user, code).await {
         Ok(time_step) => time_step,
         Err(status) => {
-            auth.withdraw_account_attempt(&attempt).await;
+            auth.withdraw_account_attempt(attempt).await;
             return Err(status);
         }
     };
     if let Some(time_step) = time_step {
         if auth.use_code_step(user.id, time_step).await {
-            auth.account_attempt_succeeded(&attempt).await;
-            return Ok(CodeCheck::Right(time_step));
+            auth.account_attempt_succeeded(attempt).await;
+            return Ok(Some(time_step));
         }
     }
-    crate::auth::audit_account_lockout(library, account, step, &attempt).await;
-    Ok(CodeCheck::Wrong)
+    let account = SignInAccount::User(user.id);
+    crate::auth::audit_account_lockout(library, account, step, attempt).await;
+    Ok(None)
 }
 
 /// Checks `code` against `user`'s confirmed authenticator secret: the
