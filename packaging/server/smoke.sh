@@ -21,7 +21,10 @@ trap 'rm -rf "$work"' EXIT
 
 fail() {
   echo "::error::$1" >&2
-  sudo journalctl -u bookclerkd --no-pager -n 40 >&2 || true
+  # Without the lines for each database request, which bury the reason.
+  sudo journalctl -u bookclerkd --no-pager -o cat \
+    | grep -v '"level":"DEBUG"\|^database request$' | tail -n 60 >&2 || true
+  sudo bookclerk plugins list >&2 || true
   exit 1
 }
 
@@ -99,10 +102,11 @@ book=$(stored)
 [[ -n "$book" ]] || fail "no book was stored"
 
 # The same programs under a higher version: what dpkg does with an update.
+# Uncompressed, since packing them well takes minutes.
 key=$(sudo sha256sum /var/lib/bookclerk/master.key)
 dpkg-deb -R "$package" "$work/newer"
 sed -i -E 's/^(Version: .*)$/\1+smoke/' "$work/newer/DEBIAN/control"
-dpkg-deb --root-owner-group --build "$work/newer" "$work/newer.deb" >/dev/null
+dpkg-deb --root-owner-group -Znone --build "$work/newer" "$work/newer.deb" >/dev/null
 chmod 755 "$work"
 sudo apt-get install -y "$work/newer.deb"
 [[ "$(dpkg-query -W -f '${Version}' bookclerk-server)" == *+smoke ]] || fail "the update was not installed"

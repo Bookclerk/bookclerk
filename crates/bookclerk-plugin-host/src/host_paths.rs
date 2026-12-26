@@ -23,7 +23,9 @@
 //! folder. A folder handed over whole, such as the local destination's
 //! output root ([`ProtectedPaths::check_tree`]), is also refused when it
 //! holds a protected folder, so `/`, a drive's root, the home folder or the
-//! files directory itself cannot be one.
+//! files directory itself cannot be one. It may lie in the files directory
+//! wherever that is: a server keeps its own under `/var/lib`, and its books
+//! there until told otherwise.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -135,6 +137,11 @@ pub struct ProtectedPaths {
     /// Bookclerk's scratch, out of reach of a host file read only (see
     /// [`scratch_folders`]).
     scratch: Vec<PathBuf>,
+    /// The files directory, in comparison form. A folder handed over whole
+    /// may be inside it even where it is under a system folder. Empty when
+    /// the files directory is or holds a system folder itself, which is then
+    /// no folder of Bookclerk's own.
+    own: Vec<PathBuf>,
 }
 
 impl ProtectedPaths {
@@ -202,8 +209,19 @@ impl ProtectedPaths {
         // The user's own temporary folder stays reachable: on macOS it is
         // under `/private/var/folders`.
         holes.push(std::env::temp_dir());
+        let system = resolved_list(&system);
+        let own = resolved_list(std::slice::from_ref(&files_dir));
+        let own = if own
+            .iter()
+            .any(|dir| system.iter().any(|folder| folder.starts_with(dir)))
+        {
+            Vec::new()
+        } else {
+            own
+        };
         Self {
-            system: resolved_list(&system),
+            system,
+            own,
             holes: resolved_list(&holes),
             always: resolved_list(&always),
             scratch: resolved_list(&[files_dir.join("cache")]),
@@ -298,14 +316,13 @@ impl ProtectedPaths {
             return Err(PathRefusal::Relative(path.to_path_buf()));
         }
         let real = resolve_existing(path);
-        let key = comparable(&real);
-        if let Some(protected) = self.protected_holding(&key) {
-            return Err(PathRefusal::Inside {
-                path: real,
+        match self.protected_holding(&comparable(&real)) {
+            Some(protected) => Err(PathRefusal::Inside {
                 protected: protected.clone(),
-            });
+                path: real,
+            }),
+            None => Ok(real),
         }
-        Ok(real)
     }
 
     /// Checks a folder the host is about to hand a plugin whole, such as an
@@ -321,11 +338,27 @@ impl ProtectedPaths {
     ///
     /// # Errors
     ///
-    /// As [`Self::check_read`], and [`PathRefusal::Holds`] when a protected
-    /// folder is inside it.
+    /// As [`Self::check_read`], except that a folder in the files directory
+    /// is not refused for the system folder that one is under, and
+    /// [`PathRefusal::Holds`] when a protected folder is inside it.
     pub fn check_tree(&self, path: &Path) -> Result<PathBuf, PathRefusal> {
-        let real = self.check_read(path)?;
+        if !path.is_absolute() {
+            return Err(PathRefusal::Relative(path.to_path_buf()));
+        }
+        let real = resolve_existing(path);
         let key = comparable(&real);
+        let own = self.own.iter().any(|dir| key.starts_with(dir));
+        let inside = if own {
+            self.always.iter().find(|p| key.starts_with(p))
+        } else {
+            self.protected_holding(&key)
+        };
+        if let Some(protected) = inside {
+            return Err(PathRefusal::Inside {
+                protected: protected.clone(),
+                path: real,
+            });
+        }
         let held = self
             .always
             .iter()
@@ -602,6 +635,33 @@ mod tests {
                 ),
                 "{linked}"
             );
+        }
+    }
+
+    /// The server package keeps its library in `/var/lib/bookclerk`.
+    #[test]
+    fn books_may_be_kept_in_a_files_directory_under_a_system_folder() {
+        let p = ProtectedPaths::for_host(Path::new("/var/lib/bookclerk"), None);
+        for tree in ["/var/lib/bookclerk/Audiobooks", "/var/lib/bookclerk/a/b"] {
+            assert_eq!(p.check_tree(Path::new(tree)), Ok(PathBuf::from(tree)));
+            // A host value is still never read from under a system folder.
+            assert!(p.check_read(Path::new(tree)).is_err(), "{tree}");
+        }
+        for tree in [
+            "/var/lib/bookclerk",
+            "/var/lib/bookclerk/plugins",
+            "/var/lib/bookclerk/plugin-state/x",
+            "/var/lib/bookclerk/uploads",
+            "/var/lib",
+            "/var/lib/bookclerk-other",
+            "/var/lib/docker",
+        ] {
+            assert!(p.check_tree(Path::new(tree)).is_err(), "{tree}");
+        }
+        // A system folder doesn't become Bookclerk's own by being named.
+        for (files, tree) in [("/var", "/var/lib/docker"), ("/", "/etc/ssh")] {
+            let p = ProtectedPaths::for_host(Path::new(files), None);
+            assert!(p.check_tree(Path::new(tree)).is_err(), "{files}: {tree}");
         }
     }
 

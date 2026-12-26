@@ -1,4 +1,4 @@
-# Builds the desktop app's unsigned packages on Linux, Windows and macOS
+# Builds the desktop app's packages on Linux, Windows and macOS
 # (`cargo package-desktop`, see docs/contributing/ui/README.md#packages):
 # a .deb and an AppImage, an NSIS installer, and an app plus .dmg. The Linux
 # job also builds the server's .deb (`cargo package-server`), and every job
@@ -38,13 +38,20 @@ on:
       - "crates/bookclerk-dev/src/package.rs"
       - "crates/bookclerk-dev/src/sbom.rs"
       - "crates/bookclerk-dev/src/server_package.rs"
+      - "crates/bookclerk-dev/src/signing.rs"
       - "packaging/desktop/**"
       - "packaging/notices/**"
       - "packaging/platform/**"
       - "packaging/server/**"
+      - "packaging/sign/**"
       - "packaging/smoke/**"
       - "packaging/systemd/**"
   workflow_dispatch:
+    inputs:
+      test-signing:
+        description: Sign the Windows packages with a certificate made for this run.
+        type: boolean
+        default: true
 
 # Least privilege: checkout and artifact upload only. Nothing is pushed.
 permissions:
@@ -144,6 +151,22 @@ jobs:
         shell: bash
         run: cargo install tauri-cli --version "=$TAURI_CLI_VERSION" --locked
 
+      # Proves that signing works before there is a certificate to do it with:
+      # this one is made here, trusted by this computer only, and gone with it.
+      # Only for tests; a call from another workflow never gets it.
+      - name: Make a certificate for this run (Windows)
+        if: runner.os == 'Windows' && (github.event_name == 'pull_request' || inputs.test-signing)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $certificate = New-SelfSignedCertificate -Type CodeSigningCert `
+            -Subject 'CN=Bookclerk test signing' -CertStoreLocation Cert:\CurrentUser\My `
+            -NotAfter (Get-Date).AddDays(1)
+          $file = Join-Path $env:RUNNER_TEMP 'test-signing.cer'
+          Export-Certificate -Cert $certificate -FilePath $file | Out-Null
+          Import-Certificate -FilePath $file -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+          "BOOKCLERK_WINDOWS_SIGN_THUMBPRINT=$($certificate.Thumbprint)" >> $env:GITHUB_ENV
+
       - name: Build the packages
         shell: bash
         run: |
@@ -202,6 +225,22 @@ jobs:
             "$found" || { echo "::error::Missing installer: $pattern"; exit 1; }
           done
 
+      - name: Check the platform archive's signatures (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/platform"
+          tar -xzf target/release/bundle/platform/*.tar.gz -C "$RUNNER_TEMP/platform"
+          bash packaging/sign/verify.sh "$RUNNER_TEMP/platform"
+
+      - name: Check the platform archive's signatures (Windows)
+        if: runner.os == 'Windows' && env.BOOKCLERK_WINDOWS_SIGN_THUMBPRINT != ''
+        shell: pwsh
+        run: |
+          $archive = (Get-Item target/release/bundle/platform/*.zip).FullName
+          Expand-Archive -Path $archive -DestinationPath "$env:RUNNER_TEMP/platform"
+          & packaging/sign/verify.ps1 -Path "$env:RUNNER_TEMP/platform" -Thumbprint $env:BOOKCLERK_WINDOWS_SIGN_THUMBPRINT
+
       # Sign in, add an audiobook, find it stored, restart, find it again.
       - name: Use a new library from the platform archive
         shell: bash
@@ -225,7 +264,7 @@ jobs:
         shell: pwsh
         run: |
           $installer = (Get-Item target/release/bundle/nsis/*.exe).FullName
-          & packaging/desktop/smoke.ps1 -Installer $installer
+          & packaging/desktop/smoke.ps1 -Installer $installer -Thumbprint "$env:BOOKCLERK_WINDOWS_SIGN_THUMBPRINT"
 
       - name: Upload the packages
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

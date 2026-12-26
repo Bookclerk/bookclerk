@@ -7,7 +7,13 @@
 # entries, the command opens a new library through the packaged, jailed
 # database plugin, and uninstalling takes it off the PATH again and keeps
 # the library. The license files and the bill of materials are installed too.
-param([Parameter(Mandatory = $true)] [string] $Installer)
+#
+# With -Thumbprint, the installer and every program it installs must be signed
+# by that certificate.
+param(
+    [Parameter(Mandatory = $true)] [string] $Installer,
+    [string] $Thumbprint = ''
+)
 $ErrorActionPreference = 'Stop'
 
 function Get-UserPath {
@@ -30,6 +36,11 @@ $runtime = Join-Path $install 'runtime'
 $run = Start-Process -FilePath $Installer -ArgumentList '/S' -Wait -PassThru
 Assert-Equal 'the installer exit code' $run.ExitCode 0
 Assert-Equal 'PATH after installing' (Get-UserPath) "$before;$runtime"
+if ($Thumbprint) {
+    $verify = Join-Path $PSScriptRoot '..\sign\verify.ps1'
+    & $verify -Path $Installer -Thumbprint $Thumbprint
+    & $verify -Path $install -Thumbprint $Thumbprint
+}
 
 foreach ($file in 'LICENSE', 'TRADEMARK.md', 'THIRD-PARTY-NOTICES.txt', 'SBOM.cdx.json') {
     $item = Get-Item (Join-Path $runtime $file) -ErrorAction SilentlyContinue

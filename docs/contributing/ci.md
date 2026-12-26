@@ -1479,7 +1479,7 @@ These run outside `CI Gate`:
 - **Docker image** (`.github/workflows/docker-image.yml`) builds and
   smoke-tests the release image (see below).
 - **Desktop packages** (`.github/workflows/desktop-packages.yml`) builds
-  the desktop app's unsigned packages on Linux, Windows and macOS with
+  the desktop app's packages on Linux, Windows and macOS with
   `cargo package-desktop`, and the Linux server's with `cargo package-server`,
   then installs each and runs its `bookclerk` command. The images workflow retries missing installers for each
   main SHA nightly and by hand. A release builds every platform (see

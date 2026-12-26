@@ -17,6 +17,7 @@ use crate::notices::{
     require_license_files, write_license_files, write_plugin_license_files, Contents,
 };
 use crate::plugins::{self, BuildSelection};
+use crate::signing::{sign_programs, windows_bundle_config};
 
 /// `(cargo package, on-disk binary name)` for host + helper archives from default-members.
 fn host_binaries(root: &Path) -> Result<Vec<(String, String)>> {
@@ -149,6 +150,7 @@ pub fn package_plugins(root: &Path, out_dir: &Path, version: &str) -> Result<()>
             .clone()
             .unwrap_or_else(|| format!("bookclerk-plugin-{}", guest.id));
         let archive = archive_path(out_dir, &crate_name, version, target);
+        sign_programs(root, &plugin_dir)?;
         write_plugin_license_files(root, &plugin_dir, &guest, version)?;
         write_plugin_archive(&plugin_dir, &archive)?;
         let digest = sha256_file(&archive)?;
@@ -205,6 +207,7 @@ pub fn package_hosts(root: &Path, out_dir: &Path, version: &str) -> Result<()> {
         eprintln!("copied {} -> {}", src.display(), dest.display());
     }
     copy_pinned_workerd(root, &bundle)?;
+    sign_programs(root, &bundle)?;
     write_license_files(root, &bundle, &Contents::platform(root, &[])?, version)?;
 
     let archive = archive_path(out_dir, "bookclerk", version, bookclerk_target());
@@ -277,6 +280,7 @@ pub fn package_platform(root: &Path, out_dir: &Path, version: &str) -> Result<()
         set_executable(&dest)?;
     }
     copy_pinned_workerd(root, &bundle)?;
+    sign_programs(root, &bundle)?;
     write_license_files(root, &bundle, &Contents::platform(root, &[])?, version)?;
     copy_dir_all(
         &root.join("ui").join("dist"),
@@ -290,6 +294,8 @@ pub fn package_platform(root: &Path, out_dir: &Path, version: &str) -> Result<()
         let leaf = plugins::guest_install_leaf(&guest)?;
         let dest = plugins_root.join(&leaf);
         copy_dir_all(&staged.join(&leaf), &dest)?;
+        // Before the receipt records its digest.
+        sign_programs(root, &dest)?;
         if let Some(package) = guest.package.as_deref() {
             if bookclerk_plugin_catalog::platform_artifact(package, &guest.id).is_some() {
                 let text = fs::read_to_string(dest.join("plugin.toml"))
@@ -420,7 +426,7 @@ pub(crate) fn finish_runtime(bundle: &Path, runtime: &Path) -> Result<PathBuf> {
 }
 
 /// The desktop app's package formats on this platform, as `cargo tauri
-/// build --bundles` names them: unsigned `.deb` and AppImage on Linux, an
+/// build --bundles` names them: `.deb` and AppImage on Linux, an
 /// NSIS installer on Windows, an app and `.dmg` on macOS.
 fn desktop_bundles() -> &'static str {
     if cfg!(target_os = "windows") {
@@ -433,7 +439,8 @@ fn desktop_bundles() -> &'static str {
 }
 
 /// The packaging configs `cargo tauri build` merges, in order, on this
-/// platform. On macOS an overlay lists the 16 to 512 px icons only: every
+/// platform. On macOS an overlay signs the app without a certificate, unless
+/// `APPLE_SIGNING_IDENTITY` names one, and lists the 16 to 512 px icons only: every
 /// icon goes into the app's `.icns`, which has no 1x slot for a 1024 px
 /// image (that size only exists as 512 px @2x).
 fn desktop_configs() -> &'static [&'static str] {
@@ -461,6 +468,11 @@ pub fn tauri_build_command(root: &Path) -> std::process::Command {
         .args(["tauri", "build", "--features", "window"]);
     for config in desktop_configs() {
         cmd.args(["--config", config]);
+    }
+    if cfg!(target_os = "windows") {
+        if let Some(signing) = windows_bundle_config() {
+            cmd.args(["--config", &signing]);
+        }
     }
     cmd.args(["--bundles", desktop_bundles()]);
     cmd

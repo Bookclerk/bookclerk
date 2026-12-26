@@ -398,7 +398,7 @@ its checks and how to run it on a development machine.
 
 ## Desktop packages
 
-The desktop app's unsigned packages (see
+The desktop app's packages (see
 [Packages](ui/README.md#packages)) are built by
 [`.github/workflows/desktop-packages.yml`](../../.github/workflows/desktop-packages.yml):
 a `.deb` and an AppImage on Linux, an NSIS installer on Windows, and a
@@ -416,8 +416,8 @@ It writes to nothing but its own run. Two workflows call it:
 A pull request runs it only when it changes the workflow or the packaging
 configuration (`tauri.packaging*.json`, `packaging/desktop/`,
 `packaging/server/`, `packaging/systemd/`, `packaging/notices/`,
-`packaging/platform/`, `packaging/smoke/`, and `package.rs`,
-`server_package.rs`, `notices.rs` and `sbom.rs` in
+`packaging/platform/`, `packaging/smoke/`, `packaging/sign/`, and
+`package.rs`, `server_package.rs`, `notices.rs`, `sbom.rs` and `signing.rs` in
 `crates/bookclerk-dev/src/`).
 CI's [desktop job](ci.md#desktop-job) covers the window's code on every pull
 request. A change that breaks how the packaged app finds its runtime shows
@@ -615,7 +615,30 @@ added or left out. A release put together any other way gets no image tags.
 
 Nothing is signed with a platform certificate yet: Windows and macOS warn
 before the first start. The provenance attestations above are signed, and say
-where a file was built, but neither system reads them.
+where a file was built, but neither system reads them. The packaging is ready
+for the certificates:
+
+- **Programs inside a package** are signed by `cargo package-platform`
+  (`crates/bookclerk-dev/src/signing.rs`), before a plugin's receipt and the
+  archive record their digests. The Tauri CLI signs only the app and the
+  installer around them.
+- **macOS**: every program gets the hardened runtime, which notarization asks
+  for, and only `workerd` may compile code while it runs
+  (`packaging/sign/workerd.entitlements`). `APPLE_SIGNING_IDENTITY` names the
+  certificate. Without it the signatures are ad hoc: they name nobody, and
+  macOS still warns, but each build runs under the rules a signed one will.
+- **Windows**: `BOOKCLERK_WINDOWS_SIGN_THUMBPRINT` names a certificate in the
+  user's store, and `BOOKCLERK_WINDOWS_SIGN_TIMESTAMP_URL` a time-stamping
+  server. A pull request that changes the packaging signs with a certificate
+  made for that run, which only its runner trusts.
+- **Linux**: packages carry no signature inside. `SHA256SUMS` and the
+  attestations cover them.
+
+`packaging/sign/verify.sh` (macOS) and `packaging/sign/verify.ps1` (Windows)
+check every program of the archive and of the installed app, and fail when one
+is unsigned, changed or signed by someone else. Still to come with the
+certificates: their secrets in the release workflow, and notarizing the
+platform archive for macOS (the Tauri CLI notarizes the app).
 
 ## Next steps
 

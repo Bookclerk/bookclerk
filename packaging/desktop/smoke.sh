@@ -9,7 +9,8 @@
 # database plugin. The window itself needs a screen and is not opened; the
 # platform archive built from the same programs is what proves a library can be
 # used (packaging/platform/smoke.py). The license files and the bill of
-# materials are in the package too.
+# materials are in the package too, and on macOS every program is signed
+# (packaging/sign/verify.sh).
 set -euo pipefail
 
 package=${1:?usage: smoke.sh <package>}
@@ -74,6 +75,7 @@ case "$package" in
     cp -R "$mounted/Bookclerk.app" "$work/"
     contents="$work/Bookclerk.app/Contents"
     licensed "$contents/Resources/runtime"
+    bash "$(dirname "$0")/../sign/verify.sh" "$work/Bookclerk.app"
     check "$contents/MacOS/bookclerk-desktop" cli
     # Through a link, as the docs put it on the PATH.
     mkdir "$work/bin"

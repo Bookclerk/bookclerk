@@ -365,7 +365,8 @@ development files. Without it the binary only says how to build it. CI's
 #### Packages
 
 `cargo package-desktop` builds the desktop app's packages for the platform
-it runs on. They are **unsigned**, so the system warns before the first
+it runs on. They are **not signed with a certificate**
+([Signing](../packaging.md#signing)), so the system warns before the first
 start:
 
 | Platform | Packages                          | Before the first start                                                                                                         |

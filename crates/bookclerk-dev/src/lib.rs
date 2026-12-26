@@ -5,6 +5,7 @@ pub mod package;
 pub mod plugins;
 mod sbom;
 pub mod server_package;
+mod signing;
 mod ui;
 
 pub use ui::ensure_ui_dist;
