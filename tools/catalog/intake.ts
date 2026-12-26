@@ -280,18 +280,25 @@ export async function answerOffers(
   offers: readonly Offer[],
   now: number,
 ): Promise<OfferAnswer[]> {
-  await db
-    .prepare("DELETE FROM fingerprint_asks WHERE key_id = ? AND expires_at <= ?")
-    .bind(keyId, now)
-    .run();
-  // What each open ask of this key was offered for, by digest.
-  const asked = new Map(
+  await db.batch([
+    db
+      .prepare(
+        `DELETE FROM fingerprint_ask_subjects WHERE key_id = ?1 AND digest IN
+           (SELECT digest FROM fingerprint_asks WHERE key_id = ?1 AND expires_at <= ?2)`,
+      )
+      .bind(keyId, now),
+    db
+      .prepare("DELETE FROM fingerprint_asks WHERE key_id = ? AND expires_at <= ?")
+      .bind(keyId, now),
+  ]);
+  // The prints this key has an open ask for.
+  const asked = new Set(
     (
       await db
-        .prepare("SELECT digest, subjects FROM fingerprint_asks WHERE key_id = ?")
+        .prepare("SELECT digest FROM fingerprint_asks WHERE key_id = ?")
         .bind(keyId)
-        .all<{ digest: string; subjects: string }>()
-    ).results.map((row) => [row.digest, new Set(JSON.parse(row.subjects) as string[])]),
+        .all<{ digest: string }>()
+    ).results.map((row) => row.digest),
   );
   // Hash counts of the offered prints the catalog holds, by digest.
   const held = new Map<string, number>();
@@ -311,8 +318,9 @@ export async function answerOffers(
   // for: the ones it joins now and the ones the key witnessed before. The
   // second kind is how a verdict that failed to be reached is tried again.
   const joined = new Map<string, string[]>();
-  // The asks to write, one per digest however many offers name it.
-  const asks = new Map<string, Offer>();
+  // The asks to write, one per digest however many offers name it, each
+  // with the subjects these offers add to it.
+  const asks = new Map<string, { offer: Offer; subjects: Set<string> }>();
   // Offers answered from what was read before the write, to confirm after
   // it: by index, the subjects a held print was to join.
   const joining = new Map<number, string[]>();
@@ -324,7 +332,13 @@ export async function answerOffers(
       if (into === undefined) joined.set(offer.digest, [...subjects]);
       else into.push(...subjects);
     }
-    if (open.length === 0) return mine > 0 ? "counted" : "full";
+    if (open.length === 0) {
+      if (mine === 0) return "full";
+      // Counted from what was read or from an earlier offer of this batch,
+      // whose write may yet be refused: confirmed after the write as well.
+      if (held.has(offer.digest)) joining.set(index, subjects);
+      return "counted";
+    }
     if (held.has(offer.digest)) {
       for (const subject of open) {
         note(known, subject, offer.digest, keyId);
@@ -333,37 +347,42 @@ export async function answerOffers(
       joining.set(index, subjects);
       return "counted";
     }
-    let pending = asked.get(offer.digest);
-    if (pending === undefined) {
+    if (!asked.has(offer.digest)) {
       if (asked.size >= MAX_OPEN_ASKS) return "later";
-      asked.set(offer.digest, (pending = new Set()));
+      asked.add(offer.digest);
     }
+    let ask = asks.get(offer.digest);
+    if (ask === undefined) asks.set(offer.digest, (ask = { offer, subjects: new Set() }));
     // A print offered for two editions before its upload is asked for both.
-    for (const subject of open) pending.add(subject);
-    asks.set(offer.digest, offer);
+    for (const subject of open) ask.subjects.add(subject);
     return "send";
   });
-  for (const [digest, offer] of asks)
+  for (const [digest, { offer, subjects }] of asks) {
     writes.push(
       db
         .prepare(
           // The cap is a condition of the write, as the witness caps are:
           // two requests of one key may each have read room for a new ask.
-          `INSERT OR REPLACE INTO fingerprint_asks (key_id, digest, hashes, duration_ms, subjects, expires_at)
-           SELECT ?1, ?2, ?3, ?4, ?5, ?6
+          `INSERT OR REPLACE INTO fingerprint_asks (key_id, digest, hashes, duration_ms, expires_at)
+           SELECT ?1, ?2, ?3, ?4, ?5
            WHERE EXISTS (SELECT 1 FROM fingerprint_asks WHERE key_id = ?1 AND digest = ?2)
-              OR (SELECT COUNT(*) FROM fingerprint_asks WHERE key_id = ?1) < ?7`,
+              OR (SELECT COUNT(*) FROM fingerprint_asks WHERE key_id = ?1) < ?6`,
         )
-        .bind(
-          keyId,
-          digest,
-          offer.hashes,
-          offer.durationMs,
-          JSON.stringify([...(asked.get(digest) ?? [])]),
-          now + ASK_SECONDS,
-          MAX_OPEN_ASKS,
-        ),
+        .bind(keyId, digest, offer.hashes, offer.durationMs, now + ASK_SECONDS, MAX_OPEN_ASKS),
     );
+    // Subjects are rows added to the ask, never a list written over it, so
+    // two requests that add different subjects at once both keep theirs.
+    for (const subject of subjects)
+      writes.push(
+        db
+          .prepare(
+            `INSERT OR IGNORE INTO fingerprint_ask_subjects (key_id, digest, subject)
+             SELECT ?1, ?2, ?3
+             WHERE EXISTS (SELECT 1 FROM fingerprint_asks WHERE key_id = ?1 AND digest = ?2)`,
+          )
+          .bind(keyId, digest, subject),
+      );
+  }
   if (writes.length > 0) await db.batch(writes);
   // An answer says what the write did, not what was read before it.
   if (joining.size > 0) {
@@ -395,14 +414,10 @@ export async function answerOffers(
     };
     // The answers stand whether or not a verdict can be reached now: a
     // failed read is tried again when the print is next offered.
-    await compare(
-      db,
-      bucket,
-      digest,
-      held.get(digest) ?? 0,
-      load,
-      await peers(db, digest, into),
-    ).catch(() => undefined);
+    const count = held.get(digest) ?? 0;
+    await peers(db, digest, into)
+      .then((others) => compare(db, bucket, digest, count, load, others))
+      .catch(() => undefined);
   }
   return answers;
 }
@@ -413,8 +428,6 @@ interface AskRow {
   readonly hashes: number;
   /** The audio's length as the offer stated it. */
   readonly duration_ms: number;
-  /** JSON list of the subjects the print was offered for. */
-  readonly subjects: string;
 }
 
 /**
@@ -443,12 +456,17 @@ export async function takePrint(
 ): Promise<boolean> {
   const ask = await db
     .prepare(
-      "SELECT hashes, duration_ms, subjects FROM fingerprint_asks WHERE key_id = ? AND digest = ? AND expires_at > ?",
+      "SELECT hashes, duration_ms FROM fingerprint_asks WHERE key_id = ? AND digest = ? AND expires_at > ?",
     )
     .bind(keyId, digest, now)
     .first<AskRow>();
   if (ask === null || ask.hashes !== hashes.length) return false;
-  const subjects = JSON.parse(ask.subjects) as string[];
+  const subjects = (
+    await db
+      .prepare("SELECT subject FROM fingerprint_ask_subjects WHERE key_id = ? AND digest = ?")
+      .bind(keyId, digest)
+      .all<{ subject: string }>()
+  ).results.map((row) => row.subject);
   const known = await witnessed(db, subjects);
   const { open } = openSubjects(known, keyId, digest, subjects);
 
@@ -458,9 +476,7 @@ export async function takePrint(
     .first<{ held: number }>();
   // The object first: a row without its print could never be compared.
   if (stored === null && open.length > 0) await bucket.put(inboxKey(digest), body);
-  const writes = [
-    db.prepare("DELETE FROM fingerprint_asks WHERE key_id = ? AND digest = ?").bind(keyId, digest),
-  ];
+  const writes: D1PreparedStatement[] = [];
   if (open.length > 0)
     writes.push(
       db
@@ -470,17 +486,31 @@ export async function takePrint(
         .bind(digest, hashes.length, dayOf(now)),
       ...open.map((subject) => witnessStatement(db, subject, digest, keyId, ask.duration_ms, now)),
     );
+  // The upload answers for the subjects it read and no others: an offer
+  // that added one while the print was being stored keeps its ask, and
+  // the upload it was told to send finds it.
+  for (const run of runs(subjects))
+    writes.push(
+      db
+        .prepare(
+          `DELETE FROM fingerprint_ask_subjects WHERE key_id = ? AND digest = ? AND subject IN (${marks(run.length)})`,
+        )
+        .bind(keyId, digest, ...run),
+    );
+  writes.push(
+    db
+      .prepare(
+        `DELETE FROM fingerprint_asks WHERE key_id = ?1 AND digest = ?2 AND NOT EXISTS
+           (SELECT 1 FROM fingerprint_ask_subjects WHERE key_id = ?1 AND digest = ?2)`,
+      )
+      .bind(keyId, digest),
+  );
   await db.batch(writes);
-  await compare(
-    db,
-    bucket,
-    digest,
-    hashes.length,
-    async () => hashes,
-    await peers(db, digest, open),
-    // The print is taken whether or not its verdicts can be reached now: a
-    // failed read of another print is tried again when it is next offered.
-  ).catch(() => undefined);
+  // The print is taken whether or not its verdicts can be reached now: a
+  // failed read is tried again when the print is next offered.
+  await peers(db, digest, open)
+    .then((others) => compare(db, bucket, digest, hashes.length, async () => hashes, others))
+    .catch(() => undefined);
   return true;
 }
 
@@ -619,7 +649,10 @@ export function standing(
   }
   const vested = groups
     .filter(
-      ({ keys }) => keys.size >= 2 && [...keys].reduce((sum, key) => sum + weight(key), 0) >= 1,
+      // Weights are fractions of a ramp, and their sum in floating point
+      // can fall a hair short of the whole they make: thirtieths do.
+      ({ keys }) =>
+        keys.size >= 2 && [...keys].reduce((sum, key) => sum + weight(key), 0) >= 1 - 1e-9,
     )
     .map(({ digests }) => digests);
   return { vested, conflict: groups.length > 1 };

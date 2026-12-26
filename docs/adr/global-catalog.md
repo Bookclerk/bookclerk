@@ -847,8 +847,11 @@ an Ed25519 signature over
 The Worker looks the key up before it reads the body, so a sender that
 never registered has no bytes buffered, and counts the request against the
 key's rate limit only once the signature holds, so naming a key cannot use
-up its allowance. A request sent twice inside the five minutes does what
-it did the first time and no more.
+up its allowance. A request sent twice inside the five minutes is taken as
+a second request: it counts against the rate limit again, a repeated offer
+is answered as it stands now and renews its ask's hour, and a repeated
+upload whose ask the first one closed answers 409. A plugin that lost the
+answer to an upload offers the print again and is told `counted`.
 
 **Offers.** A plugin does not upload first. It posts up to 50 offers to
 `POST /catalog/v1/fingerprints/offer`, one per audio file of an edition:
@@ -895,7 +898,10 @@ Worker accepts the upload only against an open ask of the same key with
 that digest and hash count, and answers 409 otherwise: the catalog never
 stores a print it did not ask for. A key has one ask for a print however
 many offers name it, and the ask collects every subject the print was
-offered for, so one upload witnesses them all. The bytes go to
+offered for, so one upload witnesses them all. An upload closes the ask
+for the subjects it found there; a subject offered while the print was
+being stored keeps the ask open for the upload that offer was told to
+send. The bytes go to
 `inbox/fingerprints/<digest>` in the bucket.
 
 **Bounds.** A subject keeps at most four different prints over all keys,
@@ -928,7 +934,9 @@ is in no published file.
 **What the database keeps.** Keys, asks, which key witnessed which print
 for which subject, and the comparison verdicts
 (`tools/catalog/migrations/0001_intake.sql`). Times are kept as whole
-days. No IP address is stored, and a print is never published with its
+days, with one exception: an ask's expiry is kept in seconds, because it
+bounds an hour, and so says when its key last offered until the upload
+or the key's next offer removes the ask. No IP address is stored, and a print is never published with its
 witnesses. The binding is left out of `wrangler.toml` until the database
 exists; without it the three routes answer 503.
 

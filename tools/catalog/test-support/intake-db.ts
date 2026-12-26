@@ -15,6 +15,7 @@ interface TestEnv {
 const TABLES = [
   "contributor_keys",
   "fingerprint_asks",
+  "fingerprint_ask_subjects",
   "fingerprint_prints",
   "fingerprint_witnesses",
   "fingerprint_comparisons",

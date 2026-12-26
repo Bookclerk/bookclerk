@@ -1,7 +1,9 @@
 -- Contribution intake (docs/adr/global-catalog.md#fingerprint-intake):
 -- what the catalog holds about contributed fingerprints before they are
 -- folded into the bucket. Times are whole days since the Unix epoch, so a
--- row does not say when in a day a library was awake.
+-- row does not say when in a day a library was awake. The one exception is
+-- an ask's expiry, kept in seconds because it bounds an hour: it says when
+-- a key last offered, until the upload or the key's next offer removes it.
 
 -- Keys registered to contribute. The id is the SHA-256 of the public key.
 CREATE TABLE contributor_keys (
@@ -17,9 +19,18 @@ CREATE TABLE fingerprint_asks (
   digest TEXT NOT NULL,
   hashes INTEGER NOT NULL,
   duration_ms INTEGER NOT NULL,
-  subjects TEXT NOT NULL,
   expires_at INTEGER NOT NULL,
   PRIMARY KEY (key_id, digest)
+) WITHOUT ROWID;
+
+-- What an asked-for print was offered as a print of. Rows, not a list on
+-- the ask, so offers that overlap each add theirs and an upload removes
+-- only the ones it answered for.
+CREATE TABLE fingerprint_ask_subjects (
+  key_id TEXT NOT NULL,
+  digest TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  PRIMARY KEY (key_id, digest, subject)
 ) WITHOUT ROWID;
 
 -- Prints held in the bucket's inbox, by digest.

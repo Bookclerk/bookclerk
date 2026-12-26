@@ -2971,8 +2971,9 @@ The tests and corpora live in `tools/catalog/` (see the
     text's hash starts with 24 zero bits and its signature verifies.
     Headers parse exactly when the key and signature are canonical
     base64url of 32 and 64 bytes and the time is plain digits up to
-    2^53 - 1; they vouch for a body exactly when the signature over the
-    address, key, time and the body's SHA-256 verifies.
+    2^53 - 1; they vouch for a body exactly when the time is within five
+    minutes and the signature over the address, key, time and the body's
+    SHA-256 verifies.
 - **Fingerprint offers** (`parseOfferRequest` in `fingerprint-offer.ts`).
   It reads what a plugin says it holds, which decides what the catalog asks
   it to upload and what the print is filed under.

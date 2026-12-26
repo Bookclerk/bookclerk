@@ -144,15 +144,19 @@ async function rows(db: D1Database, sql: string): Promise<Record<string, unknown
  *
  * @param db - The intake database.
  * @param first - What lands before the batch, once.
+ * @param skip - Batches to let through first: an offer request opens with
+ *   one that sweeps the key's lapsed asks, before it reads anything.
  * @returns The database to hand the request that loses the race.
  */
-function before(db: D1Database, first: () => Promise<unknown>): D1Database {
+function before(db: D1Database, first: () => Promise<unknown>, skip = 0): D1Database {
   let ran = false;
+  let left = skip;
   return new Proxy(db, {
     get(target, property) {
       if (property === "batch")
         return async (statements: D1PreparedStatement[]) => {
-          if (!ran) {
+          if (left > 0) left--;
+          else if (!ran) {
             ran = true;
             await first();
           }
@@ -502,10 +506,18 @@ describe("intake store", () => {
     }
     const [fourth, fifth] = [prints[3] as TestPrint, prints[4] as TestPrint];
     // Both read one free place under the book; the other request writes first.
-    const filled = before(db, () => answerOffers(db, bucket, "e", [offerOf(fifth, "950")], NOW));
-    assert.deepEqual(await answerOffers(filled, bucket, "d", [offerOf(fourth, "950")], NOW), [
-      "full",
-    ]);
+    const filled = before(db, () => answerOffers(db, bucket, "e", [offerOf(fifth, "950")], NOW), 1);
+    // Offered twice in the batch: neither answer may say it was counted.
+    assert.deepEqual(
+      await answerOffers(
+        filled,
+        bucket,
+        "d",
+        [offerOf(fourth, "950"), offerOf(fourth, "950")],
+        NOW,
+      ),
+      ["full", "full"],
+    );
     assert.deepEqual(
       await rows(
         db,
@@ -519,19 +531,95 @@ describe("intake store", () => {
       Array.from({ length: MAX_OPEN_ASKS - 1 }, (_, i) =>
         db
           .prepare(
-            "INSERT INTO fingerprint_asks (key_id, digest, hashes, duration_ms, subjects, expires_at) VALUES ('z', ?, 300, 37143, '[]', ?)",
+            "INSERT INTO fingerprint_asks (key_id, digest, hashes, duration_ms, expires_at) VALUES ('z', ?, 300, 37143, ?)",
           )
           .bind(`filler-${i}`, NOW + ASK_SECONDS),
       ),
     );
     const one = await randomPrint(85);
     const two = await randomPrint(86);
-    const taken = before(db, () => answerOffers(db, bucket, "z", [offerOf(one, "960")], NOW));
+    const taken = before(db, () => answerOffers(db, bucket, "z", [offerOf(one, "960")], NOW), 1);
     assert.deepEqual(await answerOffers(taken, bucket, "z", [offerOf(two, "961")], NOW), ["later"]);
     assert.equal(
       (await rows(db, "SELECT 1 FROM fingerprint_asks WHERE key_id = 'z'")).length,
       MAX_OPEN_ASKS,
     );
+  });
+
+  it("keeps every subject of an ask when offers and the upload overlap", async () => {
+    const inner = memoryBucket();
+    const print = await randomPrint(90);
+    const subjects = async (): Promise<unknown[]> =>
+      (await rows(db, "SELECT subject FROM fingerprint_witnesses ORDER BY subject")).map(
+        (row) => row["subject"],
+      );
+    // Two requests add different editions to the same ask at once.
+    await answerOffers(db, inner, "a", [offerOf(print, "970")], NOW);
+    const racing = before(db, () => answerOffers(db, inner, "a", [offerOf(print, "971")], NOW), 1);
+    assert.deepEqual(await answerOffers(racing, inner, "a", [offerOf(print, "972")], NOW), [
+      "send",
+    ]);
+    // A fourth edition is offered while the upload is storing the print.
+    const storing: typeof inner = {
+      ...inner,
+      put: async (key, bytes) => {
+        assert.deepEqual(await answerOffers(db, inner, "a", [offerOf(print, "973")], NOW), [
+          "send",
+        ]);
+        await inner.put(key, bytes);
+      },
+    };
+    assert.equal(
+      await takePrint(db, storing, "a", print.digest, print.body, print.hashes, NOW),
+      true,
+    );
+    assert.deepEqual(await subjects(), [
+      "librivox:970#0/1",
+      "librivox:971#0/1",
+      "librivox:972#0/1",
+    ]);
+    // The upload that offer was told to send still finds its ask.
+    assert.equal(
+      await takePrint(db, inner, "a", print.digest, print.body, print.hashes, NOW),
+      true,
+    );
+    assert.equal((await subjects()).length, 4);
+    assert.deepEqual(await rows(db, "SELECT * FROM fingerprint_asks"), []);
+    assert.deepEqual(await rows(db, "SELECT * FROM fingerprint_ask_subjects"), []);
+    assert.equal(
+      await takePrint(db, inner, "a", print.digest, print.body, print.hashes, NOW),
+      false,
+    );
+  });
+
+  it("takes an upload although its peers cannot be looked up afterwards", async () => {
+    const bucket = memoryBucket();
+    const print = await randomPrint(91);
+    await answerOffers(db, bucket, "a", [offerOf(print, "980")], NOW);
+    // Every read after the upload's writes fails.
+    let written = false;
+    const failing = new Proxy(db, {
+      get(target, property) {
+        if (property === "batch")
+          return async (statements: D1PreparedStatement[]) => {
+            const done = await target.batch(statements);
+            written = true;
+            return done;
+          };
+        if (property === "prepare")
+          return (text: string) => {
+            if (written) throw new Error("the database is away");
+            return target.prepare(text);
+          };
+        const value: unknown = Reflect.get(target, property);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    assert.equal(
+      await takePrint(failing, bucket, "a", print.digest, print.body, print.hashes, NOW),
+      true,
+    );
+    assert.equal((await rows(db, "SELECT * FROM fingerprint_witnesses")).length, 1);
   });
 
   it("answers each offer of a batch, also when they repeat", async () => {
@@ -585,6 +673,11 @@ describe("vesting", () => {
     assert.deepEqual(standing(two, never, full), { vested: [["p"]], conflict: false });
     // Two new keys do not add up to one; a new key beside an old one does.
     assert.deepEqual(standing(two, never, () => 0.4).vested, []);
+    // Thirtieths that make one whole but sum, as floats, to a hair less.
+    const three = ["a", "b", "c"].map((keyId) => ({ digest: "p", keyId }));
+    const days: Record<string, number> = { a: 3, b: 22, c: 5 };
+    assert.ok(keyWeight(0, 3) + keyWeight(0, 22) + keyWeight(0, 5) < 1);
+    assert.deepEqual(standing(three, never, (key) => keyWeight(0, days[key] ?? 0)).vested, [["p"]]);
     assert.deepEqual(standing(two, never, (key) => (key === "a" ? 1 : 0)).vested, [["p"]]);
     // One key twice is one witness.
     assert.deepEqual(standing([...one, { digest: "q", keyId: "a" }], () => true, full).vested, []);
