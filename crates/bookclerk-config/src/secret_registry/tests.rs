@@ -42,17 +42,23 @@ fn escaped_forms_are_scrubbed() {
         let secret = "pa\"ss\\word-77\u{7}é";
         register_secret(secret);
         let json = serde_json::json!({ "m": secret }).to_string();
-        for line in [
-            json.clone(),
-            format!("{secret:?}"),
-            serde_json::json!({ "outer": json }).to_string(),
-            format!("{json:?}"),
-            serde_json::json!({ "debug": format!("{secret:?}") }).to_string(),
+        for (form, line) in [
+            ("JSON", json.clone()),
+            ("debug", format!("{secret:?}")),
+            (
+                "JSON in JSON",
+                serde_json::json!({ "outer": json }).to_string(),
+            ),
+            ("debug of JSON", format!("{json:?}")),
+            (
+                "debug in JSON",
+                serde_json::json!({ "debug": format!("{secret:?}") }).to_string(),
+            ),
         ] {
-            assert!(contains_registered_secret(&line), "{line}");
+            assert!(contains_registered_secret(&line), "{form}");
             let out = redact_str(&line);
-            assert!(!out.contains("word-77"), "{out}");
-            assert!(!contains_registered_secret(&out), "{out}");
+            assert!(!out.contains("word-77"), "{form}");
+            assert!(!contains_registered_secret(&out), "{form}");
         }
     });
 }
