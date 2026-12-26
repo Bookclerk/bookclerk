@@ -16,8 +16,10 @@ plugin. The design is in the
 
 | File                         | What it does                                                                                              |
 | ---------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `worker.ts`                  | The Worker: health check, `robots.txt`, the batched lookup, autocomplete, records, vectors, facts and MCP |
+| `worker.ts`                  | The Worker: health check, `robots.txt`, sign-in, the batched lookup, autocomplete, records, vectors, facts and MCP |
 | `access.ts`                  | Signed access tokens and their tiers                                                                      |
+| `session.ts`                 | Sign-in: sans-IO parser, proof of work and signature check behind the tokens the `catalog` plugin gets             |
+| `plugin-contract.test.ts`    | The `catalog` plugin's client against this Worker, and the answers its unit tests replay                           |
 | `lookup-request.ts`          | Sans-IO parser for lookup request bodies                                                                  |
 | `storage.ts`                 | The manifest and index files in the private bucket, read in cached blocks                                 |
 | `bucket.ts` | The private Backblaze B2 bucket over B2's native API (Backblaze's SDK): sign-in, reads, range reads, writes, listings, deletes |

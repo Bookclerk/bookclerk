@@ -2347,7 +2347,44 @@ for a copy restored from the workflow's cache as for a download.
     one checkbox turns the old body into the new one (CRLF line endings
     read as LF on both sides), and a reply only when
     it is exactly `@bookclerk approve-visuals` in ASCII, case and
-    surrounding whitespace aside (look-alike letters are refused).
+    surrounding whitespace aside (look-alike letters are refused), with
+    nothing or one space and 12 lowercase hex digits after it. A recheck
+    artifact counts as a job's own only when exactly one artifact has the
+    name, its id and times have the right JSON types, and it was created
+    while that job's successful upload step ran, give or take three
+    seconds.
+
+### Client constants (Python)
+
+- **Constant checker** (`check_constant` in
+  `scripts/librofm-apk-probe/constants.py`). The API probes read suggested
+  constants out of a store's Android app, and the job that writes them into
+  a client holds the automation App's key (see
+  [Where the App key may be used](automation.md#where-the-app-key-may-be-used)).
+  It accepts a value only when it can end neither a string literal nor a
+  comment, and never one that moves the client to another site.
+  - Test and seeds: `ConstantTests` in
+    `scripts/tests/test_librofm_apk_probe.py` (the seeds are short text
+    pairs, so they are listed in the test), with 20,000 mutations of them.
+  - Oracle: an accepted value reads back as itself from a JSON string
+    literal, holds no `*` or backtick, and, for a URL, keeps a host under
+    the store's own domain.
+
+### Fuzz-crash findings (Python)
+
+- **Findings reader** (`parse_findings` in `scripts/fuzz-crash-triage.py`).
+  The job that files draft advisories holds the automation App's key and
+  reads what the job that ran the fuzzers wrote. It accepts only the exact
+  fields with their JSON types, a 64-digit lowercase hex signature, a plain
+  target name, and a reproducer named after that signature, so a finding
+  can't name another file to attach.
+  - Test and corpus: `ParseFindingsTests` in
+    `scripts/tests/test_fuzz_crash_triage.py`,
+    `scripts/tests/fuzz_findings_corpus/` (files named `ok__<case>` or
+    `bad__<case>`), with 20,000 mutations of them.
+  - Oracle: a second reading of the format, with the field types written
+    out by hand and the signature and target checked character by
+    character, accepts the same files and reads the same findings.
 
 ### CodeQL language chooser (Python)
 
@@ -2869,6 +2906,15 @@ The tests and corpora live in `tools/diagnostics-collector/`.
 The tests and corpora live in `tools/catalog/` (see the
 [global catalog ADR](../adr/global-catalog.md)).
 
+- **Sign-in body** (`parseSessionRequest` and `sessionFailure` in
+  `session.ts`). It is the one body the Worker reads without a token, and
+  decides which key gets one.
+  - Test and corpus: `session.fuzz.test.ts`, `corpus/session_request/`.
+  - Oracle: `node:crypto` and an independent reading of the body. A body is
+    accepted exactly when it is an object with the five fields, a 32-byte
+    key and a 64-byte signature in canonical base64url and whole numbers;
+    it earns a token exactly when its time is within five minutes, its
+    text's hash starts with 18 zero bits and its signature verifies.
 - **Resumable gzip decoder** (`inflateRange`, `gzipHeader` and
   `checkGzipTrailer` in `inflate.ts`). It decodes the Open Library dumps a
   byte range at a time.
@@ -3906,6 +3952,35 @@ run. An answer with an `error` member may only throw the guest's own
   `fuzz/picture_response/`. Oracle: the ABI's picture rules, restated,
   with an image on `upload.wikimedia.org`.
 
+### Global catalog guest
+
+The `catalog` metadata provider reads the catalog service's JSON inside
+the jailed isolate. What reaches the host is a `metadata` reply the
+[Rust boundaries](#rust-boundaries) already cover, so these readers guard
+the records, plots and biographies the guest returns. `test/fuzz.test.ts`
+replays the corpora and runs seeded mutation fuzzing (on the parsed JSON
+tree and on the text) in `npm test` (the `workerd_guests` check).
+`FUZZ_SEED` and `FUZZ_ITERATIONS` pick another run. A malformed answer may
+only throw the guest's own `ProviderFailure`.
+
+- **Sign-in answers** (`parseSession` in
+  `crates/bookclerk-plugins/optional/metadata-catalog/src/protocol.ts`).
+  Corpus `fuzz/session_answer/`. Oracle: the token and life the answer
+  names, a token that fits a header and a life of at most a day.
+- **Lookup answers** (`parseRows`). Corpus `fuzz/lookup_answer/`. Oracle:
+  exactly the rows an independent filter finds well formed under the asked
+  prefix, sorted by key.
+- **Records answers** (`parseRecords`, then `recordOf`, `passages` and
+  `person` in `src/books.ts`). Corpus `fuzz/records_answer/`. Oracle:
+  every record's id, type and texts are in the answer, a plot or biography
+  keeps its own revision and licence, and the ABI's passage and biography
+  rules, restated.
+
+`tools/catalog/plugin-contract.test.ts` also drives the guest's client
+against the Worker's code, pins the answers these tests replay and checks
+the guest's title normalization against the Worker's on mutated seeds of
+`corpus/names/`.
+
 ### Audiobookshelf guest
 
 The Audiobookshelf plugin reads the sessions a server keeps inside the
@@ -4637,15 +4712,20 @@ Instead:
      under test. A crash with no usable frames, such as a wall-clock
      timeout, is keyed by its input instead, so unrelated ones stay apart.
 
-   The output goes to the collector as a `fuzz-triage` sealed report, with
+   `triage` ran the fuzzers, so it never holds the App key (see
+   [Where the App key may be used](automation.md#where-the-app-key-may-be-used)).
+   It hands its output to the `file` job as a second `fuzz-crashes` report.
+4. **File.** The `file` job reads that report back and stores it as the
+   `fuzz-triage` sealed report, with
    the signatures of the crashes that reproduced
    (`fuzz-crash-triage.py meta`). When nothing reproduced, the collector
    doesn't keep it. Otherwise it keeps it while any draft advisory for
    those signatures is open, then 14 more days, and 90 days at most
    ([ADR](../adr/sealed-report-lifetimes.md)).
 
-4. **File.** `fuzz-crash-triage.py file`, with the
-   [automation App](automation.md#automation-app) token, files each
+   Then `fuzz-crash-triage.py file`, with the
+   [automation App](automation.md#automation-app) token, checks the
+   findings (`parse_findings`) and files each
    signature not already on record. A signature is on record when a hidden
    `<!-- fuzz-crash-signature: … -->` marker is in any repository
    advisory. See [What gets filed](#what-gets-filed). If GitHub refuses to
@@ -4709,7 +4789,8 @@ admin role on the repository can read them:
    holds `findings.json`, the minimized inputs under `inputs/` and the
    logs, and lists the advisories it backs; **Fuzz crashes** holds the raw
    inputs under `artifacts/` and the batch log, until the triage report
-   replaces it.
+   replaces it. A second **Fuzz crashes** report that stays listed is
+   triage output whose filing failed.
 3. Download it and unpack it with `tar -xzf <file>` in a new folder.
 
 Each download is written to the dashboard's access log under your name.

@@ -911,6 +911,15 @@ paths = ["crates/bookclerk-plugins/**/plugin.toml", "examples/**/plugin.toml"]
 checks = ["plugin_sdk_abi", "python_sdk"]
 
 [[check_input]]
+# The global catalog Worker's tests drive the `catalog` plugin's client and
+# pin the answers its unit tests replay (tools/catalog/plugin-contract.test.ts).
+paths = [
+    "crates/bookclerk-plugins/optional/metadata-catalog/src/**",
+    "crates/bookclerk-plugins/optional/metadata-catalog/test/fixtures/**",
+]
+checks = ["catalog_test"]
+
+[[check_input]]
 # The store-answer seeds (`fetch_answer`) are replayed by the TS SDK's
 # `test:fetch-stream` and the Python SDK's `test_fetch_stream.py`; no crate
 # reads them.

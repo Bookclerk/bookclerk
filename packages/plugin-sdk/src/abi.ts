@@ -903,7 +903,7 @@ export type MediaKind = (typeof MEDIA_KINDS)[number];
  *
  * Ordinal-ordered `IdentifierScheme` wire names (index = Cap'n Proto ordinal).
  */
-export const IDENTIFIER_SCHEMES = ["isbn", "asin", "openLibraryEdition", "openLibraryWork", "hardcoverBook", "hardcoverEdition"] as const;
+export const IDENTIFIER_SCHEMES = ["isbn", "asin", "openLibraryEdition", "openLibraryWork", "hardcoverBook", "hardcoverEdition", "catalogEdition", "catalogWork"] as const;
 
 /** Union of `IDENTIFIER_SCHEMES` wire names. */
 export type IdentifierScheme = (typeof IDENTIFIER_SCHEMES)[number];
