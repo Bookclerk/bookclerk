@@ -50,16 +50,16 @@ use axum::http::request::Parts;
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use bookclerk_config::cookie_secure_suffix;
-use bookclerk_library::hash_token;
 use bookclerk_plugin_abi::sign_in::{
-    check_sign_in_response, check_sign_in_target, forwarded_request_headers, ServedSignIn,
+    carries_page_cookie, check_sign_in_response, check_sign_in_target, forwarded_request_headers,
+    opens_kept_answer, sign_in_visit, ServedSignIn, SignInAdmission, SignInVisit,
     SIGN_IN_SECURITY_HEADERS,
 };
 use bookclerk_plugin_abi::{SignInResponse, MAX_SIGN_IN_REQUEST_BODY_BYTES};
 use bookclerk_source::{ContentSource, SignInHttpRequest, SignInRoute};
 use tracing::warn;
 
-use super::routes::{cookie_value, require_identity, PortalState};
+use super::routes::{require_identity, PortalState};
 
 /// Where browser sign-ins are served on the library's origin; each one is
 /// `{SIGN_IN_MOUNT}/{token}`.
@@ -100,9 +100,13 @@ impl PageProof {
 
     /// Whether the browser that sent `headers` carries this proof.
     fn is_in(&self, headers: &HeaderMap) -> bool {
-        // Hashed first, so the comparison's time tells nothing of the value.
-        cookie_value(headers, PAGE_COOKIE)
-            .is_some_and(|value| hash_token(&value) == hash_token(&self.0))
+        carries_page_cookie(&raw_fields(headers), PAGE_COOKIE, &self.0)
+    }
+
+    /// What the request with `method` and `headers` needs before a page of
+    /// the sign-in is shown.
+    fn visit(&self, method: &Method, headers: &HeaderMap) -> SignInVisit {
+        sign_in_visit(method.as_str(), &raw_fields(headers), PAGE_COOKIE, &self.0)
     }
 
     /// The `Set-Cookie` line that gives this proof to a browser.
@@ -122,6 +126,14 @@ impl PageProof {
         ))
         .ok()
     }
+}
+
+/// The fields of `headers` as the sign-in rules read them.
+fn raw_fields(headers: &HeaderMap) -> Vec<(&str, &[u8])> {
+    headers
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_bytes()))
+        .collect()
 }
 
 /// The request target as the browser sent it, before the daemon trims a
@@ -420,12 +432,19 @@ impl SignInRoutes {
         }
     }
 
-    /// The answer kept for `target` under `token`, once, for a browser whose
-    /// `headers` carry the sign-in's proof.
-    fn take_kept(&self, token: &str, target: &str, headers: &HeaderMap) -> Option<ServedSignIn> {
+    /// The answer kept for `target` under `token`, once, for a request that
+    /// opens it ([`opens_kept_answer`]).
+    fn take_kept(&self, token: &str, target: &str, parts: &Parts) -> Option<ServedSignIn> {
         let mut map = self.kept.lock().ok()?;
         let kept = map.get(token)?;
-        if kept.target != target || !kept.proof.is_in(headers) {
+        if !opens_kept_answer(
+            parts.method.as_str(),
+            target,
+            &kept.target,
+            &raw_fields(&parts.headers),
+            PAGE_COOKIE,
+            &kept.proof.0,
+        ) {
             return None;
         }
         let kept = map.remove(token)?;
@@ -633,10 +652,8 @@ pub(crate) async fn forward(
                 .map_or_else(|| uri.0.path().to_string(), ToString::to_string)
         });
     let (parts, body) = request.into_parts();
-    if parts.method == Method::GET {
-        if let Some(kept) = state.sign_ins.take_kept(token, &target, &parts.headers) {
-            return serve(kept);
-        }
+    if let Some(kept) = state.sign_ins.take_kept(token, &target, &parts) {
+        return serve(kept);
     }
     let Some(live) = state.sign_ins.lookup(token) else {
         return page(
@@ -645,58 +662,21 @@ pub(crate) async fn forward(
             "Start the sign-in again from Accounts in Bookclerk.",
         );
     };
-    // A page's parts are answered without the cookie, which a request from
-    // the sandbox doesn't carry; they are never shown as a page.
-    let posted = parts.method != Method::GET && parts.method != Method::HEAD;
-    let mut fetch_again = false;
     let access = live.access.clone();
-    let mut starter = false;
-    if shows_a_page(&parts.headers) && !access.proof.is_in(&parts.headers) {
-        if access.is_starter(state, &parts.headers).await {
-            starter = true;
-        } else if posted && from_a_sandbox(&parts.headers) {
-            fetch_again = true;
-        } else {
-            return started_elsewhere();
-        }
-    }
-    let path = live.access.path.clone();
+    let visit = access.proof.visit(&parts.method, &parts.headers);
+    let starter = visit != SignInVisit::Open && access.is_starter(state, &parts.headers).await;
+    let admission = visit.settle(starter);
+    let fetch_again = match admission {
+        SignInAdmission::Refuse => return started_elsewhere(),
+        SignInAdmission::FetchAgain => true,
+        SignInAdmission::Answer | SignInAdmission::AnswerWithCookie => false,
+    };
     let response = answer(state, token, live, target, parts, body, fetch_again).await;
-    if starter {
-        access.give(&path, response)
+    if admission == SignInAdmission::AnswerWithCookie {
+        access.give(&access.path, response)
     } else {
         response
     }
-}
-
-/// Whether the answer to a request may be shown as a page, going by the
-/// headers browsers set themselves. Browsers send `Sec-Fetch-Mode` to
-/// `https` and localhost addresses only; on another one, a visit is told
-/// from the parts a page loads by its `Accept`. A request that says neither
-/// counts as a visit.
-///
-/// # Arguments
-///
-/// * `headers` - The request's headers.
-fn shows_a_page(headers: &HeaderMap) -> bool {
-    let named = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
-    match named("sec-fetch-mode") {
-        Some("cors" | "no-cors" | "same-origin") => matches!(
-            named("sec-fetch-dest"),
-            Some("document" | "embed" | "fencedframe" | "frame" | "iframe" | "object")
-        ),
-        Some(_) => true,
-        None => named("accept").is_none_or(|accept| accept.contains("text/html")),
-    }
-}
-
-/// Whether a form was posted from a page with an opaque origin, as a
-/// sign-in's own pages are. A form another site posts here names that site,
-/// so a store can't return to somebody else's browser with a `POST`.
-fn from_a_sandbox(headers: &HeaderMap) -> bool {
-    headers
-        .get(header::ORIGIN)
-        .is_some_and(|origin| origin == "null")
 }
 
 /// The page for a browser that is not the one a sign-in was started in.

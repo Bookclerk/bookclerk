@@ -234,6 +234,8 @@ paths = [
     "fuzz/oracles/origin_request.rs",
     "fuzz/corpus/sign_in_answer/**",
     "fuzz/oracles/sign_in_answer.rs",
+    "fuzz/corpus/sign_in_visit/**",
+    "fuzz/oracles/sign_in_visit.rs",
 ]
 
 [[test_input]]

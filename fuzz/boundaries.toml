@@ -470,6 +470,13 @@ input_from = "guest; anyone who can reach the library (requests)"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.sign_in_visit]
+crate = "bookclerk-plugin-abi"
+boundary = "Who may open a page of a store sign-in the host serves: a browser request's method, target, cookies and the header fields that tell a page from its parts"
+input_from = "anyone who can reach the library (requests)"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.socket_broker]
 crate = "bookclerk-workerd"
 boundary = "What the socket broker does with a remote WebSocket server's frames and closes and a guest's socket requests: heartbeat answers, deliveries, attachments, the per-instance limit and close reporting"
