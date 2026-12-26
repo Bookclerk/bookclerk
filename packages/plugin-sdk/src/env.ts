@@ -345,6 +345,60 @@ export interface AiTextEmbeddingsResponse {
   fallbacks: number[];
 }
 
+/** Input of a speech-to-text model on {@link AiBinding.run}. */
+export interface AiSpeechToTextRequest {
+  /**
+   * The audio: one channel at `AI_SPEECH_SAMPLE_RATE_HZ`, as signed 16-bit
+   * samples (`Int16Array`) or as their little-endian bytes (`Uint8Array`).
+   * At least one sample, at most `MAX_AI_SPEECH_AUDIO_BYTES` bytes and no
+   * longer than the model's `maxAudioMs`.
+   */
+  audio: Int16Array | Uint8Array;
+  /** BCP 47 tag of the language spoken, when known. A model may ignore it. */
+  language?: string;
+  /**
+   * Names and unusual words likely to be spoken, to help the model spell
+   * them: at most `MAX_AI_SPEECH_HINTS`, each one line of at most
+   * `MAX_AI_SPEECH_HINT_BYTES` bytes. A model may ignore them.
+   */
+  hints?: string[];
+}
+
+/** One word of an {@link AiSpeechToTextResponse}, with when it was spoken. */
+export interface AiSpeechToTextWord {
+  /** The word as written in the text, with its punctuation. */
+  text: string;
+  /** When the word starts, in milliseconds from the start of the audio. */
+  startMs: number;
+  /** When the word ends, in milliseconds from the start of the audio. */
+  endMs: number;
+}
+
+/** Output of a speech-to-text model on {@link AiBinding.run}. */
+export interface AiSpeechToTextResponse {
+  /** What was said, as one line; empty when the audio holds no speech. */
+  text: string;
+  /**
+   * The words of `text` in spoken order with their times; empty when the
+   * model lists no word times.
+   */
+  words: AiSpeechToTextWord[];
+  /** BCP 47 tag of the language the model wrote, when it says. */
+  language?: string;
+  /**
+   * How sure the model is of the text, 1 (a guess) to 100 (certain), when
+   * it gives a figure.
+   */
+  confidence?: number;
+  /** Full name of the model that ran, also when an alias was asked for. */
+  model: string;
+  /**
+   * Revision of the model that wrote the text. Store it beside the text, so
+   * a later model's better text can be told apart.
+   */
+  revision: string;
+}
+
 /**
  * `AI` binding, present when `plugin.toml` lists tasks under `[ai].calls` and
  * the operator approved them. The host routes each run to the deployed plugin
@@ -355,9 +409,11 @@ export interface AiBinding {
   /**
    * Run one model on one input.
    *
-   * @param model - `@<plugin id>/<model id>`, or a task alias such as
-   *   `@library/text-embeddings` for the model the library chose.
-   * @param input - The input of the model's task.
+   * @param model - `@<plugin id>/<model id>`, or a task alias
+   *   (`@library/text-embeddings`, `@library/speech-to-text`) for the model
+   *   the library chose.
+   * @param input - The input of the model's task: `text` for text
+   *   embeddings, `audio` for speech to text.
    * @returns The model's output.
    * @throws PluginError `invalid_params` for a malformed run, `not_found` when
    *   nothing deployed serves the model, `forbidden` for a task that is not
@@ -366,6 +422,25 @@ export interface AiBinding {
    *   plugin cannot answer.
    */
   run(model: string, input: AiTextEmbeddingsRequest): Promise<AiTextEmbeddingsResponse>;
+  /**
+   * Run one speech-to-text model on one stretch of audio.
+   *
+   * @param model - `@<plugin id>/<model id>`, or `@library/speech-to-text`.
+   * @param input - The audio, with its language and hints when known.
+   * @returns The text, and the words with their times when the model lists
+   *   them.
+   * @throws PluginError As for the other form.
+   *
+   * @example
+   * ```ts
+   * const heard = await env.AI!.run("@library/speech-to-text", {
+   *   audio: samples,
+   *   language: "en",
+   *   hints: ["Winston Smith"],
+   * });
+   * ```
+   */
+  run(model: string, input: AiSpeechToTextRequest): Promise<AiSpeechToTextResponse>;
 }
 
 /** One notification a plugin raises through {@link NotifyBinding.raise}. */
@@ -788,7 +863,7 @@ export interface BookclerkEnv {
   NETWORK?: NetworkGrant;
   /**
    * `[capabilities.host_env]`: values the operator set on the host as
-   * `BOOKCLERK_PLUGIN_<ID>_<NAME>` and approved, keyed by `<NAME>`. A name
+   * `BOOKCLERK_PLUGIN_<ID>__<NAME>` and approved, keyed by `<NAME>`. A name
    * whose variable is unset is absent.
    */
   HOST_ENV?: Readonly<Record<string, string>>;

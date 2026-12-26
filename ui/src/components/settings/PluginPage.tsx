@@ -34,6 +34,7 @@ import {
   pluginVersionLine,
   type PluginPermission,
 } from "@/lib/plugins";
+import { pluginOrigin } from "@/lib/pluginNames";
 import { pathForSettings } from "@/lib/settingsPages";
 import { summarizeStorageSync } from "@/lib/storageSync";
 
@@ -151,6 +152,7 @@ function PluginDetail({
   const enabled = enabledOption(plugin);
   const options = plugin.settings.filter((option) => option.key !== enabled?.key);
   const sync = plugin.storage_sync ? summarizeStorageSync(plugin.storage_sync) : null;
+  const origin = pluginOrigin(plugin.plugin_key ?? "");
   const asks = consent?.covered === false;
   const review = () => void plugins.openConsent(plugin);
   const changed = () =>
@@ -257,9 +259,7 @@ function PluginDetail({
       <PermissionGroup consent={consent} busy={server.busy} onReview={review} />
       <div className="text-ink/70">
         <p>{pluginVersionLine(plugin)}</p>
-        {plugin.plugin_key && plugin.plugin_key !== plugin.id ? (
-          <p className="font-mono text-sm [overflow-wrap:anywhere]">{plugin.plugin_key}</p>
-        ) : null}
+        {origin ? <p className="[overflow-wrap:anywhere]">{origin}</p> : null}
       </div>
     </>
   );

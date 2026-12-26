@@ -245,7 +245,7 @@ its log batches fail.
 
 Without an access key or an API key, the plugin signs with the AWS
 credentials the host shares, found the way the `s3` plugin finds them:
-`BOOKCLERK_PLUGIN_CLOUDWATCH_AWS_*` variables, the `~/.aws/credentials`
+`BOOKCLERK_PLUGIN_CLOUDWATCH__AWS_*` variables, the `~/.aws/credentials`
 and `~/.aws/config` files, then the ECS or EC2 role. The host hands
 these over only after you approve the plugin's host values.
 
@@ -658,13 +658,21 @@ before.
 - **SQL** runs a query of your own over the range and shows its first 200
   rows. It starts with the query behind Explore's list.
 
+The page calls each plugin by its name. The store keeps the plugin's key
+instead, the identity it has across upgrades, which for a plugin loaded
+from a folder is the path to that folder. A **Plugin** filter in Explore
+takes either, and a plugin that was removed goes by the last part of its
+key; SQL reads what is stored, so filter there on a part of the
+key, such as `strpos(plugin, 'audible') > 0`. Other destinations receive
+the key.
+
 Each chart names its lines in a legend, shows every value at a time
 when you point at it or use the arrow keys, and offers its numbers as a
 table. A line whose name has a meaning keeps the same colour in every
 chart, from the same palette as the rest: errors (`ERROR`, `exception`,
 `5xx`) are burnt orange and dashed, warnings (`WARN`, `4xx`,
 `exceededDeadline`) amber and dotted, successes (`ok`, `2xx`) teal,
-`INFO` blue, `DEBUG` and `canceled` lavender, and `TRACE` slate. Other names, such as
+`INFO` and `3xx` blue, `DEBUG`, `canceled` and `1xx` lavender, and `TRACE` slate. Other names, such as
 plugins or job kinds, take colours none of those use (pink, green, plum,
 lime, cyan and raspberry), so they never read as an error or a level. When other
 branches didn't hand over their last minutes, the page says which, as

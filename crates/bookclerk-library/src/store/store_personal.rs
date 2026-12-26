@@ -1765,6 +1765,8 @@ fn abi_identifier(
         Stored::HardcoverEdition => Abi::HardcoverEdition,
         Stored::CatalogEdition => Abi::CatalogEdition,
         Stored::CatalogWork => Abi::CatalogWork,
+        Stored::SourceEdition => Abi::SourceEdition,
+        Stored::SourceWork => Abi::SourceWork,
     };
     Some(bookclerk_plugin_abi::Identifier {
         scheme,
@@ -1782,7 +1784,8 @@ fn identifier_rank(scheme: bookclerk_plugin_abi::IdentifierScheme) -> u8 {
         Abi::HardcoverBook | Abi::OpenLibraryWork | Abi::CatalogWork => 0,
         Abi::HardcoverEdition | Abi::OpenLibraryEdition | Abi::CatalogEdition => 1,
         Abi::Isbn => 2,
-        Abi::Asin => 3,
+        // One other source's own ids, which few stores know.
+        Abi::Asin | Abi::SourceEdition | Abi::SourceWork => 3,
     }
 }
 
@@ -1803,6 +1806,8 @@ mod tests {
             (Stored::CatalogEdition, 1),
             (Stored::Isbn, 2),
             (Stored::Asin, 3),
+            (Stored::SourceEdition, 3),
+            (Stored::SourceWork, 3),
         ];
         for (stored, rank) in ranks {
             let id = abi_identifier(stored.as_str(), "value".into(), String::new())

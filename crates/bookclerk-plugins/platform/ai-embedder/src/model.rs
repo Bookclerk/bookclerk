@@ -183,6 +183,8 @@ impl Listing {
                 .iter()
                 .map(|tag| tag.as_str().to_owned())
                 .collect(),
+            max_audio_ms: None,
+            word_times: false,
         }
     }
 }

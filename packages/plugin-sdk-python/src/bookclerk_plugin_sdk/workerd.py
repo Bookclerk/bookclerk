@@ -233,6 +233,8 @@ __all__ = [
     "NotifyBinding",
     "pack_embedding_vectors",
     "unpack_embedding_vectors",
+    "pack_speech_samples",
+    "unpack_speech_samples",
     "OidcEntrypoint",
     "PluginError",
     "QueueBatch",
@@ -1453,6 +1455,42 @@ def unpack_embedding_vectors(data: bytes, dimensions: int) -> list[list[float]]:
     ]
 
 
+def pack_speech_samples(samples: Sequence[int]) -> bytes:
+    """Pack audio samples into the wire form of ``AiSpeechToTextInput["audio"]``.
+
+    Args:
+        samples: One channel of signed 16-bit samples at
+            ``AI_SPEECH_SAMPLE_RATE_HZ``.
+
+    Returns:
+        Signed 16-bit little-endian samples, concatenated.
+
+    Raises:
+        PluginError: ``invalid_params`` when a sample does not fit 16 bits.
+    """
+    try:
+        return struct.pack(f"<{len(samples)}h", *samples)
+    except struct.error as err:
+        raise PluginError("invalid_params", "audio samples must fit 16 bits") from err
+
+
+def unpack_speech_samples(data: bytes) -> list[int]:
+    """Split the wire form of ``AiSpeechToTextInput["audio"]`` into samples.
+
+    Args:
+        data: Signed 16-bit little-endian samples, concatenated.
+
+    Returns:
+        The samples.
+
+    Raises:
+        PluginError: ``invalid_params`` when the bytes are not whole samples.
+    """
+    if len(data) % 2 != 0:
+        raise PluginError("invalid_params", "audio bytes are not whole samples")
+    return list(struct.unpack(f"<{len(data) // 2}h", data))
+
+
 def _sent(**fields: Any) -> dict[str, Any]:
     """The given fields without those left out.
 
@@ -2257,22 +2295,40 @@ class AiBinding:
         self,
         model: str,
         *,
-        text: str | list[str],
+        text: str | list[str] | None = None,
         role: abi.AiTextRole = "document",
+        audio: bytes | Sequence[int] | None = None,
+        language: str | None = None,
+        hints: Sequence[str] | None = None,
     ) -> dict[str, Any]:
-        """Run one text-embedding model on one input (``env.AI.run``).
+        """Run one model on one input (``env.AI.run``).
+
+        Pass ``text`` to a text-embedding model, or ``audio`` to a
+        speech-to-text model.
 
         Args:
-            model: ``@<plugin id>/<model id>``, or a task alias such as
-                ``@library/text-embeddings`` for the model the library chose.
+            model: ``@<plugin id>/<model id>``, or a task alias
+                (``@library/text-embeddings``, ``@library/speech-to-text``)
+                for the model the library chose.
             text: One text or a batch (at most ``MAX_AI_EMBED_TEXTS``), none empty.
             role: ``document`` for stored content, ``query`` for a search
                 query matched against documents.
+            audio: One channel at ``AI_SPEECH_SAMPLE_RATE_HZ``, as signed
+                16-bit little-endian ``bytes`` or as a sequence of samples:
+                at most ``MAX_AI_SPEECH_AUDIO_BYTES`` bytes and no longer
+                than the model's ``maxAudioMs``.
+            language: BCP 47 tag of the language spoken, when known.
+            hints: Names and unusual words likely to be spoken, at most
+                ``MAX_AI_SPEECH_HINTS``. A model may ignore them.
 
         Returns:
-            ``{"shape": [texts, dimensions], "data": [[...], ...], "model":
-            ..., "revision": ..., "fallbacks": [...]}``. Vectors are
-            comparable only when their model and revision match.
+            For text, ``{"shape": [texts, dimensions], "data": [[...], ...],
+            "model": ..., "revision": ..., "fallbacks": [...]}``; vectors are
+            comparable only when their model and revision match. For audio,
+            ``{"text": ..., "words": [{"text", "startMs", "endMs"}, ...],
+            "model": ..., "revision": ...}`` with ``language`` and
+            ``confidence`` (1 to 100) when the model states them; ``words``
+            is empty when the model lists no word times.
 
         Raises:
             PluginError: ``invalid_params`` for a malformed run, ``not_found``
@@ -2283,6 +2339,10 @@ class AiBinding:
         """
         if not isinstance(model, str) or not model:
             raise PluginError("invalid_params", "run requires a model name")
+        if audio is not None:
+            if text is not None:
+                raise PluginError("invalid_params", "run takes text or audio, not both")
+            return await self._transcribe(model, audio, language, hints)
         texts = [text] if isinstance(text, str) else text
         if not isinstance(texts, list) or any(not isinstance(t, str) for t in texts):
             raise PluginError("invalid_params", "run requires text as a string or strings")
@@ -2295,6 +2355,60 @@ class AiBinding:
             "revision": str(_get(reply, "revision", "")),
             "fallbacks": [int(n) for n in (_get(reply, "fallbacks") or [])],
         }
+
+    async def _transcribe(
+        self,
+        model: str,
+        audio: bytes | Sequence[int],
+        language: str | None,
+        hints: Sequence[str] | None,
+    ) -> dict[str, Any]:
+        """Run one speech-to-text model on one stretch of audio.
+
+        Args:
+            model: Model name or task alias.
+            audio: Sample bytes or samples.
+            language: Language spoken, when known.
+            hints: Words likely to be spoken.
+
+        Returns:
+            The text, its words and the model that wrote them.
+
+        Raises:
+            PluginError: ``invalid_params`` for audio or hints of the wrong
+                type; otherwise the host's refusal.
+        """
+        if isinstance(audio, (bytes, bytearray, memoryview)):
+            data = bytes(audio)
+        elif isinstance(audio, Sequence) and not isinstance(audio, str):
+            data = pack_speech_samples(audio)
+        else:
+            raise PluginError("invalid_params", "run requires audio as bytes or samples")
+        listed = list(hints or [])
+        if isinstance(hints, str) or any(not isinstance(h, str) for h in listed):
+            raise PluginError("invalid_params", "run requires hints as strings")
+        request = _sent(audio=data, language=language or None, hints=listed)
+        reply = await _settle(self._stub, "run", model, request) or {}
+        heard: dict[str, Any] = {
+            "text": str(_get(reply, "text", "")),
+            "words": [
+                {
+                    "text": str(_get(word, "text", "")),
+                    "startMs": int(_get(word, "startMs", 0)),
+                    "endMs": int(_get(word, "endMs", 0)),
+                }
+                for word in (_get(reply, "words") or [])
+            ],
+            "model": str(_get(reply, "model", model)),
+            "revision": str(_get(reply, "revision", "")),
+        }
+        spoken = _get(reply, "language")
+        if spoken:
+            heard["language"] = str(spoken)
+        sure = _get(reply, "confidence")
+        if sure:
+            heard["confidence"] = int(sure)
+        return heard
 
 
 def transport_ai(stub: Any) -> AiBinding:
@@ -5335,7 +5449,12 @@ class AiEntrypoint(NamedEntrypoint):
         ``invalid_params`` for an input of another task. For text embeddings
         return one vector per text, in input order
         (:func:`pack_embedding_vectors`), with the model's listed
-        ``dimensions`` and ``revision``; leave ``model`` unset.
+        ``dimensions`` and ``revision``. For speech to text read the samples
+        with :func:`unpack_speech_samples` and return the text as one line
+        with the model's listed ``revision``, and the words with their times
+        only when the model lists ``wordTimes``; audio without speech is an
+        empty text. Return only the output of the model's task and leave
+        ``model`` unset.
         """
         raise _unsupported("run")
 

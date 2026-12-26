@@ -352,14 +352,14 @@ artifacts = ["bookclerk"]
 
 [targets.ai_run_reply]
 crate = "bookclerk-plugin-abi"
-boundary = "A model plugin's AiModels.run reply (vector count, length, finite values, revision and fallback indexes against the run it answers) and its AiModels.models listing"
+boundary = "A model plugin's AiModels.run reply (for text embeddings the vector count, length, finite values, revision and fallback indexes against the run it answers; for speech to text the text, revision, language, confidence and word times against the audio it answers) and its AiModels.models listing"
 input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]
 
 [targets.ai_run]
 crate = "bookclerk-plugin-abi"
-boundary = "A plugin's AI.run: the /ai/run JSON body and the Cap'n Proto run, their model name and the input for one task"
+boundary = "A plugin's AI.run: the /ai/run JSON body and the Cap'n Proto run, their model name and the input for one task (texts to embed, or audio with its language and hints)"
 input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]
@@ -1247,5 +1247,12 @@ artifacts = ["bookclerk"]
 crate = "bookclerk-library"
 boundary = "What a patron sends about their store sync and reviews: the review of PUT /api/library/works/{id}/state (left out, null or an object) and the body of POST /api/portal/sources/{source}/connections/{account_id}/personal-sync or /scan"
 input_from = "signed-in patron"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.fingerprint_segment]
+crate = "bookclerk-fingerprint"
+boundary = "One stored segment of an audio fingerprint, as the database plugin hands it back (and, later, as another library or the catalog sends it)"
+input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]

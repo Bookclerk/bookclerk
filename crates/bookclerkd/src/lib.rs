@@ -77,6 +77,7 @@ pub mod plugin_installs;
 #[cfg(not(feature = "test-support"))]
 mod plugin_installs;
 mod plugin_library;
+mod plugin_names_api;
 mod quality_upgrades;
 /// Builds the daemon source / integration registry for [`AppState`].
 mod requirements_sweep;
@@ -101,7 +102,7 @@ pub(crate) use bookclerkd_core::{
 // Modules that moved to `bookclerkd-media`, under the paths the daemon's
 // files name them by.
 pub(crate) use bookclerkd_media::{
-    chapter_align, file_probes, intake, playback, player, samples, uploads,
+    chapter_align, file_fingerprints, file_probes, intake, playback, player, samples, uploads,
 };
 
 // Modules that moved to `bookclerkd-works`, under the paths the daemon's

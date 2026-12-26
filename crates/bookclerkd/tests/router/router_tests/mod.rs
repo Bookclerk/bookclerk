@@ -33,6 +33,7 @@ pub(crate) mod password_reset;
 mod patron_scopes;
 mod playback;
 mod player;
+mod plugin_names;
 pub(crate) mod profile;
 pub(crate) mod recovery;
 pub(crate) mod recovery_codes;

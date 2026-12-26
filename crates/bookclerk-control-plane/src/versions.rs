@@ -227,6 +227,7 @@ pub async fn add_plugin_version(
     if let Some(existing) = load_version(store, &version.plugin_key, &version.version).await? {
         return same_content(existing, &version);
     }
+    refuse_changed_alias(store, &version).await?;
     version.installed_at = Utc::now().to_rfc3339();
     version.installed_by = actor.audit_id().to_string();
     let inserted = plugin_versions::Entity::insert(to_model(&version)?)
@@ -249,6 +250,34 @@ pub async fn add_plugin_version(
         return same_content(stored, &version);
     }
     Ok(AddVersion::Created(stored))
+}
+
+/// Refuses a version whose manifest `id` differs from the plugin's others.
+///
+/// The id names the host variables and OIDC settings the operator approved
+/// for this plugin, so an update that changes it would carry those approvals
+/// to names nobody reviewed. Version rows outlive an uninstall, so removing
+/// the plugin first does not help: a renamed plugin is a new package.
+///
+/// # Errors
+///
+/// Returns [`LibraryError::Conflict`] naming both ids, or an error when the
+/// read fails.
+async fn refuse_changed_alias(store: &LibraryStore, offered: &PluginVersion) -> Result<()> {
+    let other = plugin_versions::Entity::find()
+        .filter(plugin_versions::Column::PluginKey.eq(&offered.plugin_key))
+        .filter(plugin_versions::Column::ManifestId.ne(&offered.manifest_id))
+        .one(store.db())
+        .await
+        .map_err(LibraryError::Orm)?;
+    match other {
+        None => Ok(()),
+        Some(row) => Err(LibraryError::Conflict(format!(
+            "version {} {} has plugin id `{}`, but version {} has `{}`; a plugin keeps its id, \
+             so publish the renamed plugin as a new package",
+            offered.plugin_key, offered.version, offered.manifest_id, row.version, row.manifest_id
+        ))),
+    }
 }
 
 /// Existing row for a re-install: identical artifact digests or a conflict.

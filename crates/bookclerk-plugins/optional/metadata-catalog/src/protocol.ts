@@ -69,12 +69,41 @@ export class ProviderFailure extends Error {
 /** Identifier schemes the plugin asks by, with the scheme codes index rows carry. */
 export const SCHEMES = { isbn: 1, olid: 4, asin: 5 } as const;
 
+/**
+ * Scheme codes of the rows of other sources' own ids, by what the id names.
+ * One label may name both (Goodreads numbers books and works apart), so a
+ * row is found by its code as well as its key.
+ */
+export const SOURCE_SCHEMES = { edition: 6, work: 9 } as const;
+
+/** Label of the source whose audio editions the plugin reports. */
+export const LIBRIVOX = "librivox";
+
 /** A normalized identifier, spelled as the catalog's index keys spell it. */
-export interface IndexedId {
-  /** Its scheme. */
-  readonly scheme: keyof typeof SCHEMES;
-  /** Its one normalized spelling. */
-  readonly value: string;
+export type IndexedId =
+  | {
+      /** Its scheme. */
+      readonly scheme: keyof typeof SCHEMES;
+      /** Its one normalized spelling. */
+      readonly value: string;
+    }
+  | {
+      /** Another source's own id. */
+      readonly scheme: "source";
+      /** What it names. */
+      readonly level: keyof typeof SOURCE_SCHEMES;
+      /** The source's label and the id, `label:value`. */
+      readonly value: string;
+    };
+
+/**
+ * The scheme code of the index rows that hold an identifier's key.
+ *
+ * @param id - A normalized identifier.
+ * @returns The code.
+ */
+export function schemeCode(id: IndexedId): number {
+  return id.scheme === "source" ? SOURCE_SCHEMES[id.level] : SCHEMES[id.scheme];
 }
 
 /**
@@ -135,6 +164,18 @@ export function normalizeOlid(raw: string, kind: "M" | "W" | "A"): string | unde
 }
 
 /**
+ * Normalizes another source's id, `label:value`. The host has checked the
+ * label and the value; this only refuses what is no such pair.
+ *
+ * @param raw - Untrusted text.
+ * @returns The id, or `undefined`.
+ */
+export function normalizeSource(raw: string): string | undefined {
+  const m = /^([a-z0-9_-]{1,64}):\s*(\S.*)$/.exec(raw.trim());
+  return m === null ? undefined : `${m[1]}:${m[2]}`;
+}
+
+/**
  * Bytes as lowercase hex.
  *
  * @param bytes - The bytes.
@@ -165,13 +206,13 @@ async function hash128(text: string): Promise<string> {
  * @returns 32 lowercase hex digits.
  */
 export function indexKey(id: IndexedId): Promise<string> {
-  return hash128(`${id.scheme}:${id.value}`);
+  return hash128(id.scheme === "source" ? id.value : `${id.scheme}:${id.value}`);
 }
 
 /**
- * Highest scheme code whose rows hold an edition's id. Code 9 (LibraryThing)
- * holds a work's, codes from 16 on are names' keys, and any other is not
- * known to hold an edition's.
+ * Highest scheme code whose rows hold an edition's id. Code 9 holds a
+ * work's, codes from 16 on are names' keys, and any other is not known to
+ * hold an edition's.
  */
 export const LAST_EDITION_SCHEME = 8;
 
@@ -658,6 +699,12 @@ function identifier(value: unknown): IndexedId | undefined {
     case "olid": {
       const olid = normalizeOlid(raw, "M");
       return olid === undefined ? undefined : { scheme, value: olid };
+    }
+    case LIBRIVOX: {
+      const number = /^[1-9][0-9]{0,8}$/.exec(raw.trim())?.[0];
+      return number === undefined
+        ? undefined
+        : { scheme: "source", level: "edition", value: `${LIBRIVOX}:${number}` };
     }
     default:
       return undefined;

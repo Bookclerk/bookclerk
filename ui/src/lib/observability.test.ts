@@ -24,6 +24,8 @@ import {
   toChart,
   valueAxis,
   withoutEmptyColumns,
+  type BuilderState,
+  type Filter,
 } from "./observability";
 
 describe("Query Builder SQL", () => {
@@ -36,8 +38,8 @@ describe("Query Builder SQL", () => {
     expect(filterSql("logs", { field: "body", op: "contains", value: "o'k" })).toBe(
       "strpos(body, 'o''k') > 0",
     );
-    expect(filterSql("logs", { field: "plugin", op: "is not", value: "audible" })).toBe(
-      "(plugin IS NULL OR plugin <> 'audible')",
+    expect(filterSql("logs", { field: "service", op: "is not", value: "audible" })).toBe(
+      "(service IS NULL OR service <> 'audible')",
     );
     expect(filterSql("spans", { field: "duration_ns", op: "at least", value: "1.5" })).toBe(
       "duration_ns >= 1500000",
@@ -157,6 +159,70 @@ describe("Query Builder SQL", () => {
       expect(sql).not.toMatch(/\{(bucket|start)\}/);
       expect(sql).toContain("INTERVAL '5 minutes'");
     }
+  });
+});
+
+describe("a filter on a plugin", () => {
+  const key = "path:file:///opt/plugins/graphicaudio";
+  const names = new Map([
+    [key, "GraphicAudio"],
+    ["6e1d2c3b", "GraphicAudio"],
+  ]);
+  const sql = (op: Filter["op"], value: string) =>
+    filterSql("logs", { field: "plugin", op, value }, names);
+
+  it("finds by its name what is stored by its key", () => {
+    expect(sql("is", "GraphicAudio")).toContain(
+      `(plugin IN ('GraphicAudio', '${key}', '6e1d2c3b') OR `,
+    );
+    expect(sql("is not", "graphicaudio")).toContain(
+      `(plugin IS NULL OR NOT (plugin IN ('graphicaudio', '${key}', '6e1d2c3b') OR `,
+    );
+    expect(sql("contains", "Graphic")).toBe(
+      `(strpos(plugin, 'Graphic') > 0 OR plugin IN ('${key}', '6e1d2c3b'))`,
+    );
+    expect(sql("contains", "libro")).toBe("strpos(plugin, 'libro') > 0");
+    expect(sql("at least", "libro")).toBeNull();
+    expect(sql("is", " ")).toBe("plugin = ''");
+  });
+
+  it("finds a plugin the server gives no name for by its short name", () => {
+    const ends =
+      "ends_with(lower(plugin), '#echo') OR " +
+      "(strpos(plugin, '#') = 0 AND (ends_with(lower(plugin), '/echo')))";
+    expect(sql("is", "Echo")).toBe(`(plugin IN ('Echo') OR ${ends})`);
+    expect(sql("is not", "Echo")).toBe(`(plugin IS NULL OR NOT (plugin IN ('Echo') OR ${ends}))`);
+    expect(sql("is", "My Echo")).toContain("ends_with(lower(plugin), '/my%20echo')");
+    expect(sql("is", "shop#1")).toContain("ends_with(lower(plugin), '/shop%231')");
+    expect(sql("contains", "My Echo")).toBe(
+      "(strpos(plugin, 'My Echo') > 0 OR strpos(plugin, 'My%20Echo') > 0)",
+    );
+    // A scoped package is named whole.
+    expect(sql("is", "@me/shop")).toBe(
+      "(plugin IN ('@me/shop') OR ends_with(lower(plugin), '#@me/shop'))",
+    );
+  });
+
+  it("leaves out a plugin whose folder has that name but goes by another", () => {
+    const copy = "path:file:///opt/plugins/vendor-copy";
+    const found = filterSql(
+      "logs",
+      { field: "plugin", op: "is", value: "vendor-copy" },
+      new Map([[copy, "GraphicAudio"]]),
+    );
+    expect(found).toContain(`AND NOT plugin IN ('${copy}'))`);
+  });
+
+  it("reaches the chart and the list, and only the plugin column", () => {
+    const state: BuilderState = {
+      ...newBuilder("logs"),
+      filters: [{ field: "plugin", op: "is", value: "GraphicAudio" }],
+    };
+    expect(listSql(state, names)).toContain(`'${key}'`);
+    expect(chartSql(state, timeRange("24h"), names)).toContain(`'${key}'`);
+    expect(filterSql("logs", { field: "body", op: "is", value: "GraphicAudio" }, names)).toBe(
+      "body = 'GraphicAudio'",
+    );
   });
 });
 
@@ -297,6 +363,9 @@ describe("charts", () => {
     expect(seriesTone("canceled")).toBe("debug");
     expect(seriesTone("4xx")).toBe("warning");
     expect(seriesTone("2xx")).toBe("good");
+    // Drawn together, so never in one colour.
+    expect(seriesTone("3xx")).toBe("info");
+    expect(seriesTone("1xx")).toBe("debug");
     expect(seriesTone("Info")).toBe("info");
     expect(seriesTone("DEBUG")).toBe("debug");
     expect(seriesTone("TRACE")).toBe("trace");
@@ -412,7 +481,7 @@ describe("traces", () => {
     ]);
     expect(layout.totalMs).toBeCloseTo(130);
     expect(layout.spans[1]?.offsetMs).toBeCloseTo(10);
-    expect(layout.spans[0]?.where).toBe("bookclerk");
+    expect(layout.spans[0]?.service).toBe("bookclerk");
   });
 
   it("shows spans that name each other as parents", () => {

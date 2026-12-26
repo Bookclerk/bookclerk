@@ -4,9 +4,11 @@ import type { AppNavProps } from "@/components/AppNav";
 import { AppTopBar } from "@/components/AppTopBar";
 import { PageHeading } from "@/components/PageHeading";
 import { Button } from "@/components/ui/button";
+import { useReadPluginNames } from "@/components/usePluginNames";
 import {
   DELIVERY_ACTIONS,
   UPKEEP_PARAM,
+  activityPlugin,
   deliveryNote,
   groupJobs,
   jobNote,
@@ -40,6 +42,7 @@ import { useLatest, useLoad } from "@/lib/hooks";
 import { coalesced } from "@/lib/latestRead";
 import { inAppClick } from "@/lib/links";
 import { useLiveRefresh } from "@/lib/live";
+import { NO_PLUGIN_NAMES, namePluginKeys } from "@/lib/pluginNames";
 import { cn, pageHeaderClass, pageWidthClass } from "@/lib/utils";
 
 /** How often the page reads again while the live socket is down. */
@@ -328,6 +331,7 @@ export function ActivityPage({ onLogout, nav }: { onLogout: () => void; nav: App
     );
   }
 
+  const names = useReadPluginNames() ?? NO_PLUGIN_NAMES;
   const status = snapshot?.status;
   const now = snapshot?.at ?? new Date(0);
   const groups = groupJobs(snapshot?.jobs ?? [], now, upkeep);
@@ -335,22 +339,22 @@ export function ActivityPage({ onLogout, nav }: { onLogout: () => void; nav: App
 
   /** One job's row; a failed one offers another try, an unfinished one a stop. */
   const jobRow = (job: JobInfo) => {
-    const title = jobTitle(job);
+    const title = jobTitle(job, names);
     const { retry } = job;
     const open = job.status === "pending" || job.status === "running";
     return (
       <Row
         key={job.id}
         title={title}
-        note={jobNote(job, now)}
+        note={jobNote(job, now, names)}
         progress={job.status === "running" ? jobProgress(job) : null}
         facts={[
           ["Job", job.id],
           ["Kind", job.kind],
           ["Status", job.status],
-          ["Progress", job.progress],
+          ["Progress", job.progress && namePluginKeys(job.progress, names)],
           ["Error", job.error_kind],
-          ["Reason", job.error],
+          ["Reason", job.error && namePluginKeys(job.error, names)],
           ["Tries", job.attempt_count ? `${job.attempt_count}/${job.max_attempts ?? "?"}` : null],
           ["Account", job.account],
           ["Asked for as", job.title_id],
@@ -518,18 +522,18 @@ export function ActivityPage({ onLogout, nav }: { onLogout: () => void; nav: App
                 aside={status?.events ? <QueueCounts events={status.events} /> : null}
               >
                 {deliveries.map(({ row, state }) => {
-                  const name = storeLabel(row.pluginId);
+                  const name = activityPlugin(row.pluginId, names);
                   return (
                     <Row
                       key={row.id}
                       title={name}
-                      note={deliveryNote(row, state, now)}
+                      note={deliveryNote(row, state, now, names)}
                       facts={[
-                        ["Delivery", row.id],
+                        ["Delivery", namePluginKeys(row.id, names)],
                         ["Event", row.eventId],
                         ["State", row.state],
                         ["Tries", row.attemptCount],
-                        ["Reason", row.errorMessage],
+                        ["Reason", row.errorMessage && namePluginKeys(row.errorMessage, names)],
                         ["Changed at", row.updatedAt],
                       ]}
                     >
