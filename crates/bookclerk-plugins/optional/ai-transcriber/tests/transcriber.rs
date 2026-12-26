@@ -16,14 +16,16 @@
 
 use std::path::Path;
 
-use bookclerk_model_pack::{SpeechArchitecture, MANIFEST_FILE};
+use bookclerk_model_pack::{
+    SpeechArchitecture, SpeechManifest, TdtDecoderSpec, TdtEncoderSpec, MANIFEST_FILE,
+};
 use bookclerk_plugin_ai_transcriber::features::{FeatureExtractor, Features};
 use bookclerk_plugin_ai_transcriber::plugin::TranscriberRoot;
-use bookclerk_plugin_ai_transcriber::tdt::Transducer;
+use bookclerk_plugin_ai_transcriber::tdt::{EngineError, Transducer};
 use bookclerk_plugin_sdk::ai::{check_models, check_run_output, pack_speech_samples};
 use bookclerk_plugin_sdk::{
     AiInput, AiModel, AiModels, AiRunOk, AiRunParams, AiSpeechToTextInput, AiTask, BindingValues,
-    Bindings, Invocation, PluginErrorCode, PluginWorker,
+    Bindings, Invocation, PluginErrorCode, PluginWorker, MAX_AI_MODELS,
 };
 
 #[path = "support/tiny_model.rs"]
@@ -345,4 +347,283 @@ async fn without_files_the_plugin_lists_nothing() {
             .unwrap_err();
         assert_eq!(missing.code, PluginErrorCode::NotFound);
     }
+}
+
+/// A transducer over the tiny graphs with the description changed.
+fn changed_transducer(
+    pieces: usize,
+    change: impl FnOnce(&mut TdtEncoderSpec, &mut TdtDecoderSpec),
+) -> Result<Transducer, EngineError> {
+    let manifest = manifest("tiny", true);
+    let SpeechArchitecture::Tdt { encoder, decoder } = &manifest.architecture;
+    let (mut encoder, mut decoder) = (encoder.clone(), decoder.clone());
+    change(&mut encoder, &mut decoder);
+    Transducer::load(
+        ENCODER.to_vec(),
+        DECODER.to_vec(),
+        &encoder,
+        &decoder,
+        pieces,
+        1,
+    )
+}
+
+#[test]
+fn a_file_that_is_not_a_graph_and_a_missing_name_are_refused_at_load() {
+    let manifest = manifest("tiny", true);
+    let SpeechArchitecture::Tdt { encoder, decoder } = &manifest.architecture;
+    let refused = Transducer::load(
+        b"not a graph".to_vec(),
+        DECODER.to_vec(),
+        encoder,
+        decoder,
+        PIECES,
+        1,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            EngineError::Graph {
+                graph: "encoder",
+                ..
+            }
+        ),
+        "{refused:?}"
+    );
+
+    // An input is not an output, and a name nothing carries is missing.
+    for name in ["audio_signal", "nothing"] {
+        let refused =
+            changed_transducer(PIECES, |encoder, _| encoder.output = name.into()).unwrap_err();
+        assert!(
+            matches!(
+                &refused,
+                EngineError::MissingName { graph: "encoder", kind: "output", name: missing }
+                    if missing == name
+            ),
+            "{refused:?}"
+        );
+    }
+    let refused = changed_transducer(PIECES, |_, decoder| decoder.token_input = "outputs".into())
+        .unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            EngineError::MissingName {
+                graph: "decoder",
+                kind: "input",
+                ..
+            }
+        ),
+        "{refused:?}"
+    );
+
+    let shown = format!("{:?}", transducer());
+    assert!(shown.starts_with("Transducer"), "{shown}");
+    assert!(shown.contains("pieces"), "{shown}");
+}
+
+#[test]
+fn an_encoder_that_does_not_give_the_listed_frames_is_refused() {
+    let features = exact_features(4, 1);
+
+    // A width the output is not whole frames of.
+    let wide = changed_transducer(PIECES, |encoder, _| encoder.width += 1).unwrap();
+    let refused = wide.encode(&features).unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            EngineError::OutputShape {
+                graph: "encoder",
+                ..
+            }
+        ),
+        "{refused:?}"
+    );
+
+    // An output that is a count, not frames.
+    let counts = changed_transducer(PIECES, |encoder, _| {
+        encoder.output = "encoded_lengths".into()
+    })
+    .unwrap();
+    let refused = counts.encode(&features).unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            EngineError::Run {
+                graph: "encoder",
+                ..
+            }
+        ),
+        "{refused:?}"
+    );
+
+    // Features of another height than the graph takes.
+    let tall = Features {
+        mel_bins: MEL_BINS + 1,
+        frames: 4,
+        values: vec![0.25; (MEL_BINS + 1) * 4],
+    };
+    let refused = transducer().encode(&tall).unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            EngineError::Run {
+                graph: "encoder",
+                ..
+            }
+        ),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn a_decoder_that_does_not_give_the_listed_shapes_is_refused() {
+    let encoded = transducer().encode(&exact_features(4, 1)).unwrap();
+
+    // One logit more than the vocabulary the description lists.
+    let refused = changed_transducer(PIECES - 1, |_, _| {})
+        .unwrap()
+        .decode(&encoded)
+        .unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            EngineError::OutputShape {
+                graph: "decoder",
+                ..
+            }
+        ),
+        "{refused:?}"
+    );
+
+    // A state output that is a count, not a state.
+    let refused = changed_transducer(PIECES, |_, decoder| {
+        decoder.state_outputs[0] = "prednet_lengths".into()
+    })
+    .unwrap()
+    .decode(&encoded)
+    .unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            EngineError::Run {
+                graph: "decoder",
+                ..
+            }
+        ),
+        "{refused:?}"
+    );
+
+    // An output that is a count, not logits.
+    let refused = changed_transducer(PIECES, |_, decoder| {
+        decoder.output = "prednet_lengths".into()
+    })
+    .unwrap()
+    .decode(&encoded)
+    .unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            EngineError::Run {
+                graph: "decoder",
+                ..
+            }
+        ),
+        "{refused:?}"
+    );
+
+    // A state of another width than the graph takes.
+    let refused = changed_transducer(PIECES, |_, decoder| decoder.state_width += 1)
+        .unwrap()
+        .decode(&encoded)
+        .unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            EngineError::Run {
+                graph: "decoder",
+                ..
+            }
+        ),
+        "{refused:?}"
+    );
+}
+
+/// Writes the tiny model with its description changed.
+fn write_changed_model(models_dir: &Path, change: impl FnOnce(&mut SpeechManifest)) {
+    let dir = write_model(models_dir, "tiny", true);
+    let mut changed = manifest("tiny", true);
+    change(&mut changed);
+    std::fs::write(dir.join(MANIFEST_FILE), changed.to_json().unwrap()).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_description_the_graphs_do_not_fit_fails_the_run_not_the_listing() {
+    let samples = audio(1, 2);
+    let params = || AiRunParams {
+        model: "tiny".into(),
+        input: speech(&samples, None),
+    };
+
+    // A name the graph lacks: the model cannot be loaded.
+    let models = tempfile::tempdir().unwrap();
+    write_changed_model(models.path(), |manifest| {
+        let SpeechArchitecture::Tdt { encoder, .. } = &mut manifest.architecture;
+        encoder.output = "nothing".into();
+    });
+    let ai = entrypoint(models.path()).await;
+    only_model(ai.as_ref()).await;
+    let refused = ai.run(params()).await.unwrap_err();
+    assert_eq!(refused.code, PluginErrorCode::Unavailable);
+    assert!(refused.message.contains("nothing"), "{}", refused.message);
+
+    // A vocabulary the decoder's logits do not match: the run fails.
+    let models = tempfile::tempdir().unwrap();
+    write_changed_model(models.path(), |manifest| {
+        manifest.vocabulary.push("extra".into());
+    });
+    let ai = entrypoint(models.path()).await;
+    only_model(ai.as_ref()).await;
+    let refused = ai.run(params()).await.unwrap_err();
+    assert_eq!(refused.code, PluginErrorCode::Internal);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn models_past_the_limit_are_not_listed_and_health_says_so() {
+    let models = tempfile::tempdir().unwrap();
+    let limit = usize::try_from(MAX_AI_MODELS).unwrap();
+    for index in 0..=limit {
+        write_model(models.path(), &format!("tiny-{index:03}"), true);
+    }
+    let ai = entrypoint(models.path()).await;
+    let list = ai.models().await.unwrap();
+    check_models(&list).expect("the host accepts the listing");
+    assert_eq!(list.models.len(), limit);
+    let health = ai.health().await.unwrap();
+    assert!(
+        health
+            .detail
+            .contains(&format!("tiny-{limit:03}: over the model limit")),
+        "{}",
+        health.detail
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_plugin_the_host_starts_answers_from_its_data_directory() {
+    // Wherever this test's home is, describing and listing must work.
+    let root = TranscriberRoot::from_environment();
+    assert_eq!(root.describe().await.unwrap().id, "transcriber");
+    let ai = root
+        .open(
+            Invocation::default(),
+            Bindings::from_values(BindingValues::default()),
+        )
+        .await
+        .unwrap()
+        .ai
+        .expect("ai entrypoint");
+    check_models(&ai.models().await.unwrap()).expect("the host accepts the listing");
 }
