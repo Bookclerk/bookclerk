@@ -12,6 +12,7 @@ import {
   MAX_WEBHOOK_RESPONSE_MS,
 } from "../abi.js";
 import { isValidALabel } from "./idna.js";
+import { RESERVED_SOURCE_LABELS, SOURCE_LABEL } from "../storefront.js";
 
 /**
  * Parsed `plugin.toml` shape accepted by the TypeScript author tools.
@@ -56,6 +57,17 @@ export type Manifest = {
     lists?: string[];
     /** Carriers `fetchTitle` can deliver; a subset of `lists`, storefronts only. */
     fetches?: string[];
+  };
+  /**
+   * `[source_ids]` — the sources whose own public ids the plugin reports for
+   * a book, by label. Optional; storefronts, metadata providers and
+   * `metadataFiles` plugins only.
+   */
+  source_ids?: {
+    /** Labels whose ids name an edition (`librivox`). */
+    editions?: string[];
+    /** Labels whose ids name a work. */
+    works?: string[];
   };
   /**
    * `[acquire]` — how fast the host may download from one store account when
@@ -2157,6 +2169,7 @@ export function validateManifest(m: Manifest): void {
     validateDescription(description);
   }
   validateMedia(m);
+  validateSourceIds(m);
   validateAcquire(m);
   validateMetadata(m);
   validateWebhooks(m);
@@ -2310,6 +2323,66 @@ function validateMedia(m: Manifest): void {
     throw new Error(
       `plugin.toml: \`[media].fetches\` names \`${unlisted}\`, which \`lists\` does not`,
     );
+  }
+}
+
+/** Most labels each list of `[source_ids]` may hold. */
+const MAX_SOURCE_ID_LABELS = 32;
+
+/**
+ * Checks `[source_ids]` against the entrypoints, then its labels, with the
+ * host's rules and messages (`manifest-cases.json`).
+ *
+ * @param m - Manifest under validation.
+ * @throws {Error} When a plugin that reports no books has the table, both
+ *   lists are empty, a list is too long or repeats a label, or a label is
+ *   reserved or has another form.
+ */
+function validateSourceIds(m: Manifest): void {
+  const table = m.source_ids;
+  if (table == null) return;
+  const entrypoints = (m.entrypoints ?? []) as readonly string[];
+  if (!["storefront", "metadata", "metadataFiles"].some((e) => entrypoints.includes(e))) {
+    throw new Error(
+      "plugin.toml: `[source_ids]` needs the `storefront`, `metadata` or `metadataFiles` entrypoint",
+    );
+  }
+  for (const key of Object.keys(table)) {
+    if (key !== "editions" && key !== "works") {
+      throw new Error(`plugin.toml: \`[source_ids]\` has unknown key \`${key}\``);
+    }
+  }
+  const editions = table.editions ?? [];
+  const works = table.works ?? [];
+  if (editions.length === 0 && works.length === 0) {
+    throw new Error("plugin.toml: `[source_ids]` names no label in `editions` or `works`");
+  }
+  for (const [field, labels] of [
+    ["editions", editions],
+    ["works", works],
+  ] as const) {
+    if (labels.length > MAX_SOURCE_ID_LABELS) {
+      throw new Error(
+        `plugin.toml: \`[source_ids].${field}\` lists ${labels.length} labels; max is ${MAX_SOURCE_ID_LABELS}`,
+      );
+    }
+    const seen = new Set<string>();
+    for (const label of labels) {
+      if (!SOURCE_LABEL.test(label)) {
+        throw new Error(
+          `plugin.toml: \`[source_ids].${field}\` label \`${label}\` is not 1 to 64 lower-case letters, digits, \`-\` or \`_\``,
+        );
+      }
+      if (RESERVED_SOURCE_LABELS.includes(label)) {
+        throw new Error(
+          `plugin.toml: \`[source_ids].${field}\` label \`${label}\` is reserved; use its identifier scheme`,
+        );
+      }
+      if (seen.has(label)) {
+        throw new Error(`plugin.toml: \`[source_ids].${field}\` lists \`${label}\` twice`);
+      }
+      seen.add(label);
+    }
   }
 }
 

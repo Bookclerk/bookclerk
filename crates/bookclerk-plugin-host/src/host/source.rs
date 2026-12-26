@@ -1194,10 +1194,15 @@ impl ExternalSource {
             cursor: cursor.to_string(),
             sync_token: sync_token.to_string(),
         };
-        self.session
+        let mut page = self
+            .session
             .storefront(move |src| async move { src.scan(params).await })
             .await
-            .map_err(crate::rpc_session::host_err_to_abi)
+            .map_err(crate::rpc_session::host_err_to_abi)?;
+        for book in &mut page.books {
+            self.keep_declared_ids(&mut book.identifiers);
+        }
+        Ok(page)
     }
 
     /// Records the plugin instance id used as this source's registry address.
@@ -1673,8 +1678,7 @@ impl ContentSource for ExternalSource {
             hits: listing
                 .hits
                 .into_iter()
-                .filter(|hit| self.declared_hit(hit))
-                .map(catalog_hit_from_abi)
+                .filter_map(|hit| self.admitted_hit(hit))
                 .collect(),
             next_page: listing.next_page.filter(|n| *n != 0),
             total: listing.total,
@@ -1738,12 +1742,13 @@ impl ContentSource for ExternalSource {
             entries: page
                 .entries
                 .into_iter()
-                .filter(|entry| self.declared_hit(&entry.hit))
-                .map(|entry| bookclerk_source::FeedHit {
-                    rank: entry.rank,
-                    previous_rank: entry.previous_rank,
-                    weeks_on_list: entry.weeks_on_list,
-                    hit: catalog_hit_from_abi(entry.hit),
+                .filter_map(|entry| {
+                    Some(bookclerk_source::FeedHit {
+                        rank: entry.rank,
+                        previous_rank: entry.previous_rank,
+                        weeks_on_list: entry.weeks_on_list,
+                        hit: self.admitted_hit(entry.hit)?,
+                    })
                 })
                 .collect(),
             next_cursor: page.next_cursor.filter(|cursor| !cursor.is_empty()),
@@ -1882,6 +1887,10 @@ impl ContentSource for ExternalSource {
         };
         bookclerk_plugin_abi::validate_wanted_titles(&result, cursor)
             .map_err(|err| bookclerk_source::SourceError::api(err.to_string()))?;
+        for title in &mut result.titles {
+            self.keep_declared_ids(&mut title.identifiers);
+            self.keep_declared_ids(&mut title.other_identifiers);
+        }
         if let Some(refreshed) = result.refreshed_credentials.take() {
             if !sent_credentials.is_empty() && !refreshed.is_empty() {
                 self.keep_refreshed(Some(scope), account_id, &sent_credentials, refreshed)
@@ -2427,8 +2436,7 @@ impl ContentSource for ExternalSource {
         {
             Ok(hits) => Ok(hits
                 .into_iter()
-                .filter(|hit| self.declared_hit(hit))
-                .map(catalog_hit_from_abi)
+                .filter_map(|hit| self.admitted_hit(hit))
                 .collect()),
             Err(err) => {
                 tracing::warn!(
@@ -2479,8 +2487,7 @@ impl ContentSource for ExternalSource {
         {
             Ok(hits) => Ok(hits
                 .into_iter()
-                .filter(|hit| self.declared_hit(hit))
-                .map(catalog_hit_from_abi)
+                .filter_map(|hit| self.admitted_hit(hit))
                 .collect()),
             Err(err) => {
                 tracing::debug!(
@@ -2508,8 +2515,7 @@ impl ContentSource for ExternalSource {
         match call {
             Ok(hits) => Ok(hits
                 .into_iter()
-                .filter(|hit| self.declared_hit(hit))
-                .map(catalog_hit_from_abi)
+                .filter_map(|hit| self.admitted_hit(hit))
                 .collect()),
             Err(crate::PluginError::RateLimited { retry_after, .. }) => {
                 Err(bookclerk_source::SourceError::RateLimited(retry_after))
@@ -2597,7 +2603,10 @@ impl ContentSource for ExternalSource {
         {
             Ok(results) => {
                 // A guest that answered short left the rest unpriced.
-                for (at, result) in sent.into_iter().zip(results) {
+                for (at, mut result) in sent.into_iter().zip(results) {
+                    for priced in &mut result.records {
+                        self.keep_declared_ids(&mut priced.record.identifiers);
+                    }
                     if let Some(slot) = out.get_mut(at) {
                         *slot = PricedAnswer::from(result).decode_html_entities();
                     }
@@ -2628,8 +2637,7 @@ impl ContentSource for ExternalSource {
         {
             Ok(hits) => Ok(hits
                 .into_iter()
-                .filter(|hit| self.declared_hit(hit))
-                .map(catalog_hit_from_abi)
+                .filter_map(|hit| self.admitted_hit(hit))
                 .collect()),
             Err(err) => {
                 tracing::debug!(
@@ -2644,15 +2652,25 @@ impl ContentSource for ExternalSource {
 }
 
 impl ExternalSource {
-    /// Whether a guest catalog hit's kinds are inside this storefront's
-    /// declared media; a hit outside it is logged and dropped.
-    fn declared_hit(&self, hit: &bookclerk_plugin_sdk::CatalogHit) -> bool {
-        super::declared_media::declared(
+    /// A guest's catalog hit as the host takes it: `None` (logged) for one
+    /// whose kinds are outside this storefront's declared media, and without
+    /// the source ids whose label the plugin did not declare.
+    fn admitted_hit(&self, mut hit: bookclerk_plugin_sdk::CatalogHit) -> Option<CatalogHit> {
+        if !super::declared_media::declared(
             self.id(),
             &self.session.describe_snapshot().media,
             "catalog hit",
             (hit.work_kind, hit.expression_kind, hit.media_kind),
-        )
+        ) {
+            return None;
+        }
+        self.keep_declared_ids(&mut hit.identifiers);
+        Some(catalog_hit_from_abi(hit))
+    }
+
+    /// Drops the source ids whose label this storefront did not declare.
+    fn keep_declared_ids(&self, ids: &mut Vec<bookclerk_plugin_sdk::Identifier>) {
+        super::declared_media::keep_declared_ids(self.id(), self.session.source_ids(), ids);
     }
 
     /// Calls the guest's `catalogDetail`. A failed call is an error, not
@@ -2672,9 +2690,7 @@ impl ExternalSource {
             .cs_lookup(move |src| async move { src.catalog_detail(params).await })
             .await
         {
-            Ok(hit) => Ok(hit
-                .filter(|hit| self.declared_hit(hit))
-                .map(catalog_hit_from_abi)),
+            Ok(hit) => Ok(hit.and_then(|hit| self.admitted_hit(hit))),
             Err(err) => Err(bookclerk_source::SourceError::api(err.to_string())),
         }
     }

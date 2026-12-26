@@ -45,6 +45,7 @@ from .path_guard import (
     resolve_under,
     write_file_under,
 )
+from .storefront import RESERVED_SOURCE_LABELS, SOURCE_LABEL
 
 # Required for local bookclerk-workerd / Pyodide without pywrangler.
 PYTHON_WORKERD_FLAGS = ("python_workers", "disable_python_external_sdk")
@@ -1319,6 +1320,59 @@ def _validate_media(m: dict[str, Any]) -> None:
             )
 
 
+_MAX_SOURCE_ID_LABELS = 32
+"""Most labels each list of ``[source_ids]`` may hold."""
+
+
+def _validate_source_ids(m: dict[str, Any]) -> None:
+    """Check ``[source_ids]`` against the entrypoints, then its labels, with the host's rules and messages.
+
+    Args:
+        m: Manifest dictionary.
+
+    Raises:
+        ValueError: If a plugin that reports no books has the table, both
+            lists are empty, a list is too long or repeats a label, or a label
+            is reserved or has another form.
+    """
+    table = m.get("source_ids")
+    if table is None:
+        return
+    entrypoints = m.get("entrypoints") or []
+    if not any(e in entrypoints for e in ("storefront", "metadata", "metadataFiles")):
+        raise ValueError(
+            "plugin.toml: `[source_ids]` needs the `storefront`, `metadata` or "
+            "`metadataFiles` entrypoint"
+        )
+    for key in table:
+        if key not in ("editions", "works"):
+            raise ValueError(f"plugin.toml: `[source_ids]` has unknown key `{key}`")
+    lists = [(field, list(table.get(field) or [])) for field in ("editions", "works")]
+    if not any(labels for _, labels in lists):
+        raise ValueError("plugin.toml: `[source_ids]` names no label in `editions` or `works`")
+    for field, labels in lists:
+        if len(labels) > _MAX_SOURCE_ID_LABELS:
+            raise ValueError(
+                f"plugin.toml: `[source_ids].{field}` lists {len(labels)} labels; "
+                f"max is {_MAX_SOURCE_ID_LABELS}"
+            )
+        seen: set[str] = set()
+        for label in labels:
+            if SOURCE_LABEL.fullmatch(label) is None:
+                raise ValueError(
+                    f"plugin.toml: `[source_ids].{field}` label `{label}` is not 1 to 64 "
+                    "lower-case letters, digits, `-` or `_`"
+                )
+            if label in RESERVED_SOURCE_LABELS:
+                raise ValueError(
+                    f"plugin.toml: `[source_ids].{field}` label `{label}` is reserved; "
+                    "use its identifier scheme"
+                )
+            if label in seen:
+                raise ValueError(f"plugin.toml: `[source_ids].{field}` lists `{label}` twice")
+            seen.add(label)
+
+
 _METADATA_FIELDS: tuple[str, ...] = (
     "title",
     "subtitle",
@@ -2061,6 +2115,7 @@ def validate_manifest(m: dict[str, Any]) -> None:
     if description is not None:
         validate_description(description)
     _validate_media(m)
+    _validate_source_ids(m)
     _validate_acquire(m)
     _validate_metadata(m)
     _validate_webhooks(m)

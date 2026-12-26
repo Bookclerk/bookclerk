@@ -579,7 +579,7 @@ var CLI_ARG_KINDS = ["string", "bool", "int", "path"];
 var WORK_KINDS = ["unspecified", "book", "podcast"];
 var EXPRESSION_KINDS = ["unspecified", "text", "narration", "dramatisation", "graphic", "originalAudio"];
 var MEDIA_KINDS = ["unspecified", "audio", "ebook", "print"];
-var IDENTIFIER_SCHEMES = ["isbn", "asin", "openLibraryEdition", "openLibraryWork", "hardcoverBook", "hardcoverEdition", "catalogEdition", "catalogWork"];
+var IDENTIFIER_SCHEMES = ["isbn", "asin", "openLibraryEdition", "openLibraryWork", "hardcoverBook", "hardcoverEdition", "catalogEdition", "catalogWork", "sourceEdition", "sourceWork"];
 var CREDIT_ROLES = ["author", "narrator", "translator", "editor", "illustrator", "publisher", "host", "cast", "adaptor"];
 var CREDIT_LEVELS = ["roleDefault", "work", "expression", "edition"];
 var SCAN_ENTITLEMENTS = ["unspecified", "purchase", "membership", "loan", "free"];
@@ -24090,6 +24090,24 @@ function namedEntity(name) {
 
 // dist/storefront.js
 var NAME_SEPARATOR = ", ";
+var RESERVED_SOURCE_LABELS = [
+  "asin",
+  "catalog",
+  "hardcover",
+  "isbn",
+  "lccn",
+  "oclc",
+  "olid",
+  "openlibrary"
+];
+var NUMBERED_SOURCE_LABELS = [
+  "goodreads",
+  "gutenberg",
+  "librarything",
+  "librivox"
+];
+var SOURCE_LABEL = /^[a-z0-9_-]{1,64}$/;
+var MAX_SOURCE_VALUE_BYTES = 128;
 var NAME_SUFFIXES = /* @__PURE__ */ new Set([
   "jr",
   "jr.",
@@ -24223,8 +24241,27 @@ function normalizeIdentifier(scheme, raw) {
         return void 0;
       break;
     }
+    case "sourceEdition":
+    case "sourceWork":
+      return sourceId(value);
   }
   return out === "" ? void 0 : out;
+}
+function sourceId(raw) {
+  const colon = raw.indexOf(":");
+  if (colon < 0)
+    return void 0;
+  const label = raw.slice(0, colon);
+  if (!SOURCE_LABEL.test(label) || RESERVED_SOURCE_LABELS.includes(label))
+    return void 0;
+  const value = trim(raw.slice(colon + 1)).normalize("NFC");
+  if (value === "" || /\p{Cc}/u.test(value))
+    return void 0;
+  if (new TextEncoder().encode(value).length > MAX_SOURCE_VALUE_BYTES)
+    return void 0;
+  if (NUMBERED_SOURCE_LABELS.includes(label) && !/^[1-9][0-9]{0,11}$/.test(value))
+    return void 0;
+  return `${label}:${value}`;
 }
 function isbn10To13(isbn10) {
   if (!/^[0-9]{9}[0-9X]$/.test(isbn10))

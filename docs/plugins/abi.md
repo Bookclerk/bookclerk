@@ -2353,7 +2353,7 @@ records. Both describe a title in structured fields, following the
 | `workKind` | `book` or `podcast`. A podcast record that sets `parentProductId` is an episode of that show; one without it is the show |
 | `expressionKind` | `text`, `narration`, `dramatisation`, `graphic` (comics, graphic novels) or `originalAudio` (podcast episodes, lectures and other audio that reads no text). A full-cast production is a `dramatisation`. A translation is not a kind: set `language` and credit the translator |
 | `mediaKind` | `audio`, `ebook` (any downloadable document: EPUB, PDF, CBZ) or `print`. Whether the host acquires an edition depends on the storefront's [`fetches`](#declaring-media) and on what the host supports, not on this field alone |
-| `identifiers` | `{ scheme, value, marketplace? }` entries. `scheme` is `isbn` (ISBN-10 or ISBN-13), `asin` (set `marketplace`), `openLibraryEdition`, `openLibraryWork`, `hardcoverBook`, `hardcoverEdition`, `catalogEdition` or `catalogWork` (ids of the [global catalog](../adr/global-catalog.md#catalog-ids)). The host trims each value, upper-cases ASINs and catalog ids, and turns a valid ISBN-10 into its ISBN-13 |
+| `identifiers` | `{ scheme, value, marketplace? }` entries. `scheme` is `isbn` (ISBN-10 or ISBN-13), `asin` (set `marketplace`), `openLibraryEdition`, `openLibraryWork`, `hardcoverBook`, `hardcoverEdition`, `catalogEdition` or `catalogWork` (ids of the [global catalog](../adr/global-catalog.md#catalog-ids)), or `sourceEdition` or `sourceWork` for [any other source's ids](#source-ids). The host trims each value, upper-cases ASINs and catalog ids, and turns a valid ISBN-10 into its ISBN-13 |
 | `credits` | `{ name, role, level, storeContributorId? }` entries in billing order, one person or body per entry. Set `storeContributorId` to the store's own id for the person (an Audible author ASIN) when the store gives one: the host keys the person by it and lists their books by it (see [Series and people listings](#series-and-people-listings)). `role` is `author` (the default), `narrator`, `translator`, `editor`, `illustrator`, `publisher`, `host`, `cast` or `adaptor`. Set `level` to `roleDefault` unless the credit sits somewhere unusual: by default authors and adaptors credit the work, narrators, translators, hosts and cast the expression, and editors, illustrators and publishers the edition |
 | `seriesEntries` | `{ name, position?, storeSeriesId? }` entries, one per series the work belongs to. `position` is the label as the store prints it (`1`, `2.5`, `1-3`). Set `storeSeriesId` to the store's own id for the series (an Audible series ASIN, a Chirp series slug) when it has one; the SDKs' `seriesEntries` helper takes it as its third argument. The host removes a trailing edition marker and the word "Series" from `name` (`King and Maxwell (abridged)` and `King & Maxwell Series` are stored as `King and Maxwell` and `King & Maxwell`), and matches series with `&` read as `and`, so send the name as the store prints it |
 | `parentProductId` | The show's product id, on a podcast episode. Only podcasts keep it |
@@ -2387,6 +2387,27 @@ names, send one credit per name; split a display string such as
 > with no `storeSeriesId` is filed under the show named by
 > `parentProductId`. Ebook and print scan records are not stored yet, and
 > records with an unspecified kind are never stored.
+
+#### Source ids
+
+An id that only one source gives out, such as a LibriVox number, goes in
+`identifiers` as `sourceEdition` (it names an edition) or `sourceWork` (it
+names a work). The value is `label:value`, for example `librivox:47`:
+
+- The label names the source and is declared in `plugin.toml` under
+  [`[source_ids]`](manifest.md#source_ids-a-sources-own-ids). The host
+  drops and logs an id whose label is not declared for its level.
+- The value is trimmed and compared exactly, upper and lower case
+  included. It is at most 128 bytes with no control characters, and is
+  kept in Unicode's composed form (NFC).
+- `librivox`, `gutenberg`, `goodreads` and `librarything` values are 1 to
+  12 digits without a leading zero.
+
+Both schemes identify as firmly as an ISBN: two records with the same label
+and value are the same edition, or editions of the same work, whichever
+plugins reported them. A work's `sourceWork` ids are kept when a metadata provider
+fills the work in, as its Open Library and catalog ids are. Send only a public catalogue's ids, never one that
+belongs to an account or an order.
 
 ### Streamed fetches
 
@@ -2480,7 +2501,7 @@ no store product id or price, because nothing is sold.
 
 The host refuses an `editions` reply that has more groups than it asked
 identifiers, a group for an identifier it did not ask or for one asked
-twice, an invalid identifier (1 to 64 bytes once trimmed, no control
+twice, an invalid identifier (1 to 193 bytes once trimmed, no control
 characters), more than `MAX_METADATA_GROUP_EDITIONS` (64) editions or
 `MAX_METADATA_GROUP_IDENTIFIERS` (512) identifiers in a group, an
 edition with no identifiers or of a media kind it did not ask for, or an

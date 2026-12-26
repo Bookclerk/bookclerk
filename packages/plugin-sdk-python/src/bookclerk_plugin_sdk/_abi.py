@@ -83,6 +83,12 @@ MAX_EVENT_CURSOR_BYTES: int = 512
 MAX_IDENTIFIER_BYTES: int = 64
 """Maximum plugin / account identifier length (bytes)."""
 
+MAX_EXTERNAL_ID_BYTES: int = 193
+"""Maximum length (bytes) of an `Identifier.value` in the replies the host
+checks (`MetadataEditions`, `WantedTitles`): a source id's 64-byte label,
+a colon and 128 bytes of value.
+"""
+
 MAX_CRON_BYTES: int = 128
 """Maximum `[triggers] crons` source length (bytes), as in `ScheduledController.cron`."""
 
@@ -781,7 +787,7 @@ alone. `unspecified` is refused.
 Ordinal-ordered ``MediaKind`` wire names (index = Cap'n Proto ordinal).
 """
 
-IDENTIFIER_SCHEMES: tuple[str, ...] = ("isbn", "asin", "openLibraryEdition", "openLibraryWork", "hardcoverBook", "hardcoverEdition", "catalogEdition", "catalogWork")
+IDENTIFIER_SCHEMES: tuple[str, ...] = ("isbn", "asin", "openLibraryEdition", "openLibraryWork", "hardcoverBook", "hardcoverEdition", "catalogEdition", "catalogWork", "sourceEdition", "sourceWork")
 """Scheme of an external identifier. The scheme fixes whether the id names a
 work or an edition, and whether it is strong (unique) or weak (shared).
 
@@ -1084,6 +1090,7 @@ __all__ = [
     "MAX_REFRESHED_CREDENTIAL_BYTES",
     "MAX_EVENT_CURSOR_BYTES",
     "MAX_IDENTIFIER_BYTES",
+    "MAX_EXTERNAL_ID_BYTES",
     "MAX_CRON_BYTES",
     "MAX_CONFIG_PAYLOAD_BYTES",
     "MAX_EVENT_PAYLOAD_BYTES",

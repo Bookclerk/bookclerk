@@ -222,6 +222,96 @@ impl MediaManifest {
     }
 }
 
+/// Most labels each list of `[source_ids]` may hold.
+pub const MAX_SOURCE_ID_LABELS: usize = 32;
+
+/// `[source_ids]`: the sources whose own ids the plugin reports for a book
+/// (`IdentifierScheme::SourceEdition` / `SourceWork`, values
+/// `label:value`), by label.
+///
+/// Each label is a public catalogue's id, the same for everyone: never an
+/// order, licence or account id. The host drops an id whose label the
+/// plugin did not declare for its level.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceIdsManifest {
+    /// Labels whose ids name an edition.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub editions: Vec<String>,
+    /// Labels whose ids name a work.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub works: Vec<String>,
+}
+
+impl SourceIdsManifest {
+    /// Whether the plugin may report `id`: true for every scheme but the
+    /// two of source ids, which need their label declared for their level.
+    #[must_use]
+    pub fn allows(&self, id: &bookclerk_plugin_abi::Identifier) -> bool {
+        use bookclerk_plugin_abi::IdentifierScheme as Scheme;
+        let labels = match id.scheme {
+            Scheme::SourceEdition => &self.editions,
+            Scheme::SourceWork => &self.works,
+            Scheme::Isbn
+            | Scheme::Asin
+            | Scheme::OpenLibraryEdition
+            | Scheme::OpenLibraryWork
+            | Scheme::HardcoverBook
+            | Scheme::HardcoverEdition
+            | Scheme::CatalogEdition
+            | Scheme::CatalogWork => return true,
+        };
+        bookclerk_plugin_abi::source_ids::source_label(&id.value)
+            .is_some_and(|label| labels.iter().any(|l| l == label))
+    }
+
+    /// Checks the labels, without the plugin's entrypoints
+    /// ([`PluginManifest`] checks those).
+    ///
+    /// The same rules, with the same messages, run in the TypeScript and
+    /// Python author tools (`manifest-cases.json`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Message`] when both lists are empty, a list is too
+    /// long or repeats a label, or a label is reserved or has another form.
+    pub fn validate(&self) -> Result<()> {
+        use bookclerk_plugin_abi::source_ids::{has_label_form, RESERVED_SOURCE_LABELS};
+        if self.editions.is_empty() && self.works.is_empty() {
+            return Err(Error::message(
+                "plugin.toml: `[source_ids]` names no label in `editions` or `works`",
+            ));
+        }
+        for (field, labels) in [("editions", &self.editions), ("works", &self.works)] {
+            if labels.len() > MAX_SOURCE_ID_LABELS {
+                return Err(Error::message(format!(
+                    "plugin.toml: `[source_ids].{field}` lists {} labels; max is {MAX_SOURCE_ID_LABELS}",
+                    labels.len()
+                )));
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            for label in labels {
+                if !has_label_form(label) {
+                    return Err(Error::message(format!(
+                        "plugin.toml: `[source_ids].{field}` label `{label}` is not 1 to 64 lower-case letters, digits, `-` or `_`"
+                    )));
+                }
+                if RESERVED_SOURCE_LABELS.contains(&label.as_str()) {
+                    return Err(Error::message(format!(
+                        "plugin.toml: `[source_ids].{field}` label `{label}` is reserved; use its identifier scheme"
+                    )));
+                }
+                if !seen.insert(label) {
+                    return Err(Error::message(format!(
+                        "plugin.toml: `[source_ids].{field}` lists `{label}` twice"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Most downloads a day `[acquire].downloads_per_day` may declare.
 pub const MAX_DOWNLOADS_PER_DAY: i64 = 10_000;
 
@@ -2365,6 +2455,11 @@ pub struct PluginManifest {
     /// [`MediaManifest`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media: Option<MediaManifest>,
+    /// Sources whose own ids the plugin reports (`[source_ids]`): optional,
+    /// for plugins that export the `storefront`, `metadata` or
+    /// `metadataFiles` entrypoint; see [`SourceIdsManifest`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_ids: Option<SourceIdsManifest>,
     /// How fast the host may download from one store account (`[acquire]`):
     /// optional, storefronts only; see [`AcquireManifest`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3084,6 +3179,32 @@ impl PluginManifest {
             }
         }
         metadata.validate()
+    }
+
+    /// Checks the `[source_ids]` table against the plugin's entrypoints and
+    /// its labels.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Message`] when a plugin that reports no books has
+    /// the table, or a label breaks [`SourceIdsManifest::validate`].
+    fn validate_source_ids(&self) -> Result<()> {
+        let Some(source_ids) = &self.source_ids else {
+            return Ok(());
+        };
+        if ![
+            Entrypoint::Storefront,
+            Entrypoint::Metadata,
+            Entrypoint::MetadataFiles,
+        ]
+        .into_iter()
+        .any(|e| self.has_entrypoint(e))
+        {
+            return Err(Error::message(
+                "plugin.toml: `[source_ids]` needs the `storefront`, `metadata` or `metadataFiles` entrypoint",
+            ));
+        }
+        source_ids.validate()
     }
 
     /// Checks the `[acquire]` table against the plugin's entrypoints and its
@@ -3993,6 +4114,7 @@ impl PluginManifest {
             crate::validate_description(description)?;
         }
         self.validate_media()?;
+        self.validate_source_ids()?;
         self.validate_acquire()?;
         self.validate_metadata()?;
         crate::validate_webhooks(&self.webhooks, |key| {

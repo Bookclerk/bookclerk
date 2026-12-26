@@ -85,6 +85,10 @@ const maxRefreshedCredentialBytes :UInt32 = 65536;
 const maxEventCursorBytes :UInt32 = 512;
 # Maximum plugin / account identifier length (bytes).
 const maxIdentifierBytes :UInt32 = 64;
+# Maximum length (bytes) of an `Identifier.value` in the replies the host
+# checks (`MetadataEditions`, `WantedTitles`): a source id's 64-byte label,
+# a colon and 128 bytes of value.
+const maxExternalIdBytes :UInt32 = 193;
 # Maximum `[triggers] crons` source length (bytes), as in `ScheduledController.cron`.
 const maxCronBytes :UInt32 = 128;
 # Maximum granted config payload size (bytes).
@@ -3349,6 +3353,13 @@ enum IdentifierScheme {
   # Global catalog id of a work (`W` and 26 Crockford base32 characters);
   # names the work, not an edition.
   catalogWork @7;
+  # Any other source's id of an edition, as `label:value`
+  # (`librivox:47`); strong. The label is one the plugin declares under
+  # `[source_ids]`, so a new source needs no scheme of its own.
+  sourceEdition @8;
+  # Any other source's id of a work, as `label:value`; names the work, not
+  # an edition.
+  sourceWork @9;
 }
 
 # One external identifier a storefront or metadata provider reports.

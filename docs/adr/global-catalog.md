@@ -816,7 +816,12 @@ includes (375 vCPU-minutes and 25 GiB-hours a month).
 Nodes send signed batches of typed claims (allowlisted fields, first-party
 store sources only). A claim becomes a published value once independent
 accounts corroborate it, and a node's weight ramps up over 30 days and is
-cut when its claims are contradicted. Access tiers follow vested facts
+cut when its claims are contradicted. A claim of one source's own id
+(`librivox:47`) also names the plugin's public package, because the label
+says what a plugin claims and not who it is: only plugins a
+maintainer-kept table lists for the label count as witnesses, and any
+other plugin's claim only suggests a match. A plugin installed from a
+path or a private registry sends no such claim. Access tiers follow vested facts
 over 90 days, with no penalty for taking more than giving: the Open
 Library base and a baseline allowance are free to every install, and
 credit raises limits. A plugin that contributes has its own lasting
@@ -866,7 +871,8 @@ in the plugin contract and all three SDKs together.
 
 The read side is built
 (`crates/bookclerk-plugins/optional/metadata-catalog`): `lookup` by ISBN,
-ASIN and Open Library id, `passages` from the plots and `person` from the
+ASIN, Open Library id, Hardcover number and any other source's own id,
+`passages` from the plots and `person` from the
 bios. `editions` places up to 50 identifiers under their works in one
 lookup and as many record reads as their runs need, and lists each work's
 audio editions from the work's own record. The host asks for 20 at a time,
@@ -876,7 +882,9 @@ the host keeps the placement it had. A record found by an identifier
 names itself with the `catalogEdition` and `catalogWork` schemes of the
 plugin contract; the host keeps the work's id as a work identifier, so two
 editions the catalog puts under one work join, as they do by an Open
-Library work id. Vectors taken from the catalog come next. `search` answers a title and author through the title's exact key in the
+Library work id. A LibriVox recording in a work's audio editions carries
+its number as a `sourceEdition` identifier. Vectors taken from the catalog
+come next. `search` answers a title and author through the title's exact key in the
 lookup route, not the names route, which would see the title: the plugin
 reads the works of a run of at least four titles, compares the author
 itself, and returns records without identifiers or person ids, so a match fills

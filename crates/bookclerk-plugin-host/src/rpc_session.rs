@@ -956,6 +956,8 @@ pub struct PluginSession {
     features: Vec<String>,
     /// Last `describe()` snapshot (identity + metadata JSON).
     describe: PluginDescribe,
+    /// Sources whose own ids the plugin may report (`[source_ids]`).
+    source_ids: bookclerk_plugin_manifest::SourceIdsManifest,
     /// Covering operator grant.
     grant: crate::PluginGrant,
     /// Guest TMPDIR.
@@ -1383,6 +1385,7 @@ impl PluginSession {
             limits,
             features,
             describe: desc,
+            source_ids: plugin.manifest.source_ids.clone().unwrap_or_default(),
             grant,
             scratch,
             #[cfg(unix)]
@@ -1747,6 +1750,13 @@ impl PluginSession {
     #[must_use]
     pub fn describe_snapshot(&self) -> &PluginDescribe {
         &self.describe
+    }
+
+    /// Sources whose own ids the plugin declares (`[source_ids]`); empty
+    /// when it has no such table.
+    #[must_use]
+    pub fn source_ids(&self) -> &bookclerk_plugin_manifest::SourceIdsManifest {
+        &self.source_ids
     }
 
     /// Covering consent grant from spawn.

@@ -2095,6 +2095,48 @@
       "name": "the discover binding's name is taken",
       "tables": "[[databases]]\nbinding = \"DISCOVER\"\n\n[bindings.discover.search]\naccess = [\"read\"]\n",
       "error": "plugin.toml: [bindings.discover][0] binding collides with another binding"
+    },
+    {
+      "name": "source ids of an edition and a work",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"metadata\"]\n",
+      "tables": "[media]\nworks = [\"book\"]\nlists = [\"audio\"]\n[source_ids]\neditions = [\"librivox\"]\nworks = [\"goodreads\", \"my-store_2\"]\n",
+      "error": null
+    },
+    {
+      "name": "source ids without a plugin that reports books",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"notifier\"]\n",
+      "tables": "[notifier]\ndestinations = [\"channel\"]\nformats = [\"text\"]\n[source_ids]\neditions = [\"librivox\"]\n",
+      "error": "plugin.toml: `[source_ids]` needs the `storefront`, `metadata` or `metadataFiles` entrypoint"
+    },
+    {
+      "name": "source ids without a label",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"metadata\"]\n",
+      "tables": "[media]\nworks = [\"book\"]\nlists = [\"audio\"]\n[source_ids]\neditions = []\n",
+      "error": "plugin.toml: `[source_ids]` names no label in `editions` or `works`"
+    },
+    {
+      "name": "source id label with an upper-case letter",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"metadata\"]\n",
+      "tables": "[media]\nworks = [\"book\"]\nlists = [\"audio\"]\n[source_ids]\neditions = [\"LibriVox\"]\n",
+      "error": "plugin.toml: `[source_ids].editions` label `LibriVox` is not 1 to 64 lower-case letters, digits, `-` or `_`"
+    },
+    {
+      "name": "source id label that is reserved",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"metadata\"]\n",
+      "tables": "[media]\nworks = [\"book\"]\nlists = [\"audio\"]\n[source_ids]\nworks = [\"isbn\"]\n",
+      "error": "plugin.toml: `[source_ids].works` label `isbn` is reserved; use its identifier scheme"
+    },
+    {
+      "name": "source id label listed twice",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"metadata\"]\n",
+      "tables": "[media]\nworks = [\"book\"]\nlists = [\"audio\"]\n[source_ids]\neditions = [\"a\", \"a\"]\n",
+      "error": "plugin.toml: `[source_ids].editions` lists `a` twice"
+    },
+    {
+      "name": "too many source id labels",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"metadata\"]\n",
+      "tables": "[media]\nworks = [\"book\"]\nlists = [\"audio\"]\n[source_ids]\neditions = [\"l0\", \"l1\", \"l2\", \"l3\", \"l4\", \"l5\", \"l6\", \"l7\", \"l8\", \"l9\", \"l10\", \"l11\", \"l12\", \"l13\", \"l14\", \"l15\", \"l16\", \"l17\", \"l18\", \"l19\", \"l20\", \"l21\", \"l22\", \"l23\", \"l24\", \"l25\", \"l26\", \"l27\", \"l28\", \"l29\", \"l30\", \"l31\", \"l32\"]\n",
+      "error": "plugin.toml: `[source_ids].editions` lists 33 labels; max is 32"
     }
   ]
 }

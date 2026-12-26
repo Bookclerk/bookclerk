@@ -28,8 +28,9 @@ import type { CatalogClient } from "./client.ts";
 import {
   ARTICLE_LICENCE,
   LAST_EDITION_SCHEME,
+  LIBRIVOX,
   MAX_PREFIXES,
-  SCHEMES,
+  SOURCE_SCHEMES,
   TITLE_SCHEME,
   catalogId,
   catalogIdHex,
@@ -39,8 +40,10 @@ import {
   normalizeAsin,
   normalizeIsbn,
   normalizeOlid,
+  normalizeSource,
   openLibraryCatalogId,
   prefixOf,
+  schemeCode,
   titleKey,
   type Article,
   type AudioEdition,
@@ -54,7 +57,10 @@ import {
 export const MAX_EDITION_TRIES = 2;
 
 /** Edition identifiers in the order they are tried: the likeliest known first. */
-const TRY_ORDER: readonly IndexedId["scheme"][] = ["olid", "isbn", "asin"];
+const TRY_ORDER: readonly IndexedId["scheme"][] = ["olid", "isbn", "asin", "source"];
+
+/** Label of Hardcover's numbers in the catalog; the host has schemes for them. */
+const HARDCOVER = "hardcover:";
 
 /** Most authors read of one book. */
 export const MAX_AUTHORS = 6;
@@ -78,7 +84,7 @@ const ARTICLE_LANGUAGE = "en";
 /** What a call asks the catalog for: an identifier in one of three forms. */
 export type Ask =
   | {
-      /** An identifier in the index, which leads to an edition. */
+      /** An identifier in the index, which leads to an edition or a work. */
       readonly kind: "index";
       /** The identifier. */
       readonly id: IndexedId;
@@ -146,15 +152,34 @@ export async function askOf({ scheme, value }: Identifier): Promise<Ask | undefi
     }
     case "hardcoverBook":
     case "hardcoverEdition":
-      return undefined;
+    case "sourceEdition":
+    case "sourceWork": {
+      const hardcover = scheme === "hardcoverBook" || scheme === "hardcoverEdition";
+      const id = normalizeSource(hardcover ? HARDCOVER + value : value);
+      if (id === undefined) return undefined;
+      const level = scheme === "hardcoverBook" || scheme === "sourceWork" ? "work" : "edition";
+      return { kind: "index", id: { scheme: "source", level, value: id } };
+    }
   }
+}
+
+/**
+ * Whether an ask names a work rather than an edition.
+ *
+ * @param ask - The ask.
+ * @returns True for a work.
+ */
+function namesWork(ask: Ask): boolean {
+  if (ask.kind === "index") return ask.id.scheme === "source" && ask.id.level === "work";
+  return ask.kind === "work";
 }
 
 /**
  * An ask's place in the order identifiers of editions are tried.
  *
  * @param ask - The ask.
- * @returns 0 for a catalog id, else 1 and up by {@link TRY_ORDER}.
+ * @returns 0 for a catalog or Open Library work id, else 1 and up by
+ *   {@link TRY_ORDER}.
  */
 function tryRank(ask: Ask): number {
   return ask.kind === "index" ? 1 + TRY_ORDER.indexOf(ask.id.scheme) : 0;
@@ -174,10 +199,10 @@ export async function asksOf(identifiers: readonly Identifier[]): Promise<Ask[]>
     if (ask !== undefined) asks.set(JSON.stringify([ask.kind, ask.id]), ask);
   }
   const all = [...asks.values()];
-  const editions = all.filter((a) => a.kind !== "work");
+  const ranked = all.sort((a, b) => tryRank(a) - tryRank(b));
   return [
-    ...editions.sort((a, b) => tryRank(a) - tryRank(b)).slice(0, MAX_EDITION_TRIES),
-    ...all.filter((a) => a.kind === "work").slice(0, 1),
+    ...ranked.filter((a) => !namesWork(a)).slice(0, MAX_EDITION_TRIES),
+    ...ranked.filter(namesWork).slice(0, 1),
   ];
 }
 
@@ -196,37 +221,38 @@ function authorIds(
   return (ids ?? []).slice(0, MAX_AUTHORS);
 }
 
-/** The edition an identifier leads to and those it is read with. */
-interface EditionRun {
-  /** The edition's catalog id. */
+/** The record an identifier leads to and those it is read with. */
+interface IndexRun {
+  /** The edition's or work's catalog id. */
   readonly id: string;
-  /** The whole run's ids, the edition's among them. */
+  /** The whole run's ids, the wanted one among them. */
   readonly ids: readonly string[];
 }
 
 /**
- * The edition an index key names, with its run of neighbours.
+ * The edition or work an index key names, with its run of neighbours.
  *
  * @param rows - Every row under the key's prefix.
  * @param key - The key.
- * @param scheme - The identifier's scheme.
+ * @param id - The identifier.
  * @returns The run, or `undefined` when no row has the key.
  */
-function editionRun(
-  rows: readonly IndexRow[],
-  key: string,
-  scheme: IndexedId["scheme"],
-): EditionRun | undefined {
-  // Rows of names and of works share the prefixes; read as an edition, one
-  // of them would be an id that does not exist and so no cover here.
-  const editions = rows.filter((r) => r.scheme <= LAST_EDITION_SCHEME);
-  const at = editions.findIndex((r) => r.key === key && r.scheme === SCHEMES[scheme]);
-  const row = editions[at];
+function indexRun(rows: readonly IndexRow[], key: string, id: IndexedId): IndexRun | undefined {
+  // Rows of editions, works and names share the prefixes; read as the other
+  // kind, a row would be an id that does not exist and so no cover here.
+  // Titles lead to works too, so their rows cover a work's.
+  const work = id.scheme === "source" && id.level === "work";
+  const alike = rows.filter((r) =>
+    work
+      ? r.scheme === SOURCE_SCHEMES.work || r.scheme === TITLE_SCHEME
+      : r.scheme <= LAST_EDITION_SCHEME,
+  );
+  const at = alike.findIndex((r) => r.key === key && r.scheme === schemeCode(id));
+  const row = alike[at];
   if (row === undefined) return undefined;
-  return {
-    id: catalogId("E", row.cid),
-    ids: coverOf(editions, at).map((r) => catalogId("E", r.cid)),
-  };
+  const letter = work ? "W" : "E";
+  const ids = coverOf(alike, at).map((r) => catalogId(letter, r.cid));
+  return { id: catalogId(letter, row.cid), ids: [...new Set(ids)] };
 }
 
 /**
@@ -267,13 +293,13 @@ export async function findBook(
   let run: { readonly edition?: CatalogRecord; readonly workId: string | undefined }[];
   let wanted: number;
   let works: Map<string, CatalogRecord>;
-  if (ask.kind !== "work") {
+  if (!namesWork(ask)) {
     let id: string;
     let ids: readonly string[];
     let editions: Map<string, CatalogRecord>;
     if (ask.kind === "index") {
       const key = await indexKey(ask.id);
-      const found = editionRun(await client.rows(key), key, ask.id.scheme);
+      const found = indexRun(await client.rows(key), key, ask.id);
       if (found === undefined) return undefined;
       ({ id, ids } = found);
       editions = await client.records(ids, "E", [id]);
@@ -296,6 +322,14 @@ export async function findBook(
       "W",
       workId === undefined ? [] : [workId],
     );
+  } else if (ask.kind === "index") {
+    const key = await indexKey(ask.id);
+    const found = indexRun(await client.rows(key), key, ask.id);
+    if (found === undefined) return undefined;
+    works = await client.records(found.ids, "W", [found.id]);
+    if (!works.has(found.id)) return undefined;
+    wanted = found.ids.indexOf(found.id);
+    run = found.ids.map((workId) => ({ workId }));
   } else {
     works = await client.records([ask.id], "W", [ask.id]);
     const cover = recordRun(works, ask.id);
@@ -325,16 +359,28 @@ export async function findBook(
 }
 
 /**
- * The host's identifiers of an edition.
+ * Identifiers in the host's schemes.
  *
- * @param ids - The edition's normalized identifiers.
- * @returns The same identifiers in the host's schemes.
+ * @param ids - Normalized identifiers.
+ * @returns The same identifiers, without those of sources `plugin.toml`
+ *   does not declare: the host would drop them.
  */
 function hostIdentifiers(ids: readonly IndexedId[]): Identifier[] {
-  return ids.map(({ scheme, value }) => ({
-    scheme: scheme === "olid" ? "openLibraryEdition" : scheme,
-    value,
-  }));
+  return ids.flatMap((id): Identifier[] => {
+    const { scheme, value } = id;
+    if (scheme === "olid") return [{ scheme: "openLibraryEdition", value }];
+    if (scheme !== "source") return [{ scheme, value }];
+    if (value.startsWith(HARDCOVER))
+      return [
+        {
+          scheme: id.level === "work" ? "hardcoverBook" : "hardcoverEdition",
+          value: value.slice(HARDCOVER.length),
+        },
+      ];
+    return id.level === "edition" && value.startsWith(`${LIBRIVOX}:`)
+      ? [{ scheme: "sourceEdition", value }]
+      : [];
+  });
 }
 
 /**
@@ -568,10 +614,11 @@ export async function editions(
       wantedEditions.set(identifier, ask.id);
       editionIds.push(ask.id);
     } else if (key !== undefined) {
-      const run = editionRun(rows.get(key) ?? [], key, ask.id.scheme);
+      const run = indexRun(rows.get(key) ?? [], key, ask.id);
       if (run === undefined) continue;
-      wantedEditions.set(identifier, run.id);
-      editionIds.push(...run.ids);
+      const work = namesWork(ask);
+      (work ? wantedWorks : wantedEditions).set(identifier, run.id);
+      (work ? workIds : editionIds).push(...run.ids);
     }
   }
   // Nothing is needed here: the service cuts the same crowded prefixes short

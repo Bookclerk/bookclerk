@@ -27864,7 +27864,9 @@
         "hardcoverBook",
         "hardcoverEdition",
         "catalogEdition",
-        "catalogWork"
+        "catalogWork",
+        "sourceEdition",
+        "sourceWork"
       ]
     },
     "IntegerArithKind": {
@@ -29724,6 +29726,11 @@
       "name": "maxEventPayloadBytes",
       "file": "plugin.capnp",
       "value": 65536
+    },
+    "maxExternalIdBytes": {
+      "name": "maxExternalIdBytes",
+      "file": "plugin.capnp",
+      "value": 193
     },
     "maxFetchKeyBytes": {
       "name": "maxFetchKeyBytes",

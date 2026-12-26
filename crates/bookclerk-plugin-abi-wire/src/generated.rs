@@ -737,6 +737,13 @@ pub enum IdentifierScheme {
     /// Global catalog id of a work (`W` and 26 Crockford base32 characters);
     /// names the work, not an edition.
     CatalogWork,
+    /// Any other source's id of an edition, as `label:value`
+    /// (`librivox:47`); strong. The label is one the plugin declares under
+    /// `\[source_ids\]`, so a new source needs no scheme of its own.
+    SourceEdition,
+    /// Any other source's id of a work, as `label:value`; names the work, not
+    /// an edition.
+    SourceWork,
 }
 
 impl IdentifierScheme {
@@ -752,6 +759,8 @@ impl IdentifierScheme {
             Self::HardcoverEdition => "hardcoverEdition",
             Self::CatalogEdition => "catalogEdition",
             Self::CatalogWork => "catalogWork",
+            Self::SourceEdition => "sourceEdition",
+            Self::SourceWork => "sourceWork",
         }
     }
 
@@ -767,6 +776,8 @@ impl IdentifierScheme {
             "hardcoverEdition" => Some(Self::HardcoverEdition),
             "catalogEdition" => Some(Self::CatalogEdition),
             "catalogWork" => Some(Self::CatalogWork),
+            "sourceEdition" => Some(Self::SourceEdition),
+            "sourceWork" => Some(Self::SourceWork),
             _ => None,
         }
     }
@@ -783,6 +794,8 @@ impl From<IdentifierScheme> for plugin_capnp::IdentifierScheme {
             IdentifierScheme::HardcoverEdition => Self::HardcoverEdition,
             IdentifierScheme::CatalogEdition => Self::CatalogEdition,
             IdentifierScheme::CatalogWork => Self::CatalogWork,
+            IdentifierScheme::SourceEdition => Self::SourceEdition,
+            IdentifierScheme::SourceWork => Self::SourceWork,
         }
     }
 }
@@ -798,6 +811,8 @@ impl From<plugin_capnp::IdentifierScheme> for IdentifierScheme {
             plugin_capnp::IdentifierScheme::HardcoverEdition => Self::HardcoverEdition,
             plugin_capnp::IdentifierScheme::CatalogEdition => Self::CatalogEdition,
             plugin_capnp::IdentifierScheme::CatalogWork => Self::CatalogWork,
+            plugin_capnp::IdentifierScheme::SourceEdition => Self::SourceEdition,
+            plugin_capnp::IdentifierScheme::SourceWork => Self::SourceWork,
         }
     }
 }
