@@ -64,6 +64,7 @@ fn gateway() -> &'static Gateway {
         let cert = rcgen::CertificateParams::new(vec![
             "db.example.com".to_string(),
             "10.1.2.3".to_string(),
+            "fd00::5".to_string(),
         ])
         .unwrap()
         .signed_by(&key, &issuer)
@@ -259,6 +260,12 @@ async fn a_private_authority_is_trusted_and_the_servers_own_name_is_checked() {
     // An address is checked too (and is never sent as a server name).
     let (err, seen) = connect(&at("10.1.2.3", 7011, "sslmode=verify-full&"), "10.1.2.3").await;
     assert_eq!(seen, vec![Seen::TlsStartup(None)], "{err}");
+    // The URL's brackets are not part of an IPv6 address.
+    let (err, seen) = connect(&at("[fd00::5]", 7016, ""), "[fd00::5]").await;
+    assert_eq!(seen, vec![Seen::TlsStartup(None)], "{err}");
+    // An address the certificate does not list is refused.
+    let (err, seen) = connect(&at("[fd00::6]", 7017, ""), "[fd00::6]").await;
+    assert_eq!(seen, vec![Seen::HandshakeFailed], "{err}");
     // The same certificate does not stand for another name...
     let (err, seen) = connect(&at("evil.example.com", 7012, ""), "evil.example.com").await;
     assert_eq!(seen, vec![Seen::HandshakeFailed], "{err}");
